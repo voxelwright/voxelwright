@@ -1,14 +1,28 @@
 import type { createHuskGpu, HuskLoaded } from '../husk-view.ts'
 import {
   SCULPTED_LOD_COUNT,
+  SCULPTED_MATERIAL_LAYOUT,
   type SculptedCarDecoded,
   type SculptedDecodedInfo,
   type SculptedVlodDecoded,
 } from '../sculpted-car-decode.ts'
-import { sculptedCarFit, type Vec3 } from '../sculpted-car-manifest.ts'
+import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
 import { tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
+
+/** The podium, Valet and every street tier must expose the same surfaces to a paint override.
+ * Keep the authored colours and decoded fleet flags intact. */
+export function renderMaterials(manifest: SculptedCarManifest, decoded: Pick<SculptedCarDecoded, 'mats' | 'materials'>): Float32Array {
+  const names = manifest.resprayMaterials
+  if (!names?.length) return decoded.mats
+  const mats = decoded.mats.slice()
+  const { TOTAL_FLOATS, FLAGS_OFFSET } = SCULPTED_MATERIAL_LAYOUT
+  decoded.materials.forEach(({ name }, i) => {
+    if (names.includes(name)) mats[i * TOTAL_FLOATS + FLAGS_OFFSET] = 1
+  })
+  return mats
+}
 
 export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof createHuskGpu>) {
   const destroyTier = (tier: SculptedTierMesh): void => {
@@ -45,7 +59,8 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     const stageStart = performance.now()
     // Unlabelled window glass gets per-pane draw ranges before the index buffer leaves the CPU (#2266).
     tagInferredGlassPanes(decoded)
-    const { info, images, geo, indices, mats, rig, batches, shadowCount } = decoded
+    const { info, images, geo, indices, rig, batches, shadowCount } = decoded
+    const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
     const alloc = (name: string, src: ArrayBuffer, usage: GPUBufferUsageFlags): GPUBuffer => {
@@ -167,7 +182,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
       buf.unmap()
       return buf
     }
-    const matBuf = alloc('materials', decoded.mats.buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
+    const matBuf = alloc('materials', renderMaterials(slot.manifest, decoded).buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
 
     let textureBytes = 0
     const allImages = [

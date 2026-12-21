@@ -352,7 +352,16 @@ function buildSyntheticCarGlb({
   assert.ok(release.cars.objects[digest + '.glb'], 'Polygon near asset must be present in the pin')
   assert.deepEqual(polygon.assets.near.urls, ['sculpted/polygon_hi.glb?v=' + digest.slice(0, 12)])
   assert.deepEqual(polygon.lamps.exhaustTipsMeters, [])
-  ok('Polygon registry, scale and pinned hero mesh')
+  const lamp = name => polygon.materials.lampNodes.find(rule => new RegExp(rule.pattern).test(name))?.role
+  for (const name of ['Signature • diffuser', 'L.Headlamp • tile 6', 'R.Headlamp • diode array', 'L.Headlamp • flute band']) {
+    assert.equal(lamp(name), 'head')
+  }
+  for (const name of ['Stop • lightpipe', 'Stop • core']) assert.equal(lamp(name), 'tail')
+  for (const name of ['L.Headlamp • shroud', 'Signature • collector', 'Stop • end R polished rim']) assert.equal(lamp(name), undefined)
+  assert.deepEqual(polygon.rig.cabinControls.slice(1, 3), [null, null])
+  assert.equal(polygon.rig.strictRig, true)
+  assert.deepEqual([polygon.rig.doorNodes.rl, polygon.rig.doorNodes.rr], ['Door_RL', 'Door_RR'])
+  ok('Polygon registry, scale, pinned hero mesh, lamps and digital cluster')
 
   // Plugging in a second sculpted vehicle (e.g., marconi_3) requires only a manifest entry (zero WGSL edits).
   const marconi = {

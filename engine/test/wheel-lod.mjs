@@ -299,6 +299,37 @@ test('screen-radius LOD thresholds stay under 1 px radial sagitta error and appl
   assert.equal(selectWheelLod(40, 2), 0)
 })
 
+test('profiled centerline pairs sit flush, limit fork travel and roll at the fitted radius', async () => {
+  const { device } = makeMockDevice()
+  const sys = await wheels(device, 'rg11b10ufloat', {})
+  const profile = { centerLat: 3, restHubY: 1.39, minY: 0, radius: 1.39, width: 0.8172, maxBump: 0.1 }
+  const pair = {
+    ...makeVehicle(1, [0, 0, 0]),
+    size: [13, 13, 6], bornCom: [0, 0, 0], fwdSpeed: 13.9,
+    feet: [1.65, 11.35].map((x, i) => ({ at: [x, 1.39, 3], reach: 2.32, steers: i === 1, drives: i === 0 })),
+    profile: { feet: [profile, profile] },
+  }
+  // Hold the small radius constant so the four-wheel control exercises the existing 1.5-cell floor.
+  const car = { ...pair, id: 2, feet: FEET, profile: { feet: FEET.map((f) => ({ ...profile, centerLat: f.at[2] })) } }
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} vs ${expected}`)
+  for (const [ground, travel, carTravel] of [[0, 0, 0.04], [-3, -0.1, -0.85], [3, 0.1, 0.1]]) {
+    sys.step(0.1, [], () => 0)
+    sys.step(0.1, [pair, car], () => ground)
+    for (const wheel of sys.state.get(1).wheels) {
+      near(wheel.susp, travel)
+      near(wheel.roll, 1)
+    }
+    for (const wheel of sys.state.get(2).wheels) {
+      near(wheel.susp, carTravel)
+      near(wheel.roll, 1.39 / 1.5)
+    }
+  }
+  sys.step(0.1, [], () => 0)
+  sys.step(0.1, [{ ...pair, rims: [13.9, 27.8] }], () => 0)
+  near(sys.state.get(1).wheels[0].roll, 1)
+  near(sys.state.get(1).wheels[1].roll, 2)
+})
+
 test('wheels() enables back-face culling, uses drawIndexed only, keeps det > 0 on left/right sides, and selects LODs per distance', async () => {
   const { device, pipelines, getLastInst } = makeMockDevice()
   const r = await wheels(device, 'rg11b10ufloat', {})

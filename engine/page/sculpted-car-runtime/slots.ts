@@ -53,7 +53,7 @@ export function createModelSlots(
     : SCULPTED_HI_EVICT_HOLD_SEC
 
   for (const manifest of manifests) {
-    const assets = resolveSculptedCarAssets(manifest, opts.query, opts.baseHref, shippedById.get(manifest.id) ?? null)
+    const assets = resolveSculptedCarAssets(manifest, opts.query, opts.baseHref, shippedById.get(manifest.id), opts.maxL0 === 0)
     const paramsData = writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), manifest)
     const modelParamsBuf = device.createBuffer({
       label: `sculpted-params-${manifest.id}`,

@@ -1,5 +1,5 @@
 // The third-person combat optics' input (#1566): what glow.ts is told of this frame (bullet wakes, thermal emitters,
-// the projected reticle, directional hit pulses, ADS bokeh) and the settings behind it. Every buffer is made once, and a
+// directional hit pulses, ADS bokeh) and the settings behind it. Every buffer is made once, and a
 // frame with nothing to show returns null before any entity is scanned.
 import type { Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
@@ -15,7 +15,6 @@ import {
   THERMAL_KIND_FIRE,
   type CombatOpticsInput,
   type CombatOpticsWake,
-  type CombatProjectedReticle,
   type CombatThermalMode,
   type ThermalEmitter,
 } from '../../../../../engine/page/combat-optics.ts'
@@ -51,7 +50,6 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
   // Third-person combat optics state (#1566): zero-GC pre-allocated scratch buffers so idle frames do 0 work.
   let thermalMode: CombatThermalMode = 'off'
   let reducedFlashOverride: boolean | null = null
-  let projectedReticleOn = true
   let adsBokehOverride: number | null = null
   let ambientRimStrength = 0.75
   let rawHitPulse = 0
@@ -65,17 +63,6 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
   }))
   const wakeScratch: { ax: number; ay: number; az: number; bx: number; by: number; bz: number; radius: number; heat: number }[] =
     Array.from({ length: MAX_HEAT_WAKES }, () => ({ ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, radius: 0, heat: 0 }))
-  const reticlePosScratch: [number, number, number] = [0, 0, 0]
-  const reticleNormScratch: [number, number, number] = [0, 1, 0]
-  const reticleDirScratch: [number, number, number] = [0, 0, 1]
-  const reticleColorScratch: [number, number, number] = [0.22, 1.05, 0.68]
-  const reticleScratch: CombatProjectedReticle = {
-    pos: reticlePosScratch,
-    normal: reticleNormScratch,
-    aimDir: reticleDirScratch,
-    radius: 0,
-    color: reticleColorScratch,
-  }
   const opticsOutScratch: {
     view: View
     time: number
@@ -85,7 +72,6 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
     adsBokeh: number
     adsFocusDepth: number
     thermalMode: CombatThermalMode
-    reticle: CombatProjectedReticle | null
     ambientRim: number
     hitPulse: number
     hitAngleRad: number
@@ -104,7 +90,6 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
     adsBokeh: 0,
     adsFocusDepth: 0,
     thermalMode: 'off',
-    reticle: null,
     ambientRim: 0,
     hitPulse: 0,
     hitAngleRad: 0,
@@ -289,44 +274,28 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
       }
     }
 
-    // 2. Projected world-surface-conforming laser/reticle when aiming/raised in shooter mode.
-    let reticle: CombatProjectedReticle | null = null
-    if (projectedReticleOn && shooterOn && (shooter().ads || shooter().raised) && feed?.reticle) {
-      const rt = feed.reticle
-      reticlePosScratch[0] = rt.pos[0]; reticlePosScratch[1] = rt.pos[1]; reticlePosScratch[2] = rt.pos[2]
-      reticleNormScratch[0] = rt.normal[0]; reticleNormScratch[1] = rt.normal[1]; reticleNormScratch[2] = rt.normal[2]
-      reticleDirScratch[0] = aimForward[0]; reticleDirScratch[1] = aimForward[1]; reticleDirScratch[2] = aimForward[2]
-      reticleColorScratch[0] = thermalMode !== 'off' ? 0.25 : 0.20
-      reticleColorScratch[1] = thermalMode !== 'off' ? 1.15 : 1.05
-      reticleColorScratch[2] = thermalMode !== 'off' ? 1.05 : 0.65
-      // Scale reticle radius smoothly with target distance (10 cm cells) so it stays crisp at 5 m..80 m.
-      const rScale = Math.max(0.85, Math.min(4.8, 0.75 + rt.dist * 0.0085))
-      ;(reticleScratch as { radius: number }).radius = rScale
-      reticle = reticleScratch
-    }
-
-    // 3. Directional hit / suppression pulse (already WCAG trigger-gated in triggerHitPulse; zero per-frame spikes or allocs).
+    // 2. Directional hit / suppression pulse (already WCAG trigger-gated in triggerHitPulse; zero per-frame spikes or allocs).
     const hitPulseNow = rawHitPulse
     const suppNow = rawSuppression
 
-    // 4. Half-res ADS bokeh strength (0 when not ADS and no override).
+    // 3. Half-res ADS bokeh strength (0 when not ADS and no override).
     const effBokeh = adsBokehOverride !== null ? Math.max(0, Math.min(1, adsBokehOverride)) : (shooterOn ? adsBokehBlend : 0)
 
-    // 5. Ambient character rim light (active during shooter combat in dark alleys, 0 when roaming idle).
+    // 4. Ambient character rim light (active during shooter combat in dark alleys, 0 when roaming idle).
     const wantRim = shooterOn && night > 0.22 && ambientRimStrength > 0.01 ? ambientRimStrength : 0
     const wantThermal = thermalMode !== 'off'
 
     // Fast exit BEFORE scanning entities if nothing is active: strict 0 CPU + 0 GPU + 0 alloc idle cost!
-    if (!wantThermal && effBokeh <= 0.01 && !reticle && hitPulseNow <= 0.004 && suppNow <= 0.004 && wakeCount === 0 && wantRim <= 0.01) {
+    if (!wantThermal && effBokeh <= 0.01 && hitPulseNow <= 0.004 && suppNow <= 0.004 && wakeCount === 0 && wantRim <= 0.01) {
       return null
     }
 
-    // 6. Populate 3D thermal/character emitter capsules (characters, HeroHeat grids, warm engines, glowing brakes, fires).
+    // 5. Populate 3D thermal/character emitter capsules (characters, HeroHeat grids, warm engines, glowing brakes, fires).
     let emitCount = 0
     if (wantThermal || wantRim > 0.01) {
       const ex = v.eye[0], ey = v.eye[1], ez = v.eye[2]
       const nowSec = performance.now() * 0.001
-      // 6a. Nearby characters (`folkSeen` pedestrians + NPCs).
+      // 5a. Nearby characters (`folkSeen` pedestrians + NPCs).
       const charRange2 = wantThermal ? 1100 * 1100 : 520 * 520
       for (const p of folkSeen.values()) {
         if (emitCount >= MAX_THERMAL_EMITTERS) break
@@ -341,14 +310,14 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
         )
       }
       if (wantThermal) {
-        // 6b. Hero vehicle `HeroHeat` 3D `heatGrid` hotspots + warm engines + glowing brake rotors (zero-alloc O(1) lookup).
+        // 5b. Hero vehicle `HeroHeat` 3D `heatGrid` hotspots + warm engines + glowing brake rotors (zero-alloc O(1) lookup).
         vehicleMapBuiltThisFrame = false
         refreshVehicleMap()
         tmEx = ex; tmEy = ey; tmEz = ez; tmNowSec = nowSec; tmEmitCount = emitCount
         tmCarWheels = deps.getCarWheels?.() ?? null
         moving.forEach(visitMovingThermal)
         emitCount = tmEmitCount
-        // 6c. Nearby ambient street traffic cars (warm engines + exhausts).
+        // 5c. Nearby ambient street traffic cars (warm engines + exhausts).
         const streetCars = getStreetLife()?.snapshot(ex, ez, 850) ?? null
         if (streetCars) {
           for (let i = 0; i < streetCars.length && emitCount < MAX_THERMAL_EMITTERS; i++) {
@@ -365,7 +334,7 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
             )
           }
         }
-        // 6d. Hot firearm barrel signature when sustained firing in thermal mode.
+        // 5d. Hot firearm barrel signature when sustained firing in thermal mode.
         if (feed && feed.barrelHeat > 0.18 && feed.barrelPos && feed.barrelDir && emitCount < MAX_THERMAL_EMITTERS) {
           const b = feed.barrelPos
           const d = feed.barrelDir
@@ -386,12 +355,12 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
     opticsOutScratch.depthSize[1] = to.size[1]
     opticsOutScratch.night = night
     opticsOutScratch.adsBokeh = effBokeh
-    // Lock ADS focus plane to projected reticle's forward view depth when locked onto a target (else 0 = auto-focus).
-    opticsOutScratch.adsFocusDepth = reticle
-      ? Math.max(4, (reticle.pos[0] - v.eye[0]) * v.forward[0] + (reticle.pos[1] - v.eye[1]) * v.forward[1] + (reticle.pos[2] - v.eye[2]) * v.forward[2])
+    // Lock ADS focus plane to the aim hit's forward view depth while aiming at a target (else 0 = auto-focus).
+    const aimHit = shooterOn && (shooter().ads || shooter().raised) ? feed?.reticle ?? null : null
+    opticsOutScratch.adsFocusDepth = aimHit
+      ? Math.max(4, (aimHit.pos[0] - v.eye[0]) * v.forward[0] + (aimHit.pos[1] - v.eye[1]) * v.forward[1] + (aimHit.pos[2] - v.eye[2]) * v.forward[2])
       : 0
     opticsOutScratch.thermalMode = thermalMode
-    opticsOutScratch.reticle = reticle
     opticsOutScratch.ambientRim = wantRim
     opticsOutScratch.hitPulse = hitPulseNow
     opticsOutScratch.hitAngleRad = hitPulseAngle
@@ -460,8 +429,6 @@ export function createCombatOpticsFeed({ deps, reducedMotion, combat: getCombat,
     get thermalMode() { return thermalMode },
     set thermalMode(mode: CombatThermalMode) { thermalMode = mode },
     set reducedFlashOverride(on: boolean | null) { reducedFlashOverride = on },
-    get projectedReticle() { return projectedReticleOn },
-    set projectedReticle(on: boolean) { projectedReticleOn = on },
     get adsBokeh() { return adsBokehOverride },
     set adsBokeh(strength: number | null) { adsBokehOverride = strength },
     get ambientRim() { return ambientRimStrength },

@@ -44,6 +44,10 @@ publish() (
     fi
   }
   trap finish EXIT
+  # zahynailo.dev's "/" is the realm's first view: everything it asks for must be in the folder before it goes (#2288).
+  if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'landing-live' "$folder/index.html"; then
+    node landing-check.mjs "$folder"
+  fi
   # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
   # other's output ("no root config found"). Take turns for the build and upload; the live checks still overlap.
   flock .cf-build.lock npx cf deploy "${args[@]}"
@@ -120,6 +124,10 @@ publish() (
     status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$origin/blog/api/posts" || true)
     echo "$origin/blog/api/posts ${status:-000} (unauthenticated; want 302, 401 or 403)"
     [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
+    # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
+    if grep -q 'landing-live' "$folder/index.html"; then
+      node landing-check.mjs "$origin"
+    fi
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 )

@@ -139,8 +139,6 @@ export interface ShooterApi {
   cycleThermalMode(): CombatThermalMode
   readonly reducedFlash: boolean
   setReducedFlash(on: boolean | null): void
-  readonly projectedReticle: boolean
-  setProjectedReticle(on: boolean): void
   readonly adsBokeh: number | null
   setAdsBokeh(strength: number | null): void
   readonly ambientRim: number
@@ -1188,7 +1186,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let fallbackKickPitchDeg = 0
   let fallbackKickYawDeg = 0
 
-  // What the combat optics see and are set to: heat emitters, wakes, the reticle and the hit pulses (combat-optics-feed.ts).
+  // What the combat optics see and are set to: heat emitters, wakes and the hit pulses (combat-optics-feed.ts).
   const optics = createCombatOpticsFeed({
     deps, reducedMotion, combat: () => combat, shooter: () => lastShooterTelemetry,
   })
@@ -1470,8 +1468,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       optics.reducedFlashOverride = on === null ? null : Boolean(on)
       combat?.setReducedFlash(optics.isReducedFlash())
     },
-    get projectedReticle() { return optics.projectedReticle },
-    setProjectedReticle(on: boolean) { optics.projectedReticle = Boolean(on) },
     get adsBokeh() { return optics.adsBokeh },
     setAdsBokeh(strength: number | null) {
       optics.adsBokeh = strength === null ? null : Math.max(0, Math.min(1, Number(strength) || 0))
