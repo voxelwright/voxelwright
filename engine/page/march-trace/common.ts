@@ -442,6 +442,21 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   return r;
 }
 `
+/** The fine-cell `refine` walk; `marchCall` is the march it steps on with past an empty fine cell. */
+const refineWgsl = (marchCall: string) => /* wgsl */ `${FINE_CELL_WGSL}fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
+  var hit = met;
+  for (var tries = 0u; tries < FINE_TRIES; tries++) {
+    if ((wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
+    let f = finer(ro, rd, hit);
+    if (f.kind != 0u) { hit.t = f.t; hit.kind = f.kind; hit.n = f.n; hit.out = f.out; break; }
+    let leave = f.leave;
+    hit = ${marchCall};
+    if (hit.t >= 0.0 && hit.t <= leave + 0.5 / g.level[hit.level].scale && dot(hit.n, hit.n) < 0.5) { hit.n = f.side; }
+    if ((hit.kind & 64u) == 0u) { break; }
+  }
+  return hit;
+}
+`
 /** Fine-cell (4x4x4 / 8x8x8 sub-cell) traversal WGSL shared between primary trace, sun maps, and shadow/reflection trace. */
 export const fineCellWgsl = (tries: number) => ({
   FINER: /* wgsl */ `
@@ -463,18 +478,10 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
 }
 `,
   FINE: FINE_CELL_WGSL,
-  REFINE: /* wgsl */ `${FINE_CELL_WGSL}fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
-  var hit = met;
-  for (var tries = 0u; tries < FINE_TRIES; tries++) {
-    if ((wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
-    let f = finer(ro, rd, hit);
-    if (f.kind != 0u) { hit.t = f.t; hit.kind = f.kind; hit.n = f.n; hit.out = f.out; break; }
-    let leave = f.leave;
-    hit = march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed);
-    if (hit.t >= 0.0 && hit.t <= leave + 0.5 / g.level[hit.level].scale && dot(hit.n, hit.n) < 0.5) { hit.n = f.side; }
-    if ((hit.kind & 64u) == 0u) { break; }
-  }
-  return hit;
-}
-`,
+  REFINE: refineWgsl('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)'),
+  /**
+   * `REFINE` stepping on with another trace's own march, called as `marcher(ro, rd, leave, hit.level, most, wide,
+   * spread, rough, eyed)` (the shade and reflection traces' marches, which take no `false`).
+   */
+  refineVia: (marcher: string) => refineWgsl(`${marcher}(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)`),
 })

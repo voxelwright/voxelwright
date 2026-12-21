@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors } from '../page/summon.ts'
 
@@ -121,19 +121,17 @@ export function planShipValet({ add = [], mesh = [], cell = [], missingMeshIds =
   }
 }
 
-function readMeshFleetIds() {
-  const text = readFileSync(join(repo, 'engine/page/valet-models.ts'), 'utf8')
-  const match = text.match(/export const meshFleet[^=]*=\s*(\[[^\]]*\])/)
-  return match ? JSON.parse(match[1]) : []
+/**
+ * The Valet's fleet as `engine/page/valet-models.ts` holds it now. `valet-fleet.mjs` rewrites that file in a child
+ * process, so it is imported fresh (a query string makes a new module) rather than read once at start-up.
+ */
+async function readValetModels() {
+  const m = await import(`${pathToFileURL(join(repo, 'engine/page/valet-models.ts')).href}?at=${Date.now()}`)
+  if (!Array.isArray(m.meshFleet) || !m.fleetModels || typeof m.fleetModels !== 'object') throw new Error('engine/page/valet-models.ts exports no meshFleet array or fleetModels table')
+  return { allModels: Object.keys(m.fleetModels), mesh: [...m.meshFleet] }
 }
 
-function readFleetIds() {
-  const text = readFileSync(join(repo, 'engine/page/valet-models.ts'), 'utf8')
-  const match = text.match(/export const fleetModels\s*=\s*(\{[\s\S]*?\})\s*as const/)
-  return match ? Object.keys(JSON.parse(match[1])) : []
-}
-
-function main(argv) {
+async function main(argv) {
   const arg = (name) => { const at = argv.indexOf(`--${name}`); return at >= 0 ? argv[at + 1] : undefined }
   const add = (arg('add') ?? '').split(',').filter(Boolean)
   const garage = resolve(arg('garage') ?? join(DEFAULT_DATA, 'garage'))
@@ -178,8 +176,7 @@ function main(argv) {
       ...huskDirs.flatMap((d) => ['--husk-dir', d]),
       ...sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
     ], { stdio: 'inherit' })
-    const allModels = readFleetIds()
-    const mesh = readMeshFleetIds()
+    const { allModels, mesh } = await readValetModels()
     const cell = allModels.filter((id) => !mesh.includes(id))
     const missing = findMissingValetPortraits({
       models: allModels,
@@ -221,4 +218,4 @@ function main(argv) {
   console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, services/deploy/data.json, games/voxels-world/places/sf/intro/chase-route.ts, and engine/page/valet/ together`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2))

@@ -282,9 +282,15 @@ function assemble(folder, entries, headers, world) {
     }
     const shellVersion = shellHash.digest('hex').slice(0, 12)
     const precacheUrls = ['/', ...precachePaths.map((p) => `/${p}`)]
-    const swSource = readFileSync(join(here, 'sw.js'), 'utf8')
-      .replace("/*SHELL_VERSION*/'dev'", JSON.stringify(shellVersion))
-      .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precacheUrls))
+    // Each placeholder must be there exactly once: a missed one would ship the dev defaults and never refresh the shell.
+    const fill = (text, placeholder, value) => {
+      const parts = text.split(placeholder)
+      if (parts.length !== 2) fail(`sw.js has ${parts.length - 1} copies of ${placeholder}, expected exactly 1`)
+      return parts.join(value)
+    }
+    let swSource = readFileSync(join(here, 'sw.js'), 'utf8')
+    swSource = fill(swSource, "/*SHELL_VERSION*/'dev'", JSON.stringify(shellVersion))
+    swSource = fill(swSource, "/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)
 
     const security = Object.entries(securityHeaders([...hashes].sort())).map(([name, value]) => `  ${name}: ${value}`)

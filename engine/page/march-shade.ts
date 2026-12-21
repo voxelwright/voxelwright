@@ -108,7 +108,7 @@ var<private> probeRoughVal: f32 = 0.5;
 ` : ''}
 ${CLUSTER_LIGHTS_WGSL}
 ${clusterLightsBindings(2, 0)}
-${CLUSTER_GOBO_WGSL.replace(/\bmeta\b/g, 'goboMeta')}
+${CLUSTER_GOBO_WGSL}
 ${clusterGoboBindings(2, 4)}
 ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
