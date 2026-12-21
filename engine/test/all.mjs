@@ -408,6 +408,8 @@ let checks = [
   ['vehicle-damage-crumple-gpu', 'node', ['test/vehicle-damage-crumple.mjs', '--gpu'], true, here, { noCore: true }],
   ['vehicle-damage-glass', 'node', ['test/vehicle-damage-glass.mjs'], false, here, { noCore: true }],
   ['vehicle-damage-glass-gpu', 'node', ['test/vehicle-damage-glass.mjs', '--gpu'], true, here, { noCore: true }],
+  ['vehicle-bullet-glass', 'node', ['../kits/test/vehicle-bullet-glass.mjs'], false, here, { noCore: true }],
+  ['vehicle-bullet-glass-gpu', 'node', ['../kits/test/vehicle-bullet-glass.mjs', '--gpu'], true, here, { noCore: true }],
   ['vehicle-damage-tires', 'node', ['test/vehicle-damage-tires.mjs'], false, here],
   ['vehicle-pbr-lights', 'node', ['test/vehicle-pbr-lights.mjs'], false, here, { noCore: true }],
   ['vehicle-pbr-glass', 'node', ['test/vehicle-pbr-glass.mjs'], false, here, { noCore: true }],

@@ -357,6 +357,7 @@ export function sculptedVisiblePartRanges(
 }
 
 const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+const bulletGlassScratch: [number, number, number] = [0, 0, 0]
 const cornerDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
 const lampDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
 const deformListScratch: Partial<DeformDamageLike>[] = []
@@ -434,7 +435,10 @@ const wheelBoneStateScratch: {
 }
 
 function mergeOneDeformIntoScratch(
-  deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined,
+  deform: (Partial<DeformDamageLike> & {
+    readonly glassCrack?: ArrayLike<number>
+    readonly bulletGlassHits?: readonly { readonly zone: number; readonly paneUv: readonly [number, number] }[]
+  }) | null | undefined,
   mask: number,
 ): number {
   if (!deform) return mask
@@ -447,6 +451,25 @@ function mergeOneDeformIntoScratch(
         glassCrackScratch[z] = v
         mask |= 1
       }
+    }
+  }
+  const bh = deform.bulletGlassHits
+  if (bh && bh.length > 0) {
+    let frontCount = 0
+    let lastU = 0
+    let lastV = 0
+    for (let i = 0; i < bh.length; i++) {
+      if (bh[i].zone === 0) {
+        frontCount++
+        lastU = bh[i].paneUv[0]
+        lastV = bh[i].paneUv[1]
+      }
+    }
+    if (frontCount > bulletGlassScratch[2]) {
+      bulletGlassScratch[0] = lastU
+      bulletGlassScratch[1] = lastV
+      bulletGlassScratch[2] = frontCount
+      mask |= 8
     }
   }
   const cd = deform.cornerDamage
@@ -472,6 +495,9 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
   glassCrackScratch[1] = 0
   glassCrackScratch[2] = 0
   glassCrackScratch[3] = 0
+  bulletGlassScratch[0] = 0
+  bulletGlassScratch[1] = 0
+  bulletGlassScratch[2] = 0
   cornerDamageScratch[0] = 0
   cornerDamageScratch[1] = 0
   cornerDamageScratch[2] = 0
@@ -818,9 +844,11 @@ export function fillSculptedRig(
   out[offset + L.BULBS_OFFSET + 1] = car.lamps?.[0] ?? 0
   out[offset + L.BULBS_OFFSET + 2] = car.lamps?.[1] ?? 0
   writeVehicleSurface(out, offset + L.SURFACE_OFFSET, st?.surface, rain)
-  out[offset + L.DASH_OFFSET + 1] = 0
-  out[offset + L.DASH_OFFSET + 2] = 0
-  out[offset + L.DASH_OFFSET + 3] = 0
+  // Pack primary laminated windscreen bullet-hole hub `(paneU, paneV, hitCount)` into unused `dash.yzw`
+  // (preserving `dash.x = gear` and the frozen 936-float `SculptedPose` ABI, #2266).
+  out[offset + L.DASH_OFFSET + 1] = (deformBits & 8) !== 0 ? bulletGlassScratch[0] : 0
+  out[offset + L.DASH_OFFSET + 2] = (deformBits & 8) !== 0 ? bulletGlassScratch[1] : 0
+  out[offset + L.DASH_OFFSET + 3] = (deformBits & 8) !== 0 ? bulletGlassScratch[2] : 0
   writeSculptedPaintOverride(out, offset, damage?.paintOverride !== undefined ? damage.paintOverride : (car.paint ?? null))
 
   const glassCrack = damage?.glassCrack ?? ((deformBits & 1) !== 0 ? glassCrackScratch : undefined)

@@ -958,9 +958,17 @@ export function createTrafficReactive(tc: TrafficShared) {
     const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
     c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
 
+    const applyStreetHit = (thing: Thing) => {
+      if (weapon === 'rifle') {
+        const glassRes = tc.o.alive.hitGlass?.(thing, hitAt, norm, undefined, d) ?? null
+        if (glassRes) return
+      }
+      tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush)
+    }
+
     const th = vehicleThingOf(c.lifecycle)
     if (th?.alive) {
-      tc.o.alive.hit(th, hitAt, norm, hitSpeed, hitPush)
+      applyStreetHit(th)
       if (isHeavy) tc.o.alive.kick(th, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
       const inner = unwrapLifecycle(c.lifecycle)
       const prevCrashed = vehicleCrashedAtOf(c.lifecycle)
@@ -1000,14 +1008,14 @@ export function createTrafficReactive(tc: TrafficShared) {
           existing.push = [nx, Math.max(prev[1], pushUp), nz]
         }
         const prevThen = existing.then
-        existing.then = (thing: Thing) => { prevThen?.(thing); tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
+        existing.then = (thing: Thing) => { prevThen?.(thing); applyStreetHit(thing) }
       } else {
         const how: Waking = {
           inside: false,
           push: [px, pushUp, pz],
           asked: performance.now() / 1000,
           crashedAt: simTime,
-          then: (thing: Thing) => tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
+          then: (thing: Thing) => applyStreetHit(thing),
         }
         tc.pending.set(c, how)
         void tc.wake(c, how)

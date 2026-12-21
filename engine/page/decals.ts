@@ -478,25 +478,28 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dRough = mix(0.96, 0.65, rainWet * 0.55);
         washResist = 0.62;
       } else if (kind == 7u) {
-        // Material-aware metal bullet impact: punched steel core + glowing molten slag cooling over time (#1566).
+        // Material-aware metal bullet impact: crisp dark punched core + bright bare-metal torn ring + cooling slag (#1566, #2266).
         let r = length(vec2f(uCoord, vCoord));
         let ang = atan2(vCoord, uCoord);
         let dir2 = vec2f(cos(ang), sin(ang));
         let nSlag = decalFbm2(vec2f(uCoord, vCoord) * 6.5 + 1.7, seedU);
         // Periodic unit-circle noise eliminates any rectangular atan2 +-pi seam stubs.
         let splash = decalNoise2(dir2 * 3.8 + vec2f(r * 3.2, 1.9), seedU ^ 0x6f29u);
-        let rPert = r + (nSlag - 0.5) * 0.22 + (splash - 0.5) * 0.16;
-        let bore = 1.0 - smoothstep(0.12, 0.28 + aaBase, rPert);
-        let slagLip = smoothstep(0.14, 0.30, rPert) * (1.0 - smoothstep(0.36, 0.66, rPert));
-        let heatHalo = (1.0 - smoothstep(0.42, 0.96, rPert)) * (0.55 + 0.45 * nSlag);
-        let slagDrops = smoothstep(0.72, 0.90, splash) * smoothstep(0.28, 0.52, r) * (1.0 - smoothstep(0.62, 0.95, r));
-        let slagMask = clamp(slagLip * (0.60 + 0.50 * nSlag) + slagDrops * 0.68 + bore * 0.28, 0.0, 1.0);
-        // Heat-blued oxidized steel halo surrounding dark punched metal bore.
-        let blueTemper = vec3f(0.055, 0.068, 0.115);
-        let oxidized = mix(blueTemper, vec3f(0.016, 0.018, 0.024), clamp(bore + slagLip * 0.5, 0.0, 1.0));
-        dCol = markWetDarken(oxidized, rainWet, 0.25);
-        dAlpha = clamp(bore * 0.96 + slagLip * 0.88 + heatHalo * 0.52 + slagDrops * 0.65, 0.0, 0.96);
-        dRough = mix(0.44, 0.22, clamp(slagLip + rainWet * 0.4, 0.0, 1.0));
+        let rPert = r + (nSlag - 0.5) * 0.16 + (splash - 0.5) * 0.12;
+        let bore = 1.0 - smoothstep(0.14, 0.25 + aaBase, rPert);
+        let bareMetalRing = smoothstep(0.18, 0.28, rPert) * (1.0 - smoothstep(0.38, 0.56 + aaBase, rPert));
+        let heatHalo = smoothstep(0.42, 0.58, rPert) * (1.0 - smoothstep(0.56, 0.92, rPert)) * (0.45 + 0.55 * nSlag);
+        let slagDrops = smoothstep(0.74, 0.92, splash) * smoothstep(0.30, 0.52, r) * (1.0 - smoothstep(0.62, 0.94, r));
+        let slagMask = clamp(bareMetalRing * (0.65 + 0.45 * nSlag) + slagDrops * 0.68 + bore * 0.25, 0.0, 1.0);
+        // Crisp dark punched cavity ringed by bright bare-metal sheared steel collar and subtle scorched paint rim.
+        let darkCore = vec3f(0.010, 0.011, 0.014);
+        let bareSteel = vec3f(0.58, 0.62, 0.66) * (0.84 + 0.28 * nSlag);
+        let scorchRim = vec3f(0.055, 0.062, 0.080);
+        var metalCol = mix(scorchRim, bareSteel, clamp(bareMetalRing * 1.15, 0.0, 1.0));
+        metalCol = mix(metalCol, darkCore, bore);
+        dCol = markWetDarken(metalCol, rainWet, 0.18);
+        dAlpha = clamp(bore * 0.98 + bareMetalRing * 0.92 + heatHalo * 0.44 + slagDrops * 0.58, 0.0, 0.98);
+        dRough = mix(0.42, 0.20, clamp(bareMetalRing + rainWet * 0.35, 0.0, 1.0));
         washResist = 0.84;
         if (glow > 0.002) {
           let localHeat = glow * slagMask * (1.0 - rainWet * 0.45);

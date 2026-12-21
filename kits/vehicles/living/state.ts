@@ -406,6 +406,20 @@ export interface LivingShared {
   breakWindow: (thing: Thing, broke: Broke) => void
   breakOwedWindow: () => void
   applyDent: (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => void
+  applyBulletGlass: (
+    thing: Thing,
+    hitAt: readonly [number, number, number],
+    worldNormal?: readonly [number, number, number],
+    rayOrigin?: readonly [number, number, number],
+    rayDir?: readonly [number, number, number],
+  ) => {
+    readonly paneId: number
+    readonly glassType: 'laminated' | 'tempered'
+    readonly shattered: boolean
+    readonly crackWebCount: number
+    readonly hitWorld: readonly [number, number, number]
+    readonly normalWorld: readonly [number, number, number]
+  } | null
   dent: (thing: Thing, s: Struck, pose: Placed | undefined) => void
   panelHeatAt: (thing: Thing, at: readonly [number, number, number]) => PanelCrumbHeat | undefined
   setLamps: (thing: Thing | null, lamps?: [number, number, number, number]) => void

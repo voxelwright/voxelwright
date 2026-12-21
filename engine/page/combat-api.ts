@@ -117,6 +117,12 @@ export interface CombatToolCallbacks {
    * a rubber tire annulus (suppressing metallic ricochet & triggering air-escape hiss SFX + dust puff).
    */
   probeVehicleTire?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly puffDir: Vec3; readonly footIndex: number } | null
+  /**
+   * Optional vehicle glass-pane probe called when a firearm ray hits a vehicle (`bodyId` or `car`, #2266).
+   * Return the struck pane hit when the bullet hits a mounted, unshattered glass pane (shattering tempered
+   * side/rear panes via #2186 or opening a laminated windscreen hole + crack web, suppressing steel sparks).
+   */
+  probeVehicleGlass?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly normalWorld: Vec3; readonly glassType: 'laminated' | 'tempered'; readonly shattered: boolean } | null
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
   /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */

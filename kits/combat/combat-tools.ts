@@ -1332,7 +1332,10 @@ export async function createCombatTools(
     const tireHit = !flesh && (muzzleHit.bodyId || muzzleHit.car)
       ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null)
       : null
-    const hard = !tireHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
+    const glassHit = !flesh && !tireHit && (muzzleHit.bodyId || muzzleHit.car)
+      ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null)
+      : null
+    const hard = !tireHit && !glassHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
     const bits = spec.impactCaliber >= 2 ? 16 : 10
     if (flesh) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [0.36, 0.035, 0.06], 36, 'flesh')
@@ -1341,16 +1344,21 @@ export async function createCombatTools(
       sparksOf(tireHit.hitWorld, tireHit.puffDir, bits + 4, [0.76, 0.75, 0.72], 42, 'dust')
       cb.emitImpactDust?.(tireHit.hitWorld, tireHit.puffDir, MAT.ASPHALT, spec.impactCaliber)
       audio?.tireDeflate?.({ at: tireHit.hitWorld, force: 0.88 })
+    } else if (glassHit) {
+      // Crisp glass-crystal spray on laminated puncture or tempered shatter (no steel sparks or ricochet).
+      sparksOf(glassHit.hitWorld, glassHit.normalWorld, glassHit.shattered ? bits + 6 : bits, [0.86, 0.93, 0.98], glassHit.shattered ? 44 : 30, 'dust')
+      cb.emitImpactDust?.(glassHit.hitWorld, glassHit.normalWorld, MAT.GLASS, spec.impactCaliber)
+      audio?.bulletImpact?.('glass', { at: glassHit.hitWorld, dist: muzzleHit.dist, caliber: spec.impactCaliber })
     } else if (hard) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [1, 0.75, 0.4], 50)
     } else {
       const dust: V3 = muzzleHit.material === MAT.BRICK ? [0.60, 0.29, 0.18] : [0.58, 0.51, 0.42]
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, dust, 28, 'dust')
     }
-    if (!flesh && !tireHit) {
+    if (!flesh && !tireHit && !glassHit) {
       cb.emitImpactDust?.(muzzleHit.pos, muzzleHit.normal, muzzleHit.material, spec.impactCaliber)
     }
-    if (!tireHit) {
+    if (!tireHit && !glassHit) {
       audio?.bulletImpact?.(
         muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
         { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },

@@ -520,6 +520,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     getPlayedHud()?.flashHitmarker(headshot)
   }
   const livingLaserAt = new WeakMap<Thing, number>()
+  let lastBulletGlassHit: RayHit | null = null
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
     const streetLife = getStreetLife()
     const policeFeat = getPoliceFeat()
@@ -536,6 +537,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (!hit.bodyId) return false
     const th = alive.things.find((t) => t.id === hit.bodyId)
     if (!th || (th.controls ?? 'drive') !== 'drive') return false
+    if (weapon === 'rifle' && hit === lastBulletGlassHit) {
+      lastBulletGlassHit = null
+      triggerHitmarker(false)
+      return true
+    }
     if (weapon === 'laser') {
       const tNow = simClock.nowMs()
       if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return true
@@ -1102,6 +1108,15 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         mover.postMessage({ punctureTire: { id: hit.bodyId, wheel: tireHit.footIndex } } satisfies Ask)
         wakeBodies()
         return tireHit
+      },
+      probeVehicleGlass: (hit, origin, dir) => {
+        if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
+        const th = alive.things.find((t) => t.id === hit.bodyId)
+        if (!th || (th.controls ?? 'drive') !== 'drive') return null
+        const glassHit = alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null
+        if (!glassHit) return null
+        lastBulletGlassHit = hit
+        return glassHit
       },
       raycast: rayHit,
       firearmRaycast,

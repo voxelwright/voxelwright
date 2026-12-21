@@ -66,6 +66,18 @@ export const CRASH_MAX_IMPACTS = 1024
 /** One tyre's envelope in the struck mesh's fine cells: a cylinder round its axle (`axis` 0, 1 or 2), clearance included. */
 export interface CrashWheel { readonly center: DeformVec3; readonly radius: number; readonly halfWidth: number; readonly axis: 0 | 1 | 2 }
 
+/** One localized bullet impact recorded on a laminated vehicle glass pane (#2266). */
+export interface BulletGlassHitRecord {
+  /** Semantic sculpted pane ID (`SCULPTED_PANE_ID.WINDSHIELD`, etc.). */
+  readonly paneId: number
+  /** Durable glass zone (`0: front, 1: rear, 2: left, 3: right`). */
+  readonly zone: 0 | 1 | 2 | 3
+  /** Pane-aligned 2D crack-web coordinate `(u, v)` in fine cells (matches `vehicleDamageGlassCrack` `p2`). */
+  readonly paneUv: readonly [number, number]
+  /** Local impact position in authored GLB meters (`+x` forward, `+y` up, `+z` right). */
+  readonly localMeters: readonly [number, number, number]
+}
+
 export interface DeformState {
   /** Changes on impact, reframe, or repair so attached effects and GPU grids know when to rebuild. */
   revision: number
@@ -77,6 +89,8 @@ export interface DeformState {
   hoodDamage: number
   /** Front, rear, left, right (relative to motor.front). */
   readonly glassCrack: Float64Array
+  /** Localized bullet hits on laminated vehicle glass panes (crack-web hubs; cleared on repair, #2266). */
+  bulletGlassHits?: BulletGlassHitRecord[]
   /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
   readonly cornerDamage: Float32Array
   scuff: number
@@ -173,6 +187,16 @@ export class VehicleDeformation {
     if (s) shown.delete(s)
     this.vehicles.delete(id)
   }
+  /** Ensures a vehicle has a `DeformState` allocated (e.g. for bullet glass hits that do not dent steel body panels, #2266). */
+  ensureVehicle(id: number, front: 0 | 1 | 2 | 3 = 0): DeformState {
+    let s = this.vehicles.get(id)
+    if (!s) {
+      s = fresh()
+      s.front = front
+      this.vehicles.set(id, s)
+    }
+    return s
+  }
   repairVehicle(id: number): void {
     const s = this.vehicles.get(id)
     if (!s) return
@@ -184,6 +208,7 @@ export class VehicleDeformation {
     s.hoodDamage = 0
     s.scuff = 0
     s.glassCrack.fill(0)
+    if (s.bulletGlassHits) s.bulletGlassHits.length = 0
     s.cornerDamage.fill(0)
     s.cabin.fill(0)
     shown.delete(s)

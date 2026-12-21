@@ -150,7 +150,7 @@ export function living(o: LivingOptions): Living {
     cut: () => {}, partAt: () => [0, 0, 0], crashWheels: () => [],
     paneJob: () => ({ steps: null, found: null }), panesNow: () => null, tendPanes: () => {},
     replayDents: () => 0, breakWindow: () => {}, breakOwedWindow: () => {},
-    applyDent: () => {}, dent: () => {}, panelHeatAt: () => undefined,
+    applyDent: () => {}, applyBulletGlass: () => null, dent: () => {}, panelHeatAt: () => undefined,
     setLamps: () => {}, headlightLevel: () => 1, cycleLights: () => {},
     follow: () => {}, fetchKinds: async () => null, keep: async () => null,
     offered: () => false, eyeOf: () => [0, 0, 0], view: () => {}, nextView: () => {},

@@ -333,8 +333,10 @@ fn sculptedNormal(in: SculptedV, front: bool, m: SculptedMaterial, fw: f32) -> v
   let paintSlope = vehiclePbrPaintNormalSlope(panel, fw, m, motion);
   let weatherSlope = vehiclePbrWeatherNormalSlope(panel, fw, m, motion, dot(n, viewDir));
   let crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+  let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
   if ((m.flags.x > 0.0 || m.optics.y > 0.0) && fw < 0.5 && m.flags.y < 0.5) {
-    let slope = paintSlope + weatherSlope + select(vec2f(0.0), crackMod.normalSlope, m.optics.y > 0.0);
+    let glassSlope = clamp(crackMod.normalSlope + bulletHoleMod.normalSlope, vec2f(-0.55), vec2f(0.55));
+    let slope = paintSlope + weatherSlope + select(vec2f(0.0), glassSlope, m.optics.y > 0.0);
     n = panelTilt(n, localN, pose, slope);
   }
   return n;
