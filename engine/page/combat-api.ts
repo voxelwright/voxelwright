@@ -232,7 +232,7 @@ export interface CombatTools {
   /** Enables or disables WCAG-safe reduced-flash mode (disables muzzle bounce lights & damps flash spikes). */
   setReducedFlash(on: boolean): void
   readonly reducedFlash: boolean
-  /** Zero-GC snapshot of barrel heat, tracer heat wakes, and projected reticle target for `combat-optics.ts` (#1566). */
+  /** Zero-GC snapshot of barrel heat, tracer heat wakes, and the aim hit (ADS focus) for `combat-optics.ts` (#1566). */
   opticsFeed(eye: Vec3, forward: Vec3): CombatOpticsFeed
   /** Live weapon action snapshot for animating a third-person character (`peekDt` previews the upcoming step). */
   action(peekDt?: number): WeaponAction
