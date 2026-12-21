@@ -3,7 +3,7 @@ import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
 import type { Footprint } from "../../../engine/page/hud-enter.ts"
 import type { CoarseOccupancyGrid, VehicleHero, HeroOwnership, HeroSubMeshDescriptor, WornHero } from "../../../engine/page/hero-vehicle.ts"
 import type { cockpit } from "../../../engine/page/cockpit.ts"
-import type { VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
+import type { BulletGlassEvent, VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
 import type { HeroPlane, HeroSkin } from "../../../engine/page/hero-vehicle.ts"
 import type { CrashWheel, DeformState, VehicleDeformation } from "../../../engine/page/crash-field.ts"
 import type { DriveCamMode, createDriveCam } from "../drive-cam.ts"
@@ -406,6 +406,7 @@ export interface LivingShared {
   breakWindow: (thing: Thing, broke: Broke) => void
   breakOwedWindow: () => void
   applyDent: (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => void
+  sendBulletGlass: (thing: Thing, event: BulletGlassEvent) => void
   applyBulletGlass: (
     thing: Thing,
     hitAt: readonly [number, number, number],

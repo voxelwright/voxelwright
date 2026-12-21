@@ -7,7 +7,7 @@ import {
   SCULPTED_GLASS_SHATTER_THRESHOLD,
   shatteredGlassMaskFromCracks,
 } from "../../../engine/page/vehicle-damage-map.ts"
-import { evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import { evaluateVehicleGlassDamage, restoreVehicleBulletGlass } from "../../../engine/page/vehicle-damage-glass.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, pushCrashImpact, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
 import type { SkinClip } from "../../../engine/page/told.ts"
@@ -396,6 +396,11 @@ export function createLivingSkin(ls: LivingShared) {
   const chassisOf = (thing: Thing) => (thing === ls.riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
+    const glass = ls.dents.get(dentId(thing, 0))
+    if (ls.o.world && thing.ref && (thing.durableDamage?.bulletGlass || glass?.shatteredPanes || glass?.bulletGlassHits?.length)) {
+      ls.sendBulletGlass(thing, 'repair')
+      return
+    }
     const { feet, steer, upright } = thing.motor
     if (!ls.o.world && feet.length > 0 && !(steer === 0 && upright > 0)) {
       ls.o.send(wear === undefined ? { repair: thing.id } : { repair: thing.id, wear: { id: thing.id, wear } })
@@ -706,6 +711,7 @@ export function createLivingSkin(ls: LivingShared) {
       && snap.planes.length === 0
       && !(snap.cuts?.length)
       && snap.charred <= 0
+      && !snap.bulletGlass
       && snap.glassCrack.every((g) => g <= 0)
       && !(snap.detached_panels)
       && !(snap.detached_wheels)
@@ -751,7 +757,12 @@ export function createLivingSkin(ls: LivingShared) {
     // Sync durable `glassCrack`: heal zones explicitly lowered between server revisions, otherwise enforce durable floor.
     {
       const target = primaryWorn?.piece ?? ls.o.piece(thing.id)
-      const state = ls.dents.get(dentId(thing, 0))
+      const state = snap.bulletGlass
+        ? ls.dents.ensureVehicle(dentId(thing, 0), (thing.motor.front & 3) as VehicleFront)
+        : ls.dents.get(dentId(thing, 0))
+      if (state && (snap.bulletGlass || prevSnap?.bulletGlass)) {
+        restoreVehicleBulletGlass(state, snap.bulletGlass, snap.glassCrack[0])
+      }
       let healedZones = 0
       for (let z = 0; z < 4; z++) {
         if (prevSnap && snap.glassCrack[z] < prevSnap.glassCrack[z] - 1e-6) healedZones |= 1 << z
