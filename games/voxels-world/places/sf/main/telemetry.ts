@@ -37,6 +37,7 @@ import type { World } from '../../../../../engine/page/world.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'
 
 import type { CompatHarness } from './compat-global.ts'
+import { coreDroppedWithin } from './core-dropped.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -233,6 +234,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
         const mapSys = deps.getMapSys()
         // 0 is every refresh: no target is given, and the recorder judges against 60.
         const rate = enginePacing()?.perf?.rate
+        const dropped = coreDroppedWithin(Math.min(Math.max(p.frameMs, 100), 1000))
+        const droppedPart = dropped > 0 ? { droppedSeconds: dropped } : {}
         return {
           frameMs: p.frameMs,
           gpuMs: p.gpuMs,
@@ -250,6 +253,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
           mapOpen: !!mapSys?.opaque,
           firstStill: firstStill(),
           asleepUnsupported: p.asleepUnsupported,
+          ...droppedPart,
         }
       },
       settings: () => ({

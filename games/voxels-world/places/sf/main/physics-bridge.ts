@@ -38,6 +38,7 @@ import {
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
+import { noteCoreDropped } from './core-dropped.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
 import {
   auditInvisibleHits,
@@ -977,6 +978,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && answer.step) moverLosses = 0
       if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
       if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
+      if (!far) noteCoreDropped(answer.droppedSeconds)
       const told = readInto(answer.words, moverTold)
       const rideBefore = alive.riding
       const driver = step ? stepRide : rideBefore

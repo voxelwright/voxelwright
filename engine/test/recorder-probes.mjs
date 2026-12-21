@@ -1266,6 +1266,28 @@ test('release_gone probe cools down after same-pin or failed answers and detects
   recErr.dispose()
 })
 
+test('a mover answer\'s core-dropped seconds reach the next frame_stall even when the page cap did not trigger (#2268)', async () => {
+  const { noteCoreDropped, coreDroppedWithin, resetCoreDropped } = await import('../../games/voxels-world/places/sf/main/core-dropped.ts')
+  resetCoreDropped()
+  const env = makeDeps()
+  const basePerf = env.deps.perf
+  const clock = 50_000
+  env.deps.perf = () => { const d = coreDroppedWithin(250, clock); return { ...basePerf(), ...(d > 0 ? { droppedSeconds: d } : {}) } }
+  const rec = createRecorder(env.deps)
+  // The step answer says the core dropped 0.05 s (STEPS cap with many bodies awake); the page's own 0.1 s cap did not (dt 0.2 == gap).
+  noteCoreDropped(undefined, clock - 100)
+  noteCoreDropped(0, clock - 100)
+  noteCoreDropped(0.05, clock - 100)
+  rec.frame(0.2, 200, 10_000)
+  const stalls = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(stalls.length, 1)
+  assert.ok(stalls[0].detail.dropped_seconds >= 0.05, `dropped_seconds ${stalls[0].detail.dropped_seconds} carries the core's 0.05 s`)
+  // A drop from long before the frame is not blamed on it.
+  assert.equal(coreDroppedWithin(250, clock + 5000), 0)
+  rec.dispose()
+  resetCoreDropped()
+})
+
 test('frame_stall records dropped_seconds when world_dt is capped (#2268)', () => {
   let perfDropped
   const env = makeDeps()
