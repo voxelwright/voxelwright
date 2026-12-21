@@ -181,7 +181,7 @@ def run(config, out):
         if start == stop or start*stop > 0:
             raise ValueError(f"{key} must sweep through the installed pose")
         sweep = dict(axis=spec["axis"], degrees=spec["degrees"], samples=spec["samples"], pivot=location)
-        pair = dict(a=moving, b=sorted(set(fixed)), clearance_m=spec["clearance_m"])
+        pair = dict(a=moving, b=sorted(set(fixed)), clearance_m=spec["clearance_m"], near_m=spec["clearance_m"])
         pairs.append(dict(pair, sweep=sweep))
         if start and stop:
             pairs.append(pair)  # Even sample counts can skip zero.
@@ -218,6 +218,8 @@ def run(config, out):
     report = fit.run(dict(pairs=pairs), out)
     issues.extend(report["issues"])
     result["measurements"] = report["measurements"]
+    result["summary"] = report["summary"]
+    result["stats"] = report["stats"]
     return result
 
 

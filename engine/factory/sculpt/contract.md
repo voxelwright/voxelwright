@@ -60,7 +60,12 @@ A missing pattern blocks the dependent checks. A malformed plan stops the run.
 * List every moving door part together. Each door sweeps against the body
   and every other closed door. Each wheel sweeps against its arch. Include
   zero in every angle range. Choose the world axis and sample count for
-  steering or roll. Read [fit](fit.md) for measurement rows, limitations
+  steering or roll. Contract motion checks run `fit` in `near_m = clearance_m`
+  range-query mode: `measurements` contains exact rows only for pairs within
+  the clearance (contacts and gap violations), `summary` reports every sampled
+  pose (`checked`, `near`, and `min_distance_m` or `beyond_m`), and `stats`
+  reports `grid_builds`, `rows_checked`, `aabb_survivors`, `candidate_pairs`,
+  and `fallback_queries`. Read [fit](fit.md) for measurement rows, limitations
   between samples and separate suspension translation checks.
 
 Run `blender -b -t 2 --factory-startup --python-exit-code 1 -P engine/factory/sculpt/test_contract.py`.
