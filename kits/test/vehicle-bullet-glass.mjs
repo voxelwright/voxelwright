@@ -682,7 +682,7 @@ const GPU_IMPORTS = [
 const HOLE_CALL = 'let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);'
 const HOLE_OFF = 'let bulletHoleMod = VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0));'
 const GPU_SIZE = 256
-const GPU_FIXED_CRACK = 0.3 // crash severity in the front zone, the same in every frame
+const GPU_FIXED_CRACK = 0 // crash severity in the front zone, the same (none) in every frame: only the bullet term differs
 const GPU_HALF_WIDTH_CELLS = 2.5 // ortho half-width: a 0.47-fine-unit bore is ~6 px in radius at 256 px
 {
   for (const [path, names] of GPU_IMPORTS) {
