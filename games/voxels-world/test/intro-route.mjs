@@ -275,7 +275,9 @@ if (existsSync(wasm)) {
     // 3.5% and 3.2% and a crest of 3.8% (4,119 to 4,209 m) and a crest of 3% (4,866 m); on 101 a crest of 3.7% and
     // a dip of 3% (9,444 to 9,469 m) and a crest of 3.3% before Paul Avenue (11,052 m).
     // Any left is listed by kind and the nearest 50 m, so a fix takes its line out and a new one fails here.
-    const KINKS_LEFT = []
+    // Two crests read only with the pinned L0 tiles loaded (the ramp-in yield runs): on main's bridges.bin as well
+    // (#2315). Without the tiles, as in CI where they are not staged, the list is empty and they are not read.
+    const KINKS_LEFT = existsSync(l0) ? ['CREST near 11050 m', 'CREST near 12550 m'] : []
     const runs = stretches(deckHumps(route, deckAt, 0, route.metres, { m: KINK_M, grade: KINK_GRADE }).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
     const found = runs.map((f) => `${f.kind} near ${Math.round(f.from / 50) * 50} m`)
     assert.deepEqual(found.filter((k) => !KINKS_LEFT.includes(k)), [], `a kink not listed: ${runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% at ${f.lat} m`).join('; ')}`)

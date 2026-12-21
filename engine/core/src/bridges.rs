@@ -57,14 +57,14 @@ const YIELD_BLEND: f32 = 40.0;
 const YIELD_LOW4: f32 = 100.0;
 const YIELD_REACH4: f32 = 180.0;
 /// How far (cells, 2.4 m) to each side of a column the yield reads the ground to see whether it is an approach road's
-/// grade. So wide a baseline spans a kerb's single step (it reads as a gentle grade) and changes little from one column
-/// to the next, so how much say the ground has (`YIELD_GRADE_*`) cannot jump between neighbours.
+/// grade: a central difference over 4.8 m spans a kerb's single step (it reads as a gentle grade) and changes little
+/// from one column to the next, so how much say the ground has cannot jump between neighbours.
 const YIELD_STENCIL: i32 = 24;
-/// The ground's grade (quarter cells per cell, the steeper axis) up to which a tail gives way to it in full (0.5: 20%,
-/// steeper than any approach road's grade and bank), fading to not at all at 1.5 (60%). Steep terrain under a tail is
-/// not a road it lands on (#2265).
-const YIELD_GRADE_ON4: f32 = 0.5;
-const YIELD_GRADE_OFF4: f32 = 1.5;
+/// The ground's grade (quarter cells per cell, the steeper axis) up to which a tail gives way to it in full (1.0: 25%,
+/// steeper than any approach road's grade and bank), fading to not at all at 2.0 (50%). Past it the ground is a bank,
+/// not the road the tail lands on (#2265), and the deck keeps its surveyed height.
+const YIELD_GRADE_ON4: f32 = 1.0;
+const YIELD_GRADE_OFF4: f32 = 2.0;
 
 #[derive(Clone, Copy)]
 struct BridgeVert {
@@ -311,15 +311,15 @@ impl ColumnBridges {
     /// fades in over `YIELD_BLEND` from where the tail begins) and by how near it is (all of it up to 2.5 m over,
     /// shrinking to none at 4.5 m: a deck over another road at a real clearance keeps it). Only an approach road's
     /// continuous grade has that say: the ground is read `YIELD_STENCIL` cells to each side, and where it climbs
-    /// steeper than `YIELD_GRADE_ON4` (terrain, not a road) the yield fades out by `YIELD_GRADE_OFF4`, so a steep bank
+    /// steeper than `YIELD_GRADE_ON4` (a bank, not a road) the yield fades out by `YIELD_GRADE_OFF4`, so a steep bank
     /// under a tail does not step the deck. A deck below the ground is left alone.
     pub fn yield_to_ground(&mut self, x: i32, z: i32, surface4: impl Fn(i32, i32) -> i32) {
         if !self.any_yield() {
             return;
         }
         let here = surface4(x, z);
-        let grade = |dx: i32, dz: i32| (surface4(x + dx, z + dz) - surface4(x - dx, z - dz)).abs() as f32 / (2 * YIELD_STENCIL) as f32;
-        let steep = grade(YIELD_STENCIL, 0).max(grade(0, YIELD_STENCIL));
+        let grade = |dx: i32, dz: i32| (surface4(x + dx * YIELD_STENCIL, z + dz * YIELD_STENCIL) - surface4(x - dx * YIELD_STENCIL, z - dz * YIELD_STENCIL)).abs() as f32 / (2 * YIELD_STENCIL) as f32;
+        let steep = grade(1, 0).max(grade(0, 1));
         let road = ((YIELD_GRADE_OFF4 - steep) / (YIELD_GRADE_OFF4 - YIELD_GRADE_ON4)).clamp(0.0, 1.0);
         if road <= 0.0 {
             return;
