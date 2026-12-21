@@ -45,8 +45,14 @@ Have the reference team follow
   and height, kerb weight, and the wheelbase, track and tire size where published.
   Hub centres follow from those. Give no other number (owner, December 20, 2026):
   nothing measured from the old in-game car and no design target. Caliber Hawk,
-  Marconi 3 and Marconi Polygon were built to the old game car's envelope,
-  against their own reference sheets.
+  Marconi 3 and Marconi Polygon took theirs from the old game car. Against the
+  published figures, Marconi 3 was built 120 mm short and 57 mm tall, and
+  Marconi Polygon with a wheelbase 103 mm short. On Caliber Hawk the hubs sit
+  16 to 19 px off its own sheet and the roof 15 px low.
+  The game's needs are not dimensions of the car. Steering lock and suspension
+  travel come from the game's vehicle data and go in the wheel and fit-out
+  briefs, named as such. Hinges and seat points are designed by the fit-out and
+  cabin artists and recorded in their output files.
   What isn't published comes from the references, and the artist who settles it
   records it.
 - Copy the approved references, artwork and dimensions into `<run>/refs/`. Leave out
@@ -97,10 +103,12 @@ Before anything is fitted to the shell, render it from the cameras of the main
 reference views and have someone who built none of it list the faults at full
 size beside the references. Shape, proportions and lamps must read as the car.
 
-A shell that fails is not patched (owner, December 20, 2026). Build it again
-from scratch in a new session on the same brief, at a higher effort if the first
-was below persistent, and compare the two blind. After two failed builds, stop
-and check the reference pack and the figures before a third.
+A shell that fails gets no fault-list patch (owner, December 20, 2026). The
+lead's rule until a better one is measured: build it again from scratch in a new
+session on the same brief, at a higher effort if the first was below persistent,
+and compare the two blind. After two failed builds, stop and check the reference
+pack and the figures before a third. Whether a built car is better improved in
+place on a three-sentence prompt is being tested in #2229.
 
 One blind comparison stands behind this, on Jäger T-Pose at xhigh with the same
 references and figures, scored for likeness by a reviewer who built none of it.
@@ -114,8 +122,12 @@ These are single runs.
 
 The patch fixed the details on its list. It could not reach the faults in the
 body itself: the glasshouse, the rear haunch and the rear screen. The fresh
-build had those right and had rippled panels instead, which the first pass's
-fairness check had prevented. That check now runs in the fit-out.
+build had those right, and 7 is still short of the bar. Its panels were rippled:
+the fairness check found 223 wavy patches on each body side and 167 on each
+bonnet half, peaking near 6° against a 0.30° limit, where the first pass had
+passed at 0°. That check now runs in the fit-out. If smoothing inside the
+outline cannot pass it, the shape brief needs one line about clean panels, added
+by the owner.
 
 Choose each artist's effort on purpose, the exterior and cabin above all, and
 record it with the elapsed time, tokens and cost. The evidence is single runs.

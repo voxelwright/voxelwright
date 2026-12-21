@@ -262,8 +262,8 @@ check. Every pattern must match a mesh.
 ## Repair
 
 For fit and delivery faults only: a door that collides, a missing name, a failed check,
-a leak into the cabin. A fault in shape, proportion or lamps is never patched (owner,
-December 20, 2026). [Build the exterior again](../SKILL.md#the-shape-look) instead.
+a leak into the cabin. A fault in shape, proportion or lamps gets no fault list (owner,
+December 20, 2026). See [the shape look](../SKILL.md#the-shape-look).
 Launch in a new session. Give it nothing from the build session.
 
 > Fix these faults in the `<part>` and nothing else: `<numbered list, each with the part name,

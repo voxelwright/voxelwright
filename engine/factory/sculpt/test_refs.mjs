@@ -177,6 +177,13 @@ test('handoff fails until every recorded sheet-vs-dimensions conflict is resolve
     assert.throws(deliver, /published/)
     assert.ok(!existsSync(dest))
   }
+  // A car with no published figures hands off with none: the references govern.
+  edit(b => { b.dimensions = [] })
+  deliver()
+  assert.deepEqual(read('artist/brief.json').dimensions, [])
+  rmSync(dest, { recursive: true })
+  edit(b => { delete b.dimensions })
+  assert.throws(deliver, /Missing requirements or dimensions/)
   edit(b => { b.dimensions = [{ ...width, basis: 'published', source: 'fixture' }] })
   const refuses = (conflicts, message) => {
     edit(b => { b.conflicts = conflicts })

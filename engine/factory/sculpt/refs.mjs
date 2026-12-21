@@ -245,7 +245,7 @@ export function run(command, root, ...args) {
   check(command === 'handoff' && args.length >= 2, 'See refs.md for usage')
   const [destination, ...ids] = args
   const { identity, dimensions, requirements } = book
-  check(filled(requirements) && Array.isArray(dimensions) && dimensions.length &&
+  check(filled(requirements) && Array.isArray(dimensions) &&
     dimensions.every(d => filled(d.name) && Number.isFinite(d.mm)), 'Missing requirements or dimensions')
   // Only the maker's published figures reach an artist (#2229). Numbers measured from
   // the old in-game car or designed for it overrode the reference sheets on five cars.
