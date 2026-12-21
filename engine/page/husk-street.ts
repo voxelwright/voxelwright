@@ -130,7 +130,6 @@ interface ModelSlot {
   loaded: HuskLoaded | null
   lampAt: VehicleLampAt | null
   url: string | null
-  packVariant: HuskVariant
   gpuBytes: number
   readonly activeCars: HuskCarPose[]
   readonly planned: HuskPlanned[]
@@ -198,7 +197,6 @@ export function createHuskStreet(
       loaded: null,
       lampAt: null,
       url: null,
-      packVariant: variant,
       gpuBytes: 0,
       activeCars,
       planned,
@@ -570,7 +568,6 @@ export function createHuskStreet(
         slot.loaded = asset.loaded
         slot.lampAt = huskLampAt(asset.loaded.header.lamps)
         slot.url = asset.url
-        slot.packVariant = 'desktop'
         slot.gpuBytes = asset.allTiers.reduce((sum, t) => sum + loadedGpuBytes(t), 0)
         slot.shown.length = 0
         slot.activeCars.length = 0
@@ -581,7 +578,7 @@ export function createHuskStreet(
         return {
           name: modelName,
           url: asset.url,
-          variant: 'desktop',
+          variant,
           bytes: asset.bytes,
           gpuBytes: slot.gpuBytes,
           triangles,
@@ -796,7 +793,7 @@ export function createHuskStreet(
           levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => isLevelReady(m, l)),
           uploadError: err,
           gpuBytes: liveGpuBytes,
-          variant: m.packVariant,
+          variant,
           url: m.url,
         }
       }

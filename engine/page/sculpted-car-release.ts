@@ -2,9 +2,15 @@
 // Supports both 5-GLB release sets (`hi` + `lods[0..3]` on desktop) and two-file VLOD1 packages
 // (`_base.vlod` L1..L4 at boot + on-demand `_hi.glb` L0 on desktop, L1..L4 only on phone).
 import type { Local } from './local.ts'
-import { getSculptedCarManifest, hasSculptedCarManifest, sculptedCarsParam, type SculptedCarManifest } from './sculpted-car-manifest.ts'
+import { getSculptedCarManifest, sculptedCarsParam, type SculptedCarManifest, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
 export type ShippedSculpts = Local['sculpted']
+
+/** Activation and loading must agree when a release contains both formats. */
+export function streetSculptSource(car: ShippedSculptedPackage, variant: 'desktop' | 'phone') {
+  if (variant === 'desktop' && car.lods?.length === 4) return 'glb'
+  return car.format === 'vlod1' && car.base?.url ? 'vlod1' : null
+}
 
 export function streetSculptIds(
   query: Pick<URLSearchParams, 'get' | 'has'> | null,
@@ -23,13 +29,10 @@ export function streetSculptIds(
   }
   for (const s of shipped ?? []) {
     if (!s || !names.includes(s.id)) continue
-    const hasVlod = s.format === 'vlod1' && Boolean(s.base?.url)
-    const hasFullLods = s.lods?.length === 4
-    if (hasFullLods && variant !== 'phone' && hasSculptedCarManifest(s.id)) {
-      add(s.id)
-    } else if (hasVlod && !s.lods && getSculptedCarManifest(s.id)?.vlodStreetReady) {
-      add(s.id)
-    }
+    const manifest = getSculptedCarManifest(s.id)
+    if (!manifest) continue
+    const source = streetSculptSource(s, variant)
+    if (source === 'glb' || (source === 'vlod1' && manifest.vlodStreetReady)) add(s.id)
   }
   if (query?.has('sculptedCar')) {
     for (const id of sculptedCarsParam(query)) add(id)

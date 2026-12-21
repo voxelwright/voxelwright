@@ -28,11 +28,12 @@ import {
 import {
   activeSculptedCarIds,
   defaultSculptedCarManifest,
+  getSculptedCarManifest,
   resolveSculptedCarAssets,
   sculptedCarFit,
   VALOR_DUELIST_MANIFEST,
 } from '../page/sculpted-car-manifest.ts'
-import { streetSculptIds } from '../page/sculpted-car-release.ts'
+import { streetSculptIds, withReleaseAssets } from '../page/sculpted-car-release.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { createSculptedView } from '../page/sculpted-view.ts'
@@ -530,6 +531,16 @@ function makeMockGpuDevice() {
 }
 
 // ── 4. realm.sculpted auto-activation, streetSculptIds gating, huskStreetModels, and asset resolution ──
+const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'polygon', 'pious', 'caliber_hawk', 'jager_t_pose', 'suv']
+const phoneIds = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', 'jager_t_pose', 'suv']
+const fleet = allNames.map(id => {
+  const asset = suffix => ({ url: '/sf/sculpted/' + id + suffix, sha256: sha256Hex(id + suffix) })
+  const pkg = { id, format: 'vlod1', base: asset('_base.vlod'), hi: asset('_hi.glb') }
+  if (['pious', 'jager_t_pose', 'suv'].includes(id)) {
+    pkg.lods = ['_traffic.glb', '_L2.glb', '_L3.glb', '_L4.glb'].map(asset)
+  }
+  return pkg
+})
 {
   const shipped = [{
     id: 'valor_duelist',
@@ -539,46 +550,37 @@ function makeMockGpuDevice() {
     understructure: { url: 'sculpted/valor_duelist_understructure.glb', sha256: 'c'.repeat(64) },
     fit: 0.9366,
   }]
-  const mixedShipped = [
-    ...shipped,
-    {
-      id: 'polygon',
-      format: 'vlod1',
-      base: { url: 'sculpted/polygon_base.vlod', sha256: 'd'.repeat(64) },
-      hi: { url: 'sculpted/polygon_hi.glb', sha256: 'e'.repeat(64) },
-      fit: 1,
-    },
-    {
-      id: 'pious',
-      format: 'vlod1',
-      base: { url: 'sculpted/pious_base.vlod', sha256: '1'.repeat(64) },
-      hi: { url: 'sculpted/pious_hi.glb', sha256: '2'.repeat(64) },
-      lods: [
-        { url: 'sculpted/pious_traffic.glb', sha256: '3'.repeat(64) },
-        { url: 'sculpted/pious_L2.glb', sha256: '4'.repeat(64) },
-        { url: 'sculpted/pious_L3.glb', sha256: '5'.repeat(64) },
-        { url: 'sculpted/pious_L4.glb', sha256: '6'.repeat(64) },
-      ],
-      fit: 1,
-    },
-  ]
-  const allNames = ['valor_duelist', 'polygon', 'pious', 'hoshi_wrt']
-  assert.deepEqual(
-    streetSculptIds(new URLSearchParams(''), 'desktop', allNames, mixedShipped),
-    ['valor_duelist', 'pious'],
-    'desktop auto-activates registered VLOD1 (valor_duelist) and 5-GLB (pious), leaving unregistered polygon on HSK1',
-  )
-  assert.deepEqual(
-    streetSculptIds(new URLSearchParams(''), 'phone', allNames, mixedShipped),
-    ['valor_duelist'],
-    'phone auto-activates registered VLOD1 (L1-L4 cap) and keeps 5-GLB pious / unregistered polygon on HSK1',
-  )
-  assert.deepEqual(
-    streetSculptIds(new URLSearchParams('sculptedCar=polygon'), 'desktop', allNames, mixedShipped),
-    ['valor_duelist', 'pious', 'polygon'],
-    'explicit ?sculptedCar=polygon opt-in still works for testing',
-  )
-  assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=0'), 'desktop', allNames, mixedShipped), [])
+  const desktop = ['valor_duelist', 'hoshi_wrt', 'saloon', 'pious', 'caliber_hawk', 'jager_t_pose', 'suv']
+  assert.deepEqual(streetSculptIds(null, 'desktop', allNames, fleet), desktop,
+    'desktop accepts verified bases and complete GLB sets, including Pious')
+  assert.deepEqual(streetSculptIds(null, 'phone', allNames, fleet), phoneIds,
+    'phone accepts verified bases even alongside a full GLB set')
+  assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=polygon'), 'desktop', allNames, fleet),
+    [...desktop, 'polygon'], 'explicit opt-in still works for inspecting an unverified base')
+  assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=0'), 'desktop', allNames, fleet), [])
+  const desktopStreet = createHuskStreet(makeMockGpuDevice().device, allNames, { shippedSculpted: fleet })
+  assert.deepEqual(desktopStreet.sculptedModels, desktop)
+  for (const pkg of fleet.filter(s => s.lods)) {
+    assert.equal(desktopStreet.sculptedStreamStats(pkg.id).vlodMode, false, pkg.id + ' keeps desktop GLBs')
+    const manifest = withReleaseAssets(getSculptedCarManifest(pkg.id), fleet)
+    const desktopAssets = resolveSculptedCarAssets(manifest)
+    assert.equal(desktopAssets.vlodBase, null)
+    assert.deepEqual([desktopAssets.near, desktopAssets.traffic, ...desktopAssets.coarse],
+      [pkg.hi, ...pkg.lods].map(a => ({ urls: [a.url], sha256: a.sha256 })))
+    if (!phoneIds.includes(pkg.id)) continue
+    const phoneAssets = resolveSculptedCarAssets(manifest, null, undefined, pkg, true)
+    assert.deepEqual(phoneAssets.vlodBase, { urls: [pkg.base.url], sha256: pkg.base.sha256 })
+    assert.equal(phoneAssets.traffic, null)
+    assert.deepEqual(phoneAssets.coarse, [])
+  }
+  desktopStreet.unload()
+  const suv = fleet.find(pkg => pkg.id === 'suv')
+  assert.deepEqual(streetSculptIds(null, 'phone', allNames, [{ ...suv, base: undefined }]), [],
+    'a GLB set alone cannot activate a phone model')
+  const partial = { ...suv, lods: suv.lods.slice(0, 2) }
+  const partialStreet = createHuskStreet(makeMockGpuDevice().device, allNames, { shippedSculpted: [partial] })
+  assert.equal(partialStreet.sculptedStreamStats(suv.id).vlodMode, true, 'incomplete desktop GLBs use the verified base')
+  partialStreet.unload()
   assert.deepEqual(activeSculptedCarIds(new URLSearchParams(''), shipped), ['valor_duelist'])
   assert.deepEqual(activeSculptedCarIds(new URLSearchParams('sculptedCar=0'), shipped), [], 'sculptedCar=0 disables shipped sculpted cars')
   assert.deepEqual(activeSculptedCarIds(new URLSearchParams('sculptedCar=false'), shipped), [])
@@ -829,6 +831,37 @@ function makeMockGpuDevice() {
 
     street.unload()
     console.log('  ok   two-file VLOD1 mock-GPU lifecycle: base-only boot -> stream hi -> dither -> Early-Z -> grouped shadows -> evict -> re-stream')
+
+    // A phone must stay on the base even for a close car with all five GLBs in the release.
+    globalThis.fetch = origFetch2
+    resolveHiFetch = null
+    const phoneFleet = fleet.map(pkg => ({ ...pkg, base: { ...pkg.base, sha256: vlodSha } }))
+    const phone = createHuskStreet(mock.device, allNames, {
+      variant: 'phone', shippedSculpted: phoneFleet,
+      sculptedQuery: new URLSearchParams('sculptedCarUrl.suv=/hi.glb'),
+    })
+    assert.deepEqual(phone.sculptedModels, phoneIds)
+    await phone.warm('rgba16float')
+    for (const pkg of phoneFleet) {
+      if (!phoneIds.includes(pkg.id)) continue
+      const start = fetchedUrls.length
+      const loaded = await phone.loadModel(pkg.id, [])
+      assert.equal(loaded.url, pkg.base.url)
+      assert.equal(loaded.variant, 'phone')
+      assert.equal(phone.stats().models[pkg.id].variant, 'phone')
+      assert.equal(await phone.ensureSculptedHiLoaded(pkg.id), false)
+      phone.setSculptedLodControls(pkg.id, { forceTier: 0, hiPinned: true })
+      phone.collectAll((id, out) => id === pkg.id ? [makeCar(1, 8)] : out, cam, 1280, 720)
+      phone.prepare(prepInput)
+      phone.record(mock.pass)
+      const stats = phone.sculptedStreamStats(pkg.id)
+      assert.equal(stats.vlodMode, true)
+      assert.equal(stats.hiState, 'unloaded')
+      assert.equal(stats.byTier[1], 1)
+      assert.deepEqual(fetchedUrls.slice(start), [pkg.base.url], pkg.id + ' phone fetched only L1–L4')
+    }
+    phone.unload()
+    console.log('  ok   phone fetches only verified VLOD1 bases, even at close range and with forced L0')
   } finally {
     globalThis.fetch = origFetch
   }

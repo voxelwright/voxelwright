@@ -380,7 +380,9 @@ Run `node scripts/fleet-factory.mjs` to find the target name, then `node scripts
 
 ### Sculpted street cars
 
-Streets automatically use the sculpted renderer for registered fleet entries with all five GLBs in the release. The Kensho Pious keeps its existing `pious` id in the Auto Store, Valet, traffic and saved cars. The loader checks the digest of each tier as the model enters residency. Alongside the high-detail file, ship `<id>_traffic.glb` and `<id>_L2.glb` through `<id>_L4.glb` together. These supply the shared street renderer while the packed base remains available for VLOD consumers. Phones use the same packages. The HSK1 phone and desktop packs and the procedural backup fleet were retired (#2239), so `?sculptedCar=0` leaves only HMS1 street meshes.
+Desktop streets load all five GLBs together when a registered car ships `<id>_hi.glb`, `<id>_traffic.glb` and `<id>_L2.glb` through `<id>_L4.glb`. Otherwise desktop loads a verified VLOD1 base and streams the high-detail GLB on approach. The loader checks each file against its release digest.
+
+Phones load only `<id>_base.vlod` (L1–L4), even when all five GLBs ship alongside it. Automatic base loading requires `vlodStreetReady` in the car manifest on both platforms. The Kensho Pious keeps its `pious` id in the Auto Store, Valet, traffic and saved cars. It uses the desktop GLBs while its base awaits a rig update. HSK1 street packs were retired in #2239. Use `?sculptedCar=0` to disable sculpted street cars.
 
 ## How a release stays fixed
 
