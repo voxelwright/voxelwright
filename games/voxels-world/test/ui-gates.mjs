@@ -192,7 +192,7 @@ check('legacy neon pink (#ff4fa0) removed from rebuilt UI modules and hollow gim
 })
 
 check('Settings console matches e.code === Escape, yields to Phone OS, hides .fold when open, and respects safe-area insets', () => {
-  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts'))
+  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts') + read('page/realm-ui/markup.ts'))
   assert.match(rui, /e\.key\s*===\s*'Escape'\s*\|\|\s*e\.code\s*===\s*'Escape'/)
   assert.match(rui, /if\s*\(!panel\.hidden\s*&&\s*html\.classList\.contains\('phone-open'\)\)/)
   assert.match(rui, /html:not\(\.first\)\s+#realm\.open\s*>\s*\.fold\s*\{[^}]*pointer-events:\s*none/)
@@ -1011,7 +1011,7 @@ check('Escape closing the open radial wheel marks the event handled so Settings 
   assert.equal(ev.defaultPrevented, true, 'Escape calls preventDefault() so realm-ui.ts does not open Settings')
   const play = readPlayHud()
   assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
-  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts'))
+  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts') + read('page/realm-ui/markup.ts'))
   assert.match(rui, /setSettingsEscapeHandler\(\(source, ev\) => \{[\s\S]*?!e \|\| e\.repeat \|\| e\.defaultPrevented/)
 })
 check('the street line over the map goes only while the map and its header are up', () => {

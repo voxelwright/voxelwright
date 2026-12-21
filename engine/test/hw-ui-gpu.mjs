@@ -932,7 +932,7 @@ await check('game instruments opt in with a painted plate or lens and keep a CSS
   for (const file of ['page/podium-ui', 'page/settings-console', 'page/feedback', '../games/voxels-world/places/sf/garage-ui', 'page/radio-tuner', 'page/play-hud/hud', 'page/play-hud/touch']) {
     assert.match(read(`${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
   }
-  assert.match(read('page/realm-ui/controls.ts'), /id="realm-sky" data-vx-hw="panel"/)
+  assert.match(read('page/realm-ui/markup.ts'), /id="realm-sky" data-vx-hw="panel"/)
   assert.match(read('page/feedback.ts'), /card.setAttribute\('data-vx-hw', 'panel'\)/)
   assert.match(read('page/play-hud/touch.ts'), /lens.setAttribute\('data-vx-hw', 'touch-glass'\)/)
 })

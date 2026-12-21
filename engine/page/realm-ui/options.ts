@@ -307,5 +307,3 @@ export type KitApi = {
   soundVolume?(scale: number): void
   cue?(name: string, opts?: { target: Element }): void
 }
-
-/** Puts the realm's controls and Settings console on the page. Returns what the checks reach through `engine.realmControls`. */

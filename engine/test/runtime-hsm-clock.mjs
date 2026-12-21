@@ -8,6 +8,7 @@
 //   node engine/test/runtime-hsm-clock.mjs
 
 import assert from 'node:assert/strict'
+import { realmTs } from './realm-ui-source.mjs'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -180,7 +181,7 @@ await check('zero direct document.exitPointerLock() callers remain outside runti
 })
 
 await check('legacy wall-clock Escape debounce hacks (50 ms / 80 ms) are removed from realm-ui, radio-tuner, and input', () => {
-  assert.doesNotMatch(readPage('realm-ui/controls.ts'), /openedByUnlockAt|performance\.now\(\)\s*-\s*openedByUnlockAt\s*<\s*50/)
+  assert.doesNotMatch(realmTs, /openedByUnlockAt|performance\.now\(\)\s*-\s*openedByUnlockAt\s*<\s*50/)
   assert.doesNotMatch(readPage('radio-tuner.ts'), /ignoringPointerUnlockCancel|setTimeout\(\(\)\s*=>\s*\{\s*ignoringPointerUnlockCancel\s*=\s*false\s*\},\s*80\)/)
   assert.doesNotMatch(readPage('input.ts'), /lastEscapeHandledAt|document\.exitPointerLock\s*=/)
 })

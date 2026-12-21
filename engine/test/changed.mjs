@@ -193,6 +193,7 @@ export const OUTSIDE_RUNNERS = {
   'intro-deck.mjs': { kind: 'helper', reason: "whether the intro's pack keeps to the ramp's deck, judged from samples, imported by test/sf-intro-chase.mjs (held without a GPU by test/intro-chase.mjs)" },
   'intro-sim.mjs': { kind: 'helper', reason: 'the opening chase run with no GPU over a stand-in street, imported by games/voxels-world/test/intro-chase.mjs and intro-pacing.mjs' },
   'intro-hud.mjs': { kind: 'helper', reason: "the intro chase's HUD faults read from the live page, imported by test/sf-intro-chase.mjs (its judge: test/intro-hud-rules.mjs)" },
+  'realm-ui-source.mjs': { kind: 'helper', reason: 'shared realm-ui source reader imported by settings, fov, hud-style-reads, driving-hud, hw-ui-gpu, and runtime-hsm-clock checks' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },

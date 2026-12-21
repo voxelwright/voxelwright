@@ -10,15 +10,14 @@
 //
 //   node test/settings-console.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { DEFAULT_SPEED_UNIT, HUD_PREFS_EVENT, loadUiAccess, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, UI_ACCESS_PREF } from '../page/hud-shell.ts'
 import { LIMIT_MAX, LIMIT_MIN } from '../page/perf-mode.ts'
 import {
   bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarks, faderMarkup, FINISH_TILE_ORDER, finishTilesMarkup, limitFieldCh,
   pctText, SETTINGS_TABS, SLIDE_TOGGLE, switchRowMarkup, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
 } from '../page/settings-console.ts'
-import { here } from './kit.mjs'
+import { bindAim } from '../page/realm-ui/aim.ts'
+import { realmSource as rui, realmCss as css } from './realm-ui-source.mjs'
 
 const failures = []
 const check = (what, fn) => {
@@ -326,9 +325,30 @@ check('the typed FPS limit field is wide enough for its placeholder ("20 to 360"
   assert.ok(limitFieldCh(ph) > ph.length)
 })
 
+check('external shooter and experimental preferences update live controls without echoing user changes', () => {
+  const inputs = new Map()
+  const $ = (selector) => {
+    if (!inputs.has(selector)) inputs.set(selector, { addEventListener() {}, closest: () => null, checked: false })
+    return inputs.get(selector)
+  }
+  const unexpected = () => assert.fail('external sync must not notify the page again')
+  const aim = bindAim({ $ }, {
+    controls: {}, onShooterPrefs: unexpected, onExperimentalTools: unexpected, onExperimentalDriverCam: unexpected,
+  }, { shooterPrefs: { combatHitmarkers: false }, experimentalTools: false, experimentalDriverCam: false })
+  for (const enabled of [true, false]) {
+    aim.syncShooterPrefs({ combatHitmarkers: enabled })
+    aim.syncExperimentalTools(enabled)
+    aim.syncExperimentalDriverCam(enabled)
+    assert.equal(aim.shooterPrefs.combatHitmarkers, enabled)
+    assert.equal(aim.experimentalTools, enabled)
+    assert.equal(aim.experimentalDriverCam, enabled)
+    assert.equal($('input.acc-hitmarkers').checked, enabled)
+    assert.equal($('input.acc-experimental-tools').checked, enabled)
+    assert.equal($('input.acc-experimental-driver-cam').checked, enabled)
+  }
+})
+
 // ── The panel's source: what realm-ui.ts actually builds and styles ──
-const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
-const css = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8')
 const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })).filter((r) => selRe.test(r.sel))
 
 check('all six panes are built, each a tabpanel labelled by its tab, with their controls', () => {
