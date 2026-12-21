@@ -74,8 +74,8 @@ export interface BulletGlassHitRecord {
   readonly zone: 0 | 1 | 2 | 3
   /** Pane-aligned 2D crack-web coordinate `(u, v)` in fine cells (matches `vehicleDamageGlassCrack` `p2`). */
   readonly paneUv: readonly [number, number]
-  /** Local impact position in authored GLB meters (`+x` forward, `+y` up, `+z` right). */
-  readonly localMeters: readonly [number, number, number]
+  /** Authored GLB position for a live hit. Restored webs retain only the pane-local hub. */
+  readonly localMeters?: readonly [number, number, number]
 }
 
 export interface DeformState {

@@ -6,6 +6,7 @@ import {
   projectWindshieldMask,
   type WindshieldMaskPolygon,
 } from './cockpit.ts'
+import { MAX_BULLET_GLASS_HITS, type BulletGlassSnapshot } from './vehicle-damage.ts'
 import type { BulletGlassHitRecord, DeformState } from './crash-field.ts'
 import type { Crumbs } from './crumbs.ts'
 import type { View } from './march.ts'
@@ -68,7 +69,7 @@ export const VEHICLE_BULLET_GLASS_SPEC = Object.freeze({
   /** Maximum bullet-induced laminated crack severity (strictly below `0.72` so bullets never vanish laminated glass). */
   laminatedMaxBulletCrack: 0.68,
   /** Maximum tracked bullet hole records retained per vehicle (ring cap, cleared on repair). */
-  maxBulletGlassHits: 16,
+  maxBulletGlassHits: MAX_BULLET_GLASS_HITS,
   /** Local-space slab expansion (meters) around measured pane AABBs for reliable ray intersection on curved glass. */
   paneHitMarginMeters: 0.06,
   /** Default beltline height fraction (`localY / height`) separating exterior glass from lower body panels when pane geometry is absent. */
@@ -1513,6 +1514,31 @@ export function rayHitVehicleGlass(
   }
 }
 
+function laminatedCrack(count: number): number {
+  const s = VEHICLE_BULLET_GLASS_SPEC
+  return count === 0 ? 0 : Math.min(s.laminatedMaxBulletCrack, s.laminatedFirstHitCrack + (count - 1) * s.laminatedPerHitCrack)
+}
+
+/** Restore the rig's pane mask and first-hole web without replaying shots, shards or sound. */
+export function restoreVehicleBulletGlass(deform: DeformState, glass: BulletGlassSnapshot | undefined, frontCrack: number): void {
+  const mask = glass?.[0] ?? 0
+  const count = glass?.[1] ?? 0
+  const hits = deform.bulletGlassHits
+  const hub = hits?.[0]?.paneUv
+  const crack = count || hits?.length ? Math.max(frontCrack, laminatedCrack(count)) : deform.glassCrack[0]
+  const sameWeb = (hits?.length ?? 0) === count && (!count || (hub?.[0] === glass?.[2] && hub?.[1] === glass?.[3]))
+  if (sameWeb && (deform.shatteredPanes ?? 0) === mask && deform.glassCrack[0] === crack) return
+  if (!sameWeb) {
+    // The rig reads the first UV and counts windscreen records. Later locations are not transmitted.
+    deform.bulletGlassHits = glass?.length === 4
+      ? Array<BulletGlassHitRecord>(count).fill({ paneId: SCULPTED_PANE_ID.WINDSHIELD, zone: SCULPTED_GLASS_ZONE.FRONT, paneUv: [glass[2], glass[3]] })
+      : []
+  }
+  deform.shatteredPanes = mask
+  deform.glassCrack[0] = crack
+  deform.revision++
+}
+
 /**
  * Applies a firearm bullet hit to a vehicle glass pane (#2266):
  * - Tempered pane (`Backlight`, `Door_*`, `Quarter_*`): shatters the whole pane through the existing
@@ -1549,10 +1575,7 @@ export function applyVehicleBulletGlassHit(
     for (let i = 0; i < list.length; i++) {
       if (list[i].paneId === hit.paneId) hitsOnPane++
     }
-    const targetCrack = Math.min(
-      S.laminatedMaxBulletCrack,
-      S.laminatedFirstHitCrack + Math.max(0, hitsOnPane - 1) * S.laminatedPerHitCrack,
-    )
+    const targetCrack = laminatedCrack(hitsOnPane)
     if (deform.glassCrack[hit.zone] < targetCrack) {
       deform.glassCrack[hit.zone] = targetCrack
     }

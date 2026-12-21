@@ -9,6 +9,7 @@ import {
   emitGlassShatterShards,
   evaluateVehicleGlassDamage,
   rayHitVehicleGlass,
+  restoreVehicleBulletGlass,
 } from "../../../engine/page/vehicle-damage-glass.ts"
 import { computeOccupantSurvivalEnvelope } from "../../../engine/page/vehicle-damage-understructure.ts"
 import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
@@ -576,6 +577,25 @@ export function createLivingDamage(ls: LivingShared) {
     if (thing === ls.riding) ls.syncRepairBtn()
   }
   const dent = (thing: Thing, s: Struck, pose: Placed | undefined) => applyDent(thing, s.at, undefined, s.speed, s.push, pose)
+  // Separate requests can overtake each other. Preserve first-hole and repair order per vehicle.
+  const glassRequests = new WeakMap<Thing, Promise<void>>()
+  const sendBulletGlass: LivingShared['sendBulletGlass'] = (thing, bulletGlass) => {
+    const world = ls.o.world, id = thing.ref
+    if (!world || !id) return
+    const send = async () => {
+      const accepted = await world.ask({ thing: { id, bulletGlass } }).catch(() => false)
+      if (accepted || !thing.alive) return
+      // Undo local prediction when the host refuses a change (e.g. ownership limits).
+      const d = ls.dents.get(ls.dentId(thing, 0))
+      if (!d) return
+      const snap = thing.durableDamage
+      restoreVehicleBulletGlass(d, snap?.bulletGlass, snap?.glassCrack[0] ?? 0)
+      thing.shatteredPaneMask = evaluateVehicleGlassDamage(d, thing.detachedPanels ?? 0, null).shatteredPaneMask
+      if (thing === ls.riding) ls.syncRepairBtn()
+    }
+    const previous = glassRequests.get(thing)
+    glassRequests.set(thing, previous ? previous.then(send) : send())
+  }
   const applyBulletGlass: LivingShared['applyBulletGlass'] = (thing, hitAt, worldNormal, rayOrigin, rayDir) => {
     if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') return null
     const body = ls.o.piece(thing.id)
@@ -616,6 +636,7 @@ export function createLivingDamage(ls: LivingShared) {
       prevPaneMask,
       ls.o.fx ? { audio: { shatterGlass: ls.o.fx.shatterGlass } } : null,
     )
+    sendBulletGlass(thing, res.glassType === 'laminated' ? glassHit.paneUv : glassHit.paneId)
     if (res.shattered) {
       thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | res.glassEval.shatteredZoneMask) & 0x0f
       thing.shatteredPaneMask = res.glassEval.shatteredPaneMask
@@ -660,6 +681,6 @@ export function createLivingDamage(ls: LivingShared) {
   return {
     canClipCarved, wear, unwear, cut, partAt, crashWheels,
     paneJob, panesNow, tendPanes, replayDents, breakWindow, breakOwedWindow,
-    applyDent, applyBulletGlass, dent, panelHeatAt,
+    applyDent, sendBulletGlass, applyBulletGlass, dent, panelHeatAt,
   }
 }
