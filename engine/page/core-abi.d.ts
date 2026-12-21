@@ -364,8 +364,6 @@ export interface CoreBrowserExports {
   paged_encode(x: number, y: number, z: number, level: number, n: number, snapshot: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   paged_packet(): number
   paged_encode_brick_attrs(x: number, y: number, z: number, level: number, brick_id: number, snapshot: number): number
-  paged_signature(): number
-  paged_snapshot(x: number, y: number, z: number, level: number): number
   paged_room(words: number): number
   paged_apply_bmd2(): number
   paged_install(x: number, y: number, z: number, level: number, limit_words: number, provisional: number): number
@@ -376,7 +374,6 @@ export interface CoreBrowserExports {
   paged_solid_box(ox: number, oy: number, oz: number, step: number, side: number): number
   paged_drop(x: number, y: number, z: number, level: number): number
   paged_invalidate(): void
-  paged_stale(x: number, y: number, z: number, level: number): void
   paged_advance(budget: number): number
   paged_changes(): number
   paged_flush(): number
@@ -422,7 +419,6 @@ export interface CoreOfflineExports {
   bake_views_norm_ptr(): number
   bake_view_dims_ptr(): number
   // ffi/world.rs
-  material_weight(material: number): number
   material_weighs(material: number, value: number): number
   sector_top8(cx: number, cz: number, sub: number, below: number): number
   bay_roofs(on: number): void
@@ -449,11 +445,6 @@ export interface CoreOfflineExports {
   hero_topology_inspect(): number
   hero_topology_summary(): number
   hero_topology_membership(): number
-  hero_visibility(w: number, h: number, d: number, scale: number): number
-  hero_visibility_ptr(): number
-  hero_masks_ptr(): number
-  hero_mask_votes(): number
-  hero_mask_votes_ptr(): number
   hero_seeds_ptr(): number
   hero_parts_ptr(): number
   hero_reduce(target: number): number
@@ -530,7 +521,6 @@ export interface CoreTestExports {
   bay_probe_solid(x0: number, z0: number, half: number, step: number, y0: number, y1: number, ystep: number, fresh: number): bigint
   // paged/ffi.rs
   paged_maker_scratch_words(): number
-  paged_blast_brick_mask(bx: number, by: number, bz: number, cx: number, cy: number, cz: number, radius: number, occ_lo: number, occ_hi: number): number
   // water_ffi.rs
   water_layer_count(): number
   water_layers_stacked(): number

@@ -6,10 +6,10 @@
 // page's own script runs, and has each page tell this server what drew it (milestones/seen.log),
 // which is how a phone's answer is read: PORT=5986 node tools/serve.mjs --engine
 import { createServer } from 'node:http';
-import { stripTypeScriptTypes } from 'node:module';
 import { appendFile, readFile, rename, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mimeOf, readStrippedTs } from '../../http-util.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const kit = join(root, 'kit');
@@ -24,7 +24,8 @@ const world = process.env.ENGINE_DIST ? resolve(process.env.ENGINE_DIST) : null;
 // It also tells this server what ended up drawing the page, so a phone's answer can be read here.
 const HAND = `<script type="module">import { use, ready } from '/kit/src/index.js'; import { renderer } from '/kit/src/engine.js'; use(renderer()); addEventListener('load', () => ready().then((st) => fetch('/__seen?by=' + (st ? (st.renderer.ownsCanvas ? 'engine' : 'webgl2') : 'plain') + '&page=' + encodeURIComponent(location.pathname), { method: 'POST' }).catch(() => {})));</script>\n`;
 const seen = join(kit, 'milestones', 'seen.log');
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2', '.wav': 'audio/wav', '.png': 'image/png', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.xml': 'application/xml', '.mp4': 'video/mp4', '.ts': 'text/javascript; charset=utf-8' };
+// The engine servers' types (http-util.mjs), and the few the showcase's own files add.
+const extra = { '.md': 'text/markdown; charset=utf-8', '.xml': 'application/xml', '.mp4': 'video/mp4' };
 
 createServer(async (req, res) => {
   try {
@@ -59,8 +60,9 @@ createServer(async (req, res) => {
     if (!file.startsWith(base + '/') || /\/node_modules\//.test(file) || /\/\./.test(file.slice(base.length)) || (!built && !['kit', 'blocks', 'probe'].includes(file.slice(base.length + 1).split('/')[0]))) { res.writeHead(403).end('no'); return; }
     const s = await stat(file);
     if (!s.isFile()) throw new Error('not a file');
-    let body = await readFile(file);
-    if (file.endsWith('.ts')) { try { body = stripTypeScriptTypes(body.toString('utf8')); } catch (e) { res.writeHead(500, { 'content-type': 'text/plain' }).end(`${path}: ${e.message}`); return; } }
+    let body;
+    if (file.endsWith('.ts')) { try { body = await readStrippedTs(file); } catch (e) { res.writeHead(500, { 'content-type': 'text/plain' }).end(`${path}: ${e.message}`); return; } }
+    else body = await readFile(file);
     // a clip is asked for a piece at a time (Safari plays nothing otherwise)
     const piece = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
     if (piece && file.endsWith('.mp4') && (piece[1] || piece[2])) {
@@ -70,7 +72,7 @@ createServer(async (req, res) => {
       res.writeHead(206, { 'content-type': 'video/mp4', 'content-range': `bytes ${from}-${to}/${body.length}`, 'accept-ranges': 'bytes', 'content-length': to - from + 1, 'cache-control': 'no-store' });
       res.end(body.subarray(from, to + 1)); return;
     }
-    res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store', ...(file.endsWith('.mp4') ? { 'accept-ranges': 'bytes' } : {}) });
+    res.writeHead(200, { 'content-type': mimeOf(file) || extra[extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store', ...(file.endsWith('.mp4') ? { 'accept-ranges': 'bytes' } : {}) });
     if (engine && !built && file.endsWith('.html') && !/[?&]gl\b/.test(req.url)) {
       const html = body.toString('utf8');
       const at = html.indexOf('<script type="module"');

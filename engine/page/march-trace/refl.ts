@@ -559,7 +559,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   }
   return hit;
 }
-${world.options.bricks ? fine.FINER + fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'reflMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)') : ''}
+${world.options.bricks ? fine.FINER + fine.refineVia('reflMarch') : ''}
 fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   ${marchedRefl}
   if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }

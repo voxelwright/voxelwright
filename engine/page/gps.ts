@@ -343,7 +343,7 @@ export function trackRoute(map: MapData, route: GpsRoute, px: number, pz: number
   }
 }
 
-/** Formats metres in crisp GTA-style imperial distance (`0.78 mi` or `240 ft`). */
+/** Formats metres as a short imperial distance (`0.78 mi` or `240 ft`). */
 export function formatDistance(metres: number): string {
   const feet = metres * 3.28084
   if (feet < 528) return `${Math.max(10, Math.round(feet / 10) * 10)} ft`

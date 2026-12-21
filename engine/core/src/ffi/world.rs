@@ -3,13 +3,6 @@
 use super::{INSTANCE, prune_phone_ground_edits, reclaim_edits_scratch};
 use crate::*;
 
-/// Current material weight without changing the world table.
-#[cfg(feature = "offline-tools")]
-#[unsafe(no_mangle)]
-pub extern "C" fn material_weight(material: u32) -> f32 {
-    kinds::weighs((material & 255) as u8)
-}
-
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
 /// data). 0 or less puts back the engine's own. Returns what it weighs now.
 #[cfg(feature = "offline-tools")]

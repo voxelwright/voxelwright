@@ -65,7 +65,7 @@ export interface OjaiSpec {
   seats: readonly (readonly [number, number, number])[]
 }
 
-/** Waymo Ojai / Zeekr RT production proportions (4.68 m long, 1.96 m body / 2.12 m mirror-to-mirror, 1.82 m tall, 3.00 m wheelbase). */
+/** Ojai robotaxi proportions (4.68 m long, 1.96 m body / 2.12 m mirror-to-mirror, 1.82 m tall, 3.00 m wheelbase). */
 export const OJAI_SPEC: OjaiSpec = {
   L: 4.68,
   H: 1.82,
@@ -144,7 +144,7 @@ const through = (pts: readonly (readonly [number, number])[]) => (s: number) => 
 }
 
 /**
- * Sculpts a sleek Waymo Ojai (Zeekr RT) autonomous EV robotaxi at 2.5 cm cells: `{ cells, size }`.
+ * Sculpts a sleek Ojai autonomous EV robotaxi at 2.5 cm cells: `{ cells, size }`.
  * Continuous analytical surfaces + 2-cell sealed shell + conformal door badge + 19" EV aero wheels + lounge interior.
  */
 export function sculptOjai(o: { livery: OjaiLivery; badge?: string; spec?: OjaiSpec }): { cells: Uint16Array; size: [number, number, number] } {
@@ -160,7 +160,7 @@ export function sculptOjai(o: { livery: OjaiLivery; badge?: string; spec?: OjaiS
   // Body half-width stays 0.98 m (1.96 m body) while the 2.12 m grid leaves clean room for unclipped aero wing mirrors.
   const hw = Math.min(0.98, W / 2 - 0.08)
 
-  // ── Continuous Waymo Ojai / Zeekr RT capsule silhouette (s = X / L, 0 = rear, 1 = front) ──
+  // ── Continuous Ojai capsule silhouette (s = X / L, 0 = rear, 1 = front) ──
   /** Smooth rounded pebble plan half-width: subtle wheel haunches, generous rounded nose & tail taper. */
   const B = (X: number) => {
     const s = X / L
@@ -271,7 +271,7 @@ export function sculptOjai(o: { livery: OjaiLivery; badge?: string; spec?: OjaiS
     solid[x + w * (z + d * y)] = 1
   }
 
-  // ── 2. Integrated Waymo 6th-gen Ojai aerodynamic exterior hardware (roof LiDAR fairing, fender cheek pods, stalked wing mirrors, rear spoiler) ──
+  // ── 2. Integrated Ojai aerodynamic exterior hardware (roof LiDAR fairing, fender cheek pods, stalked wing mirrors, rear spoiler) ──
   const add = (x0: number, x1: number, y0: number, y1: number, test: (X: number, Y: number, u: number) => boolean) => {
     for (let y = Math.max(0, Math.floor(y0 * S)); y < Math.min(h, Math.ceil(y1 * S)); y++) {
       for (let z = 0; z < d; z++) {

@@ -73,7 +73,7 @@ export function archetypeForModel(id: string, kind?: string): FleetArchetypeId {
   const norm = id.toLowerCase().trim()
   if (ARCHETYPE_SET.has(norm)) return norm as FleetArchetypeId
   if (norm.includes('polygon') || norm.includes('pickup')) return 'pickup'
-  if (kind === 'robotaxi' || norm.includes('paymo') || norm.includes('zoox') || norm.includes('robotaxi')) return 'robotaxi'
+  if (kind === 'robotaxi' || norm.includes('paymo') || norm.includes('robotaxi')) return 'robotaxi'
   if (kind === 'tram' || norm.includes('streetcar') || norm.includes('tram')) return 'streetcar'
   if (kind === 'cable' || norm.includes('cable')) return 'cable-car'
   if (kind === 'trolley' || norm.includes('trolley')) return 'trolley'

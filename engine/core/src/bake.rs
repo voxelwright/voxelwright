@@ -2544,30 +2544,6 @@ pub(crate) fn view_layout([w, h, d]: [usize; 3], scale: usize) -> ([(usize, usiz
     (dims, offsets, len)
 }
 
-pub(crate) fn rasterize_view_ids(
-    positions: &[[f32; 3]],
-    faces: &[[u32; 3]],
-    size: [usize; 3],
-    scale: usize,
-) -> Option<Vec<u32>> {
-    let (dims, offsets, len) = view_layout(size, scale);
-    let mut depth = vec![f32::INFINITY; len];
-    let mut ids = vec![u32::MAX; len];
-    for (id, &[a, b, c]) in faces.iter().enumerate() {
-        let corners = [*positions.get(a as usize)?, *positions.get(b as usize)?, *positions.get(c as usize)?];
-        if corners.iter().flatten().any(|v| !v.is_finite()) {
-            return None;
-        }
-        sample_triangle_views(corners, size.map(|s| s as f32), scale as f32, &dims, &offsets, |pixel, z, _| {
-            if z < depth[pixel] {
-                depth[pixel] = z;
-                ids[pixel] = id as u32;
-            }
-        });
-    }
-    Some(ids)
-}
-
 // Both texture evidence and triangle identity use the same projection, pixel
 // centers and edge test. The caller owns visibility and pixel payload.
 #[inline]

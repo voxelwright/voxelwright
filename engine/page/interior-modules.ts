@@ -458,14 +458,14 @@ function buildBakeryAisle(): ModuleAsset {
   return finishModule(g, 3.2, 0.98)
 }
 
-/** Aisle 3 — GTA 6–Style Cereal & Pantry Gondola: tall graphic cereal boxes, sauce jars, olive oil bottles, ramen & coffee pouches. */
+/** Aisle 3 — Cereal & Pantry Gondola: tall graphic cereal boxes, sauce jars, olive oil bottles, ramen & coffee pouches. */
 function buildPantryAisle(): ModuleAsset {
   const g = makeGrid(3.2, 2.05, 0.95, 2)
   gondolaBase(g, [0.56, 1.02, 1.48], MARBLE)
   const cerealColors = [PACK_CORAL, PACK_YELLOW, PACK_BLUE, PACK_PURPLE, PACK_PINK, PACK_ORANGE, PACK_RED_DEEP, PACK_CYAN]
   const bandColors = [PACK_YELLOW, PACK_CORAL, PACK_CREAM, PACK_GOLD, PACK_CREAM, PACK_BLUE, PACK_GOLD, PACK_CREAM]
 
-  // Top & Eye-level shelves (y=1.53 & y=1.07): Tall Thin Cereal Boxes with bright label bands (just like GTA 6's Colonel Crunch shelf!)
+  // Top & Eye-level shelves (y=1.53 & y=1.07): Tall Thin Cereal Boxes with bright label bands
   for (const side of [0, 1]) {
     const z0 = side === 0 ? 0.12 : 0.62
     const z1 = side === 0 ? 0.33 : 0.83
@@ -765,7 +765,7 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
 
   const fridge_wall = (() => {
     const g = makeGrid(3.0, 2.32, 0.88, 2)
-    // Iconic GTA 6 illuminated glass-door beverage & dairy cooler wall!
+    // Illuminated glass-door beverage & dairy cooler wall.
     g.box(0, 3.0, 0, 2.32, 0.14, 0.88, SLATE)
     // Cut the cavity before stocking it. Buried products have no visible faces.
     g.box(0.10, 2.90, 0.24, 2.06, 0.14, 0.76, 0)
@@ -792,7 +792,7 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
         g.cylY(x + 0.14, 0.46, 0.96, 1.00, 0.085, i % 2 ? PACK_PINK : PACK_YELLOW)
       }
     }
-    // Shelf 3 & 4: Tall cylindrical soda / beer / iced-tea bottles & cold cans (GTA 6 glass-door cooler rows!)
+    // Shelf 3 & 4: Tall cylindrical soda / beer / iced-tea bottles & cold cans (glass-door cooler rows)
     const drinkCols = [PACK_GREEN, PACK_BLUE, PACK_CORAL, PACK_YELLOW, PACK_CYAN, PACK_ORANGE, PACK_RED_DEEP, PACK_LIME]
     for (const sy of [1.21, 1.65]) {
       for (let i = 0; i < 12; i++) {

@@ -495,7 +495,7 @@ function paintRichterHubBadge(
   ctx.restore()
 }
 
-/** Paints crisp BMW-style digital instrument gauges for the Richter K3 cockpit cluster (#262). */
+/** Paints crisp digital instrument gauges for the Richter K3 cockpit cluster (#262). */
 function paintRichterCluster(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   w: number,
@@ -727,7 +727,7 @@ function drawLiveMapCard(
   roundRectPath(ctx, mx, my, mw, mh, r)
   ctx.clip()
 
-  // Base slate-marine fill (matches GTA VI dark minimap palette).
+  // Base slate-marine fill (the dark minimap palette).
   ctx.fillStyle = '#142530'
   ctx.fillRect(mx, my, mw, mh)
 

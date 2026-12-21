@@ -650,7 +650,7 @@ struct FrontOptics {
   blueAccent: f32,
   gasket: f32,
 }
-// BMW G01 LCI Adaptive LED optics: dual asymmetric angular L/U DRL blades,
+// Adaptive LED optics: dual asymmetric angular L/U DRL blades,
 // continuous smooth amber upper eyebrow beneath a finely ribbed matte-black visor,
 // and tangent-space parallax recessed bi-LED projectors with chrome shelves.
 fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
@@ -712,7 +712,7 @@ fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> Fr
   let midTab = aaEdge(boxDist(pShelf - vec2f(0.505, 0.36) * FRONT_ASPECT, vec2f(0.016, 0.095)), frontAA);
   let shelf = max(max(max(shelfIn, shelfOut), max(shroudIn, shroudOut)), midTab) * (1.0 - visor) * (1.0 - drl);
 
-  // Subtle BMW Adaptive LED / Laserlight cobalt-blue horizontal accent strips tucked beside the shelves.
+  // Subtle adaptive LED cobalt-blue horizontal accent strips tucked beside the shelves.
   let blueIn = aaEdge(boxDist(pShelf - vec2f(0.29, 0.335) * FRONT_ASPECT, vec2f(0.11, 0.010)), frontAA);
   let blueOut = aaEdge(boxDist(pShelf - vec2f(0.72, 0.410) * FRONT_ASPECT, vec2f(0.12, 0.011)), frontAA);
   let blueAccent = max(blueIn, blueOut) * (1.0 - visor) * (1.0 - drl);
@@ -1523,7 +1523,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
             + vec3f(.16,.005,.004)*wrap)*gain;
         } else {
-          // Deep gloss-black smoked polycarbonate headlight housing matching rear LCI depth.
+          // Deep gloss-black smoked polycarbonate headlight housing matching the rear lamps' depth.
           let vDir = normalize(view.eye.xyz - in.world);
           let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
           let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));

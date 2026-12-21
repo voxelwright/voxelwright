@@ -283,7 +283,10 @@ export async function keepRaceCorridor(line: ArrayLike<number>, signal?: AbortSi
   await where().catch(() => null)
   const at = kept
   if (!at || !tileStore.enabled || get !== fetchStored) return { fetched: 0, objects: 0, wireBytes: 0 }
-  const wire = await (wireSizes ??= fetch(new URL('wire.json', at.base)).then(r => r.ok ? r.json() as Promise<WireSizes> : null).catch(() => null))
+  // Without wire.json the corridor is planned from the manifest alone (sizes unknown): say so rather than plan quietly.
+  const wire = await (wireSizes ??= fetch(new URL('wire.json', at.base))
+    .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<WireSizes> })
+    .catch((err) => { console.warn(`wire.json unavailable, keeping the race corridor without wire sizes: ${err}`); return null }))
   const done = await keepCorridor(at.manifest, at.release, at.base, offlineTier(), line, { signal, wire: wire?.version === 1 ? wire : null })
   // The rest follows while the race runs, behind play's own requests.
   done.background.catch(() => {})
@@ -1655,7 +1658,7 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
   const needsBridges = isFineBay1(raw)
   // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
   // tiles must never wait on the bridge download (#1115).
-  const bridges = needsBridges ? await surveyedBridges().catch(() => null) : null
+  const bridges = needsBridges ? await surveyedBridgesOrWarn() : null
   const w = ensureCookWorker()
   if (!w) return stripWires ? stripWireFixtures(raw) : raw
   const id = ++cookSeq
@@ -2751,6 +2754,12 @@ const surveyedBridges = () => (bridging ??= (
         }
       })()
 ))
+let bridgesFailed = false
+/** `surveyedBridges` for a cook that can go on without them: a failure is warned about once, not flattened in silence. */
+const surveyedBridgesOrWarn = () => surveyedBridges().catch((err) => {
+  if (!bridgesFailed) { bridgesFailed = true; console.warn(`bridges.bin failed to load, fine tiles cook without elevated bridges: ${err}`) }
+  return null
+})
 /**
  * Loads streamed Place packs (`rules.bin`, `tunnels.bin`, `landmarks.bin`) into a standalone core instance
  * (e.g. `maker.ts` validation cores not registered via `prepare`).

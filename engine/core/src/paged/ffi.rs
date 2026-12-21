@@ -160,21 +160,6 @@ pub extern "C" fn paged_encode_brick_attrs(
     })
 }
 
-/// A different wire version or palette requires a matching page and shaders.
-#[unsafe(no_mangle)]
-pub extern "C" fn paged_signature() -> u32 {
-    crate::tree::hash_words(super::surface::palette()) ^ codec::VERSION
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn paged_snapshot(x: i32, y: i32, z: i32, level: u32) -> usize {
-    access(0, |s| {
-        let key = Key { x, y, z, level };
-        let Some(resident) = s.active.get(&key) else { return 0 };
-        with_packet(|p| resident.sector.snapshot(&s.arena, key, p).map_or(0, |_| p.len()))
-    })
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_room(words: usize) -> *mut u32 {
     with_packet(|p| {
@@ -336,13 +321,6 @@ pub extern "C" fn paged_invalidate() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn paged_stale(x: i32, y: i32, z: i32, level: u32) {
-    if level <= 5 {
-        access((), |s| s.invalidate_sector(Key { x, y, z, level }));
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn paged_advance(budget: usize) -> i32 {
     access(Error::Invalid as i32, |s| s.advance(budget).map_or_else(|e| e as i32, |_| s.publications.len() as i32))
 }
@@ -449,38 +427,3 @@ pub extern "C" fn paged_predict_rollback(intent: u32) -> u32 {
     })
 }
 
-/// Test-only FFI parity hook: evaluates `scratch::blast_brick_mask_i32` for the `4³` brick at
-/// `(bx, by, bz)` (world L0 origin, multiples of 4) using the 64 material bytes placed in
-/// `paged_room(16)`. Writes `[carved_lo, carved_hi]` to `paged_packet()[0..2]` and returns `1`.
-#[cfg(feature = "test-ffi")]
-#[unsafe(no_mangle)]
-pub extern "C" fn paged_blast_brick_mask(
-    bx: i32,
-    by: i32,
-    bz: i32,
-    cx: i32,
-    cy: i32,
-    cz: i32,
-    radius: i32,
-    occ_lo: u32,
-    occ_hi: u32,
-) -> u32 {
-    with_packet(|p| {
-        if p.len() < 16 {
-            return 0;
-        }
-        let mut mats = [0u8; 64];
-        for (i, &w) in p[..16].iter().enumerate() {
-            let bytes = w.to_le_bytes();
-            mats[i * 4..i * 4 + 4].copy_from_slice(&bytes);
-        }
-        let occ = u64::from(occ_lo) | (u64::from(occ_hi) << 32);
-        let centre = [cx, cy, cz];
-        let seed = crate::scratch::lumps(&centre);
-        let carved = crate::scratch::blast_brick_mask_i32([bx, by, bz], occ, &mats, centre, radius, seed);
-        p.clear();
-        p.push(carved as u32);
-        p.push((carved >> 32) as u32);
-        1
-    })
-}

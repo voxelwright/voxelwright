@@ -2,8 +2,6 @@
 //
 // The page (engine/page/oracle-glb.ts, dev-only) renders both into its own float targets and posts the planes here;
 // this module owns everything on the CPU side, so it can be tested without a GPU:
-//   - `buildOraclePack`: the raw GLB in the hero's own fine-cell pose (the bake's `posedVerts`, its source normals
-//     carried by the bake's `normalAxes`, UVs, u32 indices, a wheel flag per vertex) plus the original base-colour PNG.
 //   - `decodeCapture`: the planes the page posted (layer, albedo, normal, depth of the bake; albedo, normal, wheel and
 //     depth of the source).
 //   - `analyzeCapture`: three channels (normalised paint/trim albedo, normal angle, silhouette/depth) into error maps,
@@ -86,16 +84,6 @@ export function glbBaseColorPng(glbBytes) {
   if (!image || image.bufferView === undefined || image.mimeType !== 'image/png' || !bin) return null
   const view = json.bufferViews[image.bufferView]
   return Uint8Array.from(bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength))
-}
-
-/**
- * The raw GLB in the hero's rest frame. Positions are the bake's own stage-one `posedVerts` (the frame HMS1 and the
- * workbench pick use), normals the GLB's carried through `normalAxes` exactly as `chartHeroMesh` does, and the wheel
- * flag marks every triangle outside the body component (`selectHeroBody`). Cached beside the workbench assets by the
- * GLB's hash and the pose.
- */
-export async function buildOraclePack() {
-  throw new Error('buildOraclePack (Gen 2 HMS1 bake-mesh) is retired (#1601); use sculpted HSK1 packs')
 }
 
 /** The reduced game-weight copies of a source (#947), by level name: `<source dir>/../gameweight/body-<level>-2k.glb`. */

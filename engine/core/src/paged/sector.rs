@@ -218,6 +218,7 @@ impl Sector {
     /// Preserve encoded attributes exactly. No allocator address crosses
     /// the Wasm boundary, including in nested fine blocks.
     /// A sector that cannot be told whole is refused and leaves no packet.
+    #[cfg(test)]
     pub fn snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) -> Result<(), Error> {
         let result = self.write_snapshot(arena, key, out);
         if result.is_err() {
@@ -226,6 +227,7 @@ impl Sector {
         result
     }
 
+    #[cfg(test)]
     fn write_snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) -> Result<(), Error> {
         let base = if self.root & UNIFORM != 0 { self.root & 0xffff } else { 0 };
         encode_sector(key, &[base], None, true, out)?;
