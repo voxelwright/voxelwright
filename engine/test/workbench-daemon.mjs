@@ -119,7 +119,6 @@ try {
     await bake('offline', 1, ['bake', 'old.glb', '--offline'])
     await bake('mask', 1, ['mask', 'masks', 'front', 'rect', '--class', '1', '--swap', '--glb', 'old.glb', '--id', 'zz'])
     await bake('suite', 1, ['run', 'steiner-all', '--bake-hero'])
-    await bake('oracle', 1, ['diff-oracle', '--bake'])
     server.close()
   }
 } finally {

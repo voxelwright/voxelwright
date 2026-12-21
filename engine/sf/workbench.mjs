@@ -18,7 +18,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
@@ -61,8 +60,6 @@ export const DEFAULT_RENDERS_DIR = join(WORKBENCH_ROOT, 'renders')
 /** The pose a source that is no hero is baked and oracled in: the Richter K3's. */
 export const DEFAULT_HERO_POSE = HERO_VEHICLES.suv.pose
 /** Under ~/.cache, not /tmp: /tmp is a 16 GB tmpfs that heavy jobs filled (#584). */
-export const DIFF_ORACLE_ROOT = join(homedir(), '.cache', 'vw-workbench', 'diff-oracle')
-export const DIFF_ORACLE_SHOTS = Object.freeze(['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
 
 const BOOL_FLAGS = new Set([
   'detached',
@@ -129,7 +126,6 @@ export function formatUsage() {
     '  pick [u] [v] | pick --box u0,v0,u1,v1 [--grid 5]',
     '  state <action> [jsonParams]',
     '  mask <maskDir> <view> <op> --class <cls> [--rect x,y,w,h] [--circle cx,cy,r] [--points x,y;...] [--start x,y]',
-    '  diff-oracle [--shots s1,s2] [--asset <car.json>] [--glb <glb>] [--out <dir>] [--baseline <defects.json>] [--ss 1..4] [--top 8] [--no-reload]',
     '  inspect <car.json> [--atlas-out <dir>] [--bg r,g,b]',
     '  batch <spec.json>',
     '  stop [--state <file>]',
@@ -2213,19 +2209,10 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
     refCompareInfo = generateRefCompareFromDir(refsArg, outDir, cropsDir)
   }
 
-  // Every `<id>-all` run ends with the diff oracle (into <out>/oracle) and the output gates' scorecard (#584).
-  // `--no-oracle` skips the oracle (its gates then read `--oracle <dir>` or stay unmeasured), `--no-gates` both.
+  // Every `<id>-all` run ends with the output gates' scorecard (#584). The diff oracle that fed some of them was
+  // retired with the Gen 2 bake (#1601), so those gates read `--oracle <dir>` or stay unmeasured; `--no-gates` skips all.
   if (/-all$/.test(resolved.suite) && !hasFlag('no-gates')) {
-    let oracleDir = flag('oracle') ? resolve(flag('oracle')) : null
-    if (!oracleDir && !hasFlag('no-oracle') && expectedHero) {
-      oracleDir = join(outDir, 'oracle')
-      try {
-        await cmdDiffOracle({ st, id: resolved.assetId, shots: DIFF_ORACLE_SHOTS.join(','), out: oracleDir, asset: assetPath, glb: glbPath, quiet: true })
-      } catch (err) {
-        console.error(`diff-oracle failed, its gates stay unmeasured: ${err?.message ?? err}`)
-        oracleDir = null
-      }
-    }
+    const oracleDir = flag('oracle') ? resolve(flag('oracle')) : null
     const { runGates, writeScorecard, scorecardText } = await import('./gates/run.mjs')
     const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir, strict: hasFlag('strict') })
     scorecardInfo = { ...writeScorecard(outDir, card), counts: card.counts, exit: card.exit }
@@ -2386,86 +2373,6 @@ async function evalPage(st, expression, timeoutMs = 180_000) {
   return res.result?.value
 }
 
-/**
- * Diff oracle (#696): stages each shot, draws the raw source GLB and the baked hero with the same camera
- * (engine/page/oracle-glb.ts), and ranks where they disagree (engine/sf/oracle-diff.mjs). Writes defects.json, the
- * beauty shot, per-channel overlays, and the raw capture planes for offline re-analysis.
- */
-async function cmdDiffOracle(opts = {}) {
-  if (hasFlag('bake')) return cmdBake()
-  const t0 = performance.now()
-  const oracle = await import('./oracle-diff.mjs')
-  const shots = String(opts.shots ?? flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
-  const outDir = resolve(opts.out ?? flag('out', join(DIFF_ORACLE_ROOT, `run-${Date.now()}`)))
-  const id = String(opts.id ?? flag('id', 'suv'))
-  const glbPath = resolve(opts.glb ?? flag('glb', heroVehicle(id)?.glb ?? DEFAULT_HERO_GLB))
-  const ss = Math.max(1, Math.min(4, Math.round(Number(flag('ss', '2')))))
-  const top = Math.max(1, Math.round(Number(flag('top', '8'))))
-  const baselinePath = !opts.st && flag('baseline') ? resolve(flag('baseline')) : null
-  const baseline = baselinePath ? JSON.parse(readFileSync(baselinePath, 'utf8')) : null
-  const st = opts.st ?? (await ensureDaemonHealthy({ noReload: hasFlag('no-reload') })).st
-  const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
-  const assetArg = opts.asset ?? (opts.st ? null : flag('asset'))
-  const assetPath = assetArg ? resolve(assetArg) : join(assetDir, `${id}.json`)
-  const record = JSON.parse(readFileSync(assetPath, 'utf8'))
-  if (!record.heroMesh) throw new Error(`${assetPath} has no heroMesh: the oracle compares hero cars only`)
-  const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: heroVehicle(id)?.pose ?? DEFAULT_HERO_POSE })
-  const hero = await oracle.loadHeroLookup(assetPath)
-  const heroMeshUrl = `/workbench/asset/${record.heroMesh.url}`
-  await oracle.prepareOverlays({ drawText: drawBitmapText })
-
-  const firstEnv = shots[0]?.env
-  if (firstEnv && (await invokeTool(st, 'game_ext_workbench_status', {}))?.environment !== firstEnv) {
-    await invokeTool(st, 'game_ext_workbench_env', { environment: firstEnv })
-  }
-  await cmdLoad({ st, file: assetPath, id, hotSwap: false, quiet: true })
-  const variants = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.variants
-  const variant = Array.isArray(variants) && variants.includes('white') ? 'white' : undefined
-  const loaded = await evalPage(st, `engine.oracle().then((o) => o.load(${JSON.stringify(`/workbench/asset/${pack.file}`)}))`)
-  if (!loaded?.indexCount) throw new Error(`oracle pack did not load: ${JSON.stringify(loaded)}`)
-
-  mkdirSync(outDir, { recursive: true })
-  const tag = `oracle-${Date.now()}`
-  const results = []
-  for (const shot of shots) {
-    const beautyPath = join(outDir, `${shot.name}.png`)
-    await cmdShot({ st, out: beautyPath, shotName: shot.name, env: shot.env, light: shot.light, hour: shot.hour, scenario: shot.scenario,
-      preset: shot.preset, at: shot.at, look: shot.look, fov: shot.fov, variant: shot.variant ?? variant, allowBlank: true, quiet: true,
-      baseline: false }) // the oracle's --baseline is a defects.json, not the shot's image baseline
-    const cap = await evalPage(st, `engine.oracle().then((o) => o.capture(${JSON.stringify({ name: `${tag}-${shot.name}`, ss, heroMesh: heroMeshUrl })}))`)
-    if (!cap?.path) throw new Error(`oracle capture failed for ${shot.name}: ${JSON.stringify(cap)}`)
-    const capturePath = join(outDir, `${shot.name}.capture.bin`)
-    copyFileSync(cap.path, capturePath)
-    rmSync(cap.path, { force: true })
-    const capture = oracle.decodeCapture(readFileSync(capturePath))
-    const analysis = oracle.analyzeCapture(capture, { shot: shot.name, top })
-    // Status first, so a new or worse blob below the top N is still picked and drawn.
-    if (baseline) {
-      oracle.compareWithBaseline(baseline, { shots: [{ shot: shot.name, blobs: analysis.blobs }] })
-      oracle.promoteChanged(analysis.blobs, { top })
-    }
-    // Blame each listed blob with the page's own pick at an in-blob pixel (the camera is still the capture's).
-    for (const blob of analysis.blobs.filter(oracle.isListed)) {
-      const res = await invokeTool(st, 'game_ext_workbench_pick', { u: blob.pickUv[0], v: blob.pickUv[1] })
-      blob.pick = oracle.summarizePick(res, hero)
-    }
-    const overlays = oracle.writeOverlays(outDir, shot.name, readPng(readFileSync(beautyPath)), capture, analysis)
-    await checkSessionHealth(st, `diff-oracle:${shot.name}`)
-    results.push({ shot: shot.name, beauty: beautyPath, capture: capturePath, overlays, alignment: analysis.alignment,
-      channels: analysis.channels, smoothness: analysis.smoothness, blobs: analysis.blobs })
-    const sm = analysis.smoothness, side = (v) => `fine ${v.fine} mid ${v.mid} lines ${v.lines} wobble ${v.straightness?.wobbleDeg}${v.pass ? '' : ' FAIL'}`
-    console.error(`diff-oracle ${shot.name}: ${analysis.blobs.filter(oracle.isListed).length} listed of ${analysis.blobs.length} blobs, depth residual p50 ${analysis.alignment.depthP50} p95 ${analysis.alignment.depthP95} fine cells (${cap.ms} ms capture); crumple baked ${side(sm.baked)}, source ${side(sm.raw)}`)
-  }
-  const report = {
-    ok: true, version: 1, git: gitStamp(), asset: assetPath, glb: glbPath, pack: pack.path, ss, top, outDir,
-    at: new Date().toISOString(), totalMs: Math.round(performance.now() - t0), shots: results,
-  }
-  if (baseline) report.baseline = { path: baselinePath, ...oracle.compareWithBaseline(baseline, report) }
-  writeFileSync(join(outDir, 'defects.json'), JSON.stringify(report, null, 2))
-  if (!opts.quiet) console.log(JSON.stringify(oracle.summarizeReport(report), null, 2))
-  return report
-}
-
 async function cmdInspect() {
   const carPath = resolve(positionals[1] ?? '')
   if (!carPath || !existsSync(carPath)) throw new Error('inspect requires an existing <car.json>')
@@ -2524,7 +2431,6 @@ async function main() {
     case 'state': await cmdState(); break
     case 'mask': await cmdMask(); break
     case 'inspect': await cmdInspect(); break
-    case 'diff-oracle': await cmdDiffOracle(); break
     case 'batch': await cmdBatch(); break
     default:
       throw new Error(`unknown command "${cmd}". Run with --help for usage.`)
