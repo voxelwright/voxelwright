@@ -5,6 +5,7 @@
 // each change, and none between.
 //
 //   node test/hud-style-reads.mjs
+import { readPlayHud } from './lib/page-source.mjs'
 import { readFileSync } from 'node:fs'
 import { cachedLayoutRead, keptRead } from '../page/play-hud.ts'
 
@@ -51,22 +52,23 @@ cueCache.invalidate()
 cueCache.get('1920x1080|0|0|0|0|0|2|BFly|1', 564)
 check(cueReads === 5, `explicit invalidate() forces a fresh read (${cueReads})`)
 
-const hudSrc = readFileSync(new URL('../page/play-hud/hud.ts', import.meta.url), 'utf8')
-const readIdx = hudSrc.indexOf('cueGeom = cueLayout.get(')
-const aimWriteIdx = hudSrc.indexOf("html.classList.toggle('aim-body', wantAimBody)")
-const drawerWriteIdx = hudSrc.indexOf("html.classList.toggle('drawer', drawer)")
-const onWriteIdx = hudSrc.indexOf("el.classList.toggle('on', want)")
+const cueSrc = readFileSync(new URL('../page/play-hud/cues.ts', import.meta.url), 'utf8')
+const readIdx = cueSrc.indexOf('cueGeom = cueLayout.get(')
+const aimWriteIdx = cueSrc.indexOf("html.classList.toggle('aim-body', wantAimBody)")
+const drawerWriteIdx = cueSrc.indexOf("html.classList.toggle('drawer', drawer)")
+const onWriteIdx = cueSrc.indexOf("el.classList.toggle('on', want)")
 check(
   readIdx > 0 && aimWriteIdx > readIdx && drawerWriteIdx > readIdx && onWriteIdx > readIdx,
   `play-hud.ts batches cue layout reads before classList writes (read=${readIdx}, aim=${aimWriteIdx}, drawer=${drawerWriteIdx}, on=${onWriteIdx})`,
 )
-check(hudSrc.includes('place(cues, drawX, drawY, cueZoom)'), 'play-hud.ts passes cached cueZoom into place(cues, ...) to avoid post-write currentCSSZoom read')
+check(cueSrc.includes('place(cues, drawX, drawY, cueZoom)'), 'play-hud.ts passes cached cueZoom into place(cues, ...) to avoid post-write currentCSSZoom read')
 
 // #2120: touch lens decoration is triggered by DOM additions / mode transitions rather than polling querySelectorAll every 250 ms,
 // and Settings-only DOM/string sync in realm-ui/controls.ts is skipped while panel.hidden is true (re-synced immediately on open).
+const hudSrc = readPlayHud()
 check(
   !hudSrc.includes('now - lensAt >= 250') && hudSrc.includes('lensDirty') && hudSrc.includes('lensObs?.takeRecords()'),
-  'play-hud/hud.ts gates lensUp() on lensDirty / MutationObserver instead of polling every 250 ms',
+  'play-hud/touch.ts gates lensUp() on lensDirty / MutationObserver instead of polling every 250 ms',
 )
 const controlsSrc = readFileSync(new URL('../page/realm-ui/controls.ts', import.meta.url), 'utf8')
 const shownHourDeclIdx = controlsSrc.indexOf('let shownHour = NaN')

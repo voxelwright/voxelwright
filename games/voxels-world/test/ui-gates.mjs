@@ -4,6 +4,7 @@
 // transparency/contrast, overlapping boxes, coverage bloat) into fast, deterministic Node checks.
 //
 //   node test/ui-gates.mjs
+import { readPlayHud } from '../../../engine/test/lib/page-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -185,7 +186,7 @@ check('legacy neon pink (#ff4fa0) removed from rebuilt UI modules and hollow gim
   for (const rel of ALL_SURFACES) {
     assert.doesNotMatch(read(rel), /#ff4fa0/i, `legacy pink #ff4fa0 found in ${rel}`)
   }
-  const ph = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const ph = readPlayHud()
   assert.match(ph, /#realm \.float\s*\{[^}]*background:\s*transparent\s*!important/)
   assert.match(ph, /\.gimbal-ring \.gr-outer\s*\{[^}]*fill:\s*none\s*!important/)
 })
@@ -231,7 +232,7 @@ check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue reti
   for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
-  const playHudTs = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const playHudTs = readPlayHud()
   assert.match(playHudTs, /vw\.cuesRetired\.v1/)
 })
 
@@ -948,7 +949,7 @@ check('the world pace multiplies in the wheel, and every way out closes it', () 
   assert.match(spells, /const worldPace = \(\) => \{\s*syncPaceChannels\(\)\s*return isMenuPaused\(\) \? 0 : simClock\.unpausedRate\s*\}/)
   assert.match(read('../games/voxels-world/places/sf/main/tier2.ts'), /isPlayerDead: \(\) => playerHealth\.health === 0/)
   assert.match(read('../games/voxels-world/places/sf/main/tier2.ts'), /new PlayerHealth\(\(death\) => \{[^}]*playedHud\?\.choose\(false\)[^}]*recovery\?\.onDeath\(death\)/, 'death closes the wheel')
-  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const play = readPlayHud()
   assert.match(play, /addEventListener\('blur', \(\) => \{[^\n]*\bif \(open\) choose\(false\) \}\)/, 'window blur closes the wheel, whatever else holds')
   assert.match(play, /visibilitychange[^\n]*choose\(false\)/, 'a hidden tab closes the wheel')
   assert.match(play, /if \(open && !o\.input\.live\('choosing'\)\) choose\(false\)/, 'a pause or menu over the wheel closes it')
@@ -959,7 +960,7 @@ check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the f
   assert.match(spells, /const simStep = dt \* simClock\.unpausedRate/)
 })
 check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
-  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const play = readPlayHud()
   assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
   assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
   const cycled = []
@@ -1008,7 +1009,7 @@ check('Escape closing the open radial wheel marks the event handled so Settings 
   assert.equal(handled, true, 'choosing mode consumes Escape')
   assert.deepEqual(closed, [false], 'Escape closes the wheel without picking a new slot')
   assert.equal(ev.defaultPrevented, true, 'Escape calls preventDefault() so realm-ui.ts does not open Settings')
-  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const play = readPlayHud()
   assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
   const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts'))
   assert.match(rui, /setSettingsEscapeHandler\(\(source, ev\) => \{[\s\S]*?!e \|\| e\.repeat \|\| e\.defaultPrevented/)
@@ -1017,7 +1018,7 @@ check('the street line over the map goes only while the map and its header are u
   assert.match(stripCssComments((read('page/minimap/minimap.css') + read('page/minimap/system.ts'))), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
 })
 check('the weapon pod has no [TAB] key and no ACC readout, and hides when holstered', () => {
-  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
+  const play = readPlayHud()
   assert.doesNotMatch(play, /['"`]ACC['"`]|av-state[^\n]*ACC/, 'no ACC state word')
   assert.doesNotMatch(play, /className = 'kbd'[^\n]*held|held\.append\([^)]*kbd/, 'no key badge in the pod')
   assert.match(play, /html\.classList\.toggle\('holstered', t < 0\)/)

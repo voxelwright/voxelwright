@@ -19,6 +19,7 @@
 // How it looks beside the references is a GPU capture (sf-hud.mjs, the PR's checklist), not this.
 //
 //   node test/onfoot-radial-craft.mjs
+import { readPlayHud } from './lib/page-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -219,7 +220,7 @@ check('the wheel opens in 0 ms, and blurs the whole picture behind it', () => {
 })
 
 console.log('\n3. The top corners on foot on a desk')
-const play = read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts')
+const play = readPlayHud()
 const playCss = stripComments(read('page/play-hud/play-hud.css'))
 check('health and the weapon strip are one height, --hud-strip-h', () => {
   assert.match(playCss, /html\[data-hud\] \{[^}]*--hud-strip-h: (\d+)px;/)
