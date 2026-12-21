@@ -18,7 +18,7 @@ import type { ZoomStage } from '../../engine/page/hud-shell.ts'
 
 export type { FirearmId }
 import { createRenderPipelineAsync, warmupBuffer, warmupGroup, warmupPass, type WarmDraw } from '../../engine/page/pipeline-registry.ts'
-import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
+import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, VehicleShotResolution, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
 export type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools }
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
@@ -1252,8 +1252,11 @@ export async function createCombatTools(
     const onVehicle = Boolean(muzzleHit && !flesh && (muzzleHit.bodyId || muzzleHit.car))
     const tireHit = muzzleHit && onVehicle ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null) : null
     const glassHit = muzzleHit && onVehicle && !tireHit ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null) : null
-    const glassProbed = Boolean(muzzleHit?.bodyId && !tireHit && cb.probeVehicleGlass)
-    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, glassHit && !glassHit.deferred ? { glass: 'hit' } : glassProbed ? { glass: 'miss' } : {})
+    const shot: VehicleShotResolution = tireHit ? { tire: 'hit' }
+      : glassHit && !glassHit.deferred ? { glass: 'hit' }
+      : onVehicle && muzzleHit?.bodyId && cb.probeVehicleGlass ? { glass: 'miss' }
+      : {}
+    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, shot)
     if (activeKind === 'rifle') {
       audio?.bulletCrack?.({ at: origin, speed: spec.muzzleSpeed / 10 })
       audio?.ak47?.({ at: origin, crack: false })

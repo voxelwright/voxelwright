@@ -87,6 +87,8 @@ export interface WeaponHolder {
 
 /** What the rifle's vehicle probes found for one round, resolved once before damage and effects (#2266). */
 export interface VehicleShotResolution {
+  /** A punctured tire consumed the round before the glass probe. */
+  readonly tire?: 'hit'
   /** `'hit'`: a mounted pane took the round (already applied); `'miss'`: probed, body steel; absent: not probed. */
   readonly glass?: 'hit' | 'miss'
 }

@@ -3,6 +3,12 @@
 // `createCombatVehicleHits`, a windscreen round on a live street car (a hit carrying both `car` and `bodyId`)
 // and on a live non-street car is one glass hit and zero body dents; a round on body steel is one dent.
 import assert from 'node:assert/strict'
+import test from 'node:test'
+import { VehicleDeformation } from '../../../engine/page/crash-field.ts'
+import { traceFirearmImpact } from '../../../engine/page/ray-hit.ts'
+import { SCULPTED_PANE_ID } from '../../../engine/page/sculpted-car-decode.ts'
+import { VALOR_DUELIST_MANIFEST, sculptedCarFit } from '../../../engine/page/sculpted-car-manifest.ts'
+import { createLivingDamage } from '../../../kits/vehicles/living/damage.ts'
 import { createCombatTools } from '../../../kits/combat/combat-tools.ts'
 import { createCombatVehicleHits } from '../places/sf/main/combat-vehicle-hits.ts'
 
@@ -30,12 +36,13 @@ const streetLife = {
     return true
   },
 }
-const hits = createCombatVehicleHits({
+const deps = {
   alive, moving: new Map(), mover: { postMessage() {} }, far: null,
   getStreetLife: () => streetLife, getPoliceFeat: () => null,
   isResetInProgress: () => false, blockIfShielded: () => false, wakeBodies() {},
   nowMs: () => 0, markShot() {}, triggerHitmarker() {},
-})
+}
+const hits = createCombatVehicleHits(deps)
 let target = null
 const tools = await createCombatTools(null, 'rgba16float', {
   firearmRaycast: () => target,
@@ -67,12 +74,56 @@ assert.equal(dents, 1, 'a round on body steel dents once')
 assert.equal(glassHits, 2, 'and is not tested on glass a second time')
 tools.destroy()
 
+const y = 1.17 * sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+const size = [47, 14, 20]
+const body = { pos: [0, 7, 0], rot: [0, 0, 0, 1], born: { size, com: [23.5, 7, 10] } }
+const moving = new Map([[car.id, body]])
+async function fireAtStreetCar(host, from, aim) {
+  const probes = createCombatVehicleHits({ ...deps, moving, ...host })
+  const world = { worldKind: () => 0, moving, streetCarOfBody: () => ({ id: 5, kind: 'traffic' }) }
+  const rifle = await createCombatTools(null, 'rgba16float', {
+    firearmRaycast: (o, d, reach) => traceFirearmImpact(o, d, reach, world, []),
+    probeVehicleTire: probes.probeVehicleTire,
+    probeVehicleGlass: probes.probeVehicleGlass,
+    ballisticsFire: (_cal, origin, dir, hit, shot) => {
+      // As in combat-spells, shared play skips local ballistics entirely.
+      if (!host.far && hit) probes.hitVehicleBody(hit, dir, 'rifle', origin, shot)
+      return 0
+    },
+  }, { spreadEnabled: false })
+  rifle.select('ak47')
+  rifle.fireRifle(from, aim)
+  rifle.destroy()
+}
+
+await test('a multiplayer rifle shot sends one rear pane request before local ballistics', async () => {
+  const asks = []
+  const far = { ask: async (request) => { asks.push(request); return true } }
+  const shared = { ...car, ref: 'shared-car', modelId: 'valor_duelist', size, motor: { front: 0 } }
+  const damage = createLivingDamage({
+    o: { world: far, piece: (id) => moving.get(id) }, looks: new Map(), reducedMotion: { matches: false },
+    dents: new VehicleDeformation(), dentId: (thing) => thing.id, placeOf: () => [0, 0, 0],
+  })
+  await fireAtStreetCar({ far, alive: { things: [shared], hitGlass: damage.applyBulletGlass } }, [-300, y, 0], [1, 0, 0])
+  assert.deepEqual(asks, [{ thing: { id: shared.ref, bulletGlass: SCULPTED_PANE_ID.BACKLIGHT } }])
+  assert.equal(shared.shatteredPaneMask, 1 << SCULPTED_PANE_ID.BACKLIGHT)
+})
+
+await test('a puncture on a live street car consumes the round before the street can test glass', async () => {
+  const asks = []
+  car.motor = { front: 0, feet: [{ at: [10, 3, 18], reach: 5 }] }
+  onGlass = true // Any second probe would also break a pane.
+  const before = { glassHits, dents }
+  await fireAtStreetCar({ mover: { postMessage: (ask) => asks.push(ask) } }, [-13.5, 0.65, 70], [0, 0, -1])
+  assert.deepEqual(asks, [{ punctureTire: { id: car.id, wheel: 0 } }])
+  assert.deepEqual({ glassHits, dents }, before)
+  assert.equal(streetHits.at(-1).shot.tire, 'hit')
+})
+
 // A parked car has no body (no bodyId) until a shot wakes it, so its first window shot used to be given the steel
 // effect (sparks, metal) and only then, on the wake, break the pane. Shot from behind at authored y = 1.17 m, the
 // first round is one glass hit: the glass effect and sound, no steel spark, one pane test applied (on the wake).
 {
-  const { VALOR_DUELIST_MANIFEST, sculptedCarFit } = await import('../../../engine/page/sculpted-car-manifest.ts')
-  const y = 1.17 * sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
   const parkedCar = { x: 0, y: 0, z: 0, heading: 0, pitch: 0, roll: 0, model: { id: 'valor_duelist', size: [47, 14, 20], front: 0 } }
   let applied = 0
   let wakeDents = 0
@@ -121,4 +172,3 @@ tools.destroy()
   assert.equal(wakeDents, 0, 'parked car, first rear-window shot: no body dent')
   pTools.destroy()
 }
-console.log('combat-vehicle-hits ok')
