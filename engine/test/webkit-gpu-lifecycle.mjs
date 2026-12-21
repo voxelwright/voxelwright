@@ -1587,10 +1587,9 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
       + '\n' + readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2-husk-residency.ts'), 'utf8')
     const warmIdx = tier2Src7.indexOf('await hs.warm(sceneFormat)')
-    const preloadIdx = tier2Src7.indexOf('hs.preloadFleetLod2()')
     const pubIdx = tier2Src7.indexOf('setHuskStreet(hs)')
-    check(warmIdx > 0 && preloadIdx > warmIdx && pubIdx > preloadIdx && /catch\s*\(warmErr\)\s*\{\s*hs\.unload\(\)/.test(tier2Src7),
-      'main/tier2.ts awaits hs.warm() with unload-on-error before preloadFleetLod2() and setHuskStreet(hs) (#1796)')
+    check(warmIdx > 0 && pubIdx > warmIdx && /catch\s*\(warmErr\)\s*\{\s*hs\.unload\(\)/.test(tier2Src7),
+      'main/tier2.ts awaits hs.warm() with unload-on-error before setHuskStreet(hs) (#1796)')
   }
 
   // 7j. Review Finding #7: march.whenWarm() waits for secondary reflNightLoading before resolving.

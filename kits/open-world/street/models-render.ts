@@ -6,15 +6,10 @@ import { fetchStored } from '../../../engine/page/stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../../../engine/page/pack.ts'
 import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.mjs'
 import { parseHeroWheels } from '../../../engine/page/hero-vehicle.ts'
-import {
-  FLEET_LOD2_SLOT_PREFIX,
-  huskStreet,
-  isFleetLod2SlotName,
-  type HuskCarPose,
-} from '../../../engine/page/husk-car.ts'
+import { huskStreet, type HuskCarPose } from '../../../engine/page/husk-car.ts'
 import { isSculptedCarId } from '../../../engine/page/vehicle-damage-map.ts'
 import { NEED_CAST, NEED_RIDDEN, STREET_CAST, streetCast } from '../../../engine/page/husk-residency.ts'
-import { archetypeForModel, carPaintOverrideFor, type FleetArchetypeId } from '../../../engine/page/fleet-lod2.ts'
+import { carPaintOverrideFor } from '../../../engine/page/car-paint.ts'
 import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
 import type { Piece } from '../../../engine/page/pieces.ts'
 import {
@@ -139,7 +134,9 @@ export function createModelsRender(
 ) {
   const models = new Map<string, Promise<Model | null>>()
   const ready = new Map<string, Model>()
-  const patrolCar = () => ready.get(MARKED_PATROL) ?? ready.get('patrol') ?? ready.get('suv')
+  /** A loaded model something can draw: a record that loaded without a detailed exterior has left the spawn pool (#2239). */
+  const drawable = (m: Model | undefined): Model | undefined => (m && hasDetailedExterior(m) ? m : undefined)
+  const patrolCar = () => drawable(ready.get(MARKED_PATROL)) ?? drawable(ready.get('patrol')) ?? drawable(ready.get('suv'))
   /** The model the police drive in this release, loaded or not: whoever needs that very car waits for it (`hasModel`). */
   const policeModel = () => (library.some((c) => c.id === MARKED_PATROL) ? MARKED_PATROL : 'patrol')
   let library: { id: string; kind: string }[] = []
@@ -237,7 +234,7 @@ export function createModelsRender(
         if (!raw) return null
         const done = modelFrom(id, raw)
         ready.set(id, done)
-        // A kept car with no detailed exterior can only draw the fleet fallback, close up and in every tier (#1679):
+        // A kept car with no detailed exterior has nothing to draw it (#1679, #2239):
         // it leaves the spawn pool until it has one. Robotaxi services build their own model and stay.
         if (!serviceById.has(id) && !ownsDetailedExterior(raw)) library = library.filter((c) => c.id !== id)
         if (done.detail) void detailImage(done.detail.png).then((image) => { done.detailId = o.pieces.detail(id, image) }, () => {})
@@ -319,7 +316,6 @@ export function createModelsRender(
           }
           if (pinnedByPending) continue
           // Zero voxel cars ever (#1612): evicting heavy face cache entries never falls back to `pieces.add(coarse, true)`.
-          // Street cars stay on their preloaded LOD2/LOD3 polygon fleet meshes regardless of phone memory pressure.
           faces.delete(k)
           noteFaceEvicted(k, now)
           heavyCount--
@@ -529,7 +525,7 @@ export function createModelsRender(
   const enqueueModelWarm = (m: Model) => {
     const huskHandles = isHuskModel(m.id)
     if (!huskHandles && streetMeshOn() && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
-    // Street cars render exclusively via polygon meshes (HSK1 / HMS1 / preloaded LOD2/LOD3 fleet, #1612),
+    // Street cars render exclusively via polygon meshes (sculpted VLOD1 / HMS1, #1612, #2239),
     // so never prewarm voxel face buffers into `streetfaces.ts`.
   }
 
@@ -972,7 +968,7 @@ export function createModelsRender(
     if (!visible) { hide(c); return }
     if (c.kind === 'parked' && !landing && c.shown === 'mesh' && vehicles.hasFlag(c, VF_PLACED) && c.model.kind !== 'robotaxi' && !c.beamFlash) return
     // Zero voxel cars ever (#1612): never create voxel `pieces.add(...)` car bodies; record pose & lamp state
-    // directly on `Car` so `huskStreet` (full HSK1 or preloaded LOD2/LOD3 fleet) and `streetMesh` draw clean polygon meshes.
+    // directly on `Car` so `huskStreet` (sculpted cars) and `streetMesh` draw clean polygon meshes.
     if (c.shown !== 'mesh') {
       c.piece?.destroy(); c.piece = null
       c.shown = 'mesh'
@@ -992,16 +988,6 @@ export function createModelsRender(
   }
 
   const EMPTY_HIDE: readonly Piece[] = Object.freeze([])
-  const FLEET_FRONT_ZERO = { front: 0 as const }
-  const archetypeCache = new WeakMap<Model, FleetArchetypeId>()
-  const archetypeOf = (m: Model): FleetArchetypeId => {
-    let arch = archetypeCache.get(m)
-    if (!arch) {
-      arch = archetypeForModel(m.id, m.kind)
-      archetypeCache.set(m, arch)
-    }
-    return arch
-  }
   const paintOverrideCache = new Map<string, HuskPaintOverride | null>()
   const paintOverrideOf = (m: Model, paint: number): HuskPaintOverride | null => {
     const key = `${m.id}/${paint}`
@@ -1011,14 +997,6 @@ export function createModelsRender(
     paintOverrideCache.set(key, hit)
     return hit
   }
-  // Precomputed front-axis yaw quaternion (`+x`-forward -> model's `front`) and its inverse for living fleet cars with `front !== 0`.
-  const FRONT_Q: readonly (readonly [number, number, number, number])[] = [
-    turnOf({ front: 0 }, 0, 0, 0),
-    turnOf({ front: 1 }, 0, 0, 0),
-    turnOf({ front: 2 }, 0, 0, 0),
-    turnOf({ front: 3 }, 0, 0, 0),
-  ]
-  const FRONT_Q_INV: readonly (readonly [number, number, number, number])[] = FRONT_Q.map(([x, y, z, w]) => [-x, -y, -z, w])
 
   const meshShown: StreetMeshCar[] = []
   const meshWheelList: WheelVehicle[] = []
@@ -1074,15 +1052,14 @@ export function createModelsRender(
         if (mesh) mesh.release(c.id)
         c.meshDrawn = false
         const fullReady = husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true
-        c.drawnAs = fullReady ? 'full' : husk.fleetLod2Ready ? 'fleet' : 'none'
-        // The fleet fallback of a bus or tram has its wheels modelled in. Its full pack leaves them to this pass.
-        const roll = fullReady ? rollingModel(m) : m, drive = roll.motor
-        if (drive && (fullReady || husk.fleetLod2Ready)) {
+        c.drawnAs = fullReady ? 'full' : 'none'
+        const roll = rollingModel(m), drive = roll.motor
+        if (drive && fullReady) {
           const profile = huskWheelsOf(roll)
           meshWheelList.push({
             id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: roll.size, low: [0, 0, 0], bornLow: [0, 0, 0],
             bornCom: [roll.size[0] / 2, 0, roll.size[2] / 2], front: drive.front, steerLimit: drive.steer, topSpeed: drive.top, feet: drive.feet,
-            look: fullReady ? streetHuskWheelLook(roll, drive, husk) : drive.wheels, hasFine: true, ...(profile ? { profile } : {}),
+            look: streetHuskWheelLook(roll, drive, husk), hasFine: true, ...(profile ? { profile } : {}),
           })
         }
         continue
@@ -1113,123 +1090,9 @@ export function createModelsRender(
         if (c.meshDrawn) c.meshDrawn = false
         if (mesh && !meshOn) mesh.release(c.id)
       }
-      c.drawnAs = husk?.fleetLod2Ready ? 'fleet' : 'none'
-      // Preloaded LOD2/LOD3 polygon fleet cars keep real 3D wheels for every motorized vehicle (#1612).
-      if (motor && husk?.fleetLod2Ready) {
-        const profile = huskWheelsOf(m)
-        meshWheelList.push({
-          id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
-          bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-          look: motor.wheels, hasFine: true, ...(profile ? { profile } : {}),
-        })
-      }
+      c.drawnAs = 'none'
     }
     return meshShown
-  }
-
-  // Per-frame fleet LOD2 bucket cache: populated in ONE scan of `living` + `drawn` on the first `fleet:*` call
-  // per `collectAll` pass (invalidated on `fleet:saloon` or when the bucket map is cleared), avoiding 12x scans.
-  const fleetBuckets = new Map<string, HuskCarPose[]>()
-  const summonedIds = new Set<string>()
-  let fleetBucketsEpoch = -1
-  let fleetBucketsSeen = new Set<string>()
-  const fillFleetBuckets = (husk: ReturnType<typeof huskStreet>) => {
-    for (const list of fleetBuckets.values()) list.length = 0
-    fleetBucketsSeen.clear()
-    const bucketFor = (arch: string): HuskCarPose[] => {
-      let b = fleetBuckets.get(arch)
-      if (!b) { b = []; fleetBuckets.set(arch, b) }
-      return b
-    }
-    for (const c of hooks.getLivingCars()) {
-      const t = vehicleThingOf(c.lifecycle)
-      if (!t?.alive) continue
-      if (husk?.hasFullPackReady?.(c.model.id)) { c.drawnAs = 'full'; continue }
-      const {
-        body, worn, partMask, shatteredGlass, planes, coarseLive, carved,
-        panelHealth, detachedPanels, wheelHealth, detachedWheels, tirePressure, tireShredded, hullCrush, front, wrecked, speedMps, grounded,
-      } = o.alive.pieces(t)
-      // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
-      if (!body) { c.drawnAs = 'none'; continue }
-      if (c.meshDrawn || body.hero || worn[0]?.hero) { c.drawnAs = 'full'; continue }
-      if (!isSculptedCarId(c.model.id, husk?.sculptedModels) && carved && !coarseLive && !(planes?.length)) { c.drawnAs = 'carved'; continue }
-      c.drawnAs = 'fleet'
-      const b = body.born
-      const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
-      const doorFL = t.doorFL ?? c.doorFL ?? 0
-      const doorFR = t.doorFR ?? c.doorFR ?? 0
-      const fIdx = c.model.front & 3
-      const rawOff: [number, number, number] = [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]]
-      let rot = body.rot
-      let off: [number, number, number] = rawOff
-      if (fIdx !== 0) {
-        // Fleet LOD2 meshes always face +x (`front === 0`): strip model front yaw from `body.rot` and remap `off` into +x frame.
-        rot = mulQ(body.rot, FRONT_Q_INV[fIdx])
-        const delta = rotate(FRONT_Q[fIdx], [c.model.size[0] / 2 - rawOff[0], -rawOff[1], c.model.size[2] / 2 - rawOff[2]])
-        off = [c.model.size[0] / 2 - delta[0], -delta[1], c.model.size[2] / 2 - delta[2]]
-      }
-      bucketFor(archetypeOf(c.model)).push({
-        key: t.id, cabinSeed: c.seed, pos: body.pos, rot, size: c.model.size, hide: hideList, lamps: body.lamps,
-        off,
-        paint: paintOverrideOf(c.model, c.paint),
-        ...(partMask !== undefined ? { partMask } : {}),
-        ...(shatteredGlass ? { shatteredGlass } : {}),
-        ...(planes?.length ? { planes } : {}),
-        ...(coarseLive ? { coarseLive } : {}),
-        ...(carved ? { carved } : {}),
-        ...(doorFL > 0 ? { doorFL } : {}),
-        ...(doorFR > 0 ? { doorFR } : {}),
-        ...(panelHealth ? { panelHealth } : {}),
-        ...(detachedPanels !== undefined ? { detachedPanels } : {}),
-        ...(wheelHealth ? { wheelHealth } : {}),
-        ...(detachedWheels !== undefined ? { detachedWheels } : {}),
-        ...(tirePressure ? { tirePressure } : {}),
-        ...(tireShredded !== undefined ? { tireShredded } : {}),
-        ...(hullCrush ? { hullCrush } : {}),
-        ...(front !== undefined ? { front } : {}),
-        ...(wrecked ? { wrecked } : {}),
-        ...(speedMps !== undefined ? { speedMps } : {}),
-        ...(grounded !== undefined ? { grounded } : {}),
-      })
-    }
-    // A summoned or saved car waits for its pack as the same polygon car, not as its 10 cm cells.
-    summonedIds.clear()
-    for (const t of o.alive.things) {
-      if (!t.alive) continue
-      const sid = t.husk?.id ?? (isSculptedCarId(t.modelId, husk?.sculptedModels) ? t.modelId : undefined)
-      if (sid && !husk?.hasFullPackReady?.(sid)) summonedIds.add(sid)
-    }
-    for (const id of summonedIds) {
-      const kind = library.find((c) => c.id === id)?.kind
-      // No fleet shape stands for these two.
-      if (kind === 'kart' || kind === 'scooter') continue
-      const bucket = bucketFor(archetypeForModel(id, kind))
-      const start = bucket.length
-      o.alive.huskCars(id, bucket)
-      const fullModel = ready.get(id)
-      const fallbackPaint = fullModel ? paintOverrideOf(fullModel, -1) : carPaintOverrideFor({ id, kind }, -1)
-      if (fallbackPaint) {
-        for (let i = start; i < bucket.length; i++) {
-          if (bucket[i].paint == null) bucket[i] = { ...bucket[i], paint: fallbackPaint }
-        }
-      }
-    }
-    for (const c of drawn) {
-      const thing = vehicleThingOf(c.lifecycle)
-      if (thing?.alive || c.meshDrawn) continue
-      if (husk?.hasFullPackReady?.(c.model.id)) continue
-      // Preloaded fleet LOD2/LOD3 meshes always face +x (`front === 0`).
-      const rot = c.model.front === 0
-        ? (c.rot ?? turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0))
-        : turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0)
-      bucketFor(archetypeOf(c.model)).push({
-        key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
-        off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
-        paint: paintOverrideOf(c.model, c.paint),
-        ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
-        ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
-      })
-    }
   }
 
   /** A street car's own paint over its pack. A car in its factory paint, or in a livery, keeps the pack's colours. */
@@ -1250,18 +1113,6 @@ export function createModelsRender(
   const huskCars = (id: string, out: HuskCarPose[]): HuskCarPose[] => {
     out.length = 0
     const husk = huskStreet()
-    if (isFleetLod2SlotName(id)) {
-      const arch = id.slice(FLEET_LOD2_SLOT_PREFIX.length)
-      // Rebuild buckets once per collectAll pass (whenever the first/repeated archetype is queried).
-      if (fleetBucketsEpoch < 0 || fleetBucketsSeen.has(arch)) {
-        fleetBucketsEpoch++
-        fillFleetBuckets(husk)
-      }
-      fleetBucketsSeen.add(arch)
-      const list = fleetBuckets.get(arch)
-      if (list) for (let i = 0; i < list.length; i++) out.push(list[i])
-      return out
-    }
     if (husk?.hasFullPackReady && !husk.hasFullPackReady(id)) return out
     const isSculpted = isSculptedCarId(id, husk?.sculptedModels)
     for (const c of hooks.getLivingCars()) {
@@ -1319,7 +1170,7 @@ export function createModelsRender(
     return out
   }
 
-  /** Whether a model ships its own detailed exterior (an HMS1 street mesh or an HSK1 pack); without one it only ever draws the fleet. */
+  /** Whether a model ships its own detailed exterior (an HMS1 street mesh or a sculpted package); without one nothing draws it. */
   const hasDetailedExterior = (m: Model): boolean => ownsDetailedExterior(m) || isHuskModel(m.id)
   /** Cars within `r` cells of `eye` (default 30 m), nearest first, with what drew each on the last frame (#1679). */
   const nearCars = (eye: readonly number[], r = NEAR_CAR_CELLS): NearCarFact[] => {

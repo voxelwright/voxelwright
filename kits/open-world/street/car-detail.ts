@@ -5,11 +5,10 @@
 export const isStreetSpawned = (c: { readonly id: string; readonly kind: string }): boolean =>
   c.kind === 'car' || c.kind === 'robotaxi'
 
-/** Whether a car record carries its own detailed exterior (an HMS1 street mesh, an HSK1 pack, or a 5-tier sculpted
- * VLOD1 package). Without one the car can only ever draw the shared fleet fallback, at any distance and in every graphics tier. */
+/** Whether a car record carries its own detailed exterior (an HMS1 street mesh or a 5-tier sculpted VLOD1 package).
+ * Without one nothing draws the car (the HSK1 packs and the LOD2 polygon fleet were retired in #2239), so it stays out of traffic. */
 export const ownsDetailedExterior = (record: {
   readonly heroMesh?: unknown
-  readonly husk?: { readonly desktop?: unknown } | null
   readonly sculpted?: { readonly base?: unknown } | null
 }): boolean =>
-  Boolean(record.heroMesh || record.husk?.desktop || record.sculpted?.base)
+  Boolean(record.heroMesh || record.sculpted?.base)

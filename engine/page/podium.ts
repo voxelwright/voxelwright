@@ -7,7 +7,6 @@
 // them, loads `asset`, and calls `ready` once the workbench exists.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { RealmPage } from './realm-ui.ts'
-import { DEVICE } from './bay.ts'
 import { brandForBake, setBrandMark } from './brands.ts'
 import { podiumCamera, type PodiumCamera } from './podium-camera.ts'
 import type { AssetWorkbench } from './workbench.ts'
@@ -31,9 +30,6 @@ export interface PodiumCar {
   /** The car's JSON, relative to the page. */
   car: string
   carName: string
-  /** A full mesh car's HSK1 packs (husk-pack.mjs), relative to the page. Cars without one draw the mesh their JSON names. */
-  pack?: string
-  phonePack?: string
   /** A 5-tier sculpted VLOD1 car's base + L0 sidecars, relative to the page (#2161). */
   sculpted?: PodiumSculptedCar
   /** Set when this visit failed to load it. */
@@ -60,12 +56,7 @@ export interface PodiumHost {
   attachCamera(...args: Parameters<typeof podiumCamera>): void
   workbench(): Promise<typeof import('./workbench.ts')>
   vehicle(): Promise<typeof import('./workbench-vehicle.ts')>
-  husk(): Promise<typeof import('./husk-view.ts')>
   sculptedView(): Promise<typeof import('./sculpted-view.ts')>
-  /** Where the named full mesh car's pack is, for this device. */
-  packUrl(name: string): string
-  /** The first car's pack name, when it is a full mesh car. */
-  pack: string | undefined
   /** Where the named sculpted car's VLOD1 + L0 GLB sidecars live, resolved against the page URL. */
   sculptedOf(name: string): PodiumSculptedCar | undefined
   /** The first car's sculpted sidecars, when it is a 5-tier sculpted vehicle. */
@@ -118,15 +109,11 @@ function showroom(workbench: AssetWorkbench) {
     const data: unknown = await response.json()
     const id = idOf(item)
     const sc = resolveSculpted(item.sculpted)
-    if (sc && !workbench.setSculptedDisplay && !item.pack) {
+    if (sc && !workbench.setSculptedDisplay) {
       throw new Error(`Sculpted 5-tier car display for ${id} is not wired on this podium build yet (#2163)`)
     }
     if (sc && workbench.setSculptedDisplay) {
       await workbench.setSculptedDisplay(true, { name: id, ...sc })
-      await workbench.action('setPaint', { reset: true })
-    } else if (item.pack) {
-      await workbench.setHuskDisplay!(true, id)
-      // Through the action, which also forgets the paint and finish the last car was given.
       await workbench.action('setPaint', { reset: true })
     }
     await workbench.load({ url, data, type: 'vehicle', id, provenanceUrl: '' })
@@ -135,7 +122,6 @@ function showroom(workbench: AssetWorkbench) {
       await workbench.setSculptedDisplay(true, { name: id, ...sc })
     } else {
       await workbench.setSculptedDisplay?.(false)
-      await workbench.setHuskDisplay!(!!item.pack)
     }
   }
   /** Resolves to the car on the stage (the previous one when `car` failed), or null when a later pick takes its place. */
@@ -177,14 +163,7 @@ const host: PodiumHost = {
   attachCamera(...args) { camera = podiumCamera(...args) },
   workbench: () => import('./workbench.ts'),
   vehicle: () => import('./workbench-vehicle.ts'),
-  husk: () => import('./husk-view.ts'),
   sculptedView: () => import('./sculpted-view.ts'),
-  packUrl(name) {
-    const item = cars.find((c) => idOf(c) === name)
-    if (!item?.pack) throw new Error(`no pack for ${name}`)
-    return path(DEVICE === 'phone' && item.phonePack ? item.phonePack : item.pack)
-  },
-  pack: record.pack && idOf(record),
   sculptedOf(name) {
     const item = cars.find((c) => idOf(c) === name)
     return resolveSculpted(item?.sculpted)

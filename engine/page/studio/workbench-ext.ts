@@ -45,7 +45,6 @@ const getWb = (ctx: StudioCtx): AssetWorkbench => {
 
 export function makeAssetWorkbenchExtension(): StudioExtension {
   // Keep the draft and keyboard selection across Studio shell remounts.
-  let shader: HTMLElement | undefined
   return {
     id: 'workbench',
     title: 'Asset Workbench (Studio Podium & Lighting Rig)',
@@ -243,17 +242,6 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
                 assetRow.append(b)
               }
             }
-            if (wb.setHuskDisplay) {
-              // A generated car that is not in the registry (#961), where the staged car stands: dev only.
-              const huskOn = wb.getHuskDisplay?.() ?? false
-              const huskBtn = el('button', `st-btn sm ${huskOn ? 'primary' : ''}`, huskOn ? 'Husk car: ON' : 'Husk car: OFF')
-              huskBtn.onclick = () => {
-                void wb.setHuskDisplay!(!huskOn)
-                  .then(render)
-                  .catch((err) => { statusOut.textContent = String(err) })
-              }
-              assetRow.append(huskBtn)
-            }
 
             // Variants
             variantRow.replaceChildren()
@@ -448,25 +436,6 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           // Refresh once shortly after boot so async asset + default preset load appear immediately in UI.
           const initTimer = setTimeout(() => { render(); renderKnobs() }, 900)
           return () => { clearTimeout(initTimer); container.replaceChildren() }
-        },
-      },
-      {
-        id: 'shader', title: 'Shader Studio', icon: '◈', slot: 'rail',
-        mount(container, ctx) {
-          const unmount = () => container.replaceChildren()
-          if (shader) { container.append(shader); return unmount }
-          const wb = ctx.engine.workbench
-          if (!wb?.shaderEditor) {
-            container.append(el('div', 'st-muted', 'Open the local Asset Workbench to edit body paint.'))
-            return unmount
-          }
-          const host = el('div', 'st-ext-box')
-          container.append(host)
-          void wb.shaderEditor(ctx).then(editor => {
-            shader ??= editor
-            if (host.isConnected) host.append(shader)
-          }).catch(error => { host.textContent = String(error) })
-          return unmount
         },
       },
     ],
@@ -684,11 +653,6 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
             const choice = typeof params.url === 'string' ? params.url : typeof params.level === 'string' ? params.level : undefined
             const active = await wb.setSourceDisplay(on, choice)
             return { sourceDisplay: active, level: wb.getSourceLevel?.() }
-          }
-          if (act === 'setHuskDisplay') {
-            if (!wb.setHuskDisplay) throw new Error('The husk car view is only available on ?stage=workbench')
-            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined, Boolean(params.reload))
-            return { huskDisplay: active }
           }
           if (act === 'setSculptedDisplay') {
             if (!wb.setSculptedDisplay) throw new Error('Sculpted 5-tier car display is not wired on this stage yet (requires ?stage=workbench with the unified sculpted-car runtime, #2162)')

@@ -312,7 +312,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       const { huskFinishById } = await import('../../../../../engine/page/husk-materials.ts')
       const finish = huskFinishById(respray?.finish)
       const color = respray?.hex ? hexToPaint(respray.hex) : paint !== undefined || finish
-        ? (await import('../../../../../engine/page/fleet-lod2.ts')).carPaintOverrideFor({ ...(paint === undefined ? { id: m.modelId } : {}), body }, -1)?.color : undefined
+        ? (await import('../../../../../engine/page/car-paint.ts')).carPaintOverrideFor({ ...(paint === undefined ? { id: m.modelId } : {}), body }, -1)?.color : undefined
       m.husk = { id: m.modelId, ...(color ? { paint: { color, ...(finish ? { finish } : {}) } } : {}) }
       m.coarseMesh = m.heroRestBox ?? { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }
     } else if (husk) m.husk = husk

@@ -63,10 +63,9 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
 - Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
 
-## Live mesh preview (#1538)
+## Live mesh preview (#1538, retired)
 
-- On a local Workbench mesh car use `engine.workbench.previewMaterial({ material: coat.current, revision: coat.revision, instance: 'left' })`. The adapter in `engine/page/workbench-material.ts` uses the existing overlay, reflection and auxiliary paths. Mesh and world occupy groups 0 and 1. The runtime in `engine/shader/preview.ts` binds packed controls at 2 and relocates sampled pairs to 3 in both emission and binding. Keep the assets dictionary immutable and replace it to change a texture.
-- Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs`. Inspect the matched pair and broken control, check the sweep against actual device allocations, and verify a replacement device shows the last accepted paint. Preserve draft diagnostics on authored spans and keep every variant behind one successful swap.
+- Retired: the Workbench car target (preview, Shader Studio editor, Compare and Budget panels) was retired with the HSK1 car view in #2239. Porting it to `engine/page/sculpted-view.ts` is a follow-up on #2239; see [the guide](../../../guide/shader-language.md#workbench-car-target-retired).
 
 ## Studio proposals (#1539)
 
@@ -76,23 +75,17 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 ## Known limits & refresh triggers
 
 - **Still outside the fixture:** general-purpose stage IO, full Studio graph drag-wiring UI, and Steam Deck wet-road timing (Apple M1 Pro Chromium + WebKit Metal-3 and mobile `390 × 844` / `440 × 755` viewports were verified in #1672).
-- **Apple M1 Pro Chromium + WebKit Metal-3 (2026-12-14, #1672):** `shader-gpu-parity.mjs` and `shader-editor.mjs` now also exercise the macOS `WKWebView` host automatically when `webkit.mjs` `available() === null` (skipping cleanly off macOS), plus mobile `390 × 844` layout fit, `selectRegion` `pointercancel` / uncaptured-pointer recovery, and interactive untimed-device Budget/Compare UI behavior. True cold WebKit Metal compile (with literal perturbation) measured `155 ms` (`body-coat` compute), `1,217 ms` (uncached 2-pass blur), and `547 ms` (`road-runoff`, confirming why `road-runoff` stays `warmPhase: 'lazy'`); warm WebKit GPU medians were `0.514–0.714 ms` (`0.991–1.014×` vs reference), `0.211–0.216 ms` (`4 px` blur, `15–16/16` wins vs `8 px`), and `0.069–0.095 ms` (`road-runoff`, inside the `0.45 ms` budget).
+- **Apple M1 Pro Chromium + WebKit Metal-3 (2026-12-14, #1672):** `shader-gpu-parity.mjs` and the since-retired Shader Studio editor check also exercised the macOS `WKWebView` host automatically when `webkit.mjs` `available() === null` (skipping cleanly off macOS), plus mobile `390 × 844` layout fit, `selectRegion` `pointercancel` / uncaptured-pointer recovery, and interactive untimed-device Budget/Compare UI behavior. True cold WebKit Metal compile (with literal perturbation) measured `155 ms` (`body-coat` compute), `1,217 ms` (uncached 2-pass blur), and `547 ms` (`road-runoff`, confirming why `road-runoff` stays `warmPhase: 'lazy'`); warm WebKit GPU medians were `0.514–0.714 ms` (`0.991–1.014×` vs reference), `0.211–0.216 ms` (`4 px` blur, `15–16/16` wins vs `8 px`), and `0.069–0.095 ms` (`road-runoff`, inside the `0.45 ms` budget).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring Steam Deck / new hardware or model edit benchmarks.
 
-## Workbench editor (#1540)
+## Workbench editor and Compare (#1540, #1541, retired)
 
-- The local Workbench loads `engine/page/workbench-shader.ts` on demand. Keep compiler imports out of the release Studio module host. Use `doc.program` for graph and source spans. Instance drafts reuse the checked program. Pass one gesture symbol per slider drag so each accepted value is savable and one undo rolls back the whole drag. Preview `draft.after` with `draft.revision` before applying a change or `historyDraft`.
-- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the actual IDE Lab drawer. Keep temporal jitter off for pixel equality. The opaque body inspector replays the main mesh slot on demand before lighting. It does not sample the final composite.
-
-## Compare and refine (#1541)
-
-- In the editor, bind a comparison to the current document, layer, Studio session and selected conversation. Request two expressions together via the authenticated Bridge. For a comparison only, return both `answer` and `alternative` plus a short `explanation`. The browser validates both against its own document and checks the fixed panel before offering Apply.
-- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for matched candidates, the lock-breaking control, ten edits, resource counts and offline restore. The fixture replays two Astra answers with a synthetic gradient. It substitutes thread dispatch. For a live trial use an existing connected conversation and deliberately selected synthetic data. Report build time and warm draws separately.
+- Retired with the car target; see above. `shaderSelection`, `bridge.shaders.request` and the Studio proposal replay still work without a car.
 
 ## Two-pass image preview (#1543)
 
 - Use `compileEffect(files, definition)` and `createEffectPreview(device)` in `engine/shader/effect.ts`. See `engine/shader/examples/blur.json` and `engine/shader/examples/blur.vxshader`. Preserve the named intermediate edge and let the graph order the passes. Keep full-image imports distinct and use default views. Reapply after an edit, schedule each frame and use the returned handle for bypass.
-- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node games/voxels-world/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps. Changes to the shared pipeline cache also need `npm --prefix engine run check -- --only shader-preview`.
+- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node games/voxels-world/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps.
 
 ## World materials (#1544)
 
@@ -105,5 +98,4 @@ For a one-line offline proposal use `shaderSelection(input)` from `engine/shader
 
 ## Studio GPU budgets (#1547)
 
-- Follow [Set a GPU budget](../../../guide/shader-language.md#set-a-gpu-budget). Keep both variants on the same device and panel. Use `inspectBudget` for the three poses and `pairedCost` for the front-view timestamps. Never substitute wall time for missing GPU readings. The blur preview decodes sRGB at load, filters colour and paint coverage together in linear space and keeps the original display bytes on trim. A selection box belongs to the paint document only.
-- Run `npm --prefix engine run check -- --only shader-studio` and `SHADER_FRAMES=/tmp/budget node engine/test/shader-editor.mjs`. Inspect the approved and proposed paint and blur frames at full size, including tilt and relight. The editor check substitutes thread dispatch with synthetic answers. Verify the negative budget, offline readbacks and a real adapter. Report the hardware model separately from the host label.
+- The Budget and Blur panels were retired with the car target (#2239). `engine/shader/budget.ts` (`budgetVerdict`, `pairedCost`) stays covered by `npm --prefix engine run check -- --only shader-studio`. Keep both variants on the same device when measuring, and report the hardware model separately from the host label.

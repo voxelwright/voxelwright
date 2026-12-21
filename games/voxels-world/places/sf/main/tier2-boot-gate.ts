@@ -1,6 +1,5 @@
 // Boot P0 Honest 'Ready Before Camera Handoff' gate wiring extracted from `tier2.ts` (#1611, #1883).
 import { STREAM, warm } from '../../../../../engine/page/bay.ts'
-import { whenFleetLod2Ready } from '../../../../../engine/page/husk-car.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
@@ -116,7 +115,6 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
     },
     ensureFurniture: () => pipelines.ensureFurniture().then(() => true, () => false),
     ensureMoverCollision: (x, z, vel) => moverBridge.waitMoverCollision(x, z, vel, phone ? 30_000 : 20_000),
-    awaitFleetLod2: () => whenFleetLod2Ready().then((info) => info ? { archetypes: info.archetypes, gpuBytes: info.gpuBytes } : null),
     awaitHuskWarm: () => huskWarmPromise,
     ensureStreetReady: (x, z) => streetKept.ensureStreetReady(x, z),
     ensureHeroWarm: streetKept.streetMeshOn() && !stageWorkbench

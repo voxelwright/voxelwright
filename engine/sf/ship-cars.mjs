@@ -1,6 +1,6 @@
 // Restock the pinned San Francisco release with mesh or 5-tier sculpted cars (#584, #1260, #2161): one command per car added, no hand edits.
 //
-//   node engine/sf/ship-cars.mjs [--garage <factory garage>] [--sculpted-dir <dir>] [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
+//   node engine/sf/ship-cars.mjs [--garage <factory garage>] [--sculpted-dir <dir>] [--add id1,id2] [--lib <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
 //    When the pinned release is not yet staged locally and `services/deploy/data.json` names the same pin, `ship-cars.mjs`
@@ -136,7 +136,6 @@ async function main(argv) {
   const add = (arg('add') ?? '').split(',').filter(Boolean)
   const garage = resolve(arg('garage') ?? join(DEFAULT_DATA, 'garage'))
   if (arg('baked')) throw new Error('--add reads reviewed HSK1 car packs from a garage folder. Use --garage <dir> for a different garage.')
-  const huskDirs = argv.flatMap((a, i) => (a === '--husk-dir' && argv[i + 1] ? [resolve(argv[i + 1])] : []))
   const sculptedDirs = argv.flatMap((a, i) => (a === '--sculpted-dir' && argv[i + 1] ? [resolve(argv[i + 1])] : []))
   const portraitsFlag = argv.find((a) => a === '--portraits' || a.startsWith('--portraits='))
   const portraitsArg = portraitsFlag === '--portraits' ? 'all'
@@ -173,7 +172,6 @@ async function main(argv) {
     run(process.execPath, [
       'engine/sf/valet-fleet.mjs',
       lib,
-      ...huskDirs.flatMap((d) => ['--husk-dir', d]),
       ...sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
     ], { stdio: 'inherit' })
     const { allModels, mesh } = await readValetModels()
@@ -190,7 +188,6 @@ async function main(argv) {
       run(process.execPath, [
         'engine/sf/valet-podium.mjs',
         '--assets', lib,
-        ...huskDirs.flatMap((d) => ['--husk-dir', d]),
         ...sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
         ...plan.portraitIds,
       ], { stdio: 'inherit' })
@@ -211,7 +208,6 @@ async function main(argv) {
   run(process.execPath, ['engine/sf/intro/route.mjs'], { stdio: 'inherit' })
   run(process.execPath, [
     'engine/sf/build.mjs',
-    ...huskDirs.flatMap((d) => ['--husk-dir', d]),
     ...sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
   ], { stdio: 'inherit' })
   run(process.execPath, ['services/deploy/data.mjs', 'pack'], { stdio: 'inherit' })

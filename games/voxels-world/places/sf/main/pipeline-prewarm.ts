@@ -2,7 +2,6 @@
 // the hidden offscreen frames run before the loader goes.
 import { CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON } from '../../../../../engine/page/bay.ts'
 import { furnitureView } from '../../../../../engine/page/street-furniture.ts'
-import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { postFx } from '../../../../../engine/page/glow.ts'
 import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import { shouldWarmAtmosphereOptics } from '../../../../../engine/page/atmosphere-optics.ts'
@@ -202,7 +201,6 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         tracks: false,
         puffs: false,
         pieces: false,
-        husk: false,
         debrisShards: false,
         gpuParticles: false,
         sceneVel: false,
@@ -365,11 +363,6 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
             if (ctx.frameIndex > 0) return ranOnce.pieces
             ranOnce.pieces = Boolean(ctrl.falling?.warmDraw?.(ctx.encoder, ctx))
             return ranOnce.pieces
-          },
-          husk: (ctx) => {
-            if (ctx.frameIndex > 0) return ranOnce.husk
-            ranOnce.husk = Boolean(huskStreet()?.warmDraw?.(ctx.encoder, ctx, worldRef, gpu.sceneFormat, march.tubeLights.buffer, march.knobs.buffer))
-            return ranOnce.husk
           },
           debrisShards: (ctx) => {
             if (ctx.frameIndex > 0) return ranOnce.debrisShards

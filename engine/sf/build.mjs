@@ -12,9 +12,6 @@
 // only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
 // cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
 // then a folder of links to its own files, with the record copied in and an index that lists both (#961).
-// `--husk <id>[.phone].bin` (repeatable) and `--husk-dir <dir>` (repeatable) copy validated HSK1 desktop and phone
-// packs to `sf/husk/` and list them in `realm.husk` so the page renders those street models as their HSK1 meshes
-// by default (overridable by `?huskCars=0` or `?huskCar=`, #961). Works in both `--fast` and release builds.
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -62,7 +59,6 @@ import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { factoryAssets, localSculptedAssets, prepareSculptedAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
-import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
@@ -85,16 +81,7 @@ const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
-const huskPackArgs = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
-const huskDirs = process.argv.flatMap((a, i) => (a === '--husk-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const sculptedDirs = process.argv.flatMap((a, i) => (a === '--sculpted-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
-const huskPacks = [...huskPackArgs]
-for (const dir of huskDirs) {
-  if (!existsSync(dir)) fail(`--husk-dir ${dir} does not exist`)
-  for (const name of readdirSync(dir).sort()) {
-    if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
-  }
-}
 const localSculptedPackages = []
 for (const dir of sculptedDirs) {
   if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
@@ -627,10 +614,7 @@ const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
-// ── Shipped HSK1 mesh car packs (#961, --husk / --husk-dir): both --fast and release builds ──
-// Copied to `sf/husk/<id>[.phone].bin` and recorded in `realm.husk` BEFORE `sf/index.html` is written so the page
-// enables shipped models automatically without 404s (and phones only fetch models with a validated `.phone.bin`).
-// The pin carries both device packs with their core. Leave the large streams out of cars.pack.
+// The pin carries the wheel packs and sculpted packages with their core. Leave the large streams out of cars.pack.
 if (manifest.cars?.index && !streetManifest) {
   const lib = join(out, 'sf', dirname(pointer.manifest), 'cars')
   for (const { id, path } of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) {
@@ -638,7 +622,6 @@ if (manifest.cars?.index && !streetManifest) {
     for (const asset of factoryAssets(lib, id, record)) {
       if (manifest.cars.objects[asset.sha256 + '.bin']?.sha256 !== asset.sha256) fail(`missing pinned asset ${asset.name}`)
       if (asset.wheel) wheelPacks.push(asset)
-      else huskPacks.push(asset)
     }
     const sc = sculptedAssets(lib, id, record)
     if (sc) {
@@ -646,36 +629,6 @@ if (manifest.cars?.index && !streetManifest) {
         if (manifest.cars.objects[part.url]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`)
       }
       pinnedSculptedPackages.push({ ...sc, source: 'pinned' })
-    }
-  }
-}
-if (huskPacks.length) {
-  const shipped = new Map()
-  const seenFiles = new Map()
-  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
-  for (const input of huskPacks) {
-    const file = input.file ?? input
-    if (!existsSync(file)) fail(`--husk ${file} does not exist`)
-    const bytes = readFileSync(file)
-    let info
-    try { info = inspectHuskPackFile(input.name ?? basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
-    const key = `${info.id}:${info.variant}`
-    if (seenFiles.has(key)) {
-      // An explicit garage directory can include an already pinned model.
-      if (input.sha256 && bytes.equals(readFileSync(join(out, 'sf', 'husk', info.fileName)))) continue
-      fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
-    }
-    seenFiles.set(key, file)
-    copyFileSync(file, join(out, 'sf', 'husk', info.fileName))
-    let entry = shipped.get(info.id)
-    if (!entry) { entry = { id: info.id, desktop: false, phone: false }; shipped.set(info.id, entry) }
-    entry[info.variant] = true
-    console.log(`  --husk ${info.fileName}: ${(info.bytes / 1048576).toFixed(2)} MiB disk, ${(info.gpuBytes / 1e6).toFixed(2)} MB GPU (${file})`)
-  }
-  realm.husk = [...shipped.values()].sort((a, b) => a.id.localeCompare(b.id))
-  if (!fast) {
-    for (const entry of realm.husk) {
-      if (entry.desktop && !entry.phone) console.warn(`  warn --husk ${entry.id}: desktop pack shipped without ${entry.id}.phone.bin (phones will skip HSK1 for ${entry.id})`)
     }
   }
 }
@@ -856,7 +809,7 @@ if (landingScript) {
 // pointer without changing the immutable city manifest. Paths are relative to the deployed root.
 function writeOfflinePointer({ manifest, ...pin }) {
   const objects = []
-  for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/husk', 'sf/sculpted', 'sf/wheels']) {
+  for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/sculpted', 'sf/wheels']) {
     const dir = join(out, folder)
     if (!existsSync(dir)) continue
     for (const file of files(dir).sort()) {

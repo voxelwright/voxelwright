@@ -850,10 +850,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
       // sector uploads; draw immediately during hidden warmup frames or as soon as the opening frustum is ready (#840, #1611).
       const coverEl = !podiumActive ? document.getElementById('loading') : null
-      if (coverEl && !coverEl.classList.contains('done') && !coverEl.classList.contains('failed') && !off.has('husk')) {
-        // Keep HSK1 uploads draining every rAF behind the opaque loading cover even while invisible raymarching throttles to 4 Hz (#1645).
-        huskStreet()?.tickUploads?.(16)
-      }
       const cover = seen.first > 0 ? coverEl : null
       if (hiddenWarmup.pending > 0) {
         lastCoveredDraw = now
@@ -1041,9 +1037,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         froxelFogRan = overlayOut.froxelFogRan
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
-      } else if (!podiumActive && !off.has('husk')) {
-        // The arrival dive skips prepare() but is visible. Keep its one-slice budget (#2017).
-        huskStreet()?.tickUploads?.(1)
       }
 
       // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).

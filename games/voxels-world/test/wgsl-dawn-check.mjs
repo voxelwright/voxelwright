@@ -149,7 +149,6 @@ try {
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
-    const { HUSK_CULL_WGSL } = await import('/page/husk-cull.ts')
     const { AMBIENT_AIR_WGSL } = await import('/page/ambient-air.ts')
     const snippets = {
       // #1558 Camera-wrapped toroidal GPU ambient-life volumes.
@@ -160,7 +159,6 @@ try {
       PIECE_CULL_WGSL,
       PIECE_EXPAND_WGSL,
       PIECE_INDIRECT_WGSL,
-      HUSK_CULL_WGSL,
       // #1765 Resident-L0 subtractive GPU blast prediction + cascade propagation + fail-closed commit.
       PAGED_PREDICT_WGSL,
       // #1776 Phase 4A Raytraced tile-binned Dynamic SBV culling, 8x8 tile binning, paged raytracing & moving sun shadows.

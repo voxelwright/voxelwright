@@ -2,7 +2,7 @@
 //   - sf/valet-podium.mjs: CLI parsing, HMS1 + HSK1 target resolution, portrait completeness check, crop/tint math
 //   - sf/valet-fleet.mjs: CLI parsing and HSK1/HMS1 fleet wiring
 //   - sf/ship-cars.mjs: Valet portrait planning (`planShipValet`) across --add / --pin / --portraits / --skip-portraits
-//   - sf/workbench.mjs: `buildHuskStageCore` from HSK1 container, `parseLamps`, HSK1 load/shot usage
+//   - sf/workbench.mjs: `parseLamps`, refusing retired HSK1 packs (#2239)
 //   - page/oracle-glb.ts & page/husk-view.ts & page/main/frame-overlays.ts: ROLE_DEBUG + debug forwarding wired
 //   - Repo completeness: every (model, colour) in carModels x carColors and every meshFleet role fixture is present
 import assert from 'node:assert/strict'
@@ -25,7 +25,7 @@ import {
 import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
 import { planShipValet } from '../sf/ship-cars.mjs'
 import { roleOf } from './valet-portraits.mjs'
-import { buildHuskStageCore, buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
+import { buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -143,15 +143,6 @@ try {
   assert.equal(roleOf(66, 239, 251), 'glass')
   assert.equal(roleOf(250, 250, 250), null)
 
-  // 4. buildHuskStageCore derives valid vehicle core dimensions, 4 feet, and decodable RLE body runs.
-  const core = buildHuskStageCore(join(assets, 'scooter.bin'), 'scooter')
-  assert.deepEqual(core.size, [42, 14, 18])
-  assert.equal(core.controls, 'drive')
-  assert.equal(core.motor.feet.length, 4)
-  assert.equal(core.motor.feet.filter((f) => f.steers).length, 2)
-  const decodedCore = unrunCells(core.body, core.size[0] * core.size[1] * core.size[2], Int32Array)
-  assert.equal(decodedCore.length, 42 * 14 * 18)
-
   // 5. CLI arg parsers & parseLamps / valetTint / portraitCrop.
   const pArgs = parseValetPodiumArgs(['--assets', assets, '--husk-dir', huskDir, '--sculpted-dir', sculptedDir, '--missing', '--check', 'paymo'])
   assert.equal(pArgs.missing, true)
@@ -200,21 +191,19 @@ try {
   const portraitsCheckSrc = readFileSync(join(engineRoot, 'test/valet-portraits.mjs'), 'utf8')
   assert.ok(oracleSrc.includes('override ROLE_DEBUG: bool = false;'), 'oracle-glb declares ROLE_DEBUG override')
   assert.ok(huskViewSrc.includes('if (ROLE_DEBUG)'), 'husk-view handles ROLE_DEBUG in glass shader')
-  assert.ok(huskViewSrc.includes("input.debug === 'role'"), 'husk-view enables ROLE_DEBUG pipeline on role mode')
   assert.ok(overlaysSrc.includes('sourceDisplayInputScratch.debug ='), 'frame-overlays passes debug mode to sourceDisplay')
   assert.ok(podiumSrc.includes("'check', '--no-start'"), 'valet-podium probes workbench daemon without auto-starting one')
   assert.ok(podiumSrc.includes('valet-podium.lock.d') && podiumSrc.includes('renameSync'), 'valet-podium serializes captures via atomic lock-dir')
   assert.ok(podiumSrc.includes("'--ids'"), 'valet-podium forwards target ids to valet-portraits check')
   assert.ok(wbSrc.includes("hasFlag('no-start')"), 'workbench check honors --no-start')
-  assert.ok(wbSrc.includes('st.lastLoad.husk') && wbSrc.includes("action: 'setHuskDisplay'"), 'workbench reload --restore restores HSK1 display')
+  assert.ok(!wbSrc.includes('st.lastLoad.husk') && !wbSrc.includes("action: 'setHuskDisplay'") && wbSrc.includes('HSK1 husk packs were retired (#2239)'), 'workbench refuses retired HSK1 packs instead of loading them (#2239)')
   assert.ok(wbSrc.includes('st.lastLoad.sculpted') && wbSrc.includes("action: 'setSculptedDisplay'"), 'workbench load & reload --restore support sculpted VLOD1 display')
   const wbExtSrc = readFileSync(join(engineRoot, 'page/studio/workbench-ext.ts'), 'utf8')
   assert.ok(wbExtSrc.includes("if (act === 'setSculptedDisplay')"), 'workbench-ext forwards setSculptedDisplay')
-  assert.ok(wbSrc.includes("renderer === 'husk'") && wbSrc.includes('explicitWheel'), 'workbench stages wheel packs and resets husk lamps deterministically')
-  assert.ok(shipSrc.includes("'engine/sf/build.mjs'") && shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --husk-dir and --sculpted-dir to sf/build.mjs')
+  assert.ok(wbSrc.includes("renderer === 'sculpted'"), 'workbench resets the sculpted display before loading another asset')
+  assert.ok(shipSrc.includes("'engine/sf/build.mjs'") && !shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --sculpted-dir (not the retired --husk-dir) to sf/build.mjs')
   assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
   assert.ok(fleetSrc.includes('opts.assets ?? opts.cars'), 'valet-fleet passes --assets to valet-podium')
-  assert.ok(huskViewSrc.includes('Number.isFinite(budgetBytes)'), 'husk-view step() avoids Infinity & ~3 == 0')
   assert.ok(portraitsCheckSrc.includes("indexOf('--ids')"), 'valet-portraits accepts --ids for standalone Factory vehicle verification')
   const shipChecks = covering(['engine/sf/ship-cars.mjs']).names
   assert.ok(shipChecks.has('ship-cars') && shipChecks.has('valet-pipeline'), 'changed.mjs runs both ship-cars and valet-pipeline when ship-cars.mjs changes')

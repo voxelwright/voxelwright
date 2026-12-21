@@ -1,6 +1,6 @@
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 // A car's tangent-space normal map as octahedral two-channel values (#976): the one owner of the convention, shared by
-// the pack (engine/sf/husk-pack.mjs writes it) and the page (husk-view.ts and oracle-glb.ts upload it, LIT_WGSL decodes it).
+// the pack (the retired HSK1 packer wrote it, #2239) and the page (husk-view.ts and oracle-glb.ts upload it, LIT_WGSL decodes it).
 //
 // Why: an 8-bit RGB normal map draws every reflection line on paint as a ladder of steps (zebra stray 27.1 / 19.5 mm on
 // the Rove); octahedral at 12 bits is as clean as float (5.9 / 14.1 mm), 10 bits is not (10.7 mm).

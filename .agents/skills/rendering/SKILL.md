@@ -173,7 +173,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
     Their map is baked in the frame the page decodes in (`vertexTangentFrames`, interpolated T, B, N, not
     re-orthonormalised), at 16 bits and <= 2.0 mm/texel (4096 px on a full car), with 2 x 2 footprint
     supersampling where normals turn fast and a 1-ring UV chart border gutter extrapolated into the source surface;
-    `husk-pack.mjs` packs it as 12-bit octahedral (4 B/texel `rg16float` on GPU,
+    the retired HSK1 packer packed it (sculpted cars carry their own maps) as 12-bit octahedral (4 B/texel `rg16float` on GPU,
     area-weighted mips, fold-safe 3D trilinear `nrmOctSample` in `engine/page/normal-oct.ts` so filtering never crosses
     the lower-hemisphere fold).
 

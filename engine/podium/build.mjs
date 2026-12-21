@@ -4,7 +4,7 @@
 //   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
 //
 // The car is a record from an SF release's `cars/` folder: its JSON and every content-named sidecar it names
-// (`<sha256>.bin`, `.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A full mesh car's
+// (`<sha256>.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A car's
 // own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -42,7 +42,7 @@ export function copyRadioIcons(out) {
   }
 }
 
-/** Every content-named sidecar a car's JSON names, wherever in it (husk, sculpted VLOD1/GLB, heroMesh, heroLod1, subMeshes, the mask). */
+/** Every content-named sidecar a car's JSON names, wherever in it (sculpted VLOD1/GLB, heroMesh, heroLod1, subMeshes, the mask). */
 export function carSidecars(doc) {
   const found = new Set()
   const walk = (v) => {
@@ -69,7 +69,8 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
   writeFileSync(join(dir, name), JSON.stringify(doc))
   const wheel = factoryAssets(dirname(carJson), id, source).find((a) => a.wheel)
   const sculpted = sculptedAssets(dirname(carJson), id, source)
-  const files = carSidecars({ ...doc, husk: { ...doc.husk, wheel: undefined } })
+  // HSK1 packs (`husk`) were retired (#2239): nothing on the page draws them, so they are not copied; the wheel comes from factoryAssets.
+  const files = carSidecars({ ...doc, husk: undefined })
   for (const file of files) {
     const from = join(dirname(carJson), file)
     if (!existsSync(from)) throw new Error(`${name} names ${file}, which is not beside it`)
@@ -90,7 +91,6 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
     file: name,
     name: title[0].toUpperCase() + title.slice(1),
     sidecars: files.length,
-    ...(doc.husk ? { pack: doc.husk.desktop.url, phonePack: doc.husk.phone.url } : {}),
     ...(sculpted ? {
       sculpted: {
         format: sculpted.format,
@@ -127,7 +127,6 @@ async function main() {
     return {
       car: `${dir}/${encodeURIComponent(made.file)}`,
       carName: made.name,
-      ...(made.pack ? { pack: `${dir}/${made.pack}`, phonePack: `${dir}/${made.phonePack}` } : {}),
       ...(made.sculpted ? {
         sculpted: {
           ...made.sculpted,

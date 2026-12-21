@@ -26,7 +26,7 @@ Confirm these entries exist for the active roster id before shipping a new vehic
   - Starter choices: `STARTERS` in `engine/page/driver.ts` (`hoshi_wrt`, `valor_duelist`, `saloon` displayed as Marconi 3).
   - Auto Store lineup: `STORE_CARS` in `games/voxels-world/places/sf/auto-stores.ts`.
   - Delivery cargo grid: `engine/page/delivery-vehicles.ts`.
-  - Preloaded LOD2 fallback colour: `engine/page/fleet-lod2.ts`.
+  - Factory paint and clear-coat defaults: `engine/page/car-paint.ts` (the preloaded LOD2 backup fleet was retired in #2239).
 
 ## 3. Surface 1 — Gameplay & San Francisco release
 
@@ -129,6 +129,6 @@ Commit together on one branch:
 - `services/deploy/data.json`
 - `games/voxels-world/places/sf/intro/chase-route.ts`
 - `engine/page/valet-models.ts`, `engine/page/valet/<id>.json`, `engine/page/valet/<id>-*.webp`, and `engine/test/fixtures/valet-roles/<id>.png`
-- Any one-time roster metadata updates (`sculpted-car-manifest.ts`, `motor.ts`, `driver.ts`, `auto-stores.ts`, `delivery-vehicles.ts`, `fleet-lod2.ts`)
+- Any one-time roster metadata updates (`sculpted-car-manifest.ts`, `motor.ts`, `driver.ts`, `auto-stores.ts`, `delivery-vehicles.ts`, `car-paint.ts`)
 
 Acceptance requires an independent cold look at full-size captures across all three surfaces (San Francisco gameplay daylight + rainy night, hosted Car Podium, and Valet portraits) with zero visible defects and zero WebGPU/console errors.

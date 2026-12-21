@@ -327,12 +327,6 @@ export interface AssetWorkbench {
   getSourceLevel?(): string
   /** `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level. */
   setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
-  /** A generated car that is not in the registry, drawn where the staged car stands (#961, dev only). */
-  getHuskDisplay?(): boolean
-  getHuskName?(): string
-  huskWheelsDrawn?(): boolean
-  /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
-  setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
   /** A 5-tier sculpted VLOD1 vehicle (`_base.vlod` + `_hi.glb`) drawn on the workbench stage (#2161, #2162). */
   getSculptedDisplay?(): boolean
   getSculptedName?(): string
@@ -351,11 +345,6 @@ export interface AssetWorkbench {
     },
     reload?: boolean,
   ): Promise<boolean>
-  previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>
-  cancelMaterial?(clear?: boolean): void
-  shaderEditor?(ctx: import('./studio/types.ts').StudioCtx): Promise<HTMLElement>
-  inspectMaterial?: import('./husk-view.ts').HuskView['inspectMaterial']
-  materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskDoors?(left: number, right: number): boolean
   setHuskLamps?(head: number, brake: number, reverse?: number): boolean
@@ -1490,8 +1479,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       await workbench.load(reloadSpec)
       // The stage moves its core when changing scenes. Re-anchor the loaded
       // mesh to that core before posing the camera, keeping the same GPU data.
-      if (workbench.getHuskDisplay?.()) await workbench.setHuskDisplay?.(true)
-      else if (workbench.getSculptedDisplay?.()) await workbench.setSculptedDisplay?.(true)
+      if (workbench.getSculptedDisplay?.()) await workbench.setSculptedDisplay?.(true)
       if (resetCamera) {
         try { await applyCameraPose('three-quarter') } catch {}
       }
@@ -1816,7 +1804,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       }
     },
     async action(name, params = {}) {
-      const meshMode = workbench.getSculptedDisplay?.() ? 'sculpted' : workbench.getHuskDisplay?.() ? 'husk' : null
+      const meshMode = workbench.getSculptedDisplay?.() ? 'sculpted' : null
       if (meshMode) {
         if (name === 'setPaint') {
           if (params.reset) {
@@ -1824,7 +1812,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
             huskPaintFinish = null
             const ok = workbench.setHuskPaint?.(null) ?? false
             await nextFrames(2)
-            return { ok, painted: 0, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
+            return { ok, painted: 0, sculpted: meshMode === 'sculpted' }
           }
           if ('colour' in params) {
             if (params.colour === null) {
@@ -1853,7 +1841,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
             huskPaintColor ? { color: huskPaintColor, ...(huskPaintFinish ? { finish: huskPaintFinish } : {}) } : null,
           ) ?? false
           await nextFrames(2)
-          return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
+          return { ok, painted: ok && huskPaintColor ? 1 : 0, sculpted: meshMode === 'sculpted' }
         }
         if (name === 'setDoors') {
           const left = Number(params.left ?? 0), right = Number(params.right ?? 0)
@@ -1862,13 +1850,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           }
           const ok = workbench.setHuskDoors?.(left, right) ?? false
           await nextFrames(2)
-          return { ok, left, right, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
+          return { ok, left, right, sculpted: meshMode === 'sculpted' }
         }
         if (name === 'setLamps') {
           const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0), reverse = Number(params.reverse ?? 0)
           const ok = workbench.setHuskLamps?.(head, brake, reverse) ?? false
           await nextFrames(2)
-          return { ok, head, brake, reverse, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
+          return { ok, head, brake, reverse, sculpted: meshMode === 'sculpted' }
         }
       }
       if (!active) throw new Error('no asset loaded in workbench')
@@ -1950,22 +1938,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           }),
           renderer: 'sculpted',
           sculptedName: workbench.getSculptedName?.() || null,
-        } : workbench.getHuskDisplay?.() ? {
-          ...(active ? {
-            type: active.type,
-            id: active.id,
-            variant: active.variant,
-            variants: active.variants,
-            origin: active.origin,
-            boundsM: active.boundsM,
-            pieceCount: active.inspectPieces().length,
-            ...(active.meta?.() ?? {}),
-          } : {
-            type: 'vehicle',
-            id: workbench.getHuskName?.() || 'husk',
-          }),
-          renderer: 'husk',
-          huskName: workbench.getHuskName?.() || null,
         } : active ? {
           type: active.type,
           id: active.id,

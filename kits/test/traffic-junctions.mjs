@@ -76,7 +76,7 @@ const model = (id, kind, long, wide = 19) => {
     looks: [{ size, per: 1, low: [0, 0, 0], palette: [0, 12], runs: cells }],
     variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
     // The street drives only cars with a detailed exterior.
-    ...(kind === 'bus' ? {} : { husk: { desktop: 'x', phone: 'x' } }),
+    ...(kind === 'bus' ? {} : { sculpted: { base: 'x' } }),
   }
 }
 const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49), van: model('van', 'van', 57), bus: model('bus', 'bus', 122) }

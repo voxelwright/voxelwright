@@ -212,7 +212,7 @@ try {
   check(r.steps === 12, `the section went up in bands (${r.steps} steps for 45 rows of 4)`)
   check(r.mip0Off <= 2 ** -11, `mip 0 holds the stored values as half floats (off by ${r.mip0Off.toExponential(2)})`)
   // 12 bits plus the half float's own rounding: about 0.04 + 0.04 degrees where the field tilts 50 degrees (|u| near 0.5),
-  // far less on gentle paint (test/husk-pack.mjs: 0.026 degrees on an 8-degree gradient).
+  // far less on gentle paint (the retired test/husk-pack.mjs: 0.026 degrees on an 8-degree gradient).
   check(r.fieldOff < 0.1, `mip 0 decodes to the source field within 0.1 degrees at up to 50 degrees of tilt (${r.fieldOff.toFixed(4)})`)
   // One half-float step at |u| in [0.5, 1) is 2^-11: the GPU's f32 arithmetic may round the other way from the CPU's f64.
   const STEP = 2 ** -11

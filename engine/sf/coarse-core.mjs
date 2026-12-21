@@ -4,7 +4,7 @@
 // fine voxel skin):
 //   - Hero cars (sf/bake-mesh.mjs + sf/hero-bake.mjs): rasterizes the reduced HMS1 exterior mesh directly onto
 //     `[ceil(w/4), ceil(h/4), ceil(d/4)]` with HERO_LAYER material tags (paint, glass, trim, lamp).
-//   - HSK1 mesh cars (`sf/husk-pack.mjs`): rasterizes the `car.glb` `outside` node in the exact
+//   - HSK1 mesh cars (retired packer, #2239): rasterizes the `car.glb` `outside` node in the exact
 //     `huskModelMatrix` frame (`p / 4 + [size.x/2, 0, size.z/2]`), with mask-map glass/lamp tags and
 //     arch-fitted wheels from `car.json`, emitting a complete fine-skin-free game car record
 //     (`looks: []`, no `detail` atlas).

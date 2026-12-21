@@ -6,7 +6,7 @@
 //
 //   node test/garages.mjs
 import { FINISHES, SWATCHES, coatOf, colourHex, hexToHsl, hexToPaint, hslToHex, isRespray, nearestColour, normalizeHex, paintName, paintPicker, paintPickerHtml } from '../../../engine/page/paint.ts'
-import { carPaintOverrideFor } from '../../../engine/page/fleet-lod2.ts'
+import { carPaintOverrideFor } from '../../../engine/page/car-paint.ts'
 import { carColors } from '../../../engine/page/summon.ts'
 import { parseSave } from '../../../engine/page/save.ts'
 import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, previewHuskPaint, service, standing, toRoom, toWorld, wayIn } from '../places/sf/garages.ts'

@@ -17,7 +17,6 @@ import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
 import type { DiffOracle, SourceDisplayPass } from '../../../../../engine/page/oracle-glb.ts'
-import type { HuskView } from '../../../../../engine/page/husk-view.ts'
 import type { SculptedDisplaySpec, SculptedView } from '../../../../../engine/page/sculpted-view.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PodiumGraphics, PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -279,12 +278,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     let setSourceDisplay: ((on: boolean, choice?: string) => Promise<boolean>) | undefined
     const sourceParam = query.get('source')?.trim() ?? ''
     const sourceWanted = Boolean(sourceParam && sourceParam !== '0' && sourceParam !== 'false')
-    // A generated car that is not in the registry (#961): `?husk=<name>` draws `<workbench dir>/husk/<name>.bin` (an HSK1
-    // pack from sf/husk-pack.mjs) where the staged car stands. Off unless asked: nothing is imported or built until then.
-    const huskParam = query.get('husk')?.trim() ?? ''
-    const huskWanted = /^[a-z0-9_-]{1,80}$/i.test(huskParam) && huskParam !== '0' && huskParam !== 'false'
-    let huskOn = false
-    let setHuskDisplay: ((on: boolean, name?: string) => Promise<boolean>) | undefined
     let sculptedOn = false
     let setSculptedDisplay: ((on: boolean, spec?: SculptedDisplaySpec, reload?: boolean) => Promise<boolean>) | undefined
     if (stageWorkbench) {
@@ -331,20 +324,13 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         }
         o.setDisplay(true)
         sourceDisplayOn = true
-        if (huskOn && husk) { (await husk).setDisplay(false); huskOn = false }
         if (sculptedOn && sculpted) { (await sculpted).setDisplay(false); sculptedOn = false }
         deps.setSourceDisplay(o)
         deps.resetTaa()
         return true
       }
       let mesh = { device, march, format: deps.sceneFormat }
-      let accepted: HuskView['appliedMaterial']
-      let meshRequest = 0, materialRequest = 0
-      const huskMod = ['/page/husk-view', 'ts'].join('.')
-      let husk: Promise<HuskView> | null = null
-      let huskView: HuskView | null = null
-      let huskName = ''
-      let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
+      let meshRequest = 0
       const sculptedMod = ['/page/sculpted-view', 'ts'].join('.')
       let sculpted: Promise<SculptedView> | null = null
       let sculptedView: SculptedView | null = null
@@ -354,65 +340,17 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       let lastMeshPaint: import('../../../../../engine/page/husk-materials.ts').HuskPaintOverride | null = null
       let lastMeshLamps: readonly [number, number, number] | null = null
       let lastMeshDoors: readonly [number, number] | null = null
-      const ensureHusk = () => husk ??= ((podiumHost ? podiumHost.husk() : import(huskMod)) as Promise<typeof import('../../../../../engine/page/husk-view.ts')>)
-        .then((m) => {
-          const { device, march, format } = mesh
-          return m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer, format)
-        })
       const ensureSculpted = () => sculpted ??= ((podiumHost ? podiumHost.sculptedView() : import(sculptedMod)) as Promise<typeof import('../../../../../engine/page/sculpted-view.ts')>)
         .then((m) => {
           const { device, march, format } = mesh
           return m.createSculptedView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer, format)
         })
-      setHuskDisplay = async (on: boolean, name?: string, reload = false) => {
-        const request = ++meshRequest
-        if (!on) {
-          huskOn = false
-          if (husk) (await husk).setDisplay(false)
-          // Restore any active sculpted or oracle display when turning husk off.
-          deps.setSourceDisplay(sculptedOn && sculpted ? await sculpted : sourceDisplayOn && oracle ? await oracle : null)
-          deps.resetTaa()
-          return false
-        }
-        const want = name ?? (huskName || huskParam)
-        if (!/^[a-z0-9_-]{1,80}$/i.test(want)) throw new Error('no husk pack named: open the workbench with ?husk=<name>')
-        const h = await ensureHusk()
-        if (request !== meshRequest) return false
-        huskView = h
-        if (want !== huskName || reload) {
-          const url = podiumHost?.packUrl(want) ?? `/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`
-          const loaded = await h.load(url, () => request === meshRequest)
-          if (request !== meshRequest) return false
-          huskLoad = loaded
-          accepted = undefined
-          huskName = want
-        }
-        // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
-        const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
-        // (No staged car: the podium's middle.)
-        const mid = mesh.march.tubeLights.stageCenter
-        h.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
-        if (sculptedView) {
-          sculptedView.setDisplay(false)
-          sculptedView.unload()
-          sculptedSpec = null
-          sculptedKey = ''
-          sculptedLoad = null
-          sculptedOn = false
-        }
-        if (sourceDisplayOn && oracle) { (await oracle).setDisplay(false); sourceDisplayOn = false }
-        h.setDisplay(true)
-        huskOn = true
-        deps.setSourceDisplay(h)
-        deps.resetTaa()
-        return true
-      }
       setSculptedDisplay = async (on: boolean, spec?: SculptedDisplaySpec, reload = false) => {
         const request = ++meshRequest
         if (!on) {
           sculptedOn = false
           if (sculpted) (await sculpted).setDisplay(false)
-          deps.setSourceDisplay(huskOn && husk ? await husk : sourceDisplayOn && oracle ? await oracle : null)
+          deps.setSourceDisplay(sourceDisplayOn && oracle ? await oracle : null)
           deps.resetTaa()
           return false
         }
@@ -437,14 +375,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
         const mid = mesh.march.tubeLights.stageCenter
         s.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
-        if (huskView) {
-          huskView.setDisplay(false)
-          huskView.unload()
-          huskName = ''
-          huskLoad = null
-          accepted = undefined
-          huskOn = false
-        }
         if (sourceDisplayOn && oracle) { (await oracle).setDisplay(false); sourceDisplayOn = false }
         s.setDisplay(true)
         sculptedOn = true
@@ -452,33 +382,18 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.resetTaa()
         return true
       }
-      const previewMaterial = async (edit: import('../../../../../engine/shader/preview.ts').PreviewEdit) => {
-        const h = huskView
-        if (!huskOn || !h?.active) throw new Error('Show a mesh car before previewing a material')
-        materialRequest++
-        const result = await h.previewMaterial(edit)
-        if (result.status === 'applied' && h === huskView) {
-          accepted = h.appliedMaterial
-          deps.resetTaa()
-        }
-        return result
-      }
       deps.addLifecycleHook({
         destroy() {
           meshRequest++
-          huskView?.unload()
-          huskView = husk = huskLoad = null
           sculptedView?.unload()
           sculptedView = sculpted = sculptedLoad = null
         },
         async rebind(next) {
           mesh = { device: next.device, march: next.march, format: next.gpu.sceneFormat }
-          const name = huskName, edit = accepted, request = materialRequest
           const prevSculpted = sculptedSpec
           const prevPaint = lastMeshPaint
           const prevLamps = lastMeshLamps
           const prevDoors = lastMeshDoors
-          huskName = ''
           sculptedKey = ''
           if (sculptedOn && prevSculpted) {
             try {
@@ -492,25 +407,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
               console.warn('Sculpted mesh restore failed', error)
             }
           }
-          if (!huskOn || !name) { accepted = undefined; return }
-          try {
-            if (await setHuskDisplay!(true, name)) {
-              if (huskView) {
-                if (prevPaint !== null) huskView.setPaint(prevPaint)
-                if (prevLamps) huskView.setLamps(prevLamps[0], prevLamps[1], prevLamps[2])
-                if (prevDoors) huskView.setDoors(prevDoors[0], prevDoors[1])
-              }
-              if (edit && request === materialRequest) {
-                const result = await previewMaterial(edit)
-                if (result.status === 'error') console.warn('Material restore failed', result.diagnostics)
-              }
-            }
-          } catch (error) {
-            // A missing local pack must not abort recovery of the whole game.
-            huskOn = false
-            accepted = undefined
-            console.warn('Mesh restore failed', error)
-          }
         },
       })
       deps.compat.attach({
@@ -519,57 +415,28 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         huskLamps: async (head: number, brake: number, reverse = 0) => {
           lastMeshLamps = [head, brake, reverse]
           if (sculptedOn && sculpted) (await sculpted).setLamps(head, brake, reverse)
-          else if (husk) (await husk).setLamps(head, brake, reverse)
         },
-        husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
         sculpted: async () => sculpted ? { ...(await sculpted).stats(), on: sculptedOn, name: sculptedSpec?.name ?? '', load: sculptedLoad } : null,
       })
       Object.assign(workbench, {
-        previewMaterial,
-        async shaderEditor(ctx: import('../../../../../engine/page/studio/types.ts').StudioCtx) {
-          const path = ['/page/workbench-shader', 'ts'].join('.')
-          const mod = await import(path) as typeof import('../../../../../engine/page/workbench-shader.ts')
-          return mod.shaderEditor(workbench, ctx, () => mesh.device)
-        },
-        async inspectMaterial(u: number, v: number) {
-          if (!huskView) throw Error('Select a body first')
-          return huskView.inspectMaterial(u, v)
-        },
-        materialRevision: () => accepted?.revision ?? null,
-        cancelMaterial(clear = false) {
-          huskView?.cancelMaterial(clear)
-          if (clear) { materialRequest++; accepted = undefined; deps.resetTaa() }
-        },
-        getHuskDisplay: () => huskOn,
-        huskWheelsDrawn: () => huskOn && !!huskView?.stats().wheelsDrawn,
-        getHuskName: () => huskName,
-        setHuskDisplay,
         getSculptedDisplay: () => sculptedOn,
         getSculptedName: () => sculptedSpec?.name ?? '',
         sculptedReady: () => sculptedOn && !!sculptedView?.stats().hiReady,
         setSculptedDisplay,
         setHuskPaint: (paint: import('../../../../../engine/page/husk-materials.ts').HuskPaintOverride | null) => {
           lastMeshPaint = paint
-          if (sculptedOn && sculptedView) {
-            sculptedView.setPaint(paint)
-            return true
-          }
-          if (!huskView) return false
-          huskView.setPaint(paint)
+          if (!sculptedOn || !sculptedView) return false
+          sculptedView.setPaint(paint)
           return true
         },
         setHuskDoors: (left: number, right: number) => {
           lastMeshDoors = [left, right]
-          return sculptedOn && sculptedView ? sculptedView.setDoors(left, right) : huskView?.setDoors(left, right) ?? false
+          return sculptedOn && sculptedView ? sculptedView.setDoors(left, right) : false
         },
         setHuskLamps: (head: number, brake: number, reverse = 0) => {
           lastMeshLamps = [head, brake, reverse]
-          if (sculptedOn && sculptedView) {
-            sculptedView.setLamps(head, brake, reverse)
-            return true
-          }
-          if (!huskView) return false
-          huskView.setLamps(head, brake, reverse)
+          if (!sculptedOn || !sculptedView) return false
+          sculptedView.setLamps(head, brake, reverse)
           return true
         },
         getSourceDisplay: () => sourceDisplayOn,
@@ -579,8 +446,8 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     }
 
     const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
-    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted || huskWanted) ? 'nfs-white' : undefined)
-    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && (sourceWanted || huskWanted) ? '/workbench/asset/rove.json' : undefined)
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted) ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && sourceWanted ? '/workbench/asset/rove.json' : undefined)
     if (stageWorkbench && (assetAsked || defaultLightPreset)) {
       void firstPicture.then(async () => {
         if (assetAsked) {
@@ -604,19 +471,13 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         if (sourceWanted && setSourceDisplay) {
           await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
         }
-        if (huskWanted && setHuskDisplay) await setHuskDisplay(true, huskParam)
-        else if (podiumHost?.sculpted && setSculptedDisplay) {
+        if (podiumHost?.sculpted && setSculptedDisplay) {
           const slug = podiumHost.asset.split('?')[0].split('/').pop()?.replace(/\.json$/i, '') || 'sculpted'
           await setSculptedDisplay(true, { name: slug, ...podiumHost.sculpted })
         }
-        else if (podiumHost?.pack) await setHuskDisplay!(true, podiumHost.pack)
         await podiumHost?.ready(workbench, graphics)
         if (podiumHost?.sculpted) {
           for (let waited = 0; waited < 10_000 && !workbench.sculptedReady!(); waited += 50) await new Promise((r) => setTimeout(r, 50))
-          podiumHost.pictured()
-        } else if (podiumHost?.pack) {
-          // Its wheels are the last part to load, so the car is whole once they draw.
-          for (let waited = 0; waited < 10_000 && !workbench.huskWheelsDrawn!(); waited += 50) await new Promise((r) => setTimeout(r, 50))
           podiumHost.pictured()
         } else if (podiumHost) {
           const asset = workbench.status().asset as { heroMesh?: unknown }

@@ -1,7 +1,7 @@
-// HSK1 street-pack residency loop and load-window telemetry (`huskLoad` / `huskResidency`)
+// Sculpted street-car residency loop and load-window telemetry (`huskLoad` / `huskResidency`)
 // extracted from `tier2.ts` (#1883).
 import { LOCAL } from '../../../../../engine/page/local.ts'
-import { huskCarsParam, huskPackUrls, huskStreet, type HuskVariant } from '../../../../../engine/page/husk-car.ts'
+import { huskCarsParam, huskStreet, type HuskVariant } from '../../../../../engine/page/husk-car.ts'
 import { hasSculptedCarManifest, sculptedCarsParam, type ShippedSculptedPackage } from '../../../../../engine/page/sculpted-car-manifest.ts'
 import { createHuskResidency, expectedNeeds, isModelExpected, NEED_SUMMONED, onExpectModel } from '../../../../../engine/page/husk-residency.ts'
 import { starterIds } from '../../../../../engine/page/driver.ts'
@@ -14,7 +14,6 @@ export interface HuskResidencyParams {
   readonly huskModels: readonly { readonly id: string; readonly pack?: string; readonly enabled?: boolean }[]
   readonly shippedSculpted?: readonly ShippedSculptedPackage[]
   readonly huskVariant: HuskVariant
-  readonly candidate: { readonly id: string; readonly name: string; pack(variant: string): string } | null
   readonly query: URLSearchParams
   readonly loads: Record<string, Awaited<ReturnType<HuskStreet['loadModel']>>>
   readonly compat: GameServices['compat']
@@ -28,13 +27,11 @@ export interface HuskResidencyParams {
 export interface HuskStreetBootParams {
   readonly phoneMin?: () => boolean
   readonly warmShadows?: boolean
-  readonly warmVelocity?: boolean
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
   readonly huskModels: readonly { readonly id: string; readonly pack?: string; readonly enabled?: boolean }[]
   readonly shippedSculpted?: readonly ShippedSculptedPackage[]
   readonly huskVariant: HuskVariant
-  readonly candidate: { readonly id: string; readonly name: string; pack(variant: string): string } | null
   readonly query: URLSearchParams
   readonly compat: GameServices['compat']
   readonly stale: () => boolean
@@ -81,7 +78,6 @@ export async function waitForHuskModelReady(id: string, timeoutMs = 15_000): Pro
       if (hs.knowsModel && !hs.knowsModel(id)) return false
       if (hs.hasFullPackReady?.(id, true)) return true
       hs.setPriorityModels?.([id])
-      if (opaqueLoaderUp()) hs.tickUploads?.(16)
       pokeHuskResidency()
     }
     await nextFrame()
@@ -89,25 +85,23 @@ export async function waitForHuskModelReady(id: string, timeoutMs = 15_000): Pro
   return Boolean(huskStreet()?.hasFullPackReady?.(id))
 }
 
-/** Lazy-imports `husk-street.ts`, pre-warms pipelines, uploads LOD2/LOD3 fleet, and runs residency (#961, #1612). */
+/** Lazy-imports `husk-street.ts`, pre-warms pipelines, and runs sculpted-car residency (#961, #2239). */
 export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
   const {
-    device, sceneFormat, huskModels, shippedSculpted, huskVariant, candidate, query, compat,
+    device, sceneFormat, huskModels, shippedSculpted, huskVariant, query, compat,
     stale, setHuskStreet, resolveHuskWarm, getEye, getPriorityModels, isCovered, collectDemand,
   } = params
   // A lazy chunk of its own in the SF bundle: fetched only here.
   void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
     if (stale()) { resolveHuskWarm(false); return }
     const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), {
-      shippedSculpts: candidate ? undefined : (shippedSculpted ?? LOCAL?.sculpted),
-      shippedSculpted: candidate ? undefined : (shippedSculpted ?? LOCAL?.sculpted),
+      shippedSculpts: shippedSculpted ?? LOCAL?.sculpted,
+      shippedSculpted: shippedSculpted ?? LOCAL?.sculpted,
       variant: huskVariant,
-      indirect: !params.phoneMin?.(),
       warmShadows: params.warmShadows,
-      warmVelocity: params.warmVelocity,
     })
-    // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
-    // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).
+    // Pre-warm mesh car render + shadow pipelines asynchronously BEFORE publishing `hs`
+    // so a failed warm or generation change unloads cleanly (#961, #1796).
     try {
       await hs.warm(sceneFormat)
     } catch (warmErr) {
@@ -119,9 +113,6 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       resolveHuskWarm(false)
       return
     }
-    // Preload the tiny LOD2/LOD3 polygon fleet (~1.5 MB GPU, <5 ms upload) so frame 0 renders
-    // clean shaded polygon cars and `#1611` can gate loader dismiss on `whenFleetLod2Ready()`.
-    const fleetInfo = hs.preloadFleetLod2()
     setHuskStreet(hs)
     resolveHuskWarm(true)
     const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
@@ -129,7 +120,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       huskStreet: () => {
         const sculptedStream: Record<string, ReturnType<NonNullable<HuskStreet['sculptedStreamStats']>>> = {}
         for (const id of hs.sculptedModels ?? []) sculptedStream[id] = hs.sculptedStreamStats?.(id) ?? null
-        return { ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, fleetLod2: fleetInfo, sculptedStream }
+        return { ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, sculptedStream }
       },
       sculptedLod: {
         stats: (id: string) => hs.sculptedStreamStats?.(id) ?? null,
@@ -138,14 +129,14 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       },
     })
     await runHuskResidencyLoop({
-      hs, huskModels, shippedSculpted, huskVariant, candidate, query, loads, compat, stale, getEye, getPriorityModels, isCovered, collectDemand, phoneMin: params.phoneMin,
+      hs, huskModels, shippedSculpted, huskVariant, query, loads, compat, stale, getEye, getPriorityModels, isCovered, collectDemand, phoneMin: params.phoneMin,
     })
   }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
 }
 
-/** Runs the HSK1 LOD0/LOD1 streaming residency loop for the lifetime of one `HuskStreet` instance (#961). */
+/** Runs the sculpted mesh car streaming residency loop for the lifetime of one `HuskStreet` instance (#961). */
 export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise<void> {
-  const { hs, huskModels, shippedSculpted, huskVariant, candidate, query, loads, compat, stale, getEye, getPriorityModels, isCovered, collectDemand } = params
+  const { hs, huskModels, shippedSculpted, huskVariant, query, loads, compat, stale, getEye, getPriorityModels, isCovered, collectDemand } = params
   if (!huskModels.length) return
   // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
   // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
@@ -167,13 +158,11 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   stamps.startedAt = performance.now()
   // Packs load by need, nearest first, and the far ones make room (husk-residency.ts). The whole fleet would take
   // over a gigabyte. Models named in the URL are always wanted, so a check sees the car it asked for.
-  const urls = new Map<string, readonly string[]>(huskModels.map((m) => [m.id, candidate?.id === m.id ? [candidate.pack(huskVariant)] : huskPackUrls(m.pack ?? m.id, huskVariant, location.href)] as const))
-  for (const sid of hs.sculptedModels ?? []) {
-    if (!urls.has(sid)) urls.set(sid, [])
-  }
+  // Only sculpted cars load (#2239): the HSK1 packs and their URLs are gone, so a sculpted id needs no URL of its own.
+  const urls = new Map<string, readonly string[]>()
+  for (const sid of hs.sculptedModels ?? []) urls.set(sid, [])
   const named = huskCarsParam(query)
     .concat(sculptedCarsParam(query).filter((id) => urls.has(id) || hasSculptedCarManifest(id)))
-    .concat(candidate ? [candidate.id] : [])
   const loadStarted = new Map<string, number>()
   const priorityScratch: string[] = []
   const residency = createHuskResidency({
@@ -183,8 +172,8 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
       whenModelReady: (id) => hs.whenModelReady(id),
     },
     urls, variant: huskVariant,
-    // Keep the driven car and nearest other model at full detail. The always-loaded
-    // polygon fleet covers other traffic. Preserve explicitly requested inspection sets.
+    // Keep the driven car and nearest other model at full detail.
+    // Preserve explicitly requested inspection sets.
     phoneMin: named.length <= 2 ? params.phoneMin : undefined,
     demand(out) {
       collectDemand(getEye(), out)
@@ -237,9 +226,6 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   try {
     for (;;) {
       if (stale()) return
-      // A phone that entered Min stays on the direct path until reload. Do not
-      // recreate the geometry copies or compile indirect shaders during play.
-      if (params.phoneMin?.() && hs.gpuIndirectEnabled) hs.gpuIndirectEnabled = false
       const loadingNow = residency.tick(performance.now())
       if (loadingNow) await loadingNow
       // The first quiet moment after a load ends the load window the play gate judges.

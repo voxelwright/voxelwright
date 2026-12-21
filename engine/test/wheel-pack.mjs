@@ -4,7 +4,6 @@
 //   3. Full audit of every shipped pack under engine/page/wheels/*.bin (outward CCW winding, zero degenerates,
 //      LOD1/LOD2 triangle/vertex budgets, filename-to-header ID match).
 //   4. WheelLibrary cache + hot-swap inside wheels() (decoupled reusable wheel sharing & swapping across vehicles).
-//   5. huskWheelVehicle forwards HSK1 header.wheelId into WheelLook.wheelId.
 //
 // Run with: node --test engine/test/wheel-pack.mjs
 import assert from 'node:assert/strict'
@@ -34,7 +33,6 @@ const {
   wheelPackUrls,
 } = await import('../page/wheel-pack.ts')
 const { buildWheelMeshIndexed, wheels } = await import('../page/wheels.ts')
-const { huskWheelVehicle } = await import('../page/husk-view.ts')
 const { inspectWheelPackFile } = await import('../sf/wheel-pack.mjs')
 const { HERO_VEHICLES } = await import('../sf/hero-vehicles.mjs')
 
@@ -247,17 +245,4 @@ test('WheelLibrary cache & wheels() share and hot-swap reusable WHL1 packs acros
   assert.equal(drawCalls[0].instanceCount, 8, 'all 8 wheels drawn in one instanced batch')
   assert.equal(drawCalls[0].indexCount, decoded.lods[0].indexCount, 'uses bespoke WHL1 LOD0 geometry')
 
-  // Verify huskWheelVehicle forwards HSK1 header.wheelId
-  const v = huskWheelVehicle({
-    parts: [],
-    lengthMm: 4600,
-    wheelId: 'toro_furia',
-    wheels: [
-      { name: 'front_left', axle: 'front', centre: [60, 14, -36], radius: 14, width: 10 },
-      { name: 'front_right', axle: 'front', centre: [60, 14, 36], radius: 14, width: 10 },
-      { name: 'rear_left', axle: 'rear', centre: [-60, 14, -36], radius: 14, width: 10 },
-      { name: 'rear_right', axle: 'rear', centre: [-60, 14, 36], radius: 14, width: 10 },
-    ],
-  }, [0, 0, 0], [0, 0, 0, 1])
-  assert.equal(v.look?.wheelId, 'toro_furia', 'huskWheelVehicle forwards HSK1 header.wheelId')
 })

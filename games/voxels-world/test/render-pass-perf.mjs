@@ -641,7 +641,6 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
     ['water-shade', 'water'],
     ['shallow-water-step', 'water'],
     ['hero-aux+1', 'heroMesh'],
-    ['husk-gpu-cull', 'heroMesh'],
     ['gpu-indirect-cull', 'heroMesh'],
     ['glow-bloom-spd', 'glow'],
     ['glow-composite', 'glow'],
@@ -776,7 +775,6 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
       ['vol-clouds-trace', 'compute', 0.55],
       ['water-depth-prepass', 'render', 0.15],
       ['water-shade', 'render', 0.35],
-      ['husk-gpu-cull', 'compute', 0.12],
       ['hero-aux+1', 'render', 0.48],
       ['overlay-tbdr', 'render', 1.15],
       ['ground-trails-stamps', 'render', 0.18],
@@ -824,7 +822,7 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
       && Math.abs(bd.marchShade - 1.85) < 0.01
       && Math.abs(bd.froxelFog - 0.65) < 0.01
       && Math.abs(bd.water - 0.50) < 0.01
-      && Math.abs(bd.heroMesh - 0.60) < 0.01
+      && Math.abs(bd.heroMesh - 0.48) < 0.01
       && Math.abs(bd.glow - 0.85) < 0.01
       && Math.abs(bd.optics - 0.28) < 0.01,
       `multi-pass buckets sum accurately (marchVis=${bd.marchVis}, froxelFog=${bd.froxelFog}, water=${bd.water}, heroMesh=${bd.heroMesh}, glow=${bd.glow})`,
