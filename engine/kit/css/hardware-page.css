@@ -1,0 +1,46 @@
+/* ---------- A page built as a rack ----------
+   class="vx-rack" on a hardware root makes the whole page the instrument: the chassis is its ground,
+   and the reading parts (prose, code, table, figure, badge) take the case's ink and wells. The other
+   hardware-*.css sheets have the parts. */
+@scope ([data-vx-surface="hardware"].vx-rack:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    color-scheme: dark;
+    /* what the reading parts ask for by name */
+    --vx-ink: var(--vx-craft-ink);
+    --vx-ink-quiet: var(--vx-craft-quiet);
+    --vx-ground: var(--vx-craft-chassis);
+    --vx-slate: var(--vx-craft-line);
+    --vx-steel: var(--vx-craft-bolt);
+    --vx-link: var(--vx-craft-link);
+    --vx-focus: var(--vx-craft-ink);
+    --vx-floor: var(--vx-craft-code);
+    color: var(--vx-craft-ink);
+    background: var(--vx-craft-wash) no-repeat, var(--vx-craft-chassis);
+    font-family: var(--vx-font);
+  }
+  :scope[data-vx-enclosure="glazed-ceramic"] { color-scheme: light; }
+  /* white words on the main key, and a cap deep enough to carry them (4.6:1 where they stand) */
+  :scope[data-vx-keycap-material="sculpted-pbt"] {
+    --vx-craft-primary: linear-gradient(#ea5029, #d83f16 34%, #c43410);
+    --vx-craft-primary-ink: #fff;
+  }
+
+  .vx-recess:not([data-vx-live]) { --vx-depth: 5px; border: 0; border-radius: 8px; background: var(--vx-craft-code); box-shadow: var(--vx-sunk); }
+  /* a picture is bolted to the page: a dark bezel whatever the finish */
+  .vx-figure > .vx-recess { padding: 6px; background: linear-gradient(180deg, #2a2e34, #1a1d21); }
+  .vx-figure > .vx-recess > :is(img, svg, video), .vx-figure > .vx-recess > picture > img { border-radius: 4px; }
+  /* code is glass in every finish, so its own colours always stand on the same dark */
+  .vx-code { --vx-ink: #e4e8ee; --vx-ink-quiet: #a9b1be; --vx-focus: #f5f0e8; }
+  .vx-code pre { font-size: .8125rem; }
+  .vx-table { --vx-depth: 3px; border: 0; border-radius: 8px; background: var(--vx-craft-well); box-shadow: var(--vx-sunk); }
+  .vx-table table { font-size: .875rem; }
+  .vx-table :is(th, td):first-child { padding-inline-start: 16px; }
+  .vx-table :is(th, td):last-child { padding-inline-end: 16px; }
+  .vx-table thead th { background: var(--vx-craft-tint); }
+  .vx-table thead tr:last-child th { border-block-end: 1px solid var(--vx-craft-line); }
+  .vx-prose blockquote { border-inline-start: 3px solid var(--vx-craft-accent); }
+  .vx-prose hr:not(.vx-groove) { block-size: 1px; background: var(--vx-craft-line); }
+  .vx-badge { color: var(--vx-craft-accent-ink); font: 600 .6875rem/1.4 var(--vx-mono); letter-spacing: .06em; text-transform: uppercase; }
+
+  :is(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--vx-focus); outline-offset: 2px; }
+}

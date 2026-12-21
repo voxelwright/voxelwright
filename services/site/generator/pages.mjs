@@ -1,11 +1,13 @@
 // Every page as a pair: HTML for people and Markdown for agents.
 // Each function returns { path, kind, title, description, html, markdown }.
 //
-// The HTML is built from Voxelmorphism, the Village kit installed as an npm dependency
-// (see notes/voxelmorphism.md): the page stands on the kit's ground, the bar is the kit's navbar,
-// lists are its list groups and items, an article is its prose. static/site.css lays these out
-// and holds no colours or controls of its own; static/site.js starts the kit.
+// The HTML is built from Voxelmorphism, the Village kit installed as an npm dependency. The blog's
+// pages are its hardware rack (generator/rack.mjs): a bolted header, a side rail and modules, in the
+// finish the reader chose, and an article is the kit's prose. static/site.css lays these out and
+// holds no colours of its own; static/rack.js works the keys. The landing (base: "/") keeps the
+// kit's navbar and static/site.js, which starts its voxels.
 import { escapeHtml as e } from "./markdown.mjs";
+import { BUILD_ATTRS, WEAR, cardDate, hero, key, minutesOf, moduleHtml, noteCards, sectionPath, shell, tagLinks } from "./rack.mjs";
 import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.mjs";
 
 // in the site's own tree; sitePath puts it under the base
@@ -15,16 +17,11 @@ export const KIT = "/vendor/village/kit";
 const FITTING = { shell: "walnut", caps: "field", profile: "high", rail: "steady" };
 
 const nav = (base) => [
-  { href: blogPath(base), label: "Blog", blog: true },
+  { href: blogPath(base), label: "Blog" },
 ];
 
 function navbar(page, site) {
-  const links = nav(site.base).map(({ href, label, blog }) => {
-    let current;
-    if (page.path === href) current = "page";
-    else if (blog && ["post", "tag", "tags"].includes(page.kind)) current = "true";
-    return `<a href="${href}"${current ? ` aria-current="${current}"` : ""}>${label}</a>`;
-  });
+  const links = nav(site.base).map(({ href, label }) => `<a href="${href}"${page.path === href ? ' aria-current="page"' : ""}>${label}</a>`);
   // the name goes home: the landing, or the app that owns "/" when the site is mounted below it
   return `<header class="vx-card vx-navbar-surface site-bar" data-vx-bolts="none">
 <div class="vx-navbar">
@@ -54,14 +51,15 @@ ${elsewhere}
 </footer>`;
 }
 
-export function layout(page, site, { dev, kitCss = "voxelmorphism.css", siteCss = "site.css" } = {}) {
+/** `all` is what the rail counts: { posts, sections } of the build ([] for a page made alone). */
+export function layout(page, site, { dev, kitCss = "voxelmorphism.css", siteCss = "site.css", all = { posts: [], sections: [] } } = {}) {
   const at = (p) => sitePath(site.base, p);
   const twin = markdownTwin(page.path, site.base);
   const canonical = site.origin + page.path;
   const home = page.kind === "home";
-  const fitted = Object.entries(FITTING).map(([k, v]) => ` data-${k}="${v}"`).join("");
+  const fitted = home ? ` data-vx-look="lit"${Object.entries(FITTING).map(([k, v]) => ` data-${k}="${v}"`).join("")}` : ' data-theme="dark"';
   return `<!doctype html>
-<html lang="${e(site.language)}" data-vx-look="lit"${fitted}>
+<html lang="${e(site.language)}"${fitted}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -76,17 +74,21 @@ ${twin ? `<link rel="canonical" href="${e(canonical)}">
 <link rel="stylesheet" href="${at(KIT)}/${kitCss}">
 <link rel="stylesheet" href="${at(`/${siteCss}`)}">
 ${(page.stylesheets ?? []).map((href) => `<link rel="stylesheet" href="${e(at(href))}">`).join("\n")}
-${EARLY}${CLEAR_REALM_KEY}${between(site.base)}${speculation(site.base)}</head>
-<body class="vx-page" data-page="${page.kind}"${page.script ? ' data-boot="page"' : ""}>
-${home ? '<a class="skip" href="/?view=2d#main">Plain page</a>' : '<a class="skip" href="#main">Skip to content</a>'}
+${home ? EARLY : ""}${CLEAR_REALM_KEY}${between(site.base, home)}${speculation(site.base)}</head>
+${home ? `<body class="vx-page" data-page="home"${page.script ? ' data-boot="page"' : ""}>
+<a class="skip" href="/?view=2d#main">Plain page</a>
 <div class="vx-page-column">
 ${navbar(page, site)}
 <main id="main" tabindex="-1">
-${home ? support(site.base) : ""}${page.html}
+${support(site.base)}${page.html}
 </main>
 ${footer(page, site, twin)}
 </div>
-<script type="module" src="${at(page.script ?? "/site.js")}"></script>
+<script type="module" src="${at(page.script ?? "/site.js")}"></script>` : `<body class="vx-rack" data-page="${page.kind}" data-base="${e(site.base)}" data-vx-surface="hardware"${BUILD_ATTRS}>
+${WEAR}
+<a class="skip" href="#main">Skip to content</a>
+${shell(page, site, all)}
+<script type="module" src="${at("/rack.js")}"></script>${page.script ? `\n<script type="module" src="${at(page.script)}"></script>` : ""}`}
 ${dev ? DEV_RELOAD : ""}</body>
 </html>
 `;
@@ -190,7 +192,21 @@ export function shareMeta(page, site) {
 // What it names for one departure is cleared when the page shows again, since the back/forward
 // cache keeps the page as it left. A page prepared ahead (prerendered, see SPECULATION) takes up
 // the night and the instrument chosen since, as the early script would have.
-const between = (base) => {
+const CATCH_UP = `  // a page prepared ahead, or kept in the back/forward cache, catches up with the night chosen on
+  // other pages since; a change of night is told as the Night key tells it
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const night = () => r.dataset.theme === "dark" || (r.dataset.theme !== "light" && dark.matches);
+  const catchUp = () => {
+    const was = night();
+    let t = null;
+    try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); } catch {}
+    if (t === "dark" || t === "light") r.dataset.theme = t; else delete r.dataset.theme;
+    if (night() !== was) document.dispatchEvent(new CustomEvent("vx-night", { detail: { night: night() } }));
+  };
+  addEventListener("pageshow", (e) => { if (e.persisted) catchUp(); });
+  document.addEventListener("prerenderingchange", catchUp, { once: true });
+`;
+const between = (base, home) => {
   const hasCityLanding = !isMounted(base);
   return `<script>
 {
@@ -202,7 +218,7 @@ const between = (base) => {
   const forget = () => { for (const el of named) el.style.viewTransitionName = ""; named.clear(); };
   const travellers = () => document.querySelectorAll(".site-bar, .page-title, .post-title");
   ${hasCityLanding ? '// a skipped transition rejects its ready promise; nobody waits on it here\n  const skip = (vt) => { vt.ready.catch(() => {}); vt.skipTransition(); };\n  ' : ""}// the row in a list that opens the page at x
-  const row = (x) => [...document.querySelectorAll(".post-list a.vx-item")].find((a) => at(a.href)?.pathname === x?.pathname)?.querySelector(".vx-item-title");
+  const row = (x) => [...document.querySelectorAll(".note-title > a, .post-list .vx-item")].find((a) => at(a.href)?.pathname === x?.pathname);
   // the title travels from (or to) a stand-in for it on this page; the page's own title stays
   const stand = (el) => { if (!seen(el)) return; for (const t of document.querySelectorAll(".page-title, .post-title")) name(t, "none"); name(el, "page-title"); };
   // a bar or title off screen would fly in from above the window; it fades with the page instead
@@ -224,20 +240,8 @@ const between = (base) => {
     settle();
     vt.finished.finally(forget);
   });
-  // a page prepared ahead, or kept in the back/forward cache, catches up with the night chosen on
-  // other pages since; a change of night is told as the Night key tells it
-  const dark = matchMedia("(prefers-color-scheme: dark)");
-  const night = () => r.dataset.theme === "dark" || (r.dataset.theme !== "light" && dark.matches);
-  const catchUp = () => {
-    const was = night();
-    let t = null;
-    try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); } catch {}
-    if (t === "dark" || t === "light") r.dataset.theme = t; else delete r.dataset.theme;
-    if (night() !== was) document.dispatchEvent(new CustomEvent("vx-night", { detail: { night: night() } }));
-  };
-  addEventListener("pageshow", (e) => { forget(); if (e.persisted) catchUp(); });
-  document.addEventListener("prerenderingchange", catchUp, { once: true });
-}
+  addEventListener("pageshow", forget);
+${home ? CATCH_UP : ""}}
 </script>
 `;
 };
@@ -262,49 +266,38 @@ es.onmessage = () => location.reload();
 `;
 
 // ---------------------------------------------------------------------------
-// Page headings. An index page's title is voxel lettering: words built from voxels that break
-// under the pointer and mend (the kit's lettering; the words stay text). A post's is set in
-// the reading face, since reading comes first there.
+// The blog's pages (the shell and the parts are generator/rack.mjs)
 
-function lettering(text, id) {
-  return `<h1 class="vx-sign page-title" data-vx-board="none"${id ? ` id="${id}"` : ""}>${e(text)}</h1>`;
-}
+const pageHead = (title, lead) => `<header class="page-head">
+<h1 class="page-title">${e(title)}</h1>
+<p class="page-lead">${lead}</p>
+</header>`;
+const count = (n, word = "note") => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** A module that says there is nothing here yet, and how to hear when there is. */
+const nothingYet = (site, words) => moduleHtml("Nothing published yet", `<p>${words}</p>
+${key("Follow by Atom", { href: sitePath(site.base, "/feed.xml"), main: true })}`, { id: "empty-title", className: "note-none" });
 
 export function blogPage(site, posts) {
-  const at = (p) => sitePath(site.base, p);
-  const markdown = `# Blog\n\n${postListMd(posts, site) || "I haven’t published a post here yet."}\n`;
-  const lead = `<header class="page-head">
-${lettering("Blog")}
-<p class="page-lead">Writing on Village, voxels, and building with models.</p>
-</header>`;
-  if (!posts.length) {
-    return {
-      path: blogPath(site.base), kind: "blog", title: "Blog", description: `All posts on ${site.title}.`,
-      html: `${lead}
-<div class="vx-empty" data-vx-align="start">
-<h2 class="vx-empty-title">Nothing published yet</h2>
-<p class="vx-empty-text">The first post is on its way. Follow the feed to hear when it lands.</p>
-<a class="vx-button" data-vx-kind="main" href="${at("/feed.xml")}">Follow by Atom</a>
-</div>`,
-      markdown: `# Blog\n\nI haven’t published a post here yet.\n\n[Follow new posts by Atom](${site.origin}${at("/feed.xml")})\n`,
-    };
-  }
-  const years = Map.groupBy(posts, (p) => p.date.slice(0, 4));
-  const sections = [...years]
-    .map(([year, list]) => `<section class="year" aria-labelledby="y${year}">
-<h2 class="year-title" id="y${year}">${year}</h2>
-${postListHtml(list, site.base)}
-</section>`)
-    .join("\n");
+  const feed = sitePath(site.base, "/feed.xml");
   return {
-    path: blogPath(site.base),
-    kind: "blog",
-    title: "Blog",
-    description: `All posts on ${site.title}.`,
-    html: `${lead}
-<p class="page-tools"><a href="${at("/tags/")}">Browse by tag</a><a href="${at("/feed.xml")}">Follow by Atom</a></p>
-${sections}`,
-    markdown,
+    path: blogPath(site.base), kind: "blog", title: "Blog", description: `All posts on ${site.title}.`,
+    html: `${hero(site)}
+${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first post is on its way. Follow the feed to hear when it lands.")}`,
+    markdown: posts.length
+      ? `# Blog\n\n${postListMd(posts, site)}\n`
+      : `# Blog\n\nI haven’t published a post here yet.\n\n[Follow new posts by Atom](${site.origin}${feed})\n`,
+  };
+}
+
+/** One of the rail's sections: the notes whose tags put them in it (`section.posts`). */
+export function sectionPage(site, section) {
+  const { name, slug, posts } = section;
+  return {
+    path: sectionPath(site.base, slug), kind: "section", title: name, description: `Notes about ${name} on ${site.title}.`,
+    html: `${pageHead(name, posts.length ? count(posts.length) : "No notes yet")}
+${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first note about this is still to come. Follow the feed to hear when it lands.")}`,
+    markdown: `# ${name}\n\n${postListMd(posts, site) || "No notes yet."}\n`,
   };
 }
 
@@ -315,13 +308,10 @@ export function tagsPage(site, tags) {
     kind: "tags",
     title: "Tags",
     description: `Topics on ${site.title}.`,
-    html: `<header class="page-head">
-${lettering("Tags")}
-<p class="page-lead">Every topic, with how many posts each holds.</p>
-</header>
-<ul class="vx-list-group post-list">
-${list.map((t) => `<li><a class="vx-item" href="${tagPath(site.base, t.name)}"><span class="vx-item-text"><span class="vx-item-title">${e(t.name)}</span></span><span class="vx-item-trail"><span class="vx-badge">${t.posts.length}<span class="vx-badge-aloud"> ${t.posts.length === 1 ? "post" : "posts"}</span></span></span></a></li>`).join("\n")}
-</ul>`,
+    html: `${pageHead("Tags", "Every topic, with how many posts each holds.")}
+${list.length ? `<ul class="vx-craft-module tag-list">
+${list.map((t) => `<li><a class="vx-craft-link" href="${tagPath(site.base, t.name)}"><span>${e(t.name)}</span><span class="vx-craft-count">${t.posts.length}<span class="aloud"> ${t.posts.length === 1 ? "note" : "notes"}</span></span></a></li>`).join("\n")}
+</ul>` : nothingYet(site, "Tags arrive with the first post.")}`,
     markdown: `# Tags\n\n${list.map((t) => `- [${t.name}](${site.origin}${markdownTwin(tagPath(site.base, t.name), site.base)}) (${t.posts.length})`).join("\n")}\n`,
   };
 }
@@ -332,28 +322,28 @@ export function tagPage(site, tag) {
     kind: "tag",
     title: `Tag: ${tag.name}`,
     description: `Posts tagged ${tag.name} on ${site.title}.`,
-    html: `<header class="page-head">
-<p class="page-kicker"><a href="${sitePath(site.base, "/tags/")}">Tags</a></p>
-${lettering(tag.name)}
-<p class="page-lead">${tag.posts.length} ${tag.posts.length === 1 ? "post" : "posts"} tagged ${e(tag.name)}.</p>
-</header>
-${postListHtml(tag.posts, site.base)}`,
+    html: `${pageHead(tag.name, `${count(tag.posts.length)} with this <a href="${sitePath(site.base, "/tags/")}">tag</a>`)}
+${noteCards(tag.posts, site.base)}`,
     markdown: `# Posts tagged ${tag.name}\n\n${postListMd(tag.posts, site)}\n`,
   };
 }
 
-export function postPage(site, post, rendered) {
-  const minutes = Math.max(1, Math.round(post.body.trim().split(/\s+/).length / 220));
-  const tags = post.tags.map((t) => `<li><a href="${tagPath(site.base, t)}">${e(t)}</a></li>`).join("");
-  const html = `<article class="post" aria-labelledby="post-title">
+/** `newer` and `older` are the notes beside this one in the list: what Prev and Next open. */
+export function postPage(site, post, rendered, { newer, older } = {}) {
+  const beside = (p) => (p ? postPath(site.base, p.slug) : "");
+  const step = (label, corner, p) => key(label, { href: beside(p), corner: p ? corner : "", off: !p, attrs: p ? `title="${e(p.title)}"` : "" });
+  const html = `<div class="post-progress" aria-hidden="true"><i></i></div>
+<article class="vx-craft-module post" data-slug="${e(post.slug)}" aria-labelledby="post-title">
+<div class="post-back">${key("Back", { href: blogPath(site.base), corner: "Esc", attrs: 'aria-label="Back to all notes"' })}</div>
 <header class="post-head">
+<p class="vx-craft-label post-meta">${[...(post.draft ? ['<span class="vx-badge">Draft</span>'] : []), `<time datetime="${post.date}">${cardDate(post.date)}</time>`, `${minutesOf(post)} min read`, ...(post.tags.length ? [tagLinks(site, post)] : [])].join('<span aria-hidden="true"> · </span>')}</p>
 <h1 class="post-title" id="post-title">${e(post.title)}</h1>
-${post.summary ? `<p class="post-standfirst">${e(post.summary)}</p>\n` : ""}<div class="post-meta"><time datetime="${post.date}">${formatDate(post.date)}</time><span class="read-time">${minutes} min read</span>${post.draft ? `<span class="vx-badge">Draft</span>` : ""}${tags ? `<ul class="post-tags" aria-label="Tags">${tags}</ul>` : ""}</div>
+${post.summary ? `<p class="post-standfirst">${e(post.summary)}</p>` : ""}
 </header>
-<div class="vx-groove post-rule" role="separator"></div>
 <div class="vx-prose post-body">
 ${rendered.html}
 </div>
+<nav class="post-steps" aria-label="Notes beside this one">${step("Prev", "←", newer)}${step("Next", "→", older)}</nav>
 </article>`;
 
   const front = [
@@ -370,9 +360,10 @@ ${rendered.html}
 
   return {
     path: postPath(site.base, post.slug),
-    kind: "post",
+    kind: "post", stylesheets: ["/post.css"],
     title: post.title,
     description: post.summary,
+    newer: beside(newer), older: beside(older),
     html,
     markdown: `${front}\n\n# ${post.title}\n\n${rendered.markdown}`,
   };

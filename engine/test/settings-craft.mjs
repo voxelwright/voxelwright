@@ -26,6 +26,7 @@ import {
   HARDWARE_BADGES, HARDWARE_BUILD_EVENT, isStudioShortcut, isTextEntry, KBD_HINTS_MARKUP, navigateSettings, SETTINGS_CRAFT_CSS, SETTINGS_TABS,
   onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
 } from '../page/settings-console.ts'
+import { hardwareCss } from '../kit/tools/css.mjs'
 import { here } from './kit.mjs'
 import { realmSource as rui } from './realm-ui-source.mjs'
 
@@ -401,8 +402,8 @@ check('desktop footer: raised kbd hints (Esc, ↑, ↓, Tab) on the left, hidden
   assert.deepEqual([...KBD_HINTS_MARKUP.matchAll(/<kbd class="vx-craft-kbd">([^<]+)<\/kbd>/g)].map((m) => m[1]), ['Esc', '↑', '↓', 'Tab'])
   assert.match(KBD_HINTS_MARKUP, /<span>Close<\/span>[\s\S]*<span>Tabs<\/span>[\s\S]*<span>Focus<\/span>/)
   assert.match(media(/pointer:\s*coarse\),/), /\.esc-kbd-hints\s*\{\s*display:\s*none/)
-  const kit = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
-  assert.match(kit, /kbd\.vx-craft-kbd\s*\{[^}]*box-shadow:[^}]*var\(--vx-craft-skirt\)/, 'the kit draws the raised kbd')
+  const kit = hardwareCss()
+  assert.match(kit, /kbd\.vx-craft-kbd\s*\{[^}]*border-block-end: 3px solid var\(--vx-craft-skirt\)/, 'the kit draws the raised kbd')
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.part\.acts \.foot$/), /margin-inline-start:\s*auto/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.part\.acts \.foot > \.home$/), /order:\s*-1/, 'Back to the view leads the bank')
   assert.match(rui, /<div class="esc-foot">\s*\$\{KBD_HINTS_MARKUP\}\s*<div class="part acts"/)
@@ -560,7 +561,7 @@ check('#1331 still holds under the craft: walking the rail by d-pad, arrows and 
 // No browser here, so these add up the boxes the sheets give and set the text against them at fallback-font widths.
 
 const sheet = rui
-const kitCraft = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
+const kitCraft = hardwareCss()
 const num = (text, re, what) => { const m = text.match(re); assert.ok(m, `cannot read ${what}`); return Number(m[1]) }
 /** A 320px portrait screen with no notch still needs both clearance margins. */
 const firstSheet = readFileSync(join(here, 'page/first.ts'), 'utf8')

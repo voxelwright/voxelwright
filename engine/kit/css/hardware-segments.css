@@ -1,0 +1,100 @@
+/* ---------- Segments and rail keys ----------
+   Low keys that choose one of a set. Each has its own lamp, dark in its slot until it is the one.
+
+     .vx-craft-strip > .vx-craft-seg    a bank of caps in one well: the lamp is along the foot of each
+     .vx-craft-link                     a side rail's key: the lamp stands upright at its left */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-strip {
+    --vx-depth: 5px;
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--vx-craft-well);
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-seg {
+    --vx-lamp: var(--vx-craft-seg-lamp, var(--vx-lamp-accent));
+    --vx-on: 0;
+    --_cap: var(--vx-craft-tile);
+    position: relative;
+    box-sizing: border-box;
+    min-block-size: 32px;
+    padding: 5px 13px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: linear-gradient(color-mix(in srgb, var(--_cap) 94%, #fff), var(--_cap) 45%, color-mix(in srgb, var(--_cap) 78%, #000));
+    box-shadow: var(--vx-seated);
+    color: var(--vx-craft-quiet);
+    font: 500 .78rem/1.2 var(--vx-font, system-ui);
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: translate 90ms ease-out;
+  }
+  .vx-craft-seg::after {
+    content: "";
+    --vx-spread: 5px;
+    position: absolute;
+    inset: auto 22% 4px;
+    block-size: 2.5px;
+    border-radius: 2px;
+    background: var(--vx-lens);
+    box-shadow: var(--vx-glow);
+  }
+  .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { --vx-on: 1; color: var(--vx-craft-ink); }
+  .vx-craft-seg:active:not(:disabled) { translate: 0 1px; }
+  .vx-craft-seg:disabled { opacity: .5; cursor: default; }
+  /* a finish's own key is moulded in what it switches to */
+  .vx-craft-seg[value="obsidian-walnut"] { --_cap: #22252b; color: #e9ecf1; }
+  .vx-craft-seg[value="atomic-purple"] { --_cap: #47366d; color: #f0eafc; }
+  .vx-craft-seg[value="atomic-jade"] { --_cap: #22544f; color: #e4f7f3; }
+  .vx-craft-seg[value="glossy-white-ceramic"] { --_cap: #ebe8de; color: #211f19; }
+
+  .vx-craft-link {
+    --vx-depth: 3px;
+    --vx-lamp: var(--vx-lamp-accent);
+    --vx-on: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-block-size: 38px;
+    padding: 0 11px;
+    border-radius: 7px;
+    color: var(--vx-craft-quiet);
+    font: 500 .875rem/1.2 var(--vx-font, system-ui);
+    text-decoration: none;
+  }
+  .vx-craft-link::before {
+    content: "";
+    --vx-spread: 6px;
+    flex: none;
+    inline-size: 5px;
+    block-size: 19px;
+    border-radius: 3px;
+    border: 1.5px solid #050607;
+    outline: 1px solid var(--vx-light-lip);
+    background: linear-gradient(0deg, color-mix(in srgb, var(--vx-lens-lit) calc(var(--vx-on) * 100%), var(--vx-lens-dark)) 0 var(--_fill, 100%), var(--vx-lens-dark) var(--_fill, 100%));
+    box-shadow: var(--vx-glow);
+  }
+  .vx-craft-link[aria-current] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
+  .vx-craft-count { margin-inline-start: auto; color: var(--vx-craft-dim); font: 500 .75rem/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+
+  @media (hover: hover) and (pointer: fine) {
+    .vx-craft-seg:hover:not(:disabled) { filter: brightness(1.12); }
+    .vx-craft-link:hover { color: var(--vx-craft-ink); }
+    /* the lamp warms up under the pointer */
+    .vx-craft-link:not([aria-current]):hover { --vx-on: .8; --_fill: 62%; }
+  }
+  :is(.vx-craft-seg, .vx-craft-link):focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .vx-craft-seg, .vx-craft-link { min-block-size: 44px; }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-seg { border: 1px solid ButtonText; }
+    .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]), .vx-craft-link[aria-current] { outline: 2px solid Highlight; }
+    .vx-craft-seg::after, .vx-craft-link::before { forced-color-adjust: none; }
+  }
+}

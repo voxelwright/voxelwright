@@ -21,6 +21,7 @@ import { finishHtml } from './finish-page.mjs'
 import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
 import { paintBayCss, paintPickerCss } from '../../engine/page/paint.ts'
 import { studioStyle } from './finish-style.mjs'
+import { hardwareCss } from '../../engine/kit/tools/css.mjs'
 import { scopePaths, studioShortcut } from './finish-controls.mjs'
 import { assembleAudio } from './assemble-audio.mjs'
 import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.mjs'
@@ -907,9 +908,7 @@ export async function writeStudioUi(studio) {
   const require = createRequire(import.meta.url)
   const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'services', 'site')] }))
   await build({ entryPoints: [join(here, 'finish-controls.mjs')], outfile: join(studio, 'hardware.js'), bundle: true, format: 'esm', minify: true })
-  const craft = readFileSync(join(repo, 'engine/kit/css/hardware-craft.css'), 'utf8')
-  const gpuCss = readFileSync(join(repo, 'engine/kit/css/hardware-gpu.css'), 'utf8')
-  writeFileSync(join(studio, 'hardware.css'), craft + gpuCss + studioStyle)
+  writeFileSync(join(studio, 'hardware.css'), hardwareCss() + studioStyle)
   mkdirSync(join(studio, 'finish'))
   writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
   await writeHub(studio, kitCss, build)

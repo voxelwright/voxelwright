@@ -20,6 +20,15 @@ export default {
   // Every page is built from the Voxelmorphism kit (generator/pages.mjs, notes/voxelmorphism.md);
   // there are no alternative looks. The Ink design (iter-1) was retired on Nov 19.
 
+  // The rail's sections, each with the tags that put a note in it. A note can be in several.
+  sections: [
+    { name: "WebGPU Engine", slug: "webgpu-engine", tags: ["webgpu", "engine", "rendering", "wgsl", "rust"] },
+    { name: "Hardware UI", slug: "hardware-ui", tags: ["hardware-ui", "ui", "voxelmorphism"] },
+    { name: "3D Pipeline", slug: "3d-pipeline", tags: ["blender", "3d", "cars"] },
+  ],
+  // The line under the index's title.
+  blogLead: "Building a browser-native Rust, WebAssembly and WebGPU voxel engine, a destructible San Francisco, and the hardware UI kit behind studio.voxels.world.",
+
   // Features behind flags: a folder in features/<name>/ is built in only when its name is true
   // here. Off is the default. Turning one on is the owner's step. See features/README.md.
   flags: {},

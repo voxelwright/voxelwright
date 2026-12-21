@@ -1,0 +1,141 @@
+/* ---------- Toggles, faders and rollers ----------
+   Metal that slides in a slot. The native input keeps the hit area, drag, keyboard and focus
+   (bindHardwareRange sets --vx-craft-position, 0 to 1). */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-block-size: 44px;
+    position: relative;
+    cursor: pointer;
+  }
+  .vx-craft-toggle > input {
+    opacity: 0;
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    cursor: inherit;
+  }
+  .vx-craft-toggle-slot {
+    pointer-events: none;
+    position: relative;
+    width: 42px;
+    height: 18px;
+    border-radius: 4px;
+    background: #17191e;
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-paddle {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 14px;
+    margin: 2px;
+    background: var(--vx-craft-grain), var(--vx-craft-carriage);
+    border-radius: 2px;
+    --vx-depth: 3px;
+    box-shadow: var(--vx-raised);
+    transition: transform 125ms ease-out;
+  }
+  .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-paddle { transform: translateX(18px); }
+  .vx-craft-toggle-slot .vx-craft-led { inline-size: 7px; block-size: 7px; border-radius: 50%; }
+
+  /* The transparent native range keeps the hit area, drag, keyboard and focus. */
+  .vx-craft-range {
+    position: relative;
+    display: grid;
+    align-items: center;
+    min-block-size: 44px;
+    direction: ltr;
+    --vx-craft-thumb: 16px;
+  }
+  .vx-craft-range > input {
+    appearance: none;
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: ew-resize;
+  }
+  .vx-craft-range > input::-webkit-slider-thumb { appearance: none; width: var(--vx-craft-thumb); height: 24px; }
+  .vx-craft-range > input::-moz-range-thumb { width: var(--vx-craft-thumb); height: 24px; border: 0; }
+  .vx-craft-track {
+    position: relative;
+    display: grid;
+    align-items: center;
+    block-size: 15px;
+    border-radius: 3px;
+    background: #191c21;
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-segments {
+    position: absolute;
+    inset: 5px calc(var(--vx-craft-thumb) / 2);
+    display: flex;
+    gap: 2px;
+  }
+  .vx-craft-segments > .vx-craft-led { flex: 1; }
+  .vx-craft-fader-thumb {
+    position: absolute;
+    inset: -4px auto -4px calc(var(--vx-craft-thumb) / 2 + (100% - var(--vx-craft-thumb)) * var(--vx-craft-position, 0));
+    translate: -50% 0;
+    width: var(--vx-craft-thumb);
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 4px), 0 4px);
+    background: var(--vx-craft-grain), var(--vx-craft-carriage);
+    box-shadow: var(--vx-seated);
+  }
+
+  :is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled) {
+    opacity: .62;
+    cursor: default;
+  }
+  :is(.vx-craft-toggle, .vx-craft-range) > input:disabled { cursor: default; }
+
+  .vx-craft-roller {
+    --vx-craft-thumb: 12px;
+    padding-inline: 1px;
+  }
+  .vx-craft-cylinder {
+    display: block;
+    position: relative;
+    block-size: 12px;
+    margin-inline: 8px;
+    border-radius: 4px / 5px;
+    overflow: hidden;
+    /* the ends turn away from the light */
+    background: linear-gradient(90deg, #0009, transparent 5px calc(100% - 5px), #0009),
+      repeating-linear-gradient(45deg, #0000 0 2px, #0006 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
+      repeating-linear-gradient(-45deg, #0000 0 2px, #fff5 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
+      linear-gradient(#0007, #fff6 30%, #0000 57%, #000a), var(--vx-craft-carriage);
+  }
+  .vx-craft-cylinder::after {
+    content: "";
+    position: absolute;
+    inset-block: 2px;
+    left: calc(3px + (100% - 8px) * var(--vx-craft-position, 0));
+    width: 2px;
+    background: #151619;
+    border-inline-end: 1px solid #fff8;
+  }
+
+  .vx-craft-toggle:has(input:focus-visible) .vx-craft-toggle-slot,
+  .vx-craft-range:has(input:focus-visible) .vx-craft-track {
+    outline: 2px solid var(--vx-craft-ink);
+    outline-offset: 1px;
+  }
+  @media (prefers-reduced-motion: reduce) { .vx-craft-paddle { transition: none; } }
+  @media (forced-colors: active) {
+    .vx-craft-toggle-slot, .vx-craft-track { border: 1px solid ButtonText; }
+    .vx-craft-paddle, .vx-craft-fader-thumb, .vx-craft-cylinder { forced-color-adjust: none; }
+  }
+}

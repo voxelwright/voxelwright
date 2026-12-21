@@ -7,10 +7,11 @@ import {
   applyHardwareBuild, hardwareSwitchSound, loadHardwareBuild, resolveHardwareBuild, saveHardwareBuild,
 } from '../kit/src/core/hardware-theme.js'
 import { bindHardwareRange, mountStereoVu } from '../kit/src/core/hardware-controls.js'
+import { HARDWARE_CSS_FILES, hardwareCss } from '../kit/tools/css.mjs'
 import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from '../kit/src/core/sound.js'
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
-const cssSource = read('../kit/css/hardware-craft.css')
+const cssSource = hardwareCss()
 const css = cssSource.replace(/\/\*[\s\S]*?\*\//g, '')
 const attrs = {
   enclosure: 'enclosure', keycapMaterial: 'keycap-material', lightingMode: 'lighting-mode',
@@ -158,29 +159,31 @@ test('BayOS and the world map keep software styling even when nested under a bui
 })
 
 test('dark fittings are present on inactive tabs, unselected rows and unchecked toggles', () => {
-  assert.match(rule('.vx-craft-led'), /background: linear-gradient\(#0c0d11/)
-  assert.match(rule('.vx-craft-led'), /overflow: hidden/)
-  assert.match(rule('.vx-craft-led::after'), /opacity: 0;/)
-  assert.match(rule('.vx-craft-led::after'), /inset: 1px;/)
-  assert.match(rule('.vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led::after'), /opacity: var\(--vx-craft-power\)/)
+  assert.match(rule('.vx-craft-led'), /background: linear-gradient\(90deg, var\(--vx-lens-dark\)/)
+  assert.match(rule('.vx-craft-led'), /--vx-on: 0;/)
+  assert.match(rule('.vx-craft-led::after'), /opacity: var\(--vx-on\);/)
+  assert.match(rule('.vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led'), /--vx-on: var\(--vx-craft-power\)/)
 })
 
 test('only a physical press moves the cap, behind the fixed plate lip', () => {
-  assert.match(rule('.vx-craft-key'), /inset 0 2px 4px/)
-  assert.match(rule('.vx-craft-key::after'), /inset: auto 0 0;/)
-  assert.match(rule('.vx-craft-cap'), /0 var\(--vx-craft-rise\) var\(--vx-craft-skirt\)/)
-  assert.match(rule('.vx-craft-key:active:not(:disabled) > .vx-craft-cap'), /transform: translateY\(var\(--vx-craft-rise\)\)/)
+  assert.match(rule('.vx-craft-key'), /box-shadow: var\(--vx-bore\)/)
+  assert.match(rule('.vx-craft-cap'), /border-color: var\(--vx-face\)/)
+  assert.match(rule('.vx-craft-cap'), /translate: 0 calc\(var\(--vx-press\) \* var\(--vx-craft-rise\)\)/)
+  assert.match(rule('.vx-craft-cap'), /clip-path: inset\([^;]*var\(--vx-press\)/)
   for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    if (/vx-craft-key\[aria-(?:selected|pressed)/.test(match[1])) assert.doesNotMatch(match[2], /transform:/)
+    if (/--vx-press: 1/.test(match[2])) assert.match(match[1], /\.vx-craft-key:active:not\(:disabled/)
+    if (/vx-craft-key.*\[aria-(?:selected|pressed)/.test(match[1])) assert.doesNotMatch(match[2], /transform:|translate:|--vx-press/)
   }
 })
 
 test('unlit selections, disabled controls and text-only tab panels remain readable', () => {
-  const tab = rule('.vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) .vx-craft-legend')
+  const tab = rule('.vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], [aria-current="true"]) .vx-craft-legend')
   const row = rule('.vx-craft-row:is([aria-selected="true"], [aria-current="true"])::after')
-  assert.match(tab, /text-decoration: underline solid currentColor 2px/)
+  // a chosen key is underlined as its lamp goes dark, and only then: at no power the clamp is 100%
+  assert.match(tab, /text-decoration: underline solid 2px/)
+  assert.match(tab, /currentColor clamp\(0%, 100% - var\(--vx-craft-power\) \* 1000%, 100%\)/)
   assert.match(row, /background: currentColor/)
-  assert.doesNotMatch(tab + row, /vx-craft-(power|light)/)
+  assert.doesNotMatch(row, /vx-craft-(power|light)/)
   assert.match(rule(':is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled)'), /opacity: .62;\s*cursor: default;/)
 })
 
@@ -228,13 +231,13 @@ test('clear-cap north and south emitters stop before the legend and white ink cl
   const channels = rule(scope).match(/--vx-craft-clear-legend-bed: #(\w{2})(\w{2})(\w{2});/).slice(1)
   const [r, g, b] = channels.map((hex) => ((parseInt(hex, 16) / 255 + .055) / 1.055) ** 2.4)
   assert.ok(1.05 / (.05 + .2126 * r + .7152 * g + .0722 * b) >= 4.5)
-  assert.match(rule(':scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap::before'), /blur\(/)
+  assert.match(rule(':scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before'), /--_stem: radial-gradient/)
   assert.match(rule(':scope[data-vx-enclosure="glazed-ceramic"]'), /--vx-craft-bounce: 35%/)
 })
 
 test('3D shortcuts and the aperture use fixed top faces and clipping lips', () => {
   assert.match(rule('kbd.vx-craft-kbd'), /background: var\(--vx-craft-cap\);/)
-  assert.match(rule('kbd.vx-craft-kbd'), /0 3px var\(--vx-craft-skirt\)/)
+  assert.match(rule('kbd.vx-craft-kbd'), /border-block-end: 3px solid var\(--vx-craft-skirt\)/)
   assert.match(rule('.vx-craft-aperture .vx-scroll-well'), /overflow: hidden/)
   assert.match(rule('.vx-craft-aperture .vx-scroll-well::after'), /inset-block: auto 0/)
   assert.match(rule('.vx-craft-aperture .vx-scroll-bar:not([data-vx-live])'), /repeating-linear-gradient/)
@@ -405,7 +408,8 @@ test('audition and adopted keys play the same selected profile and the preview s
 })
 
 test('the generated stylesheet carries the same scoped hardware layer', () => {
-  assert.ok(read('../kit/voxelmorphism.css').includes(cssSource.trim()))
+  const sheet = read('../kit/voxelmorphism.css')
+  for (const name of HARDWARE_CSS_FILES) assert.ok(sheet.includes(read(`../kit/css/${name}`).trim()), `${name}: run node engine/kit/tools/css.mjs`)
   const entry = read('../kit/src/index.js')
   for (const api of ['applyHardwareBuild', 'mountStereoVu', 'bindHardwareRange', 'auditionSwitchSound']) assert.ok(entry.includes(api))
 })

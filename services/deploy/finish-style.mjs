@@ -1,4 +1,4 @@
-// Layout and sample faces. The shared kit paints the active mat, enclosure and moving fittings.
+// Layout. The shared kit paints the active mat, enclosure, sample faces and moving fittings.
 export const studioStyle = `
 * , *::before, *::after { box-sizing: border-box; }
 body { margin: 0; background: #131416; color: #efece7; color-scheme: dark; font: 15px/1.45 var(--vx-font, system-ui, sans-serif); }
@@ -91,15 +91,7 @@ body { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) en
 .rail section > div:not(.mat-head) { margin-top: 10px; }
 .swatch { display: grid; align-content: start; justify-items: stretch; gap: 6px; min-width: 0; min-height: 44px; padding: 3px 1px; border: 0; background: transparent; color: inherit; font-size: .73rem; }
 .socket { display: block; padding: 5px; height: clamp(33px, 5.2vh, 55px); border-radius: 6px; background: #151517; box-shadow: inset 1px 2px 4px #000d, 0 1px #ffffff38; }
-.socket i { display: block; height: 100%; border-radius: 4px; background: var(--sample, #555); box-shadow: inset 1px 1px 2px #ffffff50, inset -1px -3px 2px #0005, 0 1px 2px #000; }
-[data-sample="walnut-bronze"] { --sample: var(--vx-craft-walnut); }
-[data-sample="graphite-walnut"], [data-sample="sculpted-pbt"] { --sample: linear-gradient(145deg,#5c5c60,#333338 60%,#27272a); }
-[data-sample="forged-carbon"] { --sample: repeating-conic-gradient(#505154 0 25%,#292a2e 0 50%) 0 0/6px 5px; }
-[data-sample="glazed-ceramic"] { --sample: linear-gradient(145deg,#fffff7,#e1ded3 56%,#f4f1e8 57%,#d1cec7); }
-[data-sample="jade-poly"] { --resin:#38998a; } [data-sample="purple-poly"] { --resin:#926aae; } [data-sample="smoke-poly"] { --resin:#727e87; }
-[data-sample$="-poly"] { --sample: radial-gradient(circle at 16% 50%,#1117 1px,#fff3 3px,transparent 4px), repeating-linear-gradient(90deg,#fff2 0 1px,transparent 1px 19px),linear-gradient(150deg,var(--resin),#23232d); }
-[data-sample="clear-poly"] { --resin:#b6c1ca; } [data-sample="ridgeline-pbt"] { --sample: linear-gradient(155deg,#f4e4bb 47%,#967451 49%,#e1ceaa 51%); }
-[data-sample="frosted-purple"] { --sample: linear-gradient(140deg,#84bcba,#b9b1d9 50%,#8465a4); }
+.socket i { display: block; height: 100%; border-radius: 4px; box-shadow: inset 1px 1px 2px #ffffff50, inset -1px -3px 2px #0005, 0 1px 2px #000; }
 .mode-bank, .lenses, .mats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
 .lenses, .mats { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .empty.socket { margin: 3px 1px; }
@@ -133,17 +125,12 @@ body { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) en
 }
 .swatch > span:last-child { overflow-wrap: anywhere; }
 .lenses .socket { width: 32px; height: 32px; padding: 4px; border-radius: 50%; margin-inline: auto; }
-.lenses .socket i { border-radius: 50%; background: radial-gradient(circle at 34% 28%,white,transparent 26%), var(--lens); }
-.lenses [data-sample="#EC75BB"] { --lens: conic-gradient(#fa8b8b,#f4db7c,#83e7af,#7dcdeb,#c394e2,#fa8b8b) !important; }
+.lenses .socket i { border-radius: 50%; }
 .brightness { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: .8rem; }
 .brightness input { flex: 1; min-width: 0; accent-color: #bcc1c5; } .brightness output { min-width: 4ch; }
 .mat-head h2 { flex-wrap: wrap; } [data-read-mat] { text-transform: capitalize; }
 .mat-head label { font-size: .8rem; min-height: 44px; }
 .mats .swatch:disabled { opacity: .5; cursor: default; }
-.mats i { --sample: repeating-linear-gradient(20deg,#fff2 0 1px,transparent 1px 3px),repeating-linear-gradient(105deg,#0002 0 1px,transparent 1px 3px),var(--cloth,#454449); }
-[data-sample="sf-topo"] { --cloth: repeating-radial-gradient(ellipse at top left,#222b2c 0 4px,#72777a 5px,#222b2c 6px); }
-[data-sample="oatmeal"] { --cloth: #b9a687; } [data-sample="dove-felt"] { --cloth: #b2aea5; } [data-sample="plum"] { --cloth: #613c56; } [data-sample="slate-navy"] { --cloth: #394962; }
-[data-sample="forest-weave"] { --cloth: #1f2925; }
 .apply-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .apply-bar label { display: grid; gap: 4px; }
 .apply-bar select { min-block-size: 44px; max-width: 100%; padding-inline: 6px; background: #242528; color: inherit; }

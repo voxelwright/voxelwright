@@ -8,7 +8,8 @@ import { loadPosts } from "./posts.mjs";
 import { renderPost, ContentError } from "./markdown.mjs";
 import { homePage } from "./landing.mjs";
 import { personalHomeOn, buildFrontAssets, frontPage } from "./front.mjs";
-import { layout, blogPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
+import { layout, blogPage, sectionPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
+import { aboutPage, fittingsPage, notesJson, sections } from "./rack.mjs";
 import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
 import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, HOME, LITE, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
@@ -59,7 +60,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   if (mounted) {
     const own = new Set(fs.readdirSync(path.join(ROOT, "static")));
     if (!front) own.delete("front");
-    own.add("vendor");
+    // folders the build makes itself: the kit, and the blog's own pages
+    for (const made of ["vendor", "topics", "tags", "fittings", "about"]) own.add(made);
     for (const post of posts) if (own.has(post.slug)) errors.push(`${post.file}: a post cannot be called "${post.slug}"; ${sitePath(base, `/${post.slug}/`)} holds the site's own files. Rename its folder.`);
   }
   if (errors.length) throw new ContentError(`Build failed:\n  ${errors.join("\n  ")}`);
@@ -73,13 +75,19 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
     }
   }
 
+  // what the rail on every page counts
+  const all = { posts, sections: sections(site, posts) };
   const pages = [
     // mounted below its origin, the site has no home page: "/" belongs to the app mounted there
     ...(mounted ? [] : [homePage(site, posts, !!eggOverlay)]),
     blogPage(site, posts),
+    ...all.sections.map((s) => sectionPage(site, s)),
+    fittingsPage(site),
+    aboutPage(site),
     tagsPage(site, tags),
     ...[...tags.values()].map((t) => tagPage(site, t)),
-    ...posts.map((p) => postPage(site, p, rendered.get(p.slug))),
+    // the list is newest first
+    ...posts.map((p, i) => postPage(site, p, rendered.get(p.slug), { newer: posts[i - 1], older: posts[i + 1] })),
   ];
   // Pages and files added by features that are on. A feature may add, never replace.
   const problems = [];
@@ -123,11 +131,11 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
 
   for (const page of pages) {
-    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss }), page, site, features));
+    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss, all }), page, site, features));
     write(outDir, markdownTwin(page.path, base), page.markdown);
   }
   const notFound = notFoundPage(site);
-  write(outDir, "404.html", inject(layout(notFound, site, { dev, kitCss, siteCss }), notFound, site, features));
+  write(outDir, "404.html", inject(layout(notFound, site, { dev, kitCss, siteCss, all }), notFound, site, features));
 
   // Post folders: everything beside index.md is published with the post.
   for (const post of posts) {
@@ -153,6 +161,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
 
   write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, homes));
+  write(outDir, sitePath(base, "/notes.json"), notesJson(site, posts));
   write(outDir, sitePath(base, "/feed.xml"), atomFeed(site, posts, rendered));
   write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, homes));
   // crawlers read robots.txt only at the origin's root, wherever the site is mounted
