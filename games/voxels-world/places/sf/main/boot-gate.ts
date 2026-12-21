@@ -3,12 +3,12 @@
 // until all four readiness pillars are genuinely complete:
 //   1. All L0/L1/L2 (+ inner L3 `< farFrom`) sectors + street-furniture + mover collision within 250-300 m of spawn
 //      (and forward Bay Bridge runway when intro is active) are uploaded.
-//   2. Preloaded LOD2/LOD3 polygon car fleet (`fleet-lod2.ts`) + spawn/nearby cars are in GPU memory.
+//   2. Mesh car pipelines are warm and spawn/nearby cars are in GPU memory.
 //   3. All `'boot'` + `'first5m'` shaders/pipelines compiled + 2 hidden warmup frames + `onSubmittedWorkDone()` done.
 //   4. `play-hud`, `realm-ui`, and audio initialized.
 //
 // Distinguishes optional vs required subsystem failures (#1669):
-//   - Optional failures (`street-furniture`, `mover-collision`, partial world sectors, `fleet-lod2`, `husk-warm`,
+//   - Optional failures (`street-furniture`, `mover-collision`, partial world sectors, `husk-warm`,
 //     `street-life`, `hero-warm`, `kept-cars`, `realm-ui`, `play-hud`, `audio`, `shader-provider:*`,
 //     `hidden-warmup-frames`, `gpu-work-done`) allow degraded playable startup with structured diagnostics and
 //     in-place `retry()` recovery.
@@ -94,9 +94,6 @@ export interface BootGateSnapshot {
     readonly moverCollisionReady: boolean
   }
   readonly fleet: {
-    readonly lod2Ready: boolean
-    readonly lod2Archetypes: number
-    readonly lod2Bytes: number
     readonly huskWarmReady: boolean
     readonly streetReady: boolean
     readonly heroWarmReady: boolean
@@ -146,8 +143,6 @@ export interface BootGateDeps {
   readonly ensureFurniture: () => Promise<boolean>
   /** Ensures mover physics worker collision tiles within spawn radius are loaded and acknowledged. */
   readonly ensureMoverCollision: (x: number, z: number, vel?: readonly [number, number]) => Promise<boolean>
-  /** Awaits preloaded LOD2/LOD3 polygon car fleet GPU upload (`whenFleetLod2Ready`). */
-  readonly awaitFleetLod2: () => Promise<{ readonly archetypes: number; readonly gpuBytes: number } | null>
   /** Awaits HSK1 street pipeline warmup (`huskStreet.warm(sceneFormat)`). */
   readonly awaitHuskWarm: () => Promise<boolean>
   /** Triggers & awaits street-life initialization and spawn-area warming (cars + roads). */
@@ -314,9 +309,6 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   let furnitureReady = !deps.enabled
   let moverCollisionReady = !deps.enabled
 
-  let lod2Ready = !deps.enabled
-  let lod2Archetypes = 0
-  let lod2Bytes = 0
   let huskWarmReady = !deps.enabled
   let streetReady = !deps.enabled
   let heroWarmReady = !deps.enabled
@@ -411,9 +403,6 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         moverCollisionReady,
       },
       fleet: {
-        lod2Ready,
-        lod2Archetypes,
-        lod2Bytes,
         huskWarmReady,
         streetReady,
         heroWarmReady,
@@ -460,9 +449,6 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
     mainTilesReady = false
     furnitureReady = false
     moverCollisionReady = false
-    lod2Ready = false
-    lod2Archetypes = 0
-    lod2Bytes = 0
     huskWarmReady = false
     streetReady = false
     heroWarmReady = false
@@ -606,9 +592,6 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       const furnitureP = furnitureReady ? Promise.resolve(true) : startFurniture()
       let moverP = moverCollisionReady ? Promise.resolve(true) : startMover(0, spawn0[0], spawn0[2], vel0)
 
-      let huskWarmFailedResolve: (() => void) | null = null
-      const huskWarmFailedP = new Promise<void>((r) => { huskWarmFailedResolve = r })
-
       const huskWarmP = huskWarmReady
         ? Promise.resolve(true)
         : (() => {
@@ -623,42 +606,6 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
               const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
               const msg = res.status === 'ok' ? 'husk-warm returned false' : formatSettleFailure('husk-warm', res)
               recordFailure('husk-warm', 'fleet-meshes', 'optional', kind, msg)
-              huskWarmFailedResolve?.()
-              return false
-            })
-          })()
-
-      const fleetLod2P = lod2Ready
-        ? Promise.resolve(true)
-        : (() => {
-            clearNote('fleet-lod2')
-            const lod2Raw = settleWithTimeout(() => deps.awaitFleetLod2(), stageTimeoutMs)
-            // `whenFleetLod2Ready()` only resolves from `husk-street.ts` preload; if `husk-warm` already failed,
-            // give independent providers a brief 250 ms grace instead of stalling Stage 2 for the full 30 s timeout (#1669).
-            let graceTimer: ReturnType<typeof setTimeout> | null = null
-            const huskCascade = huskWarmFailedP.then(
-              () => new Promise<'husk-failed'>((r) => { graceTimer = setTimeout(() => { graceTimer = null; r('husk-failed') }, 250) }),
-            )
-            return Promise.race([
-              lod2Raw.finally(() => { if (graceTimer !== null) { clearTimeout(graceTimer); graceTimer = null } }),
-              huskCascade,
-            ]).then((res) => {
-              if (myAttempt !== attempt) return false
-              if (res === 'husk-failed') {
-                lod2Ready = false
-                recordFailure('fleet-lod2', 'fleet-meshes', 'optional', 'empty', 'fleet-lod2 unavailable after husk-warm failed')
-                return false
-              }
-              if (res.status === 'ok' && res.value && res.value.archetypes > 0) {
-                lod2Ready = true
-                lod2Archetypes = res.value.archetypes
-                lod2Bytes = res.value.gpuBytes
-                return true
-              }
-              lod2Ready = false
-              const kind: BootGateFailureKind = res.status === 'ok' ? 'empty' : res.status
-              const msg = res.status === 'ok' ? 'fleet-lod2 reported 0 archetypes' : formatSettleFailure('fleet-lod2', res)
-              recordFailure('fleet-lod2', 'fleet-meshes', 'optional', kind, msg)
               return false
             })
           })()
@@ -895,15 +842,14 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       }
 
       // ── Stage 2: Fleet Meshes (plus UI & Audio init) ────────────────────────
-      const needStage2 = !onlyFailed || !lod2Ready || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
+      const needStage2 = !onlyFailed || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
       if (!deps.isStopped?.() && needStage2) {
         stage = 'fleet-meshes'
         deps.loader.stageProgress('fleet', 0, 'Loading vehicles', stageTimeoutMs)
         const fleetItems = [
-          () => (lod2Ready ? 0.30 : 0),
-          () => (huskWarmReady ? 0.15 : 0),
-          () => (streetReady ? 0.20 : 0),
-          () => (heroWarmReady ? 0.10 : 0),
+          () => (huskWarmReady ? 0.35 : 0),
+          () => (streetReady ? 0.25 : 0),
+          () => (heroWarmReady ? 0.15 : 0),
           () => (keptReady ? 0.05 : 0),
           () => (realmUiReady && playHudReady ? 0.12 : 0),
           () => (audioReady ? 0.08 : 0),
@@ -911,11 +857,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         const reportFleet = () => {
           let sum = 0
           for (let i = 0; i < fleetItems.length; i++) sum += fleetItems[i]()
-          const detail = !lod2Ready || !huskWarmReady || !heroWarmReady || !keptReady ? 'Loading vehicles'
+          const detail = !huskWarmReady || !heroWarmReady || !keptReady ? 'Loading vehicles'
             : !streetReady ? 'Preparing traffic' : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
           deps.loader.stageProgress('fleet', Math.min(0.99, sum), detail)
         }
-        const stage2All = Promise.all([fleetLod2P, huskWarmP, streetP, heroWarmP, keptP, uiP, audioP])
+        const stage2All = Promise.all([huskWarmP, streetP, heroWarmP, keptP, uiP, audioP])
         let stage2Settled = false
         void stage2All.finally(() => { stage2Settled = true })
         while (!stage2Settled && !deps.isStopped?.()) {

@@ -1,5 +1,5 @@
 // Zero-dependency readers for assembled GLBs (`outside`, `cabin`, `pane_*`) and HSK1 packs (#961, #1213).
-// Split out from `husk-pack.mjs` so coarse-core building, gating, and tests never pull in `meshoptimizer`.
+// Split out from the retired `husk-pack.mjs` (#2239) so coarse-core building, gating, and tests never pull in `meshoptimizer`.
 import { PACK_VERTEX_FLOATS, readContainer } from './oracle-diff.mjs'
 import { HUSK_PHONE_MAX_BYTES, huskExtraPaintVertices } from '../page/husk-car.ts'
 import { mipChainBytes } from '../page/normal-oct.ts'
@@ -198,7 +198,7 @@ export function inspectHuskPackFile(fileName, buf, { release = false } = {}) {
   const intelGpuBytes = huskGpuBytes(bytes, { separatePaintCorners: true }).total
   if (variant === 'phone') {
     if (!Array.isArray(header.levels) || header.levels.length === 0 || header.levels.some((l) => l.level === 0)) {
-      throw new Error(`${fileName}: phone pack must declare levels and omit L0 (repack with sf/husk-pack.mjs --phone)`)
+      throw new Error(`${fileName}: phone pack must declare levels and omit L0 (HSK1 packing was retired, #2239)`)
     }
     if (intelGpuBytes > HUSK_PHONE_MAX_BYTES) {
       throw new Error(`${fileName}: phone pack GPU footprint with separate paint corners ${(intelGpuBytes / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)

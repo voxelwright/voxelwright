@@ -10,7 +10,7 @@
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from '../../../../engine/page/walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interior-blueprint.ts'
-import { FACTORY_BASE_PAINT, carPaintOverrideFor } from '../../../../engine/page/fleet-lod2.ts'
+import { FACTORY_BASE_PAINT, carPaintOverrideFor } from '../../../../engine/page/car-paint.ts'
 import { huskFinishById, type HuskPaintOverride } from '../../../../engine/page/husk-materials.ts'
 import { hexToPaint, type Respray } from '../../../../engine/page/paint.ts'
 import type { Patch } from '../../../../engine/page/sound/patch.ts'

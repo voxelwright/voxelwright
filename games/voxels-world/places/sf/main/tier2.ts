@@ -4,10 +4,7 @@
 import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
-import {
-  fleetLod2Info, fleetLod2Ready, huskCandidate, huskStreet, huskStreetModels, huskVariantFor,
-  setHuskStreet, whenFleetLod2Ready,
-} from '../../../../../engine/page/husk-car.ts'
+import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
 import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
@@ -300,19 +297,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
 
-  // Preloaded LOD2/LOD3 polygon fleet + optional HSK1 full-pack streaming (#961, #1612):
-  // Every car archetype gets a lightweight (~1.5 MB total) LOD2/LOD3 polygon mesh uploaded at boot so
-  // zero voxel cars ever render from frame 0, during HSK1/HMS1 loading, or under phone memory pressure.
-  // Any configured HSK1 packs (`?huskCar=`, `?huskCars=`, `HUSK_STREET_MODELS`, or `LOCAL.husk`) stream
-  // on top and upgrade seamlessly to LOD0/LOD1 up close.
+  // Sculpted street cars (#2161, #2239) stream by need on the shared mesh car pass (husk-street.ts).
   const huskVariant = huskVariantFor(query, phone, budgetTier)
-  const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant, LOCAL?.sculpted)
-  const candidate = huskCandidate(location.href)
-  if (candidate) {
-    const i = huskModels.findIndex(m => m.id === candidate.id)
-    if (i >= 0) huskModels.splice(i, 1)
-    huskModels.unshift({ id: candidate.id, pack: candidate.name, enabled: true })
-  }
+  const huskModels = huskStreetModels(query, undefined, LOCAL?.sculpted)
   const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
   let arrivalGoalCells: readonly [number, number, number] | null = null
   if (honestBoot && arrivalAsked) {
@@ -341,19 +328,14 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     }
     return out
   }
-  compat.attach({
-    fleetLod2Ready,
-    fleetLod2Info,
-    whenFleetLod2Ready,
-  })
   let resolveHuskWarm!: (ok: boolean) => void
   const huskWarmPromise = new Promise<boolean>((resolve) => { resolveHuskWarm = resolve })
   // Once at boot, and again on the device that replaces a lost one: the street pass and what it holds go with the old one.
   const bootHuskStreet = (dev: GPUDevice, sceneFormat: GPUTextureFormat) => {
     const gen = gpuSvc.gpuGeneration
     bootTier2HuskStreet({
-      device: dev, sceneFormat, huskModels, shippedSculpted: LOCAL?.sculpted, huskVariant, candidate, query, compat,
-      phoneMin, warmVelocity: warmVelocity(),
+      device: dev, sceneFormat, huskModels, shippedSculpted: LOCAL?.sculpted, huskVariant, query, compat,
+      phoneMin,
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,

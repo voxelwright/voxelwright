@@ -77,7 +77,7 @@ const NDC_ZERO: readonly [number, number] = [0, 0]
 /** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
   graph: RenderGraph, to: Target, pyramid: HiZPyramid | null,
-  pieces: Pick<Pieces, 'dispatchCull'> | null, husk: Pick<HuskStreet, 'dispatchCull'> | null,
+  pieces: Pick<Pieces, 'dispatchCull'> | null,
 ) {
   graph.beginFrame()
   let snapshot: HiZSnapshot | null = null
@@ -93,13 +93,6 @@ export function addOverlayCulling(
     dependsOn,
     sideEffect: true,
     execute: ({ encoder }) => { pieces.dispatchCull(encoder, snapshot) },
-  })
-  if (husk) graph.addPass({
-    name: 'husk-gpu-cull',
-    kind: 'custom',
-    dependsOn,
-    sideEffect: true,
-    execute: ({ encoder }) => { husk.dispatchCull(encoder, snapshot) },
   })
 }
 
@@ -1256,13 +1249,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
-      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces and HSK1 street cars (#1495).
+      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces (#1495; sculpted street cars cull on the CPU, #2239).
       // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
       const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
-      const runHuskCull = Boolean(drawHusk && husk && husk.dispatchCull)
-      if (runPiecesCull || runHuskCull) {
+      if (runPiecesCull) {
         const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth)
-        addOverlayCulling(overlayGraph, to, useHiZ ? hizPyramid : null, runPiecesCull ? falling : null, runHuskCull ? husk : null)
+        addOverlayCulling(overlayGraph, to, useHiZ ? hizPyramid : null, falling)
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
       if (overlayMask) {

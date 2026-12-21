@@ -34,7 +34,8 @@ try {
   }, null, { timeout: 60_000 })
 
   // The car pass holds device resources too, and comes back with them (#1861).
-  const fleetUp = () => globalThis.engine?.fleetLod2Ready?.() === true && globalThis.engine?.huskStreet?.().fleetLod2Ready === true
+  // The street mesh car pass publishes its stats once it is warm on the current device (#2239: no backup fleet to wait on).
+  const fleetUp = () => Boolean(globalThis.engine?.huskStreet?.())
   await page.waitForFunction(fleetUp, null, { timeout: 60_000 })
   const before = await page.evaluate(() => {
     const token = `no-reload-${Math.random().toString(36).slice(2)}`

@@ -5,16 +5,13 @@
 //      live tier downgrade/upgrade, and idempotent `destroy()` lifecycle.
 //   3. Strict WebGPU usage-hazard, bind-group layout validation, pass-boundary ordering, and `HuskEnv.sky.z` /
 //      `HuskEnv.sceneColor` checks across `createSceneColorCopy` + `createHuskGpu`.
-//   4. End-to-end `createHuskStreet` coverage: opaque-only fleet LOD2 (`hasGlass === false`), sculpted car with glass
-//      (`hasGlass === true`), and `HuskStreetInput` top-level `sceneColor*` -> `HuskWorld` merge + draw pass split.
+//   4. End-to-end `createHuskStreet` coverage: sculpted car with glass (`hasGlass === true`), and `HuskStreetInput` top-level `sceneColor*` -> `HuskWorld` merge + draw pass split.
 //
 // Run with: node engine/test/vehicle-refraction-pass.mjs
 import assert from 'node:assert/strict'
 import { createSceneColorCopy, isVehicleGlassRefractionEnabled } from '../page/scene-color-copy.ts'
 import { createHuskGpu, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
-import { fleetLod2SlotName } from '../page/husk-car.ts'
-import { FLEET_ARCHETYPES } from '../page/fleet-lod2.ts'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 
@@ -767,31 +764,13 @@ function createValidatingGpu() {
     lamps: [0, 0, 0, 0],
   })
 
-  // 4a. Opaque-only preloaded fleet LOD2 car: prepare() returns true, hasGlass === false.
-  const fleetStreet = createHuskStreet(device, [], { indirect: false, warmShadows: false, warmVelocity: false, sculptedCars: [] })
-  const arch = FLEET_ARCHETYPES[0]
-  fleetStreet.preloadFleetLod2([arch])
-  const sedanSlot = fleetLod2SlotName(arch)
-  fleetStreet.collectAll((id, out) => (id === sedanSlot ? [makeCarPose(11)] : out), cam, 1280, 720)
-  assert.equal(fleetStreet.hasVisible, true)
-  const fleetPrepared = fleetStreet.prepare({
-    width: 1280, height: 720, format: 'rg11b10ufloat', view: cam,
-    ndcJitter: [0, 0], writeVelocity: false, cameraCut: true,
-    sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1], ambient: [0.3, 0.3, 0.3, 1],
-    tubeLights: tubeBuf, knobs: knobsBuf,
-    world: { globals: globalsBuf, sunMap: sunMapView, localLights: lightsBuf },
-  })
-  assert.equal(fleetPrepared, true)
-  assert.equal(fleetStreet.hasGlass, false, 'opaque-only fleet LOD2 street car reports hasGlass === false')
-  fleetStreet.unload()
-
   // 4b. Sculpted car with glass + HuskStreetInput top-level sceneColor* merge (world omits sceneColor*).
   const glbBuf = buildMinimalGlassGlb()
   const origFetch = globalThis.fetch
   globalThis.fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => glbBuf.slice(0) })
   try {
     const sculptedStreet = createHuskStreet(device, ['valor_duelist'], {
-      indirect: false, warmShadows: false, warmVelocity: false, sculptedCars: ['valor_duelist'],
+      warmShadows: false, sculptedCars: ['valor_duelist'],
     })
     await sculptedStreet.warm('rg11b10ufloat')
     await sculptedStreet.loadModel('valor_duelist', ['unused.bin'])
@@ -845,7 +824,7 @@ function createValidatingGpu() {
   }
   sceneCopy.destroy()
   assert.deepEqual(validationErrors, [], `zero WebGPU validation errors in HuskStreet end-to-end flow (got: ${validationErrors.join('; ')})`)
-  ok('HuskStreet hasGlass (opaque fleet false vs sculpted glass true), HuskStreetInput merge, and record -> copy -> recordGlass verified')
+  ok('HuskStreet hasGlass (sculpted glass true), HuskStreetInput merge, and record -> copy -> recordGlass verified')
 }
 
 console.log('vehicle-refraction-pass ok')

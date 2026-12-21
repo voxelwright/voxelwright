@@ -1033,8 +1033,8 @@ try {
       assert.deepEqual(scenarioCalls, ['night-front', 'pristine', 'wreck', 'pristine'], 'pristine after wreck is never skipped')
       assert.equal(rAfterWreck.staged.skippedPristine, false)
       const anchored = []
-      wb.getHuskDisplay = () => true
-      wb.setHuskDisplay = async on => { if (on) anchored.push(curEnv); return on }
+      wb.getSculptedDisplay = () => true
+      wb.setSculptedDisplay = async on => { if (on) anchored.push(curEnv); return on }
       await wb.setEnvironment('city')
       await wb.setEnvironment('podium')
       assert.deepEqual(anchored, ['city', 'podium'], 'the mesh follows the moved core in both environments')

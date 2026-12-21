@@ -30,8 +30,8 @@ test('hw-ui eliminates second full-screen WebGPU canvas and uses rg11b10ufloat f
   assert.ok(!marchSrc.includes("label: 'march-photo-scratch',\n            size: [photoScratchW, photoScratchH],\n            format: 'rgba16float'"), 'march-photo-scratch uses sceneFormat instead of hardcoded rgba16float')
 })
 
-test('missing destroy() methods exist on cleave, fleet-lod2, and racing checkpoints and are wired into teardown (#1613)', () => {
-  for (const rel of ['../page/cleave.ts', '../page/fleet-lod2.ts', '../page/racing/checkpoints.ts']) {
+test('missing destroy() methods exist on cleave and racing checkpoints and are wired into teardown (#1613)', () => {
+  for (const rel of ['../page/cleave.ts', '../page/racing/checkpoints.ts']) {
     assert.match(read(rel), /destroy\s*\(\s*\)/, `${rel} exposes destroy()`)
   }
   const racingSrc = read('../page/features/racing.ts')
@@ -39,8 +39,6 @@ test('missing destroy() methods exist on cleave, fleet-lod2, and racing checkpoi
   const tier2Src = read('../../games/voxels-world/places/sf/main/tier2.ts')
   assert.match(tier2Src, /combatSpells\?\.cleave\?\.destroy\?\.\(\)/, 'tier2.ts destroys cleave on GPU loss')
   assert.match(tier2Src, /combatSpells\?\.pillars\?\.dispose\?\.\(\)/, 'tier2.ts disposes pillars on GPU loss')
-  const huskViewSrc = read('../page/husk-view.ts')
-  assert.match(huskViewSrc, /textures\.push\(tintTex\)/, 'husk-view.ts tracks solid glass tint textures for destruction')
 })
 
 test('pole/road visual-collision lockstep gates poles until GPU upload and prioritizes next 200 m forward cone (#1613)', () => {
@@ -68,10 +66,6 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
   assert.match(furnViewSrc, /from\.markUploaded\(truncatedTiles, drawnTiles\)/, 'street-furniture-view.ts notifies furniture lockstep with truncated/drawn tile sets')
   const worldSrc = read('../page/world.ts')
   assert.match(worldSrc, /const eyeSx = this\.lastEye/, 'world.ts roofs() centers quadrants on eye sector under forward residency shift')
-  const huskStreetSrc = read('../page/husk-street.ts')
-  assert.match(huskStreetSrc, /fleetLod2Pack\.destroy\(\)/, 'husk-street.ts calls FleetLod2GpuPack.destroy() on unload')
-  const huskViewSrc2 = read('../page/husk-view.ts')
-  assert.match(huskViewSrc2, /slot === 'mask'/, 'husk-view.ts keeps semantic reflector mask uncompressed')
   const occSrc = read('../page/hero-mesh/occupancy.ts')
   assert.match(occSrc, /Keep semantic surface mask uncompressed/, 'hero-mesh/occupancy.ts keeps semantic surface mask uncompressed')
 })

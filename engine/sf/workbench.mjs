@@ -23,9 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
 import { capturePinProblems } from './capture-pins.mjs'
 import { readPng, writePng } from './detail.mjs'
-import { HUSK_MAGIC } from './husk-read.mjs'
 import { inspectSculptedGlbFile, inspectVlodFile } from './vlod-read.mjs'
-import { readContainer } from './oracle-diff.mjs'
 import {
   DEFAULT_HERO_GLB,
   WORKBENCH_SUITES,
@@ -1244,35 +1242,6 @@ function encodeUniformRuns(cellCount) {
   return Buffer.from(bytes).toString('base64')
 }
 
-export function buildHuskStageCore(binPath, id = 'husk') {
-  const { header } = readContainer(readFileSync(binPath), HUSK_MAGIC)
-  const body = Array.isArray(header.bindings?.body) && header.bindings.body.length === 3 ? header.bindings.body.map(Number) : null
-  const len = body ? body[0] : Math.max(16, Math.round(Number(header.lengthMm || 4600) / 100))
-  const tall = body ? body[1] : Math.max(8, Math.round(len * 0.34))
-  const wide = body ? body[2] : Math.max(8, Math.round(len * 0.42))
-  const wheels = Array.isArray(header.wheels) ? header.wheels : []
-  const feet = wheels.length === 4
-    ? wheels.map((w) => {
-      const c = w.centre ?? w.center ?? [0, 0, 0]
-      return { at: [len / 2 + c[0] * 0.25, 3, wide / 2 + c[2] * 0.25], reach: 6, steers: w.axle === 'front', drives: w.axle !== 'front' }
-    })
-    : [
-      { at: [len * 0.2, 3, 2], reach: 6, steers: false, drives: true },
-      { at: [len * 0.2, 3, wide - 2], reach: 6, steers: false, drives: true },
-      { at: [len * 0.8, 3, 2], reach: 6, steers: true, drives: false },
-      { at: [len * 0.8, 3, wide - 2], reach: 6, steers: true, drives: false },
-    ]
-  return {
-    name: id,
-    controls: 'drive',
-    size: [len, tall, wide],
-    motor: { front: 0, grip: 1.3, power: 110, top: 480, steer: 0.56, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420, feet },
-    seats: [[len * 0.5, tall * 0.4, wide * 0.32]],
-    eye: [len * 0.5, tall * 0.72, wide * 0.32],
-    body: { palette: [0], runs: encodeUniformRuns(len * tall * wide) },
-  }
-}
-
 export function buildSculptedStageCore(vlodPath, id = 'sculpted') {
   const info = inspectVlodFile(basename(vlodPath), readFileSync(vlodPath))
   const [len, tall, wide] = [48, 16, 21]
@@ -1374,66 +1343,11 @@ async function cmdLoad(opts = {}) {
     if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
     return res
   }
-  const isHusk = ext === '.bin' || Boolean(opts.husk ?? hasFlag('husk'))
-  if (isHusk) {
-    const absBin = resolve(target)
-    if (!existsSync(absBin)) throw new Error(`husk pack not found: ${absBin}`)
-    const huskName = String(id || basename(absBin, '.bin').replace(/\.phone$/i, '')).replace(/[^a-z0-9_-]/gi, '-')
-    const wbDir = resolve(st.workbenchDir)
-    mkdirSync(join(wbDir, 'husk'), { recursive: true })
-    copyFileSync(absBin, join(wbDir, 'husk', `${huskName}.bin`))
-    const explicitCore = opts.core ?? flag('core')
-    const sideCore = [explicitCore, join(dirname(absBin), `${huskName}.json`), join(dirname(absBin), 'car-core.json')]
-      .filter(Boolean).find((p) => existsSync(p))
-    const coreDest = join(wbDir, `${huskName}.json`)
-    if (sideCore) {
-      // A bus or tram keeps the body a player drives in `drive` (factory-car.mjs): the stage shows that one.
-      const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))
-      if (core.drive) writeFileSync(coreDest, JSON.stringify({ ...core, ...core.drive }))
-      else copyFileSync(resolve(sideCore), coreDest)
-    }
-    else writeFileSync(coreDest, JSON.stringify(buildHuskStageCore(absBin, huskName)))
-    const wheelId = (() => {
-      try {
-        const coreJson = JSON.parse(readFileSync(coreDest, 'utf8'))
-        if (coreJson?.motor?.wheels?.wheelId) return String(coreJson.motor.wheels.wheelId)
-      } catch { /* ignore invalid core json */ }
-      try {
-        const { header } = readContainer(readFileSync(absBin), HUSK_MAGIC)
-        if (header?.wheelId) return String(header.wheelId)
-      } catch { /* ignore unreadable header */ }
-      return null
-    })()
-    const explicitWheel = opts.wheel ?? flag('wheel')
-    const wheelSrc = [
-      explicitWheel,
-      wheelId ? join(dirname(absBin), `${wheelId}.wheel.bin`) : null,
-      wheelId ? join(dirname(absBin), 'wheels', `${wheelId}.bin`) : null,
-      wheelId ? join(dirname(absBin), '..', 'wheels', `${wheelId}.bin`) : null,
-    ].filter(Boolean).find((p) => existsSync(p))
-    if (wheelSrc && wheelId) {
-      mkdirSync(join(wbDir, 'wheels'), { recursive: true })
-      copyFileSync(resolve(wheelSrc), join(wbDir, 'wheels', `${wheelId}.bin`))
-    }
-    const out = await invokeTool(st, 'game_ext_workbench_load', {
-      url: `/workbench/asset/${huskName}.json?t=${Date.now()}`,
-      type: 'vehicle',
-      id: huskName,
-      hotSwap: false,
-    })
-    await invokeTool(st, 'game_ext_workbench_action', { action: 'setHuskDisplay', params: { on: true, name: huskName, reload: true } })
-    const status = await invokeTool(st, 'game_ext_workbench_status', {})
-    try {
-      writeDaemonState({ ...st, lastLoad: { file: coreDest, type: 'vehicle', id: huskName, husk: huskName } })
-    } catch { /* ignore state persistence failures */ }
-    const res = { ...out, husk: huskName, asset: status?.asset ?? out?.asset }
-    if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
-    return res
+  if (ext === '.bin' || opts.husk || hasFlag('husk')) {
+    throw new Error('HSK1 husk packs were retired (#2239); load a sculpted .vlod car instead')
   }
   const curStatus = await invokeTool(st, 'game_ext_workbench_status', {}).catch(() => null)
-  if (curStatus?.asset?.renderer === 'husk') {
-    await invokeTool(st, 'game_ext_workbench_action', { action: 'setHuskDisplay', params: { on: false } }).catch(() => null)
-  } else if (curStatus?.asset?.renderer === 'sculpted') {
+  if (curStatus?.asset?.renderer === 'sculpted') {
     await invokeTool(st, 'game_ext_workbench_action', { action: 'setSculptedDisplay', params: { on: false } }).catch(() => null)
   }
   const staged = stageLocalAsset(st, target)
@@ -1523,7 +1437,7 @@ async function cmdReload(opts = {}) {
     if (st.lastLoad?.file) {
       const staged = stageLocalAsset(st, st.lastLoad.file)
       const reloadProv = st.lastLoad.provenanceUrl !== undefined ? st.lastLoad.provenanceUrl : staged.provenanceUrl
-      const variant = st.lastLoad.husk || st.lastLoad.sculpted
+      const variant = st.lastLoad.sculpted
         ? undefined
         : (prevStatus?.asset?.variant !== undefined ? prevStatus.asset.variant : st.lastLoad.variant)
       const loadArgs = {
@@ -1539,11 +1453,6 @@ async function cmdReload(opts = {}) {
         await invokeTool(st, 'game_ext_workbench_action', {
           action: 'setSculptedDisplay',
           params: { ...st.lastLoad.sculpted, on: true, reload: true },
-        })
-      } else if (st.lastLoad.husk) {
-        await invokeTool(st, 'game_ext_workbench_action', {
-          action: 'setHuskDisplay',
-          params: { on: true, name: st.lastLoad.husk, reload: true },
         })
       }
       status = await invokeTool(st, 'game_ext_workbench_status', {})
@@ -1734,7 +1643,7 @@ async function cmdShot(opts = {}) {
   const lamps = parseLamps(opts.lamps ?? flag('lamps'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
-  const isMeshRenderer = renderer === 'husk' || renderer === 'sculpted'
+  const isMeshRenderer = renderer === 'sculpted'
   if (paint || renderer === 'hero-mesh' || isMeshRenderer) {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
@@ -2014,7 +1923,7 @@ async function cmdCheck() {
     })
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
-  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'husk' && asset.renderer !== 'sculpted') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
+  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'sculpted') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
 
   let staticChecks = null
   if (hasFlag('static')) {

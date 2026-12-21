@@ -7,124 +7,13 @@
 //   2. `pieces.ts`: consolidated mega face slab + storage-buffer material table + compute Hi-Z culling +
 //      1 `drawIndirect` call for 500 pieces, pixel-accurate parity with legacy direct mode on visible pieces,
 //      genuine GPU Hi-Z occlusion culling behind a close wall, and zero WebGPU validation errors.
-//   3. `husk-street.ts`: consolidated mega vertex/frame/index slabs across 3 HSK1 models + storage-buffer
-//      material table for glass tints + compute Hi-Z culling + `drawIndexedIndirect`, pixel-accurate parity
-//      with legacy direct mode (opaque + tinted glass), genuine GPU Hi-Z occlusion culling behind a close wall,
-//      and clean `unload()`.
-//   4. Dense traffic + destruction benchmark (500 voxel pieces + 60 multi-model HSK1 cars): reports exact
-//      draw-call count, buffer-bind count, and CPU frame-time (`prepare` + `dispatchCull` + `record`) reduction.
+//   3. Dense destruction benchmark (500 voxel pieces): reports exact draw-call count and CPU frame-time
+//      (`prepare` + `dispatchCull` + `record`) reduction.
+// The HSK1 street-car mega-slab culler this check also covered was retired with the pack pipeline (#2239).
 //
 //   node engine/test/gpu-driven-culling.mjs
-import { deflateSync, crc32 } from 'node:zlib'
-import { packHusk } from '../sf/husk-pack.mjs'
 import { computeHiZDims, hizTestAabbCpu } from '../page/hiz-cull.ts'
 import { start } from './kit.mjs'
-
-// Build 3 synthetic HSK1 car packs (distinct paint colours + distinct glass tints) to serve to headless Chrome.
-function makePng(w, h, rgba) {
-  const chunk = (type, data) => {
-    const b = Buffer.alloc(12 + data.length)
-    b.writeUInt32BE(data.length, 0)
-    b.write(type, 4, 'ascii')
-    data.copy(b, 8)
-    b.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length)
-    return b
-  }
-  const ihdr = Buffer.alloc(13)
-  ihdr.writeUInt32BE(w, 0)
-  ihdr.writeUInt32BE(h, 4)
-  ihdr[8] = 8
-  ihdr[9] = 6
-  const raw = Buffer.alloc((w * 4 + 1) * h)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) Buffer.from(rgba).copy(raw, y * (w * 4 + 1) + 1 + x * 4)
-  }
-  return new Uint8Array(Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]))
-}
-
-const wheelSpec = (x, hubY, r) => ({
-  arch_centre_mm: [x, hubY + 20],
-  default_centre_y_mm: hubY,
-  radius_mm: { default: r },
-  width_mm: { default: 230 },
-  default_outer_face_outboard_mm: 890,
-  arch_radius_mm: r + 40,
-  lip_plane_outboard_mm: 920,
-})
-const syntheticManifest = {
-  car_length_mm: 4600,
-  wheels: {
-    wheels: {
-      front_left: wheelSpec(1365, 392, 372),
-      front_right: wheelSpec(1365, 392, 372),
-      rear_left: wheelSpec(-1265, 380, 379),
-      rear_right: wheelSpec(-1265, 380, 379),
-    },
-  },
-}
-
-function makeCarPack(paintRgba, glassTint) {
-  // 2-sided vertical box slab facing the camera so cars cover clear pixels from any angle.
-  const bodyPart = {
-    name: 'outside',
-    positions: Float32Array.from([
-      // Front/back/top faces covering [-2.2..2.2] x [0.2..1.5] x [-0.95..0.95] (metres)
-      -2.2, 0.2, -0.95,  2.2, 0.2, -0.95,  2.2, 1.4, -0.95, -2.2, 1.4, -0.95,
-      -2.2, 0.2,  0.95,  2.2, 0.2,  0.95,  2.2, 1.4,  0.95, -2.2, 1.4,  0.95,
-      -2.2, 1.4, -0.95,  2.2, 1.4, -0.95,  2.2, 1.4,  0.95, -2.2, 1.4,  0.95,
-    ]),
-    normals: Float32Array.from([
-      0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
-      0, 0,  1, 0, 0,  1, 0, 0,  1, 0, 0,  1,
-      0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1,  0,
-    ]),
-    uvs: Float32Array.from([
-      0, 0, 1, 0, 1, 1, 0, 1,
-      0, 0, 1, 0, 1, 1, 0, 1,
-      0, 0, 1, 0, 1, 1, 0, 1,
-    ]),
-    indices: Uint32Array.from([
-      0, 1, 2, 0, 2, 3,
-      4, 6, 5, 4, 7, 6,
-      8, 9, 10, 8, 10, 11,
-    ]),
-    basePng: makePng(16, 16, paintRgba),
-    normalPng: makePng(16, 16, [128, 128, 255, 255]),
-    maskPng: null,
-    roughness: 0.35,
-  }
-  const glassPart = {
-    name: 'pane_windscreen',
-    positions: Float32Array.from([
-      -1.2, 1.4, -0.8,  1.2, 1.4, -0.8,  1.2, 2.0, -0.8, -1.2, 2.0, -0.8,
-      -1.2, 1.4,  0.8,  1.2, 1.4,  0.8,  1.2, 2.0,  0.8, -1.2, 2.0,  0.8,
-    ]),
-    normals: Float32Array.from([
-      0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
-      0, 0,  1, 0, 0,  1, 0, 0,  1, 0, 0,  1,
-    ]),
-    uvs: null,
-    indices: Uint32Array.from([
-      0, 1, 2, 0, 2, 3,
-      4, 6, 5, 4, 7, 6,
-    ]),
-    basePng: null,
-    normalPng: null,
-    baseColor: glassTint,
-    roughness: 0.06,
-    blend: true,
-  }
-  return packHusk([bodyPart, glassPart], syntheticManifest, { variant: 'phone' })
-}
-
-const packA = makeCarPack([210, 60, 50, 255], [0.04, 0.08, 0.14, 0.65])
-const packB = makeCarPack([50, 165, 220, 255], [0.10, 0.05, 0.04, 0.58])
-const packC = makeCarPack([70, 200, 95, 255], [0.03, 0.12, 0.06, 0.70])
 
 const { url, page: open, check, finish } = await start()
 
@@ -153,9 +42,6 @@ try {
     },
     body: '<!doctype html><title>Voxelwright GPU-Driven Culling Harness</title>',
   }))
-  await page.route(`${url}/synthetic-husk/model_a.phone.bin`, (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(packA) }))
-  await page.route(`${url}/synthetic-husk/model_b.phone.bin`, (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(packB) }))
-  await page.route(`${url}/synthetic-husk/model_c.phone.bin`, (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(packC) }))
   await page.goto(harnessUrl)
 
   const withHostTimeout = (promise, ms, label) => {
@@ -182,17 +68,11 @@ try {
       { openGpu, DEPTH, DEPTH_CLEAR, NEAR, camera },
       { createHiZPyramid },
       { pieces },
-      { createHuskStreet },
-      { createHuskIndirectCuller, extractHuskFrustumPlanes, HUSK_BATCH_META_WORDS, HUSK_CULL_INST_WORDS, HUSK_DRAW_TEMPLATE_WORDS, HUSK_MAT_WORDS },
-      { writeLitViewProj },
       { palette, materials, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32 },
     ] = await withTimeout(Promise.all([
       import('/probe/gpu.ts'),
       import('/page/hiz-cull.ts'),
       import('/page/pieces.ts'),
-      import('/page/husk-street.ts'),
-      import('/page/husk-cull.ts'),
-      import('/page/oracle-glb.ts'),
       import('/page/march.ts'),
     ]), 20_000, 'module imports')
 
@@ -531,200 +411,7 @@ try {
     await withTimeout(device.queue.onSubmittedWorkDone(), 20_000, 'pieces bench onSubmittedWorkDone')
     const piecesErr = await withTimeout(device.popErrorScope(), 20_000, 'pieces popErrorScope')
 
-    // ── Part 3: husk-street.ts Mega-Slabs + Storage Materials + Compute Hi-Z Culling + drawIndexedIndirect ──
     device.pushErrorScope('validation')
-    const hs = createHuskStreet(device, ['model_a', 'model_b', 'model_c'], { variant: 'phone' })
-    await withTimeout(hs.loadModel('model_a', '/synthetic-husk/model_a.phone.bin'), 20_000, 'loadModel model_a')
-    await withTimeout(hs.loadModel('model_b', '/synthetic-husk/model_b.phone.bin'), 20_000, 'loadModel model_b')
-    await withTimeout(hs.loadModel('model_c', '/synthetic-husk/model_c.phone.bin'), 20_000, 'loadModel model_c')
-    await withTimeout(hs.warm(FMT), 20_000, 'hs.warm')
-
-    const huskWorld = { globals: globalsBuf, sunMap: sunMapView, localLights: localLightsBuf }
-    const huskInput = {
-      width: W, height: H, format: FMT, view: cam, ndcJitter: [0, 0], writeVelocity: false, cameraCut: false,
-      sun: [0.4, 0.85, 0.35, 1.0], sunColour: [1.3, 1.2, 1.1, 1.0], ambient: [0.45, 0.50, 0.60, 1.0],
-      tubeLights: tubeLightsBuf, knobs: knobsBuf, world: huskWorld,
-    }
-    // Pump prepare() until whenReady() actually resolves (texture decodes can still be in flight when uploadQueueBytes reaches 0).
-    let ready = false
-    let readyErr = null
-    const readyPromise = hs.whenReady().then(() => { ready = true }, (e) => { readyErr = e })
-    for (let f = 0; f < 600 && !ready && !readyErr; f++) {
-      hs.prepare(huskInput)
-      await new Promise((r) => setTimeout(r, 0))
-    }
-    if (readyErr) throw new Error(`hs.whenReady failed: ${readyErr instanceof Error ? readyErr.message : String(readyErr)} (stats=${JSON.stringify(hs.stats())})`)
-    if (!ready) throw new Error(`hs.whenReady did not settle within 600 frames (stats=${JSON.stringify(hs.stats())})`)
-    await withTimeout(readyPromise, 20_000, 'hs.whenReady')
-
-    // 3 visible cars on right half (+x, d=45) and 3 occluded cars on left half (-x, d=55 behind wall at d=20).
-    const makeCarPose = (key, x, z) => ({
-      key,
-      pos: [x, 0, z],
-      rot: [0, 0, 0, 1],
-      off: [22, 0, 10],
-      size: [44, 14, 20],
-      hide: [],
-    })
-    const testCarMap = {
-      model_a: [makeCarPose(1, 20, -60), makeCarPose(11, -30, -70)],
-      model_b: [makeCarPose(2, 40, -90), makeCarPose(12, -45, -95)],
-      model_c: [makeCarPose(3, 25, -120), makeCarPose(13, -35, -120)],
-    }
-
-    function renderHuskFrame(target, indirectOn, withWall, carMap) {
-      hs.gpuIndirectEnabled = indirectOn
-      hs.collectAll((id, out) => { out.length = 0; out.push(...(carMap[id] ?? [])); return out }, cam, W, H)
-      const enc = device.createCommandEncoder()
-      encodeDepthWall(enc, withWall ? wallZ : 0, withWall === 'full' ? 1.0 : 0.0)
-      const snap = withWall ? hiz.build(enc, depthView, W, H) : null
-      const ok = hs.prepare(huskInput)
-      if (ok && indirectOn) hs.dispatchCull(enc, snap)
-      const rp = enc.beginRenderPass({
-        colorAttachments: [{ view: target.color, clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store' }],
-        depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
-      })
-      rp.setViewport(0, 0, W, H, 0, 1)
-      let directCalls = 0, indirectCalls = 0, vbBinds = 0, bgBinds = 0
-      const wrapped = new Proxy(rp, {
-        get(t, k) {
-          if (k === 'drawIndexed') return (...a) => { directCalls++; return t.drawIndexed(...a) }
-          if (k === 'drawIndexedIndirect') return (...a) => { indirectCalls++; return t.drawIndexedIndirect(...a) }
-          if (k === 'setVertexBuffer') return (...a) => { vbBinds++; return t.setVertexBuffer(...a) }
-          if (k === 'setBindGroup') return (...a) => { bgBinds++; return t.setBindGroup(...a) }
-          const v = t[k]
-          return typeof v === 'function' ? v.bind(t) : v
-        },
-      })
-      if (ok) {
-        hs.record(wrapped)
-        hs.recordGlass(wrapped)
-      }
-      rp.end()
-      device.queue.submit([enc.finish()])
-      return { directCalls, indirectCalls, vbBinds, bgBinds, stats: hs.stats() }
-    }
-
-    const hDirect = renderHuskFrame(targetA, false, true, testCarMap)
-    const hIndirect = renderHuskFrame(targetB, true, true, testCarMap)
-    await withTimeout(device.queue.onSubmittedWorkDone(), 20_000, 'husk render onSubmittedWorkDone')
-    const hPxDirect = await readRgba16F(colorA, W, H)
-    const hPxIndirect = await readRgba16F(colorB, W, H)
-
-    let huskMaxDiff = 0, huskRightNonZero = 0, huskLeftNonZero = 0, huskDiffPixels = 0, huskDirectRightNonZero = 0
-    let huskDiffInfo = null
-    let diffMinX = W, diffMaxX = -1, diffMinY = H, diffMaxY = -1
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = (y * W + x) * 4
-        const sumA = hPxDirect[i] + hPxDirect[i + 1] + hPxDirect[i + 2]
-        const sumB = hPxIndirect[i] + hPxIndirect[i + 1] + hPxIndirect[i + 2]
-        if (x >= W / 2 && sumA > 0.01) huskDirectRightNonZero++
-        if (x >= W / 2 && sumB > 0.01) huskRightNonZero++
-        if (x < W / 2 && sumB > 0.01) huskLeftNonZero++
-        let pxDiff = 0
-        for (let c = 0; c < 3; c++) {
-          const d = Math.abs(hPxDirect[i + c] - hPxIndirect[i + c])
-          if (d > pxDiff) pxDiff = d
-        }
-        if (pxDiff > 0.02) {
-          huskDiffPixels++
-          if (x < diffMinX) diffMinX = x; if (x > diffMaxX) diffMaxX = x
-          if (y < diffMinY) diffMinY = y; if (y > diffMaxY) diffMaxY = y
-        }
-        if (pxDiff > huskMaxDiff) {
-          huskMaxDiff = pxDiff
-          huskDiffInfo = {
-            x, y,
-            direct: [hPxDirect[i], hPxDirect[i + 1], hPxDirect[i + 2], hPxDirect[i + 3]],
-            indirect: [hPxIndirect[i], hPxIndirect[i + 1], hPxIndirect[i + 2], hPxIndirect[i + 3]],
-            diffPixels: 0, directRight: 0, indirectRight: 0, bbox: null,
-          }
-        }
-      }
-    }
-    if (huskDiffInfo) {
-      huskDiffInfo.diffPixels = huskDiffPixels
-      huskDiffInfo.directRight = huskDirectRightNonZero
-      huskDiffInfo.indirectRight = huskRightNonZero
-      huskDiffInfo.bbox = [diffMinX, diffMinY, diffMaxX, diffMaxY]
-    }
-
-    // Full-screen wall occlusion test + direct GPU indirect-args readback proving instanceCount drops to 0 on GPU (not just hardware Z).
-    renderHuskFrame(targetB, true, 'full', testCarMap)
-    await withTimeout(device.queue.onSubmittedWorkDone(), 20_000, 'husk occluded onSubmittedWorkDone')
-    const hPxOccluded = await readRgba16F(colorB, W, H)
-    let huskOccludedNonZero = 0
-    for (let i = 0; i < hPxOccluded.length; i += 4) {
-      if (hPxOccluded[i] + hPxOccluded[i + 1] + hPxOccluded[i + 2] > 0.005) huskOccludedNonZero++
-    }
-    // Direct GPU indirect-args readback on createHuskIndirectCuller: 1 visible car (right) + 1 occluded car (left) + 1 behind-camera car.
-    const rawCuller = createHuskIndirectCuller(device)
-    await withTimeout(rawCuller.warm(), 20_000, 'rawCuller.warm')
-    const testVp = writeLitViewProj(new Float32Array(16), cam.eye, cam, W / H, NEAR, 50000)
-    const testPlanes = new Float32Array(24)
-    extractHuskFrustumPlanes(testPlanes, testVp)
-    const instArr = new Float32Array(3 * HUSK_CULL_INST_WORDS)
-    const instU = new Uint32Array(instArr.buffer)
-    const putInst = (idx, cx, cy, cz, rx, ry, rz) => {
-      const o = idx * HUSK_CULL_INST_WORDS
-      instArr[o] = cx; instArr[o + 1] = cy; instArr[o + 2] = cz; instArr[o + 3] = Math.hypot(rx, ry, rz)
-      instArr[o + 4] = cx - rx; instArr[o + 5] = cy - ry; instArr[o + 6] = cz - rz
-      instArr[o + 8] = cx + rx; instArr[o + 9] = cy + ry; instArr[o + 10] = cz + rz
-      instU[o + 12] = idx; instU[o + 13] = 0
-    }
-    putInst(0, 25, 6, -50, 4, 4, 4)   // visible on right half
-    putInst(1, -25, 6, -50, 4, 4, 4)  // behind left-half wall (d=20)
-    putInst(2, 0, 6, 40, 4, 4, 4)     // behind camera (frustum culled)
-    const batchArr = new Uint32Array([0, 32, 0, 0])
-    const tmplArr = new Uint32Array(HUSK_DRAW_TEMPLATE_WORDS)
-    tmplArr[0] = 36; tmplArr[1] = 0; tmplArr[2] = 0; tmplArr[3] = 0; tmplArr[4] = 0; tmplArr[5] = 0
-    const matArr = new Float32Array(HUSK_MAT_WORDS)
-    const readIndirectCount = async (wallMode) => {
-      const enc = device.createCommandEncoder()
-      encodeDepthWall(enc, wallMode ? wallZ : 0, wallMode === 'full' ? 1.0 : 0.0)
-      const snap = wallMode ? hiz.build(enc, depthView, W, H) : null
-      rawCuller.upload(testVp, testPlanes, instArr, 3, batchArr, 1, tmplArr, 1, 32, 32, matArr, 1, snap)
-      rawCuller.dispatch(enc, snap)
-      const rb = device.createBuffer({ size: 20, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-      enc.copyBufferToBuffer(rawCuller.indirectBuffer, 0, rb, 0, 20)
-      device.queue.submit([enc.finish()])
-      await withTimeout(rb.mapAsync(GPUMapMode.READ), 20_000, 'rawCuller indirect readback')
-      const args = Array.from(new Uint32Array(rb.getMappedRange()))
-      rb.unmap(); rb.destroy()
-      return args
-    }
-    const argsNoWall = await readIndirectCount(false)
-    const argsHalfWall = await readIndirectCount(true)
-    const argsFullWall = await readIndirectCount('full')
-    // Regression guard for dynamic-offset buffer tail sizing (#1495 review):
-    // Frame A grows visibleSliceBytes to 96 slots (768 B); Frame B uses 15 batches of 32 slots (last dynamicOffset = 448*8).
-    // `lastDynamicOffset + visibleSliceBytes` MUST remain <= visibleCarIdsBuffer.size.
-    rawCuller.upload(testVp, testPlanes, instArr, 3, batchArr, 1, tmplArr, 1, 96, 96, matArr, 1, null)
-    rawCuller.upload(testVp, testPlanes, instArr, 3, batchArr, 1, tmplArr, 1, 15 * 32, 32, matArr, 1, null)
-    const tailGuardOk = (14 * 32 * 8) + rawCuller.visibleSliceBytes <= rawCuller.visibleCarIdsBuffer.size
-    rawCuller.destroy()
-
-    // Dense 60-car multi-model benchmark (20 per model across L1..L4).
-    const denseCars = { model_a: [], model_b: [], model_c: [] }
-    for (let i = 0; i < 20; i++) {
-      const z = -45 - i * 45
-      denseCars.model_a.push(makeCarPose(100 + i, -40 + (i % 5) * 20, z))
-      denseCars.model_b.push(makeCarPose(200 + i, -30 + (i % 5) * 20, z - 15))
-      denseCars.model_c.push(makeCarPose(300 + i, -20 + (i % 5) * 20, z - 30))
-    }
-    const benchHusk = (indirectOn) => {
-      for (let i = 0; i < 5; i++) renderHuskFrame(targetB, indirectOn, true, denseCars)
-      let last = null
-      const t0 = performance.now()
-      for (let i = 0; i < 40; i++) last = renderHuskFrame(targetB, indirectOn, true, denseCars)
-      return { ...last, cpuMs: (performance.now() - t0) / 40 }
-    }
-    const hBenchDirect = benchHusk(false)
-    const hBenchIndirect = benchHusk(true)
-    await withTimeout(device.queue.onSubmittedWorkDone(), 20_000, 'husk bench onSubmittedWorkDone')
-
-    hs.unload()
     pSys.destroy()
     hiz.destroy()
     wallBuf.destroy()
@@ -739,13 +426,13 @@ try {
     knobsBuf.destroy()
     panesTex.destroy()
     await withTimeout(device.queue.onSubmittedWorkDone(), 20_000, 'cleanup onSubmittedWorkDone')
-    const huskErr = await withTimeout(device.popErrorScope(), 20_000, 'husk popErrorScope')
+    const cleanupErr = await withTimeout(device.popErrorScope(), 20_000, 'cleanup popErrorScope')
 
     return {
       hizCheck,
       hizErr: hizErr?.message ?? null,
       piecesErr: piecesErr?.message ?? null,
-      huskErr: huskErr?.message ?? null,
+      cleanupErr: cleanupErr?.message ?? null,
       pDirect,
       pIndirect,
       pieceMaxDiff,
@@ -753,19 +440,6 @@ try {
       pieceLeftNonZero,
       pBenchDirect,
       pBenchIndirect,
-      hDirect,
-      hIndirect,
-      huskMaxDiff,
-      huskDiffInfo,
-      huskRightNonZero,
-      huskLeftNonZero,
-      huskOccludedNonZero,
-      argsNoWall,
-      argsHalfWall,
-      argsFullWall,
-      tailGuardOk,
-      hBenchDirect,
-      hBenchIndirect,
     }
   }), 120_000, 'gpu-driven-culling page.evaluate')
 
@@ -787,24 +461,7 @@ try {
     `500 pieces draw calls: direct=${res.pBenchDirect.directCalls} -> indirect=${res.pBenchIndirect.indirectCalls} (-${((1 - res.pBenchIndirect.indirectCalls / res.pBenchDirect.directCalls) * 100).toFixed(1)}%), CPU ${res.pBenchDirect.cpuMs.toFixed(2)} ms -> ${res.pBenchIndirect.cpuMs.toFixed(2)} ms`,
   )
 
-  console.log('4. husk-street.ts Mega-Slabs + Storage Materials + Compute Hi-Z Culling + drawIndexedIndirect (GPU)')
-  check(res.huskErr === null, `husk-street.ts indirect path had 0 WebGPU validation errors (${res.huskErr ?? 'ok'})`)
-  check(res.hIndirect.stats.cullReady === true && res.hIndirect.stats.cullError === null, `husk-street.ts GPU compute culler compiled cleanly (ready=${res.hIndirect.stats.cullReady}, error=${res.hIndirect.stats.cullError})`)
-  check(res.hIndirect.stats.megaSlabBytes > 0 && res.hIndirect.stats.hizActive === true, `husk-street.ts consolidated mega-slabs (${(res.hIndirect.stats.megaSlabBytes / 1024).toFixed(1)} KB) with Hi-Z active`)
-  check(res.hIndirect.indirectCalls > 0 && res.hIndirect.directCalls === 0, `husk-street.ts renders via real drawIndexedIndirect (indirect=${res.hIndirect.indirectCalls}, direct=${res.hIndirect.directCalls})`)
-  check(res.hBenchIndirect.indirectCalls > 0 && res.hBenchIndirect.directCalls === 0, `husk-street.ts dense benchmark uses real drawIndexedIndirect with zero direct fallback (indirect=${res.hBenchIndirect.indirectCalls}, direct=${res.hBenchIndirect.directCalls})`)
-  check(res.huskRightNonZero > 50, `husk-street.ts indirect draws visible cars + storage-tinted glass (${res.huskRightNonZero} lit pixels)`)
-  check(res.huskLeftNonZero === 0 && res.huskOccludedNonZero === 0, `husk-street.ts Hi-Z occlusion hides occluded cars (left=${res.huskLeftNonZero}, fullWall=${res.huskOccludedNonZero})`)
-  check(
-    res.argsNoWall[1] === 2 && res.argsHalfWall[1] === 1 && res.argsFullWall[1] === 0 && res.argsHalfWall[4] === 0,
-    `GPU DrawIndexedIndirectArgs.instanceCount readback proves real GPU frustum+Hi-Z culling (noWall=${res.argsNoWall[1]}, halfWall=${res.argsHalfWall[1]}, fullWall=${res.argsFullWall[1]}, firstInstance=${res.argsHalfWall[4]})`,
-  )
-  check(res.tailGuardOk === true, 'husk-cull dynamic-offset tail guard holds when visibleSliceBytes exceeds later batch sliceSlots')
-  check(res.huskMaxDiff < 0.02, `husk-street.ts indirect vs direct pixel parity across opaque & storage-tinted glass (max diff=${res.huskMaxDiff.toExponential(2)}, at=${JSON.stringify(res.huskDiffInfo)})`)
-  check(
-    res.hBenchIndirect.vbBinds < res.hBenchDirect.vbBinds && res.hBenchIndirect.bgBinds <= res.hBenchDirect.bgBinds,
-    `60 multi-model cars: VB binds ${res.hBenchDirect.vbBinds} -> ${res.hBenchIndirect.vbBinds}, BG binds ${res.hBenchDirect.bgBinds} -> ${res.hBenchIndirect.bgBinds}, draws=${res.hBenchIndirect.indirectCalls} indirect, CPU ${res.hBenchDirect.cpuMs.toFixed(2)} ms -> ${res.hBenchIndirect.cpuMs.toFixed(2)} ms`,
-  )
+  check(res.cleanupErr === null, `GPU resource cleanup had 0 WebGPU validation errors (${res.cleanupErr ?? 'ok'})`)
 } finally {
   await page.close()
 }

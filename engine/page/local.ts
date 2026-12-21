@@ -76,8 +76,6 @@ export interface Local extends Realm {
   bay?: { heroes?: unknown[]; marksSquares?: string }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
-  /** Shipped HSK1 mesh car packs under `husk/` (sf/build.mjs --husk / --husk-dir, #961). */
-  husk?: readonly { readonly id: string; readonly desktop?: boolean; readonly phone?: boolean }[]
   /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.mjs --sculpted-dir, #2161). */
   sculpted?: readonly {
     readonly id: string

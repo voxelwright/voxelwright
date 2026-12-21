@@ -74,7 +74,6 @@ export type HiddenWarmupEffect =
   | 'tracks'
   | 'puffs'
   | 'pieces'
-  | 'husk'
   | 'debrisShards'
   | 'gpuParticles'
   | 'sceneVel'
@@ -88,7 +87,6 @@ export const FIRST5M_WARMUP_EFFECTS: readonly HiddenWarmupEffect[] = [
   'tracks',
   'puffs',
   'pieces',
-  'husk',
   'debrisShards',
   'gpuParticles',
   'sceneVel',

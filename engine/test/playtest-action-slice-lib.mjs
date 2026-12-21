@@ -760,7 +760,6 @@ const remainingColdDraws = new Set([
   'ground-trails-clear-pipe', 'ground-trails-stamp-max', 'ground-trails-decay-purge',
   'crumbs-compute', 'crumbs-indirect', 'crumbs-indirect-vel',
   'street-halo', 'street-bolt', 'street-spark', 'street-halo-vel', 'street-bolt-vel', 'street-spark-vel',
-  'husk-cull-pipe', 'husk-finalize-pipe',
   'march night cluster (rg11b10ufloat)', 'march night gtao cluster split-refl (rg11b10ufloat)', 'march-shade #2',
   'march-vis far', 'march-refl-trace night', 'march-env-probe', 'march-env-probe night',
   'hero-shadow-solid', 'hero-shadow-carved', 'env-probe-prefilter',

@@ -154,7 +154,7 @@ function createMockCarModel(id, kind, long = 44, wide = 18, tall = 15) {
     looks: [{ size: [long, tall, wide], per: 1, low: [0, 0, 0], palette: [0, 12], runs }],
     variants: [{ name: 'white', body: [0, 12], looks: [[0, 12]] }],
     // A kept car with no detailed exterior leaves the spawn pool (#1679); the mocks stand in for detailed cars.
-    husk: { desktop: `${id}.desktop.bin` },
+    sculpted: { base: `${id}_base.vlod` },
   }
 }
 
@@ -1608,7 +1608,7 @@ console.log('13. The marked car flashes its lenses and throws its light together
     pieces: () => ({ body, worn: [] }),
     spawn: async (m) => { const th = { id: 500 + things.length, alive: true, strobes: m.strobes, parked: m.parked, size: m.size, low: [0, 0, 0], motor: m.motor, controls: 'drive', state: { speed: 0, feet: 4 }, at: [...m.low] }; things.push(th); await making; return th },
   }
-  setHuskStreet({ names: [MARKED_PATROL], fleetLod2Ready: true, hasFullPackReady: () => true, lampAtFor: () => null })
+  setHuskStreet({ names: [MARKED_PATROL], hasFullPackReady: () => true, lampAtFor: () => null })
   await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2 }), extraCars: { [MARKED_PATROL]: marked }, alive, eye: [-100, 60, 16.5] }, async ({ st, step }) => {
     const made = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 60, siren: true })
     st.pace(made.id, 0)
@@ -1666,6 +1666,30 @@ console.log('13. The marked car flashes its lenses and throws its light together
       if (on) flashing('after that'); else dark('after that')
       st.remove(next.id)
     }
+  })
+  setHuskStreet(null)
+}
+
+// ── 13b. A marked car with only a retired HSK1 pack (#2239) ────────────────────
+console.log('13b. A marked car whose record has only a retired HSK1 pack is never sent, and its light is never thrown')
+{
+  // The shipped marked patrol record still names an HSK1 pack (`husk`) and no sculpted package: nothing can draw it.
+  const { sculpted: _, ...bare } = createMockCarModel(MARKED_PATROL, 'car', 49, 21, 16)
+  const huskOnly = { ...bare, husk: { desktop: `${MARKED_PATROL}.desktop.bin` }, variants: [{ name: 'patrol', body: [0, 12], looks: [[0, 12]] }] }
+  setHuskStreet({ names: [], hasFullPackReady: () => false, lampAtFor: () => null })
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2 }), extraCars: { [MARKED_PATROL]: huskOnly }, eye: [-100, 60, 16.5] }, async ({ st, step }) => {
+    for (let i = 0; i < 20 && !st.hasModel(MARKED_PATROL); i++) { step(0.05); await new Promise((r) => setTimeout(r, 0)) }
+    const made = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 60, siren: true })
+    check(!!made, 'the police still send a car')
+    st.pace(made.id, 0)
+    step(0.05)
+    const sent = st.snapshot(made.x, made.z, 50).find((c) => c.id === made.id)
+    check(st.policeModel() !== MARKED_PATROL, `the police model falls back once the bare record has loaded (got ${st.policeModel()})`)
+    check(!!sent && sent.modelId !== MARKED_PATROL, `the car sent is one something draws (got ${sent?.modelId})`)
+    const sink = { quality: 'high', dark: 0, eyeX: 650, eyeY: 80, eyeZ: 250, fwdX: 1, fwdY: 0, fwdZ: 0, addSpot() {}, addVehicle() {}, addStreetLamps() {}, addPoint() { this.points++ }, points: 0 }
+    let strobes = 0
+    for (let i = 0; i < 40; i++) { step(0.05); st.lights(sink); strobes += st.huskCars(MARKED_PATROL, []).length }
+    check(strobes === 0, `no undrawn marked car lists its lenses (${strobes} frames)`)
   })
   setHuskStreet(null)
 }

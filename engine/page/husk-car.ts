@@ -8,7 +8,7 @@
 // LOD planner, damage classification, range visibility merging, and the slot; the GPU pass is imported only when at
 // least one model is active.
 //
-// Frames. The pack (sf/husk-pack.mjs): fine cells of 2.5 cm, x forward, y up, z right, origin at the outside box's
+// Frames. The pack (the retired HSK1 packer, #2239): fine cells of 2.5 cm, x forward, y up, z right, origin at the outside box's
 // middle on the lowest tyre bottom. The record (sf/bake-mesh.mjs --wheels, the same manifest): body cells of 10 cm
 // (one world cell), x forward, its box from 0 to `size`, its tyres on row 0. So a pack point p is the body point
 // (p.x / 4 + size.x / 2, p.y / 4, p.z / 4 + size.z / 2), and the body point b is drawn at pos + rot (b - off), as
@@ -17,20 +17,12 @@ import type { Piece } from './pieces.ts'
 import type { LampPair, LampPoint, VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import type { HiZSnapshot } from './hiz-cull.ts'
-import type { FleetArchetypeId, FleetLod2ReadyInfo } from './fleet-lod2.ts'
 import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './husk-candidate.ts'
 export { huskCandidate } from './husk-candidate.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
 import { activeSculptedCarIds, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
-export type { FleetArchetypeId, FleetLod2ReadyInfo }
-
-/** Canonical `HuskStreet` slot name for a preloaded LOD2/LOD3 fleet archetype (`fleet:<archetype>`). */
-export const FLEET_LOD2_SLOT_PREFIX = 'fleet:'
-export const fleetLod2SlotName = (archetype: FleetArchetypeId): string => `${FLEET_LOD2_SLOT_PREFIX}${archetype}`
-export const isFleetLod2SlotName = (name: string): boolean => name.startsWith(FLEET_LOD2_SLOT_PREFIX)
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -67,18 +59,7 @@ export interface HuskStreetModelConfig {
   readonly enabled?: boolean
 }
 
-/** Shipped HSK1 pack entry recorded in `realm.husk` by `sf/build.mjs --husk` / `--husk-dir` (#961). */
-export interface HuskShippedPack {
-  readonly id: string
-  readonly desktop?: boolean
-  readonly phone?: boolean
-}
-
-/**
- * Default street models rendered as HSK1 meshes (#961). Builds that ship packs via `sf/build.mjs --husk` or
- * `--husk-dir` populate `realm.husk` automatically so shipped models enable by default without 404s; this table
- * stays empty for builds without packs (or can supply custom pack stems / opt-outs).
- */
+/** Default street mesh models (#961): empty since the HSK1 packs were retired (#2239); sculpted cars come from `realm.sculpted`. */
 export const HUSK_STREET_MODELS: readonly HuskStreetModelConfig[] = Object.freeze([])
 
 /** Coarse 10 cm live occupancy crop for a non-planar carved HSK1 car (#1141). */
@@ -268,7 +249,7 @@ export function huskVisibleRanges(
 /**
  * The pack's lamp centres (fine cells, left then right) as lights.ts places a car's lights: world cells from the bottom
  * middle of the box, forward (back for the tail), up and to the right. The pack's origin is that bottom middle
- * (husk-pack.mjs), so it is a scale. Null where the mask map marks no lamp.
+ * (the retired HSK1 packer), so it is a scale. Null where the mask map marks no lamp.
  */
 export function huskLampAt(lamps: { head: (readonly number[] | null)[] | null; tail: (readonly number[] | null)[] | null } | undefined): VehicleLampAt | null {
   const place = (p: readonly number[] | null | undefined, sign: number): LampPoint | null =>
@@ -353,7 +334,7 @@ export function transformPoint(m: ArrayLike<number>, p: V3): [number, number, nu
   return [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
 }
 
-/** Levels of detail (#961): the pack's five (sf/husk-pack.mjs `HUSK_LEVELS`). A car's level comes from its height on screen. */
+/** Levels of detail (#961): the pack's five (the retired HSK1 packer's `HUSK_LEVELS`). A car's level comes from its height on screen. */
 export const HUSK_LEVEL_COUNT = 5
 /** A car at least this many pixels tall draws at level 0, 1, 2, 3 (below the last: level 4). */
 export const HUSK_LEVEL_PX: readonly number[] = [400, 150, 50, 15]
@@ -501,24 +482,16 @@ export interface HuskStreetStats {
   velocity: boolean
   auxFrames: number
   uploadQueueBytes: number
-  /** Textures decoded in the decode worker, on the page's thread, and handed back when the worker failed (#961). */
-  decodes?: { worker: number; thread: number; fellBack: number }
   levelsReady: boolean[]
   uploadError: string | null
   /** Sum of allocated GPU bytes across all loaded models. */
   gpuBytes: number
-  /** Preloaded LOD2/LOD3 polygon fleet readiness & GPU footprint (#1612). */
-  fleetLod2Ready?: boolean
-  fleetLod2Bytes?: number
-  fleetLod2Archetypes?: number
   variant: HuskVariant
   models: Record<string, HuskModelStats>
 }
 
 /** What the frame asks of the pass (husk-street.ts), set once at least one model is loaded. */
 export interface HuskStreetPass {
-  /** Starts deferred TSR variants and reports whether they are ready to draw. */
-  ensureVelocity?(): boolean
   /** First loaded model name (backwards-compatible with single-model callers such as street.ts). */
   readonly name: string
   /** All loaded model names in registration order. */
@@ -568,80 +541,24 @@ export interface HuskStreetPass {
   wheelSparks?(): readonly import('./vehicle-damage-wheels.ts').WheelSparkSample[]
   /** Retires per-car sculpted damage trackers (detached wheels, panel springs, glass shatter memory) on vehicle repair (#2189). */
   repairSculptedVehicle?(carKey: number): void
-  /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
-  dispatchCull?(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
-  /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */
-  gpuIndirectEnabled?: boolean
-  /** True once the preloaded LOD2/LOD3 polygon fleet is uploaded to GPU memory (#1612). */
-  readonly fleetLod2Ready?: boolean
-  /** Total GPU bytes held by the preloaded LOD2/LOD3 polygon fleet (#1612). */
-  readonly fleetLod2Bytes?: number
-  /** True when `name` has a full HSK1 `.bin` pack on the GPU. The starter picker waits for all its levels, including the close-up. */
+  /** True when `name` (a sculpted car) is on the GPU. The starter picker waits for all its levels, including the close-up. */
   hasFullPackReady?(name: string, allLevels?: boolean): boolean
-  /** True when `name` is a configured HSK1 model slot in this session (never fleet fallback slots, #1645). */
+  /** True when `name` is a configured mesh car slot in this session (#1645). */
   knowsModel?(name: string): boolean
   /** Sets priority model ids (player/opening/summoned cars) whose upload slices finish ahead of ambient traffic (#1645). */
   setPriorityModels?(names: readonly string[]): void
-  /** Drains up to `maxSteps` upload slices while covered or in overhead map view (live `prepare()` stays <= 1 slice/frame, #1645). */
-  tickUploads?(maxSteps?: number): boolean
   /** Terminal load or upload failure for this model, cleared by a new request. */
   packError?(name: string): string | null
-  /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
+  /** Residency eviction hook (husk-residency.ts). Sculpted cars are never demoted, so this returns false for them (#1612, #2239). */
   demoteToLod2?(name: string): boolean
   /** Releases GPU resources for all loaded models (#1495). */
   unload?(): void
-  /** Exercises compiled HSK1 solid + carved lit/glass pipelines on hidden warmup targets (#1658, #1924). */
-  warmDraw?(
-    encoder: GPUCommandEncoder,
-    ctx: {
-      readonly colorView: GPUTextureView
-      readonly velocityView: GPUTextureView
-      readonly depthView: GPUTextureView
-      readonly deferDestroy: (resource: { destroy(): void }) => void
-    },
-    world: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer },
-    format: GPUTextureFormat,
-    tubeLights: GPUBuffer,
-    knobs: GPUBuffer,
-  ): boolean
 }
 
 let current: HuskStreetPass | null = null
 /** The pass, or null while no husk model is loaded (nothing is imported, fetched or made while off). */
 export const huskStreet = () => current
 export function setHuskStreet(pass: HuskStreetPass | null) { current = pass }
-
-// ── Boot readiness gate for #1611 (Boot P0) & #1612 (Zero Voxel Cars) ────────
-let fleetReadyInfo: FleetLod2ReadyInfo | null = null
-let fleetReadyResolve: ((info: FleetLod2ReadyInfo) => void) | null = null
-let fleetReadyPromise: Promise<FleetLod2ReadyInfo> | null = null
-
-/** True once the preloaded LOD2/LOD3 polygon fleet is uploaded to GPU memory. */
-export const fleetLod2Ready = (): boolean => fleetReadyInfo !== null
-/** Latest preloaded LOD2/LOD3 polygon fleet upload summary, or null before upload completes. */
-export const fleetLod2Info = (): FleetLod2ReadyInfo | null => fleetReadyInfo
-/** Resolves as soon as the preloaded LOD2/LOD3 polygon fleet meshes are uploaded to GPU memory (used by #1611 loader gate). */
-export function whenFleetLod2Ready(): Promise<FleetLod2ReadyInfo> {
-  if (fleetReadyInfo) return Promise.resolve(fleetReadyInfo)
-  if (!fleetReadyPromise) {
-    fleetReadyPromise = new Promise<FleetLod2ReadyInfo>((resolve) => { fleetReadyResolve = resolve })
-  }
-  return fleetReadyPromise
-}
-/** Marks the preloaded LOD2/LOD3 polygon fleet as uploaded to GPU memory and resolves any awaiting loader gate. */
-export function markFleetLod2Ready(info: FleetLod2ReadyInfo): void {
-  fleetReadyInfo = info
-  if (fleetReadyResolve) {
-    const fn = fleetReadyResolve
-    fleetReadyResolve = null
-    fn(info)
-  }
-}
-/** Resets fleet LOD2 readiness (called on `unload()` or GPU `device.lost` recovery). Preserves any pending waiter so #1611 never hangs across recovery. */
-export function resetFleetLod2Ready(): void {
-  fleetReadyInfo = null
-  if (!fleetReadyResolve) fleetReadyPromise = null
-}
 
 /** The single-model switch: `?huskCar=<name>` names one pack and street model; absent, empty, `0` or `false` is off. */
 export function huskCarParam(query: Pick<URLSearchParams, 'get'>): string | null {
@@ -670,17 +587,12 @@ export function huskCarsParam(query: Pick<URLSearchParams, 'get'>): string[] {
 }
 
 /**
- * Resolves the active street models from URL query overrides, `HUSK_STREET_MODELS`, and packs shipped in the build
- * (`realm.husk`, written by `sf/build.mjs --husk` / `--husk-dir`).
- * Explicit `?huskCars=0|false` or `?huskCar=0|false` (when `huskCars` is absent) forces off (`[]`).
- * When `variant` is `'phone'`, `realm.husk` entries without a shipped `.phone.bin` (`phone: true`) are skipped so
- * phones never 404 or fall back to desktop packs.
+ * Resolves the active street models from URL query overrides, `HUSK_STREET_MODELS`, and the sculpted packages shipped
+ * in the build (`realm.sculpted`). Explicit `?huskCars=0|false` or `?huskCar=0|false` (when `huskCars` is absent) forces off (`[]`).
  */
 export function huskStreetModels(
   query: Pick<URLSearchParams, 'get'>,
   defaults: readonly HuskStreetModelConfig[] = HUSK_STREET_MODELS,
-  shipped?: readonly HuskShippedPack[],
-  variant: HuskVariant = 'desktop',
   shippedSculpted?: readonly ShippedSculptedPackage[],
 ): HuskStreetModelConfig[] {
   const rawList = query.get('huskCars')?.trim() ?? ''
@@ -701,19 +613,11 @@ export function huskStreetModels(
   }
   const out: HuskStreetModelConfig[] = []
   const seen = new Set<string>()
-  const disabled = new Set<string>()
   for (const d of defaults) {
-    if (d.enabled === false) { disabled.add(d.id); continue }
+    if (d.enabled === false) continue
     if (seen.has(d.id)) continue
     seen.add(d.id)
     out.push({ id: d.id, pack: d.pack ?? d.id, enabled: true })
-  }
-  for (const s of shipped ?? []) {
-    if (!isValidName(s.id) || seen.has(s.id) || disabled.has(s.id)) continue
-    const hasVariant = variant === 'phone' ? s.phone === true : (s.desktop === true || (s.desktop === undefined && s.phone === undefined))
-    if (!hasVariant) continue
-    seen.add(s.id)
-    out.push({ id: s.id, pack: s.id, enabled: true })
   }
   for (const sid of sculptedActive) {
     if (seen.has(sid)) continue
@@ -729,14 +633,4 @@ export function huskVariantFor(query: Pick<URLSearchParams, 'get'>, phone: boole
   if (explicit === 'phone') return 'phone'
   if (explicit === 'desktop') return 'desktop'
   return phone || budgetTier === 'phone' ? 'phone' : 'desktop'
-}
-
-/**
- * Candidate URLs for a pack stem in priority order.
- * Phone requests `.phone.bin` only (never silently falls back to a 56 MB desktop `.bin`); desktop requests `.bin`.
- */
-export function huskPackUrls(packName: string, variant: HuskVariant, baseHref?: string): string[] {
-  const rel = (path: string) => (baseHref ? new URL(path, baseHref).href : path)
-  const file = variant === 'phone' ? `${packName}.phone.bin` : `${packName}.bin`
-  return [rel(`husk/${file}`), `/workbench/asset/husk/${file}`]
 }

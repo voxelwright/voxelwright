@@ -378,7 +378,7 @@ console.log('2. dead-pass culling')
     graph.execute(dev.makeEncoder())
     check(graph.compile().names.join() === (cullUnused ? 'scene,blend' : 'private,discarded,scene,blend'),
       `only final stored colour and contributing loads escape the frame [${graph.compile().names}]`)
-    for (const [hiZ, pieces, husk] of [[true, true, true], [false, true, false], [true, false, true], [true, false, false]]) {
+    for (const [hiZ, pieces] of [[true, true], [false, true], [true, false], [false, false]]) {
       const result = {}
       const ran = []
       const pyramid = { build() { ran.push('hiz-build'); return result } }
@@ -386,11 +386,11 @@ console.log('2. dead-pass culling')
         if (snapshot !== (hiZ ? result : null)) throw new Error('missing or stale pyramid')
         ran.push(name)
       } })
-      addOverlayCulling(graph, to, hiZ ? pyramid : null, pieces ? draw('pieces-gpu-cull') : null, husk ? draw('husk-gpu-cull') : null)
-      const expected = [hiZ && (pieces || husk || !cullUnused) && 'hiz-build', pieces && 'pieces-gpu-cull', husk && 'husk-gpu-cull'].filter(Boolean)
+      addOverlayCulling(graph, to, hiZ ? pyramid : null, pieces ? draw('pieces-gpu-cull') : null)
+      const expected = [hiZ && (pieces || !cullUnused) && 'hiz-build', pieces && 'pieces-gpu-cull'].filter(Boolean)
       const stats = graph.execute(dev.makeEncoder())
       check(ran.join() === expected.join() && graph.compile().names.join() === expected.join() && stats.physicalBytes === 0,
-        `SF cull=${cullUnused} hiZ=${hiZ} pieces=${pieces} husk=${husk} [${ran}] peak=0 B`)
+        `SF cull=${cullUnused} hiZ=${hiZ} pieces=${pieces} [${ran}] peak=0 B`)
     }
     graph.destroy()
   }
@@ -890,7 +890,7 @@ if (process.argv.includes('--gpu')) {
         }, overlay, () => {})
         const drawOverlay = encoder => {
           // Controlled dead work. SF normally skips declaration when neither indirect draw is active.
-          addOverlayCulling(overlay, to, pyramid, null, null)
+          addOverlayCulling(overlay, to, pyramid, null)
           overlay.execute(encoder)
           fx.record({ encoder, to, view, taaActive: true, qualityTier: 'min', seconds: 1, dt: 1 / 60 }, {})
         }

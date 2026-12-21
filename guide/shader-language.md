@@ -140,15 +140,14 @@ To compare against an earlier renderer, run `CHARACTER_BASE=<revision> node kits
 
 The hero and traffic shaders share the pure curves in `engine/shader/vehicle/finishes.vxshader`. The importing `swatch.vxshader` declares their inputs and outputs. The fragment shaders supply the pixel footprint and the panel coordinates, plus the nearest flake site, light direction and car state. The player uses the generated functions without loading the compiler.
 
-After editing the curves, rebuild them and run the GPU and Workbench checks from the repository root.
+After editing the curves, rebuild them and run the GPU check from the repository root.
 
 ```sh
 node engine/shader/vehicle/build.mjs
 node engine/test/shader-gpu-parity.mjs
-node engine/test/shader-preview.mjs
 ```
 
-The parity check recompiles the bundle, verifies the checked-in WGSL and samples clearcoat and sparkle twice at 4,096 positions. The preview checks that the same pearl finish repeats exactly and leaves glass, trim and the neighbouring car alone.
+The parity check recompiles the bundle, verifies the checked-in WGSL and samples clearcoat and sparkle twice at 4,096 positions.
 
 With a hero vehicle loaded in Workbench, hold the camera still and compare a wet panel at rest and at speed.
 
@@ -377,62 +376,11 @@ Keep the revision from selection for draft, undo, redo and save. Applying after 
 
 Use `coat.serialize()` and `library.import('copy', json)` to move a versioned document with undo and redo. Supply a resource path for each declared texture by name. Include referenced files separately at their relative paths. Reopening validates the resource list and replays accepted edits offline. Run `npm --prefix engine run check -- --only shader-material` for both examples and recovery checks.
 
-## Preview one instance on a Workbench car
+## Workbench car target (retired)
 
-Open the local [Asset Workbench](/studio) with a mesh pack selected. In the page, pass the Workbench a snapshot from the material library. For example, use the body coat source and the `left` instance from the previous example.
+The Workbench car preview, **Shader Studio** paint editor, paint Compare and GPU budget panels drew on the HSK1 mesh car view. They were retired with that format (#2239). Porting the car target to the sculpted car view (`engine/page/sculpted-car-shader.ts` and `sculpted-view.ts`) is a follow-up on #2239. Material documents, compilation, the lit [surface comparison](#compare-the-same-material-on-a-lit-surface) and [Studio agent requests](#ask-a-studio-agent-for-a-shader) still work without a car.
 
-```ts
-const wb = engine.workbench
-const material = coat.current
-const result = await wb.previewMaterial({ material, instance: 'left', revision: coat.revision })
-if (result.status === 'error') {
-  console.log(formatDiagnostic(material.source, result.diagnostics[0]))
-}
-```
-
-The mesh supplies `uv: vec2`, linear `albedo: color` and four `unit` inputs named `paint_mask`, `ndotv`, `metallic` and `roughness`. Declare the ones you use. The shader supplies albedo or roughness or both. It takes over the view-angle paint response on pixels where it changes the albedo. Unchanged pixels keep the stock metallic response. The normal for `ndotv` comes from the mesh. Guard paint edits with the mask to preserve glass, wheels and trim.
-
-For textures, pass `assets` alongside `material`. Each package path maps to `{ width, height, data }` with tightly packed `Uint8Array` bytes, four per colour texel or one per mask texel. The preview accepts one mip level and up to 32 MiB of texels per edit. Keep the same assets object for parameter changes. Supply a new object to replace a map.
-
-A newer request supersedes any pending build. Call `wb.cancelMaterial()` to abandon a pending edit or `wb.cancelMaterial(true)` to return to the original mesh. `wb.materialRevision()` reports the last applied revision or null. A rejected edit leaves that revision visible. Device recovery reloads the selected local mesh pack and rebuilds the accepted material from memory. Saving remains a separate step.
-
-Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs` from the repository root. Compare the left car against its paint mask and the unchanged car on the right. The deliberately broken version also colours the windows and wheels. The check reports first module and pipeline creation separately from warm GPU timestamps for the whole two-car pass.
-
-## Edit body paint in Shader Studio
-
-Open the local Asset Workbench with a mesh pack in its `husk` directory and `?stage=workbench&studio=1&husk=<name>`. Show the mesh with **Husk car**. In **IDE Lab → Shader Studio**, choose **Select body**. The first selection starts from the bundled body coat. No agent connection is needed for edits.
-
-- Choose **Paint tint** or **View flop**. **Controls** shows the parameters that layer reads. Drag a range or focus it and use the arrow keys. **Reset** removes that instance's override.
-- **Graph** shows contributors and the next consumer. **Bypass** wraps the layer guard in a false condition. **Enable** unwraps it. **Apply guard** checks a replacement condition.
-- **Source** edits the selected named layer. Keep its name and existing comments. For example, change `tint_color * detail` to `color(0.03, 0.62, 0.94) * detail` and choose **Apply source**. The graph and controls drop the unused tint colour. **Inspect program** shows the full shared source. Layer and guard changes affect every instance of that material.
-- **Pick pixel** samples the opaque mesh under the pointer. **Inspect centre** uses the middle of the view. Compare the paint mask, view cosine and colour before and after the shader. This sample excludes scene lighting, separate glass and post-processing.
-- **Undo** and **Redo** follow accepted edits across views. **Save** writes the material and history to this browser under the mesh name. **Reopen** replaces the draft with that save. A missing save leaves the preview in place. If a saved document is unreadable on selection, the editor opens a separate recovery copy and preserves the original. **Clear preview** restores stock paint and keeps the draft for reselection.
-
-Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the interactive drawer at 1280 × 800 and 1600 × 1000. The check uses the local Studio Bridge and a synthetic mesh, with temporal jitter off for exact fragment comparisons.
-
-## Compare paint variations
-
-Select an existing agent conversation in **Threads** on the same local Bridge. In **Tools**, choose **Let Agent Drive** if you want to grant the agent control of the session. Taking control back cancels an outstanding proposal. Manual editing and saved materials still work offline.
-
-1. In Shader Studio, select the body and **Paint tint → Compare**. The curved panel shows the current shader and instance controls under a fixed light. Its camera stays still and the panel has no animation.
-2. Drag a box across the centre to protect those samples. Trim is always protected. Optionally choose a synthetic PNG or JPEG up to 4 MiB. Choose **Remove** to continue without it. **Compare looks** sends the selected shader and brief to the current thread with a PNG copy of the reference at up to 512 pixels on its longest side.
-3. Try “Fade to teal at grazing angles. Keep the centre.” Each proposal replaces only the selected layer’s albedo expression. The editor checks the trim and box against the previous panel’s linear output before lighting. It rejects a changed protected pixel or two visually identical results. The box protects samples on the panel. It does not paint a spatial mask onto the mesh.
-4. Choose A or B. Try “Halve the edge intensity” and **Refine**. Both new options start from the chosen source. **Apply** previews your final choice on the mesh and records the whole refinement as one undo step. **Discard** leaves the mesh unchanged. **Save** and **Reopen** restore accepted edits offline. The box stays with the open document until cleared or reopened.
-
-Each card reports module and pipeline build time separately from the median of three warm 896 × 512 panel draws. GPU time uses timestamp queries when available. Wall time includes queue waiting. Pixel counts cover displayed colours that differ by more than two byte levels in any channel.
-
-## Set a GPU budget
-
-In the local Workbench, select the body and open **Budget** for paint or **Blur** for the two-pass filter. Enter a limit in milliseconds for the selected operation on the 896 × 512 panel. The game keeps its resolution and graphics settings.
-
-- For paint, drag a box on **Compare** first to lock a region. Return to **Budget**. With a connected Studio thread and agent control, try “Fade to teal at the edges. Preserve the centre.” **Ask Studio** requests just the selected layer’s albedo expression. Expand the proposal to inspect the replacement.
-- **Blur** filters the same lit panel. Try “Soften the paint with an eight pixel radius.” Only the integer radius can change. After applying 8 px, **Try 4 px** halves the radius locally. That takes each pass from 17 samples per pixel to nine. The crease and the edge of the highlight become sharper. The smallest supported radius is one pixel.
-- Compare **Front**, **Tilt** and **Relight**. The last two share an angle so you can isolate the change in lighting. Each view counts pixels that move by more than two display levels in any channel and reports the largest change. Blur only samples fully painted pixels. Both tabs protect trim. The box applies to paint edits in every view. Any change to protected material values or display bytes rejects the proposal.
-- **Apply** accepts the proposal. Paint updates the mesh. Blur runs in the panel only and has its own shared local history. **Undo**, **Redo**, **Save** and **Reopen** act on the displayed document. **Discard** keeps the approved version. An unreadable local save stays intact while the editor works in a recovery copy. Reopening a save in the loaded editor works offline. A fresh installation needs the editor and bundled examples.
-
-Cold build measures initial setup in each fresh preview with browser and driver caches retained. For paint it covers the GPU module and pipeline. For blur it includes the compiler, both pipelines and controls. Warm GPU time is the median of 16 front-view pairs after four warmup pairs, reversing order each round. Timestamps span one panel draw or both filter passes, excluding readback and display compositing. This does not measure gameplay frame time.
-
-The proposed median must fit the budget. A creative edit can fit without saving time. The local half-radius option also has to win at least 12 pairs and reduce the median by at least 5%. If it misses, inspect the measured cost before changing the limit. A fallback adapter, missing timestamps or an invalid sample cannot verify a budget.
+The measurements below were taken before the retirement and are kept as a record.
 
 ### Apple M1 Pro, WebKit, mobile and live model checks (#1672)
 

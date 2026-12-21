@@ -750,13 +750,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const taaEnabled = getTaaEnabled()
       const upscaleMode = getUpscaleMode()
       // A colour-only phone boot can switch to TSR. Keep drawing colour until
-      // both street renderers can bind the extra velocity attachment.
+      // the pieces can bind the extra velocity attachment (sculpted street cars warm their own, #2239).
       const fallingRef = getFalling()
       let upscaleActive = Boolean(taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= spaceY && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
       if (upscaleActive && upscaleMode === 'tsr') {
-        const piecesReady = fallingRef?.ensureVelocity?.() ?? true
-        const carsReady = huskStreet()?.ensureVelocity?.() ?? true
-        upscaleActive = piecesReady && carsReady
+        upscaleActive = fallingRef?.ensureVelocity?.() ?? true
       }
       const taaActive = upscaleActive && upscaleMode === 'tsr'
       let taaReset = false

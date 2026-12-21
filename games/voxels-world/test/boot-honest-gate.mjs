@@ -8,8 +8,8 @@
 //
 // Asserts:
 //   1. Honest staged ordering (`world-collision` -> `fleet-meshes` -> `shaders-warmup` -> `ready`) and loading.html markup.
-//   2. 100% spawn-radius visual (`L0/L1/L2` + inner `L3` sectors + `street-furniture`), `mover` collision, `fleet-lod2` +
-//      street fleet, `play-hud`/`realm-ui`/audio, and `'boot'`+`'first5m'` shaders + 2 hidden warmup frames before dismiss.
+//   2. 100% spawn-radius visual (`L0/L1/L2` + inner `L3` sectors + `street-furniture`), `mover` collision, mesh car
+//      warmup + street fleet, `play-hud`/`realm-ui`/audio, and `'boot'`+`'first5m'` shaders + 2 hidden warmup frames before dismiss.
 //   3. Modular `ShaderWarmupProvider` (`#1610` hook) and `PipelineTracker.latePipelineCompiles` / `onLateCompile`.
 //   4. Live GPU (`--gpu`): during the first 10 s after loader dismiss (including full 360° camera look-around),
 //      zero >50 ms frames, zero late pipeline compiles, and 100% spawn-radius visual+collision+fleet readiness.
@@ -54,7 +54,7 @@ async function runUnitChecks() {
     let sectorsReady = 0
     const sectorsTotal = 10
     let surveyReady = false
-    let mainTilesResolve, furnitureResolve, moverResolve, lod2Resolve, huskResolve, streetResolve, uiResolve, audioResolve
+    let mainTilesResolve, furnitureResolve, moverResolve, huskResolve, streetResolve, uiResolve, audioResolve
     let shaderReady = false
     let shaderCompiled = 0
     const shaderTotal = 4
@@ -82,7 +82,6 @@ async function runUnitChecks() {
       ensureMainTiles: () => new Promise((r) => { mainTilesResolve = r }),
       ensureFurniture: () => new Promise((r) => { furnitureResolve = r }),
       ensureMoverCollision: () => new Promise((r) => { moverResolve = r }),
-      awaitFleetLod2: () => new Promise((r) => { lod2Resolve = r }),
       awaitHuskWarm: () => new Promise((r) => { huskResolve = r }),
       ensureStreetReady: () => new Promise((r) => { streetResolve = r }),
       awaitUiReady: () => new Promise((r) => { uiResolve = r }),
@@ -138,7 +137,6 @@ async function runUnitChecks() {
     check(gate.snapshot().stage === 'world-collision' && !gate.ready, 'gate holds in world-collision while Stage 1 is pending')
 
     // Complete fleet/UI early (overlapping I/O), verify gate STILL stays in Stage 1 until sectors+collision complete
-    lod2Resolve({ archetypes: 8, gpuBytes: 1_500_000 })
     huskResolve(true)
     streetResolve(true)
     uiResolve({ realmUi: true, playHud: true })
@@ -161,8 +159,8 @@ async function runUnitChecks() {
       'Stage 1 snapshot reports 100% world + furniture + mover collision readiness',
     )
     check(
-      snap.fleet.lod2Ready && snap.fleet.lod2Archetypes === 8 && snap.fleet.huskWarmReady && snap.fleet.streetReady,
-      'Stage 2 snapshot reports fleet LOD2 + huskWarm + street readiness',
+      snap.fleet.huskWarmReady && snap.fleet.streetReady && !('lod2Ready' in snap.fleet),
+      'Stage 2 snapshot reports huskWarm + street readiness (no retired fleet LOD2 field, #2239)',
     )
     check(
       snap.uiAudio.playHudReady && snap.uiAudio.realmUiReady && snap.uiAudio.audioReady,
@@ -211,7 +209,6 @@ async function runUnitChecks() {
       ensureMainTiles: async (x, z) => { mainCalls.push([x, z]); return true },
       ensureFurniture: async () => true,
       ensureMoverCollision: async (x, z) => { moverCalls.push([x, z]); return true },
-      awaitFleetLod2: async () => ({ archetypes: 4, gpuBytes: 500_000 }),
       awaitHuskWarm: async () => true,
       ensureStreetReady: async () => true,
       awaitUiReady: async () => ({ realmUi: true, playHud: true }),
@@ -248,7 +245,6 @@ async function runUnitChecks() {
       ensureMainTiles: async () => true,
       ensureFurniture: async () => false,
       ensureMoverCollision: async () => false,
-      awaitFleetLod2: async () => null,
       awaitHuskWarm: async () => true,
       ensureStreetReady: async () => true,
       awaitUiReady: async () => ({ realmUi: true, playHud: false }),
@@ -264,7 +260,7 @@ async function runUnitChecks() {
     const tDegraded0 = performance.now()
     const snap = await gate.run()
     const degradedMs = performance.now() - tDegraded0
-    const wantDegraded = ['street-furniture', 'mover-collision', 'fleet-lod2', 'play-hud', 'audio', 'hidden-warmup-frames']
+    const wantDegraded = ['street-furniture', 'mover-collision', 'play-hud', 'audio', 'hidden-warmup-frames']
     check(
       wantDegraded.every((d) => snap.degraded.includes(d)),
       `failed subsystems recorded honestly in degraded (${snap.degraded.join(', ')})`,
@@ -288,7 +284,6 @@ async function runUnitChecks() {
       ensureMainTiles: () => new Promise(() => {}),
       ensureFurniture: () => new Promise(() => {}),
       ensureMoverCollision: () => new Promise(() => {}),
-      awaitFleetLod2: () => new Promise(() => {}),
       awaitHuskWarm: () => new Promise(() => {}),
       ensureStreetReady: () => new Promise(() => {}),
       awaitUiReady: () => new Promise(() => {}),
@@ -326,7 +321,6 @@ async function runUnitChecks() {
       ensureMainTiles: async () => true,
       ensureFurniture: async () => true,
       ensureMoverCollision: async () => true,
-      awaitFleetLod2: async () => ({ archetypes: 4, gpuBytes: 500_000 }),
       awaitHuskWarm: async () => true,
       ensureStreetReady: async () => true,
       awaitUiReady: async () => ({ realmUi: true, playHud: true }),
@@ -457,7 +451,7 @@ async function runUnitChecks() {
         markedFinal: false,
         requiredFailures: [],
         recoveries: [],
-        calls: { mainTiles: 0, furniture: 0, mover: 0, lod2: 0, husk: 0, street: 0, ui: 0, audio: 0, shaders: 0, warmup: 0, gpuDone: 0 },
+        calls: { mainTiles: 0, furniture: 0, mover: 0, husk: 0, street: 0, ui: 0, audio: 0, shaders: 0, warmup: 0, gpuDone: 0 },
       }
       const deps = {
         enabled: true,
@@ -470,7 +464,6 @@ async function runUnitChecks() {
         ensureMainTiles: async () => { state.calls.mainTiles++; return true },
         ensureFurniture: async () => { state.calls.furniture++; return true },
         ensureMoverCollision: async () => { state.calls.mover++; return true },
-        awaitFleetLod2: async () => { state.calls.lod2++; return { archetypes: 8, gpuBytes: 1_200_000 } },
         awaitHuskWarm: async () => { state.calls.husk++; return true },
         ensureStreetReady: async () => { state.calls.street++; return true },
         awaitUiReady: async () => { state.calls.ui++; return { realmUi: true, playHud: true } },
@@ -502,13 +495,6 @@ async function runUnitChecks() {
           ensureFurniture: async () => { if (fault.on) throw new Error('furniture pipeline OOM'); return true },
         }),
         expectKind: 'error',
-      },
-      {
-        name: 'fleet-lod2',
-        make: (fault) => ({
-          awaitFleetLod2: async () => (fault.on ? null : { archetypes: 13, gpuBytes: 3_500_000 }),
-        }),
-        expectKind: 'empty',
       },
       {
         name: 'audio',
@@ -587,23 +573,6 @@ async function runUnitChecks() {
       check(
         s2.attempt === 2 && s2.degraded.length === 0 && s2.ready === true,
         'retry() recovers failed ShaderWarmupProvider cleanly',
-      )
-    }
-
-    // 7b-2. Failing husk-warm unblocks pending fleet-lod2 promptly instead of hanging for stageTimeoutMs
-    {
-      const { deps } = baseDeps({
-        stageTimeoutMs: 5000,
-        awaitHuskWarm: async () => false,
-        awaitFleetLod2: () => new Promise(() => {}),
-      })
-      const t0 = performance.now()
-      const gate = createBootGate(deps)
-      const s = await gate.run()
-      const elapsed = performance.now() - t0
-      check(
-        s.ready === true && !s.failed && s.degraded.includes('husk-warm') && s.degraded.includes('fleet-lod2') && elapsed < 1500,
-        `failed husk-warm settles pending fleet-lod2 promptly without 30s hang (${Math.round(elapsed)} ms < 1500 ms)`,
       )
     }
 
@@ -853,10 +822,8 @@ async function runGpuChecks() {
       const atDismiss = await page.evaluate(() => {
         const bg = globalThis.engine?.bootGate
         const pipeSnap = globalThis.engine?.gpu?.pipelines?.snapshot?.() ?? null
-        const fleetReady = globalThis.engine?.fleetLod2Ready?.() ?? false
         return {
           bootGate: bg,
-          fleetLod2Ready: fleetReady,
           shaders: globalThis.engine?.shaders ? {
             ready: globalThis.engine.shaders.ready,
             skipped: globalThis.engine.shaders.skipped,
@@ -872,7 +839,7 @@ async function runGpuChecks() {
         }
       })
 
-      console.log(`  info [${mode}] boot wall time: ${bootWallMs} ms (gateReadyAt=${Math.round(atDismiss.bootGate.readyAtMs)} ms, dismissedAt=${Math.round(atDismiss.bootGate.dismissedAtMs)} ms), sectors=${atDismiss.bootGate.world.sectorsReady}/${atDismiss.bootGate.world.sectorsTotal}, lod2=${atDismiss.bootGate.fleet.lod2Archetypes} archetypes, shaders=${atDismiss.shaders?.compiled}/${atDismiss.shaders?.total}, warmupFrames=${atDismiss.bootGate.shaders.hiddenWarmupFrames}`)
+      console.log(`  info [${mode}] boot wall time: ${bootWallMs} ms (gateReadyAt=${Math.round(atDismiss.bootGate.readyAtMs)} ms, dismissedAt=${Math.round(atDismiss.bootGate.dismissedAtMs)} ms), sectors=${atDismiss.bootGate.world.sectorsReady}/${atDismiss.bootGate.world.sectorsTotal}, shaders=${atDismiss.shaders?.compiled}/${atDismiss.shaders?.total}, warmupFrames=${atDismiss.bootGate.shaders.hiddenWarmupFrames}`)
       if (atDismiss.introState) {
         console.log(`  info [${mode}] intro=${atDismiss.introState.state}/${atDismiss.introState.scene} events=${JSON.stringify(atDismiss.introState.events)}`)
       }
@@ -887,8 +854,8 @@ async function runGpuChecks() {
         `[${mode}] 100% spawn-radius visual (${atDismiss.bootGate.world.sectorsReady}/${atDismiss.bootGate.world.sectorsTotal}) + furniture + mover collision ready at dismiss`,
       )
       check(
-        atDismiss.fleetLod2Ready && atDismiss.bootGate.fleet.lod2Ready && atDismiss.bootGate.fleet.huskWarmReady && atDismiss.bootGate.fleet.streetReady,
-        `[${mode}] 100% fleet LOD2 (${atDismiss.bootGate.fleet.lod2Archetypes} archetypes) + street fleet ready at dismiss`,
+        atDismiss.bootGate.fleet.huskWarmReady && atDismiss.bootGate.fleet.streetReady,
+        `[${mode}] mesh car warmup + street fleet ready at dismiss`,
       )
       check(
         atDismiss.hudMounted && atDismiss.bootGate.uiAudio.playHudReady && atDismiss.bootGate.uiAudio.realmUiReady,
@@ -986,7 +953,7 @@ async function runGpuChecks() {
  * Live packaged SF failure-injection, recovery, warm-launch, and repeated-restart matrix on Chromium GPU (#1669).
  * Exercises:
  *   - Default arrival start (`?intro=0`), warm launch, controls, camera, HUD, audio, and clean teardown.
- *   - Individual optional subsystem failures (`street-furniture`, `fleet-lod2`, `audio`, `play-hud`, `street-life`).
+ *   - Individual optional subsystem failures (`street-furniture`, `husk-warm`, `audio`, `play-hud`, `street-life`).
  *   - Individual critical/required failures (`webgpu-unavailable`, `webgpu-context-null`, `core-wasm-500`,
  *     `manifest-traversal`, `manifest-missing`, and essential `main-tiles` failure + live in-place "Try again" recovery).
  *   - 3x repeated boot -> play -> teardown restart cycles.
@@ -1117,8 +1084,8 @@ async function runMatrixChecks() {
         },
       },
       {
-        label: 'fleet-lod2',
-        expectDegraded: 'fleet-lod2',
+        label: 'husk-warm',
+        expectDegraded: 'husk-warm',
         timeoutMs: 65_000,
         setup: async (page) => {
           await page.route('**/page/husk-street.js', (r) => r.abort('failed'))

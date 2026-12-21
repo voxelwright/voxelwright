@@ -228,11 +228,8 @@
   },
   ".agents/skills/shader-language/SKILL.md": {
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
-    "engine/page/workbench-shader.ts": "file",
     "engine/shader/budget.ts": "file",
     "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
-    "engine/page/shader-comparison.ts": "file",
-    "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",
     "engine/shader/effect.ts": "file",
     "engine/shader/examples/blur.vxshader": "file",
@@ -996,7 +993,6 @@
     "games/voxels-world/places/sf/main/living-wiring.ts": "lines:resolveEngine(Vent|Out)\\(source|smoke\\.engine\\(|isBeforeGarageDoor\\(at\\[0\\]",
     "engine/page/billows.ts": "lines:^export class FlameSiteRegistry|^addWorld\\(at|^const FLAME_TTL =",
     "engine/page/pieces.ts": "lines:^const (FACE_SORT_UNITS|FACE_BYTES_PER_FRAME)|^const pieceCrashFor =|pieceCrashBend\\(|@binding\\(4\\) var crashGrid",
-    "engine/page/husk-street.ts": "lines:^const (crashEntryFor|occEntryFor) =",
     "engine/page/husk-view.ts": "lines:^fn (litOccRimAt|litOccRimDist|litOccStatus)\\(",
     "engine/page/oracle-glb.ts": "lines:^fn (carCrashBend|carCrashDetail|litCarvedRimAlbedo)\\(|^@fragment fn fs_aux_carved\\(",
     "engine/page/build-tools.ts": "lines:^export (const (SHAPES|SIZES)|function (stampRuns|rakeRuns|snapPlacement)|class EditUndoStack|type SnapMode)|^constructor\\(depth",
@@ -1473,11 +1469,8 @@
     "games/voxels-world/src/road-material.ts": "file",
     "games/sandbox/paving.ts": "file",
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
-    "engine/page/workbench-shader.ts": "file",
     "engine/shader/budget.ts": "file",
     "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
-    "engine/page/shader-comparison.ts": "file",
-    "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",
     "engine/shader/effect.ts": "file",
     "engine/shader/examples/blur.vxshader": "file",
@@ -1561,7 +1554,7 @@
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
     "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
-    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|buildSculptedStageCore|setHuskDisplay|setSculptedDisplay"
+    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildSculptedStageCore|setSculptedDisplay"
   },
   "guide/village.md": {
     "guide/project.md": "lines:^\\| "

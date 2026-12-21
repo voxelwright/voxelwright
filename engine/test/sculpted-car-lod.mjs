@@ -591,8 +591,8 @@ function makeMockGpuDevice() {
     ['valor_duelist', 'marconi_3'],
     'shipped VLOD1 packages auto-activate even before static manifest registration',
   )
-  assert.ok(huskStreetModels(new URLSearchParams(''), [], undefined, 'desktop', shipped).some((m) => m.id === 'valor_duelist'))
-  assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=0'), [], undefined, 'desktop', shipped), [])
+  assert.ok(huskStreetModels(new URLSearchParams(''), [], shipped).some((m) => m.id === 'valor_duelist'))
+  assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=0'), [], shipped), [])
 
   const resolved = resolveSculptedCarAssets(VALOR_DUELIST_MANIFEST, new URLSearchParams(''), 'https://voxels.world/sf/', shipped[0])
   assert.equal(resolved.vlodBase?.urls[0], 'https://voxels.world/sf/sculpted/valor_duelist_base.vlod')
