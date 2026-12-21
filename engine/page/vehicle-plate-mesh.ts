@@ -120,7 +120,11 @@ export function appendPlateGeometry<T extends Tier>(tier: T, spec: SculptedCarPl
     const inch = INCH * scale
     const vertex = (x: number, y: number, depth: number, n: Vec3, mat: number): number => {
       const p = [0, 1, 2].map((k) => at[k] + right[k] * x * inch + up[k] * y * inch + out[k] * depth)
-      return verts.push([...p, ...n, ...right, x + PLATE_WIDTH_IN / 2, PLATE_HEIGHT_IN / 2 - y, mat, bone, partId]) - 1
+      // The tangent runs right along the face. An edge that faces right or left takes the way out, or it would have none.
+      const along = n[0] * right[0] + n[1] * right[1] + n[2] * right[2]
+      const len = Math.sqrt(Math.max(0, 1 - along * along))
+      const t = len < 0.1 ? out : [0, 1, 2].map((k) => (right[k] - n[k] * along) / len)
+      return verts.push([...p, ...n, ...t, x + PLATE_WIDTH_IN / 2, PLATE_HEIGHT_IN / 2 - y, mat, bone, partId]) - 1
     }
     const mix3 = (a: number, b: number, c: number): Vec3 => [0, 1, 2].map((k) => right[k] * a + up[k] * b + out[k] * c) as unknown as Vec3
     const ring = detail === 2 ? outline(4, 3) : outline(1, 0)

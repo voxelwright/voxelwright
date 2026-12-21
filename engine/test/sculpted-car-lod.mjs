@@ -900,7 +900,7 @@ const fleet = allNames.map(id => {
       hiSha256: hiSha,
       fit: 0.9366,
     })
-    assert.ok(loadInfo.triangles > 0 && loadInfo.batches === 2)
+    assert.ok(loadInfo.triangles > 0 && loadInfo.batches === 3, "the car's two batches and its license plate")
     view.setDisplay(true)
     view.setPaint({ color: [0.85, 0.1, 0.1] })
     view.setLamps(1, 0.5, 0)

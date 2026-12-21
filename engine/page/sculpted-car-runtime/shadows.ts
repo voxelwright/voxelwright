@@ -238,7 +238,7 @@ export function createShadowPass(state: RuntimeState, pipes: CarPipelines, bindi
         } else {
           for (let bi = 0; bi < tier.batches.length; bi++) {
             const batch = tier.batches[bi]
-            if (batch.glass || batch.cabin) continue
+            if (batch.glass || batch.cabin || batch.plate) continue
             const spans = sculptedVisiblePartRanges(
               batch.partRanges,
               partMask,
@@ -279,7 +279,7 @@ export function createShadowPass(state: RuntimeState, pipes: CarPipelines, bindi
           pass.setIndexBuffer(tier.model.index, 'uint32')
           for (let bi = 0; bi < tier.batches.length; bi++) {
             const batch = tier.batches[bi]
-            if (batch.glass || batch.cabin) continue
+            if (batch.glass || batch.cabin || batch.plate) continue
             for (let k = 0; k < slot.shadowDetachedWheels.length; k++) {
               const nSpans = detachedWheelSpansForCorner(
                 batch.partRanges,

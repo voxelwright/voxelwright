@@ -966,7 +966,7 @@ export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar
   },
   lamps: { headMeters: [2.713, 0.942, 0.516], tailMeters: [-2.772, 1.18, 0.288], exhaustTipsMeters: [] },
   plates: {
-    rear: { atMeters: [-2.737, 0.588, 0], holderMm: 60 },
+    rear: { atMeters: [-2.737, 0.588, 0], holderMm: 68 },
   },
 })
 registerSculptedCar(KENSHO_PIOUS_MANIFEST)
