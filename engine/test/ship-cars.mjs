@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import {
-  addFactoryCar, addSculptedCar, isPureSculptedOnly, localSculptedAssets, prepareSculptedAssets,
+  addFactoryCar, addSculptedCar, factoryAssets, isPureSculptedOnly, localSculptedAssets, prepareSculptedAssets,
   resolveSculptedPackage, sculptedAssets,
 } from '../sf/factory-car.mjs'
 import { ensureStagedRelease, retire, sidecarsOf } from '../sf/ship-cars.mjs'
@@ -276,13 +276,30 @@ test('addSculptedCar / addFactoryCar / sculptedAssets / retire / release.py hand
     assert.equal(busCutover.husk, undefined, 'dropHusk strips live.husk on route vehicles too')
     assert.equal(isPureSculptedOnly(busCutover), true)
 
+    // Regression: replacing a legacy car that had husk.wheel with a pure VLOD1 car whose motor.wheels is empty
+    // must drop the retired husk so factoryAssets() does not throw "Invalid wheel".
+    const oldWheelHusk = { ...oldHusk, wheel: { url: `${'c'.repeat(64)}.bin`, sha256: 'c'.repeat(64) } }
+    writeFileSync(join(lib, 'suv.json'), JSON.stringify({ name: 'Richter K3', kind: 'car', size: [47, 17, 21], body: { runs: 'old' }, motor: { front: 0, feet: [], wheels: { wheelId: 'richter_k3_old' }, mass: { mass: 2250 } }, husk: oldWheelHusk }))
+    const idxSuv = JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8'))
+    idxSuv.cars.push({ id: 'suv', path: 'suv.json', name: 'Richter K3', kind: 'car', size: [47, 17, 21], front: 0, variants: [], bytes: 1, sha256: '0'.repeat(64) })
+    writeFileSync(join(lib, 'index.json'), JSON.stringify(idxSuv, null, 1))
+    const suvPkg = join(work, 'pkg', 'suv')
+    mkdirSync(suvPkg, { recursive: true })
+    writeFileSync(join(suvPkg, 'base.vlod'), vlod)
+    writeFileSync(join(suvPkg, 'hi.glb'), hi)
+    writeFileSync(join(suvPkg, 'suv.json'), JSON.stringify({ ...core, name: 'Richter K3', motor: { front: 0, feet: [], wheels: {}, mass: { mass: 2250 } } }))
+    addSculptedCar(lib, join(work, 'pkg'), 'suv', { dropHusk: true })
+    const suvCutover = JSON.parse(readFileSync(join(lib, 'suv.json'), 'utf8'))
+    assert.equal(suvCutover.husk, undefined, 'dropHusk strips retired legacy husk.wheel on regular cars')
+    assert.deepEqual(factoryAssets(lib, 'suv', suvCutover), [], 'pure sculpted car has zero legacy HSK1 factoryAssets')
+
     // Reject manifest tamper.
     writeFileSync(join(pkgDir, 'vlod-manifest.json'), JSON.stringify({ base: { sha256: '0'.repeat(64) } }))
     assert.throws(() => addSculptedCar(lib, join(work, 'pkg'), 'marconi_3'), /differs from manifest/)
 
     // Retiring the car removes its content-addressed .vlod and .glb sidecars.
-    const dropped = retire(lib, ['marconi_3', 'bus'])
-    assert.deepEqual(dropped.sort(), ['bus', 'marconi_3'])
+    const dropped = retire(lib, ['marconi_3', 'bus', 'suv'])
+    assert.deepEqual(dropped.sort(), ['bus', 'marconi_3', 'suv'])
     assert.deepEqual(readdirSync(lib), ['index.json'])
   } finally {
     rmSync(work, { recursive: true, force: true })
