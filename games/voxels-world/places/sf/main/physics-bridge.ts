@@ -37,6 +37,7 @@ import {
 } from './physics-bridge-contract.ts'
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
 import {
   auditInvisibleHits,
@@ -440,6 +441,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         setTicking(false)
         setTickSentAt(0)
         clearDynamicSbvState()
+        blastLatency.clear()
       }
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
@@ -774,7 +776,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
 
   /** The worker owns the edit and the reaction decisions. The page sends
    * the committed order to the mover and presents the returned samples. */
-  const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask) => {
+  const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask, blastLatencyEntry?: PendingBlastLatency) => {
     const queued: Ask[] = []
     const age = moverAge
     if (!blastAsk && !request.breach) pendingMoverEdit.set(edit.words, queued)
@@ -834,14 +836,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           blastAsk.displayHit = world.editCount
           pendingDisplayHits.set(edit, world.editCount)
         }
+        if (blastLatencyEntry) blastLatency.enqueue(blastLatencyEntry)
         mover.postMessage(blastAsk)
       } else if (ackedPredict && !far && age === moverAge) {
         mover.postMessage({ ackPredict: ackedPredict })
       }
       if (reply.impact && request.impact) {
         const { at, radius } = request.impact
-        presentImpact(at, radius, reply.impact.kind, reply.impact)
+        presentImpact(at, radius, reply.impact.kind, reply.impact, blastLatencyEntry)
         if (blastAsk) deps.onBlast(at, radius)
+      } else if (blastLatencyEntry) {
+        blastLatency.drop(blastLatencyEntry)
       }
       if (edit.transient) world.pruneTransientEdits()
       resolve(!request.breach || reply.rooms.length > 0)
@@ -1081,6 +1086,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (shopWindows) pendingDisplayHits.accept(answer)
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
       const lapBorn = told.born.length && streamOn() ? performance.now() : 0
+      let newLooseBorn = false
       // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
       // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
       for (const born of told.born) {
@@ -1102,8 +1108,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
           dropMovingPiece(was)
           if (furniture.gone(born.id)) piece.unlit = true
-        } else { fell.pieces++; fell.cells += born.cells }
+        } else { fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
         moving.set(born.id, piece)
+      }
+      if (newLooseBorn && answer.spawned === undefined && answer.figure === undefined) {
+        blastLatency.onFirstBodyBorn(performance.now())
+      } else if (answer.bodies === 0 && answer.spawned === undefined && answer.figure === undefined) {
+        blastLatency.flushUnborn()
       }
       if (world.paged) pagedSbv.applyAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
@@ -1343,6 +1354,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     return true
   }
 
+  const blastLatency = createBlastLatencyTracker(
+    () => moverAge,
+    (kind, data) => (getTelemetry() as { event?: (k: string, d?: Record<string, unknown>) => void } | null)?.event?.(kind, data),
+  )
+
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
     put()
@@ -1366,8 +1382,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (seen) presentImpact(at, radius, struckKind)
   }
 
-  const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact) => {
+  const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact, latency?: PendingBlastLatency) => {
     const changed = performance.now()
+    blastLatency.onPresentImpact(changed, latency)
     const blastCol = struckKind ? hue(struckKind) : null
     // A glass chip scatters shards. A fireball would obscure the hole.
     if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius, prepared)
@@ -1382,6 +1399,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
   const strike = (at: readonly [number, number, number], radius = force, spark = sparks): void => {
     if (getResetInProgress() || blockIfShielded()) return
+    const latency = blastLatency.begin()
     getTelemetry()?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
@@ -1390,7 +1408,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       put()
       const crater = ball(at[0], at[1], at[2], radius, 0)
       submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } },
-        { blast: [...at], radius, after: -1, spark })
+        { blast: [...at], radius, after: -1, spark }, latency)
       noteBusy('edit', 'impact intent', start, performance.now())
       return
     }
@@ -1412,6 +1430,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       put()
       ask.displayHit = world.editCount + 1
     }
+    blastLatency.enqueue(latency)
     mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
     if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }

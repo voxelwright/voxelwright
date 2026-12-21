@@ -226,6 +226,7 @@ let checks = [
   ['chain', 'node', ['test/chain.mjs'], true],
   ['wand', 'node', ['test/wand.mjs'], true],
   ['spells', 'node', ['test/spells.mjs'], true],
+  ['blast-latency', 'node', ['--test', '../games/voxels-world/test/blast-latency.mjs'], false, here, { noCore: true }],
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
   ['main-lighting', 'node', ['test/main-lighting.mjs'], true],
