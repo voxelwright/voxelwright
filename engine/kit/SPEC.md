@@ -175,16 +175,18 @@ part or state to its `PARTS`.
   to register the continuous Ridgeline print. Call `adopt(root)` for tab behavior.
 - Give list rows and the native checkbox in `.vx-craft-toggle` their own smoked fitting.
   The same `.vx-craft-led` marks a row via `aria-current="true"` or `aria-selected="true"`
-  and follows the checked paddle of a toggle. Use `aria-hidden="true"` for a lens whose
+  and stands beside the toggle's nut, lit when the bat is thrown right. Use `aria-hidden="true"` for a lens whose
   state is already available through its control.
 - `mountStereoVu(host)` fills a `.vx-craft-vu` host with two accessible meter rows.
   The returned updater takes left and right dBFS. The pinholes are spaced every 2 dB
   from −24 to 0, with amber starting at −8 and Vermilion at −2. Pass `-Infinity` for silence.
   The signal colors work even with the build's accent lighting off.
 - `bindHardwareRange(input)` drives the painted mechanism of a labeled range input.
-  Use `.vx-craft-dial` for a rotary with angular or vertical drag, a smoked
-  `.vx-craft-track` with `.vx-craft-segments` and a chamfered thumb for the scrub fader,
-  and `.vx-craft-roller` for the knurled roller. Call its `sync()` after changing a value
+  Use `.vx-craft-dial` for a rotary with angular or vertical drag, a
+  `.vx-craft-track` with a `.vx-craft-fader-thumb` for a fader, and `.vx-craft-roller` for the
+  knurled roller. A track paints the lamps along its slot itself. Add `.vx-craft-segments` only
+  when the page needs to light them one by one. Put `aria-orientation="vertical"` on the input to
+  stand a fader or roller up. Call its `sync()` after changing a value
   or bounds from code and `dispose()` on teardown. The aperture uses the kit's
   `.vx-scroll.vx-craft-aperture` and `.vx-scroll-bar[data-vx-fader]` with `adopt(root)`.
   Its fixed lips frame native wheel, touch and keyboard scrolling. `kbd.vx-craft-kbd` is

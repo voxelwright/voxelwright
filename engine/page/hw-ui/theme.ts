@@ -163,7 +163,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([enc.ior, enc.roughness, CENTER_THICKNESS, WALL_THICKNESS], 4)
   data.set([...sigma, enc.translucency > 0 ? 1 : 0], 8)
   data.set([...trace, enc.translucency > 0 ? 1 : 0], 12)
-  data.set([...cheek, 0], 16)
+  // What slides or is thrown is gunmetal beside the default brass, and the build's own metal otherwise.
+  data.set([...cheek, build.hardwareFinish === 'brass-gunmetal' ? 1 : 0], 16)
   data.set([...f0, fin.roughness], 20)
   data.set([...capRgb, cap.translucency], 24)
   data.set([cap.roughness, cap.rise, cap.translucency > 0 ? 1.49 : 1.5, fin.brushed ? 1 : 0], 28)

@@ -38,7 +38,7 @@ export const HW_FLAG = Object.freeze({
   mounted: 64,
   /** Panel with full-depth removable side rails. */
   rails: 128,
-  /** Key has a measured light guide. Its centre is in state.xw. */
+  /** Key has a measured light guide. Its centre is in state.xw. A toggle has a lamp of its own beside it. */
   emitter: 256,
   /** The light guide runs along Y, perpendicular to a horizontal slot. */
   upright: 512,
@@ -54,7 +54,7 @@ export const HW_FLAG = Object.freeze({
   opal: 16384,
   /** Broad, low travel navigation key with a shallow skirt. */
   low: 32768,
-  /** Cannot be used: the part is there, dimmed whole. */
+  /** Cannot be used: the part is there, at the strength the CSS gives it. */
   disabled: 65536,
 })
 

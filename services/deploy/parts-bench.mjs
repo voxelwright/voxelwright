@@ -14,9 +14,10 @@ const here = dirname(fileURLToPath(import.meta.url)), repo = join(here, '../..')
 const cap = (label, corner) => `<span class="vx-craft-cap">${corner ? `<span class="vx-craft-corner">${corner}</span>` : ''}<span class="vx-craft-legend">${label}</span></span>`
 const key = (label, { corner = '', attrs = '', led = false } = {}) => `<button type="button" class="vx-craft-key" ${attrs}>${cap(label, corner)}${led ? '<i class="vx-craft-led"></i>' : ''}</button>`
 const PRESSED = 'style="--vx-press:1" data-vx-press="1"'
+const UPRIGHT = 'aria-orientation="vertical"'
 const dial = (at) => `<span class="vx-craft-range vx-craft-dial" style="--vx-craft-position:${at}"><input type="range" value="${at * 100}" aria-label="Light"><span class="vx-craft-dial-face"></span><span class="vx-craft-dial-well"><span class="vx-craft-knob"></span></span></span>`
-const toggle = (on) => `<label class="vx-craft-toggle"><input type="checkbox" role="switch"${on ? ' checked' : ''}><span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span>${on ? 'On' : 'Off'}</label>`
-const range = (kind, at) => `<span class="vx-craft-range ${kind}" style="--vx-craft-position:${at}"><input type="range" value="${at * 100}" aria-label="Level"><span class="vx-craft-track"><span class="${kind ? 'vx-craft-cylinder' : 'vx-craft-fader-thumb'}"></span></span></span>`
+const toggle = (on, attrs = '') => `<label class="vx-craft-toggle"><input type="checkbox" role="switch"${on ? ' checked' : ''} ${attrs}><span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span>${on ? 'On' : 'Off'}</label>`
+const range = (kind, at, attrs = '', size = '') => `<span class="vx-craft-range ${kind}" style="--vx-craft-position:${at};${size}"><input type="range" value="${at * 100}" aria-label="Level" ${attrs}><span class="vx-craft-track"><span class="${kind ? 'vx-craft-cylinder' : 'vx-craft-fader-thumb'}"></span></span></span>`
 
 /** Each part's specimens. A lane that adds a part or a state adds it here, so it is looked at in every finish. */
 export const PARTS = {
@@ -32,8 +33,11 @@ export const PARTS = {
   segments: `<div class="row"><div class="vx-craft-strip">${['Off', 'Steady', 'Spectrum'].map((s, i) => `<button type="button" class="vx-craft-seg" aria-pressed="${i === 1}">${s}</button>`).join('')}</div></div>
 <div class="row"><div class="vx-craft-strip">${Object.entries({ 'obsidian-walnut': 'Obsidian', 'atomic-purple': 'Purple', 'atomic-jade': 'Jade', 'glossy-white-ceramic': 'Ceramic' }).map(([v, s], i) => `<button type="button" class="vx-craft-seg" value="${v}" aria-pressed="${!i}">${s}</button>`).join('')}</div></div>
 <div class="row"><div style="inline-size:190px"><a class="vx-craft-link" aria-current="page">All Notes<span class="vx-craft-count">5</span></a><a class="vx-craft-link">Hardware UI</a></div></div>`,
-  dial: `<div class="row">${dial(0)}${dial(0.5)}${dial(1)}</div>`,
-  slide: `<div class="row">${toggle(true)}${toggle(false)}</div><div class="row wide">${range('', 0.4)}</div><div class="row wide">${range('vx-craft-roller', 0.6)}</div>`,
+  dial: `<div class="row">${dial(0)}${dial(0.5)}${dial(1)}<span class="vx-craft-knob-mount"><span class="vx-craft-dial-face"></span><span class="vx-craft-knob" style="--vx-craft-position:.86"></span></span>
+<span style="zoom:2.4">${dial(0.4)}</span></div>`,
+  slide: `<div class="row">${toggle(true)}${toggle(false)}${toggle(true, 'disabled')}<span style="zoom:2.4">${toggle(true)}</span></div>
+<div class="row"><div style="inline-size:320px">${range('', 0.4)}${range('', 0)}${range('', 1, 'disabled')}${range('vx-craft-roller', 0.6)}${range('vx-craft-roller', 0.1)}</div>
+${range('', 0.6, UPRIGHT, 'block-size:180px')}${range('vx-craft-roller', 0.6, UPRIGHT, 'block-size:180px')}${range('vx-craft-roller', 0.3, UPRIGHT, 'block-size:90px')}</div>`,
   module: `<div class="vx-craft-module" style="padding:22px 24px"><p class="vx-craft-title">Module</p><p class="vx-craft-label">Etched label</p><div class="vx-craft-well" style="padding:12px">A well <span class="vx-craft-tag">Tag</span></div></div>`,
   swatch: `<div class="row">${['walnut-bronze', 'graphite-walnut', 'forged-carbon', 'glazed-ceramic', 'jade-poly', 'purple-poly'].map((s, i) => `<button type="button" class="vx-craft-swatch" style="inline-size:72px" aria-pressed="${i === 1}"><span class="vx-craft-swatch-bore"><i data-sample="${s}"></i></span>${s.split('-')[0]}</button>`).join('')}</div>`,
   display: `<div class="row"><div class="vx-craft-display" style="inline-size:240px;block-size:74px;padding:10px">FIELD SCOPE / 01</div></div>`,
@@ -115,6 +119,8 @@ document.documentElement.dataset.gpu = root.getAttribute('data-vx-gpu') ?? 'off'
   try {
     const page = await browser.newPage({ viewport: { width: 1120, height: 900 }, deviceScaleFactor: 2 })
     page.on('pageerror', (e) => console.log('page error', e.message))
+    // a shader that does not compile says so here, and the board stays on its CSS
+    page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log(m.text().slice(0, 600)) })
     for (const f of finishes) {
       await page.goto(`http://127.0.0.1:${server.address().port}/${f}.html`)
       const gpu = await page.waitForFunction(() => document.documentElement.dataset.gpu, null, { timeout: 20000 }).then((h) => h.jsonValue(), () => 'timed out')

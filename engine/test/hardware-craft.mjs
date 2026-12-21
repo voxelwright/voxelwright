@@ -246,9 +246,33 @@ test('3D shortcuts and the aperture use fixed top faces and clipping lips', () =
   assert.match(read('../kit/css/scroll-area.css'), /\.vx-scroll-bar:not\(\[data-vx-live\]\)::after\s*\{[^}]*--_len[^}]*--_at/)
 })
 
+test('a knob turns under a light that stays put', () => {
+  for (const part of ['.vx-craft-knob', '.vx-craft-knob::before']) assert.doesNotMatch(rule(part), /(?:^|[;\s])(?:rotate|transform):/, `${part} carries the sheen round with it`)
+  assert.match(rule('.vx-craft-knob::after'), /rotate: calc\(-135deg \+ 270deg \* var\(--vx-craft-position, 0\)\)/)
+})
+
+test('the ribs of a roller run on from band to band as it turns', () => {
+  const ribs = rule('.vx-craft-cylinder::before')
+  const pitch = Object.fromEntries([...ribs.matchAll(/--_([a-d]): calc\(([.\d]+) \* var\(--_n\)/g)].map(([, band, share]) => [band, Number(share)]))
+  const bands = [...ribs.matchAll(/var\(--_r([a-d])\) ([.\d]+)% \S+ \/ ([.\d]+)%/g)].map(([, band, at, size]) => {
+    const start = at / 100 * (100 - size)
+    return { band, start, end: start + Number(size), size: Number(size) }
+  }).sort((a, b) => a.start - b.start)
+  assert.equal(bands.length, 7)
+  for (const [i, { band, start, size }] of bands.entries()) {
+    // --_n divides the ribs by up to 4 on a short barrel, and each band still holds a whole number
+    const count = size / pitch[band]
+    assert.ok(Math.abs(count / 4 - Math.round(count / 4)) < .01, `band ${band} holds ${count} ribs`)
+    if (i) assert.ok(Math.abs(start - bands[i - 1].end) < .02, `a seam before band ${band}`)
+  }
+  assert.ok(pitch.a > pitch.b && pitch.b > pitch.c && pitch.c > pitch.d, 'the ribs crowd together toward the ends')
+})
+
 test('the recessed smoked scrub strip lights by segment and tracks native range input', () => {
-  assert.match(rule('.vx-craft-track'), /background: #191c21;/)
-  assert.match(rule('.vx-craft-fader-thumb'), /clip-path: polygon/)
+  // a slim slot, dark in every case, with its unlit lamps still in it and a cap that stands out of it
+  assert.match(rule('.vx-craft-track'), /background: #0c0e11;/)
+  assert.match(rule('.vx-craft-range:not(.vx-craft-roller) > .vx-craft-track:not(:has(> .vx-craft-segments))::before'), /var\(--vx-lens\) var\(--_at\), var\(--vx-lens-dark\) 0/)
+  assert.match(rule('.vx-craft-fader-thumb'), /box-shadow: var\(--vx-raised\)/)
   assert.match(rule('.vx-craft-dial-face'), /repeating-conic-gradient/)
   assert.match(rule('.vx-craft-cylinder'), /--vx-craft-position/)
 

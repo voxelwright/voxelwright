@@ -58,7 +58,7 @@ struct Theme {
   optics: vec4f,     // ior, roughness, centre thickness, wall thickness
   sigma: vec4f,      // Beer-Lambert per reference thickness, a = PCB on
   trace: vec4f,      // PCB copper, a = brass standoffs on
-  cheek: vec4f,      // side cheek / thick wall
+  cheek: vec4f,      // side cheek / thick wall, a = moving parts are gunmetal
   metal: vec4f,      // F0 of the finish, a = roughness
   cap: vec4f,        // cap face, a = translucency
   capOptics: vec4f,  // roughness, rise px, ior, brushed finish

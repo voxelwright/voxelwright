@@ -60,7 +60,7 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-craft-led', 'led'],
   ['.vx-groove', 'groove-led'],
   ['.vx-led-pip', 'pinhole-led'],
-  ['.vx-craft-dial-well', 'knob'],
+  ['.vx-craft-knob', 'knob'],
   ['.vx-craft-toggle-slot', 'toggle'],
   ['.vx-slide-toggle', 'toggle'],
   ['.vx-craft-roller > .vx-craft-track', 'roller'],
@@ -229,6 +229,8 @@ interface Part {
   radius: number
   ring: boolean
   emitter: Element | null
+  /** A toggle whose lamp is a part of its own: its collar carries none. */
+  lamp: boolean
   chamfer: number
   depth: number | undefined
   color: [number, number, number] | null
@@ -273,6 +275,8 @@ function valueOf(part: Part, isOn: (el: Element | null) => boolean): number {
     return hi > lo ? (v - lo) / (hi - lo) : 0
   }
   if (part.kind === 'metalToggle') return isOn(part.stateEl) ? 1 : 0
+  // A knob the page turns, with no range behind it.
+  if (part.kind === 'knob') return num((part.el as HTMLElement).style?.getPropertyValue('--vx-craft-position'))
   if (part.kind === 'roller' && part.clipEl && 'scrollTop' in part.clipEl) {
     const s = part.clipEl as Element & { scrollTop: number; scrollHeight: number; clientHeight: number }
     const room = s.scrollHeight - s.clientHeight
@@ -340,7 +344,7 @@ const STYLE_STRUCTURE_ATTRS = new Set(['class', 'style'])
 const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open'])
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
-  'data-on', 'data-lit', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
+  'data-on', 'data-lit', 'disabled', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
   'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
 ])
 
@@ -572,6 +576,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       if (inSoftware(el)) continue
       if (instrument && el.closest('[data-vx-instrument]') !== instrument) continue
       if (!el.matches(PART_SELECTOR)) continue
+      // A fader draws the lamps in its slot itself, under its cap.
+      if (el.parentElement?.matches('.vx-craft-segments')) continue
       // A part belongs to its nearest hardware root.
       if (!instrument && el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
       layoutReads++
@@ -594,6 +600,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         radius: num(style?.borderTopLeftRadius),
         ring: el.hasAttribute('data-vx-ring') || el.matches(OCTAGON),
         emitter: kind === 'keycap' ? el.querySelector('[data-vx-hw="groove-led"], .vx-craft-led, .vx-groove, .led') : null,
+        lamp: kind === 'metalToggle' && el.querySelector('.vx-craft-led, .vx-led-pip') !== null,
         // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
         chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' || el.matches(OCTAGON) ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
         depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
@@ -621,8 +628,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     // The focused HTML control owns its outline, including forced colours.
     // A second additive halo here washes the edge of a clear cap to white.
     p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
-      | (part.ring ? HW_FLAG.ring : 0)
-    if (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true') p.flags |= HW_FLAG.disabled
+      | (part.ring ? HW_FLAG.ring : 0) | (part.lamp ? HW_FLAG.emitter : 0)
+    // the native control is disabled, or a link stands there with nowhere to go
+    if (part.input?.disabled || (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true')) p.flags |= HW_FLAG.disabled
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
     if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings

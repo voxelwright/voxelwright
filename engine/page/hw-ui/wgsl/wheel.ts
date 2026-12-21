@@ -75,6 +75,6 @@ fn shadeWheel(p: Prim, amb: vec3f) -> Shaded {
   col *= 1.0 - 0.81 * (1.0 - smoothstep(0.0, 1.4, abs(hub - 1.8)));
   col = mix(col, well, coverage(hub * unit));
   col += envSpec(p.px, bezel, 0.22, unit * 18.0, amb) * (bevel * 0.34 + returnLip * 0.13);
-  return Shaded(col, coverage(outer * unit), vec3f(0.0), dropShadow(outer * unit, p.depth, 0.48));
+  return Shaded(col, coverage(outer * unit), vec3f(0.0), castShadow(outer * unit, p.depth * 2.0, 0.48));
 }
 `

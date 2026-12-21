@@ -435,6 +435,22 @@ await check('an OFF toggle keeps its dark bezel separate from the reflective han
   assert.doesNotMatch(wgslFn('quadMargin'), /short \* 0\.9/, 'no quad padding for a bat outside the collar')
 })
 
+await check('a cast shadow is gone before the edge of its quad', () => {
+  // An exponential tail was cut off square round every knob on a pale plate (#2305).
+  assert.match(wgslFn('castShadow'), /clamp\(1\.0 - max\(sd, 0\.0\) \/ max\(reach, 1\.0\), 0\.0, 1\.0\)/)
+  for (const name of ['shadeKnob', 'shadeToggle', 'shadeFader']) assert.doesNotMatch(wgslFn(name), /dropShadow\(/, name)
+  const margin = UI.slice(UI.indexOf('fn quadMargin('), UI.indexOf('@vertex fn vsUi('))
+  assert.match(margin, new RegExp(`\\b${HW_KIND.knob}u[^{]*\\{ m = depth \\* 2\\.0 \\+ 2\\.0 \\* scale; \\}`))
+  const [, drop, reach] = /castShadow\(length\(p\.q - vec2f\(0\.0, p\.depth \* ([\d.]+)\)\) - R, p\.depth \* ([\d.]+) \+ p\.scale,/.exec(wgslFn('shadeKnob'))
+  assert.ok(Number(drop) + Number(reach) <= 2, 'the knob\'s shadow stays inside its padding')
+})
+
+await check('a toggle with a lamp of its own lights only that one', () => {
+  assert.match(wgslFn('shadeToggle'), /let ringed = \(p\.flags & GUIDED\) == 0u;/)
+  assert.match(wgslFn('shadeToggle'), /o\.glow = [^;]*select\(0\.0, 1\.0, ringed\)/)
+  assert.match(wgslFn('shadeToggle'), /select\(ringOff, ringOn, on\), select\(0\.0, [^;]*, ringed\)/)
+})
+
 await check('quads are padded only where a part draws outside its rect', () => {
   const fn = UI.slice(UI.indexOf('fn quadMargin('), UI.indexOf('@vertex fn vsUi('))
   for (const k of ['cavity', 'roller', 'aperture']) assert.doesNotMatch(fn.split('default:')[0], new RegExp(`case[^:]*\\b${HW_KIND[k]}u[,:]`), `${k} gets no padding`)
@@ -737,6 +753,7 @@ class Input extends El {
   get min() { return this.getAttribute('min') ?? '' }
   get max() { return this.getAttribute('max') ?? '' }
   get checked() { return this.hasAttribute('checked') }
+  get disabled() { return this.hasAttribute('disabled') }
 }
 function makeDoc() {
   const body = new El('body'); body.isDocRoot = true
@@ -903,6 +920,28 @@ await check('rects map through the canvas box and its drawing buffer; state and 
   assert.equal(again[2].led, 0)
   assert.equal(again[7].value, 0)
   assert.ok(track)
+})
+
+await check('a toggle says it has its own lamp, a fader draws its own segments, and a page-turned knob has a value', () => {
+  const { doc, canvas } = makeDoc()
+  const root = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '' }, [100, 100, 500, 300])
+  const label = new El('label', { class: 'vx-craft-toggle' }, [120, 120, 90, 44])
+  const box = new Input('input', { type: 'checkbox', checked: '', disabled: '' })
+  const slot = new El('span', { class: 'vx-craft-toggle-slot' }, [120, 128, 44, 28])
+  slot.append(new El('i', { class: 'vx-craft-led' }, [156, 128, 6, 6])); label.append(box, slot)
+  const track = new El('span', { class: 'vx-craft-track' }, [120, 200, 200, 8]), range = new El('span', { class: 'vx-craft-range' }, [120, 190, 200, 44])
+  const segments = new El('span', { class: 'vx-craft-segments' }, [120, 202, 200, 3])
+  segments.append(new El('i', { class: 'vx-craft-led' }, [120, 202, 14, 3])); track.append(segments); range.append(track)
+  const knob = new El('span', { class: 'vx-craft-knob' }, [400, 120, 31, 31])
+  knob.style = { getPropertyValue: (name) => name === '--vx-craft-position' ? '.86' : '' }
+  root.append(label, range, knob); doc.body.append(root)
+  const a = createHwUiAdapter({ canvas, doc }), list = a.sync()
+  assert.deepEqual(list.map(p => p.kind), ['metalToggle', 'pinholeLed', 'fader', 'knob'], 'the lamps under a fader cap are not laid over it')
+  assert.ok(list[0].flags & HW_FLAG.emitter, 'the collar carries no second lamp')
+  assert.ok(list[0].flags & HW_FLAG.disabled)
+  assert.equal(list[0].value, 1)
+  close(list[3].value, 0.86)
+  a.destroy()
 })
 
 await check('a hardware root that has not opted in with data-vx-gpu-ready keeps its CSS whole', () => {
