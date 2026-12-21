@@ -107,8 +107,7 @@ A shell that fails gets no fault-list patch (owner, December 20, 2026). The
 lead's rule until a better one is measured: build it again from scratch in a new
 session on the same brief, at a higher effort if the first was below persistent,
 and compare the two blind. After two failed builds, stop and check the reference
-pack and the figures before a third. Whether a built car is better improved in
-place on a three-sentence prompt is being tested in #2229.
+pack and the figures before a third.
 
 One blind comparison stands behind this, on Jäger T-Pose at xhigh with the same
 references and figures, scored for likeness by a reviewer who built none of it.
@@ -128,6 +127,24 @@ bonnet half, peaking near 6° against a 0.30° limit, where the first pass had
 passed at 0°. That check now runs in the fit-out. If smoothing inside the
 outline cannot pass it, the shape brief needs one line about clean panels, added
 by the owner.
+
+Improving a built body in place was tried once, on the patched body above, at
+persistent, on three sentences from the owner: "Here are the references. Here
+is the build. Make the build match the references." A second blind reviewer
+scored the three under one paint.
+
+| Exterior | Artist time | Likeness |
+| --- | ---: | ---: |
+| The patched body it started from | | 5/10 |
+| Fresh build on the shape brief, xhigh | 24 min | 6/10 |
+| Improved in place, persistent | 82 min | 6.5/10 |
+
+The two reviewers differ by a point on the same body, so the last two rows are
+level. Improving in place kept every part name, the four hinge pivots, the
+floor and the arch liners. It moved the glass by 26 to 212 mm, so the cabin is
+refitted either way, and it left the side profile close to its start. It added
+ripples to a body that had none, about half as many as the fresh build. Neither
+met the bar. A fresh build at persistent has not been compared.
 
 Choose each artist's effort on purpose, the exterior and cabin above all, and
 record it with the elapsed time, tokens and cost. The evidence is single runs.
