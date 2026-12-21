@@ -1,6 +1,7 @@
 // Single-owner durable vehicle damage snapshot & shared HMS1/HSK1 controls codec (#1151).
 // Zero DOM/WebGPU dependencies so Node (`world.mjs`, `serve.mjs`, tests) and browser (`living.ts`, `hero-vehicle.ts`)
 // share the exact same wire layout, validation rules, and coordinate transforms.
+import { SCULPTED_PANE_ID } from './sculpted-car-decode.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES } from './hero-limits.mjs'
 
 /** Map breakaway `panelIdx` (0..5 in `skin-clip.ts`) to `HERO_PART_ID` bitmasks. */
@@ -92,6 +93,33 @@ export interface PhysicalVehicleDamage {
   readonly tire_shredded: number
 }
 
+/** A shot names one tempered pane or gives the windscreen hit in pane-local fine cells. */
+export type BulletGlassEvent = number | readonly [u: number, v: number] | 'repair'
+export type BulletGlassSnapshot = readonly [mask: number] | readonly [mask: number, count: number, u: number, v: number]
+export const MAX_BULLET_GLASS_HITS = 16
+const TEMPERED_PANES = Object.values(SCULPTED_PANE_ID).reduce<number>((bits, id) =>
+  id === SCULPTED_PANE_ID.NONE || id === SCULPTED_PANE_ID.WINDSHIELD ? bits : bits | (1 << id), 0)
+const paneCoord = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 4096
+
+export function isBulletGlassEvent(v: unknown): v is BulletGlassEvent {
+  if (v === 'repair') return true
+  if (Array.isArray(v)) return v.length === 2 && paneCoord(v[0]) && paneCoord(v[1])
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 && v < 32 && (TEMPERED_PANES & (1 << v)) !== 0
+}
+
+/** Only the host merges shots. A late or concurrent shooter cannot replace an existing hub or mask. */
+export function nextBulletGlass(prev: BulletGlassSnapshot | undefined, hit: BulletGlassEvent): BulletGlassSnapshot | undefined {
+  if (hit === 'repair') return undefined
+  const mask = prev?.[0] ?? 0
+  if (typeof hit === 'number') {
+    const bits = mask | (1 << hit)
+    return prev?.length === 4 ? [bits, prev[1], prev[2], prev[3]] : [bits]
+  }
+  return prev?.length === 4
+    ? [mask, Math.min(MAX_BULLET_GLASS_HITS, prev[1] + 1), prev[2], prev[3]]
+    : [mask, 1, hit[0], hit[1]]
+}
+
 /** Compact durable vehicle damage revision stored in `Controls.damage` and replicated via durable `ECHO`. */
 export interface VehicleDamageSnapshot {
   readonly rev: number
@@ -100,6 +128,8 @@ export interface VehicleDamageSnapshot {
   readonly wheel_health: readonly [number, number, number, number]
   readonly charred: number
   readonly glassCrack: readonly [number, number, number, number]
+  /** Independent of crash cracks so replacing shot glass leaves collision damage intact. */
+  readonly bulletGlass?: BulletGlassSnapshot
   /** Inward cleave planes `[nx, ny, nz, dCoarse]` in original coarse box coordinates. */
   readonly planes: readonly (readonly [number, number, number, number])[]
   readonly wear?: number
@@ -276,6 +306,17 @@ export function damageOf(raw: unknown): VehicleDamageSnapshot | null {
   if (!finiteTuple(r.wheel_health, 4)) return null
   if (!real(r.charred)) return null
   if (!finiteTuple(r.glassCrack, 4)) return null
+  let bulletGlass: BulletGlassSnapshot | undefined
+  if (r.bulletGlass !== undefined) {
+    const b = r.bulletGlass
+    if (!Array.isArray(b) || (b.length !== 1 && b.length !== 4)) return null
+    const [bits, count, u, v] = b
+    if (!Number.isInteger(bits) || (bits & TEMPERED_PANES) !== bits) return null
+    if (b.length === 1 && bits !== 0) bulletGlass = [bits]
+    else if (b.length === 4 && Number.isInteger(count) && count >= 1 && count <= MAX_BULLET_GLASS_HITS && paneCoord(u) && paneCoord(v)) {
+      bulletGlass = [bits, count, u, v]
+    } else return null
+  }
   if (!Array.isArray(r.planes) || r.planes.length > MAX_DURABLE_PLANES) return null
   const planes: [number, number, number, number][] = []
   for (const p of r.planes) {
@@ -342,6 +383,7 @@ export function damageOf(raw: unknown): VehicleDamageSnapshot | null {
     wheel_health: [clamp(r.wheel_health[0]), clamp(r.wheel_health[1]), clamp(r.wheel_health[2]), clamp(r.wheel_health[3])],
     charred: clamp(r.charred),
     glassCrack: [clamp(r.glassCrack[0]), clamp(r.glassCrack[1]), clamp(r.glassCrack[2]), clamp(r.glassCrack[3])],
+    ...(bulletGlass ? { bulletGlass } : {}),
     planes,
     ...(wear !== undefined ? { wear } : {}),
     ...(r.wrecked === true ? { wrecked: true } : {}),

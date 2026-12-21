@@ -31,6 +31,7 @@ import {
   MAX_DURABLE_CUTS,
   MAX_DURABLE_IMPACTS,
   MAX_DURABLE_PLANES,
+  nextBulletGlass,
   packPhysicalDamage,
   panelPartMask,
   round3,
@@ -327,6 +328,7 @@ const cloneDamage = (d) => ({
   wheel_health: [...d.wheel_health],
   charred: d.charred,
   glassCrack: [...d.glassCrack],
+  ...(d.bulletGlass ? { bulletGlass: [...d.bulletGlass] } : {}),
   planes: d.planes.map((p) => [...p]),
   wear: d.wear ?? 0,
   wrecked: d.wrecked === true,
@@ -350,6 +352,7 @@ const compactDamage = (d) => ({
   wheel_health: [...d.wheel_health],
   charred: round4(d.charred),
   glassCrack: [...d.glassCrack],
+  ...(d.bulletGlass ? { bulletGlass: [...d.bulletGlass] } : {}),
   planes: d.planes.map((p) => [...p]),
   ...(d.wear > 0 ? { wear: round4(d.wear) } : {}),
   ...(d.wrecked ? { wrecked: true } : {}),
@@ -2184,6 +2187,19 @@ function handle(said) {
   // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
   // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
   // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
+  if (ask.thing?.bulletGlass !== undefined) {
+    const { id: ref, bulletGlass } = ask.thing
+    const a = alive.get(ref)
+    if (a?.controls.scheme === 'drive') {
+      const next = nextBulletGlass(a.damage?.bulletGlass, bulletGlass)
+      if (next || a.damage?.bulletGlass) {
+        ensureDamage(a).bulletGlass = next
+        commitDamage(ref, a)
+      }
+    }
+    if (id !== undefined) reply({ id, done: true })
+    return
+  }
   if (ask.director) {
     const director = readDirectorCommand(ask.director)
     if (!director) return reply({ id, error: 'Invalid director command' })
