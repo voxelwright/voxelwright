@@ -95,12 +95,15 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 posts/<slug>/index.md   posts and their files
 site.config.mjs         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
+generator/rack.mjs      the blog's shell as rack hardware: header, rail, finish strip, keys, the search and export links
 lib/paths.mjs           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
 lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store
 lib/flags.mjs           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
 src/worker.mjs          the Markdown negotiation Worker (dev only)
-static/                 site.css and site.js, fonts, the landing, the 404 page, share cards, the support button
+static/rack.js          works the rack: finishes, the Light knob, shortcuts, reading progress
+static/rack/            the search and export windows, the list's contour map and its hero picture (hero.webp, when there is one)
+static/                 site.css and a sheet a page (post, about, fittings), site.js, fonts, the landing, the 404 page, share cards, the support button
 features/               features behind flags
 scripts/                new, build, dev, check, session, cards, flag-proof, the Node dev server and browser checks
 scripts/landing/        the landing's refresh and checks (scripts/landing/README.md)

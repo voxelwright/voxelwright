@@ -138,10 +138,35 @@ matching is turned off. Atomic Jade's matched mat is forest-tinted dark weave. M
 subtree inside a hardware root `data-vx-surface="software"`. BayOS and the full-screen World Map
 use software styling. The hardware build does not set the shared HUD or software palette.
 
+Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/css.mjs` is their order:
+
+| Sheet | Parts |
+| --- | --- |
+| `hardware-light.css` | The one light: what a height, a press and a driven lamp look like |
+| `hardware-craft.css`, `hardware-case.css` | What each enclosure, cap and mat is made of |
+| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner` |
+| `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link` |
+| `hardware-lamp.css` | Domes, states, meters and the LED |
+| `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller |
+| `hardware-octagon.css` | The phone's thumb key |
+| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window, readouts, swatches |
+| `hardware-page.css` | `.vx-rack`: a whole page as the instrument. Pages only, so it is not in the game's CSS |
+
+The light is the CSS twin of the WebGPU pass's. A part states `--vx-depth` (how high it stands or
+how deep it is cut), `--vx-press` (0 to 1), `--vx-lamp` (its emitter's color) and `--vx-on` (0 to 1).
+It takes `--vx-raised`, `--vx-seated`, `--vx-sunk` or `--vx-bore` as its shadow, `--vx-face` as the
+border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints no shadow of its own:
+`engine/test/hardware-light.mjs` fails one that does, and fails a glow without a dark lens.
+
+To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
+picture a part and finish, with the CSS on the left and the WebGPU pass on the right. Add a new
+part or state to its `PARTS`.
+
 - Assemble `.vx-craft-mat`, `.vx-craft-deck` and `.vx-craft-plate` in that order. Use
   `.vx-craft-display` for the smoked glass readout on any enclosure, including ceramic.
-- Use a native button with `.vx-craft-key`, a `.vx-craft-cap` holding `.vx-craft-legend`,
-  and an always-present `.vx-craft-led` sibling. The cap descends behind the fixed plate lip
+- Use a native button with `.vx-craft-key` and a `.vx-craft-cap` holding `.vx-craft-legend`. Etch a
+  shortcut on the same cap with `.vx-craft-corner`, before the legend. A key that latches also has
+  a `.vx-craft-led` sibling, always present and dark when off. A key that never lights has none. The cap descends behind the fixed plate lip
   only during a press. `aria-pressed` or `aria-selected` latches the groove at full cap height.
   The cap setting controls skirt depth and optics. The clear cap shows the switch housing and
   defaults to a north-facing emitter. `data-vx-emitter="south"` seats it at the opposite edge.
@@ -163,7 +188,7 @@ use software styling. The hardware build does not set the shared HUD or software
   or bounds from code and `dispose()` on teardown. The aperture uses the kit's
   `.vx-scroll.vx-craft-aperture` and `.vx-scroll-bar[data-vx-fader]` with `adopt(root)`.
   Its fixed lips frame native wheel, touch and keyboard scrolling. `kbd.vx-craft-kbd` is
-  the raised inline shortcut cap.
+  the raised cap for a shortcut named in running text, never one inside a key.
 - With UI clicks enabled, `adopt(root)` connects hardware keys and toggles to the selected
   synthesized press and release sounds.
   Call `auditionSwitchSound(id)` from an explicit gesture to hear both strokes at the current
