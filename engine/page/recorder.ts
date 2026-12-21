@@ -912,8 +912,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let seenSmoothersLost = 0
   let seenTileFails = 0
   let seenPoolFull = 0
+  const RELEASE_GONE_PROBE_COOLDOWN_MS = 30_000
   let releaseGoneLive: string | null = null
   let releaseGoneProbe: Promise<void> | null = null
+  let releaseGoneCooldownUntil = -Infinity
   const RELEASE_404_RE = /(?:^|\/)releases\/([A-Za-z0-9._-]+)\/[^:]+:\s*404$/
   const probeLiveRelease = async (): Promise<string | null> => {
     if (deps.liveRelease) return deps.liveRelease()
@@ -1239,7 +1241,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return { origin: [cx, cy, cz] as [number, number, number], solid, below, above, ahead }
   }
 
-  const checkAnomalies = (dt: number, worldDt = dt) => {
+  const checkAnomalies = (dt: number, worldDt = dt, now = hotNum[4]) => {
     const p = deps.perf()
     const stats = deps.worldStats()
     const mend = deps.mended()
@@ -1384,7 +1386,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         8000,
       )
       const pushedAnomaly = pushed ? anomalies[anomalies.length - 1] : null
-      if (failedRelease && !releaseGoneLive && !releaseGoneProbe) {
+      if (failedRelease && !releaseGoneLive && !releaseGoneProbe && now >= releaseGoneCooldownUntil) {
+        const probeStartedAt = now
         releaseGoneProbe = probeLiveRelease().then((live) => {
           if (live && live !== failedRelease && (!releaseSha || live !== releaseSha)) {
             releaseGoneLive = live
@@ -1392,11 +1395,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
               pushedAnomaly.detail.reason = 'release_gone'
               pushedAnomaly.detail.liveRelease = live
               pushedAnomaly.summary = `Tile load failed (${tFails} total, release_gone${lastError ? `: ${lastError.slice(0, 100)}` : ''})`
+            } else {
+              pushAnomaly(
+                'tile_load_failure',
+                'medium',
+                `Tile load failed (${tFails} total, release_gone${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+                {
+                  failed: tFails,
+                  delta,
+                  ...(lastError ? { lastError } : {}),
+                  reason: 'release_gone',
+                  liveRelease: live,
+                },
+                center,
+                'tile_load_failure:release_gone',
+                8000,
+              )
             }
           } else {
+            releaseGoneCooldownUntil = Math.max(probeStartedAt, hotNum[4]) + RELEASE_GONE_PROBE_COOLDOWN_MS
             releaseGoneProbe = null
           }
-        }, () => { releaseGoneProbe = null })
+        }, () => {
+          releaseGoneCooldownUntil = Math.max(probeStartedAt, hotNum[4]) + RELEASE_GONE_PROBE_COOLDOWN_MS
+          releaseGoneProbe = null
+        })
       }
     }
 
@@ -1766,7 +1789,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           })
           if (keyframes.length > KEYFRAMES_MAX) keyframes.shift()
 
-          checkAnomalies(watchDt, worldDt)
+          checkAnomalies(watchDt, worldDt, now)
         }
       }
 

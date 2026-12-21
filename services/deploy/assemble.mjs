@@ -45,7 +45,11 @@ const flag = (name) => process.argv.includes(`--${name}`)
 const dev = flag('dev'), worldOnly = flag('world-only'), siteOnly = flag('site-only')
 const raw = (name) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'services/site/dist')
-const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
+class AssembleError extends Error {}
+const fail = (why) => { throw new AssembleError(why) }
+let tempCarryDir = null
+let exitCode = 0
+try {
 if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
@@ -66,7 +70,7 @@ const placeWorld = (from, path) => {
   worldFiles.set(path, from)
 }
 const omitted = path => UNUSED(path) || (!dev && path.startsWith('races/'))
-let realmCommit = null, ownFiles = {}, ownRelease = null, ownReleaseFiles = {}, buildId = '', ownMain = null, tempCarryDir = null
+let realmCommit = null, ownFiles = {}, ownRelease = null, ownReleaseFiles = {}, buildId = '', ownMain = null
 let carried = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 const now = Date.now()
 if (!siteOnly) {
@@ -151,16 +155,29 @@ for (const folder of ['dist-world', 'dist-world-dev']) {
   if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
 }
 const carryFrom = raw('carry-from')
-if (carryFrom) {
-  carryDir = tempCarryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
-  const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
-    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
-    : {}
-  const why = await fetchCarry(carryFrom, carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom, headers })
-  if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
+const warnPrefix = process.env.GITHUB_ACTIONS ? '::warning::' : ''
+let fetchWhy = null
+try {
+  if (carryFrom) {
+    carryDir = tempCarryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
+    const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+      ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+      : {}
+    fetchWhy = await fetchCarry(carryFrom, carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom, headers })
+  }
+  carried = carryDir ? readCarry(carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom }) : { builds: [], releases: [], files: new Map(), dropped: [], why: null }
+} catch (error) {
+  const code = String(error?.cause?.code ?? error?.code ?? error?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
+  console.log(`${warnPrefix}assemble: carry failed (${code}); continuing without carried files.`)
+  carried = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 }
-carried = carryDir ? readCarry(carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom }) : { builds: [], releases: [], files: new Map(), dropped: [], why: null }
-if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
+if (fetchWhy) {
+  const note = carried.files.size > 0
+    ? `assemble: carry incomplete: ${fetchWhy}`
+    : `assemble: carried no earlier builds: ${fetchWhy}. Pages open on them lose chunks they have not loaded yet.`
+  console.log(`${warnPrefix}${note}`)
+}
+if (carried.why) console.log(`${warnPrefix}assemble: carried no earlier builds: ${carried.why}`)
 // A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
 for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
   if (ownFiles[path] && ownFiles[path] !== sha) { delete b.files[path]; carried.files.delete(path); carried.dropped.push(`${path} (${b.id})`) }
@@ -417,9 +434,16 @@ function assemble(folder, entries, headers, world) {
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')
 }
 
-try {
-  if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
-  if (!siteOnly) assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
+if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
+if (!siteOnly) assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
+} catch (err) {
+  if (err instanceof AssembleError) {
+    console.error(`assemble: ${err.message}`)
+    exitCode = 1
+  } else {
+    throw err
+  }
 } finally {
   if (tempCarryDir) rmSync(tempCarryDir, { recursive: true, force: true })
 }
+if (exitCode) process.exit(exitCode)

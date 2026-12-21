@@ -977,6 +977,228 @@ test('planReleaseCarry, fetchCarry and readCarry enforce 24 h window, file caps,
   assert.equal(tight.files.size, 0)
 })
 
+test('fetchCarry enforces an overall carry deadline, aborts stalled requests/bodies, and publishes verified files (#2264 review 1)', async (t) => {
+  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'carry-deadline-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const now = Date.parse('2026-12-21T12:00:00Z')
+  const relA = 'a'.repeat(64)
+  const relB = 'b'.repeat(64)
+  const fastBytes = 'verified-fast-tile'
+  const indexEntries = {
+    'tiles/0/fast.bay.br': sha256(fastBytes),
+    'tiles/0/stalled-fetch.bay.br': sha256('never-arrives-fetch'),
+    'tiles/0/stalled-body.bay.br': sha256('never-arrives-body'),
+  }
+  // More than 32 workers so later tiles stay queued and must not be dequeued once the deadline fires.
+  for (let i = 0; i < 40; i++) indexEntries[`tiles/0/slow-${i}.bay.br`] = sha256(`slow-${i}`)
+  const idxText = releaseCarryIndex(relA, indexEntries)
+  const list = {
+    version: 2,
+    builds: [],
+    releases: [{ id: relA, live: new Date(now - 3600_000).toISOString(), index: releaseCarryIndexPath(relA), sha256: sha256(idxText), files: Object.keys(indexEntries).length }],
+  }
+  const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
+  let abortedSignals = 0
+  let tileRequests = 0
+  const timers = []
+  t.after(() => { for (const id of timers) clearTimeout(id) })
+  const slowWait = (ms, signal) => new Promise((resolve, reject) => {
+    const id = setTimeout(resolve, ms)
+    timers.push(id)
+    if (signal) {
+      if (signal.aborted) { clearTimeout(id); abortedSignals++; reject(new Error('aborted')); return }
+      signal.addEventListener('abort', () => { clearTimeout(id); abortedSignals++; reject(new Error('aborted')) }, { once: true })
+    }
+  })
+  const fetcher = async (url, init) => {
+    if (url.pathname === '/build.json') return reply(200, JSON.stringify(list))
+    if (url.pathname === `/${releaseCarryIndexPath(relA)}`) return reply(200, idxText)
+    tileRequests++
+    if (url.pathname === `/releases/${relA}/tiles/0/fast.bay.br`) return reply(200, fastBytes)
+    if (url.pathname === `/releases/${relA}/tiles/0/stalled-body.bay.br`) {
+      // Simulate a response whose body read hangs without observing AbortSignal.
+      return {
+        status: 200,
+        arrayBuffer: () => new Promise((resolve) => {
+          const id = setTimeout(() => resolve(new TextEncoder().encode('late-body').buffer), 1500)
+          timers.push(id)
+        }),
+      }
+    }
+    await slowWait(1500, init?.signal)
+    return reply(503, 'slow origin')
+  }
+
+  const started = Date.now()
+  const why = await fetchCarry('https://dev.example', dir, { current: 'n', currentRelease: relB, now, timeoutMs: 80, fetcher })
+  const elapsed = Date.now() - started
+
+  assert.match(why ?? '', /timed out|deadline/i, 'fetchCarry warns when the carry deadline is hit')
+  assert.ok(elapsed < 600, `carry should abort promptly at the deadline (took ${elapsed} ms)`)
+  assert.ok(abortedSignals > 0, 'in-flight requests must receive AbortSignal abort')
+  assert.ok(tileRequests < Object.keys(indexEntries).length, `should stop dequeuing after deadline (${tileRequests}/${Object.keys(indexEntries).length})`)
+
+  const carried = readCarry(dir, { current: 'n', currentRelease: relB, now })
+  assert.deepEqual([...carried.files.keys()], [`releases/${relA}/tiles/0/fast.bay.br`], 'verified files fetched before deadline stay published')
+  assert.equal(carried.releases.length, 1)
+  assert.equal(carried.releases[0].files, 1)
+})
+
+test('malformed release index with conflicting path prefixes and non-regular carry entries never abort assembly (#2264 review 2)', async (t) => {
+  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.mjs')
+  const { symlinkSync } = await import('node:fs')
+  const now = Date.parse('2026-12-21T12:00:00Z')
+  const relA = 'a'.repeat(64)
+  const relB = 'b'.repeat(64)
+
+  // 1. fetch -> read sequence where carry.json lists both `tiles` and `tiles/1.bay.br`.
+  const dir = mkdtempSync(join(tmpdir(), 'carry-prefix-conflict-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tileBytes = 'tile-bytes'
+  const badIdx = releaseCarryIndex(relA, {
+    tiles: sha256('pretend-file'),
+    'tiles/1.bay.br': sha256(tileBytes),
+  })
+  const list = {
+    version: 2,
+    builds: [],
+    releases: [{ id: relA, live: new Date(now - 3600_000).toISOString(), index: releaseCarryIndexPath(relA), sha256: sha256(badIdx), files: 2 }],
+  }
+  const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
+  const fetcher = async (url) => {
+    if (url.pathname === '/build.json') return reply(200, JSON.stringify(list))
+    if (url.pathname === `/${releaseCarryIndexPath(relA)}`) return reply(200, badIdx)
+    if (url.pathname === `/releases/${relA}/tiles/1.bay.br`) return reply(200, tileBytes)
+    return reply(404)
+  }
+  assert.equal(await fetchCarry('https://dev.example', dir, { current: 'n', currentRelease: relB, now, fetcher }), null)
+  const carried = readCarry(dir, { current: 'n', currentRelease: relB, now })
+  assert.equal(carried.releases.length, 0, 'conflicting path prefix index is rejected rather than throwing EISDIR')
+  assert.equal(carried.files.size, 0)
+
+  // 2. Direct readCarry with a directory or symlink where a regular file is expected drops them without throwing.
+  const local = mkdtempSync(join(tmpdir(), 'carry-nonregular-'))
+  t.after(() => rmSync(local, { recursive: true, force: true }))
+  const goodTile = 'regular-tile'
+  const goodChunk = 'export const ok = 1'
+  const localIdx = releaseCarryIndex(relA, {
+    'tiles/0/good.bay.br': sha256(goodTile),
+    'tiles/0/is-dir.bay.br': sha256('dir-not-file'),
+    'tiles/0/is-link.bay.br': sha256(goodTile),
+  })
+  const relC = 'c'.repeat(64)
+  const localList = {
+    version: 2,
+    builds: [{
+      id: 'old-build',
+      commit: 'old',
+      live: new Date(now - 3600_000).toISOString(),
+      files: {
+        'assets/good.js': sha256(goodChunk),
+        'assets/is-dir.js': sha256('dir-not-chunk'),
+      },
+    }],
+    releases: [
+      { id: relA, live: new Date(now - 3600_000).toISOString(), index: releaseCarryIndexPath(relA), sha256: sha256(localIdx), files: 3 },
+      { id: relC, live: new Date(now - 7200_000).toISOString(), index: releaseCarryIndexPath(relC), sha256: sha256('dir-index'), files: 1 },
+    ],
+  }
+  mkdirSync(join(local, 'assets/is-dir.js'), { recursive: true })
+  writeFileSync(join(local, 'assets/good.js'), goodChunk)
+  mkdirSync(join(local, `releases/${relA}/tiles/0/is-dir.bay.br`), { recursive: true })
+  writeFileSync(join(local, `releases/${relA}/tiles/0/good.bay.br`), goodTile)
+  symlinkSync(join(local, `releases/${relA}/tiles/0/good.bay.br`), join(local, `releases/${relA}/tiles/0/is-link.bay.br`))
+  writeFileSync(join(local, releaseCarryIndexPath(relA)), localIdx)
+  mkdirSync(join(local, releaseCarryIndexPath(relC)), { recursive: true })
+  writeFileSync(join(local, 'build.json'), JSON.stringify(localList))
+
+  const read = readCarry(local, { current: 'new-build', currentRelease: relB, now })
+  assert.deepEqual([...read.files.keys()].sort(), ['assets/good.js', `releases/${relA}/tiles/0/good.bay.br`])
+  assert.ok(read.dropped.includes('assets/is-dir.js (old-build)'))
+  assert.ok(read.dropped.includes(`releases/${relA}/tiles/0/is-dir.bay.br (${relA})`))
+  assert.ok(read.dropped.includes(`releases/${relA}/tiles/0/is-link.bay.br (${relA})`))
+  assert.ok(read.dropped.includes(`${releaseCarryIndexPath(relC)} (${relC})`))
+})
+
+test('fetchCarry and readCarry clamp carried /assets/ chunks to versionHeadroom (#2264 review 3)', async (t) => {
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const now = Date.parse('2026-12-21T12:00:00Z')
+  const chunkBody = (b, i) => `export const c = '${b}-${i}'`
+  // 4 builds x 100 chunks = 400 chunks (< 4,000 CARRY_MAX_FILES), plus versionHeadroom = 150.
+  const builds = Array.from({ length: 4 }, (_, b) => ({
+    id: `b${b}`,
+    commit: `c${b}`,
+    live: new Date(now - (b + 1) * 60_000).toISOString(),
+    files: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`assets/c-${b}-${i}.js`, sha256(chunkBody(b, i))])),
+  }))
+  const list = { version: 2, builds }
+  const dir = mkdtempSync(join(tmpdir(), 'carry-headroom-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
+  let fetchedChunks = 0
+  const fetcher = async (url) => {
+    if (url.pathname === '/build.json') return reply(200, JSON.stringify(list))
+    const m = /^\/assets\/c-(\d+)-(\d+)\.js$/.exec(url.pathname)
+    if (m) { fetchedChunks++; return reply(200, chunkBody(Number(m[1]), Number(m[2]))) }
+    return reply(404)
+  }
+
+  assert.equal(await fetchCarry('https://dev.example', dir, { current: 'new', now, versionHeadroom: 150, fetcher }), null)
+  assert.equal(fetchedChunks, 100, 'fetchCarry must not plan chunks past versionHeadroom')
+
+  // Even when all 400 files exist on disk, readCarry must clamp to versionHeadroom.
+  for (let b = 0; b < 4; b++) {
+    for (let i = 0; i < 100; i++) writeFileSync(join(dir, `assets/c-${b}-${i}.js`), chunkBody(b, i))
+  }
+  const read = readCarry(dir, { current: 'new', now, versionHeadroom: 150 })
+  assert.equal(read.files.size, 100, 'readCarry must clamp carried /assets/ chunks to versionHeadroom')
+  assert.deepEqual(read.builds.map((b) => b.id), ['b0'])
+})
+
+test('assemble removes its temporary --carry-from directory even when assembly fails (#2264 review 4)', async (t) => {
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  const { readdirSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-cleanup-'))
+  const isolatedTmp = mkdtempSync(join(tmpdir(), 'world-assembly-tmp-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }))
+  const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html></html>')
+  put('site/lite/index.html', '<html></html>')
+  put('site/blog/index.html', '<html></html>')
+  put('site/dup.txt', 'from-site')
+  put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"commit":"aaaaaaaaaaaa"}</script><script type="module" src="../assets/main-aaaaaaaaaaaa.js"></script></body></html>')
+  put('realm/assets/main-aaaaaaaaaaaa.js', 'console.log(1)')
+  put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+  // Triggers fail() after tempCarryDir has been created by --carry-from.
+  put('realm/landing/index.html', '<html></html>')
+  put('realm/landing/dup.txt', 'from-landing')
+
+  const server = createServer((req, res) => { res.writeHead(404, { connection: 'close' }); res.end('not found') })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address()
+
+  const run = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--carry-from', `http://127.0.0.1:${port}`],
+      { env: { ...process.env, TMPDIR: isolatedTmp }, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let stderr = ''
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', (status) => resolve({ status, stderr }))
+  })
+  assert.equal(run.status, 1, 'assemble exits 1 on colliding landing/site file')
+  assert.match(run.stderr, /assemble: \/dup\.txt comes from both/)
+  const leaked = readdirSync(isolatedTmp).filter((name) => name.startsWith('vw-carry-'))
+  assert.deepEqual(leaked, [], 'temporary --carry-from directory must be cleaned up before exiting')
+})
+
 test('recorder marks tile_load_failure with reason release_gone only when the failing release is no longer live (#2264)', async () => {
   const { createRecorder } = await import('../../engine/page/recorder.ts')
   const makeRec = ({ ownRelease, liveRelease, getFails, getLastError }) => createRecorder({

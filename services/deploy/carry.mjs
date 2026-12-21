@@ -13,11 +13,14 @@
 // Workers 20,000-file version cap, and places its files beside the new ones after checking their bytes. The page reads
 // `main` and `commit` to tell a player whose build is no longer live (engine/page/build-skew.ts).
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { setMaxListeners } from 'node:events'
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** How long a build's chunks or release's tiles stay after another replaced it: a long session started just before a deploy. */
 export const CARRY_FOR_MS = 24 * 3600_000
+/** Overall deadline for `fetchCarry` (well under the 60-minute deploy job timeout); carry is best-effort and publishes whatever was verified before it expires. */
+export const CARRY_TIMEOUT_MS = 10 * 60_000
 /** At most this many carried `/assets/` files. A build is about 50; the Free plan allows 20,000 files a version (assemble.mjs). */
 export const CARRY_MAX_FILES = 4000
 /** Cloudflare Workers Free plan static asset limit per version (assemble.mjs). */
@@ -128,10 +131,33 @@ const schemaOk = (list) => !!list && typeof list === 'object' && list.version ==
 function parseReleaseIndex(raw, expectedRelease) {
   let parsed
   try { parsed = JSON.parse(raw) } catch { return null }
-  if (!parsed || typeof parsed !== 'object' || parsed.version !== RELEASE_INDEX_SCHEMA || parsed.release !== expectedRelease || !parsed.files || typeof parsed.files !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || parsed.version !== RELEASE_INDEX_SCHEMA || parsed.release !== expectedRelease || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
     return null
   }
-  return Object.entries(parsed.files).filter(([relPath, sha]) => isSafeReleasePath(relPath) && DIGEST.test(sha))
+  const entries = Object.entries(parsed.files).filter(([relPath, sha]) => isSafeReleasePath(relPath) && DIGEST.test(sha))
+  // Reject conflicting path prefixes (e.g. both `tiles` and `tiles/1.bay.br` in the same index).
+  const dirs = new Set()
+  for (const [relPath] of entries) {
+    let slash = relPath.indexOf('/')
+    while (slash !== -1) {
+      dirs.add(relPath.slice(0, slash))
+      slash = relPath.indexOf('/', slash + 1)
+    }
+  }
+  for (const [relPath] of entries) {
+    if (dirs.has(relPath)) return null
+  }
+  return entries
+}
+
+/** Reads `from` only when it is a regular file (never directories, symlinks, or unreadable entries). */
+function readRegularFile(from) {
+  try {
+    if (!lstatSync(from).isFile()) return null
+    return readFileSync(from)
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -144,16 +170,21 @@ function parseReleaseIndex(raw, expectedRelease) {
 export function readCarry(dir, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null }) {
   const at = join(dir, 'build.json')
   const files = new Map(), dropped = [], builds = [], releases = []
-  if (!existsSync(at)) return { builds, releases, files, dropped, why: null }
+  const rawBuild = readRegularFile(at)
+  if (!rawBuild) return { builds, releases, files, dropped, why: existsSync(at) ? `${at} is not a regular file` : null }
   let previous
-  try { previous = JSON.parse(readFileSync(at, 'utf8')) } catch { return { builds, releases, files, dropped, why: `${at} is not JSON` } }
+  try { previous = JSON.parse(rawBuild.toString('utf8')) } catch { return { builds, releases, files, dropped, why: `${at} is not JSON` } }
   if (!schemaOk(previous)) return { builds, releases, files, dropped, why: `${at} is not in build schema ${BUILD_SCHEMA}` }
   const digests = new Map()
   const digestOf = (from) => {
-    if (!digests.has(from)) digests.set(from, existsSync(from) ? sha256(readFileSync(from)) : null)
+    if (!digests.has(from)) {
+      const bytes = readRegularFile(from)
+      digests.set(from, bytes ? sha256(bytes) : null)
+    }
     return digests.get(from)
   }
-  for (const b of planCarry(previous, { current, now, maxFiles })) {
+  const assetBudget = versionHeadroom === null ? maxFiles : Math.min(maxFiles, Math.max(0, versionHeadroom))
+  for (const b of planCarry(previous, { current, now, maxFiles: assetBudget })) {
     const ok = {}
     for (const [path, want] of Object.entries(b.files)) {
       const from = join(dir, path)
@@ -165,9 +196,8 @@ export function readCarry(dir, { current, currentRelease = null, now, maxFiles =
   let usedReleaseFiles = 0
   for (const r of planReleaseCarry(previous, { currentRelease, now, maxFiles: releaseBudget })) {
     const indexAt = join(dir, r.index)
-    if (!existsSync(indexAt)) { dropped.push(`${r.index} (${r.id})`); continue }
-    const indexBytes = readFileSync(indexAt)
-    if (sha256(indexBytes) !== r.sha256) { dropped.push(`${r.index} (${r.id})`); continue }
+    const indexBytes = readRegularFile(indexAt)
+    if (!indexBytes || sha256(indexBytes) !== r.sha256) { dropped.push(`${r.index} (${r.id})`); continue }
     const entries = parseReleaseIndex(indexBytes.toString('utf8'), r.id)
     if (!entries) { dropped.push(`${r.index} (${r.id})`); continue }
     // Enforce the budget against the actual index entries too, in case build.json under-reported `r.files`.
@@ -193,73 +223,125 @@ const failure = (error) => String(error?.cause?.code ?? error?.code ?? error?.na
 
 /**
  * Fills `dir` with the live origin's `/build.json` and the files of the builds and releases worth keeping. Returns why
- * nothing was carried, or null. A missing list (404) is the first deploy with this step; any other answer (an Access
- * login's redirect, an error, a list in another schema) carries nothing and says so, without failing the deploy: a
- * broken live site is exactly when a deploy must still go out. What it says never holds a header value.
+ * nothing (or only a partial set) was carried, or null. A missing list (404) is the first deploy with this step; any
+ * other answer (an Access login's redirect, an error, a list in another schema, or hitting `timeoutMs`) warns without
+ * failing the deploy: a broken or slow live site is exactly when a deploy must still go out. What it says never holds
+ * a header value.
  */
-export async function fetchCarry(origin, dir, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null, headers = {}, fetcher = fetch } = {}) {
+export async function fetchCarry(origin, dir, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null, timeoutMs = CARRY_TIMEOUT_MS, headers = {}, fetcher = fetch } = {}) {
   for (const [name, value] of Object.entries(headers)) {
     if (/[\r\n]/.test(String(value))) return `the ${name} header holds a line break, so it is not sent (check the secret)`
   }
-  const get = (path) => fetcher(new URL(path, origin), { headers, redirect: 'manual' })
+  const controller = new AbortController()
+  setMaxListeners(0, controller.signal)
+  let timedOut = false
+  const abortError = () => Object.assign(new Error('carry deadline exceeded'), { name: 'AbortError', code: 'ABORT_ERR' })
+  const onDeadline = () => {
+    timedOut = true
+    controller.abort(abortError())
+  }
+  let deadlineTimer = null
+  if (Number.isFinite(timeoutMs)) {
+    if (timeoutMs <= 0) onDeadline()
+    else deadlineTimer = setTimeout(onDeadline, timeoutMs)
+  }
+  const raceAbort = (promise) => {
+    if (controller.signal.aborted) {
+      Promise.resolve(promise).catch(() => {})
+      return Promise.reject(abortError())
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(abortError())
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+      Promise.resolve(promise).then(
+        (value) => { controller.signal.removeEventListener('abort', onAbort); resolve(value) },
+        (error) => { controller.signal.removeEventListener('abort', onAbort); reject(error) },
+      )
+    })
+  }
+  const sleep = (ms) => new Promise((resolve) => {
+    if (controller.signal.aborted) { resolve(); return }
+    const id = setTimeout(() => { controller.signal.removeEventListener('abort', onAbort); resolve() }, ms)
+    const onAbort = () => { clearTimeout(id); resolve() }
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+  })
+  const get = (path) => raceAbort(fetcher(new URL(path, origin), { headers, redirect: 'manual', signal: controller.signal }))
   const getWithRetry = async (path) => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (timedOut || controller.signal.aborted) return null
       try {
         const r = await get(path)
         if (r.status === 200 || (r.status < 500 && r.status !== 429)) return r
       } catch (err) {
+        if (timedOut || controller.signal.aborted) return null
         if (attempt === 1) throw err
       }
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      if (attempt === 0) await sleep(50)
     }
     return null
   }
-  let res
-  try { res = await get('/build.json') } catch (error) { return `could not reach ${origin}/build.json (${failure(error)})` }
-  if (res.status === 404) return `${origin}/build.json is not there yet (the first deploy that writes it)`
-  if (res.status !== 200) return `${origin}/build.json answered ${res.status}${res.status >= 300 && res.status < 400 ? ' (a redirect: is the Access service token set?)' : ''}`
-  let previous
-  try { previous = JSON.parse(await res.text()) } catch { return `${origin}/build.json is not JSON` }
-  if (!schemaOk(previous)) return `${origin}/build.json is not in build schema ${BUILD_SCHEMA} (it says version ${JSON.stringify(previous?.version ?? null)})`
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'build.json'), JSON.stringify(previous))
-  // Every digest any kept build or release gives a path: the bytes are kept when they match one, and readCarry lists
-  // them only under the builds or releases whose digest they match.
-  const want = new Map()
-  const addWant = (path, sha) => { if (!want.has(path)) want.set(path, new Set()); want.get(path).add(sha) }
-  for (const b of planCarry(previous, { current, now, maxFiles })) {
-    for (const [path, sha] of Object.entries(b.files)) addWant(path, sha)
-  }
-  const releaseBudget = versionHeadroom === null ? maxReleaseFiles : Math.min(maxReleaseFiles, Math.max(0, versionHeadroom - want.size))
-  let usedReleaseFiles = 0
-  for (const r of planReleaseCarry(previous, { currentRelease, now, maxFiles: releaseBudget })) {
-    try {
-      const idxRes = await getWithRetry(`/${r.index}`)
-      if (!idxRes || idxRes.status !== 200) continue
-      const idxBytes = Buffer.from(await idxRes.arrayBuffer())
-      if (sha256(idxBytes) !== r.sha256) continue
-      const entries = parseReleaseIndex(idxBytes.toString('utf8'), r.id)
-      if (!entries || usedReleaseFiles + entries.length + 1 > releaseBudget) continue
-      mkdirSync(dirname(join(dir, r.index)), { recursive: true })
-      writeFileSync(join(dir, r.index), idxBytes)
-      usedReleaseFiles += entries.length + 1
-      for (const [relPath, sha] of entries) addWant(`releases/${r.id}/${relPath}`, sha)
-    } catch { /* readCarry drops it and says so */ }
-  }
-  const queue = [...want]
-  const worker = async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const [path, shas] = next
+  try {
+    let res
+    try { res = await get('/build.json') } catch (error) {
+      if (timedOut) return `timed out after ${timeoutMs} ms reaching ${origin}/build.json`
+      return `could not reach ${origin}/build.json (${failure(error)})`
+    }
+    if (res.status === 404) return `${origin}/build.json is not there yet (the first deploy that writes it)`
+    if (res.status !== 200) return `${origin}/build.json answered ${res.status}${res.status >= 300 && res.status < 400 ? ' (a redirect: is the Access service token set?)' : ''}`
+    let previous
+    try { previous = JSON.parse(await raceAbort(res.text())) } catch {
+      if (timedOut) return `timed out after ${timeoutMs} ms reading ${origin}/build.json`
+      return `${origin}/build.json is not JSON`
+    }
+    if (!schemaOk(previous)) return `${origin}/build.json is not in build schema ${BUILD_SCHEMA} (it says version ${JSON.stringify(previous?.version ?? null)})`
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'build.json'), JSON.stringify(previous))
+    // Every digest any kept build or release gives a path: the bytes are kept when they match one, and readCarry lists
+    // them only under the builds or releases whose digest they match.
+    const want = new Map()
+    const addWant = (path, sha) => { if (!want.has(path)) want.set(path, new Set()); want.get(path).add(sha) }
+    const assetBudget = versionHeadroom === null ? maxFiles : Math.min(maxFiles, Math.max(0, versionHeadroom))
+    for (const b of planCarry(previous, { current, now, maxFiles: assetBudget })) {
+      for (const [path, sha] of Object.entries(b.files)) addWant(path, sha)
+    }
+    const releaseBudget = versionHeadroom === null ? maxReleaseFiles : Math.min(maxReleaseFiles, Math.max(0, versionHeadroom - want.size))
+    let usedReleaseFiles = 0
+    for (const r of planReleaseCarry(previous, { currentRelease, now, maxFiles: releaseBudget })) {
+      if (timedOut || controller.signal.aborted) break
       try {
-        const r = await getWithRetry(`/${path}`)
-        if (!r || r.status !== 200) continue
-        const bytes = Buffer.from(await r.arrayBuffer())
-        if (!shas.has(sha256(bytes))) continue // readCarry drops it and says so
-        mkdirSync(dirname(join(dir, path)), { recursive: true })
-        writeFileSync(join(dir, path), bytes)
+        const idxRes = await getWithRetry(`/${r.index}`)
+        if (!idxRes || idxRes.status !== 200 || timedOut || controller.signal.aborted) continue
+        const idxBytes = Buffer.from(await raceAbort(idxRes.arrayBuffer()))
+        if (sha256(idxBytes) !== r.sha256) continue
+        const entries = parseReleaseIndex(idxBytes.toString('utf8'), r.id)
+        if (!entries || usedReleaseFiles + entries.length + 1 > releaseBudget) continue
+        mkdirSync(dirname(join(dir, r.index)), { recursive: true })
+        writeFileSync(join(dir, r.index), idxBytes)
+        usedReleaseFiles += entries.length + 1
+        for (const [relPath, sha] of entries) addWant(`releases/${r.id}/${relPath}`, sha)
       } catch { /* readCarry drops it and says so */ }
     }
+    const queue = [...want]
+    const worker = async () => {
+      while (!timedOut && !controller.signal.aborted) {
+        const next = queue.shift()
+        if (!next) break
+        const [path, shas] = next
+        try {
+          const r = await getWithRetry(`/${path}`)
+          if (!r || r.status !== 200 || timedOut || controller.signal.aborted) continue
+          const bytes = Buffer.from(await raceAbort(r.arrayBuffer()))
+          if (!shas.has(sha256(bytes))) continue // readCarry drops it and says so
+          mkdirSync(dirname(join(dir, path)), { recursive: true })
+          writeFileSync(join(dir, path), bytes)
+        } catch { /* readCarry drops it and says so */ }
+      }
+    }
+    if (!timedOut && queue.length) {
+      await Promise.all(Array.from({ length: Math.min(32, queue.length) }, worker))
+    }
+    return timedOut ? `carry timed out after ${timeoutMs} ms; publishing only files verified before the deadline` : null
+  } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer)
   }
-  await Promise.all(Array.from({ length: 32 }, worker))
-  return null
 }
