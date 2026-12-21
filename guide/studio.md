@@ -117,7 +117,7 @@ The three lower bays open Car Podium (`1`), Audio Studio (`2`), and Finish & Fit
 
 **WebGPU** switches the Hub between voxel keys and CSS Lite mode. Lite keeps the map interactive with the same San Francisco street data. Browsers without WebGPU open the Hub in Lite. **Audio** mutes the Hub’s switch sounds and **Light** adjusts the brightness shared with Finish & Fittings. The deck uses the active finish and desk mat. [Car Podium](https://voxels.world/studio/podium/) · [Audio Studio](https://voxels.world/studio/audio/) · [Finish & Fittings](https://voxels.world/studio/finish/)
 
-Each quick build highlights its case light and desk mat. Atomic Jade uses Tangerine lighting and Forest Weave. Use **Hardware Finish** to change the metal on the dial and fader. Turn off **Match enclosure** to pick a mat independently, then use **Apply to workspace** to save your choices.
+Press **Scan**, or Space, which is etched on its cap, to step the scope's trace. Each quick build highlights its case light and desk mat. Atomic Jade uses Tangerine lighting and Forest Weave. Use **Hardware Finish** to change the metal on the dial and fader. Turn off **Match enclosure** to pick a mat independently, then use **Apply to workspace** to save your choices.
 
 For local development, install the separate deploy tools with `npm ci --prefix services/deploy` before linking engine packages with `node scripts/worktree-link.mjs`. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root. The page server builds the Hub, Finish & Fittings and UI Kit on first use. Audio Studio uses a read-only public snapshot. Restart the server to rebuild those assets after an edit.
 

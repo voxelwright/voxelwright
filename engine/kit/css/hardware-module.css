@@ -1,0 +1,106 @@
+/* ---------- Modules ----------
+   Plates screwed to a rack, and what is cut into or laid on them.
+
+     .vx-craft-module            a plate held by four screws. A dialog can be one
+     .vx-craft-bar               the rack's top plate, screwed at its corners
+     .vx-craft-well              a recess in a plate: a field, a tray of parts, a table
+     .vx-craft-badge             a picture under glass in a bezel
+     .vx-craft-title/-label/-value/-tag   etched words, and a word in a pocket
+     .vx-craft-toast             a small plate that arrives with a lamp lit
+     .vx-craft-option            a row in a list, its lamp dark until it is the one */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-module, .vx-craft-bar, .vx-craft-toast {
+    --vx-depth: 9px;
+    position: relative;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    border-radius: 9px;
+    background: var(--vx-craft-panel);
+    box-shadow: var(--vx-raised);
+    color: var(--vx-craft-ink);
+  }
+  .vx-craft-bar { border-radius: 0; background: var(--vx-craft-top); }
+  /* Four hex screws from one drawing: the tile is the plate less one screw, so its first corner lands in all four. */
+  :is(.vx-craft-module, .vx-craft-bar)::before {
+    --_s: 13px;
+    --_at: calc(var(--_s) / 2) calc(var(--_s) / 2);
+    --_tile: 0 0 / calc(100% - var(--_s)) calc(100% - var(--_s));
+    content: "";
+    position: absolute;
+    inset: 6px;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at var(--_at), #000000d9 0 1.7px, transparent 2.3px) var(--_tile),
+      radial-gradient(circle at calc(var(--_s) / 2 + .6px) calc(var(--_s) / 2 + .8px), var(--vx-light-lip) 2px, transparent 2.8px) var(--_tile),
+      radial-gradient(circle at var(--_at), transparent 3.9px, var(--vx-craft-bolt-lo) 4.7px 5.4px, var(--vx-light-lip) 6px) var(--_tile),
+      conic-gradient(from -45deg at var(--_at), color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff), var(--vx-craft-bolt) 25%, var(--vx-craft-bolt-lo) 50%, var(--vx-craft-bolt) 78%, color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff)) var(--_tile);
+    mask: radial-gradient(circle at var(--_at), #000 5.9px, transparent 6.4px) var(--_tile);
+  }
+  .vx-craft-bar::before { inset: 4px; }
+
+  .vx-craft-well {
+    --vx-depth: 5px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--vx-craft-well);
+    box-shadow: var(--vx-sunk);
+    color: var(--vx-craft-ink);
+  }
+  .vx-craft-badge {
+    --vx-depth: 5px;
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 48px;
+    aspect-ratio: 1;
+    border-radius: 9px;
+    background: radial-gradient(circle at 50% 40%, #1d2733, #07090c);
+    border: 3px solid #14161a;
+    outline: 1px solid var(--vx-light-lip);
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-badge > img { inline-size: 38px; block-size: 38px; display: block; }
+
+  .vx-craft-title {
+    margin: 0;
+    color: var(--vx-craft-ink);
+    font: 600 1.125rem/1.3 var(--vx-mono, ui-monospace, monospace);
+    letter-spacing: .02em;
+    text-transform: uppercase;
+  }
+  .vx-craft-label { color: var(--vx-craft-dim); font: 500 .6875rem/1.45 var(--vx-mono, ui-monospace, monospace); letter-spacing: .06em; text-transform: uppercase; }
+  .vx-craft-value { color: var(--vx-craft-ink); font: 600 1.0625rem/1.3 var(--vx-mono, ui-monospace, monospace); }
+  .vx-craft-tag {
+    --vx-depth: 2px;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 11px;
+    border-radius: 5px;
+    background: var(--vx-craft-tint);
+    box-shadow: var(--vx-sunk);
+    color: var(--vx-craft-ink);
+    font: 500 .6875rem/1.3 var(--vx-mono, ui-monospace, monospace);
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  /* a plate brought up over the rack: the palette, the export window */
+  dialog.vx-craft-module { --vx-depth: 34px; border: 0; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  dialog.vx-craft-module::backdrop { background: #05070ab3; }
+  :scope[data-vx-enclosure="glazed-ceramic"] dialog.vx-craft-module::backdrop { background: #2a282170; }
+  .vx-craft-toast { --vx-depth: 16px; --vx-lamp: var(--vx-lamp-green); --vx-on: 1; border: 0; border-radius: 8px; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  .vx-craft-toast::before { content: ""; --vx-spread: 6px; inline-size: 5px; align-self: stretch; border-radius: 3px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+
+  .vx-craft-option { --vx-lamp: var(--vx-lamp-accent); --vx-on: 0; position: relative; border-block-start: 1px solid var(--vx-craft-line); color: var(--vx-craft-ink); }
+  .vx-craft-option::before { content: ""; --vx-spread: 5px; position: absolute; inset: 9px auto 9px 5px; inline-size: 3px; border-radius: 2px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+  .vx-craft-option[aria-selected="true"] { --vx-on: 1; background: linear-gradient(90deg, #ff4f2433, #ff4f240d 70%); }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .vx-craft-module, .vx-craft-bar { background-color: var(--vx-craft-tile); }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-module, .vx-craft-bar, .vx-craft-well, .vx-craft-toast, .vx-craft-tag { border: 1px solid CanvasText; }
+    .vx-craft-option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
+}

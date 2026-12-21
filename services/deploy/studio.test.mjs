@@ -384,7 +384,7 @@ test('Finish & Fittings keeps safe areas, keyboard hints and touch-sized selects
   assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
   assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
   assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x proximity/)
-  assert.match(studioStyle, /\.hints, \.open kbd.vx-craft-kbd \{ display: none;/)
+  assert.match(studioStyle, /\.hints \{ display: none;/)
   assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
   assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)

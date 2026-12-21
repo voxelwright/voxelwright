@@ -1,0 +1,80 @@
+/* ---------- Swatches ----------
+   A tray of real chips to choose from: each stands in its own bore with a lamp at its foot, dark until
+   it is the one. A lens is chosen on a dome (hardware-lamp.css), which lights in its own colour.
+
+     <button class="vx-craft-swatch" aria-pressed="true"><span class="vx-craft-swatch-bore"><i data-sample="jade-poly"></i></span>Atomic Jade</button> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  /* Sample faces: a chip of each material a build is made of, for a swatch to show. */
+  [data-sample] { background: var(--vx-craft-sample, #555); }
+  [data-sample="walnut-bronze"] { --vx-craft-sample: var(--vx-craft-walnut); }
+  :is([data-sample="graphite-walnut"], [data-sample="sculpted-pbt"]) { --vx-craft-sample: linear-gradient(145deg, #5c5c60, #333338 60%, #27272a); }
+  [data-sample="forged-carbon"] { --vx-craft-sample: repeating-conic-gradient(#505154 0 25%, #292a2e 0 50%) 0 0 / 6px 5px; }
+  [data-sample="glazed-ceramic"] { --vx-craft-sample: linear-gradient(145deg, #fffff7, #e1ded3 56%, #f4f1e8 57%, #d1cec7); }
+  [data-sample="ridgeline-pbt"] { --vx-craft-sample: linear-gradient(155deg, #f4e4bb 47%, #967451 49%, #e1ceaa 51%); }
+  [data-sample="frosted-purple"] { --vx-craft-sample: linear-gradient(140deg, #84bcba, #b9b1d9 50%, #8465a4); }
+  [data-sample$="-poly"] {
+    --vx-craft-sample: radial-gradient(circle at 16% 50%, #1117 1px, #fff3 3px, transparent 4px),
+      repeating-linear-gradient(90deg, #fff2 0 1px, transparent 1px 19px), linear-gradient(150deg, var(--_resin), #23232d);
+  }
+  [data-sample="jade-poly"] { --_resin: #38998a; }
+  [data-sample="purple-poly"] { --_resin: #926aae; }
+  [data-sample="smoke-poly"] { --_resin: #727e87; }
+  [data-sample="clear-poly"] { --_resin: #b6c1ca; }
+  :is([data-sample="dark-weave"], [data-sample="sf-topo"], [data-sample="oatmeal"], [data-sample="dove-felt"], [data-sample="plum"], [data-sample="slate-navy"], [data-sample="forest-weave"]) {
+    --vx-craft-sample: repeating-linear-gradient(20deg, #fff2 0 1px, transparent 1px 3px), repeating-linear-gradient(105deg, #0002 0 1px, transparent 1px 3px), var(--_cloth, #454449);
+  }
+  [data-sample="sf-topo"] { --_cloth: repeating-radial-gradient(ellipse at top left, #222b2c 0 4px, #72777a 5px, #222b2c 6px); }
+  [data-sample="oatmeal"] { --_cloth: #b9a687; }
+  [data-sample="dove-felt"] { --_cloth: #b2aea5; }
+  [data-sample="plum"] { --_cloth: #613c56; }
+  [data-sample="slate-navy"] { --_cloth: #394962; }
+  [data-sample="forest-weave"] { --_cloth: #1f2925; }
+  /* a lens is a colour of light: --lens on the chip; the prism is every colour */
+  [data-sample^="#"] { --vx-craft-sample: radial-gradient(circle at 34% 28%, white, transparent 26%), var(--lens); }
+  [data-sample="#EC75BB"] { --vx-craft-sample: radial-gradient(circle at 34% 28%, white, transparent 26%), conic-gradient(#fa8b8b, #f4db7c, #83e7af, #7dcdeb, #c394e2, #fa8b8b); }
+
+  .vx-craft-swatch {
+    --vx-lamp: var(--vx-craft-seg-lamp, var(--vx-lamp-accent));
+    --vx-on: 0;
+    display: grid;
+    gap: 7px;
+    align-content: start;
+    justify-items: stretch;
+    min-inline-size: 0;
+    min-block-size: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--vx-craft-quiet);
+    font: 400 .6875rem/1.3 var(--vx-font, system-ui);
+    text-align: center;
+    cursor: pointer;
+  }
+  .vx-craft-swatch-bore {
+    --vx-depth: 5px;
+    position: relative;
+    display: block;
+    box-sizing: border-box;
+    block-size: 54px;
+    padding: 4px 4px 10px;
+    border-radius: 8px;
+    background: var(--vx-light-seam);
+    box-shadow: var(--vx-bore);
+  }
+  .vx-craft-swatch-bore > i { display: block; block-size: 100%; border-radius: 5px; box-shadow: var(--vx-seated); }
+  .vx-craft-swatch-bore::after { content: ""; --vx-spread: 5px; position: absolute; inset: auto 24% 3.5px; block-size: 3px; border-radius: 2px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+  .vx-craft-swatch > .vx-craft-dome { justify-self: center; }
+  .vx-craft-swatch[aria-pressed="true"] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; }
+  .vx-craft-swatch[aria-pressed="true"] > .vx-craft-dome { --vx-on: 1; }
+  /* every colour at once */
+  .vx-craft-dome[data-prism]::before { background: radial-gradient(circle, #0000 40%, #000a), conic-gradient(#5e2a2a, #5c5128, #28573d, #244f5c, #473157, #5e2a2a); }
+  .vx-craft-dome[data-prism]::after { background: radial-gradient(circle, #fff 0 8%, #fff0 50%), conic-gradient(#fa8b8b, #f4db7c, #83e7af, #7dcdeb, #c394e2, #fa8b8b); }
+  .vx-craft-swatch:active:not(:disabled) > :first-child { translate: 0 1px; }
+  .vx-craft-swatch:disabled { cursor: default; opacity: .6; }
+  @media (hover: hover) and (pointer: fine) { .vx-craft-swatch:hover:not(:disabled) { color: var(--vx-craft-ink); } }
+  .vx-craft-swatch:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 3px; border-radius: 8px; }
+  @media (forced-colors: active) {
+    .vx-craft-swatch-bore, .vx-craft-swatch-bore::after { forced-color-adjust: none; }
+    .vx-craft-swatch[aria-pressed="true"] { outline: 2px solid Highlight; }
+  }
+}

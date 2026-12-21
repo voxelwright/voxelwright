@@ -1,0 +1,60 @@
+/* ---------- The one light ----------
+   Every hardware part is a solid under the same lamp, and this sheet is the lamp. It is the CSS twin
+   of the WebGPU pass's light (engine/page/hw-ui/wgsl/lighting.ts): one key light at the upper left,
+   and shadow that follows height. A part never paints a shadow or a glow of its own. It says what it
+   is, with the same words a primitive of the pass uses:
+
+     --vx-depth   how far it stands out of its plate, or how deep it is cut in
+     --vx-press   0 at rest, 1 bottomed out
+     --vx-lamp    the colour of its emitter (--vx-lamp-2 for the far end of a two-colour strip)
+     --vx-on      how hard the emitter is driven, 0 dark to 1
+
+   and it takes what the light makes of that:
+
+     --vx-raised  a solid standing on a plate: lit lip, shaded foot, the shadow it throws
+     --vx-seated  the same solid flush in a seam, with no room for a shadow
+     --vx-sunk    a well: shade under its upper lip, light on its lower one
+     --vx-bore    the hole a moving part stands in
+     --vx-face    the four faces of a bevel, as a border-color: up, right, down, left
+     --vx-lens    an emitter behind its lens. Dark, it is still a lens, in its own colour
+     --vx-glow    what the emitter throws around it: nothing at 0
+
+   engine/test/hardware-light.mjs fails a part that paints its own. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    --vx-light-up: #ffffff40;
+    --vx-light-left: #ffffff1f;
+    --vx-light-right: #0000004d;
+    --vx-light-down: #00000085;
+    --vx-light-lip: #ffffff24;
+    --vx-light-foot: #00000080;
+    --vx-light-cast: #00000080;
+    --vx-light-well: #000000c4;
+    --vx-light-seam: #07080a;
+  }
+  /* a pale case throws the light back into its own shadows */
+  :scope[data-vx-enclosure="glazed-ceramic"] {
+    --vx-light-lip: #fffffff2;
+    --vx-light-foot: #2826202e;
+    --vx-light-cast: #28262040;
+    --vx-light-well: #28262066;
+    --vx-light-seam: #6a665c;
+  }
+
+  :scope, .vx-recess, .vx-table, [class*="vx-craft-"], [class*="vx-craft-"]::before, [class*="vx-craft-"]::after {
+    --vx-raised: inset 0 1px var(--vx-light-lip), inset 0 -1px var(--vx-light-foot), 0 0 0 1px var(--vx-light-foot),
+      0 calc(var(--vx-depth, 4px) * .3) calc(var(--vx-depth, 4px) * .5) var(--vx-light-cast),
+      0 calc(var(--vx-depth, 4px) * .9) calc(var(--vx-depth, 4px) * 2.2) color-mix(in srgb, var(--vx-light-cast) 50%, transparent);
+    --vx-seated: inset 0 1px var(--vx-light-lip), inset 0 -1px var(--vx-light-foot), 0 1px 1px var(--vx-light-cast);
+    --vx-sunk: inset 0 calc(var(--vx-depth, 4px) * .35) calc(var(--vx-depth, 4px) * .9) var(--vx-light-well),
+      inset 0 0 0 1px var(--vx-light-foot), 0 1px var(--vx-light-lip);
+    --vx-bore: inset 0 calc(var(--vx-depth, 4px) * .5) var(--vx-depth, 4px) #000, 0 0 0 1px var(--vx-light-foot), 0 1px 0 1px var(--vx-light-lip);
+    --vx-face: var(--vx-light-up) var(--vx-light-right) var(--vx-light-down) var(--vx-light-left);
+    --vx-lens-dark: color-mix(in srgb, var(--vx-lamp, #ff4f24) 24%, #07080a);
+    --vx-lens-dark-2: color-mix(in srgb, var(--vx-lamp-2, var(--vx-lamp, #ff4f24)) 24%, #07080a);
+    --vx-lens-lit: color-mix(in srgb, var(--vx-lamp, #ff4f24) 72%, #fff);
+    --vx-lens: color-mix(in srgb, var(--vx-lens-lit) calc(var(--vx-on, 0) * 100%), var(--vx-lens-dark));
+    --vx-glow: 0 0 calc(var(--vx-spread, 5px) * .5) color-mix(in srgb, var(--vx-lamp, #ff4f24) calc(var(--vx-on, 0) * 70%), transparent),
+      0 0 calc(var(--vx-spread, 5px) * 2) color-mix(in srgb, var(--vx-lamp, #ff4f24) calc(var(--vx-on, 0) * 45%), transparent);
+  }
+}

@@ -53,10 +53,14 @@ try {
   }
   ok("status 404 for unknown paths (file, page, deep, markdown) and its assets load");
 
+  // the page wears the saved finish: day in Ceramic, night in every other, whatever the system says
+  const DAY = { cookies: [], origins: [{ origin: base.origin, localStorage: [{ name: "vw.hwBuild", value: '{"enclosure":"glazed-ceramic"}' }] }] };
+  const NIGHT = { cookies: [], origins: [] };
   const open = async (options, path = DEEP) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...options });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, storageState: DAY, ...options });
     const page = await context.newPage();
-    page.on("pageerror", (error) => errors.push(`${path}: ${error.message}`));
+    // with scripts off, Chrome still reports its own dropped page transition as an error
+    if (options.javaScriptEnabled !== false) page.on("pageerror", (error) => errors.push(`${path}: ${error.message}`));
     const res = await page.goto(url(path), { waitUntil: "networkidle" });
     assert.equal(res.status(), 404, "the page itself answers 404");
     return { context, page };
@@ -100,15 +104,15 @@ try {
     await page.waitForTimeout(3000);
     assert.ok((await fogAt(page, x, y)) > cleared + 0.2, "the clearing closes again");
     await page.screenshot({ path: join(out, "day.png") });
-    // the Night key turns the fog to night without a reload
-    await page.locator(".site-lights").click();
+    // the Light knob puts a dark finish on, and the fog turns to night without a reload
+    await page.locator(".rack-light").click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-    assert.equal(await fogVar(page), NIGHT_FOG, "the Night key turns the fog");
+    assert.equal(await fogVar(page), NIGHT_FOG, "the Light knob turns the fog");
     await page.waitForTimeout(300);
     const [r, g, b] = await fogRGB(page, 1100, 560);
     assert.ok(r + g + b < 3 * 140, `the canvas repaints in night colours (${r},${g},${b})`);
     await context.close();
-    ok("day: address named, fog drifts, pointer clears and it closes, Night key repaints");
+    ok("day: address named, fog drifts, pointer clears and it closes, the Light knob repaints");
   }
 
   // ---- links: each way out leads somewhere real, from a deep unknown address ----
@@ -137,21 +141,21 @@ try {
   }
 
   // ---- no script: static fog, real links, the sentence still reads ----
-  for (const scheme of ["light", "dark"]) {
-    const { context, page } = await open({ colorScheme: scheme, javaScriptEnabled: false });
+  {
+    const { context, page } = await open({ colorScheme: "light", javaScriptEnabled: false });
     assert.equal(await page.locator(".lost-where").textContent(), "this address");
     assert.match(await page.locator(".lost-note").textContent(), /^No page stands at this address\. Either it was never built, or Karl the Fog has it\.$/);
     assert.equal(await page.locator(".lost-fog").isHidden(), true, "no canvas without a script");
     assert.notEqual(await page.locator(".lost-banks").evaluate((e) => getComputedStyle(e).display), "none", "the CSS fog stands");
-    assert.equal(await fogVar(page), scheme === "dark" ? NIGHT_FOG : DAY_FOG, "night follows the system without a script");
+    assert.equal(await fogVar(page), NIGHT_FOG, "the page is written in the dark finish, and its fog with it");
     assert.equal(await page.locator(".lost-ways a").count(), 2);
     const [nav] = await Promise.all([page.waitForNavigation(), page.locator(".lost-home").click()]);
     assert.equal(nav.status(), 200);
     await page.goto(url(DEEP));
-    await page.screenshot({ path: join(out, `no-script-${scheme === "dark" ? "night" : "day"}.png`) });
+    await page.screenshot({ path: join(out, "no-script.png") });
     await context.close();
   }
-  ok("no script: static fog by day and night, the sentence reads, links work");
+  ok("no script: static fog, the sentence reads, links work");
 
   // ---- reduced motion: static fog, no canvas; and the fog stops when it turns on later ----
   {
@@ -173,35 +177,27 @@ try {
   }
   ok("reduced motion: static CSS fog, and a live fog stops when it turns on");
 
-  // ---- night: the system's, the Night key's saved choice, and day chosen at night ----
+  // ---- night: the first visit, and a dark finish by a light system ----
   {
-    const saved = (theme) => ({
-      cookies: [],
-      origins: [{ origin: base.origin, localStorage: [{ name: "vx-theme", value: theme }] }],
-    });
-    const night = await open({ colorScheme: "dark" });
+    const night = await open({ colorScheme: "light", storageState: NIGHT });
     await live(night.page);
-    assert.equal(await fogVar(night.page), NIGHT_FOG, "system dark is night");
+    assert.equal(await fogVar(night.page), NIGHT_FOG, "Obsidian is night");
     const glow = await night.page.locator(".lost-glow").evaluate((e) => getComputedStyle(e).backgroundImage);
     assert.match(glow, /rgba\(255, 124, 32/, "the city glows orange under the fog at night");
     await night.page.waitForTimeout(500);
     await night.page.screenshot({ path: join(out, "night.png") });
     await night.context.close();
 
-    const chosen = await open({ colorScheme: "light", storageState: saved("dark") });
-    assert.equal(await fogVar(chosen.page), NIGHT_FOG, "a saved Night choice is night by a light system");
-    await chosen.context.close();
-
-    const day = await open({ colorScheme: "dark", storageState: saved("light") });
-    assert.equal(await fogVar(day.page), DAY_FOG, "a saved day choice is day by a dark system");
+    const day = await open({ colorScheme: "dark" });
+    assert.equal(await fogVar(day.page), DAY_FOG, "Ceramic is day by a dark system");
     await day.context.close();
   }
-  ok("night: system dark, saved night and saved day all give the right fog");
+  ok("night: the fog follows the finish, not the system");
 
   // ---- 390 px: nothing wider than the screen, even with a long address; taps part the fog ----
-  for (const scheme of ["light", "dark"]) {
+  for (const time of ["day", "night"]) {
     const { context, page } = await open(
-      { viewport: { width: 390, height: 844 }, colorScheme: scheme, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+      { viewport: { width: 390, height: 844 }, storageState: time === "day" ? DAY : NIGHT, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
       LONG,
     );
     await live(page);
@@ -221,7 +217,7 @@ try {
     assert.ok(heights.every((h) => h >= 44), `plates are at least 44 px tall (${heights})`);
     const fontSize = await page.locator(".lost-note").evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
     assert.ok(fontSize >= 16, "body text at least 16 px");
-    if (scheme === "light") {
+    if (time === "day") {
       // a tap on the scene, above the sign, parts the fog
       const box = await page.locator(".lost-sign").boundingBox();
       const [x, y] = [195, Math.max(150, box.y - 60)];
@@ -232,7 +228,7 @@ try {
       assert.ok(after < before - 0.15, `a tap parts the fog (${before.toFixed(2)} → ${after.toFixed(2)})`);
       await page.waitForTimeout(2500);
     }
-    await page.screenshot({ path: join(out, `phone-${scheme === "dark" ? "night" : "day"}.png`) });
+    await page.screenshot({ path: join(out, `phone-${time}.png`) });
     await context.close();
   }
   ok("390 px: no sideways scroll or overflow with a long address, 44 px plates, a tap parts the fog");

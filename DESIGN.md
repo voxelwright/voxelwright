@@ -20,12 +20,22 @@
   A fixed top plate and its lip hide the lower skirt as a cap descends. A latched key rises back
   to rest while its own fitting stays lit. Show the dark fitting on every inactive tab, list
   row, switch and VU pinhole. Light stays in the fitting and on its immediate walls.
+- **The $1,000 test (#2305, owner, December 21, 2026).** Judge every surface by three questions: does
+  it look like a real, physical device, is it pleasant to use, and would someone who paid $1,000 for
+  it be happy unboxing it? A part that is already built is not finished because it exists. Hold it
+  beside the design renders and fix the part, in the kit, where it falls short.
+- **One light for every part (#2305, owner, December 21, 2026).** The blog, Studio and the game share
+  one light and one way of pressing. A part says how high it stands, how far it is pressed and how
+  hard its lamp is driven. The light makes the shadow and the glow from that: `hardware-light.css` for
+  CSS, `engine/page/hw-ui/wgsl/lighting.ts` for WebGPU. A part never paints a shadow of its own, and
+  `engine/test/hardware-light.mjs` fails one that does.
 - **Physical fittings (#1351, owner, December 11, 2026):** caps descend into fixed sockets and return
   to full height after release (disclosure triggers are the sole exception per `engine/kit/SPEC.md`
   and stay seated while their panel is open). Dark LED grooves and lenses remain visible at rest on
   every inactive tab, list row, finish switch, radial weapon bay, radio control, health segment,
   wanted star, N₂O crown segment, sidebar item, mobile nav tab and VU pinhole — zero LEDs appearing
-  out of nowhere. Light stays in the fitting and bounces softly off its immediate cavity walls.
+  out of nowhere. Anything that glows when it is on has its own dark lens when it is off, and a key
+  that never lights has no LED at all (#2305). Light stays in the fitting and bounces softly off its immediate cavity walls.
   Two-state switches (such as `Headlamps`, `Play All Animations`, and mobile `Desktop/Mobile` mode)
   use horizontal or vertical machined brushed-metal bat-handle toggles with recessed LED dots for
   consistency across consoles and the UI Kit workbench (`#1385`).
@@ -37,8 +47,10 @@
   bays — with Bay 3 pairing `3 Customize hardware` and `4 UI Kit` side-by-side — `S` on Escape
   Settings `Studio`, `Enter`/`Esc` on `Spray`/`Drive out` & `Send report`/`Cancel`, `ESC` on
   transition `Cancel`, `,`/`.` and `Q`/`N` and `↑`/`↓` on Quick Radio) — never as dangling side pills
-  or bare unboxed etches, and **always omitted on touch/mobile**. Inline text shortcuts render as
-  raised miniature 3D `<kbd>` keycaps.
+  or bare unboxed etches, and **always omitted on touch/mobile**. One action is one cap: the call to
+  action is its legend and the shortcut is etched in its top-left corner (`.vx-craft-corner`), never
+  a second small keycap beside or inside it, whatever an older design shows (#2305). A `<kbd>` cap is
+  only for a shortcut named in running text.
 - **Curated hardware banks over raw pickers & zero decorative clutter (owner, December 11, 2026):**
   prefer curated color-family keycap strips (`REC`, `RED`, `BLACK`, `GRAY`, `WHITE`, `BLUE`...) with
   named shades, a dedicated `FACTORY` stock reset key, and recessed finish-aware enamel paint chips

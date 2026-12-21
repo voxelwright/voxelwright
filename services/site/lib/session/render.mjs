@@ -76,6 +76,8 @@ function minutes(a, b) {
   if (m < 1) return null;
   return m < 90 ? `${m} min` : `${Math.round(m / 6) / 10} h`.replace(".0 h", " h");
 }
+/** A keycap that stays lit while what it names is on (static/ai-session.js works it). */
+const latch = (label, attr, on) => `<button type="button" class="vx-craft-key" ${attr} aria-pressed="${on}"><span class="vx-craft-cap"><span class="vx-craft-legend">${label}</span></span><i class="vx-craft-led"></i></button>`;
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 /** "Shell 4, Read 2, Web search" */
@@ -137,7 +139,7 @@ export function sessionHtml(session, opts) {
     switch (t.type) {
       case "reply": {
         const a = agents[t.by];
-        return `<div class="ais-turn ais-reply" id="${anchor(t)}">${modelBy(a, time + permalink(t, `Link to this reply from ${a.model}`))}<div class="ais-text ais-model-text">${md.render(t.text)}</div></div>`;
+        return `<div class="ais-turn ais-reply vx-craft-well" id="${anchor(t)}">${modelBy(a, time + permalink(t, `Link to this reply from ${a.model}`))}<div class="ais-text ais-model-text">${md.render(t.text)}</div></div>`;
       }
       case "activity":
         return `<details class="ais-turn ais-act" id="${anchor(t)}"><summary><span class="ais-act-n">${plural(t.tools.length, "tool call")}</span><span class="ais-act-list">${esc(toolCounts(t.tools))}</span></summary><ol class="ais-tools">${t.tools.map((x) => `<li><span class="ais-tool">${esc(x.tool)}</span><span class="ais-label">${esc(x.label ?? "")}</span></li>`).join("")}</ol></details>`;
@@ -146,7 +148,7 @@ export function sessionHtml(session, opts) {
         const status = t.status && t.status !== "completed" ? `<span class="ais-status">${esc(t.status)}</span>` : "";
         return (
           `<details class="ais-turn ais-sub" id="${anchor(t)}"><summary><span class="ais-sub-kind">Subagent on ${esc(a.model)}</span><span class="ais-sub-task">${esc(t.task)}</span>${status}<span class="ais-act-list">${t.tools?.length ? plural(t.tools.length, "tool call") : ""}</span></summary>` +
-          `<div class="ais-sub-body">${t.tools?.length ? `<p class="ais-sub-tools">${esc(toolCounts(t.tools))}</p>` : ""}${t.report ? `${modelBy(a, `<span class="ais-maker">reported back</span>`)}<div class="ais-text ais-model-text">${md.render(t.report)}</div>` : `<p class="ais-sub-tools">No report kept.</p>`}</div></details>`
+          `<div class="ais-sub-body vx-craft-well">${t.tools?.length ? `<p class="ais-sub-tools">${esc(toolCounts(t.tools))}</p>` : ""}${t.report ? `${modelBy(a, `<span class="ais-maker">reported back</span>`)}<div class="ais-text ais-model-text">${md.render(t.report)}</div>` : `<p class="ais-sub-tools">No report kept.</p>`}</div></details>`
         );
       }
       case "decision": {
@@ -157,7 +159,7 @@ export function sessionHtml(session, opts) {
             const opts = q.options
               .map((o) => {
                 const on = q.picked.includes(o.label);
-                return `<li${on ? ` class="ais-picked"` : ""}><span class="ais-opt">${esc(o.label)}${on ? `<span class="ais-chosen"> (chosen)</span>` : ""}</span>${o.description ? `<span class="ais-opt-d">${esc(o.description)}</span>` : ""}</li>`;
+                return `<li${on ? ` class="ais-picked"` : ""}><i class="vx-craft-led" aria-hidden="true"${on ? " data-on" : ""}></i><span class="ais-opt">${esc(o.label)}${on ? `<span class="ais-chosen"> (chosen)</span>` : ""}</span>${o.description ? `<span class="ais-opt-d">${esc(o.description)}</span>` : ""}</li>`;
               })
               .join("");
             const typed = q.text ? `<p class="ais-typed"><span>${esc(person)} wrote</span> ${esc(q.text)}</p>` : "";
@@ -166,7 +168,7 @@ export function sessionHtml(session, opts) {
             return `<div class="ais-q">${q.header ? `<p class="ais-q-head">${esc(q.header)}</p>` : ""}<p class="ais-q-text">${esc(q.question)}</p><ul class="ais-opts">${opts}</ul>${typed}${note}${none}</div>`;
           })
           .join("");
-        return `<div class="ais-turn ais-decision" id="${anchor(t)}">${modelBy(a, `<span class="ais-maker">asked, ${esc(person)} chose</span>${time}${permalink(t, "Link to this decision")}`)}${qs}</div>`;
+        return `<div class="ais-turn ais-decision vx-craft-well" id="${anchor(t)}">${modelBy(a, `<span class="ais-maker">asked, ${esc(person)} chose</span>${time}${permalink(t, "Link to this decision")}`)}${qs}</div>`;
       }
       case "event": {
         const text = t.event === "command" ? `${esc(session.people[0]?.name ?? "The person")} ran <code>${esc(t.text)}</code>` : esc(t.text ?? t.event);
@@ -206,11 +208,9 @@ export function sessionHtml(session, opts) {
     `<p class="ais-title" id="${id}-title"><span class="ais-kind">AI session</span> ${esc(title)}</p>` +
     `<p class="ais-who">${whoLine(session, stats)}.</p>` +
     `<p class="ais-facts">${esc(facts.join(", "))}${stats.start ? `, <time datetime="${esc(stats.start)}">${day(stats.start, tz)}</time>` : ""}.${opts.src ? ` <a class="ais-data" href="${esc(opts.src)}" type="application/json">Session data</a>` : ""}</p>` +
-    `<div class="ais-controls" hidden><button type="button" class="vx-toggle-button" data-ais-expand aria-pressed="false">Expand all</button><button type="button" class="vx-toggle-button" data-ais-tools aria-pressed="true">Tool activity</button></div>` +
+    `<div class="ais-controls" hidden>${latch("Expand all", "data-ais-expand", false)}${latch("Tool activity", "data-ais-tools", true)}</div>` +
     `</figcaption>` +
-    `<div class="vx-groove" role="separator"></div>` +
     `<ol class="ais-log">${items.join("")}</ol>` +
-    `<div class="vx-groove" role="separator"></div>` +
     `</figure>`
   );
 }

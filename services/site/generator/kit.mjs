@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, transform } from "esbuild";
 import { copyModules } from "voxelmorphism/browser";
+import { HARDWARE_CSS_FILES } from "voxelmorphism/hardware-css";
 
 const root = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
 
@@ -21,10 +22,16 @@ export const PARTS = {
   // reading
   prose: ["prose", "prose"], codeBlock: [null, "code-block"], figure: [null, "figure"], table: ["table", "table"],
   callout: ["callout", "callout"], badge: [null, "badge"],
-  item: [null, "item"], listGroup: ["list-group", "list-group"], emptyState: [null, "empty-state"],
+  item: [null, "item"], listGroup: ["list-group", "list-group"],
 };
-// Sheets every page needs whatever its parts: the instrument's fittings and its lit look.
-const SHEETS = ["fittings", "instrument", "instrument-library", "existing"];
+// Sheets every page needs whatever its parts: the instrument's fittings and its lit look, and the
+// hardware rack the blog's pages are built as (generator/rack.mjs).
+const SHEETS = ["fittings", "instrument", "instrument-library", "existing", "hardware-page", ...HARDWARE_CSS_FILES.filter((f) => f !== "hardware-gpu.css").map((f) => f.replace(".css", ""))];
+// What the rack's scripts use (static/rack.js, static/fittings.js): the build and its presets, the
+// bench and the switch sound. No stage and no renderer.
+const HARDWARE = `export { applyHardwareBuild, loadHardwareBuild, saveHardwareBuild, resolveHardwareBuild, HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from './kit/src/core/hardware-theme.js';
+export { benchShortcut, keyIsTaken, mountBench } from './kit/src/core/hardware-bench.js';
+export { sound, cue } from './kit/src/core/sound.js';`;
 
 export async function buildKit(out) {
   // The flag proof prepares this exact module's output before entering its no-fork sandbox.
@@ -48,9 +55,10 @@ export async function buildKit(out) {
       (line, file) => files.has(file) ? line : "");
     fs.writeFileSync(index, selected);
     fs.writeFileSync(path.join(work, "api.js"), "export { adopt, use, release, ready, live, refresh, getStage, fitInstrument, toast, LIGHTS, sound } from './kit/src/index.js';");
+    fs.writeFileSync(path.join(work, "hardware.js"), HARDWARE);
     await build({
       absWorkingDir: work,
-      entryPoints: { "kit/src/index": "api.js", "blocks/renderer": "blocks/renderer.js" },
+      entryPoints: { "kit/src/index": "api.js", "kit/src/hardware": "hardware.js", "blocks/renderer": "blocks/renderer.js" },
       outdir: out, bundle: true, splitting: true, format: "esm", target: "es2022",
       chunkNames: "kit/shared/[name]-[hash]", minify: true, legalComments: "none",
     });

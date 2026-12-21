@@ -1499,7 +1499,8 @@
     "services/site/lib/flags.mjs": "lines:^export function flagsOn|SITE_FLAGS",
     "services/site/lib/session/format.mjs": "lines:^export const (FORMAT|TURN_TYPES|EVENTS)",
     "services/site/site.config.mjs": "lines:base:|negotiateMarkdown:",
-    "services/site/generator/kit.mjs": "lines:^export const PARTS"
+    "services/site/generator/kit.mjs": "lines:^export const PARTS",
+    "services/site/generator/rack.mjs": "lines:^export (const|function)|hero(-phone)?\\.webp"
   },
   "guide/sound.md": {
     "engine/sound/workbench/public/app.js": "lines:^(primary|secondary|primaryGlow):|^function waveScope",

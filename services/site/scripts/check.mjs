@@ -198,13 +198,13 @@ export function shareProblems(route, html, site, out) {
   return problems;
 }
 
-/** Production builds must not mention a draft anywhere: pages, twins, llms.txt, feed, sitemap, tags, assets. */
+/** Production builds must not mention a draft anywhere: pages, twins, llms.txt, feed, sitemap, tags, the search index, assets. */
 function checkNoDrafts(out, { base }) {
   const { posts: all } = loadPosts(path.join(ROOT, "posts"), { includeDrafts: true });
   const drafts = all.filter((p) => p.draft);
   for (const d of drafts) if (fs.existsSync(path.join(out, postPath(base, d.slug)))) fail("production", `draft folder leaked: ${postPath(base, d.slug)}`);
   for (const file of walk(out)) {
-    if (!/\.(html|md|txt|xml)$/.test(file)) continue;
+    if (!/\.(html|md|txt|xml|json)$/.test(file)) continue;
     const text = fs.readFileSync(file, "utf8");
     for (const d of drafts) {
       if (text.includes(postPath(base, d.slug)) || text.includes(markdownTwin(postPath(base, d.slug), base))) fail("production", `${path.relative(out, file)} mentions draft "${d.slug}"`);

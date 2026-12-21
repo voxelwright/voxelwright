@@ -189,9 +189,9 @@ export function startFog(canvas, host) {
   addEventListener("pointermove", move, { passive: true });
   document.documentElement.addEventListener("pointerleave", leave);
   addEventListener("pointerdown", press, { passive: true });
-  document.addEventListener("vx-night", recolour);
-  const dark = matchMedia("(prefers-color-scheme: dark)");
-  dark.addEventListener("change", recolour);
+  // a finish put on turns the day (the script at the top of the body sets data-theme)
+  const finish = new MutationObserver(recolour);
+  finish.observe(document.documentElement, { attributeFilter: ["data-theme"] });
   frame = requestAnimationFrame(tick);
 
   return function stop() {
@@ -200,8 +200,7 @@ export function startFog(canvas, host) {
     removeEventListener("pointermove", move);
     document.documentElement.removeEventListener("pointerleave", leave);
     removeEventListener("pointerdown", press);
-    document.removeEventListener("vx-night", recolour);
-    dark.removeEventListener("change", recolour);
+    finish.disconnect();
     canvas.hidden = true;
     delete host.dataset.fog;
   };

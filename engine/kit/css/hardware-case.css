@@ -1,0 +1,116 @@
+/* ---------- The case ----------
+   What each enclosure is made of, for the parts bolted to it: its panels, wells, screws, etched words
+   and lines. hardware-craft.css has the bodies themselves (deck, plate, cheeks) and the keycaps'
+   mouldings; hardware-light.css has the light on them. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    --vx-craft-chassis: #0e1014;
+    --vx-craft-side: linear-gradient(90deg, #171a1f, #14171b);
+    --vx-craft-top: linear-gradient(180deg, #24272d, #1b1e23 55%, #17191e);
+    --vx-craft-panel: linear-gradient(180deg, #22262c, #1a1d22 62%, #181b20);
+    --vx-craft-tile: #252a31;
+    --vx-craft-well: #0f1115;
+    --vx-craft-well-line: #ffffff17;
+    --vx-craft-line: #ffffff17;
+    --vx-craft-quiet: #a9b1be;
+    --vx-craft-dim: #8b94a3;
+    --vx-craft-bolt: #3b414a;
+    --vx-craft-bolt-lo: #0c0e11;
+    --vx-craft-tint: #ffffff0d;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 34rem at 60% -8rem, #ffffff0a, transparent 70%);
+    --vx-craft-link: #7fd8ee;
+    --vx-craft-code: #0d0f12;
+    --vx-craft-cool-ink: #4be8ff;
+    --vx-craft-accent: #ff4f24;
+    --vx-craft-accent-ink: #ff7a55;
+  }
+  :scope[data-vx-enclosure="walnut-bronze"] {
+    --vx-craft-chassis: #15110d;
+    --vx-craft-side: linear-gradient(90deg, #241c16, #1e1712);
+    --vx-craft-top: linear-gradient(180deg, #3a2d23, #2b2119 55%, #231b15);
+    --vx-craft-panel: linear-gradient(180deg, #35291f, #281f18 62%, #241c15);
+    --vx-craft-tile: #3a2d22;
+    --vx-craft-well: #14100c;
+    --vx-craft-line: #f1d6a81f;
+    --vx-craft-well-line: #f1d6a81f;
+    --vx-craft-quiet: #cbb99f;
+    --vx-craft-dim: #a8957a;
+    --vx-craft-bolt: #a5834f;
+    --vx-craft-bolt-lo: #2a1f12;
+    --vx-craft-code: #110d0a;
+    --vx-craft-link: #f0c27b;
+  }
+  :scope[data-vx-enclosure="forged-carbon"] {
+    --vx-craft-chassis: #0b0c0e;
+    --vx-craft-side: linear-gradient(90deg, #16181b, #121416);
+    --vx-craft-top: repeating-linear-gradient(45deg, #ffffff06 0 2px, transparent 2px 4px), linear-gradient(180deg, #2a2d31, #1a1c1f);
+    --vx-craft-panel: repeating-linear-gradient(45deg, #ffffff05 0 2px, transparent 2px 4px), linear-gradient(180deg, #25282c, #181a1d);
+    --vx-craft-tile: #2a2d32;
+    --vx-craft-bolt: #828a91;
+  }
+  :scope[data-vx-enclosure="smoke-poly"] {
+    --vx-craft-chassis: #0d1118;
+    --vx-craft-side: linear-gradient(90deg, #182029, #131a22);
+    --vx-craft-top: linear-gradient(180deg, #2b3743d9, #18212bf2);
+    --vx-craft-panel: linear-gradient(180deg, #2c3947b8, #17202ae0);
+    --vx-craft-tile: #293543;
+    --vx-craft-well: #0b0f15;
+    --vx-craft-line: #aeccdf2b;
+    --vx-craft-well-line: #aeccdf2b;
+    --vx-craft-bolt: #8b98a5;
+  }
+  :scope[data-vx-enclosure="purple-poly"] {
+    --vx-craft-chassis: #120f1d;
+    --vx-craft-side: linear-gradient(90deg, #201936, #1a152b);
+    --vx-craft-top: linear-gradient(180deg, #493a70d9, #291f43f2 60%, #241b3b);
+    --vx-craft-panel: linear-gradient(180deg, #45356bb8, #241b3de6 70%);
+    --vx-craft-tile: #3c2f60;
+    --vx-craft-well: #0f0b19;
+    --vx-craft-line: #c4a5ff2e;
+    --vx-craft-well-line: #c4a5ff2e;
+    --vx-craft-quiet: #c3b9df;
+    --vx-craft-dim: #a59ac6;
+    --vx-craft-bolt: #a88f5e;
+    --vx-craft-bolt-lo: #241a35;
+    --vx-craft-tint: #c084fc1a;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 38rem at 60% -8rem, #a876ff2b, transparent 70%);
+    --vx-craft-code: #0d0a16;
+  }
+  :scope[data-vx-enclosure="jade-poly"] {
+    --vx-craft-chassis: #0c1615;
+    --vx-craft-side: linear-gradient(90deg, #14292a, #112120);
+    --vx-craft-top: linear-gradient(180deg, #2a625cd9, #173a37f2 60%, #143230);
+    --vx-craft-panel: linear-gradient(180deg, #265a55b8, #132c2ae6 70%);
+    --vx-craft-tile: #1f4a46;
+    --vx-craft-well: #091211;
+    --vx-craft-line: #71e2cd2e;
+    --vx-craft-well-line: #71e2cd2e;
+    --vx-craft-quiet: #abd3cd;
+    --vx-craft-dim: #86b5af;
+    --vx-craft-bolt: #a88f5e;
+    --vx-craft-bolt-lo: #10211f;
+    --vx-craft-tint: #5eead41a;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 38rem at 60% -8rem, #4be8c824, transparent 70%);
+    --vx-craft-code: #081110;
+  }
+  :scope[data-vx-enclosure="glazed-ceramic"] {
+    --vx-craft-chassis: #e2dfd6;
+    --vx-craft-side: linear-gradient(90deg, #f3f1ea, #eae7de);
+    --vx-craft-top: linear-gradient(180deg, #faf9f4, #edeae1);
+    --vx-craft-panel: linear-gradient(180deg, #f7f5ee, #edeae2 70%, #ebe8df);
+    --vx-craft-tile: #fbfaf5;
+    --vx-craft-well: #dad7cd;
+    --vx-craft-well-line: #1e202426;
+    --vx-craft-line: #1e202421;
+    --vx-craft-quiet: #4b515b;
+    --vx-craft-dim: #5d636d;
+    --vx-craft-bolt: #8d8a80;
+    --vx-craft-bolt-lo: #57544c;
+    --vx-craft-tint: #1d20250f;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 34rem at 60% -8rem, #ffffff80, transparent 70%);
+    --vx-craft-link: #1d4fb4;
+    --vx-craft-accent-ink: #b0330d;
+    --vx-craft-cool-ink: #0b6f85;
+    --vx-craft-code: #17191d;
+  }
+}

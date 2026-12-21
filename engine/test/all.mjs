@@ -242,6 +242,7 @@ let checks = [
   ['ui-gates', 'node', ['../games/voxels-world/test/ui-gates.mjs'], false, here, { noCore: true }],
   ['bayos', 'node', ['../games/voxels-world/test/bayos.mjs'], false, here, { noCore: true }],
   ['hardware-craft', 'node', ['test/hardware-craft.mjs'], false, here, { noCore: true }],
+  ['hardware-light', 'node', ['test/hardware-light.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
   ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],

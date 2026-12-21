@@ -1,0 +1,55 @@
+/* ---------- The window ----------
+   A picture under glass, set in a chassis between two walnut cheeks. The glass is dark in every
+   finish, so what stands on it keeps the dark finishes' inks.
+
+     <section class="vx-craft-cheeks"><div class="vx-craft-window"><picture>…</picture> words </div></section> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-cheeks {
+    --vx-depth: 12px;
+    position: relative;
+    box-sizing: border-box;
+    padding: 21px 45px;
+    background: linear-gradient(#2c3037, #1f2227 22%, #191b20);
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-cheeks::before, .vx-craft-cheeks::after {
+    --vx-depth: 8px;
+    content: "";
+    position: absolute;
+    inset-block: -4px;
+    inline-size: 27px;
+    border-radius: 4px;
+    /* the turned edge, two figures of grain, the board */
+    background:
+      linear-gradient(90deg, #ffdcb82e, transparent 9% 70%, #0000006b),
+      linear-gradient(#ffe2c226, transparent 3% 95%, #00000080),
+      repeating-linear-gradient(91.2deg, #2a130a52 0 1px, transparent 1px 4px, #c5804f1f 4px 5px, transparent 5px 9px),
+      repeating-linear-gradient(88.9deg, transparent 0 6px, #30160b47 6px 7px, transparent 7px 13px),
+      linear-gradient(177deg, #7e4c2e, #5f3620 28%, #744427 52%, #54301c 77%, #683c24);
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-cheeks::before { inset-inline-start: 0; }
+  .vx-craft-cheeks::after { inset-inline-end: 0; }
+  .vx-craft-window {
+    --vx-depth: 9px;
+    --vx-craft-ink: #f4f3ef;
+    --vx-craft-quiet: #c9d2dc;
+    --vx-craft-accent-ink: #ff7a55;
+    --vx-craft-cool-ink: #67dcf2;
+    --vx-focus: #f4f3ef;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #0a0d12;
+    color: var(--vx-craft-ink);
+    outline: 5px solid #0c0d10;
+  }
+  /* the bezel's shade falls on the picture, and the picture darkens toward the words at its foot */
+  .vx-craft-window::after { content: ""; position: absolute; z-index: 1; inset: 0; border-radius: inherit; box-shadow: var(--vx-sunk); pointer-events: none; }
+  .vx-craft-window:has(> picture, > img)::before { content: ""; position: absolute; z-index: 1; inset: 30% 0 0; background: linear-gradient(transparent, #060a0fb8 58%, #060a0fe6); pointer-events: none; }
+  @media (forced-colors: active) {
+    .vx-craft-window { border: 1px solid CanvasText; }
+    .vx-craft-cheeks::before, .vx-craft-cheeks::after { forced-color-adjust: none; }
+  }
+}

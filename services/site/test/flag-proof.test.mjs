@@ -12,7 +12,8 @@ const macOS = process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-e
 let repo; // the trusted checkout: a scratch clone, with the working copy's proof and build code
 let n = 0;
 
-const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+// no upkeep in the background: it rewrites .git while a test copies it
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 before(() => {
   repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "flag-proof-test-")));

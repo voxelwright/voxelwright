@@ -1,4 +1,4 @@
-/* Made by tools/css.mjs from css/_kit.css and the 71 files beside it. Do not edit: edit those, and run it again. */
+/* Made by tools/css.mjs from css/_kit.css and the 84 files beside it. Do not edit: edit those, and run it again. */
 
 /* Voxelmorphism. Everything here works with no script: it is the plain version.
    Where the script runs, each element gets data-vx-live and its painted faces step aside
@@ -2783,9 +2783,130 @@ p > span.vx-figure:only-child { display: grid; }
   .vx-floating > .vx-field-label { transition: none; }
 }
 
+/* ==== css/hardware-case.css ==== */
+
+/* ---------- The case ----------
+   What each enclosure is made of, for the parts bolted to it: its panels, wells, screws, etched words
+   and lines. hardware-craft.css has the bodies themselves (deck, plate, cheeks) and the keycaps'
+   mouldings; hardware-light.css has the light on them. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    --vx-craft-chassis: #0e1014;
+    --vx-craft-side: linear-gradient(90deg, #171a1f, #14171b);
+    --vx-craft-top: linear-gradient(180deg, #24272d, #1b1e23 55%, #17191e);
+    --vx-craft-panel: linear-gradient(180deg, #22262c, #1a1d22 62%, #181b20);
+    --vx-craft-tile: #252a31;
+    --vx-craft-well: #0f1115;
+    --vx-craft-well-line: #ffffff17;
+    --vx-craft-line: #ffffff17;
+    --vx-craft-quiet: #a9b1be;
+    --vx-craft-dim: #8b94a3;
+    --vx-craft-bolt: #3b414a;
+    --vx-craft-bolt-lo: #0c0e11;
+    --vx-craft-tint: #ffffff0d;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 34rem at 60% -8rem, #ffffff0a, transparent 70%);
+    --vx-craft-link: #7fd8ee;
+    --vx-craft-code: #0d0f12;
+    --vx-craft-cool-ink: #4be8ff;
+    --vx-craft-accent: #ff4f24;
+    --vx-craft-accent-ink: #ff7a55;
+  }
+  :scope[data-vx-enclosure="walnut-bronze"] {
+    --vx-craft-chassis: #15110d;
+    --vx-craft-side: linear-gradient(90deg, #241c16, #1e1712);
+    --vx-craft-top: linear-gradient(180deg, #3a2d23, #2b2119 55%, #231b15);
+    --vx-craft-panel: linear-gradient(180deg, #35291f, #281f18 62%, #241c15);
+    --vx-craft-tile: #3a2d22;
+    --vx-craft-well: #14100c;
+    --vx-craft-line: #f1d6a81f;
+    --vx-craft-well-line: #f1d6a81f;
+    --vx-craft-quiet: #cbb99f;
+    --vx-craft-dim: #a8957a;
+    --vx-craft-bolt: #a5834f;
+    --vx-craft-bolt-lo: #2a1f12;
+    --vx-craft-code: #110d0a;
+    --vx-craft-link: #f0c27b;
+  }
+  :scope[data-vx-enclosure="forged-carbon"] {
+    --vx-craft-chassis: #0b0c0e;
+    --vx-craft-side: linear-gradient(90deg, #16181b, #121416);
+    --vx-craft-top: repeating-linear-gradient(45deg, #ffffff06 0 2px, transparent 2px 4px), linear-gradient(180deg, #2a2d31, #1a1c1f);
+    --vx-craft-panel: repeating-linear-gradient(45deg, #ffffff05 0 2px, transparent 2px 4px), linear-gradient(180deg, #25282c, #181a1d);
+    --vx-craft-tile: #2a2d32;
+    --vx-craft-bolt: #828a91;
+  }
+  :scope[data-vx-enclosure="smoke-poly"] {
+    --vx-craft-chassis: #0d1118;
+    --vx-craft-side: linear-gradient(90deg, #182029, #131a22);
+    --vx-craft-top: linear-gradient(180deg, #2b3743d9, #18212bf2);
+    --vx-craft-panel: linear-gradient(180deg, #2c3947b8, #17202ae0);
+    --vx-craft-tile: #293543;
+    --vx-craft-well: #0b0f15;
+    --vx-craft-line: #aeccdf2b;
+    --vx-craft-well-line: #aeccdf2b;
+    --vx-craft-bolt: #8b98a5;
+  }
+  :scope[data-vx-enclosure="purple-poly"] {
+    --vx-craft-chassis: #120f1d;
+    --vx-craft-side: linear-gradient(90deg, #201936, #1a152b);
+    --vx-craft-top: linear-gradient(180deg, #493a70d9, #291f43f2 60%, #241b3b);
+    --vx-craft-panel: linear-gradient(180deg, #45356bb8, #241b3de6 70%);
+    --vx-craft-tile: #3c2f60;
+    --vx-craft-well: #0f0b19;
+    --vx-craft-line: #c4a5ff2e;
+    --vx-craft-well-line: #c4a5ff2e;
+    --vx-craft-quiet: #c3b9df;
+    --vx-craft-dim: #a59ac6;
+    --vx-craft-bolt: #a88f5e;
+    --vx-craft-bolt-lo: #241a35;
+    --vx-craft-tint: #c084fc1a;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 38rem at 60% -8rem, #a876ff2b, transparent 70%);
+    --vx-craft-code: #0d0a16;
+  }
+  :scope[data-vx-enclosure="jade-poly"] {
+    --vx-craft-chassis: #0c1615;
+    --vx-craft-side: linear-gradient(90deg, #14292a, #112120);
+    --vx-craft-top: linear-gradient(180deg, #2a625cd9, #173a37f2 60%, #143230);
+    --vx-craft-panel: linear-gradient(180deg, #265a55b8, #132c2ae6 70%);
+    --vx-craft-tile: #1f4a46;
+    --vx-craft-well: #091211;
+    --vx-craft-line: #71e2cd2e;
+    --vx-craft-well-line: #71e2cd2e;
+    --vx-craft-quiet: #abd3cd;
+    --vx-craft-dim: #86b5af;
+    --vx-craft-bolt: #a88f5e;
+    --vx-craft-bolt-lo: #10211f;
+    --vx-craft-tint: #5eead41a;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 38rem at 60% -8rem, #4be8c824, transparent 70%);
+    --vx-craft-code: #081110;
+  }
+  :scope[data-vx-enclosure="glazed-ceramic"] {
+    --vx-craft-chassis: #e2dfd6;
+    --vx-craft-side: linear-gradient(90deg, #f3f1ea, #eae7de);
+    --vx-craft-top: linear-gradient(180deg, #faf9f4, #edeae1);
+    --vx-craft-panel: linear-gradient(180deg, #f7f5ee, #edeae2 70%, #ebe8df);
+    --vx-craft-tile: #fbfaf5;
+    --vx-craft-well: #dad7cd;
+    --vx-craft-well-line: #1e202426;
+    --vx-craft-line: #1e202421;
+    --vx-craft-quiet: #4b515b;
+    --vx-craft-dim: #5d636d;
+    --vx-craft-bolt: #8d8a80;
+    --vx-craft-bolt-lo: #57544c;
+    --vx-craft-tint: #1d20250f;
+    --vx-craft-wash: radial-gradient(ellipse 90rem 34rem at 60% -8rem, #ffffff80, transparent 70%);
+    --vx-craft-link: #1d4fb4;
+    --vx-craft-accent-ink: #b0330d;
+    --vx-craft-cool-ink: #0b6f85;
+    --vx-craft-code: #17191d;
+  }
+}
+
 /* ==== css/hardware-craft.css ==== */
 
-/* UI v1 studio hardware. These tokens and painted parts belong to opted-in surfaces. */
+/* UI v1 studio hardware: what a build is made of (hardware-theme.js), its body, and the controls that
+   turn, slide and scroll. Each other part has its own sheet beside this one (hardware-key.css and so
+   on); hardware-light.css is the light they all stand in. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   :scope {
     --vx-craft-font: system-ui, sans-serif;
@@ -2965,8 +3086,9 @@ p > span.vx-figure:only-child { display: grid; }
     outline: 1px dashed var(--vx-craft-stitch);
     outline-offset: -7px;
     border-radius: 10px;
-    background: var(--vx-craft-mat-fiber), var(--vx-craft-mat-base);
-    box-shadow: inset 0 0 24px #0003, 0 12px 24px #0005;
+    background: var(--vx-craft-spill, none), var(--vx-craft-mat-fiber), var(--vx-craft-mat-base);
+    --vx-depth: 3px;
+    box-shadow: var(--vx-raised);
   }
   .vx-craft-deck {
     position: relative;
@@ -2974,7 +3096,8 @@ p > span.vx-figure:only-child { display: grid; }
     padding: 6px var(--vx-craft-rail);
     border-radius: 7px;
     background: var(--vx-craft-case);
-    box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -2px #0007, 0 4px 11px #0009;
+    --vx-depth: 6px;
+    box-shadow: var(--vx-raised);
   }
   /* The spectrum diffuser sits inside the perimeter and stays visible with the lamps off. */
   .vx-craft-deck::before {
@@ -2991,195 +3114,17 @@ p > span.vx-figure:only-child { display: grid; }
     mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0);
   }
   :scope[data-vx-enclosure="smoke-poly"] .vx-craft-mat:has(.vx-craft-deck) {
-    box-shadow: inset 0 0 24px #0003, inset 16px 0 35px -27px var(--vx-craft-light),
-      inset -16px 0 35px -27px var(--vx-craft-secondary), 0 12px 24px #0005;
+    /* the case's light, spilt on the mat either side */
+    --vx-craft-spill: linear-gradient(90deg, color-mix(in srgb, var(--vx-craft-light) 34%, transparent), transparent 30px),
+      linear-gradient(-90deg, color-mix(in srgb, var(--vx-craft-secondary) 34%, transparent), transparent 30px);
   }
   .vx-craft-plate {
     position: relative;
     color: var(--vx-craft-ink);
     background: var(--vx-craft-plate);
     border-radius: 4px;
-    box-shadow: inset 0 1px #0007, inset 0 -1px var(--vx-craft-bevel);
-  }
-  .vx-craft-display {
-    color: #f2f3f4;
-    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
-    box-shadow: inset 0 2px 4px #000c, 0 1px var(--vx-craft-bevel);
-    border-radius: 3px;
-  }
-
-  /* Key seat, cap assembly and fixed lip. Only press travel moves the cap. */
-  .vx-craft-key {
-    appearance: none;
-    position: relative;
-    isolation: isolate;
-    display: inline-grid;
-    grid-template-rows: 1fr;
-    place-items: stretch;
-    box-sizing: border-box;
-    min-block-size: 38px;
-    padding: 2px 3px calc(4px + var(--vx-craft-rise));
-    border: 0;
-    border-radius: 4px;
-    background: #101116;
-    box-shadow: inset 0 2px 4px #000e, 0 1px var(--vx-craft-bevel);
-    font: 600 .8rem/1.15 var(--vx-font, system-ui);
-    cursor: pointer;
-  }
-  .vx-craft-key::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0;
-    height: 4px;
-    border-radius: 0 0 4px 4px;
-    background: linear-gradient(#17181b, #111216 55%, #2a2b30);
-    pointer-events: none;
-  }
-  .vx-craft-cap {
-    position: relative;
-    isolation: isolate;
-    display: grid;
-    place-items: center;
-    padding: 5px 8px;
-    border-radius: 3px;
-    background: var(--vx-craft-cap);
-    color: var(--vx-craft-cap-ink);
-    box-shadow: inset 0 1px 1px #fff5, inset 2px 0 2px #fff1, inset -2px -3px 3px #0004,
-      0 var(--vx-craft-rise) var(--vx-craft-skirt), 0 3px 5px #0008;
-    transition: transform 125ms cubic-bezier(.2,.85,.32,1.2);
-  }
-  .vx-craft-key:active:not(:disabled) > .vx-craft-cap {
-    transform: translateY(var(--vx-craft-rise));
-    transition-duration: 40ms;
-  }
-  .vx-craft-key[data-vx-kind="main"] > .vx-craft-cap {
-    background: var(--vx-craft-primary);
-    color: var(--vx-craft-primary-ink);
-  }
-  .vx-craft-key:disabled { opacity: .66; cursor: default; }
-  .vx-craft-key[aria-selected="true"],
-  .vx-craft-key[aria-pressed="true"],
-  .vx-craft-row[aria-current="true"],
-  .vx-craft-row[aria-selected="true"] {
-    box-shadow: inset 0 2px 4px #000d,
-      inset 0 -1px color-mix(in srgb, var(--vx-craft-light) var(--vx-craft-bounce), #1b1b1f),
-      0 1px color-mix(in srgb, var(--vx-craft-light) var(--vx-craft-bounce), var(--vx-craft-bevel));
-  }
-  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) .vx-craft-legend {
-    text-decoration: underline solid currentColor 2px;
-    text-underline-offset: .16em;
-  }
-  .vx-craft-row:is([aria-selected="true"], [aria-current="true"])::after {
-    content: "";
-    position: absolute;
-    inset: 5px auto 5px 9px;
-    inline-size: 2px;
-    background: currentColor;
-    pointer-events: none;
-  }
-  .vx-craft-key > .vx-craft-led {
-    position: absolute;
-    z-index: 1;
-    inset: auto 14% 1px;
-    block-size: 3px;
-  }
-  .vx-craft-tabs {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    gap: 3px;
-    --vx-craft-tab-count: 1;
-  }
-  .vx-craft-tabs .vx-craft-cap { padding-inline: 3px; }
-
-  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-cap {
-    background-image: var(--vx-cap-ridge, none), var(--vx-cap-inlay, none), var(--vx-craft-cap);
-    background-size: calc(100% * var(--vx-craft-tab-count)) 100%, calc(100% * var(--vx-craft-tab-count)) 94%, 100% 100%;
-    background-position-x: var(--vx-craft-tab-position, 0%);
-    background-repeat: no-repeat;
-  }
-  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n+2) {
-    --vx-craft-cap: linear-gradient(#ead2ad, #cbb18b);
-  }
-  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n) {
-    --vx-craft-cap: linear-gradient(#e49877, #bd7355);
-  }
-  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::before,
-  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap::before,
-  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 12% 27%;
-    border: 1px solid #080b11ad;
-    border-radius: 2px;
-    background: linear-gradient(90deg, #11161e 0 27%, #343941 28% 72%, #171d23 73%);
-    box-shadow: 0 1px 2px #000a;
-  }
-  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-legend {
-    color: #fff;
-    background: var(--vx-craft-clear-legend-bed);
-    border-radius: 2px;
-    padding: 0 2px;
-  }
-  /* Both emitter positions end well before the legend's centreline. */
-  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::after {
-    content: "";
-    pointer-events: none;
-    position: absolute;
-    inset: 0 8% auto;
-    block-size: 23%;
-    opacity: var(--vx-craft-key-power, 0);
-    background: radial-gradient(ellipse at 30% 12%, var(--vx-craft-light), transparent 63%);
-  }
-  :scope[data-vx-keycap-material="clear-poly"] [data-vx-emitter="south"] .vx-craft-cap::after {
-    inset-block: auto 0;
-    background: radial-gradient(ellipse at 70% 88%, var(--vx-craft-secondary), transparent 63%);
-  }
-  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap::before,
-  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap::before {
-    opacity: .35;
-    filter: blur(.65px);
-  }
-  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap,
-  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap {
-    box-shadow: inset 0 1px #fff6, inset 0 -5px 11px -4px color-mix(in srgb, var(--vx-craft-light) calc(var(--vx-craft-key-power, 0) * 75%), transparent),
-      0 var(--vx-craft-rise) var(--vx-craft-skirt);
-  }
-  :scope[data-vx-keycap-material="frosted-purple"] [data-vx-kind="alt"] {
-    --vx-craft-cap: linear-gradient(#247685, #205869);
-  }
-  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key[aria-selected="true"] .vx-craft-legend {
-    color: color-mix(in srgb, var(--vx-craft-light) 44%, white);
-  }
-  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], :active:not(:disabled)) {
-    --vx-craft-key-power: var(--vx-craft-power);
-  }
-
-  /* One unpowered fitting. Its emitter is inside the recess. */
-  .vx-craft-led {
-    position: relative;
-    display: block;
-    overflow: hidden;
-    border-radius: 2px;
-    background: linear-gradient(#0c0d11, #272b31 56%, #191c21);
-    box-shadow: inset 0 1px 1px #000c, 0 1px var(--vx-craft-bevel);
-    pointer-events: none;
-  }
-  .vx-craft-led::after {
-    content: "";
-    position: absolute;
-    inset: 1px;
-    border-radius: inherit;
-    background: linear-gradient(90deg, var(--vx-craft-light), var(--vx-craft-secondary));
-    box-shadow: inset 0 0 2px #fff7, 0 0 2px var(--vx-craft-light);
-    opacity: 0;
-  }
-  .vx-craft-led[data-on]::after,
-  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) > .vx-craft-led::after,
-  .vx-craft-row:is([aria-selected="true"], [aria-current="true"]) > .vx-craft-led::after,
-  .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led::after {
-    opacity: var(--vx-craft-power);
+    --vx-depth: 2px;
+    box-shadow: var(--vx-sunk);
   }
   .vx-craft-row {
     position: relative;
@@ -3194,6 +3139,926 @@ p > span.vx-figure:only-child { display: grid; }
     inset: 3px auto 3px 3px;
     inline-size: 4px;
   }
+  .vx-craft-row:is([aria-selected="true"], [aria-current="true"])::after {
+    content: "";
+    position: absolute;
+    inset: 5px auto 5px 9px;
+    inline-size: 2px;
+    background: currentColor;
+    pointer-events: none;
+  }
+  .vx-craft-row:is([aria-current="true"], [aria-selected="true"]) {
+    --vx-depth: 4px;
+    box-shadow: var(--vx-sunk);
+    /* the lamp, caught by the row's lower lip */
+    border-block-end-color: color-mix(in srgb, var(--vx-craft-light) var(--vx-craft-bounce), var(--vx-craft-bevel));
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .vx-craft-deck { background-color: #14151a; }
+    :scope:is([data-vx-enclosure="smoke-poly"], [data-vx-enclosure="jade-poly"], [data-vx-enclosure="purple-poly"]) .vx-craft-plate {
+      background: linear-gradient(var(--vx-craft-resin-hi), var(--vx-craft-resin-lo)), #13151a;
+    }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-row { border: 1px solid ButtonText; }
+  }
+}
+[data-vx-instrument] { isolation: isolate; position: relative; }
+canvas.vx-instrument-gpu { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+canvas.vx-instrument-gpu[hidden] { display: none; }
+
+/* ==== css/hardware-dial.css ==== */
+
+/* ---------- Dials ----------
+   A turned metal knob in a well with its ticks engraved round it. The native range above it keeps the
+   drag, the keys and the focus (bindHardwareRange sets --vx-craft-position, 0 to 1).
+
+     .vx-craft-range.vx-craft-dial    the control: a range, .vx-craft-dial-face, .vx-craft-dial-well > .vx-craft-knob
+     .vx-craft-knob-mount             a small knob on a header, turned by the page */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-dial {
+    justify-items: center;
+    min-inline-size: 54px;
+    --vx-craft-thumb: 14px;
+  }
+  .vx-craft-dial > input { cursor: ns-resize; touch-action: none; }
+
+  .vx-craft-dial-face {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    inline-size: 52px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
+    /* Leave the turned face and its witness line clear of the ticks. */
+    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
+      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    mask-composite: intersect;
+  }
+  .vx-craft-dial-well {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    inline-size: 42px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #14161b;
+    --vx-depth: 6px;
+    box-shadow: var(--vx-sunk);
+    pointer-events: none;
+  }
+  .vx-craft-knob {
+    display: block;
+    position: relative;
+    inline-size: 34px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
+    background:
+      repeating-radial-gradient(circle, #0000 0 1px, #0002 1px 1.5px) center / 100% 100%,
+      conic-gradient(from -40deg, #fff0, #fff9, #0006, #fff3, #0005, #fff0),
+      var(--vx-craft-metal);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-knob::after {
+    content: "";
+    position: absolute;
+    inset: 3px calc(50% - 1px) auto;
+    block-size: 6px;
+    border-radius: 1px;
+    background: #14161b;
+    --vx-depth: 1px;
+    box-shadow: var(--vx-sunk);
+  }
+
+  .vx-craft-knob-mount { position: relative; display: grid; place-items: center; inline-size: 44px; block-size: 38px; }
+  .vx-craft-knob-mount > .vx-craft-dial-face { position: absolute; inline-size: 46px; }
+  .vx-craft-knob-mount > .vx-craft-knob { inline-size: 31px; transition: rotate 220ms cubic-bezier(.3, .8, .3, 1); }
+
+  .vx-craft-dial:has(input:focus-visible) .vx-craft-dial-well { outline: 2px solid var(--vx-craft-ink); outline-offset: 1px; }
+  @media (prefers-reduced-motion: reduce) { .vx-craft-knob-mount > .vx-craft-knob { transition: none; } }
+  @media (forced-colors: active) {
+    .vx-craft-dial-well { border: 1px solid ButtonText; }
+    .vx-craft-knob { forced-color-adjust: none; }
+  }
+}
+
+/* ==== css/hardware-display.css ==== */
+
+/* ---------- Displays and apertures ----------
+   Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-display {
+    color: #f2f3f4;
+    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+    border-radius: 3px;
+  }
+
+  /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
+  .vx-craft-aperture {
+    --vx: 2px;
+    /* The frame is dark in every build, so its focus ring stays light on ceramic too. */
+    --vx-focus: #f5f0e8;
+    grid-template-columns: minmax(0, 1fr) 18px;
+    gap: 5px;
+    padding: 4px;
+    direction: ltr;
+    background: #17181b;
+    border-radius: 4px;
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-aperture .vx-scroll-well { position: relative; overflow: hidden; }
+  .vx-craft-aperture .vx-scroll-view { padding: 4px 2px; }
+  .vx-craft-aperture .vx-scroll-well::before,
+  .vx-craft-aperture .vx-scroll-well::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: 6px;
+    background: linear-gradient(#111216 0 2px, #0b0c0e9c 3px, transparent);
+    pointer-events: none;
+  }
+  .vx-craft-aperture .vx-scroll-well::after { inset-block: auto 0; rotate: 180deg; }
+  .vx-craft-aperture[data-vx-on] .vx-scroll-bar { visibility: visible; }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live]) {
+    background:
+      linear-gradient(90deg, transparent 0 38%, #0a0c10 39% 61%, transparent 62%),
+      repeating-linear-gradient(#a6a3a773 0 1px, transparent 1px 12px) center / 100% 100%,
+      #25272d;
+    border-radius: 2px;
+    --vx-depth: 3px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live])::after {
+    inset-inline: 2px;
+    border-radius: 2px;
+    clip-path: polygon(2px 0, calc(100% - 2px) 0, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 0 calc(100% - 2px), 0 2px);
+    background: repeating-linear-gradient(#0003 0 1px, #fff4 1px 2px, transparent 2px 4px), var(--vx-craft-carriage);
+    box-shadow: var(--vx-seated);
+  }
+
+  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) { outline: 2px solid var(--vx-focus); outline-offset: 1px; }
+  @media (forced-colors: active) { .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
+}
+
+/* ==== css/hardware-gpu.css ==== */
+
+/* WebGPU hardware UI (#1360). The CSS hardware in hardware-craft.css and hardware-v2.css is the whole look with no
+   script, for crawlers, first paint and any browser without WebGPU. Where the engine's hardware pass draws a root
+   (engine/page/hw-ui/), its adapter sets data-vx-gpu="1" on that root and the painted chrome below steps aside for
+   the GPU's cavities, keycaps, LEDs and glass. Only fills, borders, shadows and backdrop blur go: legends, inputs,
+   focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
+   prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
+   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
+@scope ([data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
+  :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
+  :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-hw-key > .led, .paint-key, .vx-key-socket, .vx-key-bank:not([data-vx-hw="none"]),
+      .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
+      .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
+      .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
+      .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* ==== css/hardware-key.css ==== */
+
+/* ---------- The keycap ----------
+   A sculpted cap in a bore. The body is a truncated pyramid: its four faces are the cap's border,
+   mitred where a real cap's are, and the light (hardware-light.css) shades them whatever the cap is
+   moulded in. The top is a shallow dish, so it is brightest at the far side from the lamp. A press
+   sinks the cap behind the bore's lower lip. One key, one cap: a shortcut is etched in the cap's top
+   left corner (.vx-craft-corner), never a second key beside it.
+
+     <button class="vx-craft-key" data-vx-kind="main">
+       <span class="vx-craft-cap"><span class="vx-craft-corner">P</span><span class="vx-craft-legend">Play now</span></span>
+       <i class="vx-craft-led"></i>       a lamp for a key that stays chosen: dark in its slot until it is
+     </button> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-key {
+    --vx-depth: 5px;
+    --vx-press: 0;
+    --_facet: var(--vx-craft-facet, 5px);
+    appearance: none;
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+    grid-template-rows: 1fr;
+    place-items: stretch;
+    box-sizing: border-box;
+    min-block-size: 38px;
+    padding: 3px;
+    border: 0;
+    border-radius: calc(var(--_facet) + 4px);
+    background: var(--vx-light-seam);
+    box-shadow: var(--vx-bore);
+    font: 600 .8rem/1.15 var(--vx-font, system-ui);
+    text-decoration: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .vx-craft-key:active:not(:disabled, [aria-disabled="true"]) { --vx-press: 1; }
+  .vx-craft-cap {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    padding: 2px 3px;
+    border: solid;
+    border-width: calc(var(--_facet) * .6) var(--_facet) calc(var(--_facet) * 1.5);
+    border-color: var(--vx-face);
+    border-radius: calc(var(--_facet) + 1px);
+    background: var(--vx-craft-cap) border-box border-box;
+    color: var(--vx-craft-cap-ink);
+    box-shadow: var(--vx-seated);
+    translate: 0 calc(var(--vx-press) * var(--vx-craft-rise));
+    /* the part of the cap that has gone under the lip */
+    clip-path: inset(-3px -3px calc(var(--vx-press) * (var(--vx-craft-rise) - 2px) - 3px * (1 - var(--vx-press))));
+    filter: brightness(calc(1 - var(--vx-press) * .12));
+    transition: translate 125ms cubic-bezier(.2,.85,.32,1.2), clip-path 125ms cubic-bezier(.2,.85,.32,1.2), filter 125ms;
+  }
+  .vx-craft-key:active > .vx-craft-cap { transition-duration: 40ms; }
+  /* the dish */
+  .vx-craft-cap::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -1px;
+    border-radius: calc(var(--_facet) * .7);
+    background: var(--_stem, none) center / 46% 76% no-repeat, radial-gradient(ellipse 85% 100% at 78% 88%, var(--_dish, #ffffff26), transparent 72%), linear-gradient(var(--_top, #ffffff0d) 0 0);
+    border: 1px solid;
+    border-color: var(--_rim, #ffffff38 #ffffff2e #ffffff2e #ffffff24);
+    pointer-events: none;
+  }
+  .vx-craft-legend { position: relative; }
+  .vx-craft-corner {
+    position: absolute;
+    inset: 3px auto auto 5px;
+    font: 500 .625rem/1 var(--vx-mono, ui-monospace, monospace);
+    opacity: .68;
+    pointer-events: none;
+  }
+  /* the legend keeps clear of what is etched above it */
+  .vx-craft-cap:has(> .vx-craft-corner) { padding: 9px 14px 2px; }
+
+  .vx-craft-key[data-vx-kind="main"] > .vx-craft-cap {
+    background: var(--vx-craft-primary) border-box border-box;
+    color: var(--vx-craft-primary-ink);
+  }
+  /* a cap moulded in a colour of its own */
+  .vx-craft-key[data-cap] {
+    --vx-craft-cap: linear-gradient(color-mix(in srgb, var(--cap) 88%, #fff), var(--cap) 55%, color-mix(in srgb, var(--cap) 82%, #000));
+    --vx-craft-cap-ink: #fff;
+  }
+  .vx-craft-key:is(:disabled, [aria-disabled="true"]) { cursor: default; }
+  .vx-craft-key:is(:disabled, [aria-disabled="true"]) > .vx-craft-cap { opacity: .5; }
+  @media (hover: hover) and (pointer: fine) {
+    .vx-craft-key:hover:not(:disabled, [aria-disabled="true"], :active) > .vx-craft-cap { filter: brightness(1.16); }
+  }
+
+  /* chosen: the lamp says so. With the lamps off the legend is underlined instead. */
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], [aria-current="true"]) .vx-craft-legend {
+    text-decoration: underline solid 2px;
+    text-decoration-color: color-mix(in srgb, currentColor clamp(0%, 100% - var(--vx-craft-power) * 1000%, 100%), transparent);
+    text-underline-offset: .16em;
+  }
+  .vx-craft-key:has(> .vx-craft-led) { padding-block-end: 9px; }
+  .vx-craft-key > .vx-craft-led { position: absolute; z-index: 1; inset: auto 16% 3px; block-size: 3px; }
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], :active:not(:disabled)) { --vx-craft-key-power: var(--vx-craft-power); }
+
+  .vx-craft-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; --vx-craft-tab-count: 1; }
+
+  /* ---- what the materials do that a colour alone does not ---- */
+  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key { --_facet: var(--vx-craft-facet, 3px); }
+  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key[aria-selected="true"] .vx-craft-legend { color: color-mix(in srgb, var(--vx-craft-light) 44%, white); }
+  :scope:is([data-vx-keycap-material="glazed-ceramic"], [data-vx-keycap-material="ridgeline-pbt"]) .vx-craft-key:not([data-vx-kind="main"], [data-cap]) {
+    /* pale caps: less light left to add, softer shade */
+    --vx-light-up: #ffffffb8;
+    --vx-light-left: #ffffff70;
+    --vx-light-right: #3a352829;
+    --vx-light-down: #3a352859;
+    --_dish: #ffffff8c;
+    --_rim: #ffffffd9 #ffffff99 #ffffff80 #ffffffb3;
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-cap {
+    background-image: var(--vx-cap-ridge, none), var(--vx-cap-inlay, none), var(--vx-craft-cap);
+    background-size: calc(100% * var(--vx-craft-tab-count)) 100%, calc(100% * var(--vx-craft-tab-count)) 94%, 100% 100%;
+    background-position-x: var(--vx-craft-tab-position, 0%);
+    background-repeat: no-repeat;
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n+2) { --vx-craft-cap: linear-gradient(#ead2ad, #cbb18b); }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n) { --vx-craft-cap: linear-gradient(#e49877, #bd7355); }
+  /* the switch stem, seen through a clear cap and blurred through a frosted one */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::before { --_stem: linear-gradient(90deg, #11161ee0 0 27%, #343941e0 28% 72%, #171d23e0 73%); }
+  :scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before { --_stem: radial-gradient(closest-side, #080b1159 40%, transparent); }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-legend {
+    color: #fff;
+    background: var(--vx-craft-clear-legend-bed);
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+  /* light led into the cap from its edge. Both emitters end well before the legend's centreline. */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 0 8% auto;
+    block-size: 23%;
+    opacity: var(--vx-craft-key-power, 0);
+    background: radial-gradient(ellipse at 30% 12%, var(--vx-craft-light), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="clear-poly"] [data-vx-emitter="south"] .vx-craft-cap::after {
+    inset-block: auto 0;
+    background: radial-gradient(ellipse at 70% 88%, var(--vx-craft-secondary), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="frosted-purple"] [data-vx-kind="alt"] { --vx-craft-cap: linear-gradient(#247685, #205869); }
+
+  /* A key named in a line of help, where there is no cap to etch it on. */
+  kbd.vx-craft-kbd {
+    display: inline-block;
+    padding: 3px 5px;
+    margin: 0 1px;
+    border-radius: 3px;
+    background: var(--vx-craft-cap);
+    color: var(--vx-craft-cap-ink);
+    font: 600 .85em/1 var(--vx-mono, monospace);
+    border-block-end: 3px solid var(--vx-craft-skirt);
+    --vx-depth: 2px;
+    box-shadow: var(--vx-raised);
+  }
+
+  .vx-craft-key:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .vx-craft-corner { display: none; }
+    .vx-craft-cap:has(> .vx-craft-corner) { padding: 2px 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vx-craft-cap { transition: none; }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-key, .vx-craft-cap, kbd.vx-craft-kbd { border: 1px solid ButtonText; }
+    .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) .vx-craft-legend { text-decoration-color: currentColor; }
+  }
+}
+
+/* ==== css/hardware-lamp.css ==== */
+
+/* ---------- Lamps ----------
+   Everything on a panel that can glow. Each stands in its fitting with a lens in its own colour that
+   is there, dark, while the lamp is off (--vx-on: 0, hardware-light.css): nothing lights up where
+   there was nothing. An indicator is lit only by a state the page can vouch for.
+
+     .vx-craft-led     a groove or pip: under a key, beside a row, in a meter. data-on lights it
+     .vx-craft-dome    a glass dome in a turned bezel; .vx-craft-lamp is the control round it
+     .vx-craft-state   what an engine or a job reports, in a recessed pill with a pip
+     .vx-craft-meter   a row of LEDs that fills, one <i> each */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope { --vx-lamp-green: #2ee578; --vx-lamp-accent: #ff4f24; }
+
+  .vx-craft-led {
+    --vx-depth: 2px;
+    --vx-lamp: var(--vx-craft-led, #ff4726);
+    --vx-on: 0;
+    position: relative;
+    display: block;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--vx-lens-dark), var(--vx-lens-dark-2));
+    box-shadow: var(--vx-sunk);
+    pointer-events: none;
+  }
+  :scope[data-vx-lighting-mode="spectrum"] .vx-craft-led { --vx-lamp-2: #ec52f1; }
+  .vx-craft-led::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(#fff6, transparent 40% 70%, #0003), linear-gradient(90deg, var(--vx-craft-light), var(--vx-craft-secondary));
+    box-shadow: var(--vx-glow);
+    opacity: var(--vx-on);
+    transition: opacity 90ms ease-out;
+  }
+  .vx-craft-led[data-on],
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], [aria-current="true"]) > .vx-craft-led,
+  .vx-craft-row:is([aria-selected="true"], [aria-current="true"]) > .vx-craft-led,
+  .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led { --vx-on: var(--vx-craft-power); }
+
+  .vx-craft-vu { display: grid; gap: 5px; padding: 8px; }
+  .vx-craft-vu-row { display: grid; grid-template-columns: repeat(13, minmax(5px, 1fr)); gap: 3px; }
+  /* zones and dome lamps report: the case light's dimmer does not reach them */
+  .vx-craft-vu-row .vx-craft-led {
+    width: min(100%, 9px);
+    aspect-ratio: 1;
+    justify-self: center;
+    border-radius: 50%;
+    --vx-lamp: var(--vx-craft-light);
+    --vx-craft-power: 1;
+  }
+  .vx-craft-vu-row .vx-craft-led::after { background: radial-gradient(circle at 38% 32%, #ffffffe0 0 9%, var(--vx-craft-light) 46%, color-mix(in srgb, var(--vx-craft-light) 55%, #000) 100%); }
+  .vx-craft-vu-row [data-vx-zone="emerald"] { --vx-craft-light: #36d977; }
+  .vx-craft-vu-row [data-vx-zone="amber"] { --vx-craft-light: #ffbe56; }
+  .vx-craft-vu-row [data-vx-zone="vermilion"] { --vx-craft-light: #ff4726; }
+
+  .vx-craft-lamp {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 6px;
+    min-inline-size: 48px;
+    min-block-size: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--vx-craft-ink);
+    font: 500 .625rem/1 var(--vx-font, system-ui);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+  button.vx-craft-lamp { cursor: pointer; }
+  /* bezel, seam, glass */
+  .vx-craft-dome {
+    --vx-depth: 3px;
+    --vx-lamp: var(--vx-lamp-green);
+    --vx-spread: 11px;
+    --vx-on: 0;
+    position: relative;
+    box-sizing: border-box;
+    inline-size: 38px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: conic-gradient(from -45deg, #868b92, #4a4e55 22%, #25282d 45%, #17191c 55%, #34383e 78%, #868b92);
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-dome::before {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    border: 1.5px solid #050607;
+    background: radial-gradient(circle at 50% 55%, color-mix(in srgb, var(--vx-lamp) 44%, #0b0d0e), color-mix(in srgb, var(--vx-lamp) 24%, #07080a) 58%, color-mix(in srgb, var(--vx-lamp) 10%, #050607));
+  }
+  .vx-craft-dome::after {
+    content: "";
+    position: absolute;
+    inset: 5.5px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 50%, #fbfffc 0 8%, color-mix(in srgb, var(--vx-lamp) 45%, #fff) 30%, var(--vx-lamp) 66%, color-mix(in srgb, var(--vx-lamp) 62%, #000));
+    box-shadow: var(--vx-glow);
+    opacity: var(--vx-on);
+    transition: opacity 140ms ease-out;
+  }
+  /* the glass itself: a window of sky on the shoulder toward the light */
+  .vx-craft-dome > i {
+    position: absolute;
+    z-index: 1;
+    inset: 19% 40% 55% 23%;
+    border-radius: 60% 40% 50% 50%;
+    rotate: -28deg;
+    background: linear-gradient(#ffffffc2, #ffffff1a);
+    filter: blur(.4px);
+  }
+  .vx-craft-lamp:is([aria-pressed="true"], [data-on]) > .vx-craft-dome { --vx-on: 1; }
+  .vx-craft-lamp:active > .vx-craft-dome { scale: .97; }
+
+  .vx-craft-state {
+    --vx-depth: 2px;
+    --vx-lamp: var(--vx-lamp-green);
+    --vx-on: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 99px;
+    background: var(--vx-craft-tint);
+    box-shadow: var(--vx-sunk);
+    color: var(--vx-craft-ink);
+    font: 500 .6875rem/1.3 var(--vx-font, system-ui);
+    letter-spacing: .04em;
+    white-space: nowrap;
+  }
+  .vx-craft-state::before {
+    content: "";
+    --vx-spread: 6px;
+    inline-size: 7px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--vx-lens);
+    box-shadow: var(--vx-glow);
+  }
+  .vx-craft-state[data-on] { --vx-on: 1; }
+
+  .vx-craft-meter {
+    --vx-depth: 3px;
+    --vx-lamp: var(--vx-lamp-green);
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 3px;
+    border-radius: 5px;
+    background: #0a0b0d;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-meter > i { block-size: 7px; border-radius: 1.5px; background: linear-gradient(#ffffff1a, transparent 45%), color-mix(in srgb, var(--vx-lamp) 24%, #07080a); }
+  .vx-craft-meter > i[data-on] { background: linear-gradient(#ffffff80, transparent 55%), var(--vx-lamp); }
+
+  .vx-craft-lamp:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; border-radius: 8px; }
+  @media (prefers-reduced-motion: reduce) {
+    .vx-craft-led::after, .vx-craft-dome::after { transition: none; }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-led, .vx-craft-dome, .vx-craft-state::before, .vx-craft-meter > i { forced-color-adjust: none; }
+    .vx-craft-state, .vx-craft-meter { border: 1px solid CanvasText; }
+  }
+}
+
+/* ==== css/hardware-light.css ==== */
+
+/* ---------- The one light ----------
+   Every hardware part is a solid under the same lamp, and this sheet is the lamp. It is the CSS twin
+   of the WebGPU pass's light (engine/page/hw-ui/wgsl/lighting.ts): one key light at the upper left,
+   and shadow that follows height. A part never paints a shadow or a glow of its own. It says what it
+   is, with the same words a primitive of the pass uses:
+
+     --vx-depth   how far it stands out of its plate, or how deep it is cut in
+     --vx-press   0 at rest, 1 bottomed out
+     --vx-lamp    the colour of its emitter (--vx-lamp-2 for the far end of a two-colour strip)
+     --vx-on      how hard the emitter is driven, 0 dark to 1
+
+   and it takes what the light makes of that:
+
+     --vx-raised  a solid standing on a plate: lit lip, shaded foot, the shadow it throws
+     --vx-seated  the same solid flush in a seam, with no room for a shadow
+     --vx-sunk    a well: shade under its upper lip, light on its lower one
+     --vx-bore    the hole a moving part stands in
+     --vx-face    the four faces of a bevel, as a border-color: up, right, down, left
+     --vx-lens    an emitter behind its lens. Dark, it is still a lens, in its own colour
+     --vx-glow    what the emitter throws around it: nothing at 0
+
+   engine/test/hardware-light.mjs fails a part that paints its own. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    --vx-light-up: #ffffff40;
+    --vx-light-left: #ffffff1f;
+    --vx-light-right: #0000004d;
+    --vx-light-down: #00000085;
+    --vx-light-lip: #ffffff24;
+    --vx-light-foot: #00000080;
+    --vx-light-cast: #00000080;
+    --vx-light-well: #000000c4;
+    --vx-light-seam: #07080a;
+  }
+  /* a pale case throws the light back into its own shadows */
+  :scope[data-vx-enclosure="glazed-ceramic"] {
+    --vx-light-lip: #fffffff2;
+    --vx-light-foot: #2826202e;
+    --vx-light-cast: #28262040;
+    --vx-light-well: #28262066;
+    --vx-light-seam: #6a665c;
+  }
+
+  :scope, .vx-recess, .vx-table, [class*="vx-craft-"], [class*="vx-craft-"]::before, [class*="vx-craft-"]::after {
+    --vx-raised: inset 0 1px var(--vx-light-lip), inset 0 -1px var(--vx-light-foot), 0 0 0 1px var(--vx-light-foot),
+      0 calc(var(--vx-depth, 4px) * .3) calc(var(--vx-depth, 4px) * .5) var(--vx-light-cast),
+      0 calc(var(--vx-depth, 4px) * .9) calc(var(--vx-depth, 4px) * 2.2) color-mix(in srgb, var(--vx-light-cast) 50%, transparent);
+    --vx-seated: inset 0 1px var(--vx-light-lip), inset 0 -1px var(--vx-light-foot), 0 1px 1px var(--vx-light-cast);
+    --vx-sunk: inset 0 calc(var(--vx-depth, 4px) * .35) calc(var(--vx-depth, 4px) * .9) var(--vx-light-well),
+      inset 0 0 0 1px var(--vx-light-foot), 0 1px var(--vx-light-lip);
+    --vx-bore: inset 0 calc(var(--vx-depth, 4px) * .5) var(--vx-depth, 4px) #000, 0 0 0 1px var(--vx-light-foot), 0 1px 0 1px var(--vx-light-lip);
+    --vx-face: var(--vx-light-up) var(--vx-light-right) var(--vx-light-down) var(--vx-light-left);
+    --vx-lens-dark: color-mix(in srgb, var(--vx-lamp, #ff4f24) 24%, #07080a);
+    --vx-lens-dark-2: color-mix(in srgb, var(--vx-lamp-2, var(--vx-lamp, #ff4f24)) 24%, #07080a);
+    --vx-lens-lit: color-mix(in srgb, var(--vx-lamp, #ff4f24) 72%, #fff);
+    --vx-lens: color-mix(in srgb, var(--vx-lens-lit) calc(var(--vx-on, 0) * 100%), var(--vx-lens-dark));
+    --vx-glow: 0 0 calc(var(--vx-spread, 5px) * .5) color-mix(in srgb, var(--vx-lamp, #ff4f24) calc(var(--vx-on, 0) * 70%), transparent),
+      0 0 calc(var(--vx-spread, 5px) * 2) color-mix(in srgb, var(--vx-lamp, #ff4f24) calc(var(--vx-on, 0) * 45%), transparent);
+  }
+}
+
+/* ==== css/hardware-module.css ==== */
+
+/* ---------- Modules ----------
+   Plates screwed to a rack, and what is cut into or laid on them.
+
+     .vx-craft-module            a plate held by four screws. A dialog can be one
+     .vx-craft-bar               the rack's top plate, screwed at its corners
+     .vx-craft-well              a recess in a plate: a field, a tray of parts, a table
+     .vx-craft-badge             a picture under glass in a bezel
+     .vx-craft-title/-label/-value/-tag   etched words, and a word in a pocket
+     .vx-craft-toast             a small plate that arrives with a lamp lit
+     .vx-craft-option            a row in a list, its lamp dark until it is the one */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-module, .vx-craft-bar, .vx-craft-toast {
+    --vx-depth: 9px;
+    position: relative;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    border-radius: 9px;
+    background: var(--vx-craft-panel);
+    box-shadow: var(--vx-raised);
+    color: var(--vx-craft-ink);
+  }
+  .vx-craft-bar { border-radius: 0; background: var(--vx-craft-top); }
+  /* Four hex screws from one drawing: the tile is the plate less one screw, so its first corner lands in all four. */
+  :is(.vx-craft-module, .vx-craft-bar)::before {
+    --_s: 13px;
+    --_at: calc(var(--_s) / 2) calc(var(--_s) / 2);
+    --_tile: 0 0 / calc(100% - var(--_s)) calc(100% - var(--_s));
+    content: "";
+    position: absolute;
+    inset: 6px;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at var(--_at), #000000d9 0 1.7px, transparent 2.3px) var(--_tile),
+      radial-gradient(circle at calc(var(--_s) / 2 + .6px) calc(var(--_s) / 2 + .8px), var(--vx-light-lip) 2px, transparent 2.8px) var(--_tile),
+      radial-gradient(circle at var(--_at), transparent 3.9px, var(--vx-craft-bolt-lo) 4.7px 5.4px, var(--vx-light-lip) 6px) var(--_tile),
+      conic-gradient(from -45deg at var(--_at), color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff), var(--vx-craft-bolt) 25%, var(--vx-craft-bolt-lo) 50%, var(--vx-craft-bolt) 78%, color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff)) var(--_tile);
+    mask: radial-gradient(circle at var(--_at), #000 5.9px, transparent 6.4px) var(--_tile);
+  }
+  .vx-craft-bar::before { inset: 4px; }
+
+  .vx-craft-well {
+    --vx-depth: 5px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--vx-craft-well);
+    box-shadow: var(--vx-sunk);
+    color: var(--vx-craft-ink);
+  }
+  .vx-craft-badge {
+    --vx-depth: 5px;
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 48px;
+    aspect-ratio: 1;
+    border-radius: 9px;
+    background: radial-gradient(circle at 50% 40%, #1d2733, #07090c);
+    border: 3px solid #14161a;
+    outline: 1px solid var(--vx-light-lip);
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-badge > img { inline-size: 38px; block-size: 38px; display: block; }
+
+  .vx-craft-title {
+    margin: 0;
+    color: var(--vx-craft-ink);
+    font: 600 1.125rem/1.3 var(--vx-mono, ui-monospace, monospace);
+    letter-spacing: .02em;
+    text-transform: uppercase;
+  }
+  .vx-craft-label { color: var(--vx-craft-dim); font: 500 .6875rem/1.45 var(--vx-mono, ui-monospace, monospace); letter-spacing: .06em; text-transform: uppercase; }
+  .vx-craft-value { color: var(--vx-craft-ink); font: 600 1.0625rem/1.3 var(--vx-mono, ui-monospace, monospace); }
+  .vx-craft-tag {
+    --vx-depth: 2px;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 11px;
+    border-radius: 5px;
+    background: var(--vx-craft-tint);
+    box-shadow: var(--vx-sunk);
+    color: var(--vx-craft-ink);
+    font: 500 .6875rem/1.3 var(--vx-mono, ui-monospace, monospace);
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  /* a plate brought up over the rack: the palette, the export window */
+  dialog.vx-craft-module { --vx-depth: 34px; border: 0; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  dialog.vx-craft-module::backdrop { background: #05070ab3; }
+  :scope[data-vx-enclosure="glazed-ceramic"] dialog.vx-craft-module::backdrop { background: #2a282170; }
+  .vx-craft-toast { --vx-depth: 16px; --vx-lamp: var(--vx-lamp-green); --vx-on: 1; border: 0; border-radius: 8px; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  .vx-craft-toast::before { content: ""; --vx-spread: 6px; inline-size: 5px; align-self: stretch; border-radius: 3px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+
+  .vx-craft-option { --vx-lamp: var(--vx-lamp-accent); --vx-on: 0; position: relative; border-block-start: 1px solid var(--vx-craft-line); color: var(--vx-craft-ink); }
+  .vx-craft-option::before { content: ""; --vx-spread: 5px; position: absolute; inset: 9px auto 9px 5px; inline-size: 3px; border-radius: 2px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+  .vx-craft-option[aria-selected="true"] { --vx-on: 1; background: linear-gradient(90deg, #ff4f2433, #ff4f240d 70%); }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .vx-craft-module, .vx-craft-bar { background-color: var(--vx-craft-tile); }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-module, .vx-craft-bar, .vx-craft-well, .vx-craft-toast, .vx-craft-tag { border: 1px solid CanvasText; }
+    .vx-craft-option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
+}
+
+/* ==== css/hardware-octagon.css ==== */
+
+/* ---------- The octagon ----------
+   A thumb's key on a phone: eight sides, a lens round its rim, a cap inside. data-lit drives the rim;
+   without it the rim is a dark lens. A key that cannot be used is dimmed whole.
+
+     <a class="vx-craft-octagon"><span>Index</span></a> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-octagon {
+    --_cut: 28%;
+    --vx-lamp: var(--vx-lamp-accent);
+    --vx-on: 0;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    inline-size: 62px;
+    aspect-ratio: 1;
+    padding: 0;
+    border: 0;
+    background: var(--vx-light-seam);
+    clip-path: polygon(var(--_cut) 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% calc(100% - var(--_cut)), calc(100% - var(--_cut)) 100%, var(--_cut) 100%, 0 calc(100% - var(--_cut)), 0 var(--_cut));
+    color: var(--vx-craft-cap-ink);
+    font: 600 .78rem/1 var(--vx-font, system-ui);
+    text-decoration: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .vx-craft-octagon::before { content: ""; grid-area: 1 / 1; inline-size: calc(100% - 3px); aspect-ratio: 1; clip-path: inherit; background: linear-gradient(160deg, color-mix(in srgb, var(--vx-lens) 82%, #fff), var(--vx-lens) 45%); }
+  .vx-craft-octagon > span {
+    grid-area: 1 / 1;
+    display: grid;
+    place-items: center;
+    inline-size: calc(100% - 9px);
+    aspect-ratio: 1;
+    clip-path: inherit;
+    background: linear-gradient(150deg, var(--vx-light-left), transparent 45%, var(--vx-light-right)), var(--vx-craft-cap), var(--vx-craft-chassis);
+  }
+  .vx-craft-octagon[data-lit] { --vx-on: 1; }
+  .vx-craft-octagon[aria-disabled="true"] { opacity: .45; }
+  .vx-craft-octagon:active:not([aria-disabled="true"]) > span { scale: .95; filter: brightness(1.2); }
+  .vx-craft-octagon:focus-visible { outline: 0; }
+  .vx-craft-octagon:focus-visible::before { background: var(--vx-craft-ink); }
+  @media (forced-colors: active) { .vx-craft-octagon { forced-color-adjust: none; } }
+}
+
+/* ==== css/hardware-page.css ==== */
+
+/* ---------- A page built as a rack ----------
+   class="vx-rack" on a hardware root makes the whole page the instrument: the chassis is its ground,
+   and the reading parts (prose, code, table, figure, badge) take the case's ink and wells. The other
+   hardware-*.css sheets have the parts. */
+@scope ([data-vx-surface="hardware"].vx-rack:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    color-scheme: dark;
+    /* what the reading parts ask for by name */
+    --vx-ink: var(--vx-craft-ink);
+    --vx-ink-quiet: var(--vx-craft-quiet);
+    --vx-ground: var(--vx-craft-chassis);
+    --vx-slate: var(--vx-craft-line);
+    --vx-steel: var(--vx-craft-bolt);
+    --vx-link: var(--vx-craft-link);
+    --vx-focus: var(--vx-craft-ink);
+    --vx-floor: var(--vx-craft-code);
+    color: var(--vx-craft-ink);
+    background: var(--vx-craft-wash) no-repeat, var(--vx-craft-chassis);
+    font-family: var(--vx-font);
+  }
+  :scope[data-vx-enclosure="glazed-ceramic"] { color-scheme: light; }
+  /* white words on the main key, and a cap deep enough to carry them (4.6:1 where they stand) */
+  :scope[data-vx-keycap-material="sculpted-pbt"] {
+    --vx-craft-primary: linear-gradient(#ea5029, #d83f16 34%, #c43410);
+    --vx-craft-primary-ink: #fff;
+  }
+
+  .vx-recess:not([data-vx-live]) { --vx-depth: 5px; border: 0; border-radius: 8px; background: var(--vx-craft-code); box-shadow: var(--vx-sunk); }
+  /* a picture is bolted to the page: a dark bezel whatever the finish */
+  .vx-figure > .vx-recess { padding: 6px; background: linear-gradient(180deg, #2a2e34, #1a1d21); }
+  .vx-figure > .vx-recess > :is(img, svg, video), .vx-figure > .vx-recess > picture > img { border-radius: 4px; }
+  /* code is glass in every finish, so its own colours always stand on the same dark */
+  .vx-code { --vx-ink: #e4e8ee; --vx-ink-quiet: #a9b1be; --vx-focus: #f5f0e8; }
+  .vx-code pre { font-size: .8125rem; }
+  .vx-table { --vx-depth: 3px; border: 0; border-radius: 8px; background: var(--vx-craft-well); box-shadow: var(--vx-sunk); }
+  .vx-table table { font-size: .875rem; }
+  .vx-table :is(th, td):first-child { padding-inline-start: 16px; }
+  .vx-table :is(th, td):last-child { padding-inline-end: 16px; }
+  .vx-table thead th { background: var(--vx-craft-tint); }
+  .vx-table thead tr:last-child th { border-block-end: 1px solid var(--vx-craft-line); }
+  .vx-prose blockquote { border-inline-start: 3px solid var(--vx-craft-accent); }
+  .vx-prose hr:not(.vx-groove) { block-size: 1px; background: var(--vx-craft-line); }
+  .vx-badge { color: var(--vx-craft-accent-ink); font: 600 .6875rem/1.4 var(--vx-mono); letter-spacing: .06em; text-transform: uppercase; }
+
+  :is(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--vx-focus); outline-offset: 2px; }
+}
+
+/* ==== css/hardware-segments.css ==== */
+
+/* ---------- Segments and rail keys ----------
+   Low keys that choose one of a set. Each has its own lamp, dark in its slot until it is the one.
+
+     .vx-craft-strip > .vx-craft-seg    a bank of caps in one well: the lamp is along the foot of each
+     .vx-craft-link                     a side rail's key: the lamp stands upright at its left */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-strip {
+    --vx-depth: 5px;
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--vx-craft-well);
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-seg {
+    --vx-lamp: var(--vx-craft-seg-lamp, var(--vx-lamp-accent));
+    --vx-on: 0;
+    --_cap: var(--vx-craft-tile);
+    position: relative;
+    box-sizing: border-box;
+    min-block-size: 32px;
+    padding: 5px 13px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: linear-gradient(color-mix(in srgb, var(--_cap) 94%, #fff), var(--_cap) 45%, color-mix(in srgb, var(--_cap) 78%, #000));
+    box-shadow: var(--vx-seated);
+    color: var(--vx-craft-quiet);
+    font: 500 .78rem/1.2 var(--vx-font, system-ui);
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: translate 90ms ease-out;
+  }
+  .vx-craft-seg::after {
+    content: "";
+    --vx-spread: 5px;
+    position: absolute;
+    inset: auto 22% 4px;
+    block-size: 2.5px;
+    border-radius: 2px;
+    background: var(--vx-lens);
+    box-shadow: var(--vx-glow);
+  }
+  .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { --vx-on: 1; color: var(--vx-craft-ink); }
+  .vx-craft-seg:active:not(:disabled) { translate: 0 1px; }
+  .vx-craft-seg:disabled { opacity: .5; cursor: default; }
+  /* a finish's own key is moulded in what it switches to */
+  .vx-craft-seg[value="obsidian-walnut"] { --_cap: #22252b; color: #e9ecf1; }
+  .vx-craft-seg[value="atomic-purple"] { --_cap: #47366d; color: #f0eafc; }
+  .vx-craft-seg[value="atomic-jade"] { --_cap: #22544f; color: #e4f7f3; }
+  .vx-craft-seg[value="glossy-white-ceramic"] { --_cap: #ebe8de; color: #211f19; }
+
+  .vx-craft-link {
+    --vx-depth: 3px;
+    --vx-lamp: var(--vx-lamp-accent);
+    --vx-on: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-block-size: 38px;
+    padding: 0 11px;
+    border-radius: 7px;
+    color: var(--vx-craft-quiet);
+    font: 500 .875rem/1.2 var(--vx-font, system-ui);
+    text-decoration: none;
+  }
+  .vx-craft-link::before {
+    content: "";
+    --vx-spread: 6px;
+    flex: none;
+    inline-size: 5px;
+    block-size: 19px;
+    border-radius: 3px;
+    border: 1.5px solid #050607;
+    outline: 1px solid var(--vx-light-lip);
+    background: linear-gradient(0deg, color-mix(in srgb, var(--vx-lens-lit) calc(var(--vx-on) * 100%), var(--vx-lens-dark)) 0 var(--_fill, 100%), var(--vx-lens-dark) var(--_fill, 100%));
+    box-shadow: var(--vx-glow);
+  }
+  .vx-craft-link[aria-current] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
+  .vx-craft-count { margin-inline-start: auto; color: var(--vx-craft-dim); font: 500 .75rem/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+
+  @media (hover: hover) and (pointer: fine) {
+    .vx-craft-seg:hover:not(:disabled) { filter: brightness(1.12); }
+    .vx-craft-link:hover { color: var(--vx-craft-ink); }
+    /* the lamp warms up under the pointer */
+    .vx-craft-link:not([aria-current]):hover { --vx-on: .8; --_fill: 62%; }
+  }
+  :is(.vx-craft-seg, .vx-craft-link):focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .vx-craft-seg, .vx-craft-link { min-block-size: 44px; }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-seg { border: 1px solid ButtonText; }
+    .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]), .vx-craft-link[aria-current] { outline: 2px solid Highlight; }
+    .vx-craft-seg::after, .vx-craft-link::before { forced-color-adjust: none; }
+  }
+}
+
+/* ==== css/hardware-slide.css ==== */
+
+/* ---------- Toggles, faders and rollers ----------
+   Metal that slides in a slot. The native input keeps the hit area, drag, keyboard and focus
+   (bindHardwareRange sets --vx-craft-position, 0 to 1). */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-toggle {
     display: inline-flex;
     align-items: center;
@@ -3218,7 +4083,8 @@ p > span.vx-figure:only-child { display: grid; }
     height: 18px;
     border-radius: 4px;
     background: #17191e;
-    box-shadow: inset 0 2px 4px #000d, 0 1px var(--vx-craft-bevel);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
   }
   .vx-craft-paddle {
     display: grid;
@@ -3228,27 +4094,12 @@ p > span.vx-figure:only-child { display: grid; }
     margin: 2px;
     background: var(--vx-craft-grain), var(--vx-craft-carriage);
     border-radius: 2px;
-    box-shadow: inset 0 1px #fff7, 0 2px 2px #000a;
+    --vx-depth: 3px;
+    box-shadow: var(--vx-raised);
     transition: transform 125ms ease-out;
   }
   .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-paddle { transform: translateX(18px); }
   .vx-craft-toggle-slot .vx-craft-led { inline-size: 7px; block-size: 7px; border-radius: 50%; }
-
-  .vx-craft-vu { display: grid; gap: 5px; padding: 8px; }
-  .vx-craft-vu-row { display: grid; grid-template-columns: repeat(13, minmax(5px, 1fr)); gap: 3px; }
-  .vx-craft-vu-row .vx-craft-led {
-    width: min(100%, 9px);
-    aspect-ratio: 1;
-    justify-self: center;
-    border-radius: 50%;
-    --vx-craft-power: 1;
-  }
-  .vx-craft-vu-row .vx-craft-led::after {
-    background: radial-gradient(circle at 38% 32%, #ffffffe0 0 9%, var(--vx-craft-light) 36%, #15181b 100%);
-  }
-  .vx-craft-vu-row [data-vx-zone="emerald"] { --vx-craft-light: #36d977; }
-  .vx-craft-vu-row [data-vx-zone="amber"] { --vx-craft-light: #ffbe56; }
-  .vx-craft-vu-row [data-vx-zone="vermilion"] { --vx-craft-light: #ff4726; }
 
   /* The transparent native range keeps the hit area, drag, keyboard and focus. */
   .vx-craft-range {
@@ -3281,7 +4132,8 @@ p > span.vx-figure:only-child { display: grid; }
     block-size: 15px;
     border-radius: 3px;
     background: #191c21;
-    box-shadow: inset 0 2px 4px #000d, inset 0 -1px #35393f, 0 1px var(--vx-craft-bevel);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
   }
   .vx-craft-segments {
     position: absolute;
@@ -3297,65 +4149,15 @@ p > span.vx-figure:only-child { display: grid; }
     width: var(--vx-craft-thumb);
     clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 4px), 0 4px);
     background: var(--vx-craft-grain), var(--vx-craft-carriage);
-    box-shadow: inset 0 1px #fff8, inset 0 -2px #0009;
+    box-shadow: var(--vx-seated);
   }
-  .vx-craft-dial {
-    justify-items: center;
-    min-inline-size: 54px;
-    --vx-craft-thumb: 14px;
-  }
-  .vx-craft-dial > input { cursor: ns-resize; touch-action: none; }
+
   :is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled) {
     opacity: .62;
     cursor: default;
   }
   :is(.vx-craft-toggle, .vx-craft-range) > input:disabled { cursor: default; }
-  .vx-craft-dial-face {
-    box-sizing: border-box;
-    display: grid;
-    place-items: center;
-    inline-size: 52px;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
-    /* Leave the turned face and its witness line clear of the ticks. */
-    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
-      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
-    mask-composite: intersect;
-  }
-  .vx-craft-dial-well {
-    position: absolute;
-    display: grid;
-    place-items: center;
-    inline-size: 42px;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    background: #14161b;
-    box-shadow: inset 0 2px 5px #000d, 0 1px var(--vx-craft-bevel);
-    pointer-events: none;
-  }
-  .vx-craft-knob {
-    display: block;
-    position: relative;
-    inline-size: 34px;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
-    background:
-      repeating-radial-gradient(circle, #0000 0 1px, #0002 1px 1.5px) center / 100% 100%,
-      conic-gradient(from -40deg, #fff0, #fff9, #0006, #fff3, #0005, #fff0),
-      var(--vx-craft-metal);
-    box-shadow: inset 0 0 0 2px #c5bba046, 0 2px 3px #000d;
-  }
-  .vx-craft-knob::after {
-    content: "";
-    position: absolute;
-    inset: 3px calc(50% - 1px) auto;
-    block-size: 6px;
-    border-radius: 1px;
-    background: #14161b;
-    box-shadow: 0 1px #fff9;
-  }
+
   .vx-craft-roller {
     --vx-craft-thumb: 12px;
     padding-inline: 1px;
@@ -3367,11 +4169,11 @@ p > span.vx-figure:only-child { display: grid; }
     margin-inline: 8px;
     border-radius: 4px / 5px;
     overflow: hidden;
-    background:
+    /* the ends turn away from the light */
+    background: linear-gradient(90deg, #0009, transparent 5px calc(100% - 5px), #0009),
       repeating-linear-gradient(45deg, #0000 0 2px, #0006 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
       repeating-linear-gradient(-45deg, #0000 0 2px, #fff5 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
       linear-gradient(#0007, #fff6 30%, #0000 57%, #000a), var(--vx-craft-carriage);
-    box-shadow: inset 2px 0 1px #0008, inset -2px 0 1px #0008;
   }
   .vx-craft-cylinder::after {
     content: "";
@@ -3380,120 +4182,101 @@ p > span.vx-figure:only-child { display: grid; }
     left: calc(3px + (100% - 8px) * var(--vx-craft-position, 0));
     width: 2px;
     background: #151619;
-    box-shadow: 1px 0 #fff8;
+    border-inline-end: 1px solid #fff8;
   }
 
-  /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
-  .vx-craft-aperture {
-    --vx: 2px;
-    /* The frame is dark in every build, so its focus ring stays light on ceramic too. */
-    --vx-focus: #f5f0e8;
-    grid-template-columns: minmax(0, 1fr) 18px;
-    gap: 5px;
-    padding: 4px;
-    direction: ltr;
-    background: #17181b;
-    border-radius: 4px;
-    box-shadow: inset 0 2px 5px #000b, 0 1px var(--vx-craft-bevel);
-  }
-  .vx-craft-aperture .vx-scroll-well { position: relative; overflow: hidden; }
-  .vx-craft-aperture .vx-scroll-view { padding: 4px 2px; }
-  .vx-craft-aperture .vx-scroll-well::before,
-  .vx-craft-aperture .vx-scroll-well::after {
-    content: "";
-    position: absolute;
-    z-index: 1;
-    inset: 0 0 auto;
-    block-size: 6px;
-    background: linear-gradient(#111216 0 2px, #0b0c0e9c 3px, transparent);
-    pointer-events: none;
-  }
-  .vx-craft-aperture .vx-scroll-well::after { inset-block: auto 0; rotate: 180deg; }
-  .vx-craft-aperture[data-vx-on] .vx-scroll-bar { visibility: visible; }
-  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live]) {
-    background:
-      linear-gradient(90deg, transparent 0 38%, #0a0c10 39% 61%, transparent 62%),
-      repeating-linear-gradient(#a6a3a773 0 1px, transparent 1px 12px) center / 100% 100%,
-      #25272d;
-    border-radius: 2px;
-    box-shadow: inset 0 2px 3px #0008;
-  }
-  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live])::after {
-    inset-inline: 2px;
-    border-radius: 2px;
-    clip-path: polygon(2px 0, calc(100% - 2px) 0, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 0 calc(100% - 2px), 0 2px);
-    background: repeating-linear-gradient(#0003 0 1px, #fff4 1px 2px, transparent 2px 4px), var(--vx-craft-carriage);
-    box-shadow: inset 0 1px #fffc, inset 0 -2px #0008;
-  }
-
-  kbd.vx-craft-kbd {
-    display: inline-block;
-    padding: 3px 5px;
-    margin: 0 1px 3px;
-    border-radius: 3px;
-    background: var(--vx-craft-cap);
-    color: var(--vx-craft-cap-ink);
-    font: 600 .85em/1 var(--vx-mono, monospace);
-    box-shadow: inset 0 1px #ffffff55, inset 0 -1px #0005, 0 3px var(--vx-craft-skirt), 0 4px 3px #0007;
-  }
-
-  .vx-craft-key:focus-visible,
   .vx-craft-toggle:has(input:focus-visible) .vx-craft-toggle-slot,
-  .vx-craft-range:has(input:focus-visible) :is(.vx-craft-track, .vx-craft-dial-well) {
+  .vx-craft-range:has(input:focus-visible) .vx-craft-track {
     outline: 2px solid var(--vx-craft-ink);
     outline-offset: 1px;
   }
-  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) {
-    outline: 2px solid var(--vx-focus);
-    outline-offset: 1px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .vx-craft-cap, .vx-craft-paddle { transition: none; }
-  }
-  @media (prefers-reduced-transparency: reduce) {
-    .vx-craft-deck { background-color: #14151a; }
-    :scope:is([data-vx-enclosure="smoke-poly"], [data-vx-enclosure="jade-poly"], [data-vx-enclosure="purple-poly"]) .vx-craft-plate {
-      background: linear-gradient(var(--vx-craft-resin-hi), var(--vx-craft-resin-lo)), #13151a;
-    }
-  }
+  @media (prefers-reduced-motion: reduce) { .vx-craft-paddle { transition: none; } }
   @media (forced-colors: active) {
-    .vx-craft-key, .vx-craft-cap, .vx-craft-row, .vx-craft-toggle-slot, .vx-craft-track, .vx-craft-dial-well, kbd.vx-craft-kbd {
-      border: 1px solid ButtonText;
-    }
-    .vx-craft-led, .vx-craft-paddle, .vx-craft-fader-thumb, .vx-craft-knob, .vx-craft-cylinder,
-    .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; }
+    .vx-craft-toggle-slot, .vx-craft-track { border: 1px solid ButtonText; }
+    .vx-craft-paddle, .vx-craft-fader-thumb, .vx-craft-cylinder { forced-color-adjust: none; }
   }
 }
 
-[data-vx-instrument] { isolation: isolate; position: relative; }
-canvas.vx-instrument-gpu { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
-canvas.vx-instrument-gpu[hidden] { display: none; }
+/* ==== css/hardware-swatch.css ==== */
 
-/* ==== css/hardware-gpu.css ==== */
+/* ---------- Swatches ----------
+   A tray of real chips to choose from: each stands in its own bore with a lamp at its foot, dark until
+   it is the one. A lens is chosen on a dome (hardware-lamp.css), which lights in its own colour.
 
-/* WebGPU hardware UI (#1360). The CSS hardware in hardware-craft.css and hardware-v2.css is the whole look with no
-   script, for crawlers, first paint and any browser without WebGPU. Where the engine's hardware pass draws a root
-   (engine/page/hw-ui/), its adapter sets data-vx-gpu="1" on that root and the painted chrome below steps aside for
-   the GPU's cavities, keycaps, LEDs and glass. Only fills, borders, shadows and backdrop blur go: legends, inputs,
-   focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
-   prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
-   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
-@scope ([data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
-  :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
-  :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-hw-key > .led, .paint-key, .vx-key-socket, .vx-key-bank:not([data-vx-hw="none"]),
-      .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
-      .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
-      .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
-      .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
-      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
-      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
-    background: transparent !important;
-    border-color: transparent !important;
-    box-shadow: none !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
+     <button class="vx-craft-swatch" aria-pressed="true"><span class="vx-craft-swatch-bore"><i data-sample="jade-poly"></i></span>Atomic Jade</button> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  /* Sample faces: a chip of each material a build is made of, for a swatch to show. */
+  [data-sample] { background: var(--vx-craft-sample, #555); }
+  [data-sample="walnut-bronze"] { --vx-craft-sample: var(--vx-craft-walnut); }
+  :is([data-sample="graphite-walnut"], [data-sample="sculpted-pbt"]) { --vx-craft-sample: linear-gradient(145deg, #5c5c60, #333338 60%, #27272a); }
+  [data-sample="forged-carbon"] { --vx-craft-sample: repeating-conic-gradient(#505154 0 25%, #292a2e 0 50%) 0 0 / 6px 5px; }
+  [data-sample="glazed-ceramic"] { --vx-craft-sample: linear-gradient(145deg, #fffff7, #e1ded3 56%, #f4f1e8 57%, #d1cec7); }
+  [data-sample="ridgeline-pbt"] { --vx-craft-sample: linear-gradient(155deg, #f4e4bb 47%, #967451 49%, #e1ceaa 51%); }
+  [data-sample="frosted-purple"] { --vx-craft-sample: linear-gradient(140deg, #84bcba, #b9b1d9 50%, #8465a4); }
+  [data-sample$="-poly"] {
+    --vx-craft-sample: radial-gradient(circle at 16% 50%, #1117 1px, #fff3 3px, transparent 4px),
+      repeating-linear-gradient(90deg, #fff2 0 1px, transparent 1px 19px), linear-gradient(150deg, var(--_resin), #23232d);
+  }
+  [data-sample="jade-poly"] { --_resin: #38998a; }
+  [data-sample="purple-poly"] { --_resin: #926aae; }
+  [data-sample="smoke-poly"] { --_resin: #727e87; }
+  [data-sample="clear-poly"] { --_resin: #b6c1ca; }
+  :is([data-sample="dark-weave"], [data-sample="sf-topo"], [data-sample="oatmeal"], [data-sample="dove-felt"], [data-sample="plum"], [data-sample="slate-navy"], [data-sample="forest-weave"]) {
+    --vx-craft-sample: repeating-linear-gradient(20deg, #fff2 0 1px, transparent 1px 3px), repeating-linear-gradient(105deg, #0002 0 1px, transparent 1px 3px), var(--_cloth, #454449);
+  }
+  [data-sample="sf-topo"] { --_cloth: repeating-radial-gradient(ellipse at top left, #222b2c 0 4px, #72777a 5px, #222b2c 6px); }
+  [data-sample="oatmeal"] { --_cloth: #b9a687; }
+  [data-sample="dove-felt"] { --_cloth: #b2aea5; }
+  [data-sample="plum"] { --_cloth: #613c56; }
+  [data-sample="slate-navy"] { --_cloth: #394962; }
+  [data-sample="forest-weave"] { --_cloth: #1f2925; }
+  /* a lens is a colour of light: --lens on the chip; the prism is every colour */
+  [data-sample^="#"] { --vx-craft-sample: radial-gradient(circle at 34% 28%, white, transparent 26%), var(--lens); }
+  [data-sample="#EC75BB"] { --vx-craft-sample: radial-gradient(circle at 34% 28%, white, transparent 26%), conic-gradient(#fa8b8b, #f4db7c, #83e7af, #7dcdeb, #c394e2, #fa8b8b); }
+
+  .vx-craft-swatch {
+    --vx-lamp: var(--vx-craft-seg-lamp, var(--vx-lamp-accent));
+    --vx-on: 0;
+    display: grid;
+    gap: 7px;
+    align-content: start;
+    justify-items: stretch;
+    min-inline-size: 0;
+    min-block-size: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--vx-craft-quiet);
+    font: 400 .6875rem/1.3 var(--vx-font, system-ui);
+    text-align: center;
+    cursor: pointer;
+  }
+  .vx-craft-swatch-bore {
+    --vx-depth: 5px;
+    position: relative;
+    display: block;
+    box-sizing: border-box;
+    block-size: 54px;
+    padding: 4px 4px 10px;
+    border-radius: 8px;
+    background: var(--vx-light-seam);
+    box-shadow: var(--vx-bore);
+  }
+  .vx-craft-swatch-bore > i { display: block; block-size: 100%; border-radius: 5px; box-shadow: var(--vx-seated); }
+  .vx-craft-swatch-bore::after { content: ""; --vx-spread: 5px; position: absolute; inset: auto 24% 3.5px; block-size: 3px; border-radius: 2px; background: var(--vx-lens); box-shadow: var(--vx-glow); }
+  .vx-craft-swatch > .vx-craft-dome { justify-self: center; }
+  .vx-craft-swatch[aria-pressed="true"] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; }
+  .vx-craft-swatch[aria-pressed="true"] > .vx-craft-dome { --vx-on: 1; }
+  /* every colour at once */
+  .vx-craft-dome[data-prism]::before { background: radial-gradient(circle, #0000 40%, #000a), conic-gradient(#5e2a2a, #5c5128, #28573d, #244f5c, #473157, #5e2a2a); }
+  .vx-craft-dome[data-prism]::after { background: radial-gradient(circle, #fff 0 8%, #fff0 50%), conic-gradient(#fa8b8b, #f4db7c, #83e7af, #7dcdeb, #c394e2, #fa8b8b); }
+  .vx-craft-swatch:active:not(:disabled) > :first-child { translate: 0 1px; }
+  .vx-craft-swatch:disabled { cursor: default; opacity: .6; }
+  @media (hover: hover) and (pointer: fine) { .vx-craft-swatch:hover:not(:disabled) { color: var(--vx-craft-ink); } }
+  .vx-craft-swatch:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 3px; border-radius: 8px; }
+  @media (forced-colors: active) {
+    .vx-craft-swatch-bore, .vx-craft-swatch-bore::after { forced-color-adjust: none; }
+    .vx-craft-swatch[aria-pressed="true"] { outline: 2px solid Highlight; }
   }
 }
 
@@ -4193,6 +4976,64 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   .vx-led-pip,
   .vx-slide-toggle-paddle {
     transition-duration: 0.001ms !important;
+  }
+}
+
+/* ==== css/hardware-window.css ==== */
+
+/* ---------- The window ----------
+   A picture under glass, set in a chassis between two walnut cheeks. The glass is dark in every
+   finish, so what stands on it keeps the dark finishes' inks.
+
+     <section class="vx-craft-cheeks"><div class="vx-craft-window"><picture>…</picture> words </div></section> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-cheeks {
+    --vx-depth: 12px;
+    position: relative;
+    box-sizing: border-box;
+    padding: 21px 45px;
+    background: linear-gradient(#2c3037, #1f2227 22%, #191b20);
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-cheeks::before, .vx-craft-cheeks::after {
+    --vx-depth: 8px;
+    content: "";
+    position: absolute;
+    inset-block: -4px;
+    inline-size: 27px;
+    border-radius: 4px;
+    /* the turned edge, two figures of grain, the board */
+    background:
+      linear-gradient(90deg, #ffdcb82e, transparent 9% 70%, #0000006b),
+      linear-gradient(#ffe2c226, transparent 3% 95%, #00000080),
+      repeating-linear-gradient(91.2deg, #2a130a52 0 1px, transparent 1px 4px, #c5804f1f 4px 5px, transparent 5px 9px),
+      repeating-linear-gradient(88.9deg, transparent 0 6px, #30160b47 6px 7px, transparent 7px 13px),
+      linear-gradient(177deg, #7e4c2e, #5f3620 28%, #744427 52%, #54301c 77%, #683c24);
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-cheeks::before { inset-inline-start: 0; }
+  .vx-craft-cheeks::after { inset-inline-end: 0; }
+  .vx-craft-window {
+    --vx-depth: 9px;
+    --vx-craft-ink: #f4f3ef;
+    --vx-craft-quiet: #c9d2dc;
+    --vx-craft-accent-ink: #ff7a55;
+    --vx-craft-cool-ink: #67dcf2;
+    --vx-focus: #f4f3ef;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #0a0d12;
+    color: var(--vx-craft-ink);
+    outline: 5px solid #0c0d10;
+  }
+  /* the bezel's shade falls on the picture, and the picture darkens toward the words at its foot */
+  .vx-craft-window::after { content: ""; position: absolute; z-index: 1; inset: 0; border-radius: inherit; box-shadow: var(--vx-sunk); pointer-events: none; }
+  .vx-craft-window:has(> picture, > img)::before { content: ""; position: absolute; z-index: 1; inset: 30% 0 0; background: linear-gradient(transparent, #060a0fb8 58%, #060a0fe6); pointer-events: none; }
+  @media (forced-colors: active) {
+    .vx-craft-window { border: 1px solid CanvasText; }
+    .vx-craft-cheeks::before, .vx-craft-cheeks::after { forced-color-adjust: none; }
   }
 }
 

@@ -50,6 +50,10 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/lite/` and `/lite.md` | The same front page at its own address: the quick, plain page, unchanged when `/` shows the realm's first view. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
+| `/blog/topics/<slug>/` | A section of the side rail: the posts with any of its tags (`sections` in `site.config.mjs`). |
+| `/blog/fittings/` | Finish & Fittings: try on an enclosure, caps, lights and a switch sound, and keep the build for every page. |
+| `/blog/about/` | About the site and the world it writes about. |
+| `/blog/notes.json` | The posts' words for the search window. Fetched when it first opens. |
 | `/blog/tags/`, `/blog/tags/<tag>/` | Tags. |
 | `/blog/llms.txt` | An [llms.txt](https://llmstxt.org) index that links every page's Markdown twin, the front page's `/index.md` first when it is built. |
 | `/blog/feed.xml` | An Atom feed of the newest 30 posts, full content. |
@@ -106,15 +110,30 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as a walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`).
 
-- The kit's stylesheet alone is the plain page, so every page reads without script.
-- `static/site.js` starts the kit. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device.
-- `?view=2d`, the footer's "Plain page" link, reduced motion or no WebGPU keep a page plain.
+The kit's stylesheet alone is the plain page, so every page reads without script.
+
 - A part the site needs and the kit lacks goes into the kit, not into `static/site.css`.
 - There is no `/voxelmorphism/` page: the kit's showcase desk left the site (hardware customization is the game studio's). `npm --prefix services/site run check` fails if the build writes the route, its twin, its files or its share card, or links to it.
 
-The design rules live in `services/site/static/site.css` and [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md).
+The design rules live in [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md).
+
+### The rack
+
+Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the kit's `hardware-page.css`). [generator/rack.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/rack.mjs) writes the shell: the header with its lamps and Light knob, the side rail of sections, the finish strip and the search key. On a phone the rail becomes a row of chips, and a post gets a bar of octagonal keys. The parts come from the kit's `hardware-*.css`, the same sheets Studio and the game use.
+
+- **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one.
+- **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
+- **Shortcuts** are etched on the caps they press (`corner` in `key()`), and the cap goes down when its key is pressed. They are left off phones.
+- **The hero** on the list shows the contour map until a `hero.webp` (about 3.3:1) is put in `services/site/static/rack/`, with an optional `hero-phone.webp` (3:2) beside it. The build picks them up by name.
+- **Picture viewers** in a post are one part, `static/viewer.js`. A post's own `compare.js` hands it the pictures and the choices, and it builds the banks of keys, the glass, the divider with its knurled grip, the readout, zoom and full screen. It works by drag, touch, pinch and keyboard, and answers the shortcuts etched on its caps for the viewer nearest the middle of the window. A choice with no picture stays in its bank, disabled, with the reason as its title.
+- **Without script** the page is whole. Its keys are links, and what only a script can work (lamps, finishes, search) stays hidden until `html[data-js]` is set. `static/rack.js` works the rest and opens no WebGPU device: the parts are the kit's CSS.
+- **Sound** is off until a reader turns on the Audio lamp. The keys then use the build's switch sound, which the kit synthesizes.
+
+Page styles are split by page: `site.css` for the shell and the list, `post.css`, `about.css`, `fittings.css` and `rack/windows.css`. They hold layout only. Colours, shadows and lamps are the kit's.
+
+The standalone home page (`base: "/"`, below) is the one page that still draws the kit's voxels. `static/site.js` starts them there. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device. `?view=2d`, reduced motion or no WebGPU keep it plain.
 
 ## The realm's first view at /
 
