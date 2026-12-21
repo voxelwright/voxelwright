@@ -64,7 +64,6 @@ export function createTrafficDepots(tc: TrafficShared) {
     askedAhead,
     preFallbackKeys,
     KITS_ON,
-    streetMesh,
     isHuskModel,
     ownWheelsOf,
     huskWheelsOf,

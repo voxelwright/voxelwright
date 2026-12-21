@@ -13,11 +13,9 @@ import type { OverlayFrameInput } from './frame-overlays.ts'
 import type { ScenePassInput, ScenePassOut } from './frame-scene.ts'
 
 import type { FrameLoopDeps, FrameTimestampClock } from './frame-loop-contract.ts'
-import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { QualitySpec } from '../../../../../engine/page/perf-mode.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 
-export const EMPTY_STREET_MESH_CARS: readonly StreetMeshCar[] = []
 
 interface MutableOverlayFrameInput {
   encoder: GPUCommandEncoder
@@ -64,7 +62,6 @@ interface MutableOverlayFrameInput {
   contactShadowsActive: boolean
   timedBase: boolean
   timedPace: boolean
-  streetMeshCars: readonly StreetMeshCar[]
   activeProbe: OverlayFrameInput['activeProbe']
 }
 
@@ -167,7 +164,6 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     timedPhase: -1,
     timedBase: false,
     timedPace: false,
-    streetMeshCars: EMPTY_STREET_MESH_CARS,
   }
   const overlayInputScratch: MutableOverlayFrameInput = {
     encoder: null as unknown as GPUCommandEncoder,
@@ -214,7 +210,6 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     contactShadowsActive: false,
     timedBase: false,
     timedPace: false,
-    streetMeshCars: EMPTY_STREET_MESH_CARS,
     activeProbe: null,
   }
   const combatOpticsPacedScratch: { -readonly [K in keyof CombatOpticsInput]: CombatOpticsInput[K] } = {

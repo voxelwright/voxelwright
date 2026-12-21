@@ -9,11 +9,9 @@
 //   - flat walls still merge into rows: a box's faces are as few as `faces` makes;
 //   - a small rounded housing on a wall (a wing mirror) is drawn rounded, not drawn in to nothing or left a heap;
 //   - a wide curved pane (a windscreen) has normals that turn evenly and corners all as open: no bands;
-//   - the time it takes for the default fine car (living.ts `fineCar`, 168 x 52 x 72) and the street's SUV look.
-// Then, with `--page`, the default fine car in the real page (Chrome, WebGPU): no WebGPU errors, and its brightness
-// changes less from row to row of the picture than with square normals (`engine.falling.smooth = false`).
+//   - the time it takes for the frozen fine coupe (`fixtures/coupe-shell.ts`, 168 x 52 x 72) and the street's SUV look.
 //
-//   node test/smooth-cars.mjs [--page] [--out dir]
+//   node test/smooth-cars.mjs
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -21,10 +19,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { faces, facesWithSmooth } from '../page/fine.ts'
 import { getFineCore } from '../page/fine-core.ts'
-import { fineCar } from '../page/living.ts'
-import { COUPE_KINDS } from '../page/car-sculpt.ts'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
+import { COUPE_KINDS } from './fixtures/coupe-shell.ts'
 import { unrun } from '../page/runs.ts'
-import { has } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -242,9 +239,9 @@ for (const run of [2, 5, 10]) {
 // ── Time: the default fine car, and the street's SUV where its library is on this machine ──
 {
   const cpu = (fn) => { fn(); const best = []; for (let k = 0; k < 5; k++) { const u = process.cpuUsage(); fn(); const v = process.cpuUsage(u); best.push((v.user + v.system) / 1000) } return Math.min(...best) }
-  const car = fineCar([0, 0, 0]).fine[0], plain = cpu(() => faces(car.cells, car.size)), smooth = cpu(() => facesWithSmooth(car.cells, car.size))
+  const car = fineCarLook(), plain = cpu(() => faces(car.cells, car.size)), smooth = cpu(() => facesWithSmooth(car.cells, car.size))
   const made = facesWithSmooth(car.cells, car.size)
-  // Its cabin is shut (glass and paint all round, car-sculpt.ts): the seats' inserts and the dash keep their square
+  // Its cabin is shut (glass and paint all round, the frozen fixture in test/fixtures/coupe-shell.ts): the seats' inserts and the dash keep their square
   // normals for the eye in the seat.
   const inside = [COUPE_KINDS.insert, COUPE_KINDS.dash]
   let seats = 0, smoothSeats = 0, outside = 0
@@ -262,97 +259,7 @@ for (const run of [2, 5, 10]) {
   }
 }
 
-// ── The default fine car in the real page: no WebGPU errors, and its paint bands less down the bonnet ──
-if (has('page')) {
-  const { mkdirSync, writeFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const { arg, shotBuffer, start, still } = await import('./kit.mjs')
-  const out = arg('out', '') && resolve(arg('out', ''))
-  if (out) mkdirSync(out, { recursive: true })
-  const kit = await start()
-  const gpu = []
-  try {
-    // (Heard from the first line the page says: a shader or a buffer layout that does not fit is said as it starts.)
-    const page = await kit.page({ size: [1280, 720], dpr: 1 })
-    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /WebGPU|validation|shader|WGSL/i.test(m.text()))) gpu.push(m.text()) })
-    page.on('pageerror', (e) => gpu.push(e.message))
-    await page.goto(`${kit.url}/city?fly=0&fire=0&people=0&sound=0&music=0&living=finecar&hour=12&scale=1&seat=1`)
-    // (Its look is drawn square at once and smooth once the worker has made its smooth faces: main.ts `smoothen`.)
-    await page.waitForFunction(() => { const e = globalThis.engine; const t = e?.alive?.things?.[0]; return !!t && e.alive.where(t) && e.bodies === 0 && e.alive.look(t).parts.some((p) => p.cell > 0) && e.smoothing?.() === 0 }, null, { timeout: 90_000 })
-    await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first { display: none !important }' }).catch(() => {})
-    // Off its front corner, a little above, looking down along the bonnet.
-    await page.evaluate(() => {
-      const e = globalThis.engine, w = e.alive.where(e.alive.things[0]), c = [w.at[0] / 10, w.at[1] / 10, w.at[2] / 10]
-      Object.assign(e.pose, { x: c[0] + 4.2, y: c[1] + 1.5, z: c[2] - 2.6 })
-      e.pose.yaw = Math.atan2(c[0] - e.pose.x, -(c[2] - e.pose.z)); e.pose.pitch = Math.atan2(c[1] - 0.3 - e.pose.y, Math.hypot(c[0] - e.pose.x, c[2] - e.pose.z))
-    })
-    await still(page, { sun: true }).catch(() => {})
-    const shot = async (name, set) => { await page.evaluate(set); await page.waitForTimeout(800); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
-    const bare = await shot('none', () => globalThis.engine.off.add('pieces'))
-    const square = await shot('square', () => { const e = globalThis.engine; e.off.delete('pieces'); e.falling.smooth = false })
-    const smooth = await shot('smooth', () => { globalThis.engine.falling.smooth = true })
-    // Where the car is (it changes the picture), and how much brightness changes from one row to the next there:
-    // a stair of bright treads and dark risers is a change at every step.
-    const [banding, pixels] = await page.evaluate(async (pngs) => {
-      const read = async (png) => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0); return c.getImageData(0, 0, b.width, b.height) }
-      const [none, ...lit] = await Promise.all(pngs.map(read)), w = none.width, h = none.height, L = (d, i) => (d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722) / 255
-      const car = (i) => Math.abs(L(none.data, i) - L(lit[0].data, i)) > 0.03 && Math.abs(L(none.data, i) - L(lit[1].data, i)) > 0.03
-      const steps = [0, 0]
-      let n = 0
-      for (let y = 2; y < h - 3; y++) for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4, j = i + w * 4 * 2
-        if (!car(i) || !car(j) || !car(i - w * 4 * 2) || !car(j + w * 4)) continue
-        n++
-        for (let k = 0; k < 2; k++) steps[k] += Math.abs(L(lit[k].data, j) - L(lit[k].data, i))
-      }
-      return [steps.map((v) => v / Math.max(n, 1)), n]
-    }, [bare, square, smooth])
-    kit.check(pixels > 20_000 && banding[1] < banding[0] * 0.8, `the fine car's paint changes less from row to row lit smooth (${banding[1].toFixed(4)} a row) than square (${banding[0].toFixed(4)}), over ${pixels} of its pixels`)
-    // From the seat (F, then V): the cabin keeps its square faces, and the windscreen is seen through, smooth on or off.
-    await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); Object.assign(e.pose, { x: w.at[0] / 10 - 1.5, y: w.at[1] / 10 + 1.5, z: w.at[2] / 10 + 3.5 }) })
-    await page.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 }).catch(() => {})
-    const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(80); await page.keyboard.up(code) }
-    await tap('KeyF')
-    await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
-    await tap('KeyV')
-    await page.waitForTimeout(1200)
-    // Pause temporal/stochastic/drifting world passes (TAA, GI, ReSTIR, volumetric clouds) and wait for the seat
-    // camera and suspension to settle before taking the square/smooth pair so background drift does not flake (#731).
-    const frames = (n = 4) => page.evaluate((n) => new Promise((done) => { let k = 0; const step = () => { if (++k >= n) done(); else requestAnimationFrame(step) }; requestAnimationFrame(step) }), n)
-    await page.evaluate(() => { const e = globalThis.engine; e.off.add('taa'); e.off.add('gi'); e.off.add('restir'); e.off.add('volClouds') })
-    await page.waitForFunction(() => {
-      const p = globalThis.engine.pose, cur = `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)},${p.yaw.toFixed(4)},${p.pitch.toFixed(4)}`
-      if (globalThis.__lastSeatPose === cur) return ++globalThis.__seatSteady >= 6
-      globalThis.__lastSeatPose = cur; globalThis.__seatSteady = 0; return false
-    }, null, { timeout: 15_000 }).catch(() => {})
-    await frames(4)
-    const seat = []
-    for (const on of [false, true]) {
-      await page.evaluate((on) => { globalThis.engine.falling.smooth = on }, on)
-      await frames(4)
-      const png = await shotBuffer(page)
-      if (out) writeFileSync(`${out}/seat-${on ? 'smooth' : 'square'}.png`, png)
-      seat.push(png.toString('base64'))
-    }
-    // Above the bonnet (the top 45% of the picture: the pillars, the roof's edge, the doors' tops and the street through
-    // the glass), nothing changes smooth against square: the bonnet below is outside and smooth, the rest is the cabin
-    // or seen through glass. The pillars' outsides, seen through the glass, once mirrored the sky and glowed lavender
-    // (7.7% changed); outer windscreen stair faces drawn when smooth was off (#431) changed ~0.24%.
-    const changed = await page.evaluate(async (pngs) => {
-      const read = async (png) => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0); return c.getImageData(0, 0, b.width, Math.floor(b.height * 0.45)) }
-      const [a, b] = await Promise.all(pngs.map(read))
-      let n = 0
-      for (let i = 0; i < a.data.length; i += 4) {
-        const la = a.data[i] * 0.2126 + a.data[i + 1] * 0.7152 + a.data[i + 2] * 0.0722, lb = b.data[i] * 0.2126 + b.data[i + 1] * 0.7152 + b.data[i + 2] * 0.0722
-        if (Math.abs(la - lb) > 12 || Math.abs(a.data[i + 2] - b.data[i + 2]) > 12) n++
-      }
-      return n / (a.data.length / 4)
-    }, seat)
-    kit.check(changed < 0.001, `from the seat, above the bonnet, ${(changed * 100).toFixed(2)}% of the picture changes smooth against square: the cabin and the pillars are drawn as they were`)
-    kit.check(gpu.length === 0, `no errors from the page or WebGPU (${gpu.slice(0, 3).join(' | ') || 'none'})`)
-  } catch (e) { kit.check(false, `the page: ${e.message}`) }
-  kit.failures.push(...failures)
-  await kit.finish('smooth-cars')
-}
+// (The page half that drew the procedural fine car with `?living=finecar` went with that car, #2239: the hand-written
+// car is a coarse body now, and every street car is a sculpted mesh, so no fine car is drawn in the page.)
 console.log(failures.length ? `smooth-cars: ${failures.length} failed` : 'smooth-cars: ok')
 process.exit(failures.length ? 1 : 0)

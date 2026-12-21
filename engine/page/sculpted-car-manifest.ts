@@ -2,7 +2,7 @@
 // Holds per-vehicle asset URLs, scale/wheelbase fit, material role rules, rig options,
 // cabin seat/hand anchors, optional dash display geometry, door dimensions, and lamp/exhaust anchors.
 // Strictly erasable TypeScript with zero browser-DOM globals required at module load.
-import { isValidName } from './husk-candidate.ts'
+import { isValidName } from './model-name.ts'
 
 export type Vec3 = readonly [number, number, number]
 

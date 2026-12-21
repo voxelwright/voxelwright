@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { here } from './kit.mjs'
-import { huskCandidate } from '../page/husk-candidate.ts'
 
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
@@ -179,21 +178,6 @@ test('every shipped wheel pack in engine/page/wheels/*.bin passes full geometry,
       assert.ok(Math.abs(actual - target) <= 0.03, `valet ${valetFile} (${wid}) rimShare ${actual} diverges from car spec ${target.toFixed(3)}`)
     }
   }
-})
-
-test('only an explicit local candidate can replace a preloaded starter wheel', () => {
-  const url = 'http://127.0.0.1:8080/sf/?husk=trial&huskAs=hoshi_wrt&huskWheel=richter_k3'
-  const local = huskCandidate(url)
-  assert.equal(local.id, 'hoshi_wrt')
-  assert.equal(local.core, '/workbench/asset/trial.json')
-  assert.equal(local.pack('phone'), '/workbench/asset/husk/trial.phone.bin')
-  assert.deepEqual(wheelPackUrls('richter_k3', url), ['/workbench/asset/wheels/richter_k3.bin'])
-  for (const other of [url.replace('127.0.0.1', 'example.org'), url.replace('trial', '..%2Ftrial'),
-    url.replace('hoshi_wrt', 'x%2Fy'), url + '&huskCars=0', url + '&stage=workbench']) {
-    assert.equal(huskCandidate(other), null)
-    assert.ok(wheelPackUrls('richter_k3', other)[0].includes('/page/wheels/'))
-  }
-  assert.ok(wheelPackUrls('richter_k3', url.split('&huskWheel')[0])[0].includes('/page/wheels/'))
 })
 
 test('WheelLibrary cache & wheels() share and hot-swap reusable WHL1 packs across vehicles', async () => {

@@ -213,9 +213,12 @@ console.log('1. trafficDriverCabin places drivers inside driver-side cabin bound
 // ── 2. Integrated street() traffic driver emission, lockstep, exclusions, takeover & despawn ──
 console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+turn lockstep, takeover & despawn')
 {
-  const saloon = makeTestModel({ id: 'saloon', name: 'grey saloon', kind: 'car', size: [47, 15, 21], front: 0, seats: [[25.7, 2.9, 6.7], [25.7, 2.9, 14.2]], eye: [25.0, 10.3, 6.4] })
-  const patrol = makeTestModel({ id: 'patrol', name: 'Caliber Interceptor', kind: 'car', size: [48, 14, 22], front: 0, seats: [[25.5, 2.6, 6.9]], eye: [24.8, 10.2, 6.9], heroMesh: true, includeLooks: false })
+  // Only sculpted records spawn (#2239): the saloon and patrol stand in for shipped sculpted cars.
+  const saloon = { ...makeTestModel({ id: 'saloon', name: 'grey saloon', kind: 'car', size: [47, 15, 21], front: 0, seats: [[25.7, 2.9, 6.7], [25.7, 2.9, 14.2]], eye: [25.0, 10.3, 6.4] }), sculpted: { base: 'x' } }
+  const patrol = { ...makeTestModel({ id: 'patrol', name: 'Caliber Interceptor', kind: 'car', size: [48, 14, 22], front: 0, seats: [[25.5, 2.6, 6.9]], eye: [24.8, 10.2, 6.9], includeLooks: false }), sculpted: { base: 'x' } }
   const bus = makeTestModel({ id: 'bus', name: 'city bus', kind: 'bus', size: [122, 33, 26], front: 0 })
+  // A robotaxi service drives the car its release ships (a sculpted pack, #2239): a stand-in record under its id.
+  const paymo = { ...makeTestModel({ id: 'paymo', name: 'PayMo', kind: 'robotaxi', size: [47, 19, 22], front: 0, seats: [[27.5, 2, 6.2]] }), sculpted: { base: 'x' } }
 
   // Road loop with a curved corner and sloped hill (`ground_at` rises with x for x in [200..700])
   // plus parking slots right beside the camera to confirm parked cars emit 0 drivers.
@@ -261,12 +264,14 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
           { id: 'saloon', kind: 'car' },
           { id: 'patrol', kind: 'car' },
           { id: 'bus', kind: 'bus' },
+          { id: paymoId, kind: 'robotaxi' },
         ],
       }), { status: 200 })
     }
     if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
     if (s.endsWith('cars/patrol.json')) return new Response(JSON.stringify(patrol), { status: 200 })
     if (s.endsWith('cars/bus.json')) return new Response(JSON.stringify(bus), { status: 200 })
+    if (s.endsWith(`cars/${paymoId}.json`)) return new Response(JSON.stringify(paymo), { status: 200 })
     return new Response('{}', { status: 404 })
   }
 

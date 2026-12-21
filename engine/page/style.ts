@@ -414,10 +414,8 @@ export const NIGHT_RAIN_SPILL = 2.8
 export const nightGlowAtWgsl = (p: string, cellsPerM: number, spill = '0.0'): string =>
   `vec2f(1.0 - smoothstep(${NIGHT_GLOW_FROM_M.toFixed(1)}, ${NIGHT_GLOW_TO_M.toFixed(1)}, (${p}.y - g.eye.y) / ${cellsPerM.toFixed(1)} + ${NIGHT_GLOW_EYE_M.toFixed(1)}), ${NIGHT_RAIN_FLOOR.toFixed(2)} + ${NIGHT_RAIN_SPILL.toFixed(2)} * (${spill})) * (1.0 - smoothstep(${(NIGHT_GLOW_FADE_M[0] * cellsPerM).toFixed(1)}, ${(NIGHT_GLOW_FADE_M[1] * cellsPerM).toFixed(1)}, length(${p} - g.eye)))`
 /**
- * Style C night fill on the mesh car (hero-mesh.ts, #1117 round 4): its ambient is the sky fill alone (no GI and no night
- * lift), so dimming the fill for the walls would darken its flank (26 on the Ally at Ultra, 8 at Medium). It takes this share
- * of the march's night lift plus the street glow, with the same paint falloff, and HERO_NIGHT_NO_PROBE times it where no
- * street probe gives it the lit street's bounce.
+ * Style C night fill on a voxel car piece (#1117 round 4): its ambient is the sky fill alone (no GI and no night lift), so
+ * dimming the fill for the walls would darken its flank. It takes this share of the march's night lift.
  */
 export const HERO_NIGHT_LIFT = 0.35
 /**
@@ -427,17 +425,6 @@ export const HERO_NIGHT_LIFT = 0.35
  */
 export const FROXEL_NIGHT_SKY = [0.06, 0.11, 0.26] as const
 export const FROXEL_NIGHT_GROUND = [0.05, 0.075, 0.17] as const
-/** The share of the street glow the mesh car takes: at the walls' full glow a blue car's flank read 43 against the plates' 33. */
-export const HERO_NIGHT_GLOW = 0.5
-export const HERO_NIGHT_NO_PROBE = 1.6
-/**
- * The mesh car's night fill where the frame draws no voxel GI (the Medium preset and below, #1117 round 5). Every preset has a
- * street probe, so HERO_NIGHT_NO_PROBE never fired there: on the Ally the Medium flank read 20.4 (clear) and 26 (rain) against
- * Ultra's 29.7 and 30.5 and the floor of 28. The night fill is most of a night flank, so it takes this much more without GI;
- * it stacks with HERO_NIGHT_NO_PROBE. The flag reaches the shader as `view.night.x` (1 GI on, 0 off; on by default, so the
- * workbench and podium keep today's car).
- */
-export const HERO_NIGHT_NO_GI = 2.15
 /** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
 export const LIT_PANE_SURFACE = 0.12
 /**

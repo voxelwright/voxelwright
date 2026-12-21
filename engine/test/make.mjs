@@ -15,6 +15,7 @@ import { ran as runsOf, read as readCells, written } from '../make/cells.mjs'
 import { turned } from '../make/alive.mjs'
 import { importTo } from '../make/import.mjs'
 import { fineCar } from '../page/living.ts'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 import { library, recalled } from '../make/library.mjs'
 import { BRIEF } from '../make/brief.mjs'
 import { ROWS_MOST, read, rows as formRows } from '../make/form.mjs'
@@ -232,7 +233,7 @@ try {
   check(fell2.state !== 'there' && quiet.state === 'there', `a slab on nothing is not there (${say(fell2)}, ${Math.round(fellIn)} ms); a step on the ground is there at once (${say(quiet)})`)
   // ── A living thing as a reply (#245, make/alive.mjs): what is refused, and turned whole to face ──
   {
-    const car = fineCar([0, 0, 0]), look = car.fine[0]
+    const car = fineCar([0, 0, 0]), look = fineCarLook()
     const living = { scheme: 'drive', motor: car.motor, seats: car.seats, eye: car.eye, look: [{ size: look.size, per: look.per, low: look.low, ...runsOf(look.cells) }], facts: { measured: { top_kmh: 72 } } }
     const body = { name: 'roadster', size: car.size, cm: 10, ...runsOf(Uint16Array.from(car.cells)) }
     const reply = (l, more = {}) => JSON.stringify({ form: 'cells', ...body, ...more, living: l })

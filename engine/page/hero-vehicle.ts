@@ -1,7 +1,7 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
-import { HERO_ALL_PARTS, HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
-import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
-import { parseHeroLamps, parseHeroLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
+import { HERO_ALL_PARTS, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import type { HeroHeat } from './heat-field.ts'
+import type { HeroLamps, HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
 import { coarsePlaneFromSkinClip, coarsePlaneToHeroPlane, detachedPanelsPartMask, PANEL_PART_MASKS, panelPartMask } from './vehicle-damage.ts'
 import type { SkinClip } from './told.ts'
@@ -9,6 +9,43 @@ import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheel-carve.ts'
 
 type V3 = readonly [number, number, number]
+type V4 = readonly [number, number, number, number]
+/** An inward half-space `[nx, ny, nz, d]` in a car's fine rest grid: one cut a blow leaves (#929). */
+export type HeroPlane = V4
+// The record shapes and the drawn skin the HMS1 hero renderer used. The renderer and its loader were retired in
+// #2239: nothing makes a `WornHero` now, and these stay only as the types the living kit's damage code still names.
+export interface HeroDescriptor {
+  readonly version: 1
+  readonly url: string
+  readonly sha256: string
+  readonly byteLength: number
+}
+export interface HeroSurfaceMaskDescriptor {
+  readonly url: string
+  readonly sha256: string
+  readonly byteLength: number
+  readonly side: number
+}
+export type HeroChart = readonly [layer: number, subrole: number, u: number, v: number, width: number, height: number]
+export interface HeroCrop {
+  readonly size: V3
+  readonly kinds: ArrayLike<number>
+  readonly restSize?: V3
+  readonly origin: V3
+  readonly per?: number
+  readonly scale?: number
+  readonly revision: number
+  readonly dirty?: { readonly low: V3; readonly size: V3 }
+  readonly base?: ArrayLike<number>
+}
+export interface HeroSkin {
+  readonly id: number | string
+  readonly generation: number
+  readonly heat: HeroHeat
+  readonly hasEngineBay: boolean
+  readonly hasGlass: boolean
+  release(): void
+}
 /**
  * A live screen placed by the bake over a modular cockpit GLB (`record.heroCockpit`, #584): its centre in body
  * cells of the record's rest frame, its half width and height in body cells, and its lean back from vertical.
@@ -24,25 +61,6 @@ export interface HeroCockpitAnchors {
   readonly cluster?: CockpitQuadAnchor
   /** `null`: the modular wheel has no hub roundel. Absent: the procedural one. */
   readonly hub?: CockpitQuadAnchor | null
-}
-
-const validAnchor = (a: unknown): a is CockpitQuadAnchor => {
-  if (!a || typeof a !== 'object') return false
-  const { center, halfW, halfH, leanDeg } = a as Record<string, unknown>
-  return Array.isArray(center) && center.length === 3 && center.every(Number.isFinite)
-    && typeof halfW === 'number' && halfW > 0 && typeof halfH === 'number' && halfH > 0 && Number.isFinite(leanDeg)
-}
-
-/** Validate `record.heroCockpit`; anything malformed throws rather than silently falling back. */
-export function parseHeroCockpit(raw: unknown, url: string): HeroCockpitAnchors | undefined {
-  if (raw === undefined) return undefined
-  const fail = (why: string) => new Error(`Invalid heroCockpit for ${url}: ${why}`)
-  if (!raw || typeof raw !== 'object') throw fail('not an object')
-  const { screen, cluster, hub } = raw as Record<string, unknown>
-  if (screen !== undefined && !validAnchor(screen)) throw fail('screen')
-  if (cluster !== undefined && !validAnchor(cluster)) throw fail('cluster')
-  if (hub !== undefined && hub !== null && !validAnchor(hub)) throw fail('hub')
-  return { ...(screen ? { screen } : {}), ...(cluster ? { cluster } : {}), ...(hub !== undefined ? { hub } : {}) }
 }
 
 export type HeroSubMeshSlot = 'cockpit' | 'engineBay' | 'rim' | 'boltOn'
@@ -68,7 +86,7 @@ export interface VehicleHero {
   charts?: readonly HeroChart[]
   mechanical: unknown
   wheels?: WheelProfile
-  tint?: HeroInstance['paintTint']
+  tint?: V4
   paintMaterialId?: number
   /** The car's own livery (`record.heroLivery`); `liveryOn` (`wearsLivery`) false paints it plain and hides its kit. */
   livery?: HeroLivery
@@ -91,54 +109,6 @@ export interface VehicleHero {
   fineLow?: readonly [number, number, number]
 }
 
-const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
-const SUB_VISIBILITY: readonly string[] = ['always', 'cabin', 'engineBay', 'wheel'] satisfies readonly HeroSubMeshVisibility[]
-
-function validHeroDescriptor(d: unknown): d is HeroDescriptor {
-  if (!d || typeof d !== 'object') return false
-  const { version, url, sha256, byteLength } = d as Record<string, unknown>
-  return version === 1 && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
-    && url === `${sha256}.hms` && Number.isSafeInteger(byteLength) && (byteLength as number) > 0
-}
-
-/** Validate `doc.heroSubMeshes` and resolve each sidecar beside the record at `base`. */
-export function parseHeroSubMeshes(raw: unknown, base: URL, url: string): HeroSubMeshDescriptor[] | undefined {
-  if (raw === undefined) return undefined
-  const fail = (why: string) => new Error(`Invalid heroSubMeshes for ${url}: ${why}`)
-  if (!Array.isArray(raw)) throw fail('not an array')
-  const ids = new Set<string>()
-  return raw.map((entry: unknown, i) => {
-    if (!entry || typeof entry !== 'object') throw fail(`entry ${i} is not an object`)
-    const { slot, id, descriptor, transform, maxDistCells, visibility } = entry as Record<string, unknown>
-    if (typeof slot !== 'string' || !SUB_SLOTS.includes(slot)) throw fail(`entry ${i} slot`)
-    if (typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(id) || ids.has(id)) throw fail(`entry ${i} id`)
-    ids.add(id)
-    if (!validHeroDescriptor(descriptor)) throw fail(`entry ${i} descriptor`)
-    if (transform !== undefined && (!Array.isArray(transform) || transform.length !== 16 || !transform.every(Number.isFinite))) throw fail(`entry ${i} transform`)
-    if (maxDistCells !== undefined && !(typeof maxDistCells === 'number' && maxDistCells > 0)) throw fail(`entry ${i} maxDistCells`)
-    if (visibility !== undefined && (typeof visibility !== 'string' || !SUB_VISIBILITY.includes(visibility))) throw fail(`entry ${i} visibility`)
-    return {
-      slot: slot as HeroSubMeshSlot, id,
-      descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
-      ...(transform ? { transform: [...transform as number[]] } : {}),
-      ...(maxDistCells !== undefined ? { maxDistCells } : {}),
-      ...(visibility ? { visibility: visibility as HeroSubMeshVisibility } : {}),
-    }
-  })
-}
-
-/** A content-addressed square PNG mask sidecar, at most 16 MiB and 4096 pixels a side. */
-function validSurfaceMaskDescriptor(raw: unknown): raw is HeroSurfaceMaskDescriptor {
-  if (!raw || typeof raw !== 'object') return false
-  const { url, sha256, byteLength, side } = raw as Record<string, unknown>
-  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) && url === `${sha256}.png`
-    && typeof byteLength === 'number' && Number.isSafeInteger(byteLength) && byteLength > 0 && byteLength <= 16 << 20
-    && typeof side === 'number' && Number.isSafeInteger(side) && side >= 1 && side <= 4096
-}
-
-const validCharts = (raw: unknown): raw is HeroChart[] => Array.isArray(raw)
-  && raw.every(c => Array.isArray(c) && c.length === 6 && c.every(Number.isFinite))
-
 /**
  * The paint a hero car is spawned in (#584): its record's own (`undefined`), one of `record.variants` by its name, or a
  * colour laid over its paint roles that is none of them (`{}`, as the Valet paints a car).
@@ -157,7 +127,7 @@ let paletteRgb: Float32Array | undefined
  * finishes (paint material and tint), steel the brushed alloy; any other paint is the colour most of the outside look's paint cells
  * (`outside`, kinds with the paint bit) are. A car wearing its livery takes the livery's tint instead (`vehicleHero`).
  */
-export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined, frequencies?: ArrayLike<number>): { tint?: HeroInstance['paintTint']; paintMaterialId?: number } {
+export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined, frequencies?: ArrayLike<number>): { tint?: V4; paintMaterialId?: number } {
   if (paint === undefined || paint.variant === 'white') return {}
   // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue).
   if (paint.variant === 'navy') return { paintMaterialId: 1, tint: [0.05, 0.16, 0.42, 1] }
@@ -190,53 +160,6 @@ export function parseHeroWheels(feet: unknown, url: string): WheelProfile | unde
       || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
       || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
   return { feet: feet as FootProfile[] }
-}
-
-/** Validate `record.heroRestBox` (`{ size, per, low }`); anything malformed throws rather than silently falling back (#1213). */
-export function parseHeroRestBox(raw: unknown, url: string): VehicleHero['restBox'] {
-  if (raw === undefined) return undefined
-  const fail = (why: string) => new Error(`Invalid heroRestBox for ${url}: ${why}`)
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('not an object')
-  const { size, per, low } = raw as Record<string, unknown>
-  if (!Array.isArray(size) || size.length !== 3 || !size.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)) throw fail('size')
-  if (typeof per !== 'number' || !Number.isFinite(per) || per <= 0) throw fail('per')
-  if (!Array.isArray(low) || low.length !== 3 || !low.every(n => typeof n === 'number' && Number.isFinite(n))) throw fail('low')
-  return { size: [size[0], size[1], size[2]], per, low: [low[0], low[1], low[2]] }
-}
-
-/**
- * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
- * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
- * caller has none: a plain paint then keeps the hero's own white unless it is a named OEM finish).
- */
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown; heroRestBox?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
-  if (doc.heroMesh === undefined) return undefined
-  const descriptor = doc.heroMesh
-  if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
-    throw new Error(`Invalid heroMesh sidecar for ${url}`)
-  }
-  const wheels = parseHeroWheels(doc.heroWheels, url)
-  const base = new URL(url, location.href)
-  const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
-  const cockpit = parseHeroCockpit(doc.heroCockpit, url)
-  let lod1: HeroDescriptor | undefined
-  if (doc.heroLod1 !== undefined) {
-    if (!validHeroDescriptor(doc.heroLod1) || !validCharts(doc.heroLod1Charts)) throw new Error(`Invalid heroLod1 sidecar for ${url}`)
-    lod1 = { ...doc.heroLod1, url: new URL(doc.heroLod1.url, base).href }
-  }
-  let surfaceMask: HeroSurfaceMaskDescriptor | undefined
-  if (doc.heroSurfaceMask !== undefined) {
-    if (!validSurfaceMaskDescriptor(doc.heroSurfaceMask)) throw new Error(`Invalid heroSurfaceMask sidecar for ${url}`)
-    surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
-  }
-  const livery = parseHeroLivery(doc.heroLivery, url)
-  const lamps = parseHeroLamps(doc.heroLamps, url)
-  const restBox = parseHeroRestBox(doc.heroRestBox, url)
-  return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
-    ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}), ...(lamps ? { lamps } : {}),
-    ...(restBox ? { restBox } : {}),
-    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
-    ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
 
 /**
@@ -302,7 +225,7 @@ export interface WornHeroSub {
 }
 export interface WornHero {
   /** Fixed inspection state on a stationary Workbench car. */
-  surfacePreview?: HeroInstance['surface'] & { rain?: number }
+  surfacePreview?: { readonly speedKmh: number; readonly heat: number; readonly grime: number } & { rain?: number }
   readonly skin: HeroSkin
   /** Forked sub-mesh skins (#584). Release them with `releaseWornHero`, never one by one. */
   readonly subs?: readonly WornHeroSub[]
@@ -310,7 +233,7 @@ export interface WornHero {
   readonly lod1?: HeroSkin
   readonly original: HeroOwnership
   readonly front: number
-  readonly tint?: HeroInstance['paintTint']
+  readonly tint?: V4
   readonly paintMaterialId?: number
   readonly livery?: HeroLivery
   readonly liveryOn?: boolean
@@ -344,39 +267,8 @@ export function releaseWornHero(hero: WornHero | undefined) {
   for (const { skin } of hero.subs ?? []) skin.release()
 }
 
-/**
- * What a hero is posed from: an awake car's worn piece, or a sleeping street car's pose (street-mesh.ts). The same
- * fields either way, so one path draws a car whatever level it is simulated at (#584).
- */
-export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks' | 'doorFL'>
-  & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
-
 /** First cell beyond the full-detail radius. */
 export const HERO_LOD1_DIST = NEAR_CAR_CELLS + 1
-
-export interface HeroLodOptions {
-  readonly surface?: HeroInstance['surface']
-  readonly rain?: number
-  /** Eye to the centre of the vehicle's box (`heroEyeDist`), in world cells. */
-  readonly cameraDistCells?: number
-  readonly insideCabin?: boolean
-  /** 0 always draws the full skin, 1 the coarse one when the piece has it (workbench and tests). */
-  readonly forceLod?: 0 | 1
-}
-
-/**
- * Pure LOD rule for a worn hero's exterior: the coarse far skin only when the piece has one and it is intact (no
- * cleave plane, wreck, ejection or missing panel) and seen from outside at `HERO_LOD1_DIST` or more, since the
- * coarse skin has no cabin, bay or panel parts to show. `forceLod` overrides the distance and damage rule.
- */
-export function selectHeroSkin(hero: Pick<WornHero, 'skin' | 'lod1' | 'hulk' | 'ejected' | 'planes' | 'partMask'>, opts: HeroLodOptions = {}): HeroSkin {
-  const { lod1 } = hero
-  if (!lod1 || opts.forceLod === 0) return hero.skin
-  if (opts.forceLod === 1) return lod1
-  const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0
-    && (hero.partMask === undefined || hero.partMask >>> 0 === HERO_ALL_PARTS >>> 0)
-  return intact && !opts.insideCabin && (opts.cameraDistCells ?? 0) >= HERO_LOD1_DIST ? lod1 : hero.skin
-}
 
 /** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
 export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane | undefined {
@@ -628,241 +520,4 @@ export function updateHeroOccupancy(
     }
   }
   hero.live = { kinds, size, origin, ...(scale !== undefined ? { scale } : {}), revision: (prev?.revision ?? 0) + 1, dirty }
-}
-
-/**
- * Eye to the centre of the piece's box, in world cells: the distance the hero LOD rules read. A worn look's `pos` is
- * its box's min corner (`born.com` is zero), so measuring to `pos` would move the switch by up to half the
- * car's diagonal with its heading.
- */
-export function heroEyeDist(piece: HeroPosed, eye: V3): number {
-  const [x, y, z, w] = piece.rot
-  const s = piece.cell
-  const [hx, hy, hz] = piece.born.size.map((n, i) => n / 2 - piece.born.com[i])
-  const cx = ((1 - 2*(y*y + z*z))*hx + 2*(x*y - w*z)*hy + 2*(x*z + w*y)*hz) * s
-  const cy = (2*(x*y + w*z)*hx + (1 - 2*(x*x + z*z))*hy + 2*(y*z - w*x)*hz) * s
-  const cz = (2*(x*z - w*y)*hx + 2*(y*z + w*x)*hy + (1 - 2*(x*x + y*y))*hz) * s
-  return Math.hypot(piece.pos[0] + cx - eye[0], piece.pos[1] + cy - eye[1], piece.pos[2] + cz - eye[2])
-}
-
-/** How much brighter a car's running tail lamps burn by day than with its headlamps on (#810). */
-export const HERO_DAY_TAIL_LIFT = 0.65
-
-/**
- * A rear lamp's level (`lampMask` z and w): the brightest of brake, reverse and the running tails, with a little of the
- * headlamps' light. With the headlamps off (day, golden hour) the running tails are lifted by `HERO_DAY_TAIL_LIFT`, to
- * about where they burn at night with the headlamps on, so they read warm against a sunlit street and reach the bloom's
- * soft knee; with the headlamps on (night) the level is what it was, and brakes stay well above both (#810).
- */
-export function heroRearLamp(tail: number, reverse: number, running: number, head: number): number {
-  return Math.max(tail, reverse, running * (1 + HERO_DAY_TAIL_LIFT * Math.max(0, 1 - head))) + 0.18 * head
-}
-
-/** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
-export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
-  const hero = piece.hero
-  if (!hero || !(piece.cell > 0)) return undefined
-  const [x, y, z, w] = piece.rot
-  const s = piece.cell
-  const a = [(1 - 2*(y*y + z*z))*s, 2*(x*y + w*z)*s, 2*(x*z - w*y)*s]
-  const b = [2*(x*y - w*z)*s, (1 - 2*(x*x + z*z))*s, 2*(y*z + w*x)*s]
-  const c = [2*(x*z + w*y)*s, 2*(y*z - w*x)*s, (1 - 2*(x*x + y*y))*s]
-  const crop: V3 = piece.texOffset ?? [0, 0, 0]
-  const [tx, ty, tz] = piece.born.com.map((n, i) => n + crop[i])
-  const translate = piece.pos.map((n, i) => n - origin[i] - (a[i]*tx + b[i]*ty + c[i]*tz))
-  const lamps = piece.lamps
-  const mask = piece.lampMask ?? [1, 1, 1, 1]
-  const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
-  const running = piece.charred || piece.parked ? 0 : 0.23
-  const damaged = !piece.charred && (piece.deform?.impactCount ?? 0) > 0
-  const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
-  let zone = 0
-  const crack = piece.deform?.glassCrack
-  if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
-  const center = piece.cracks?.[zone]
-  const doorOpen = (piece.doorFL ?? 0) > 0.005
-  const skin = lod && !doorOpen ? selectHeroSkin(hero, lod) : hero.skin
-  const coarse = skin === hero.lod1
-  const hasCockpit = hasHeroCockpit(hero)
-  const openCabin = Boolean(lod?.insideCabin || doorOpen || hero.hulk || hero.ejected || piece.charred || hero.planes.length > 0
-    || ((hero.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS)
-  return {
-    // A coarse far skin or a closed intact hero with no cockpit sub-mesh has nothing behind its panes:
-    // draw dark smoked privacy glass instead of a see-through void onto the road (#584, #1137).
-    surface: hero.surfacePreview ?? lod?.surface, rain: hero.surfacePreview?.rain ?? lod?.rain,
-    skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), ...(doorOpen ? { doorFLOpen: piece.doorFL } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
-    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
-    // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
-    ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
-      ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
-    ...(hero.lamps ? { lamps: hero.lamps } : {}),
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, heroRearLamp(tail, reverse, running, head)), lampOut(3, heroRearLamp(tail, reverse, running, head))],
-    glassCrack: crack?.[zone],
-    crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
-  }
-}
-
-export interface HeroSubMeshLod {
-  /** Eye to the centre of the vehicle's box (`heroEyeDist`), in world cells. */
-  readonly cameraDistCells: number
-  readonly insideCabin: boolean
-  readonly hoodOpen: boolean
-  readonly doorsOpen: boolean
-  readonly slicedOrWreck: boolean
-}
-
-/**
- * Default distance (world cells) inside which a cabin assembly shows through closed windows: the whole near skin's
- * reach, since its glass is see-through until the coarse far skin takes over with opaque panes (#1214). At 9 m the
- * seats vanished while the car was still plainly see-through, leaving the driver floating in an empty shell.
- */
-export const HERO_CABIN_SUB_DIST = HERO_LOD1_DIST
-
-/** Pure LOD rule for one mounted sub-mesh. */
-export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
-  switch (sub.visibility ?? 'always') {
-    case 'engineBay': return lod.hoodOpen || lod.slicedOrWreck
-    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.slicedOrWreck || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
-    case 'always':
-    case 'wheel': return lod.cameraDistCells <= (sub.maxDistCells ?? Infinity)
-  }
-}
-
-const HOOD_BIT = 1 << HERO_PART_ID.HOOD
-/** The front door cards a modular cockpit carries (`HERO_PART_ID.DOOR_FL` / `DOOR_FR`): each follows its exterior panel. */
-const COCKPIT_DOOR_CARD_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR)
-export const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
-
-/** Inverse of a column-major rigid-or-scaled affine 4x4 (bottom row 0 0 0 1), or `null` when singular. */
-export function invertAffine4(m: ArrayLike<number>): number[] | null {
-  const a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10]
-  const A = e*i - f*h, B = -(d*i - f*g), C = d*h - e*g
-  const det = a*A + b*B + c*C
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
-  const r = 1 / det
-  const i00 = A*r, i01 = -(b*i - c*h)*r, i02 = (b*f - c*e)*r
-  const i10 = B*r, i11 = (a*i - c*g)*r, i12 = -(a*f - c*d)*r
-  const i20 = C*r, i21 = -(a*h - b*g)*r, i22 = (a*e - b*d)*r
-  const tx = m[12], ty = m[13], tz = m[14]
-  return [i00, i10, i20, 0, i01, i11, i21, 0, i02, i12, i22, 0,
-    -(i00*tx + i01*ty + i02*tz), -(i10*tx + i11*ty + i12*tz), -(i20*tx + i21*ty + i22*tz), 1]
-}
-
-/**
- * The parent exterior's driver-door hinge pivot expressed in a sub-mesh's rest space (`sub.transform` maps sub rest
- * into parent rest, so the pivot goes through its inverse). A cockpit's front door card then swings about the very
- * line its exterior panel turns on, not one derived from the card's own bounds. `undefined` when the skin has no
- * `DOOR_FL` to hinge on.
- */
-function cockpitDoorHinge(hinge: V3, transform: readonly number[] | undefined): V3 | undefined {
-  if (!transform) return [hinge[0], hinge[1], hinge[2]]
-  const inv = invertAffine4(transform)
-  if (!inv) return undefined
-  const [x, y, z] = hinge
-  return [inv[0]*x + inv[4]*y + inv[8]*z + inv[12], inv[1]*x + inv[5]*y + inv[9]*z + inv[13], inv[2]*x + inv[6]*y + inv[10]*z + inv[14]]
-}
-
-function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
-  const out = new Array<number>(16)
-  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
-    out[c*4 + r] = a[r]*b[c*4] + a[4 + r]*b[c*4 + 1] + a[8 + r]*b[c*4 + 2] + a[12 + r]*b[c*4 + 3]
-  }
-  return out
-}
-
-/**
- * Instances for every visible sub-mesh mounted on `piece`: the parent pose times the sub's transform, with the
- * parent's cleave planes, dents and paint, and every part shown. A detached breakaway panel (a subset part mask)
- * and a blasted-off chunk with no cleave plane (sphere or capsule cut, cropped only by live occupancy, which
- * sub-meshes are exempt from) carry none, so a flying door or crumb never draws the whole cockpit. Unset LOD fields come from the piece: the eye distance
- * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes. While the
- * exterior draws its coarse far skin (`selectHeroSkin` with the same distance, cabin and `forceLod`) it carries none.
- */
-const structuralCarveCache = new WeakMap<HeroCrop, { readonly rev: number; readonly orig: Uint16Array | undefined; readonly carved: boolean }>()
-
-/**
- * True when `hero.live` has removed at least one non-glass (`(kind & 15) !== 11`) structural body cell from
- * `hero.original`. Shattering glass alone (`breakWindow`) creates `hero.live` without opening the body shell, so
- * engine-bay sub-meshes stay hidden behind an intact closed hood (#1146).
- */
-function heroHasStructuralCarve(hero: WornHero): boolean {
-  const live = hero.live
-  if (!live) return false
-  const orig = hero.original
-  const origKinds = orig?.kinds
-  const cached = structuralCarveCache.get(live)
-  if (cached && cached.rev === live.revision && cached.orig === origKinds) return cached.carved
-  let carved = false
-  if (!origKinds?.length || !orig?.size) {
-    carved = true
-  } else {
-    const [ow, oh, od] = orig.size
-    const [lw, lh, ld] = live.size
-    const [oox, ooy, ooz] = orig.origin ?? [0, 0, 0]
-    const ox = Math.round(live.origin[0] - oox), oy = Math.round(live.origin[1] - ooy), oz = Math.round(live.origin[2] - ooz)
-    if (ow === lw && oh === lh && od === ld && ox === 0 && oy === 0 && oz === 0) {
-      for (let i = 0; i < origKinds.length; i++) {
-        const k = origKinds[i]
-        if (k !== 0 && (k & 15) !== 11 && live.kinds[i] === 0) { carved = true; break }
-      }
-    } else {
-      const oSlice = ow * od, lSlice = lw * ld
-      outer: for (let y = 0; y < oh; y++) {
-        const ly = y - oy
-        const yIn = ly >= 0 && ly < lh
-        for (let z = 0; z < od; z++) {
-          const lz = z - oz
-          const yzIn = yIn && lz >= 0 && lz < ld
-          const oRow = y * oSlice + z * ow
-          const lRow = yzIn ? ly * lSlice + lz * lw : 0
-          for (let x = 0; x < ow; x++) {
-            const k = origKinds[oRow + x]
-            if (k === 0 || (k & 15) === 11) continue
-            const lx = x - ox
-            if (!yzIn || lx < 0 || lx >= lw || live.kinds[lRow + lx] === 0) { carved = true; break outer }
-          }
-        }
-      }
-    }
-  }
-  structuralCarveCache.set(live, { rev: live.revision, orig: origKinds, carved })
-  return carved
-}
-
-export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
-  lodState: Partial<HeroSubMeshLod> & { readonly parent?: HeroInstance; readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
-  const hero = piece.hero
-  if (!hero?.subs?.length) return []
-  const mask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
-  if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
-  const eye = lodState.eye
-  const cameraDistCells = lodState.cameraDistCells ?? (eye ? heroEyeDist(piece, eye) : 0)
-  // An open door keeps the full exterior (`heroInstance`), so it keeps the cabin behind it too.
-  const doorOpen = (piece.doorFL ?? 0) > 0.005
-  if (!doorOpen && hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
-  const parent = lodState.parent ?? heroInstance(piece, origin)
-  if (!parent) return []
-  const lod: HeroSubMeshLod = {
-    cameraDistCells,
-    insideCabin: lodState.insideCabin ?? false,
-    hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
-    doorsOpen: lodState.doorsOpen ?? (doorOpen || (mask & DOOR_BITS) !== DOOR_BITS),
-    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || heroHasStructuralCarve(hero) || (piece.charred ?? 0) > 0),
-  }
-  const out: HeroInstance[] = []
-  // A cockpit's front door cards (`DOOR_FL` / `DOOR_FR`) leave with their exterior panels, and the driver's swing on the
-  // exterior's own hinge. Other sub-meshes keep every part and their own door-less behaviour.
-  const cardsGone = (~mask) & COCKPIT_DOOR_CARD_BITS
-  const hinge = doorOpen ? parent.skin.doorFLHinge?.(Boolean(parent.frontZ), Boolean(parent.frontNegative)) : undefined
-  for (const { sub, skin } of hero.subs) {
-    if (!computeHeroSubMeshVisible(sub, lod)) continue
-    const cockpit = sub.slot === 'cockpit'
-    const doorHinge = cockpit && hinge ? cockpitDoorHinge(hinge, sub.transform) : undefined
-    out.push({ ...parent, skin, coarse: false, opaqueGlass: false, live: undefined,
-      partMask: cockpit && cardsGone ? (HERO_ALL_PARTS & ~cardsGone) >>> 0 : HERO_ALL_PARTS,
-      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
-      cabin: sub.visibility === 'cabin',
-      ...(doorHinge ? { doorFLHinge: doorHinge } : {}) })
-  }
-  return out
 }

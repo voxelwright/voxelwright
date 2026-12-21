@@ -190,7 +190,7 @@ const asks = []
 const fakeWorker = { postMessage: (m) => asks.push(m) }
 const refits = []
 const fakeLent = () => ({ get: () => fakeWorker, rest() {}, end() {}, fail() {}, quiet: () => 0, live: true })
-const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit: (...args) => { refits.push(args); ps.refit(...args) }, fineCarSpec: {}, adoptFineCarLook() {} })
+const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit: (...args) => { refits.push(args); ps.refit(...args) } })
 const kSize = [40, 30, 48]
 const kinds = new Uint16Array(kSize[0] * kSize[1] * kSize[2])
 for (let z = 4; z < 44; z++) for (let y = 3; y < 26; y++) for (let x = 4; x < 36; x++) {

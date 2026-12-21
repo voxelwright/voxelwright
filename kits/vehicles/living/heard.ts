@@ -1,9 +1,8 @@
 // Solver answer & told-stream ingestion (heard), husk car pose export, hit handling, and forget.
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
-import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type WornHero } from "../../../engine/page/hero-vehicle.ts"
+import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroPlane, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { isSculptedCarId, parseDetachedPanelSkinClip } from "../../../engine/page/vehicle-damage-map.ts"
-import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { NEED_RIDDEN, NEED_SUMMONED } from "../../../engine/page/husk-residency.ts"
 import { MARKED_PATROL, emergencyPulse } from "../../../engine/page/traffic-ai.ts"

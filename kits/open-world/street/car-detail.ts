@@ -5,10 +5,7 @@
 export const isStreetSpawned = (c: { readonly id: string; readonly kind: string }): boolean =>
   c.kind === 'car' || c.kind === 'robotaxi'
 
-/** Whether a car record carries its own detailed exterior (an HMS1 street mesh or a 5-tier sculpted VLOD1 package).
- * Without one nothing draws the car (the HSK1 packs and the LOD2 polygon fleet were retired in #2239), so it stays out of traffic. */
-export const ownsDetailedExterior = (record: {
-  readonly heroMesh?: unknown
-  readonly sculpted?: { readonly base?: unknown } | null
-}): boolean =>
-  Boolean(record.heroMesh || record.sculpted?.base)
+/** Whether a car record carries its own detailed exterior: a 5-tier sculpted VLOD1 package, the only thing that draws a car.
+ * The HMS1 street meshes, HSK1 packs and LOD2 polygon fleet were retired (#2239), so a record with only those stays out of traffic. */
+export const ownsDetailedExterior = (record: { readonly sculpted?: { readonly base?: unknown } | null }): boolean =>
+  Boolean(record.sculpted?.base)

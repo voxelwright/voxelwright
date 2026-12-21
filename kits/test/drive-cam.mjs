@@ -951,8 +951,7 @@ for (const fps of [20, 30, 60]) {
 
 // 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
 {
-  const { sculptCoupe } = await import('../../engine/page/car-sculpt.ts')
-  const { FINE_CAR_SPEC } = await import('../../engine/page/living.ts')
+  const { FINE_CAR_SPEC, sculptCoupeScript: sculptCoupe } = await import('../../engine/test/fixtures/coupe-shell.ts')
   const c = sculptCoupe(FINE_CAR_SPEC)
   // (The other valet cars are meshes now (#1895), with no fine cells to test the eye against.)
   const looks = { coupe: { cells: c.cells, size: c.size } }

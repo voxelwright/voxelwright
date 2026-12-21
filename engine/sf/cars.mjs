@@ -26,10 +26,9 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { read } from '../make/cells.mjs'
-import { coarser } from '../page/car-sculpt.ts'
+import { coarser } from '../page/voxel-shell.ts'
 import { encodeSurface } from '../page/fine.ts'
-import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
-import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
+import { boxTruck, cableCar, cityBus, HANDLING, streetcar, trolleybus, van } from './fleet.mjs'
 import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, SHELF_SCALE, squash, wingMirrors } from './sculpt-cars.mjs'
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
@@ -365,9 +364,9 @@ function runCli(argv = process.argv.slice(2)) {
   kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloon', 'car', ['red', 'silver', 'white', 'taxi', 'green'])
 
   // ── The fleet, written by hand (sf/fleet.mjs): what no kept record has ──
-  // Each look as written, then coarser by halves down to a cell of 10 cm, which is its body. The coupe, van and truck are
+  // Each look as written, then coarser by halves down to a cell of 10 cm, which is its body. The van and truck are
   // driven like any kept car (a motor, seats); the rest are driven by the street.
-  for (const [id, make, colours] of [['coupe', sportsCoupe, ['white', 'black', 'silver', 'blue', 'green']], ...ROBOTAXI_SERVICES.map((s) => [s.id, () => robotaxi(s), []]), ['streetcar', streetcar, []], ['bus', cityBus, []], ['trolley', trolleybus, []], ['van', van, ['silver', 'black', 'navy', 'red']], ['truck', boxTruck, ['beige', 'white']], ['cable-car', cableCar, []]]) {
+  for (const [id, make, colours] of [['streetcar', streetcar, []], ['bus', cityBus, []], ['trolley', trolleybus, []], ['van', van, ['silver', 'black', 'navy', 'red']], ['truck', boxTruck, ['beige', 'white']], ['cable-car', cableCar, []]]) {
     if (!wantsCar(id)) continue
     const v = make(), clean = cleanShell(v.cells, v.size, (k) => v.paint.includes(k))
     if (clean.specks + clean.holes + clean.leaks + clean.pimples) console.log(`  ${id}: cleaned its look: ${clean.specks} specks, ${clean.holes} holes, ${clean.leaks} leaks, ${clean.pimples} pimples`)

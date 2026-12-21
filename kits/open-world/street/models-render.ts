@@ -12,16 +12,7 @@ import { NEED_CAST, NEED_RIDDEN, STREET_CAST, streetCast } from '../../../engine
 import { carPaintOverrideFor } from '../../../engine/page/car-paint.ts'
 import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
 import type { Piece } from '../../../engine/page/pieces.ts'
-import {
-  createStreetMesh,
-  STREET_MESH_CONSTRAINED_DIST,
-  STREET_MESH_DIST,
-  STREET_MESH_HYSTERESIS,
-  STREET_WHEEL_ID,
-  streetMeshOn,
-  streetMeshWanted,
-  type StreetMeshCar,
-} from '../../../engine/page/street-mesh.ts'
+import { STREET_WHEEL_ID } from '../../../engine/page/vehicle-surface.ts'
 import type { WheelVehicle } from '../../../engine/page/wheels.ts'
 import type { NearCarFact } from '../../../engine/page/street-api.ts'
 import { ownsDetailedExterior } from './car-detail.ts'
@@ -35,7 +26,7 @@ import type { Born } from '../../../engine/page/told.ts'
 import { unrun } from '../../../engine/page/runs.ts'
 import { POLISHED } from '../../../engine/page/spells.ts'
 import { lent } from '../../../engine/page/lent.ts'
-import { buildLidarDomeBorns, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiService } from '../../../engine/page/robotaxi.ts'
+import { buildLidarDomeBorns, ROBOTAXI_SERVICES, type RobotaxiService } from '../../../engine/page/robotaxi.ts'
 import { BODY_SPAWN, mark } from '../../../engine/page/pace-probe.ts'
 import {
   CAR_DRAWN,
@@ -136,36 +127,22 @@ export function createModelsRender(
   const ready = new Map<string, Model>()
   /** A loaded model something can draw: a record that loaded without a detailed exterior has left the spawn pool (#2239). */
   const drawable = (m: Model | undefined): Model | undefined => (m && hasDetailedExterior(m) ? m : undefined)
-  const patrolCar = () => drawable(ready.get(MARKED_PATROL)) ?? drawable(ready.get('patrol')) ?? drawable(ready.get('suv'))
-  /** The model the police drive in this release, loaded or not: whoever needs that very car waits for it (`hasModel`). */
-  const policeModel = () => (library.some((c) => c.id === MARKED_PATROL) ? MARKED_PATROL : 'patrol')
+  /** Whether this model is loaded and something can draw it: what a spawn or a wait for "that very car" asks (#2239). */
+  const hasModel = (id: string): boolean => drawable(ready.get(id)) !== undefined
+  /** The police car first, then the same body in plain paint, then any sedan: a release without a sculpted patrol still has police. */
+  const POLICE_CHOICES = [MARKED_PATROL, 'patrol', 'suv', 'caliber_hawk', 'saloon'] as const
+  const patrolCar = (): Model | undefined => {
+    for (const id of POLICE_CHOICES) { const m = drawable(ready.get(id)); if (m) return m }
+    return undefined
+  }
+  /** The model the police drive in this release, loaded or not: whoever needs that very car waits for it (`hasModel`).
+   * A choice whose record loaded with nothing to draw it has left `library`, so the next one takes its place. */
+  const policeModel = (): string => POLICE_CHOICES.find((id) => library.some((c) => c.id === id)) ?? MARKED_PATROL
   let library: { id: string; kind: string }[] = []
 
   const serviceById = new Map<string, RobotaxiService>()
   const robotaxiModels = new Map<string, Model>()
   for (const svc of ROBOTAXI_SERVICES) serviceById.set(svc.id, svc)
-  if (o.robotaxis) {
-    for (const svc of ROBOTAXI_SERVICES) {
-      models.set(svc.id, o.robotaxis.then((made) => made.find((m) => m.id === svc.id) ?? null))
-    }
-    void o.robotaxis.then((made) => {
-      for (const built of made) {
-        if (robotaxiModels.get(built.id)?.husk) continue
-        robotaxiModels.set(built.id, built)
-        ready.set(built.id, built)
-        hooks.onRobotaxiModelReady?.(built)
-        if (prewarmOn) enqueueModelWarm(built)
-      }
-    })
-  } else {
-    for (const svc of ROBOTAXI_SERVICES) {
-      const built: Model = buildRobotaxiModel(svc)
-      robotaxiModels.set(svc.id, built)
-      ready.set(svc.id, built)
-      models.set(svc.id, Promise.resolve(built))
-    }
-  }
-
   const serviceOf = (c: Car): RobotaxiService => serviceById.get(c.model.serviceId ?? '') ?? ROBOTAXI_SERVICES[0]
   const lidarBorn = (svc: RobotaxiService, stuck: boolean) => buildLidarDomeBorns(svc)[stuck ? 'stuck' : 'normal']
   const lifePacks = PACKS_ENABLED ? LOCAL?.packs ?? null : null
@@ -213,8 +190,8 @@ export function createModelsRender(
     }
   }
 
-  const hasMeshPack = (m: Pick<RawModel, 'husk' | 'sculpted'> | null | undefined): boolean =>
-    Boolean(m?.husk?.desktop || m?.sculpted?.base)
+  /** Whether a record ships a sculpted package, the only car asset anything draws (#2239). */
+  const hasMeshPack = (m: Pick<RawModel, 'sculpted'> | null | undefined): boolean => Boolean(m && ownsDetailedExterior(m))
 
   /** A service whose car has a full pack drives that car, in the operator's own paint. Without one it keeps the built model. */
   const robotaxiFromLibrary = async (svc: RobotaxiService) => {
@@ -522,12 +499,9 @@ export function createModelsRender(
     return d
   }
 
-  const enqueueModelWarm = (m: Model) => {
-    const huskHandles = isHuskModel(m.id)
-    if (!huskHandles && streetMeshOn() && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
-    // Street cars render exclusively via polygon meshes (sculpted VLOD1 / HMS1, #1612, #2239),
-    // so never prewarm voxel face buffers into `streetfaces.ts`.
-  }
+  // Street cars render exclusively via polygon meshes (sculpted VLOD1, #1612, #2239), so nothing prewarms
+  // voxel face buffers into `streetfaces.ts`.
+  const enqueueModelWarm = (_m: Model) => {}
 
   const prewarm = () => {
     if (prewarmOn) return
@@ -544,7 +518,7 @@ export function createModelsRender(
     const p = paint >= 0 ? m.variants[paint].body : m.body.palette, roles = m.body.roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
   }
-  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || hasMeshPack(m) || huskStreet()?.names.includes(m.id) || huskStreet()?.sculptedModels?.includes(m.id))
+  const wakesCoarseHero = (m: Model): boolean => Boolean(hasMeshPack(m) || huskStreet()?.names.includes(m.id) || huskStreet()?.sculptedModels?.includes(m.id))
 
   const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
     const l = m.looks[i]
@@ -589,7 +563,7 @@ export function createModelsRender(
       asking++
       const l = m.looks[i]
       const ext = lods(m)
-      const carveSleeping = !m.heroMesh && ext.length > 0 && i === ext[ext.length - 1].i ? carveSpecOf(m, i) : undefined
+      const carveSleeping = ext.length > 0 && i === ext[ext.length - 1].i ? carveSpecOf(m, i) : undefined
       try {
         maker.get().postMessage({
           key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size,
@@ -644,7 +618,6 @@ export function createModelsRender(
     const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
     const sent: string[] = []
     for (const m of ready.values()) {
-      if (m.heroMesh) continue
       const livery = m.motor ? policeLiveryName(m) : null
       const paint = livery ? m.variants.findIndex((v) => v.name === livery) : -1
       if (paint >= 0) for (const { i } of wakeParts(m, false)) sent.push(keyOf(m, paint, i))
@@ -672,18 +645,6 @@ export function createModelsRender(
     }
   }
 
-  const streetMesh = o.heroRenderer
-    ? createStreetMesh({
-        renderer: o.heroRenderer,
-        cars: o.cars,
-        primary: (m) => wakeParts(m as Model, false)[0]?.i,
-        cells: (m, paint, i) => fineCells(m as Model, paint, i),
-        body: (m, paint) => {
-          const full = m as Model
-          return unrun(full.body.runs, full.size[0] * full.size[1] * full.size[2], bodyPaletteOf(full, paint))
-        },
-      })
-    : undefined
 
   // ── 4-Wheel Spring Stance & Ground Settling ────────────────────────────────
   const SAG = 0.4, STOP = 0.05
@@ -932,7 +893,6 @@ export function createModelsRender(
 
   const hide = (c: Car) => {
     if ((c.shown || c.piece) && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN)
-    streetMesh?.release(c.id)
     c.piece?.destroy(); c.piece = null; c.shown = ''; c.meshDrawn = false
     vehicles.setFlag(c, VF_PLACED, false)
     c.dome?.destroy(); c.dome = null; c.domeMode = ''
@@ -949,10 +909,6 @@ export function createModelsRender(
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
     const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus' || c.model.kind === 'trolley'
-    // Phones prewarm the shared exteriors and reserve nearby models together in meshCars.
-    if (DEVICE !== 'phone' && !isHuskModel(c.model.id) && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < STREET_MESH_DIST * 1.4 && (!thing || landing)) {
-      streetMesh.warm(c.model, c.paint)
-    }
     const classMax = isTransit ? TRANSIT_DRAWN : CAR_DRAWN
     const maxDraw = Math.min(isMoving ? TRAFFIC_DRAWN : DRAWN, classMax)
     let visible = false
@@ -998,7 +954,6 @@ export function createModelsRender(
     return hit
   }
 
-  const meshShown: StreetMeshCar[] = []
   const meshWheelList: WheelVehicle[] = []
   const huskWheelLookCache = new WeakMap<Model, { wheelId: string; look: NonNullable<Motor['wheels']> }>()
   const streetHuskWheelLook = (m: Model, motor: Motor, husk: NonNullable<ReturnType<typeof huskStreet>>) => {
@@ -1012,44 +967,14 @@ export function createModelsRender(
     return look
   }
 
-  // One slot buys every instance of a model. Give an already drawn skin the same
-  // margin as the range cutoff so nearly equidistant cars don't swap every frame.
-  const nearest = new Map<Model, number>()
-  const ranked: Model[] = []
-  const byDistance = (a: Model, b: Model) => nearest.get(a)! - nearest.get(b)!
-  const phoneModels = (view: View, mesh: NonNullable<typeof streetMesh>) => {
-    nearest.clear()
-    ranked.length = 0
-    for (const c of drawn) {
-      const m = c.model
-      if (!m.motor || !m.heroMesh || isHuskModel(m.id)) continue
-      const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
-      if (!streetMeshWanted(true, d, STREET_MESH_CONSTRAINED_DIST, !!c.meshDrawn)) continue
-      const score = c.meshDrawn ? d / STREET_MESH_HYSTERESIS : d
-      const prev = nearest.get(m)
-      if (prev === undefined) ranked.push(m)
-      if (prev === undefined || score < prev) nearest.set(m, score)
-    }
-    ranked.sort(byDistance)
-    // Reserve all models on approach, a full close-view radius before the pass.
-    let nearCount = 0
-    while (nearCount < ranked.length && nearest.get(ranked[nearCount])! <= 2 * NEAR_CAR_CELLS) nearCount++
-    return mesh.prioritize(ranked, nearCount)
-  }
-
-  const meshCars = (view: View): readonly StreetMeshCar[] => {
-    meshShown.length = 0
+  /** Once a frame: which street cars their mesh pass draws (`drawnAs`) and the wheels drawn under them. */
+  const meshFrame = (): void => {
     meshWheelList.length = 0
-    const mesh = streetMesh
-    const meshOn = streetMeshOn()
     const husk = huskStreet()
-    const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
-    const selected = DEVICE === 'phone' && meshOn && mesh ? phoneModels(view, mesh) : undefined
     for (const c of drawn) {
       const m = c.model, motor = m.motor
       const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
       if (husk && husk.names.includes(m.id)) {
-        if (mesh) mesh.release(c.id)
         c.meshDrawn = false
         const fullReady = husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true
         c.drawnAs = fullReady ? 'full' : 'none'
@@ -1064,35 +989,9 @@ export function createModelsRender(
         }
         continue
       }
-      const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
-      if (mesh && meshOn && motor && m.heroMesh) {
-        const wantMesh = (!selected || selected.has(m)) && streetMeshWanted(true, d, meshMaxDist, !!c.meshDrawn)
-        if (!selected && !wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
-        const type = wantMesh ? mesh.type(m, c.paint) : undefined
-        const isParked = c.kind === 'parked' && !isDriven(c.lifecycle) && c.racer === undefined
-        const sirenOn = vehicles.hasFlag(c, VF_SIREN_ACTIVE)
-        const pose = type && wantMesh
-          ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], rot, c.lamps, { parked: isParked, strobes: !!(c.emergency && sirenOn), doorFL: c.doorFL })
-          : undefined
-        c.meshDrawn = !!pose
-        if (pose && type) {
-          c.drawnAs = 'full'
-          meshShown.push(pose)
-          meshWheelList.push({
-            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
-            bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-            look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}),
-          })
-          continue
-        }
-        if ((!wantMesh && DEVICE === 'phone') || d > meshMaxDist * 1.35) mesh.release(c.id)
-      } else {
-        if (c.meshDrawn) c.meshDrawn = false
-        if (mesh && !meshOn) mesh.release(c.id)
-      }
+      if (c.meshDrawn) c.meshDrawn = false
       c.drawnAs = 'none'
     }
-    return meshShown
   }
 
   /** A street car's own paint over its pack. A car in its factory paint, or in a livery, keeps the pack's colours. */
@@ -1170,7 +1069,7 @@ export function createModelsRender(
     return out
   }
 
-  /** Whether a model ships its own detailed exterior (an HMS1 street mesh or a sculpted package); without one nothing draws it. */
+  /** Whether a model ships its own detailed exterior (a sculpted package, or one the sculpted street has loaded); without one nothing draws it. */
   const hasDetailedExterior = (m: Model): boolean => ownsDetailedExterior(m) || isHuskModel(m.id)
   /** Cars within `r` cells of `eye` (default 30 m), nearest first, with what drew each on the last frame (#1679). */
   const nearCars = (eye: readonly number[], r = NEAR_CAR_CELLS): NearCarFact[] => {
@@ -1229,6 +1128,8 @@ export function createModelsRender(
     get library() { return library },
     patrolCar,
     policeModel,
+    hasModel,
+    drawable,
     strobesOn,
     serviceById,
     robotaxiModels,
@@ -1247,7 +1148,6 @@ export function createModelsRender(
     preFallbackKeys,
     KITS_ON,
     fineKeptCap,
-    streetMesh,
     get asking() { return asking },
     isHuskModel,
     ownWheelsOf,
@@ -1267,7 +1167,7 @@ export function createModelsRender(
     hide,
     carLampState,
     hasGroundOk,
-    meshCars,
+    meshFrame,
     meshWheels: () => meshWheelList,
     huskCars,
     huskNeeds,

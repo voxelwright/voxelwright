@@ -888,7 +888,6 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
   const { createCatenaryWires } = await import('../page/catenary-wires.ts')
   const { wheels } = await import('../page/wheels.ts')
   const { people } = await import('../page/people.ts')
-  const { createHeroRenderer } = await import('../page/hero-mesh.ts')
   const { createFurnitureView } = await import('../page/street-furniture-view.ts')
   const { far } = await import('../page/far.ts')
 
@@ -949,7 +948,7 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
   }
   const worldRef = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
 
-  const [roadTracks, smoke, falling, particles, wires, carWheels, folk, hero, furn, farModel] = await Promise.all([
+  const [roadTracks, smoke, falling, particles, wires, carWheels, folk, furn, farModel] = await Promise.all([
     tracks(device, format),
     puffs(device, format, march),
     pieces(device, format, march, { warmVelocity: true, warmReflection: false }),
@@ -957,21 +956,10 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     createCatenaryWires(device, format, { shadowResolution: 64 }),
     wheels(device, format, march.localLights.buffer, march.tubeLights.buffer, { world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
     people(device, format, march),
-    createHeroRenderer(device, async () => new Response(null, { status: 404 }), format, {
-      velocityMode: 'colourVel',
-      aux: false,
-      mirrored: false,
-      detailAtlas: false,
-      damageEager: true,
-      backgroundSecondary: false,
-    }),
     createFurnitureView(device, format, { revision: 0, clock: 0, things: [], fallen: new Map(), foot: () => [0, 0, 0], turn: () => [0, 0, 0, 1] }, { phone: true }),
     far(device, format, march, '/mock/far.json', { size: 5000, bands: [2], tiles: { '0_0': [{ path: '0.bin', bytes: 20 }] } }),
   ])
-  await Promise.all([
-    hero.whenWarm(),
-    warmNormalOctPipelines(device),
-  ])
+  await warmNormalOctPipelines(device)
 
   const warmRes = await runHiddenWarmupFrames(device, {
     sceneFormat: format,
@@ -990,9 +978,8 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
         const c = furn.warmDraw(ctx.encoder, ctx, worldRef)
         const e = carWheels.warmDraw(ctx.encoder, ctx)
         const f = folk.warmDraw(ctx.encoder, ctx)
-        const g = hero.warmDraw(ctx.encoder, ctx, format)
         const h = farModel.warmDraw(ctx.encoder, ctx)
-        return a && b && c && e && f && g && h
+        return a && b && c && e && f && h
       },
     },
   })
@@ -1034,9 +1021,6 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     'people shadows-vel',
     'people signs-vel',
     'held weapon glb-vel',
-    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false/solid/back',
-    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false/solid/none',
-    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false',
     'far fsSeedVel',
     'far fsOpaqueVel',
   ]
@@ -1076,7 +1060,6 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
   wires.destroy()
   carWheels.destroy()
   folk.destroy()
-  hero.destroy()
   furn.destroy()
   farModel.destroy()
 })

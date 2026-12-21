@@ -1,10 +1,10 @@
-// A burning car's heat field (page/hero-mesh.ts `HeroHeat`, #942). A fire deposits over nearly the whole car for as
+// A burning car's heat field (page/heat-field.ts `HeroHeat`, #942). A fire deposits over nearly the whole car for as
 // long as it burns; laid whole every frame, with `Math.exp` a cell, it held the page's thread 24 ms a call, twice a
 // frame, through every chase that ended in a fire. `burn` lays a slab a call: this holds it to the same char as a
 // deposit every frame, to a twelfth of the work a call, to nothing once filled, and to an upload of only what changed.
 //
 //   node test/hero-heat.mjs
-import { HeroHeat } from '../page/hero-mesh.ts'
+import { HeroHeat } from '../page/heat-field.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

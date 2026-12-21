@@ -4,23 +4,22 @@
 //     roof is sealed, a speck beside it taken off, a sloped sheet whose steps meet only at their edges sealed from
 //     inside, a nub on its roof smoothed; and what is meant stays: a window, an aerial, a pair of mirrors, a pinhole
 //     among the tyres' rows, a diagonal pole;
-//   - `coarser` (page/car-sculpt.ts) keeps a skin one cell thick shut at every coarseness: the rule it replaced (a
+//   - `coarser` (page/voxel-shell.ts) keeps a skin one cell thick shut at every coarseness: the rule it replaced (a
 //     coarse cell where a third of its cells are) opened it, and is run here to show it still would;
-//   - the hand-written car (page/living.ts `fineCar`): within what a look may be, its paint polished, no specks, holes,
-//     leaks or pimples, and nothing but glass between the driver's eye and the road ahead;
-//   - the SF library (sf/cars.mjs, made afresh): the coupe repainted in each of its colours keeps none of its red, its
-//     looks and those of the kept cars on this machine are shut at every coarseness, with no leaks.
+//   - wheel wells carved in the retired hand-written car's shell (test/fixtures/coupe-shell.ts) bite no paint;
+//   - the SF library (sf/cars.mjs, made afresh): its looks and those of the kept cars on this machine are shut at
+//     every coarseness, with no leaks.
 //
 //   node test/sculpt-cars.mjs
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { coarser, COUPE_KINDS, GT_COUPE, leaksOf, outsideAir, sculptCoupe } from '../page/car-sculpt.ts'
-import { car as makeCar, exposedFaces, fineCar, lookWithin } from '../page/living.ts'
+import { coarser, leaksOf, outsideAir } from '../page/voxel-shell.ts'
+import { COUPE_KINDS, fineCarLook } from './fixtures/coupe-shell.ts'
+import { car as makeCar } from '../page/living.ts'
 import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
 import { read } from '../make/cells.mjs'
 import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, SHELF_SCALE, squash, standingOut } from '../sf/sculpt-cars.mjs'
 import { readPng } from '../sf/detail.mjs'
@@ -124,40 +123,13 @@ console.log('polishShelfCar: grey-car shut lines stay through highlight bands')
   check(kept === 18, `grey-car shut line kept through dark and reflection bands (${kept}/18 rows)`)
 }
 
-// ── The hand-written car ──
-console.log('fineCar: its look')
+// ── Wheel wells on the retired hand-written car's shell (test/fixtures/coupe-shell.ts, #2239) ──
+console.log('carveWheelWells: on the old fine car shell')
 {
-  const car = fineCar([0, 0, 0]), look = car.fine[0], [w, h, d] = look.size, kinds = look.cells, per = look.per
-  let filled = 0, polished = 0, paint = 0
-  for (const k of kinds) if (k) { filled++; if (k & 128) polished++; if ((k & 15) === STEEL && ((k >> 8) & 255) === 20) paint++ }
-  const faces = exposedFaces(kinds, look.size)
-  check(lookWithin([look], faces) && look.size.join() === '168,52,72' && per === 4, `${filled} cells filled of ${look.size.join(' x ')}, ${faces} faces: within what a page draws`)
-  check(polished > 20000 && polished === paint, `its paint is polished: ${polished} cells, every one of its red steel`)
-  const c = cleanShell(kinds, look.size, (k) => (k & 128) !== 0)
-  check(c.specks + c.holes + c.leaks + c.pimples === 0, `no specks, holes, leaks or pimples (${c.specks}, ${c.holes}, ${c.leaks}, ${c.pimples})`)
-  // From the driver's eye: rays ahead (20 degrees either way, 4 below to 15 above) meet nothing but glass before they
-  // leave the car, and nothing is within 7.5 cm of the eye.
-  const eye = car.eye.map((v) => v * per), at = (x, y, z) => { const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z); return X < 0 || Y < 0 || Z < 0 || X >= w || Y >= h || Z >= d ? -1 : kinds[X + w * (Z + d * Y)] }
-  let near = 0
-  for (let c2 = -3; c2 <= 3; c2++) for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) if (Math.hypot(a, b, c2) <= 3 && at(eye[0] + a, eye[1] + b, eye[2] + c2) > 0) near++
-  const blocked = []
-  for (let yaw = -20; yaw <= 20; yaw += 4) for (let pitch = -4; pitch <= 15; pitch += 3) {
-    const ya = (yaw * Math.PI) / 180, pa = (pitch * Math.PI) / 180, dir = [Math.cos(pa) * Math.cos(ya), Math.sin(pa), Math.cos(pa) * Math.sin(ya)]
-    for (let t = 0; t < 400; t += 0.25) {
-      const k = at(eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t)
-      if (k < 0 || (k && (k & 15) === GLASS)) break
-      if (k) { blocked.push(`${yaw},${pitch}`); break }
-    }
-  }
-  check(near === 0, `nothing within 7.5 cm of the driver's eye (${near} cells)`)
-  check(!blocked.length, `from the driver's seat ahead, nothing but glass before the road (${blocked.length ? `blocked at ${blocked.join(' ')}` : '88 rays'})`)
-  const summonLike = sculptCoupe({ ...GT_COUPE, paint: PAINT })
-  check(summonLike.size.join() === '180,52,77', `the GT coupe (the library's and G's) is ${summonLike.size.join(' x ')} cells at 2.5 cm`)
-
-  // #61: every car wears a fine look (car(), KEPT.car, KEPT.kart), carving wheel wells bites zero painted fender
-  // voxels, and the wheel-well backing wall is dark matte liner rather than body paint.
-  const plainCar = makeCar([0, 0, 0])
-  check(plainCar.fine?.length === 1 && plainCar.fine[0].per === 4, 'car() wears a 2.5 cm fine look (no plain coarse cars)')
+  const car = makeCar([0, 0, 0]), look = fineCarLook(), [w, h, d] = look.size, kinds = look.cells, per = look.per
+  // Carving wheel wells bites zero painted fender voxels, and the wheel-well backing wall is dark matte liner rather
+  // than body paint. (car(), KEPT.car and KEPT.kart are coarse bodies now: their procedural looks were retired, #2239.)
+  check(!car.fine && !car.finePending, 'car() is a coarse body with no procedural fine look')
   const carved = carveWheelWells(kinds, look.size, per, look.low, car.motor, car.size)
   let paintToAir = 0, outerLiner = 0, wallLiner = 0, wallPaint = 0
   const isRed = (k) => (k & 15) === STEEL && ((k >> 8) & 255) === 20
@@ -180,10 +152,7 @@ console.log('fineCar: its look')
   check(outerLiner === 0 && wallLiner > 100 && wallPaint === 0, `wheel-well backing wall is dark matte liner with no liner bleeding onto outer fender skin (outerLiner=${outerLiner}, wallLiner=${wallLiner}, wallPaint=${wallPaint})`)
 
   const keptCar = KEPT.car(0), keptKart = KEPT.kart(2)
-  let kartFilled = 0, kartPolished = 0
-  for (const k of keptKart.fine?.[0]?.cells ?? []) if (k) { kartFilled++; if (k & 128) kartPolished++ }
-  check(keptCar.fine?.length === 1 && keptCar.fine[0].per === 4 && Array.isArray(keptCar.eye), 'KEPT.car wears a 2.5 cm fine look with driver eye')
-  check(keptKart.fine?.length === 1 && keptKart.fine[0].per === 4 && kartFilled > 5000 && lookWithin(keptKart.fine, exposedFaces(keptKart.fine[0].cells, keptKart.fine[0].size)) && kartPolished > 1000 && Array.isArray(keptKart.eye), `KEPT.kart wears a 2.5 cm sculpted fine look (${kartFilled} cells, ${kartPolished} polished paint)`)
+  check(!keptCar.fine && !keptKart.fine && Array.isArray(keptCar.eye) && Array.isArray(keptKart.eye), 'KEPT.car and KEPT.kart are coarse bodies with a driver eye')
 }
 
 // ── The library ──
@@ -196,20 +165,16 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
     const unrun = (runs, palette, n) => { const b = Buffer.from(runs, 'base64'), c = new Uint16Array(n); let i = 0, at = 0; const leb = () => { let v = 0, s = 1, x; do { x = b[i++]; v += (x & 127) * s; s *= 128 } while (x & 128); return v }; while (i < b.length) { const n2 = leb(), which = leb(); c.fill(palette[which], at, at + n2); at += n2 } return c }
     const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
     const missingShelf = Array.isArray(index.missingShelf) ? index.missingShelf : []
-    // #100 / #319: every drivable vehicle in the SF library and every procedural robotaxi service wears a fine look (per >= 4).
+    // #100 / #319: every drivable vehicle in the SF library wears a fine look (per >= 4).
     // Two kept cars (saloon, suv) live in ~/.village/engine/kept-cars/shelf on the Mac; off the Mac, check every repo-backed
     // vehicle plus any shelf cars present and report the skipped shelf cars explicitly.
     const drivable = index.cars.map((entry) => ({ entry, car: JSON.parse(readFileSync(join(dir, entry.path), 'utf8')) })).filter(({ car }) => !!car.motor)
-    const expectedDrivable = Math.max(5, 7 - missingShelf.length)
+    const expectedDrivable = Math.max(3, 5 - missingShelf.length)
     if (missingShelf.length) {
-      console.log(`  skip shelf-only cars absent on this machine (${missingShelf.join(', ')} not in ~/.village/engine/kept-cars/shelf); checking ${drivable.length} of 7 drivable vehicles`)
+      console.log(`  skip shelf-only cars absent on this machine (${missingShelf.join(', ')} not in ~/.village/engine/kept-cars/shelf); checking ${drivable.length} of 5 drivable vehicles`)
     }
     check(drivable.length >= expectedDrivable && drivable.every(({ car }) => car.looks?.some((l) => l.per >= 4)), `every drivable SF vehicle wears a fine look (per >= 4, ${drivable.length}/${expectedDrivable} expected): ${drivable.map(({ entry, car }) => `${entry.id}@${Math.max(...(car.looks ?? []).map((l) => l.per))}`).join(', ')}`)
-    for (const svc of ROBOTAXI_SERVICES) {
-      const m = buildRobotaxiModel(svc)
-      check(!!m.motor && m.looks.some((l) => l.per >= 4), `procedural robotaxi ${svc.id} is drivable and wears a fine look (per >= 4)`)
-    }
-    for (const entry of index.cars.filter((c) => ['coupe', 'saloon', 'suv', 'hatch', 'van', 'truck'].includes(c.id))) {
+    for (const entry of index.cars.filter((c) => ['saloon', 'suv', 'hatch', 'van', 'truck'].includes(c.id))) {
       const car = JSON.parse(readFileSync(join(dir, entry.path), 'utf8')), first = car.looks[0], n = (l) => l.size[0] * l.size[1] * l.size[2]
       const looks = car.looks.map((l) => ({ l, kinds: unrun(l.runs, l.palette, n(l)) })).filter(({ l }) => Math.abs(l.size[0] / l.per - first.size[0] / first.per) < 3)
       const said = looks.map(({ l, kinds }) => `${l.per}: ${shut(kinds, l.size)} shut, ${leaksOf(kinds, l.size).length} leaks`)
@@ -479,16 +444,6 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
           }
         }
         check(intPoke === 0, `${entry.id}: zero per=8 interior voxels poking through outer door skin (${intPoke})`)
-      }
-      if (entry.id !== 'coupe') continue
-      // Repainted: none of its own red left in any colour it is also seen in (test/street.mjs asks under 0.3% of every car).
-      const kinds = looks[0].kinds, count = new Map()
-      for (const k of kinds) if (k) count.set(k, (count.get(k) ?? 0) + 1)
-      for (const v of car.variants) {
-        const pal = v.looks[0], hue = (k) => { const c = (k >> 8) & 255; return c >= 16 ? Math.floor((c - 16) / 10) : -1 }
-        let left = 0
-        first.palette.forEach((k, j) => { const to = pal[j]; if (to && (to & 15) !== GLASS && (to & 15) !== 15 && [23, 0, 1].includes(hue(to))) left += count.get(k) ?? 0 })
-        check(left === 0, `the coupe in ${v.name}: ${left} cells still red (0.00%)`)
       }
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }

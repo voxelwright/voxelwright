@@ -15,6 +15,7 @@ import { undo } from '../make.mjs'
 import { importTo } from '../make/import.mjs'
 import { SHIPPED } from '../make/library.mjs'
 import { fineCar } from '../page/living.ts'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 /** Bounds: the saloon's (test/kept.mjs) for a key to its ghost; Enter to a living car standing in its look, a second. */
@@ -25,7 +26,7 @@ const dir = mkdtempSync(join(tmpdir(), 'engine-kept-car-')), out = arg('out', ''
 if (out) mkdirSync(out, { recursive: true })
 
 // The build as the bench writes one (fast-voxels src/library.py `car`): its body, motor, seats, eye, look and figures.
-const car = fineCar([0, 0, 0]), look = car.fine[0]
+const car = fineCar([0, 0, 0]), look = fineCarLook()
 // The bench writes a material and a colour, never the polish a look's paint carries (spells.ts `POLISHED`).
 const bench = (cells) => cells.map((k) => k & ~0xf0)
 const build = { name: 'Toy Roadster', living: { body: { size: car.size, cells: [...car.cells] }, motor: car.motor, seats: car.seats, eye: car.eye }, parts: { whole: { size: look.size, per: look.per, low: look.low, cells: Buffer.from(bench(look.cells).buffer).toString('base64') } }, asked: { top_kmh: 80, zero_to_100_s: 9.0 }, measured: { top_kmh: 72.4, zero_to_100_s: 9.94, mass_kg: 900 } }

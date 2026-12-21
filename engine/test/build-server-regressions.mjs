@@ -313,11 +313,13 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
   }
 })
 
-// 7. Brand naming hygiene: no real-world brand/model names in engine/page/robotaxi-maker.ts
-test('engine/page/robotaxi-maker.ts contains no real-world vehicle brand name', () => {
-  const src = readFileSync(join(engineRoot, 'page', 'robotaxi-maker.ts'), 'utf8')
+// 7. Brand naming hygiene: no real-world brand/model names in the robotaxi services and their builders
+test('engine/page/robotaxi*.ts contain no real-world vehicle brand name', () => {
   const forbidden = Buffer.from('d2F5bW8=', 'base64').toString('utf8')
-  assert.equal(new RegExp(`\\b${forbidden}\\b`, 'i').test(src), false, 'real-world vehicle brand name found in engine/page/robotaxi-maker.ts')
+  for (const file of ['robotaxi.ts', 'robotaxi-services.ts']) {
+    const src = readFileSync(join(engineRoot, 'page', file), 'utf8')
+    assert.equal(new RegExp(`\\b${forbidden}\\b`, 'i').test(src), false, `real-world vehicle brand name found in engine/page/${file}`)
+  }
 })
 
 // 8. #1494: unified esbuild asset plugin guards static node:* imports in .mjs and rewrites new URL(..., import.meta.url)

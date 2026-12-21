@@ -136,7 +136,6 @@ export interface PlayFeaturesDeps {
   readonly stageWorkbench: boolean
   readonly folk: Pick<People, 'from' | 'characters'>
   readonly avatar: import('../../../../../engine/page/avatar-api.ts').AvatarController
-  readonly getHeroRenderer: () => import('../../../../../engine/page/hero-mesh.ts').HeroRenderer | undefined
   readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
   readonly lively: boolean
   readonly garagesWanted: boolean

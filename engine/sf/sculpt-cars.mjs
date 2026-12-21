@@ -1,7 +1,7 @@
 // A kept car's outside look, cleaned (#39): the bench's cars of 2.5 cm (the Marconi 3, the Richter K3, the blue saloon) came
 // out with their thin roofs and pillars open to rays, cells floating loose beside them, and single cells standing proud
 // of a hood or a roof like the nubs of a 3D print. `cleanShell` takes those off before sf/cars.mjs makes the look
-// coarser (page/car-sculpt.ts `coarser`, which keeps the shell) and packs it, in four passes over a copy:
+// coarser (page/voxel-shell.ts `coarser`, which keeps the shell) and packs it, in four passes over a copy:
 //
 //   specks   a cell touching nothing, or one other only at an edge or a corner, or a single other face to face and
 //            nothing else round it (two in its 26); unless it is the tip of a stalk (an aerial, a mirror's arm, a
@@ -20,7 +20,7 @@
 // Whole numbers and fixed orders throughout, so a look cleans the same on every machine. Kinds are laid
 // `kinds[x + w * (z + d * y)]` (x along, z across, y up), as the looks are.
 
-import { mostAround, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
+import { mostAround, outsideAir, sealLeaks } from '../page/voxel-shell.ts'
 import { standingOut } from './standing-out.mjs'
 export { standingOut }
 

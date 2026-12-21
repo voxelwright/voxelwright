@@ -4,7 +4,6 @@
 //
 //   node --test games/voxels-world/test/first-use-warmup.mjs
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { firstUseWarmupProviders } from '../places/sf/main/first-use-warmup.ts'
@@ -12,7 +11,6 @@ import { createDynamicSbvRenderer, warmDynamicSbvPipelines } from '../../../engi
 import { createSbvEnsureGate } from '../places/sf/main/sbv-ensure-gate.ts'
 import { warmCharacterPipelines, warmDrawCharacterPipelines } from '../../../kits/characters/characters.ts'
 import { warmHizPipelines } from '../../../engine/page/hiz-cull.ts'
-import { createHeroRenderer, warmHeroShadowPipelines } from '../../../engine/page/hero-mesh.ts'
 import { warmAvbdRubblePipelines } from '../../../engine/page/avbd-rubble.ts'
 import { warmCleavePipelines } from '../../../engine/page/cleave.ts'
 import { warmNormalOctPipelines } from '../../../engine/page/normal-oct.ts'
@@ -89,7 +87,6 @@ test('the first-use providers are the same on a phone, each in the first5m phase
     avbdRubble: async (d, f) => { calls.push(['rubble', d, f]) },
     cleave: async (d, f) => { calls.push(['cleave', d, f]) },
     dynamicSbv: async (d, f) => { calls.push(['sbv', d, f]) },
-    heroShadows: async (d) => { calls.push(['heroShadows', d]) },
     characters: async (d, f, skinCache) => { calls.push(['characters', d, f, skinCache]) },
   }
   const providers = firstUseWarmupProviders({ device, format: 'rg11b10ufloat', phone: true, query: new URLSearchParams(), off: new Set(), warmers })
@@ -168,117 +165,8 @@ test('the first destruction compiles nothing: rubble (8) and cleave (2) are made
   assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
 })
 
-// ── hero shadows: made behind the loader where the pass is on, and the first car's shadow compiles nothing ────────────
-
-const SHADOW_LABELS = ['hero-shadow-cap', 'hero-shadow-carved', 'hero-shadow-solid']
-
-/** `mockDevice` with what a hero renderer reads, and its synchronous pipeline creation recorded rather than stubbed. */
-function heroDevice() {
-  const device = fresh()
-  Object.assign(device.limits, { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 })
-  device.lost = new Promise(() => {})
-  device.popErrorScope = async () => null
-  const sync = []
-  device.createRenderPipeline = (desc) => { sync.push(desc.label); return { label: desc.label } }
-  return { device, sync }
-}
-
-/** A one-triangle HMS1 mesh with a 128 px atlas, written by hand: `packHeroMesh` needs the built core. */
-function triangleHms() {
-  const atlasAt = 32 + 16 + 3 * 20 + 8
-  const bytes = new Uint8Array(atlasAt + 128 * 128 * 4)
-  const dv = new DataView(bytes.buffer)
-  // 'HMS1', total, vertices, indices, ranges, atlas width and height; then one paint range of three indices.
-  ;[0x31534d48, bytes.length, 3, 3, 1, 128, 128, 0, 0, 3, 0, 0].forEach((v, i) => dv.setUint32(i * 4, v, true))
-  // Half-float positions (0,0,0), (1,0,0), (0,1,0) with w = 1; then the indices 0, 1, 2.
-  ;[[0, 0], [0x3c00, 0], [0, 0x3c00]].forEach(([x, y], i) => [x, y, 0, 0x3c00].forEach((v, k) => dv.setUint16(48 + i * 20 + k * 2, v, true)))
-  ;[0, 1, 2].forEach((v, i) => dv.setUint16(48 + 60 + i * 2, v, true))
-  return bytes
-}
-
-/** One car's skin in a real renderer, and a call that casts its shadow into cascade 0. */
-async function heroCar(device) {
-  const size = [4, 4, 4]
-  const mesh = triangleHms()
-  const payload = () => mesh.slice().buffer
-  const renderer = await createHeroRenderer(device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload() }))
-  const skin = await renderer.loadSkin('car', 1, {
-    descriptor: { version: 1, url: '/car.hms', sha256: createHash('sha256').update(mesh).digest('hex'), byteLength: mesh.byteLength },
-    baseline: { size, kinds: new Uint8Array(64).fill(1) }, charts: [[0, 0, 0, 0, 1, 1]],
-  })
-  const shadows = {
-    uniformBuffer: stub('shadow-uniform'),
-    stats: () => ({ sunDir: [0, 1, 0], snappedOrigins: [[0, 0, 0], [0, 0, 0]], cascadeRadii: [1000, 4000], cascade0Alone: 500 }),
-  }
-  const worldMat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
-  /** Records cascade 0 and returns the pipelines it bound. */
-  const record = () => {
-    const bound = []
-    renderer.recordShadow({ setPipeline: (p) => bound.push(p.label), setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {} }, 0)
-    return bound
-  }
-  return { cast: () => renderer.castShadows(shadows, [{ skin, worldMat }]), record, stats: () => renderer.shadowStats() }
-}
-
 const firstUse = (extra) => firstUseWarmupProviders({
-  format: 'rgba16float', phone: false, dynShadows: true, query: new URLSearchParams(), off: new Set(), ...extra,
-})
-
-test('hero shadows: the loader makes all three with no buffer or texture, and the first car\'s shadow compiles nothing', async () => {
-  const { device, sync } = heroDevice()
-  const provider = firstUse({ device }).find((p) => p.id === 'first-use-hero-shadows')
-  assert.ok(provider, 'a med boot warms the hero shadow pipelines')
-  assert.deepEqual(provider.phases, ['first5m'])
-  await provider.warm()
-  assert.deepEqual(device.compiled.map((c) => c.label).sort(), SHADOW_LABELS)
-  assert.deepEqual(device.allocated, { buffers: 0, textures: 0 })
-  assert.equal(phasesOf(device).first5m, 3)
-  markLoaderDismissed(device)
-  await provider.warm()
-  const car = await heroCar(device)
-  assert.equal(car.cast(), true)
-  assert.deepEqual(car.record(), ['hero-shadow-solid'], 'the car is drawn into the shadow map with a warmed pipeline')
-  assert.ok(car.stats().draws > 0)
-  assert.equal(device.compiled.length, 3)
-  assert.deepEqual(sync, [], 'nothing compiled synchronously')
-  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
-})
-
-test('hero shadows: not warmed where the shadow pass is off', () => {
-  const ids = (extra) => firstUse({ device: fresh(), warmers: {}, ...extra }).map((p) => p.id)
-  assert.ok(ids({}).includes('first-use-hero-shadows'))
-  assert.ok(!ids({ phone: true, dynShadows: false }).includes('first-use-hero-shadows'), 'min, and a med phone')
-  assert.ok(!ids({ off: new Set(['dynShadows']) }).includes('first-use-hero-shadows'))
-  const gate = readFileSync(new URL('../places/sf/main/tier2-boot-gate.ts', import.meta.url), 'utf8')
-  assert.match(gate, /firstUseWarmupProviders\(\{[^}]*dynShadows: pipelines\.dynShadowsEnabled/, 'the boot passes the pass\'s own switch')
-})
-
-test('hero shadows: a car drawn while the warmup compiles casts no shadow that frame rather than compile again', async () => {
-  const { device, sync } = heroDevice()
-  const car = await heroCar(device)
-  const release = device.hold()
-  const warming = warmHeroShadowPipelines(device)
-  assert.equal(car.cast(), false)
-  assert.deepEqual(sync, [])
-  release()
-  await warming
-  assert.equal(car.cast(), true)
-  assert.equal(device.compiled.length, 3)
-  assert.deepEqual(sync, [])
-})
-
-test('hero shadows: a failed warmup is forgotten, and a device never warmed still draws them', async () => {
-  const { device, sync } = heroDevice()
-  device.failNext(1, /^hero-shadow-/)
-  await assert.rejects(warmHeroShadowPipelines(device))
-  await warmHeroShadowPipelines(device)
-  assert.equal(device.compiled.length, 6, 'the second warm compiled again')
-
-  const cold = heroDevice()
-  const car = await heroCar(cold.device)
-  assert.equal(car.cast(), true, 'the shadow pass turned on in play')
-  assert.deepEqual(cold.sync.sort(), SHADOW_LABELS)
-  assert.deepEqual(sync, [])
+  format: 'rgba16float', phone: false, query: new URLSearchParams(), off: new Set(), ...extra,
 })
 
 // ── dynamic-sbv: one compile per trace pipeline, and a failed warmup can be tried again ───────────────────────────────

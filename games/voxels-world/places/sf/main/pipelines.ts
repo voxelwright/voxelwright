@@ -23,7 +23,6 @@ import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
 import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { unseen } from '../../../../../engine/page/landing-view.ts'
@@ -249,10 +248,7 @@ export interface PipelinesController {
   gpuSdfSculpt: GpuSdfSculpt | null
   planet: Space | null
   skyEggs: EggSky | null
-  heroRenderer: HeroRenderer | undefined
   podiumRefl: PodiumReflection | null
-  heroMeshMod: typeof import('../../../../../engine/page/hero-mesh.ts') | null
-  heroVehicleMod: typeof import('../../../../../engine/page/hero-vehicle.ts') | null
   debris: Crumbs | null
   smoke: Puffs | null
   water: Flowing | null
@@ -267,7 +263,6 @@ export interface PipelinesController {
   ears: ReturnType<typeof rawHearingFn> | null
   soundVoice: Sound | null
 
-  heroSurfaceMaskOn: boolean
   catenaryEnabled: boolean
   catenaryShadowsEnabled: boolean
   upscaleMode: UpscaleMode
@@ -357,9 +352,7 @@ export interface PipelinesController {
   ensureVolClouds(): void
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
-  loadHeroRenderer(mode?: 'warm'): Promise<HeroRenderer>
   ensurePodiumRefl(): void
-  applyHeroSurfaceMask(on: boolean): boolean
   updatePhase6Tier(tier: QualityTier): void
   bindSmokeSolidSampler(s: Puffs): void
   resetGi(): void
@@ -620,8 +613,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerAll ? import('../../../../../engine/page/wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) })) : Promise.resolve<Wheels | null>(null),
   ])
 
-  let heroWarming: Promise<HeroRenderer> | undefined
-  let heroLoading: Promise<HeroRenderer> | undefined
   let destroyed = false
   const isStopped = () => destroyed || deps.getLost()
 
@@ -715,60 +706,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolClouds, ensureVolCloudsSize, ensureGiPass, ensureRestirPass,
   } = passes
 
-  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
-  /** What the car renderer is built for, as the settings are now. */
-  const heroOptions = () => {
-    // Only TSR writes overlay motion vectors (`frame-scene.ts:750`: `taaActive = upscaleActive && upscaleMode === 'tsr'`);
-    // EASU and `off` render without velocity attachments (`'colour'`, #1796).
-    const tsrOn = (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) === 'tsr'
-    const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
-    return {
-      velocityMode: tsrOn ? 'colourVel' as const : 'colour' as const,
-      aux: !deps.getActiveFeatures().fastShade,
-      mirrored: getPodiumActive(),
-      detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
-    }
-  }
-  const startHeroRenderer = (): Promise<HeroRenderer> =>
-    Promise.all([import('../../../../../engine/page/hero-mesh.ts'), import('../../../../../engine/page/hero-vehicle.ts')])
-      .then(async ([hm, hv]) => {
-        ctrl.heroMeshMod = hm
-        ctrl.heroVehicleMod = hv
-        hm.setHeroSurfaceMaskTier(phone)
-        hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        const renderer = await buildWithLatestOptions(heroOptions, async (asked) => {
-          const built = await hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
-            ...asked,
-            damageEager: true,
-            backgroundSecondary: false,
-          })
-          if (destroyed) { built.destroy(); throw new Error('pipeline controller destroyed') }
-          return built
-        }, () => destroyed)
-        if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
-        return (ctrl.heroRenderer = renderer)
-      })
-  const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {
-    if (destroyed) return Promise.reject(new Error('pipeline controller destroyed'))
-    if (heroLoading) return heroLoading
-    if (mode === 'warm') return (heroWarming ??= startHeroRenderer())
-    // StreetMesh remembers a failed model. Cars joining a failed warmup share one real attempt (#1457).
-    const attempt = heroWarming?.catch(startHeroRenderer) ?? startHeroRenderer()
-    heroWarming = undefined
-    return (heroLoading = attempt.catch((error: unknown) => { heroLoading = undefined; throw error }))
-  }
-
   const ensurePodiumRefl = () => {
     if (destroyed || !getPodiumActive() || ctrl.podiumRefl) return
     void import('../../../../../engine/page/podium-refl.ts').then(({ createPodiumReflection }) => {
       if (!destroyed && !ctrl.podiumRefl) ctrl.podiumRefl = createPodiumReflection(gpu, gpu.sceneFormat)
     })
-  }
-
-  const applyHeroSurfaceMask = (on: boolean): boolean => {
-    ctrl.heroSurfaceMaskOn = on
-    return ctrl.heroMeshMod ? ctrl.heroMeshMod.setHeroSurfaceMask(on) : ctrl.heroSurfaceMaskOn
   }
 
   // Smoke that meets walls (#166, smoke-grid.ts): its 32^3 grid knows what is solid via batched `world_solid_box`
@@ -858,10 +800,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     gpuSdfSculpt: null,
     planet: initPlanet,
     skyEggs: null,
-    heroRenderer: undefined,
     podiumRefl: null,
-    heroMeshMod: null,
-    heroVehicleMod: null,
     debris: initDebris,
     smoke: initSmoke,
     water: initWater,
@@ -878,7 +817,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     get soundVoice() { return audioOwner.soundVoice },
     set soundVoice(v) { audioOwner.soundVoice = v },
 
-    heroSurfaceMaskOn: query.get('surfaceMask') !== '0' && bootSpec.heroSurface !== 'basic',
     catenaryEnabled: Boolean(BAY_ON && CATENARY_WIRES_ON),
     catenaryShadowsEnabled: query.get('wire_shadows') !== '0',
     upscaleMode: deps.initialUpscaleMode,
@@ -971,9 +909,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolClouds,
     ensureVolCloudsSize,
     ensureRestirPass,
-    loadHeroRenderer,
     ensurePodiumRefl,
-    applyHeroSurfaceMask,
     updatePhase6Tier(tier: QualityTier) {
       if (destroyed) return
       const nextSpec = phase6GiSpecFor(tier, phone, phase6Query)
@@ -1078,7 +1014,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.gpuSdfSculpt?.destroy()); ctrl.gpuSdfSculpt = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
-      safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined
       safe(() => ctrl.podiumRefl?.destroy()); ctrl.podiumRefl = null
       safe(() => ctrl.debris?.destroy?.()); ctrl.debris = null
       safe(() => ctrl.smoke?.destroy?.()); ctrl.smoke = null

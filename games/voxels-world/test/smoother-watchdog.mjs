@@ -57,7 +57,7 @@ const rig = () => {
     get live() { return state.live },
     get made() { return state.made },
   })
-  const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit() {}, fineCarSpec: {}, adoptFineCarLook() {} })
+  const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit() {} })
   /** The worker speaks: what it posted reaches the page, and its quiet starts again. */
   const answer = (key) => { state.heard = clock.t; smoother.heardSmoothNow({ data: { key, faces: new Uint32Array(2), filled: 1 } }) }
   return { smoother, posted, answer }
@@ -163,7 +163,7 @@ try {
     setBudgetTier('phone')
     try {
       visibility.length = 0
-      const smoother = createSmoother({ lent, sharedLent, refit() {}, fineCarSpec: {}, adoptFineCarLook() {} })
+      const smoother = createSmoother({ lent, sharedLent, refit() {} })
       check(smoother.facePool !== null, 'phone createSmoother uses real sharedLent facePool')
       let streetBusy = true
       let streetErrors = 0

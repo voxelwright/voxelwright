@@ -197,7 +197,6 @@ export const OUTSIDE_RUNNERS = {
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
   'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
   'load-metrics.mjs': { kind: 'sf-closer', reason: 'page and game loading metrics harness: Web Vitals, engine boot stages, wire bytes, duplicates, and warm repeat (needs a built SF folder)' },
-  'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
@@ -236,7 +235,6 @@ export const OUTSIDE_RUNNERS = {
   'sf-modes.mjs': { kind: 'sf-closer', reason: 'closer SF sky modes check (needs dist-sf)' },
   'sf-neighborhood.mjs': { kind: 'sf-closer', reason: 'closer SF neighborhood character check (needs dist-sf)' },
   'sf-phone.mjs': { kind: 'sf-closer', reason: 'macOS Safari/WebKit phone check (macOS-only, needs dist-sf)' },
-  'sf-robotaxi.mjs': { kind: 'sf-closer', reason: 'closer SF robotaxi fleet and charging station check (needs dist-sf)' },
   'sf-sky.mjs': { kind: 'sf-closer', reason: 'closer SF settings gear and sky panel check (needs dist-sf)' },
   'sf-type.mjs': { kind: 'sf-closer', reason: 'closer SF typeface rendering check (needs dist-sf)' },
   'sf-window-fx.mjs': { kind: 'sf-closer', reason: 'closer SF drone window effects check (needs dist-sf)' },
@@ -267,7 +265,6 @@ export const OUTSIDE_RUNNERS = {
   'water-layers.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU multi-layer water brick check' },
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
-  'source-levels-perf.mjs': { kind: 'tool', reason: 'frame cost of the workbench source view per level (#947); needs the dev-only reduced copies on this machine, skips without them' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },

@@ -128,6 +128,7 @@ export function createTrafficSystem(
   } = world
   const {
     ready,
+    drawable,
     patrolCar,
     strobesOn,
     serviceById,
@@ -141,7 +142,6 @@ export function createTrafficSystem(
     askedAhead,
     preFallbackKeys,
     KITS_ON,
-    streetMesh,
     isHuskModel,
     ownWheelsOf,
     huskWheelsOf,
@@ -501,7 +501,7 @@ export function createTrafficSystem(
       const kind: EmergencyKind = opts.kind ?? 'police'
       const sirenActive = opts.siren ?? true
       const cars = tc.carModels()
-      const m = (kind === 'ambulance' ? ready.get('van') : patrolCar() ?? ready.get('saloon')) ?? cars[0] ?? robotaxiModels.values().next().value
+      const m = (kind === 'ambulance' ? drawable(ready.get('van')) : patrolCar()) ?? cars[0] ?? robotaxiModels.values().next().value
       if (!m) return null
       const c = tc.putOnRoad(m, opts, kind, (car) => { car.emergency = kind; setSirenFlag(car, sirenActive) })
       if (!c) return null
@@ -510,7 +510,7 @@ export function createTrafficSystem(
     },
     spawnRacer(opts: Parameters<Street['spawnRacer']>[0]) {
       const cars = tc.carModels()
-      const m = opts.model ? ready.get(opts.model) : ready.get('coupe') ?? ready.get('saloon') ?? cars[0]
+      const m = opts.model ? drawable(ready.get(opts.model)) : drawable(ready.get('coupe')) ?? drawable(ready.get('saloon')) ?? cars[0]
       if (!m) return null
       const [x, z] = opts.at
       if (opts.hidden && tc.lastEye && Math.hypot(x - tc.lastEye[0], z - tc.lastEye[2]) > TRAFFIC_DRIVEN) return null
@@ -702,7 +702,7 @@ export function createTrafficSystem(
       })
     },
     spawnDriven(opts: Parameters<Street['spawnDriven']>[0]) {
-      const m = ready.get(opts.model)
+      const m = drawable(ready.get(opts.model))
       if (!m?.motor) return null
       const [x, y, z] = opts.at
       if (opts.hidden && tc.lastView && !tc.unseen(x, z, tc.lastView)) return null
@@ -897,7 +897,7 @@ export function createTrafficSystem(
       if (!at) return []
       let alongDist = 0
       const fx = Math.cos(heading), fz = Math.sin(heading), lx = fz, lz = -fx
-      for (const m of models.library.map((c) => ready.get(c.id)).filter((m): m is Model => !!m)) {
+      for (const m of models.library.map((c) => drawable(ready.get(c.id))).filter((m): m is Model => !!m)) {
         const id = tc.ids++
         const c = vehicles.alloc({
           id, model: m, paint: -1, kind: 'parked', seed: tc.ids,

@@ -66,8 +66,6 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
   assert.match(furnViewSrc, /from\.markUploaded\(truncatedTiles, drawnTiles\)/, 'street-furniture-view.ts notifies furniture lockstep with truncated/drawn tile sets')
   const worldSrc = read('../page/world.ts')
   assert.match(worldSrc, /const eyeSx = this\.lastEye/, 'world.ts roofs() centers quadrants on eye sector under forward residency shift')
-  const occSrc = read('../page/hero-mesh/occupancy.ts')
-  assert.match(occSrc, /Keep semantic surface mask uncompressed/, 'hero-mesh/occupancy.ts keeps semantic surface mask uncompressed')
 })
 
 test('jitter-aware far handover and 4x4 Bayer prop entrances (#1613)', () => {

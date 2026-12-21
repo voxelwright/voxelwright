@@ -2,7 +2,6 @@
 import { BUDGET, DEVICE } from '../../../engine/page/bay.ts'
 import type { View } from '../../../engine/page/march.ts'
 import type { Fine, Making } from '../../../engine/page/living.ts'
-import { vehicleHero, type VehicleHero } from '../../../engine/page/hero-vehicle.ts'
 import { unrun } from '../../../engine/page/runs.ts'
 import { kitStats } from '../../../engine/page/look-kit.ts'
 import {
@@ -85,7 +84,6 @@ export function createTrafficWake(tc: TrafficShared) {
     askedAhead,
     preFallbackKeys,
     KITS_ON,
-    streetMesh,
     isHuskModel,
     ownWheelsOf,
     huskWheelsOf,
@@ -169,30 +167,17 @@ export function createTrafficWake(tc: TrafficShared) {
       const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
       const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
       const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
-      const paintOpt = c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined
-      let hero: VehicleHero | undefined
       let coarseMesh: Making['coarseMesh']
       let fine: Fine[] | undefined
       let finePending: Promise<Fine[]> | undefined
       const huskModel = isHuskModel(m.id)
-      if (!huskModel && m.heroMesh) {
-        try {
-          const paintBody = m.body.roles ? unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], bodyPaletteOf(m, c.paint)) : body
-          hero = vehicleHero(m, new URL(`${m.id}.json`, tc.o.cars).href, paintOpt, paintBody)
-          if (hero && !hero.restBox) {
-            const primaryMeta = wakeParts(m, false)[0]?.l
-            if (primaryMeta) {
-              hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
-            }
-          }
-        } catch (error) { console.warn(`${m.id}: ${String(error)}`) }
-      } else if (wakesCoarseHero(m)) {
+      if (wakesCoarseHero(m)) {
         const primaryMeta = m.heroRestBox ?? wakeParts(m, false)[0]?.l
         coarseMesh = primaryMeta
           ? { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
           : { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }
       }
-      if (!hero && !coarseMesh) {
+      if (!coarseMesh) {
         const parts = wakeParts(m, o2.inside)
         for (let k = 0; k < parts.length; k++) bornOf(m, c.paint, parts[k].i, true)
         const outside = new Set(lods(m).map((x) => x.i))
@@ -216,7 +201,7 @@ export function createTrafficWake(tc: TrafficShared) {
       const isParked = c.kind === 'parked' && !curToDrive
       const wakeWheels = ownWheelsOf(m) ?? (huskModel ? huskWheelsOf(m) : undefined)
       const thing = await tc.o.alive.spawn({
-        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), modelId: m.id, powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+        ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), modelId: m.id, powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
         cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive',
         seats: m.seats, eye: m.eye,
         ...(fine ? { fine } : {}),

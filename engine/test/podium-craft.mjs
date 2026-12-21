@@ -1,6 +1,6 @@
 // UI v1 Car Podium `Podium-01` hardware craft and the shared curated Paint & Finish selector (#1359), headless.
 // What a browser would show is held here by the rules that make it: the catalog (REC + 9 families of 18 named shades),
-// the 6 real finishes with MATTE wired to its own hero OEM material, RESET to stock, the selector's state on the same
+// the 6 real finishes with MATTE among them, RESET to stock, the selector's state on the same
 // markup the Garage Respray panel and the Car Podium mount, the Podium-01 badges, the metal toggle bats, the seven
 // #1351 builds, the two-state phone sheet with safe-area cheeks, and the arithmetic that keeps the 264px rail from
 // overflowing. Frames are taken on a GPU host (engine/test/podium.mjs's page, guide/studio.md).
@@ -12,7 +12,6 @@ import {
 } from '../page/paint.ts'
 import { PODIUM_BADGE, PODIUM_BUILDS, PODIUM_STYLE, podiumBuildId, slimFinishFor, trimHue } from '../page/podium-ui.ts'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
-import { HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED } from '../page/hero-mesh.ts'
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
 const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '')
@@ -126,13 +125,6 @@ check('the 6 real finishes, in the 2×3 bank order, with MATTE its own hero OEM 
   assert.ok(isRespray({ colour: '#b5121b', finish: MATTE_FINISH }), 'a matte respray is a valid save')
   assert.ok(isRespray({ colour: '', finish: MATTE_FINISH }), 'matte alone keeps the car\'s colour')
   assert.equal(coatOf({ colour: '#b5121b', finish: MATTE_FINISH }).matte, true, 'a car drawn in cells does not shine in matte')
-})
-check('MATTE reaches the hero shader: OEM_MATERIALS[10] has no metal and no coat, and the WGSL array is sized from the table', () => {
-  assert.equal(OEM_MATERIALS.length, OEM_MATERIALS_PACKED.length)
-  const m = OEM_MATERIALS[MATTE_FINISH]
-  assert.ok(m && m.metallic === 0 && m.coatWeight === 0 && m.roughness > 0.7 && m.iridescence === 0 && m.anisotropy === 0, JSON.stringify(m))
-  assert.ok(m.flopColor.every((c, i) => Math.abs(c - m.baseColor[i]) < 1e-3), 'flop equals base, so a picked tint carries through unchanged')
-  assert.match(HERO_SHADER, new RegExp(`array<OemMaterial, ${OEM_MATERIALS_PACKED.length}>`))
 })
 check('MATTE is accepted by the podium\'s setPaint, the husk path and the Studio list', () => {
   const vehicle = read('page/workbench-vehicle.ts')

@@ -1,10 +1,10 @@
-// Every car street traffic can spawn ships its own detailed exterior (#1679). A car without one draws the shared
-// fleet fallback at every distance and in every graphics tier, so no draw-path or tier fix can make it look detailed
-// close up. Reads the release this checkout pins (engine/sf/pilot/current.json) from the staged SF folder.
+// Every car street traffic can spawn ships its own detailed exterior (#1679): a sculpted VLOD1 package, the only car
+// asset anything draws since the HMS1 meshes, HSK1 packs and fleet fallback were retired (#2239). Reads the release this
+// checkout pins (engine/sf/pilot/current.json) from the staged SF folder.
 //
 // models-render.ts takes such a car out of the spawn pool once its record loads. This check fails when that rule is
 // gone, or when pruning leaves traffic with fewer than MIN_SPAWNABLE detailed models; cars it prunes are listed as
-// needing a detailed model (sculpted HSK1 packs provide one).
+// needing a sculpted package. A robotaxi service drives its record's car only when that has one (models-render.ts).
 //
 //   node kits/test/street-car-detail.mjs            fails if the pruning rule is gone or too few detailed cars remain
 //   node kits/test/street-car-detail.mjs --strict   also fails on any pruned car
@@ -29,16 +29,11 @@ if (!existsSync(join(cars, 'index.json'))) {
 }
 const index = JSON.parse(readFileSync(join(cars, 'index.json'), 'utf8')).cars
 const missing = []
-const kept = index.filter(isStreetSpawned).filter((entry) => {
-  // Robotaxi services build their own model in the page (engine/page/robotaxi.ts), so their record is not their look.
-  if (entry.kind !== 'robotaxi') return true
-  console.log(`  built  ${entry.id} (${entry.name ?? entry.id}, robotaxi): procedural model, not checked here`)
-  return false
-})
+const kept = index.filter(isStreetSpawned)
 for (const entry of kept) {
   const record = JSON.parse(readFileSync(join(cars, entry.path), 'utf8'))
   const ok = ownsDetailedExterior(record)
-  console.log(`  ${ok ? 'ok    ' : 'pruned'} ${entry.id} (${record.name ?? entry.name}, ${entry.kind}): ${ok ? 'detailed exterior' : 'fleet fallback only, kept out of traffic'}`)
+  console.log(`  ${ok ? 'ok    ' : 'pruned'} ${entry.id} (${record.name ?? entry.name}, ${entry.kind}): ${ok ? 'detailed exterior' : 'no sculpted package, kept out of traffic'}`)
   if (!ok) missing.push(entry.id)
 }
 const spawnable = kept.length - missing.length

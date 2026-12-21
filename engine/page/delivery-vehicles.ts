@@ -2,7 +2,7 @@
 // Other bespoke delivery-only vehicles (moped, bespoke voxel hatchbacks) are retired: players deliver on
 // the free Valet Delivery Scooter or in any car from the core fleet, and can purchase delivery-specific
 // cargo/mount and lighting upgrades for any of their vehicles in the DoorSmash app.
-import { coarser } from './car-sculpt.ts'
+import { coarser } from './voxel-shell.ts'
 import type { Foot, Making, Motor, Thing } from './living.ts'
 import { CURB } from './living/motor.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'

@@ -4,7 +4,7 @@
 // kept with them (street.ts `fineKept`). With its kit, `wear` (living.ts) scans no cell: in a traced night chase on a
 // ROG Ally a look's exposed faces (5 to 9 ms), glass (2 to 7), outside air (7 to 16, one Wasm call) and windows
 // (9 to 13) were found on the page's thread, in the task its cells came in or in the frames after it (`tendPanes`).
-import { outsideAir } from './car-sculpt.ts'
+import { outsideAir } from './voxel-shell.ts'
 import { glassPanes, type GlassPanes, type VehicleFront } from './skin-clip.ts'
 
 /** A look's kit: everything `wear` derives from a part's cells that the car's own damage does not change. */
@@ -13,7 +13,7 @@ export interface LookKit {
   faces: number
   /** Its glass cells (kind 11), `x, y, z` a cell, in index order (`glassCells`). */
   glass: Int16Array
-  /** Its outside air (car-sculpt.ts `outsideAir`), for an outside part with glass: one byte a cell. */
+  /** Its outside air (voxel-shell.ts `outsideAir`), for an outside part with glass: one byte a cell. */
   air?: Uint8Array
   /** Its windows (skin-clip.ts `glassPanes`), for an outside part with glass; null where none were found. */
   panes?: GlassPanes | null

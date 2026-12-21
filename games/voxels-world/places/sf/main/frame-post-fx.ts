@@ -271,7 +271,7 @@ export function createPostOverlayFx(
       const {
         encoder, to, view: v, overlayTemporal, seconds, dt, worldRate = 1, qualityTier = 'high', groundY,
         groundSlope = 0, aspect, flags, podiumActive, studioDarkBackdrop, isDebugOrPlain, cameraCut, taaActive,
-        taaReset, jitter, fogLvl, overcast, shownDirect, streetMeshCars,
+        taaReset, jitter, fogLvl, overcast, shownDirect,
       } = frameInput
       const falling = getFalling()
       const smoke = getSmoke()
@@ -372,13 +372,6 @@ export function createPostOverlayFx(
             if (!p.cell || !p.lamps || p.meshDrawn) continue
             const c = p.cell
             pushExtra(p.pos, p.rot, p.born.com, p.born.size, c, p.lamps, Boolean(p.strobes))
-          }
-        }
-        if (streetMeshCars.length && !off.has('streetCars')) {
-          for (let i = 0; i < streetMeshCars.length; i++) {
-            const sc = streetMeshCars[i]
-            const c = sc.cell > 0 ? sc.cell : 1
-            pushExtra(sc.pos, sc.rot, sc.born.com, sc.born.size, c, sc.lamps, Boolean(sc.strobes))
           }
         }
         if (carReflBodiesScratch.length > 0) {

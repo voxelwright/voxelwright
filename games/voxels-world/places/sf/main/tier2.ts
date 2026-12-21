@@ -92,13 +92,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const setPodiumActive = (active: boolean) => {
     env.podiumActive = active
     if (active) void gpuSvc.pipelines?.falling?.warmReflection()
-    if (active && pipelines.heroRenderer?.warmMode) {
-      void pipelines.heroRenderer.warmMode({
-        velocityMode: 'colour',
-        mirrored: true,
-        detailAtlas: pipelines.heroSurfaceMaskOn && !phone && graphics.activeSpec.heroSurface === 'full',
-      })
-    }
   }
 
   const {
@@ -231,11 +224,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { drawsWheels, rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
-    { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, setFineCarLoader, wornLooks }, { stunts },
+    { car, fineCar, wornLooks }, { stunts },
     { behindAt, person, jumpSpeedOf }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
     { NAMED }, { restedRows, rowsOf, thing }, { lent, sharedLent }, { presence, seedOf }, { rehireDelay },
     { createToldScratch, extrapolatePose, read, readInto }, { hands }, { before: beforeEye, block, inHand: carried },
-    { making }, { kept }, { signs }, { gather }, { things }, { asker, later }, { GT_COUPE },
+    { making }, { kept }, { signs }, { gather }, { things }, { asker, later },
     { carColors, carModels, createCarSummon, defaultCar }, { fleetModels, meshFleet }, { footing },
     { refitLook }, { introPlant }, { coatOf, paintName }, { forgetPlace, introAddress, remember, replayIntro },
   ] = await loadTier2DeferredModules()
@@ -474,7 +467,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
     lent, sharedLent, refit: (...args) => falling.refit(...args),
-    fineCarSpec: FINE_CAR_SPEC, adoptFineCarLook, setFineCarLoader, firstPicture: pipelines.firstPicture,
   })
   const { lookFaces, smoothing, facePool, askSmoother, prebakeLook, smoothen } = smoother
 
@@ -487,7 +479,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getMe: () => personShadow.me,
     moving, went, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
     refitNow: query.get('refitnow') === '1', falling, smoke, debris, roadTracks, tireRubber, racingMix, hue,
-    heroRenderer: () => pipelines.loadHeroRenderer(), wake, worldPace: () => combatSpells?.worldPace() ?? 1,
+    wake, worldPace: () => combatSpells?.worldPace() ?? 1,
     setDriveLens: (fovAdd, rollAdd, energy, driftBlur) => camera.setDriveLens(fovAdd, rollAdd, energy, driftBlur),
     setPlayerSiren: (info) => { playerSiren = info }, openRadioPicker: (tab) => pipelines.openRadioPicker(tab),
     quickTuner: pipelines.quickTuner, setRadioDriving: (on) => pipelines.setRadioDriving(on),
@@ -774,7 +766,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h),
     getFov: () => camera.fov, getDriveFov: () => camera.driveFov,
     getLampPhaseOverride: () => localLights.lampPhaseOverride, setLampPhaseOverride: (m) => localLights.setLampPhases(m),
-    applyHeroSurfaceMask: (on) => pipelines.applyHeroSurfaceMask(on),
     getPaused: () => frameLoop.paused, setPaused: (on) => { frameLoop.paused = on },
     isMenuPaused: () => frameLoop.isMenuPaused(),
     getGpuMs: () => frameLoop.gpuMs, getTotalGpuMs: () => frameLoop.totalGpuMs, getGpuPassMs: () => frameLoop.gpuPassMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
@@ -866,7 +857,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
     limp: cs.limp, lyingAt: cs.folkRise.lying, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
-    loadHeroRenderer: (mode) => gpuSvc.pipelines!.loadHeroRenderer(mode), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
+    askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
@@ -879,7 +870,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getTelemetry: () => worldUi.telemetry, getEars: () => pipelines.ears,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
-    getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
     markGrassNeedsRefresh: () => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = true }, put, change, mover,
     onEnterStreet: (target) => carEntry?.startForStreet(target) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
@@ -890,7 +880,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     streetLife: { get: () => streetKept?.streetLife ?? null, configurable: true, enumerable: true },
     neighborhood: { get: () => streetKept?.neighborhood ?? null, configurable: true, enumerable: true },
   })
-  worldUi.streetMeshOn = () => streetKept?.streetMeshOn() ?? (query.get('streetMesh') !== '0')
 
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
   let bootGate: BootGateController | null = null
@@ -977,13 +966,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getSetDownGen: () => setDownGen, nextSetDownGen: () => ++setDownGen,
     nextFrame: streetKept.nextFrame, setDown: streetKept.setDown,
     getStreetLife: () => streetKept?.streetLife ?? null,
-    streetMeshOn: streetKept.streetMeshOn, setStreetMesh: streetKept.setStreetMesh,
-    getStreetMeshCars: () => frameLoop.streetMeshCars,
-    getHeroRenderer: () => pipelines.heroRenderer, getHeroMeshMod: () => pipelines.heroMeshMod,
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
-    gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
     place: ctx.place,
     weatherAdapter: ctx.weather,
@@ -1048,7 +1034,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
-    stageWorkbench, folk, avatar, getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
+    stageWorkbench, folk, avatar, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
     finishLoading: finishLoadingWithGate,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
     laid, jumpEye,
@@ -1179,7 +1165,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setPodiumPicturePending: (p) => { frameLoop.podiumPicturePending = p },
     setSourceDisplay: (pass) => { worldUi.sourceDisplay = pass },
     ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => gpuSvc.pipelines?.resetTaa(),
-    applyKnobsToSubsystems, probePixels, smoothen, loadHeroRenderer: () => pipelines.loadHeroRenderer(),
+    applyKnobsToSubsystems, probePixels, smoothen,
     setWeather: (w) => {
       const sky = worldUi.realmControls?.sky as { set?(s: string): void } | undefined
       sky?.set?.(w)

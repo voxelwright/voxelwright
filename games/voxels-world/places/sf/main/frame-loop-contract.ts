@@ -31,7 +31,6 @@ import type { ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SocialController } from '../../../../../engine/page/social.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { FrameClock } from '../../../../../engine/page/steer.ts'
-import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
@@ -233,7 +232,6 @@ export interface FrameLoopController {
   readonly laps: Record<string, number>
   readonly spent: Record<string, number>
   readonly seen: SeenTimestamps
-  readonly streetMeshCars: readonly StreetMeshCar[]
   readonly marksAsked: boolean
   readonly gpuInFlight: number
   readonly frameMs: number

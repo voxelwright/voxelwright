@@ -5,7 +5,8 @@
 // small part of the work in the blow, the finding to slices, and the surface filter to the window's box.
 //
 //   node test/crash-glass.mjs
-import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { outsideAir } from '../page/voxel-shell.ts'
+import { GT_COUPE, sculptCoupeScript } from './fixtures/coupe-shell.ts'
 import { MAT_GLASS, glassPaneSteps, glassPanes, stripWindowGlass } from '../page/skin-clip.ts'
 import { filterCarvedSurface } from '../page/wheel-carve.ts'
 

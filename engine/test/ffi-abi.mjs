@@ -20,7 +20,6 @@ import { BVH_TLAS_NODE_BYTES, BVH_INSTANCE_BYTES, BVH_PARAMS_BYTES, VOXEL_BVH_WG
 import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster.ts'
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
 import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage.ts'
-import { HERO_SHADER } from '../page/hero-mesh.ts'
 import { POSE_PACKED_WORDS, POSE_RECORD_WORDS, POSE_TAG, POSE_WIRE_BYTES, RAGDOLL_MODE } from '../page/ragdoll-bridge.ts'
 import { PASSING, SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
 import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
@@ -88,7 +87,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'bodies_rubble_stamp_ack', 'bodies_rubble_stamp_serials', 'bodies_structural_brick_check',
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
-    'fine_faces', 'fine_faces_smooth', 'fine_coarser', 'fine_sculpt_coupe', 'fine_sculpt_kart', 'fine_sculpt_ojai',
+    'fine_faces', 'fine_faces_smooth', 'fine_coarser',
     'living_spawn', 'living_drive', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
     'bodies_step_stats', 'bodies_sector_builds',
   ]) {
@@ -377,15 +376,13 @@ eq('CrashWheel floats vs CRASH_WHEEL_FLOATS', wheel.floats, CRASH_WHEEL_FLOATS)
 eq('CrashWheel size vs CRASH_WHEEL_FLOATS * 4', wheel.size, CRASH_WHEEL_FLOATS * 4)
 for (const [field, lane] of Object.entries(CRASH_WHEEL_LANES)) eq(`CrashWheel.${field} offset vs CRASH_WHEEL_LANES`, wheel.offsets[snake(field)], lane * 4)
 
-// ── The crash field's rig (#584 stage 2): the core's counts against crash-field.ts and the hero shader's array ──
+// ── The crash field's rig (#584 stage 2): the core's counts against crash-field.ts ──
 const rig = S('CrashRig')
 eq('CrashRig floats vs CRASH_RIG_OUT_FLOATS', rig.floats, CRASH_RIG_OUT_FLOATS)
 eq('CrashRig input floats vs CRASH_RIG_IN_FLOATS', rig.in_floats, CRASH_RIG_IN_FLOATS)
 eq('CrashRig groups vs CRASH_RIG_GROUPS', rig.groups, CRASH_RIG_GROUPS)
 eq('CrashRig group input floats vs CRASH_RIG_GROUP_IN', rig.group_in, CRASH_RIG_GROUP_IN)
-const rigWgsl = /\brig:\s*array<vec4f,\s*(\d+)>/.exec(HERO_SHADER)
-eq('hero shader rig array floats vs CrashRig', rigWgsl ? +rigWgsl[1] * 4 : -1, rig.floats)
-// The shader reads the hood at vec4 16..17, the seams at 18, the fender feather at 19 and the half extents from 20.
+// The rig keeps the hood at vec4 16..17, the seams at 18, the fender feather at 19 and the half extents from 20.
 eq('CrashRig hood lane (rig[16])', rig.offsets.hood, 16 * 16)
 eq('CrashRig seam lane (rig[18])', rig.offsets.seam, 18 * 16)
 eq('CrashRig fender feather lane (rig[19])', rig.offsets.fender, 19 * 16)

@@ -253,7 +253,7 @@ export function loadTier2DeferredModules() {
     import('../../../../../engine/page/edits.ts'), import('../../../../../engine/page/moves.ts'), import('../../../../../engine/page/fine.ts'), import('../../../../../engine/page/lent.ts'), import('../../../../../engine/page/presence.ts'),
     import('../../../../../engine/page/worker-recovery.ts'), import('../../../../../engine/page/told.ts'), import('../../../../../engine/page/hands.ts'), import('../../../../../engine/page/held.ts'), import('../../../../../engine/page/making.ts'),
     import('../../../../../engine/page/kept.ts'), import('../../../../../engine/page/signs.ts'), import('../../../../../engine/page/gather.ts'), import('../../../../../engine/page/things.ts'), import('../../../../../engine/page/ask.ts'),
-    import('../../../../../engine/page/car-sculpt.ts'), import('../../../../../engine/page/summon.ts'), import('../../../../../engine/page/valet-models.ts'), import('../../../../../engine/page/arrival.ts'),
+    import('../../../../../engine/page/summon.ts'), import('../../../../../engine/page/valet-models.ts'), import('../../../../../engine/page/arrival.ts'),
     import('../../../../../engine/page/refit-look.ts'), import('../intro/plant.ts'), import('../../../../../engine/page/paint.ts'), import('../../../../../engine/page/remember.ts'),
   ])
 }

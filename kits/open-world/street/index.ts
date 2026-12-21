@@ -3,7 +3,6 @@
 // `createModelsRender`, `createPedSystem`, and `createTrafficSystem`, driven by
 // `PlaceManifest` / `StreetPlaceConfig`.
 import { cycleAt, lightFor, phaseOf } from '../../../engine/sf-walks.mjs'
-import { ROBOTAXI_SERVICES } from '../../../engine/page/robotaxi.ts'
 import { LINE_CLEAR, resolveStreetPlaceConfig, type Street, type StreetOptions } from './types.ts'
 import { VehicleTable, vehicleRtStuckOf } from './vehicles.ts'
 import { along } from './geometry.ts'
@@ -259,7 +258,7 @@ export function street(o: StreetOptions): Street {
     folk: pedSys.folk,
     get people() { return pedSys.shown },
     get placeConfig() { return placeConfig },
-    meshCars: models.meshCars,
+    meshFrame: models.meshFrame,
     meshWheels: models.meshWheels,
     huskCars: models.huskCars,
     huskNeeds: models.huskNeeds,
@@ -369,7 +368,7 @@ export function street(o: StreetOptions): Street {
     holdLine: trafficSys.holdLine,
     restage: trafficSys.restage,
     raceTraffic: trafficSys.raceTraffic,
-    hasModel: (id) => models.ready.has(id),
+    hasModel: models.hasModel,
     policeModel: models.policeModel,
     pace: trafficSys.pace,
     setSiren: trafficSys.setSiren,
@@ -420,7 +419,7 @@ export function street(o: StreetOptions): Street {
     get ms() { return ms + pedSys.peopleMs },
     get ingestErrors() { return world.ingestErrors },
     get squares() { return world.squareRecords.size },
-    get ready() { return world.roads.size > 0 && models.ready.size > 0 && models.robotaxiModels.size === ROBOTAXI_SERVICES.length },
+    get ready() { return world.roads.size > 0 && models.ready.size > 0 },
     get progress() { return world.roads.size + models.ready.size + models.robotaxiModels.size },
     carOfThing: trafficSys.carOfThing,
     entryTargetForThing: trafficSys.entryTargetForThing,

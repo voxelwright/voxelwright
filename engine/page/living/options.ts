@@ -1,5 +1,4 @@
 import type { PanelCrumbHeat } from "../crumbs.ts"
-import type { HeroRenderer } from "../hero-mesh.ts"
 import type { Hud } from "../hud.ts"
 import type { Input } from "../input.ts"
 import type { Ask } from "../mover.ts"
@@ -11,7 +10,6 @@ import type { Powertrain, Thing } from "./types.ts"
 export interface LivingOptions {
   /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
   maxAmbient?: number
-  heroRenderer?: () => Promise<HeroRenderer>
   send(ask: Ask): void
   /** Says that something is to move, so that the solver is asked for steps again. */
   wake(): void

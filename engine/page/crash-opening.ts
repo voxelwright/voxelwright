@@ -1,6 +1,8 @@
 // The torn lamp or grille of a damaged car. Cut a shallow pocket in its fine skin,
 // preserving the original cells for repair. Face words have the same layout as Born.faces.
-import { COUPE_KINDS } from './car-sculpt.ts'
+const ROOFING = 14, STEEL = 12
+/** The dark liner, grille and wheel-barrel kinds a torn pocket's walls take (material | grey colour << 8). */
+export const OPENING_KINDS = { liner: ROOFING | (14 << 8), grille: STEEL | (11 << 8), barrel: STEEL | (12 << 8) } as const
 
 export interface CrashOpening {
   face: readonly [number, number, number]
@@ -50,7 +52,7 @@ export function crashOpening(
       // (a skin flush with the grid's edge leaves no depth: nothing is taken, and a liner there would lie on its face)
       if (skin === back) continue
       for (let a = skin; a !== back; a -= sign) removed.add(address(a, y, b))
-      wall(address(back, y, b), axis, sign > 0, COUPE_KINDS.liner)
+      wall(address(back, y, b), axis, sign > 0, OPENING_KINDS.liner)
       // Choose the air inside the lower half of the socket. Its front lip occludes
       // the root when the player looks across the bonnet at the far lamp.
       const distance = u*u + (v + 0.45) ** 2
@@ -93,7 +95,7 @@ export function crashOpening(
     q[axis] -= sign
     if (q[axis] < 0 || q[axis] >= size[axis]) continue
     const back = pack(q[0], q[1], q[2])
-    if (!removed.has(back) && kind(q[axis], q[1], q[across])) wall(back, axis, sign > 0, COUPE_KINDS.liner)
+    if (!removed.has(back) && kind(q[axis], q[1], q[across])) wall(back, axis, sign > 0, OPENING_KINDS.liner)
   }
   // Cap the edges exposed beside the opening. These faces move and cast shading with the skin. Only beside cells
   // that were built: inside a hollow car a pocket cell may have been air already, and the cell beside it has its
@@ -108,7 +110,7 @@ export function crashOpening(
       if (removed.has(neighbour)) continue
       const x = neighbour & 1023, y = (neighbour >>> 10) & 1023, z = (neighbour >>> 20) & 1023
       if (!cells[x + size[0] * (z + size[2] * y)]) continue
-      wall(neighbour, edge, step < 0, edge === 1 && step < 0 ? COUPE_KINDS.grille : COUPE_KINDS.barrel)
+      wall(neighbour, edge, step < 0, edge === 1 && step < 0 ? OPENING_KINDS.grille : OPENING_KINDS.barrel)
     }
   }
   return { face, root, axis, sign, large, cabin: cabin.slice(), removed, walls: new Uint32Array(walls) }

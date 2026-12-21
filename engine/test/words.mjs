@@ -22,6 +22,7 @@ import { importTo } from '../make/import.mjs'
 import { SHIPPED, library, words as wordsOf } from '../make/library.mjs'
 import { SAY_NOTHING, called, entriesOf, texts, without, writeMadeUp } from './phrasings.mjs'
 import { fineCar } from '../page/living.ts'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 import { here, serve } from './kit.mjs'
 
 const failures = []
@@ -32,7 +33,7 @@ mkdirSync(keeps)
 
 // ── The made-up shelf ───────────────────────────────────────────────────────────────────────────────────────────
 // Two living cars, as the bench writes a build (test/kept-car.mjs): "a Richter K3" and "a Marconi 3".
-const car = fineCar([0, 0, 0]), look = car.fine[0]
+const car = fineCar([0, 0, 0]), look = fineCarLook()
 // The bench writes a material and a colour, never the polish a look's paint carries (spells.ts `POLISHED`).
 const bench = (cells) => cells.map((k) => k & ~0xf0)
 for (const name of ['Richter K3', 'Marconi 3']) {

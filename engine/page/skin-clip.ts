@@ -10,7 +10,7 @@
  * - Analytic `cutParams` and `coarseBox` are in coarse body cells (fine cell center = `(f + 0.5) / per`).
  * - Returned glass shard `centroids` are in fine grid coordinates `[0..w, 0..h, 0..d]`.
  */
-import { outsideAir } from './car-sculpt.ts'
+import { outsideAir } from './voxel-shell.ts'
 import { filterCarvedSurface } from './wheel-carve.ts'
 
 export const MAT_PLASTER = 9
@@ -434,7 +434,7 @@ export function stripPanelFromSkin(
   const z1 = Math.min(d, Math.ceil(Math.max(bz0, bz1) * per))
   if (x0 >= x1 || y0 >= y1 || z0 >= z1) return copyOut()
 
-  // Classify outer 2 skin layers using outsideAir from car-sculpt.ts:
+  // Classify outer 2 skin layers using outsideAir from voxel-shell.ts:
   // layer 1 = directly touching outside air / box edge (0 cells inward)
   // layer 2 = directly behind layer 1 (1 cell inward)
   // layer 0 = deep interior mechanical / chassis core (>= 2 cells inward from exterior -> preserved)
@@ -644,7 +644,7 @@ export function stripPanelFromSkin(
 let growQueue = new Uint32Array(0)
 
 /**
- * Grows `outside`, the outside air (car-sculpt.ts `outsideAir`) of a skin before the cells `cleared` were emptied, in
+ * Grows `outside`, the outside air (voxel-shell.ts `outsideAir`) of a skin before the cells `cleared` were emptied, in
  * place into the outside air of `kinds`, that skin after (#958). Air only grows when cells are only taken, and air that
  * is new reaches the outside through a cleared cell on the grid's edge or beside old outside air, so the flood starts
  * there and walks only air that is new: the same mask as a whole flood, for the cost of what opened. Returns the count
@@ -1120,7 +1120,7 @@ export const shellWork = { air: 0 }
 
 /**
  * How deep each filled cell of `kinds` lies under the outside air, 1 for a cell touching it, counted up to `maxDepth`
- * (0: air, or deeper), with the outside air itself (car-sculpt.ts `outsideAir`). Kept per skin array and size: the whole car's field took 99 ms for the saloon on the page's
+ * (0: air, or deeper), with the outside air itself (voxel-shell.ts `outsideAir`). Kept per skin array and size: the whole car's field took 99 ms for the saloon on the page's
  * thread for every ejected panel (#704, G3 lane P4), its flood allocating an array a cell. `outside`: the skin's outside
  * air when the caller already has it (living.ts keeps it per look, from its kit or found ahead): the flood was 30 ms of
  * a 110 ms panel break on knz-omarchy, made again beside the copy the look already had (#958).
@@ -1188,7 +1188,7 @@ export function keepExteriorPanelShell(
     readonly texOffset?: SkinVec3
     readonly maxDepth?: number
     readonly backingKind?: number
-    /** `origKinds`' outside air (car-sculpt.ts `outsideAir`) when the caller has it: not flooded again (#958). */
+    /** `origKinds`' outside air (voxel-shell.ts `outsideAir`) when the caller has it: not flooded again (#958). */
     readonly origOutside?: Uint8Array
   },
 ): StripSkinResult {

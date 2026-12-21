@@ -8,7 +8,6 @@ import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { BlastFlashState } from '../../../../../engine/page/glow.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { LocalLightSink } from '../../../../../engine/page/lights.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
@@ -16,7 +15,7 @@ import type { Living } from '../../../../../engine/page/living.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
-import type { DiffOracle, SourceDisplayPass } from '../../../../../engine/page/oracle-glb.ts'
+import type { SourceDisplayPass } from '../../../../../engine/page/oracle-glb.ts'
 import type { SculptedDisplaySpec, SculptedView } from '../../../../../engine/page/sculpted-view.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PodiumGraphics, PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -106,7 +105,6 @@ export interface StudioBootDeps {
   readonly applyKnobsToSubsystems: () => void
   readonly probePixels: (uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>
   readonly smoothen: (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array, onDrop?: () => void) => void
-  readonly loadHeroRenderer: () => Promise<HeroRenderer>
   readonly setWeather?: (weather: string) => void
   readonly compat: CompatHarness
   readonly onStudioBooted?: (studio: { registerExtension(ext: StudioExtension): () => void } | null) => void
@@ -115,7 +113,7 @@ export interface StudioBootDeps {
 const nextTwoFrames = (): Promise<void> =>
   new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
 
-/** Boots the Asset Workbench, Diff Oracle, Podium host wiring, and T3 Studio in non-local dev sessions. */
+/** Boots the Asset Workbench, Podium host wiring, and T3 Studio in non-local dev sessions. */
 export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
   if (LOCAL || (!deps.stageWorkbench && !deps.studioWanted)) return
 
@@ -271,64 +269,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, deps.getFov, deps.setFov, (frame) => { watchers.add(frame) })
     else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
 
-    // Diff oracle (#696) + dev-only LIT source-mesh display (#939): imported by a joined name only on workbench pages.
-    let sourceDisplayOn = false
-    // Which copy the source view draws (#947): the full source or a reduced game-weight level beside it.
-    let sourceLevel = 'full'
-    let setSourceDisplay: ((on: boolean, choice?: string) => Promise<boolean>) | undefined
-    const sourceParam = query.get('source')?.trim() ?? ''
-    const sourceWanted = Boolean(sourceParam && sourceParam !== '0' && sourceParam !== 'false')
     let sculptedOn = false
     let setSculptedDisplay: ((on: boolean, spec?: SculptedDisplaySpec, reload?: boolean) => Promise<boolean>) | undefined
     if (stageWorkbench) {
-      const oracleMod = ['/page/oracle-glb', 'ts'].join('.')
-      let oracle: Promise<DiffOracle> | null = null
-      let loadedPackKey = ''
-      const ensureOracle = () => oracle ??= (import(oracleMod) as Promise<typeof import('../../../../../engine/page/oracle-glb.ts')>).then((m) => m.createDiffOracle({
-        device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
-        size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
-      }))
-      const resolvePackId = () => {
-        const rawId = (workbench.status().asset as { id?: string } | null)?.id ?? ''
-        if (/^[a-z0-9_-]{1,80}$/i.test(rawId)) return rawId
-        const urlSlug = (assetAsked ?? '').split('?')[0].split('/').pop()?.replace(/\.json$/i, '') ?? ''
-        return /^[a-z0-9_-]{1,80}$/i.test(urlSlug) ? urlSlug : 'rove'
-      }
-      // `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level.
-      setSourceDisplay = async (on: boolean, choice?: string) => {
-        if (!on) {
-          sourceDisplayOn = false
-          if (oracle) (await oracle).setDisplay(false)
-          deps.resetTaa()
-          return false
-        }
-        // Re-showing after a pack-URL override keeps that URL (its key is the URL itself).
-        if (choice === undefined && sourceLevel === 'url' && loadedPackKey) choice = loadedPackKey
-        const isLevel = choice === undefined ||/^(full|300k|150k|60k)$/.test(choice)
-        const urlOverride = isLevel ? undefined : choice
-        const level = isLevel ? choice ?? sourceLevel : 'url'
-        const o = await ensureOracle()
-        const assetId = resolvePackId()
-        const wantKey = urlOverride || `id:${assetId}:${level}`
-        if (wantKey !== loadedPackKey) {
-          let packUrl = urlOverride
-          if (!packUrl) {
-            const res = await fetch(`/workbench/oracle/pack?id=${encodeURIComponent(assetId)}&level=${level}`)
-            if (!res.ok) throw new Error(`oracle pack failed (${res.status}): ${await res.text()}`)
-            const data = await res.json() as { packUrl: string }
-            packUrl = data.packUrl
-          }
-          await o.load(packUrl)
-          loadedPackKey = wantKey
-          sourceLevel = level
-        }
-        o.setDisplay(true)
-        sourceDisplayOn = true
-        if (sculptedOn && sculpted) { (await sculpted).setDisplay(false); sculptedOn = false }
-        deps.setSourceDisplay(o)
-        deps.resetTaa()
-        return true
-      }
       let mesh = { device, march, format: deps.sceneFormat }
       let meshRequest = 0
       const sculptedMod = ['/page/sculpted-view', 'ts'].join('.')
@@ -350,7 +293,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         if (!on) {
           sculptedOn = false
           if (sculpted) (await sculpted).setDisplay(false)
-          deps.setSourceDisplay(sourceDisplayOn && oracle ? await oracle : null)
+          deps.setSourceDisplay(null)
           deps.resetTaa()
           return false
         }
@@ -375,7 +318,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
         const mid = mesh.march.tubeLights.stageCenter
         s.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
-        if (sourceDisplayOn && oracle) { (await oracle).setDisplay(false); sourceDisplayOn = false }
         s.setDisplay(true)
         sculptedOn = true
         deps.setSourceDisplay(s)
@@ -410,7 +352,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         },
       })
       deps.compat.attach({
-        oracle: ensureOracle,
         // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
         huskLamps: async (head: number, brake: number, reverse = 0) => {
           lastMeshLamps = [head, brake, reverse]
@@ -439,15 +380,12 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           sculptedView.setLamps(head, brake, reverse)
           return true
         },
-        getSourceDisplay: () => sourceDisplayOn,
-        getSourceLevel: () => sourceLevel,
-        setSourceDisplay,
       })
     }
 
     const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
-    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted) ? 'nfs-white' : undefined)
-    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && sourceWanted ? '/workbench/asset/rove.json' : undefined)
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && !query.has('hour') ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
     if (stageWorkbench && (assetAsked || defaultLightPreset)) {
       void firstPicture.then(async () => {
         if (assetAsked) {
@@ -467,9 +405,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         }
         if (defaultLightPreset) {
           await workbench.setLighting({ preset: defaultLightPreset })
-        }
-        if (sourceWanted && setSourceDisplay) {
-          await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
         }
         if (podiumHost?.sculpted && setSculptedDisplay) {
           const slug = podiumHost.asset.split('?')[0].split('/').pop()?.replace(/\.json$/i, '') || 'sculpted'

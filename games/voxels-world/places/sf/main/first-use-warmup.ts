@@ -9,7 +9,6 @@ import type { ShaderWarmupProvider } from './boot-gate.ts'
 export interface FirstUseWarmers {
   storefrontSigns(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   normalOct(device: GPUDevice): Promise<void>
-  heroShadows(device: GPUDevice): Promise<void>
   avbdRubble(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   cleave(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   dynamicSbv(device: GPUDevice, format: GPUTextureFormat): Promise<void>
@@ -19,7 +18,6 @@ export interface FirstUseWarmers {
 export const lazyFirstUseWarmers: FirstUseWarmers = {
   storefrontSigns: (device, format) => import('../../../../../engine/page/storefront-signs.ts').then((m) => m.warmStorefrontSignPipelines(device, format)),
   normalOct: (device) => import('../../../../../engine/page/normal-oct.ts').then((m) => m.warmNormalOctPipelines(device)),
-  heroShadows: (device) => import('../../../../../engine/page/hero-mesh.ts').then((m) => m.warmHeroShadowPipelines(device)),
   avbdRubble: (device, format) => import('../../../../../engine/page/avbd-rubble.ts').then((m) => m.warmAvbdRubblePipelines(device, format)),
   cleave: (device, format) => import('../../../../../engine/page/cleave.ts').then((m) => m.warmCleavePipelines(device, format)),
   dynamicSbv: (device, format) => import('../../../../../engine/page/dynamic-sbv.ts').then((m) => m.warmDynamicSbvPipelines(device, format)),
@@ -34,8 +32,6 @@ export interface FirstUseWarmupDeps {
   /** Features switched off by name (`?off=avbd`). */
   readonly off: { has(name: string): boolean }
   readonly phone: boolean
-  /** The dynamic shadow pass is on for this boot (`pipelines.dynShadowsEnabled`): off at `min` and on a `med` phone. */
-  readonly dynShadows: boolean
   /** Whether voxel GI is active for this boot (compute-capable session with GI enabled, #2017). */
   readonly gi?: boolean
   readonly warmers?: FirstUseWarmers
@@ -65,10 +61,6 @@ export function firstUseWarmupProviders(deps: FirstUseWarmupDeps): ShaderWarmupP
     // The rigid bodies a blast frees: cull, bin, sun, trace and Hi-Z pipelines (`dynamic-sbv.ts`), without the renderer's buffers.
     { id: 'first-use-dynamic-sbv', phases: ['first5m'], warm: () => warmers.dynamicSbv(device, format) },
   ]
-  // The hero cars' shadow casters (`hero-mesh/renderer.ts`, three compiles), first drawn with the first car in daylight.
-  if (deps.dynShadows && !off.has('dynShadows') && typeof device.createRenderPipelineAsync === 'function') {
-    providers.splice(2, 0, { id: 'first-use-hero-shadows', phases: ['first5m'], warm: () => warmers.heroShadows(device) })
-  }
   // The rubble's solver and draw (`avbd-rubble.ts`, eight compiles), unless the page runs without it (`openRubblePass`).
   if (query.get('avbd') !== '0' && !off.has('avbd') && typeof device.createComputePipelineAsync === 'function') {
     providers.push({ id: 'first-use-rubble', phases: ['first5m'], warm: () => warmers.avbdRubble(device, format) })

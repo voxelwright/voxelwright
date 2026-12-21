@@ -19,7 +19,7 @@ import {
   type CombatThermalMode,
   type ThermalEmitter,
 } from '../../../../../engine/page/combat-optics.ts'
-import type { HeroHeat } from '../../../../../engine/page/hero-mesh/heat.ts'
+import type { HeroHeat } from '../../../../../engine/page/heat-field.ts'
 import type { ShooterTelemetry } from '../../../../../engine/page/hud-shell.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { View } from '../../../../../engine/page/march.ts'

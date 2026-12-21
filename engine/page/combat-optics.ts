@@ -14,7 +14,7 @@
 
 import { NEAR } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
-import type { HeroHeat } from './hero-mesh/heat.ts'
+import type { HeroHeat } from './heat-field.ts'
 import type { View } from './march.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'

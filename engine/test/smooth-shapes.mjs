@@ -1,6 +1,6 @@
 // Shapes for test/smooth-cars.mjs to mesh twice, by fine.ts alone and by the core: a hollow dome, a hood, a block with a
 // slot and a fin, and the default fine car.
-import { fineCar } from '../page/living.ts'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 
 export function shapes() {
   const all = []
@@ -22,7 +22,7 @@ export function shapes() {
     for (let y = 0; y < h; y++) for (let z = 4; z < 36; z++) for (let x = 4; x < 36; x++) if ((y < 12 && !(Math.abs(x - 10) <= 1 && y >= 6)) || (x === 20 && y < 24) || (x >= 28 && x <= 29 && y < 20)) cells[(y * d + z) * w + x] = 12
     all.push([cells, [w, h, d]])
   }
-  const car = fineCar([0, 0, 0]).fine[0]
+  const car = fineCarLook()
   all.push([car.cells, car.size])
   return all
 }

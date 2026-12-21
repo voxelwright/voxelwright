@@ -50,8 +50,8 @@ globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 globalThis.GPUTextureUsage ??= { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16, COPY_DST: 2 }
 
 const { living } = await import('../vehicles/living/controller.ts')
-const { FINE_CAR_SPEC, numbers: motorNumbers } = await import('../../engine/page/living.ts')
-const { sculptCoupe } = await import('../../engine/page/car-sculpt.ts')
+const { numbers: motorNumbers } = await import('../../engine/page/living.ts')
+const { FINE_CAR_SPEC, sculptCoupeScript: sculptCoupe } = await import('../../engine/test/fixtures/coupe-shell.ts')
 const { CHASSIS_KINDS, buildMechanicalInterior } = await import('../../engine/sf/chassis.mjs')
 const { createToldScratch, readInto } = await import('../../engine/page/told.ts')
 const { buildCrashField, crashPointCpu, showCrashGrid } = await import('../../engine/page/crash-field.ts')

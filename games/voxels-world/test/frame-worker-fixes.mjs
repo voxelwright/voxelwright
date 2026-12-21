@@ -13,7 +13,7 @@ import * as editsMod from '../../../engine/page/edits.ts'
 import * as toldMod from '../../../engine/page/told.ts'
 import { createDriveCam } from '../../../kits/vehicles/drive-cam.ts'
 import { living } from '../../../kits/vehicles/living/controller.ts'
-import { car, numbers, setFineCarLoader } from '../../../engine/page/living.ts'
+import { car, numbers } from '../../../engine/page/living.ts'
 import { person } from '../../../engine/page/person.ts'
 import { things } from '../../../engine/page/things.ts'
 
@@ -179,7 +179,6 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
   globalThis.document = makeFakeDoc()
   globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   globalThis.addEventListener = () => {}
-  setFineCarLoader(() => Promise.resolve({ cells: new Uint16Array(1), size: [1, 1, 1] }), { clearCache: true })
   try {
     const pieces = new Map()
     const sent = []
@@ -241,7 +240,6 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
     assert.equal(thing.id, carAns.spawned, 'car bound to its own spawned ID')
     assert.notEqual(thing.id, me.id, 'car and player never share body ID')
   } finally {
-    setFineCarLoader(null, { clearCache: true })
     w.restoreFetch()
     globalThis.document = origDoc
     globalThis.matchMedia = origMatch
@@ -2924,9 +2922,9 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
   globalThis.addEventListener = () => {}
   const hadSize = 'innerWidth' in globalThis
   if (!hadSize) Object.assign(globalThis, { innerWidth: 1280, innerHeight: 720 })
-  // The sculpted look comes when this test says.
+  // The look comes when this test says (`finePending`, as a car whose look is still on its way).
   let sculpted = () => {}
-  setFineCarLoader(() => new Promise((done) => { sculpted = () => done({ cells: new Uint16Array(8).fill(12), size: [2, 2, 2] }) }), { clearCache: true })
+  const lookComing = new Promise((done) => { sculpted = () => done([{ size: [2, 2, 2], per: 4, low: [0, 0, 0], cells: new Uint16Array(8).fill(12) }]) })
   try {
     const pieces = new Map()
     const piece = (id, cells) => ({ pos: [700, 160, 4060], rot: [0, 0, 0, 1], cell: 1, born: { id, cells, low: [690, 155, 4050], size: [45, 13, 20], com: [22, 6, 10], faces: new Uint32Array(0) }, destroy() {} })
@@ -2942,7 +2940,7 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     const told = (extra) => ({ edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], ...extra })
     const born = (id, cells, carved) => ({ id, cells, carved, size: [45, 13, 20], com: [22, 6, 10], low: [690, 155, 4050], faces: new Uint32Array(0) })
     const made = async (id) => {
-      const p = alive.spawn(car([700, 160, 4060]))
+      const p = alive.spawn({ ...car([700, 160, 4060]), finePending: lookComing })
       pieces.set(id, piece(id, 900))
       alive.heard({ words: new Uint32Array(0), spawned: id }, told({ born: [born(id, 900, false)] }))
       return p
@@ -2996,7 +2994,6 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     assert.deepEqual(late.eye, [19, 7, 5.5], 'its eye is the cut car\'s')
   } finally {
     if (!hadSize) { delete globalThis.innerWidth; delete globalThis.innerHeight }
-    setFineCarLoader(null, { clearCache: true })
     globalThis.document = origDoc
     globalThis.matchMedia = origMatch
     globalThis.addEventListener = origAdd

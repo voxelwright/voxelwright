@@ -137,11 +137,11 @@ try {
     check(
       powertrainOf({ name: 'sports coupe' }) === 'combustion' &&
         powertrainOf({ name: 'Jäger T-Pose' }) === 'electric' &&
-        powertrainOf({ name: 'PayMo Ojai' }) === 'electric' &&
+        powertrainOf({ name: 'PayMo Robotaxi' }) === 'electric' &&
         powertrainOf({ name: 'Pious Hybrid' }) === 'electric' &&
         powertrainOf({ name: 'VoltZip E-Scooter' }) === 'scooter' &&
         powertrainOf({ name: 'Custom Vehicle', powertrain: 'electric' }) === 'electric',
-      'powertrainOf distinguishes combustion cars, electric cars/Waymo, and electric scooters',
+      'powertrainOf distinguishes combustion cars, electric cars/robotaxis, and electric scooters',
     )
 
     const sfxCues = new Set(SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)))

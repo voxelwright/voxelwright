@@ -37,7 +37,6 @@ import { SIDE, type World } from '../../../../../engine/page/world.ts'
 import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
 import type { footing as footingFn } from '../../../../../engine/page/arrival.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
-import type { GT_COUPE } from '../../../../../engine/page/car-sculpt.ts'
 import { furniture, furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
@@ -58,7 +57,6 @@ import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
 import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { highwayTest } from '../intro/opening.ts'
@@ -98,7 +96,6 @@ import type { ProviderId, RadioState } from '../../../../../engine/page/sound/ra
 import type { Sound } from '../../../../../engine/page/sound/sound.ts'
 import type { AudioPrefs, AudioPrefsPatch } from '../../../../../engine/page/sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
-import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { Stunts } from '../../../../../engine/page/stunts.ts'
 import type {
@@ -337,11 +334,6 @@ export interface LocalRealmUiDeps {
   readonly nextFrame: () => Promise<void>
   readonly setDown: (gen?: number) => Promise<unknown>
   readonly getStreetLife: () => Street | null
-  readonly streetMeshOn: () => boolean
-  readonly setStreetMesh: (on: boolean) => void
-  readonly getStreetMeshCars: () => readonly StreetMeshCar[]
-  readonly getHeroRenderer: () => HeroRenderer | undefined
-  readonly getHeroMeshMod: () => typeof import('../../../../../engine/page/hero-mesh.ts') | null
   readonly getNeighborhood: () => Neighborhood | null
   readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }) => Promise<Omit<Making, 'low'>>
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
@@ -350,7 +342,6 @@ export interface LocalRealmUiDeps {
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
-  readonly gtCoupe: typeof GT_COUPE
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
   readonly carColors: typeof carColorsVal
@@ -446,10 +437,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     bumpMoverAge,
     setMoverPatience, getShadow, getShadowLossesTotal, getSmootherLosses, stale,
     getSetDownGen, nextSetDownGen, nextFrame, setDown,
-    getStreetLife, streetMeshOn, setStreetMesh, getStreetMeshCars,
-    getHeroRenderer, getHeroMeshMod, getNeighborhood, decodeKept,
+    getStreetLife,
+    getNeighborhood, decodeKept,
     askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl,
-    gtCoupe, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
 
@@ -1243,17 +1234,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */
     project,
     get street() { return getStreetLife() },
-    /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */
-    get streetMesh() { return streetMeshOn() },
-    set streetMesh(on: boolean) { setStreetMesh(on) },
-    /** How many sleeping street cars drew their mesh this frame. */
-    get streetMeshCount() { return getStreetMeshCars().length },
-    /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */
-    get heroCache() {
-      const heroRenderer = getHeroRenderer()
-      const heroMeshMod = getHeroMeshMod()
-      return heroRenderer && heroMeshMod ? heroMeshMod.heroCacheStats(device) : []
-    },
     /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */
     probePixels,
     get neighborhood() { return getNeighborhood() },
@@ -1284,42 +1264,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
-    hasMesh: (model) => Boolean(LOCAL?.street?.cars) && meshFleet.includes(model),
-    bakeCar: async (model, paint) => {
-      const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
-      const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })
-      return {
-        cells: ans.cells!,
-        size: ans.size!,
-        coarseKinds: ans.coarseKinds!,
-        coarseSize: ans.coarseSize!,
-        faces: ans.faces,
-        smooth: ans.smooth,
-        filled: ans.filled,
-      }
-    },
-    onPrewarm: (data, prebaked) => {
-      const f0 = data.fine?.[0]
-      if (prebaked?.faces && f0 && f0.cells instanceof Uint16Array) {
-        const born: Born = {
-          id: 0,
-          cells: prebaked.filled ?? 0,
-          low: [0, 0, 0],
-          size: [f0.size[0], f0.size[1], f0.size[2]],
-          com: [f0.size[0] / 2, f0.size[1] / 2, f0.size[2] / 2],
-          faces: prebaked.faces,
-          ...(prebaked.smooth ? { smooth: prebaked.smooth } : {}),
-        }
-        let by = lookFaces.get(f0.cells)
-        if (!by) lookFaces.set(f0.cells, (by = new Map()))
-        by.set(f0.size.join(), born)
-        return
-      }
-      (data.fine ?? []).forEach((f, i) => {
-        if (!(f.cells instanceof Uint16Array)) return
-        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4)).catch(() => {})
-      })
-    },
   })
 
   const driver = !far && LOCAL ? save.get('driver') : null

@@ -2,10 +2,10 @@
 // for it: each case wraps the page's `Worker` before the page starts and drives the workers from outside, as a hung,
 // slow or failing worker would.
 //
-//   1. Phone, a face worker that hangs: the shared `streetfaces` worker answers nothing. It is given up and replaced,
-//      the street is told and asks again (its faces come), and every face worker is ended once nothing is owed (F1).
+//   1. Phone, a face worker that hangs: the shared `streetfaces` worker answers nothing. It is given up, the next ask
+//      goes to a new worker (its faces come), and every face worker is ended once nothing is owed (F1).
 //   2. Phone, a face worker that is slow: every answer comes 12 s late. A worker answering in turn is not hung, so it
-//      is never ended while it owes an answer (F1: the coupe's 10 s timer killed it, and the street with it).
+//      is never ended while it owes an answer (F1: a 10 s timer once killed it, and the street with it).
 //   3. A ragdoll that fails in the mover (`{ ragdoll: 0, failed }`, mover.ts) is a failure: the mover is replaced (M1).
 //   5. A step in flight when the world is put back, then a fire lit more than the mover's patience later: the mover
 //      is not taken for stalled (D2: an ignite set `ticking` and reset() left the old step's `tickSentAt`).
@@ -127,6 +127,23 @@ const waitFor = async (p, test, ms, step = 500) => {
   return s
 }
 
+/**
+ * A thing with a fine look stood in the street ahead: its smooth faces are asked of the face worker (main/smoother.ts
+ * `smoothen`), the shared `streetfaces` worker on a phone. The street itself no longer asks it at boot: every street car
+ * is a sculpted mesh since the voxel cars went (#2239), so the cases bring their own asker.
+ */
+const fineThing = (p) => p.evaluate(async () => {
+  const e = globalThis.engine, x = Math.round(e.pose.x * 10) + 60, z = Math.round(e.pose.z * 10) + 4
+  const m = e.car([x - 21, Math.round(e.ground(x / 10, z / 10) * 10) + 5, z - 9])
+  const size = [40, 20, 40], cells = new Uint16Array(size[0] * size[1] * size[2]), hue = 16 + Math.floor(Math.random() * 24) * 10
+  for (let y = 0; y < size[1]; y++) for (let zz = 0; zz < size[2]; zz++) for (let xx = 0; xx < size[0]; xx++) {
+    const dx = (xx - 19.5) / 19, dy = (y - 9.5) / 9.5, dz = (zz - 19.5) / 19
+    if (dx * dx + dy * dy + dz * dz <= 1) cells[xx + size[0] * (zz + size[2] * y)] = 12 + 256 * hue
+  }
+  m.fine = [{ size, per: 4, low: [0, 0, 0], cells }]
+  await e.alive.spawn(m)
+})
+
 const deskOnly = process.argv.includes('--desk-only')
 try {
   // ── 1. A hung face worker on a phone ──
@@ -134,16 +151,17 @@ try {
   console.log('1. phone: the shared face worker hangs')
   {
     const p = await phoneCity({ hangFirstFace: true })
-    const s0 = await waitFor(p, (s) => s.faces[0]?.streetAsked > 0 && s.faces[0]?.mainAsked.length > 0, 90_000)
+    await fineThing(p)
+    const s0 = await waitFor(p, (s) => s.faces[0]?.mainAsked.length > 0, 90_000)
     check(s0.device === 'phone', `the page is on the phone tier (${s0.device})`)
-    check(s0.faces[0]?.streetAsked > 0 && s0.faces[0]?.mainAsked.length > 0, `the street and the page both asked the hung worker (street ${s0.faces[0]?.streetAsked ?? 0}, page ${s0.faces[0]?.mainAsked.join('+') || 'none'})`)
-    const s1 = await waitFor(p, (s) => s.faces[0]?.ended && s.faces.length > 1, 60_000)
-    check(!!s1.faces[0]?.ended && s1.faces.length > 1, `the hung worker was ended and another made (${s1.faces.length} made)`)
-    // The street was told: it asks the new worker, its faces come, and once nothing is owed every face worker is ended.
-    const s2 = await waitFor(p, (s) => s.faces.slice(1).some((f) => f.streetAsked > 0) && s.asking === 0 && s.askedFaces === 0 && s.faces.every((f) => f.ended), 90_000)
-    check(s2.faces.slice(1).some((f) => f.streetAsked > 0 && f.answered > 0), `the street asked the new worker and was answered (${s2.faces.slice(1).map((f) => `${f.streetAsked} asked/${f.answered} answered`).join(', ')})`)
-    check(s2.madeFaces > 0 && s2.asking === 0 && s2.askedFaces === 0, `the street's faces came and nothing is left asked (made ${s2.madeFaces}, asking ${s2.asking}, still asked ${s2.askedFaces})`)
-    check(s2.faces.every((f) => f.ended), `every face worker is ended once nothing is owed, its memory given back (${s2.faces.map((f) => f.ended ? 'ended' : 'live').join(', ')})`)
+    check(s0.faces[0]?.mainAsked.length > 0, `the page asked the hung worker for a fine look's faces (${s0.faces[0]?.mainAsked.join('+') || 'none'})`)
+    const s1 = await waitFor(p, (s) => s.faces[0]?.ended, 60_000)
+    check(!!s1.faces[0]?.ended, `the hung worker was ended (${s1.faces.length} made)`)
+    // The next look asks a new worker, its faces come, and once nothing is owed every face worker is ended.
+    await fineThing(p)
+    const s2 = await waitFor(p, (s) => s.faces.slice(1).some((f) => f.mainAsked.length > 0 && f.answered > 0) && s.faces.every((f) => f.ended), 90_000)
+    check(s2.faces.slice(1).some((f) => f.mainAsked.length > 0 && f.answered > 0), `the page asked a new worker and was answered (${s2.faces.slice(1).map((f) => `${f.asked} asked/${f.answered} answered`).join(', ') || 'none made'})`)
+    check(s2.faces.length > 1 && s2.faces.every((f) => f.ended), `every face worker is ended once nothing is owed, its memory given back (${s2.faces.map((f) => f.ended ? 'ended' : 'live').join(', ')})`)
     await p.context().close()
   }
 
@@ -151,12 +169,13 @@ try {
   console.log('2. phone: every face answer comes 12 s late')
   {
     const p = await phoneCity({ faceDelayMs: 12_000 })
-    const s0 = await waitFor(p, (s) => s.faces[0]?.mainAsked.includes('sculptCoupe'), 90_000)
-    check(s0.faces[0]?.mainAsked.includes('sculptCoupe'), `the page asked for the coupe (${s0.faces[0]?.mainAsked.join('+') ?? 'nothing'})`)
-    // Past the coupe's 10 s and the robotaxis' 20 s, with answers coming in turn.
-    const s1 = await waitFor(p, (s) => s.faces[0]?.answered >= 2, 45_000)
+    await fineThing(p)
+    const s0 = await waitFor(p, (s) => s.faces[0]?.mainAsked.length > 0, 90_000)
+    check(s0.faces[0]?.mainAsked.length > 0, `the page asked the slow worker for a fine look's faces (${s0.faces[0]?.mainAsked.join('+') || 'none'})`)
+    // Past the ask's own 15 s patience, with the answer coming 12 s late.
+    const s1 = await waitFor(p, (s) => s.faces[0]?.answered >= 1, 45_000)
     const killed = s1.faces.filter((f) => f.ended && f.owedAtEnd > 0)
-    check(killed.length === 0, `no face worker was ended while it owed answers (${s1.faces.map((f) => `#${f.n} ${f.ended ? `ended owing ${f.owedAtEnd}` : 'live'}, ${f.answered} answered`).join('; ')})`)
+    check(s1.faces[0]?.answered >= 1 && killed.length === 0, `the slow worker answered and was not ended while it owed answers (${s1.faces.map((f) => `#${f.n} ${f.ended ? `ended owing ${f.owedAtEnd}` : 'live'}, ${f.answered} answered`).join('; ')})`)
     await p.context().close()
   }
   }

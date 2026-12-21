@@ -12,8 +12,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
-import { writeContainer } from '../sf/oracle-diff.mjs'
-import { HUSK_MAGIC } from '../sf/husk-read.mjs'
 import {
   findMissingValetPortraits,
   parseValetPodiumArgs,
@@ -63,33 +61,18 @@ try {
   assert.deepEqual(miss.missingMeshIds.sort(), ['carB', 'carC'])
   assert.deepEqual(miss.missingCellIds, ['cellD'])
 
-  // 3. resolvePortraitTarget supports HSK1 (--husk, --husk-dir, <assets>/<id>.bin, release husk.desktop JSON), and sidecar core JSON.
-  const assets = join(tmp, 'assets'), huskDir = join(tmp, 'husk')
-  mkdirSync(assets, { recursive: true }); mkdirSync(huskDir, { recursive: true })
+  // 3. resolvePortraitTarget photographs sculpted packages only: a record or loose pack with just a retired HMS1 mesh or
+  //    HSK1 pack has nothing to draw it, so it is refused instead of handed to the workbench (#2239).
+  const assets = join(tmp, 'assets')
+  mkdirSync(assets, { recursive: true })
   writeFileSync(join(assets, 'hero1.json'), JSON.stringify({ heroMesh: { url: 'a.hms' } }))
-  const binBytes = writeContainer(HUSK_MAGIC, {
-    lengthMm: 4200,
-    bindings: { body: [42, 14, 18] },
-    parts: [],
-    wheels: [
-      { name: 'rear_left', axle: 'rear', centre: [-56, 12, -32], radius: 13, width: 8 },
-      { name: 'rear_right', axle: 'rear', centre: [-56, 12, 32], radius: 13, width: 8 },
-      { name: 'front_left', axle: 'front', centre: [56, 12, -32], radius: 13, width: 8 },
-      { name: 'front_right', axle: 'front', centre: [56, 12, 32], radius: 13, width: 8 },
-    ],
-  }, [])
-  writeFileSync(join(huskDir, 'paymo.bin'), binBytes)
-  writeFileSync(join(huskDir, 'paymo.json'), JSON.stringify({ size: [42, 14, 18], motor: { front: 0, feet: [] } }))
-  writeFileSync(join(assets, 'scooter.bin'), binBytes)
-
-  assert.throws(() => resolvePortraitTarget('hero1', { assets }), /has no sculpted package or husk\.desktop pack/)
-  const paymoTarget = resolvePortraitTarget('paymo', { assets, huskDirs: [huskDir] })
-  assert.equal(paymoTarget.kind, 'husk')
-  assert.equal(paymoTarget.corePath, join(huskDir, 'paymo.json'))
-  const scooterTarget = resolvePortraitTarget('scooter', { assets })
-  assert.equal(scooterTarget.kind, 'husk')
-  assert.equal(scooterTarget.corePath, null)
-  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no sculpted package or HSK1 pack for missing/)
+  writeFileSync(join(assets, 'paymo.json'), JSON.stringify({ husk: { desktop: { url: `${'a'.repeat(64)}.bin`, sha256: 'a'.repeat(64) } } }))
+  writeFileSync(join(assets, 'a'.repeat(64) + '.bin'), 'HSK1')
+  writeFileSync(join(assets, 'scooter.bin'), 'HSK1')
+  assert.throws(() => resolvePortraitTarget('hero1', { assets }), /has no sculpted package/)
+  assert.throws(() => resolvePortraitTarget('paymo', { assets }), /has no sculpted package/)
+  assert.throws(() => resolvePortraitTarget('scooter', { assets }), /no sculpted package for scooter/)
+  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no sculpted package for missing/)
 
   // 3b. Sculpted 5-tier VLOD1 portrait target resolution (--sculpted, --sculpted-dir, and release sculpted record) + buildSculptedStageCore.
   const sculptedDir = join(tmp, 'sculpted')
@@ -131,12 +114,6 @@ try {
   assert.equal(scCore.name, 'Valor Duelist')
   assert.equal(scCore.motor.feet.length, 4)
   assert.equal(unrunCells(scCore.body, scCore.size[0] * scCore.size[1] * scCore.size[2], Int32Array).length, scCore.size[0] * scCore.size[1] * scCore.size[2])
-  const ref = sha256 => ({ sha256, url: sha256 + '.bin' })
-  const husk = { desktop: ref('a'.repeat(64)), phone: ref('b'.repeat(64)), wheel: ref('c'.repeat(64)) }
-  writeFileSync(join(assets, 'rally.json'), JSON.stringify({ husk, motor: { wheels: { wheelId: 'rally_wheel' } } }))
-  assert.throws(() => resolvePortraitTarget('rally', { assets }), /Missing release wheel/)
-  writeFileSync(join(assets, husk.wheel.url), 'wheel')
-  assert.equal(resolvePortraitTarget('rally', { assets }).wheelPath, join(assets, husk.wheel.url))
   // The same debug roles before and after the studio exposure change.
   for (const rgb of [[222, 104, 114], [255, 141, 153]]) assert.equal(roleOf(...rgb), 'paint')
   assert.equal(roleOf(255, 234, 139), 'lamp')
@@ -144,15 +121,17 @@ try {
   assert.equal(roleOf(250, 250, 250), null)
 
   // 5. CLI arg parsers & parseLamps / valetTint / portraitCrop.
-  const pArgs = parseValetPodiumArgs(['--assets', assets, '--husk-dir', huskDir, '--sculpted-dir', sculptedDir, '--missing', '--check', 'paymo'])
+  const pArgs = parseValetPodiumArgs(['--assets', assets, '--sculpted-dir', sculptedDir, '--missing', '--check', 'paymo'])
   assert.equal(pArgs.missing, true)
   assert.equal(pArgs.check, true)
   assert.deepEqual(pArgs.sculptedDirs, [sculptedDir])
   assert.deepEqual(pArgs.ids, ['paymo'])
-  const fArgs = parseValetFleetArgs([assets, '--husk-dir', huskDir, '--sculpted-dir', sculptedDir, '--portraits=all', '--strict'])
+  const fArgs = parseValetFleetArgs([assets, '--sculpted-dir', sculptedDir, '--portraits=all', '--strict'])
   assert.equal(fArgs.portraits, 'all')
   assert.equal(fArgs.strict, true)
   assert.deepEqual(fArgs.sculptedDirs, [sculptedDir])
+  for (const flag of ['--husk-dir', '--husk', '--wheel']) assert.throws(() => parseValetPodiumArgs([flag, assets]), /unknown option/, `valet-podium refuses the retired ${flag}`)
+  assert.throws(() => parseValetFleetArgs([assets, '--husk-dir', assets]), /unknown option/, 'valet-fleet refuses the retired --husk-dir')
   assert.deepEqual(parseLamps('1.2,0.5'), { head: 1.2, brake: 0.5 })
   assert.throws(() => parseLamps('5,0'), /0\.\.4/)
   assert.equal(valetTint('Red').length, 3)
@@ -202,13 +181,14 @@ try {
   assert.ok(wbExtSrc.includes("if (act === 'setSculptedDisplay')"), 'workbench-ext forwards setSculptedDisplay')
   assert.ok(wbSrc.includes("renderer === 'sculpted'"), 'workbench resets the sculpted display before loading another asset')
   assert.ok(shipSrc.includes("'engine/sf/build.mjs'") && !shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --sculpted-dir (not the retired --husk-dir) to sf/build.mjs')
+  assert.ok(fleetSrc.includes('if (heroMesh || husk || sculpted || hasSculptedPack(id, opts.sculptedDirs))') && !fleetSrc.includes('hasHuskPack'), 'valet-fleet lists mesh cars by their record, with no loose HSK1 pack lookup (#2239)')
   assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
   assert.ok(fleetSrc.includes('opts.assets ?? opts.cars'), 'valet-fleet passes --assets to valet-podium')
   assert.ok(portraitsCheckSrc.includes("indexOf('--ids')"), 'valet-portraits accepts --ids for standalone Factory vehicle verification')
   const shipChecks = covering(['engine/sf/ship-cars.mjs']).names
   assert.ok(shipChecks.has('ship-cars') && shipChecks.has('valet-pipeline'), 'changed.mjs runs both ship-cars and valet-pipeline when ship-cars.mjs changes')
 
-  // 8. CLI negative checks: invalid --portraits mode, empty --ids, and --husk with --missing complete portraits.
+  // 8. CLI negative checks: invalid --portraits mode and empty --ids.
   const badPortraits = spawnSync(process.execPath, [join(engineRoot, 'sf/ship-cars.mjs'), '--portraits=missng'], { encoding: 'utf8' })
   assert.notEqual(badPortraits.status, 0, 'ship-cars rejects invalid --portraits value')
   assert.match(badPortraits.stderr, /must be "all" or "missing"/)

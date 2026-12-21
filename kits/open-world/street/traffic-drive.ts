@@ -116,7 +116,6 @@ export function createTrafficDrive(tc: TrafficShared) {
     askedAhead,
     preFallbackKeys,
     KITS_ON,
-    streetMesh,
     isHuskModel,
     ownWheelsOf,
     huskWheelsOf,

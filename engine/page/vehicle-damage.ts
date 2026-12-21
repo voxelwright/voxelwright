@@ -26,7 +26,7 @@ export function detachedPanelsPartMask(detachedBits: number): number {
 }
 import { impactSeverity } from './crash-field.ts'
 import { LAMP_HEAD, LAMP_TAIL, LIVERY_GRILLE, type HeroLamps, type HeroLivery } from './hero-livery.ts'
-import type { HeroChart, HeroDescriptor, HeroPlane, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
+import type { HeroChart, HeroDescriptor, HeroPlane, HeroSurfaceMaskDescriptor } from './hero-vehicle.ts'
 import type { CockpitQuadAnchor, HeroCockpitAnchors, HeroSubMeshDescriptor, HeroSubMeshSlot, HeroSubMeshVisibility, VehicleHero } from './hero-vehicle.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { SkinClip } from './told.ts'

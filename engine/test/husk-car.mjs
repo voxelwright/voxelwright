@@ -407,7 +407,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   const read = (p) => readSource(join(here, p), 'utf8')
   const boot = read('../games/voxels-world/places/sf/main/tier2.ts') + '\n' + read('../games/voxels-world/places/sf/main/tier2-husk-residency.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts') + '\n' + read('../kits/open-world/street/traffic-wake.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
   assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.sbvDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
-  assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
+  assert.doesNotMatch(sceneSrc, /heroRef|heroShadowCasters/, 'frame-scene has no HMS1 shadow casters left (#2239)')
   assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')
   for (const [name, src] of [['tier2', boot], ['frame-loop', loop], ['frame-overlays', overlays]]) {
     const statics = src.split('\n').filter((l) => /from '[^']*\/husk-street\.ts'/.test(l))
@@ -419,8 +419,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(to && husk\) \{\n\s+if \(off\.has\('husk'\)\) \{\n\s+husk\.clear\?\.\(\)\n\s+\} else \{\n\s+streetLifeForHusk = streetLife \?\? null\n\s+aliveForHusk = ph\?\.alive \?\? null\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null; aliveForHusk = null \}/, 'nothing is collected without the pass or with off.husk, and streetLifeForHusk / aliveForHusk are cleared immediately')
   assert.match(streetSrc, /husk\?\.lampAtFor\(c\.model\.id\) \?\? null/, 'street.ts resolves per-model lamp offsets for every loaded husk model')
   assert.match(streetSrc, /if \(husk && husk\.names\.includes\(m\.id\)\) \{[\s\S]*?const fullReady = husk\.hasFullPackReady \? husk\.hasFullPackReady\(m\.id\) : true[\s\S]*?meshWheelList\.push\(/, 'street.ts meshCars skips HMS1 double-draw when HSK1 owns a model and keeps 3D wheels active during HSK1 streaming')
-  assert.match(streetSrc, /const huskModel = isHuskModel\(m\.id\)\n\s+if \(!huskModel && m\.heroMesh\) \{/, 'street.ts wake skips HMS1 hero mount when HSK1 owns a model (wakes on 10 cm coarse core)')
-  assert.match(overlays, /if \(p\.hero && p\.cell > 0 && !huskOwns\?\.ownsPiece\?\.\(p\)\) heroPiecesScratch\.push\(p\)/, 'frame-overlays skips HMS1 hero draw for any woken piece claimed by HSK1 (zero double-draw on wake-before-load)')
+  assert.doesNotMatch(streetSrc + overlays, /vehicleHero\(|m\.heroMesh|heroPiecesScratch/, 'no HMS1 hero mount on wake and no HMS1 hero draw in the overlays (#2239)')
   assert.match(overlays, /if \(husk && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
   assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)

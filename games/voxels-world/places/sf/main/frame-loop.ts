@@ -12,7 +12,6 @@ import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import type { DrivingFrame } from '../../../../../engine/page/feature-registry.ts'
 import { isDofActive, isLookCompositeActive } from '../../../../../engine/page/looks.ts'
 import type { GlowSource } from '../../../../../engine/page/glow.ts'
-import type { HeroFrame } from '../../../../../engine/page/hero-mesh.ts'
 import { weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
@@ -27,7 +26,6 @@ import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
 import { streamProbe } from '../../../../../engine/page/stream-probe.ts'
-import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture, furnitureView, type Crackle } from '../../../../../engine/page/street-furniture.ts'
 import { createStreetNames } from '../../../../../engine/page/street-names.ts'
@@ -56,7 +54,7 @@ export function hasMenuMode(controls: Pick<Input, 'top' | 'has'>): boolean {
   }
   return MENU_MODES.has(controls.top)
 }
-import { createFrameScratch, EMPTY_STREET_MESH_CARS } from './frame-scratch.ts'
+import { createFrameScratch } from './frame-scratch.ts'
 import { createGpuTimes } from './frame-gpu-times.ts'
 import { createStreamHint } from './frame-stream-hint.ts'
 import { governorBudgetMs, worldTakeBudgetMs } from './frame-budget.ts'
@@ -425,7 +423,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let giEditPending = false
   let giSunPending = false
   let podiumPicturePending: 'hero' | 'pieces' | null = null
-  let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
   let streetLifeForHusk: Street | null = null
   let aliveForHusk: { huskCars(id: string, out: HuskCarPose[]): HuskCarPose[] } | null = null
   const collectHuskCars = (id: string, out: HuskCarPose[]) => {
@@ -770,8 +767,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       steerParts.keep(began, laps.steer)
       const streetLife = getStreetLife()
       const neighborhood = getNeighborhood()
-      // (Never last frame's: their skins may have been released since.)
-      streetMeshCars = EMPTY_STREET_MESH_CARS
       if (!resetInProgress) {
         const warmFrames = getResetWarmFrames()
         if (warmFrames > 0) {
@@ -783,8 +778,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           streetLife?.frame(dt * worldRate, v, getTicking())
           neighborhood?.frame(v)
         }
-        // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
-        streetMeshCars = to && streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
+        if (to && streetLife) streetLife.meshFrame()
         // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
         const husk = huskStreet()
         if (to && husk) {
@@ -1000,7 +994,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       sceneInputScratch.timedPhase = timedPhase
       sceneInputScratch.timedBase = timedBase
       sceneInputScratch.timedPace = timedPace
-      sceneInputScratch.streetMeshCars = streetMeshCars
       sceneInputScratch.resetInProgress = isResetInProgress()
       // (Read before the scene pass takes them: why TAA's history is dropped this frame, when the probe records.)
       const cutBits = !motionOn() ? 0 : (!taaPrevValid ? MOTION_CUT.invalid : 0) | (eyeJumpM > smoothJumpLimitM ? MOTION_CUT.teleport : 0) | (fwdDot < 0.7 ? MOTION_CUT.turn : 0) | (fovJump > 0.15 ? MOTION_CUT.fov : 0) |
@@ -1019,8 +1012,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
       const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
-      let heroFrame: HeroFrame | undefined
-      let reflectedHeroFrame: HeroFrame | undefined
       let drewPieces = false
       let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
@@ -1028,10 +1019,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
           overlayInputScratch, encoder, to, v, sceneOut, dt, worldRate, activeTierNow, activeSpecNow,
           flags, podiumActive, cameraCut, overlayAuxNeeded, upscaleMode,
-          shown.direct, shown.low, timedBase, timedPace, streetMeshCars, heldAt, groundAtFloor,
+          shown.direct, shown.low, timedBase, timedPace, heldAt, groundAtFloor,
         ))
-        heroFrame = overlayOut.heroFrame
-        reflectedHeroFrame = overlayOut.reflectedHeroFrame
         drewPieces = overlayOut.drewPieces
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
@@ -1147,9 +1136,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       frameCost?.submitted()
       gpuFence.noteSubmitted()
       if (motionOn()) motionSubmitted(device.queue)
-      heroFrame?.submitted()
-      reflectedHeroFrame?.submitted()
-      if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
+      if ((podiumPicturePending === 'pieces' && drewPieces)) {
         podiumPicturePending = null
         void device.queue.onSubmittedWorkDone().then(onPodiumPictured, onPodiumFailed)
       }
@@ -1357,7 +1344,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     lastLaps,
     spent,
     seen,
-    get streetMeshCars() { return streetMeshCars },
     get marksAsked() { return marksAsked },
     get gpuInFlight() { return gpuFence.inFlight },
     get frameMs() { return frameMs },

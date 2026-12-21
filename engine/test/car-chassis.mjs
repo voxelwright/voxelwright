@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict'
 import { buildMechanicalInterior, CHASSIS_KINDS, PANEL_NAMES, PANEL_ZONES, panelBoxesOf } from '../sf/chassis.mjs'
-import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { outsideAir } from '../page/voxel-shell.ts'
+import { GT_COUPE, sculptCoupeScript } from './fixtures/coupe-shell.ts'
 import { cabinOf, cropToFilled, FLOOR_DEPTH } from '../sf/cabin.mjs'
 import { facesWithSmooth } from '../page/fine.ts'
 import { fits, read, SKIN_CLIP_TAG } from '../page/told.ts'

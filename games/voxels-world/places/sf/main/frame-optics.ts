@@ -93,7 +93,6 @@ export function populateOverlayInput(
   shownLow: number,
   timedBase: boolean,
   timedPace: boolean,
-  streetMeshCars: OverlayFrameInput['streetMeshCars'],
   heldAt: (x: number, z: number) => boolean,
   groundAtFloor: (x: number, z: number) => number,
 ): OverlayFrameInput {
@@ -149,7 +148,6 @@ export function populateOverlayInput(
   scratch.contactShadowsActive = sceneOut.contactShadowsActive
   scratch.timedBase = timedBase
   scratch.timedPace = timedPace
-  scratch.streetMeshCars = streetMeshCars
   scratch.activeProbe = sceneOut.activeProbe
   return scratch as OverlayFrameInput
 }

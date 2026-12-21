@@ -97,7 +97,6 @@ export interface GameEnvServices {
   readonly canvas: HTMLCanvasElement
   readonly laid: { w: number; h: number }
   readonly phone: boolean
-  readonly heroGlassMax: number
   readonly keys: KeyGate
   readonly controls: Input
   readonly over: Hud
@@ -199,7 +198,6 @@ export interface GameWorldUiServices {
   feedback: FeedbackUi | null
   portalDraw: PortalDrawFn | null
   sourceDisplay: SourceDisplayPass | null
-  streetMeshOn: () => boolean
   resetInProgress: boolean
   resetWarmFrames: number
   decResetWarmFrames(): void
@@ -218,7 +216,6 @@ export interface GameServices extends Record<string, unknown> {
 export function createGameServices(init: {
   readonly env: GameEnvServices
   readonly compat: CompatHarness
-  readonly initialStreetMeshOn: boolean
 }): GameServices {
   const lifecycleHooks = new Set<GpuLifecycleHook>()
   const fixedStepHooks = new Set<(step: FixedStepInfo) => void>()
@@ -285,7 +282,6 @@ export function createGameServices(init: {
     feedback: null,
     portalDraw: null,
     sourceDisplay: null,
-    streetMeshOn: () => init.initialStreetMeshOn,
     resetInProgress: false,
     resetWarmFrames: 0,
     decResetWarmFrames() {
