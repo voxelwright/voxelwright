@@ -12,7 +12,7 @@ import { sculptedDriverDoor, sculptedRearDoor, SCULPTED_BONE } from '../sculpted
 import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import { compressedMipChainBytes, getTextureCompressor } from '../tex-compress.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
-import { createSlicedUpload, type SlicedUploadOptions } from '../sliced-upload.ts'
+import { createSlicedUpload, createUploadPace, type UploadPaceOptions } from '../sliced-upload.ts'
 
 /** The podium, Valet and every street tier must expose the same surfaces to a paint override.
  * Keep the authored colours and decoded fleet flags intact. */
@@ -47,8 +47,10 @@ const WHITE_FALLBACK = {
 export function createTierStorage(
   device: GPUDevice,
   gpu: ReturnType<typeof createHuskGpu>,
-  slicing: Pick<SlicedUploadOptions, 'budgetBytes' | 'nextFrame'> = {},
+  slicing: UploadPaceOptions = {},
 ) {
+  // One budget for every tier this storage writes: two cars streaming in at once share it.
+  const pace = createUploadPace(slicing)
   /** Textures are block-compressed on the GPU (ASTC 4x4 or BC7, #2509) where the device has it and the size allows: a quarter of the memory. */
   const uploadImages = async (
     writer: ReturnType<typeof createSlicedUpload>,
@@ -126,7 +128,7 @@ export function createTierStorage(
     const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
-    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
+    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
     const vbo = await writer.buffer(prefix + 'vertex', geo, GPUBufferUsage.VERTEX)
     const ibo = await writer.buffer(prefix + 'index', indices, GPUBufferUsage.INDEX)
     const matBuf = await writer.buffer(prefix + 'materials', mats, GPUBufferUsage.STORAGE)
@@ -203,7 +205,7 @@ export function createTierStorage(
   ): Promise<{ primary: SculptedTierMesh; allTiers: HuskLoaded[] }> {
     const stageStart = performance.now()
     const prefix = `sculpted-${slot.id}-vlod-`
-    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} base tiers` })
+    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} base tiers` })
     const matBuf = await writer.buffer(prefix + 'materials', renderMaterials(slot.manifest, decoded), GPUBufferUsage.STORAGE)
     const { textures: sharedTextures, textureBytes, allImages } = await uploadImages(writer, prefix, decoded.images)
     const views = sharedTextures.map((t) => t.createView())
@@ -234,6 +236,7 @@ export function createTierStorage(
     const allTiers: HuskLoaded[] = []
     let primary: SculptedTierMesh | null = null
     const levelSummaries: { level: number; triangles: number; draws: [] }[] = []
+    const built: [number, SculptedTierMesh][] = []
 
     // (Measured once, off the nearest level: the far ones may have lost the panel's edge.)
     const nearest = decoded.tiers.find((td) => td.level === 1) ?? decoded.tiers[0]
@@ -304,7 +307,7 @@ export function createTierStorage(
         url,
         ownsShared,
       }
-      slot.tiers[td.level] = mesh
+      built.push([td.level, mesh])
       allTiers.push(model)
       levelSummaries.push({ level: td.level, triangles: td.triangles, draws: [] })
       if (td.level === 1) primary = mesh
@@ -312,6 +315,8 @@ export function createTierStorage(
 
     writer.finish()
     if (!primary) throw new Error(`SculptedCar "${slot.id}": VLOD1 base missing required L1 tier`)
+    // Only now, after the last slice: a slot with some tiers and no rig or levels would be drawn half-made.
+    for (const [level, mesh] of built) slot.tiers[level] = mesh
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
     slot.baseGpuBytes = totalGeomBytes + textureBytes + matBuf.size
