@@ -423,9 +423,8 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
 
 test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay throttled/scoped', () => {
   assert.match(read('page/people.ts'), /MAX_PLATE_ASKS_PER_FRAME/)
-  const hudSrc = read('page/play-hud/hud.ts')
-  assert.match(hudSrc, /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
-  assert.match(hudSrc, /const anyCue = cueChute \|\| cueFly \|\| cueLand/)
+  assert.match(read('page/play-hud/kit.ts'), /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
+  assert.match(read('page/play-hud/cues.ts'), /const anyCue = cueChute \|\| cueFly \|\| cueLand/)
   assert.match(read('page/drive-touch.ts'), /lastDomPoll/, 'drive-touch.ts must throttle DOM polling in read()')
   const stageSrc = read('kit/src/core/stage.js')
   assert.match(stageSrc, /needsRetint/, 'kit stage.js must defer retint for hidden live widgets')

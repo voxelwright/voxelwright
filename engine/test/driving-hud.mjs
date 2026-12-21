@@ -13,6 +13,7 @@
 //
 //   node test/driving-hud.mjs
 import { spawnSync } from 'node:child_process'
+import { readPlayHud } from './lib/page-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -193,7 +194,7 @@ check('an electric car sweeps the same dial smoothly: one gear, revs with speed,
 
 console.log('\n3. the top corners at rest, on a desk')
 const html = read('page/index.html')
-const play = read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts')
+const play = readPlayHud()
 /** The bodies of every `@media (pointer: fine) { … }` block (and of the instrument's, which touch shares, #1333), and the text outside them. */
 const splitFine = (css) => {
   const inside = []

@@ -927,12 +927,12 @@ await check('data-vx-gpu marks only drawn roots, and comes off when the pass sto
 })
 
 await check('game instruments opt in with a painted plate or lens and keep a CSS fallback', () => {
-  for (const file of ['page/podium-ui', 'page/settings-console', 'page/feedback', '../games/voxels-world/places/sf/garage-ui', 'page/radio-tuner', 'page/play-hud/hud']) {
+  for (const file of ['page/podium-ui', 'page/settings-console', 'page/feedback', '../games/voxels-world/places/sf/garage-ui', 'page/radio-tuner', 'page/play-hud/hud', 'page/play-hud/touch']) {
     assert.match(read(`${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
   }
   assert.match(read('page/realm-ui/controls.ts'), /id="realm-sky" data-vx-hw="panel"/)
   assert.match(read('page/feedback.ts'), /card.setAttribute\('data-vx-hw', 'panel'\)/)
-  assert.match(read('page/play-hud/hud.ts'), /lens.setAttribute\('data-vx-hw', 'touch-glass'\)/)
+  assert.match(read('page/play-hud/touch.ts'), /lens.setAttribute\('data-vx-hw', 'touch-glass'\)/)
 })
 
 await check('paint swatches are cut by the sideways grid and the scrolling rail they sit in (Wave 7D)', () => {
