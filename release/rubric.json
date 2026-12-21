@@ -112,6 +112,7 @@
       ],
       "watchedPaths": [
         "engine/core/src/bodies/living/vehicle.rs",
+        "engine/core/src/bodies/living/vehicle/",
         "engine/page/fleet-lod2.ts",
         "engine/page/street-mesh.ts",
         "kits/open-world/street/models-render.ts",

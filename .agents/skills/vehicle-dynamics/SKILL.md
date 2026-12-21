@@ -60,14 +60,14 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   omitted wetness (`NaN`), `HOLD` expiry, sleep, and `living_place` clear `veh.wetness` back to `0.0` (follow core
   `rain_intensity`), while an omitted `surface_grip` (`NaN`) leaves the surface override as it was.
 - **The rung we are on.** See the ladder below. Cars now run **Rung-2 wheel-spin dynamics** (#1497): each wheel carries
-  angular velocity `omega`, rolling radius, and rotational inertia (`WheelDyn` in `living/vehicle.rs`, with reflected
+  angular velocity `omega`, rolling radius, and rotational inertia (`WheelDyn` in `living/vehicle/state.rs`, with reflected
   drivetrain inertia on driven wheels), coupled semi-implicitly to the chassis (`m_coupled`), driving real slip ratio
   and slip angle into a combined-slip Brush/Pacejka friction envelope (`brush_tyre_envelope`, `PEAK_SLIP_RATIO = 0.10`,
   `PEAK_SLIP_ANGLE = 0.115 rad`) with concave load-sensitive friction `load_sensitivity(Fz / Fz_nom)`, surface-dependent
   post-peak sliding ratios (`surface_slide_ratio`) and extra curb/off-road rolling resistance (`surface_extra_rr`),
   open-vs-LSD split-μ differential torque biasing, closed-loop ABS (holding peak slip while retaining steering
   authority, vs locked-wheel steering loss with ABS off) and closed-loop TC (trimming excess torque on runaway
-  wheelspin while bypassed during burnout/launch control). `step_vehicle` fits a 2×2 road plane `(road_grade, road_cross)` across
+  wheelspin while bypassed during burnout/launch control). `step_vehicle` calls `suspension::road_plane` to fit a 2×2 road plane `(road_grade, road_cross)` across
   grounded attached feet (holding/decaying the previous plane on diagonal rank-1 two-wheel contacts so straight
   grades never fabricate phantom cross-slope) and applies uncapped 3D inclined-plane gravity `-dv_load * (rg·flat + rc·right) / (1 + rg² + rc²)`
   proportional to actual vertical spring support (never double-counting vertical `-G·h`), uses a continuous
