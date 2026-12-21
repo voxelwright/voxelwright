@@ -4663,7 +4663,7 @@ fn bridge_clips_grounded_wood_even_when_all_leaves_are_above_the_deck() {
     bridges.decks[0] = Some(bridges::BridgeHit {
         top_g: 180, soffit: 170, thick: 10, top4: 724, edge_dist: 5.0, signed: 0.0,
         hl: 5.0, hr: 5.0, along: 0.0, on_barrier: false, on_sidewalk: false,
-        ramp_in: false, flags: 0, y4: 724.0, weight: 1.0, walled: false, out_x: 0.0, out_z: 0.0,
+        ramp_in: false, flags: 0, y4: 724.0, weight: 1.0, walled: false, out_x: 0.0, out_z: 0.0, span: 0,
     });
     let tr = [162, 162, 220, 3 | (58 << 8) | TRUNK_SPECIES_KNOWN | (4 << 19)];
     let tree = vegetation::crown(tr, 100, 162, 162, 100, 220, false, 1, 0).unwrap();

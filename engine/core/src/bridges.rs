@@ -40,6 +40,12 @@ const WALL_STEP: f32 = 3.0;
 /// fork the two branches part in height while one's deck still covers the other's line; a wall there stood across
 /// the lower branch. All of it is the higher deck's from `WALL_CLEAR + 4`.
 const WALL_CLEAR: f32 = 10.0;
+/// How near (cells) one span's end must come to another span's line for the two to be one junction: a fork, a merge
+/// or a ramp leaving its road from a shared node. Linked decks always blend where they overlap (see the split).
+const LINK_REACH: f32 = 5.0;
+/// The most spans one span keeps as linked; past that it counts as linked to every span (blends with all).
+const MAX_LINKS: usize = 8;
+const NO_SPAN: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
 struct BridgeVert {
@@ -62,6 +68,10 @@ struct BridgeSpan {
     count: u16,
     flags: u16,
     thick: u8,
+    /// Spans whose end comes within `LINK_REACH` of this one's line, or whose line this one's end comes as near
+    /// (`NO_SPAN` pads); `links_all` when there were more than `MAX_LINKS`.
+    links: [u16; MAX_LINKS],
+    links_all: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +117,9 @@ pub struct BridgeSegEval {
     arc_a: f32,
     flags: u16,
     thick: i32,
+    span: u16,
+    links: [u16; MAX_LINKS],
+    links_all: bool,
     min_x: f32,
     max_x: f32,
     min_z: f32,
@@ -152,6 +165,8 @@ pub struct BridgeHit {
     pub walled: bool,
     pub out_x: f32,
     pub out_z: f32,
+    /// The span this deck came from (the owner's, or the base's where decks blended).
+    pub span: u16,
 }
 
 impl BridgeHit {
@@ -352,7 +367,7 @@ impl Bridges {
                 record_box(x - pad, z - pad, x + pad, z + pad, &mut min_bx, &mut max_bx, &mut min_bz, &mut max_bz);
                 verts.push(BridgeVert { x, z, y4, hl, hr, vflags: vf, arc });
             }
-            spans.push(BridgeSpan { first, count: m as u16, flags, thick });
+            spans.push(BridgeSpan { first, count: m as u16, flags, thick, links: [NO_SPAN; MAX_LINKS], links_all: false });
         }
 
         let pier_need = off.checked_add(n_piers.checked_mul(20)?)?;
@@ -456,6 +471,8 @@ impl Bridges {
                 }
             }
         }
+
+        link_spans(&mut spans, &verts, &seg_offsets, &seg_ids, min_bx, min_bz, bw, bh);
 
         // 2-pass CSR for piers
         let mut pier_counts = vec![0u32; n_buckets];
@@ -688,6 +705,9 @@ impl Bridges {
             arc_a: a.arc,
             flags: sp.flags,
             thick: sp.thick as i32,
+            span: span_idx as u16,
+            links: sp.links,
+            links_all: sp.links_all,
             min_x: ax.min(bx) - pad,
             max_x: ax.max(bx) + pad,
             min_z: az.min(bz) - pad,
@@ -847,6 +867,50 @@ pub fn eval_slice(segs: &[BridgeSegEval], piers: &[BridgePier], px: f32, pz: f32
     out
 }
 
+/// Record which spans meet: an end of one within `LINK_REACH` of a segment of the other, found through the bucket
+/// grid (every segment is listed in each bucket within its pad, which exceeds the reach).
+#[allow(clippy::too_many_arguments)]
+fn link_spans(spans: &mut [BridgeSpan], verts: &[BridgeVert], seg_offsets: &[u32], seg_ids: &[u32], bx0: i32, bz0: i32, bw: i32, bh: i32) {
+    let mut pairs: Vec<(u16, u16)> = Vec::new();
+    for (spi, sp) in spans.iter().enumerate() {
+        let first = sp.first as usize;
+        for end in [first, first + sp.count as usize - 1] {
+            let p = verts[end];
+            let (bx, bz) = ((p.x >> BUCKET_SHIFT) - bx0, (p.z >> BUCKET_SHIFT) - bz0);
+            if bx < 0 || bx >= bw || bz < 0 || bz >= bh {
+                continue;
+            }
+            let idx = (bz * bw + bx) as usize;
+            for &packed in &seg_ids[seg_offsets[idx] as usize..seg_offsets[idx + 1] as usize] {
+                let (spj, si) = ((packed >> 12) as usize, (packed & 0xfff) as usize);
+                if spj == spi {
+                    continue;
+                }
+                let o = spans[spj].first as usize + si;
+                let (a, b) = (verts[o], verts[o + 1]);
+                let (dx, dz) = ((b.x - a.x) as f32, (b.z - a.z) as f32);
+                let (px, pz) = ((p.x - a.x) as f32, (p.z - a.z) as f32);
+                let len2 = dx * dx + dz * dz;
+                let t = if len2 > 0.0 { ((px * dx + pz * dz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let (ex, ez) = (px - dx * t, pz - dz * t);
+                if ex * ex + ez * ez <= LINK_REACH * LINK_REACH {
+                    pairs.push((spi as u16, spj as u16));
+                    pairs.push((spj as u16, spi as u16));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    for (spi, spj) in pairs {
+        let sp = &mut spans[spi as usize];
+        match sp.links.iter_mut().find(|l| **l == NO_SPAN) {
+            Some(slot) => *slot = spj,
+            None => sp.links_all = true,
+        }
+    }
+}
+
 /// Two decks closer to parallel than this (|cos| of the angle between their lines, 15°) may be two carriageways.
 const PARALLEL_COS: f32 = 0.966;
 /// Lines further apart than this (cells, 6 m) are two carriageways side by side, not a ramp joining its road.
@@ -963,6 +1027,7 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
         walled: !side_open && !ramp_in,
         out_x: if signed >= 0.0 { e.nx } else { -e.nx },
         out_z: if signed >= 0.0 { e.nz } else { -e.nz },
+        span: e.span,
     };
 
     // Merge with an existing deck hit at the same vertical level (within 1.8 m = 18 cells) so curved joints and
@@ -979,7 +1044,11 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 // untouched, and so is a lower deck's shut edge inside a higher one: no wall in the upper lanes.
                 // Two parallel carriageways, one deck surveyed so wide it reaches over the other's line (#2265): the
                 // overlap is split at the line midway between their facing edges, each side the deck's own, unblended.
-                if let Some(a_owns) = parallel_split(&prev, &hit) {
+                // Decks of one junction (a fork, a merge, a ramp from a shared node) are never two carriageways: two
+                // branches leaving one node can still overlap with their lines 6.8 m apart (spans 71 and 72), and a
+                // split there stepped the outer lane by 0.85 m. They keep the blend.
+                let linked = e.links_all || prev.span == e.span || e.links.contains(&prev.span);
+                if let Some(a_owns) = (!linked).then(|| parallel_split(&prev, &hit)).flatten() {
                     let owner = if a_owns { prev } else { hit };
                     out.decks[i] = Some(BridgeHit { soffit: prev.soffit.min(hit.soffit), ..owner });
                     return;
@@ -1361,7 +1430,7 @@ mod tests {
         BridgeHit {
             top_g: 100, top4: 400, soffit: 88, thick: 12, edge_dist: edge, signed, hl: 120.0, hr: 120.0, along,
             on_barrier: false, on_sidewalk: false, ramp_in: false, flags: FLAG_MOTORWAY | (5 << 6) | flags, y4: 400.0,
-            weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side,
+            weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side, span: 0,
         }
     }
 
@@ -1713,6 +1782,43 @@ mod tests {
                 assert!((0..=2).contains(&fall), "a fall of {fall} quarter cells at z {z} with the lower line at {line}");
             }
         }
+    }
+
+    #[test]
+    fn a_fork_whose_branches_part_past_six_metres_still_blends() {
+        // Ways 27614420 and 948053614 (spans 71 and 72 of the bridge bytes, #2265) leave one node and still overlap
+        // once their lines are 6.8 m apart, both wide. Split there as two carriageways, the first way's outer lane
+        // (segment 5, 1.7 m right of its line) switched back and forth by 34 quarter cells. Connected decks keep the
+        // blend. The first ten and nine vertices of each, as packed, about the shared start.
+        const A: &[(i32, i32, i32, u8, u8, u8)] = &[
+            (0, 0, 515, 62, 44, 3), (54, -67, 512, 62, 44, 3), (136, -167, 498, 62, 44, 3), (163, -200, 493, 62, 44, 2),
+            (272, -333, 477, 62, 44, 2), (435, -533, 476, 62, 44, 2), (662, -784, 480, 62, 44, 2),
+            (880, -998, 490, 62, 44, 2), (912, -1029, 492, 62, 44, 0), (1223, -1335, 512, 62, 44, 0),
+        ];
+        const B: &[(i32, i32, i32, u8, u8, u8)] = &[
+            (0, 0, 515, 78, 75, 3), (25, -36, 515, 78, 75, 0), (102, -143, 514, 78, 75, 0), (127, -179, 514, 78, 75, 1),
+            (610, -859, 512, 78, 75, 1), (793, -1090, 512, 78, 75, 1), (818, -1120, 512, 78, 75, 0),
+            (967, -1300, 512, 78, 75, 0), (1321, -1707, 518, 78, 75, 0),
+        ];
+        let br = Bridges::parse(&make_test_bin(&[(2239, 13, A), (2303, 16, B)], &[])).unwrap();
+        let (a, b) = ((A[5].0 as f32, A[5].1 as f32), (A[6].0 as f32, A[6].1 as f32));
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let (ux, uz) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+        // 1.7 m to the right (`signed < 0`) of the line: the core's normal is (-uz, ux).
+        let (ox, oz) = (uz * 17.0, -ux * 17.0);
+        let top4 = |s: f32| {
+            let cb = br.eval_point(a.0 + ux * s + ox, a.1 + uz * s + oz, 1);
+            assert_eq!(cb.deck_n, 1, "one deck {s} cells along segment 5");
+            cb.decks[0].unwrap().top4
+        };
+        let mut worst = 0;
+        let mut last = top4(0.0);
+        for i in 1..=(len as i32) {
+            let here = top4(i as f32);
+            worst = worst.max((here - last).abs());
+            last = here;
+        }
+        assert!(worst <= 1, "a step of {worst} quarter cells along the first way's outer lane");
     }
 
     #[test]
