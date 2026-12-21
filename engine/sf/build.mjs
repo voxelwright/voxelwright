@@ -448,7 +448,7 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
 const GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
-const bridges = bridgesBin()
+const bridges = bridgesBin(undefined, GRAPHS, join(out, 'sf', dirname(pointer.manifest), 'tiles', '0'))
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
 const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: coreWasmBytes, bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
