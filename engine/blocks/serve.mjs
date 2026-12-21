@@ -17,8 +17,9 @@ import { mimeOf, readStrippedTs } from '../http-util.mjs'
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const reports = resolve(arg('reports', join(homedir(), '.village', 'engine', 'blocks', 'reports.jsonl')))
-/** The engine servers' types (http-util.mjs), and the clips the kit's pages play. */
-const typeOf = (file) => mimeOf(file) ?? (extname(file).toLowerCase() === '.mp4' ? 'video/mp4' : undefined)
+// Only these kinds of file are sent; their types come from the engine servers' table (http-util.mjs).
+const SENT = new Set(['.html', '.js', '.mjs', '.ts', '.css', '.json', '.woff2', '.wav', '.png', '.svg', '.wasm', '.jpg', '.mp4'])
+const typeOf = (file) => { const ext = extname(file); return !SENT.has(ext) ? undefined : ext === '.mp4' ? 'video/mp4' : mimeOf(file) }
 
 export function serve(port = 5990, host = '127.0.0.1') {
   mkdirSync(dirname(reports), { recursive: true })

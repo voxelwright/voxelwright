@@ -1523,7 +1523,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
             + vec3f(.16,.005,.004)*wrap)*gain;
         } else {
-          // Deep gloss-black smoked polycarbonate headlight housing matching rear LCI depth.
+          // Deep gloss-black smoked polycarbonate headlight housing matching the rear lamps' depth.
           let vDir = normalize(view.eye.xyz - in.world);
           let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
           let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));
