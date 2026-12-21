@@ -1436,6 +1436,8 @@ mod tests {
 
         let _ = bodies_advance(0.5);
         let stepped = bodies_last_dt();
+        let dropped = bodies_last_dropped_dt();
+        assert!((stepped + dropped - 0.5).abs() < 1e-4, "last_dt {stepped} + last_dropped_dt {dropped} must add up to the 0.5 s asked");
         assert!((stepped - 0.1).abs() < 1e-4 || (stepped - 0.025).abs() < 1e-4, "bodies_advance must report clamped last_dt, got {stepped}");
         world_forget();
     }
