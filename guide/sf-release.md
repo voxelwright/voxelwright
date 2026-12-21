@@ -108,7 +108,7 @@ Run `node engine/test/far-bay-horizon.mjs` to check the terrain rays without a G
 
 ## What a reader checks
 
-`released` in [bay.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/bay.ts) reads a release this way:
+`released` in [bay/manifest.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/bay/manifest.ts) reads a release this way:
 
 1. Use the build-inlined `pinned` pointer in `#realm` when present (`engine/sf/build.mjs` embeds `{ version, release, manifest }` and the 12-hex build `commit` — wired into `main.ts` telemetry/feedback `build` as `city-4@<commit>` — alongside low-priority `<head>` preloads for the Wasm core and `manifest.json`), and revalidate `current.json` in the background so the service worker prunes superseded release caches. Otherwise fetch the pointer once per page load with `cache: 'no-cache'`. Refuse a `version` other than 1 or a `release` that is not 64 hex digits.
 2. Fetch the manifest once, compare its SHA-256 with `release`, and hand its parsed `far` listing (`Source.farListing`) to [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts) so the manifest is never fetched or parsed twice. Refuse a mismatch, a manifest `version` other than 1, or another `frame`.
@@ -438,6 +438,6 @@ Commit the pin, its manifest copy and `deploy/data.json` together.
 
 ## What breaks if a format changes
 
-- A manifest field: change `release.py`, `released` in `bay.ts`, and the counts in `build.mjs`. Every existing release keeps its old bytes, so the pin moves.
+- A manifest field: change `release.py`, `released` in `bay/manifest.ts`, and the counts in `build.mjs`. Every existing release keeps its old bytes, so the pin moves.
 - A BAY1 field or array: change `read` in `bay/mod.rs`, the writers (`bake.py`, `earth.py`, `tiles.py`) and every other parser (among them `appearance.py`, `body_length` in `full_run.py`, the trailer code in `street_furniture.py`, `paint_tile.py` and `compact_store.py`, and `sf/map.mjs`), then restage every tile. Old tiles are refused, not misread, because the reader checks lengths exactly.
 - The FAR1 face words: change the face writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), the readers (`pack.mjs`, `landing.mjs`, `strike.mjs` and the vertex shader in `far.ts`), and raise `PACKED` in `pack.mjs` so every far tile is packed again.

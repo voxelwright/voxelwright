@@ -1466,7 +1466,7 @@ console.log('\n9. Phone jsPageBacking: stored.ts decoded .br body survives WebKi
     restoreResponse()
     globalThis.fetch = prevFetch
   }
-  const baySrc = readFileSync(new URL('../../../engine/page/bay.ts', import.meta.url), 'utf8')
+  const baySrc = readFileSync(new URL('../../../engine/page/bay/tile-cache.ts', import.meta.url), 'utf8')
   check(baySrc.includes('function toStreamTileBuffer') && baySrc.includes("DEVICE === 'phone' ? buf : toShared(buf)"),
     'bay.ts keeps phone streamed tiles as detachable ArrayBuffers instead of un-detachable SharedArrayBuffers')
 }
@@ -1537,7 +1537,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
 
   const bootSrc = readFileSync(new URL('../places/sf/main/boot.ts', import.meta.url), 'utf8')
   const moverSrc = readFileSync(new URL('../../../engine/page/mover.ts', import.meta.url), 'utf8')
-  const baySrc2 = readFileSync(new URL('../../../engine/page/bay.ts', import.meta.url), 'utf8')
+  const baySrc2 = readFileSync(new URL('../../../engine/page/bay/residency.ts', import.meta.url), 'utf8')
   const piecesSrc = readSource(new URL('../../../engine/page/pieces.ts', import.meta.url), 'utf8')
   const streetSrc = readFileSync(new URL('../../../kits/open-world/street/models-render.ts', import.meta.url), 'utf8')
   const livingSrc = readFileSync(new URL('../../../kits/vehicles/living/controller.ts', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../../kits/vehicles/living/skin.ts', import.meta.url), 'utf8')

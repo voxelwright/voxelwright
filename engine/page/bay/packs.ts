@@ -1,0 +1,235 @@
+import { LOCAL } from '../local.ts'
+import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
+import { canShareBuffer, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
+import { createPackReleaseGuard } from './pack-release.ts'
+import type { Requests } from './requests.ts'
+import type { WorkerPacks, WorkerPort } from './worker-port.ts'
+
+const fromBase64 = (b64: string): ArrayBuffer => {
+  const bin = atob(b64), out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out.buffer
+}
+
+export function createStaticPacks(env: StreamContext, requests: Requests, worker: WorkerPort) {
+  const { BASE, FRAME, WORLD } = env
+  const { portReady, packs } = worker
+  const { readTimed } = requests
+  const mainPackReleaseGuard = createPackReleaseGuard({
+    canRelease: () => env.owns && env.DEVICE === 'phone' && !canShareBuffer(),
+    onRelease: (kind, buf) => {
+      if (kind === 'landmarks') landmarksPack = null
+      else kerbing = null
+      releaseBuffer(buf)
+    },
+    delayMs: 300,
+  })
+
+  let landmarks: Promise<Landmark[]> | null = null
+  const heroes = () => (landmarks ??= (
+    !env.ON ? Promise.resolve([])
+      : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
+        : !env.owns ? portReady.then(() => packs.heroes ?? readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
+          : readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
+  ))
+
+  /**
+   * A file of the road's marks a Bay world has beside its tiles (sf/marks.mjs), or null: San Francisco's alone (its cells
+   * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
+   * the roads look like for it is said, not left to be noticed.
+   */
+  const markFile = (name: string, without: string, timeoutMs = requests.fetchTimeout, say: 'error' | 'warn' = 'error') => (env.ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
+    if (r.ok) return r.arrayBuffer()
+    console[say](`no road marks (${BASE}${name}: ${r.status}): ${without}`)
+    return null
+  }, timeoutMs).catch((e: Error) => { console[say](`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
+  /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
+  let squaring: Promise<TileBuffer | null> | null = null
+  // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
+  // under the page's lines in its own sectors.
+  const markedSquares = () => (squaring ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(toShared(fromBase64(LOCAL.bay.marksSquares)))
+        : !env.owns ? portReady.then(() => (packs.squares !== undefined ? packs.squares : markFile('marks-squares.bin', "this core keeps the bake's 50 cm paint")))
+          : (async () => {
+            for (let tries = 3; ; tries--) {
+              const bytes = await markFile('marks-squares.bin', tries > 1 ? 'asking again' : "this core keeps the bake's 50 cm paint")
+              if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(bytes)
+              await new Promise((r) => setTimeout(r, 1000))
+            }
+          })()
+  ))
+  /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.mjs): loaded once on the page and shared with every core before it makes sectors (#150). */
+  let kerbing: Promise<TileBuffer | null> | null = null
+  const surveyedKerbs = () => (kerbing ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => (packs.kerbs !== undefined ? packs.kerbs : markFile('kerbs.bin', "sidewalks keep the bake's 50 cm raster")))
+        : (async () => {
+          for (let tries = 3; ; tries--) {
+            const bytes = await markFile('kerbs.bin', tries > 1 ? 'asking again' : "sidewalks keep the bake's 50 cm raster")
+            if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) {
+              const out = toShared(bytes)
+              if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('kerbs', out)
+              return out
+            }
+            await new Promise((r) => setTimeout(r, 1000))
+          }
+        })()
+  ))
+  /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.mjs): loaded once on the page and shared with every core (#228). */
+  let bridging: Promise<TileBuffer | null> | null = null
+  const surveyedBridges = () => (bridging ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => (packs.bridges !== undefined ? packs.bridges : markFile('bridges.bin', 'elevated highways keep bare-earth DEM')))
+        : (async () => {
+          for (let tries = 3; ; tries--) {
+            const bytes = await markFile('bridges.bin', tries > 1 ? 'asking again' : 'elevated highways keep bare-earth DEM')
+            if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(bytes)
+            await new Promise((r) => setTimeout(r, 1000))
+          }
+        })()
+  ))
+  let bridgesFailed = false
+  /** `surveyedBridges` for a cook that can go on without them: a failure is warned about once, not flattened in silence. */
+  const surveyedBridgesOrWarn = () => surveyedBridges().catch((err) => {
+    if (!bridgesFailed) { bridgesFailed = true; console.warn(`bridges.bin failed to load, fine tiles cook without elevated bridges: ${err}`) }
+    return null
+  })
+  /** Streamed Place data pack (`landmarks.bin`, `tunnels.bin`, `rules.bin`, #1505). Retries 3× on transient errors, fast-null on 404. */
+  const placePackFileOnce = async (name: string, without: string): Promise<{ ok: boolean; missing?: boolean; buf: ArrayBuffer | null }> => {
+    if (!(env.ON && FRAME === '10n4250')) return { ok: true, buf: null }
+    try {
+      return await readTimed(`${BASE}${name}`, async (r) => {
+        if (r.ok) return { ok: true, buf: await r.arrayBuffer() }
+        if (r.status === 404) return { ok: true, missing: true, buf: null }
+        console.error(`streamed place pack failed (${BASE}${name}: ${r.status}): ${without}`)
+        return { ok: false, buf: null }
+      }, requests.fetchTimeout)
+    } catch (e) {
+      console.error(`streamed place pack failed (${BASE}${name}: ${(e as Error).message}): ${without}`)
+      return { ok: false, buf: null }
+    }
+  }
+  const placePackFile = async (name: string, without: string, onTransientFail: () => void, onMissing?: string): Promise<TileBuffer | null> => {
+    for (let tries = 3; ; tries--) {
+      const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
+      if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
+      if (res.ok || !(env.ON && FRAME === '10n4250')) return toShared(res.buf)
+      if (tries <= 1) {
+        onTransientFail()
+        return null
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+  }
+  let landmarksPack: Promise<TileBuffer | null> | null = null
+  const streamedLandmarks = () => (landmarksPack ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => (packs.landmarks !== undefined ? packs.landmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
+        : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }).then((out) => {
+          if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('landmarks', out)
+          return out
+        })
+  ))
+  let tunnelsPack: Promise<TileBuffer | null> | null = null
+  const streamedTunnels = () => (tunnelsPack ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => (packs.tunnels !== undefined ? packs.tunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
+        : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
+  ))
+  // Shared worlds serve the pack held by their process. A static shell
+  // names the exact bytes it was built with, even across cached upgrades.
+  const fetchRules = () => {
+    const hash = LOCAL?.pinned?.rulesSha256
+    const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
+      : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
+    return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null }, name.startsWith('rules-') ? 'rules.bin' : undefined)
+  }
+  let rulesPack: Promise<TileBuffer | null> | null = null
+  const streamedRules = () => (rulesPack ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => (packs.rules !== undefined ? packs.rules : fetchRules()))
+        : fetchRules()
+  ))
+  /**
+   * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is
+   * shown round the eye (main.ts), not before, so they cost the first picture nothing. The cores have stopped drawing
+   * the bake's paint by then, so until they come the roads are bare; one that failed is asked for again on the next call.
+   */
+  const movers = new Set<Worker>()
+  let contactMarks: Uint8Array | null = null
+  const marks = async () => {
+    const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come')
+    if (bytes && bytes.byteLength > MAX_MARK_BYTES) {
+      console.warn('Road markings exceed the decoder limit')
+      return null
+    }
+    if (bytes) {
+      // The renderer releases its buffer. Keep one independent copy for a
+      // replacement physics worker, without making sector workers index it.
+      contactMarks = new Uint8Array(bytes).slice()
+      for (const mover of movers) mover.postMessage({ roadMarks: contactMarks })
+    }
+    return bytes
+  }
+  /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
+  // Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
+  // the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.
+  const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(requests.fetchTimeout, 30_000))
+  /** Neighborhood storefronts, parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
+  let placesCache: Promise<ArrayBuffer | null> | null = null
+  // Asked three times, a second apart, and only the last miss is an error (#1706): on a phone the opening zoom holds the
+  // page's thread for seconds, long enough for a 2.8 MB fetch's timer to fire with its bytes still queued behind it, and
+  // the next ask may get them from the cache. A miss that is asked again is a warning, not a fault someone must triage.
+  const placesData = () => (placesCache ??= (async () => {
+    for (let left = 3; ; left--) {
+      const last = left <= 1
+      const buf = await markFile('places.json', last ? 'neighborhood storefronts and plazas are unavailable until loaded' : 'asking again', requests.fetchTimeout, last ? 'error' : 'warn')
+      if (buf || last || !(env.ON && FRAME === '10n4250')) return buf
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+  })().then((buf) => {
+    if (!buf) placesCache = null
+    return buf
+  }))
+  /** Releases the cached raw `places.json` ArrayBuffer once parsed into JS objects so phones do not pin 2.8 MB forever (#544). */
+  const releasePlacesData = () => { placesCache = null }
+
+  function useServerPacks(o: WorkerPacks & { heroes: Landmark[]; squares: ArrayBuffer | null }) {
+    landmarks = Promise.resolve(o.heroes)
+    squaring = Promise.resolve(o.squares)
+    kerbing = Promise.resolve(o.kerbs ?? null)
+    bridging = Promise.resolve(o.bridges ?? null)
+    landmarksPack = Promise.resolve(o.landmarks ?? null)
+    tunnelsPack = Promise.resolve(o.tunnels ?? null)
+    rulesPack = Promise.resolve(o.rules ?? null)
+  }
+
+  function releaseWorkerPacks(lndBytes: TileBuffer | null, workerKerbs: TileBuffer | null, workerBridges: TileBuffer | null,
+    lines: TileBuffer | null, tunBytes: TileBuffer | null, rulBytes: TileBuffer | null) {
+    // Workers do not need their structured-cloned 26 MB static pack ArrayBuffers after ingest (#1659):
+    // detach and release them immediately (clearing worker caches so any later recore() re-fetches cleanly)
+    // and notify the page so the next phone worker can begin its serialized handoff.
+    const dropWorkerBuf = (buf: TileBuffer | null | undefined) => {
+      if (buf instanceof ArrayBuffer) releaseBuffer(buf)
+    }
+    if (lndBytes === packs.landmarks) { packs.landmarks = undefined; landmarksPack = null; dropWorkerBuf(lndBytes) }
+    if (workerKerbs === packs.kerbs) { packs.kerbs = undefined; kerbing = null; dropWorkerBuf(workerKerbs) }
+    if (workerBridges === packs.bridges) { packs.bridges = undefined; bridging = null; dropWorkerBuf(workerBridges) }
+    if (lines === packs.squares) { packs.squares = undefined; squaring = null; dropWorkerBuf(lines) }
+    if (tunBytes === packs.tunnels) { packs.tunnels = undefined; tunnelsPack = null; dropWorkerBuf(tunBytes) }
+    // Keep the tiny rules pack for replacement cores. Workers have no shell
+    // digest, and refetching rules.bin would restore the legacy geometry.
+    if (!rulBytes) { packs.rules = undefined; rulesPack = null }
+    worker.acknowledgePacks()
+  }
+
+  return {
+    heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
+    streamedLandmarks, streamedTunnels, streamedRules, marks, mapData, placesData, releasePlacesData,
+    mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
+    get contactMarks() { return contactMarks },
+  }
+}
+
+export type StaticPacks = ReturnType<typeof createStaticPacks>

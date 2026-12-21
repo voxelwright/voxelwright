@@ -103,10 +103,9 @@ test('WebKit boot-peak caps, compact phone L0 halo & ring priority, and lockstep
   assert.ok(rRingFront >= 0 && rRingFront < rRingRear, `front nearL0Ring (${rRingFront}) outranks rear nearL0Ring (${rRingRear})`)
   assert.ok(rRingRear < rSkirt, `nearL0Ring (${rRingRear}) outranks L1/L2 skirt (${rSkirt})`)
 
-  const baySrc = read('../page/bay.ts')
-  assert.match(baySrc, /const MAX_PHONE_INFLIGHT_TILES = 2/, 'bay.ts bounds concurrent phone raw tile fetches/cooks to 2')
-  assert.match(baySrc, /serializePhoneHandoff/, 'bay.ts serializes non-isolated phone static-pack worker handoffs')
-  assert.match(baySrc, /createPackReleaseGuard/, 'bay.ts guards page static-pack release against active prepares and handoffs')
+  assert.match(read('../page/bay/tiles.ts'), /const MAX_PHONE_INFLIGHT_TILES = 2/, 'bay.ts bounds concurrent phone raw tile fetches/cooks to 2')
+  assert.match(read('../page/bay/workers.ts'), /serializePhoneHandoff/, 'bay.ts serializes non-isolated phone static-pack worker handoffs')
+  assert.match(read('../page/bay/packs.ts'), /createPackReleaseGuard/, 'bay.ts guards page static-pack release against active prepares and handoffs')
 
   const worldSrc = read('../page/world.ts')
   assert.match(worldSrc, /isCompactPhoneL0/, 'world.ts gates compact-L0 behaviors explicitly on phone tier')

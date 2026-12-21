@@ -274,9 +274,10 @@ check('far.ts: at 150 mph the prefetched ring (tiles within 600 m) grows ahead o
 check('far.ts and bay.ts are wired: far prefetches by prefetchAway, bay.near/warm take a velocity', () => {
   const far = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
   const bay = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
+  const tiles = readFileSync(new URL('../page/bay/tiles.ts', import.meta.url), 'utf8')
   assert.ok(far.includes('prefetchAway(d, ex, ey, ez, leadX, leadZ'))
   assert.ok(far.includes('d: dPre'))
-  assert.ok(/export const near = .*velocity\?/.test(bay) && /export async function warm\(.*velocity\?/.test(bay))
+  assert.ok(/export const near = .*velocity\?/.test(bay) && /async function warm\(.*velocity\?/.test(tiles))
 })
 
 // --- 3. Quality / Performance and frame pacing -------------------------------------------------------------------

@@ -76,6 +76,9 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   const url = build => '/page/core.wasm?v=' + build
   globalThis.fetch = async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), { headers: { 'Content-Type': 'application/wasm' } })
   globalThis.Worker = class {
+    constructor(url) {
+      assert.equal(url.href, new URL('../page/bay-cook.ts?wasm=1', import.meta.url).href)
+    }
     postMessage({ id, buf, style }) {
       if (!buf) return
       assert.equal(style, true, 'a normal launch cooks Style C tiles')

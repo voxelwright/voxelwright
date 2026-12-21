@@ -854,6 +854,12 @@ test('readMappedTimestampBuffer() writes directly into reusable into buffer with
   assert.equal(done, 1)
 })
 
+test('Bay schedules ingestion after a frame and bundles the cook worker', () => {
+  assert.match(read('page/bay/ingest.ts'), /setTimeout\(.*0\)/, 'bay/ingest.ts scheduleMainTake must yield to a post-rAF macrotask')
+  assert.match(read('page/bay/cook.ts'), /bay-cook\.ts/, 'bay/cook.ts must pre-cook fetched tiles off the main thread via bay-cook.ts')
+  assert.match(read('sf/bundle.mjs'), /'bay-cook':\s*'page\/bay-cook\.ts'/, 'sf/bundle.mjs must bundle bay-cook.ts worker entry')
+})
+
 test('gameplay stutter & latency guards stay wired across rendering, audio, streaming, HUD, and input', () => {
   // Async pipeline pre-warming for sceneFormat (rg11b10ufloat) and reflection/alpha (rgba16float) variants.
   assert.match(read('page/froxel-fog.ts'), /rg11b10ufloat-renderable/, 'froxel-fog.ts must pre-warm rg11b10ufloat composite pipeline')
@@ -872,11 +878,6 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   assert.match(frameLoopSrc, /gpuInFlight\s*=\s*clock\.busy/, 'frame-loop.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')
   assert.match(frameSceneSrc, /giForceFullFrames,\s*2\)/, 'frame-scene.ts must keep post-edit giForceFullFrames <= 2')
   assert.match(frameOverlaysSrc, /600 \* 600/, 'frame-overlays.ts must gate envProbe cameraCut on large probe origin jump (> 60 m)')
-  // Post-frame Bay tile take scheduling, off-thread BAYC pre-cooking, and unbuffered raw pointer input.
-  const baySrc = read('page/bay.ts')
-  assert.match(baySrc, /setTimeout\(.*0\)/, 'bay.ts scheduleMainTake must yield to a post-rAF macrotask')
-  assert.match(baySrc, /bay-cook\.ts/, 'bay.ts must pre-cook fetched tiles off the main thread via bay-cook.ts')
-  assert.match(read('sf/bundle.mjs'), /'bay-cook':\s*'page\/bay-cook\.ts'/, 'sf/bundle.mjs must bundle bay-cook.ts worker entry')
   assert.match(read('page/input.ts'), /pointerrawupdate/, 'input.ts must listen to pointerrawupdate under pointer lock')
   // Audio dirty tracking & coalescing + throttled vehicleProbe.
   assert.match(read('page/sound/sound.ts'), /workletSent/, 'sound.ts must skip unchanged AudioWorklet SET posts')

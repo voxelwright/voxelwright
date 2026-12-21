@@ -322,11 +322,11 @@ if (wasmMod) {
 
 // Source audit: bay.ts and fine-core.ts must route all wasm memory typed-array views through wasmView.
 const rawMemViewRe = /new\s+(?:Uint8|Uint16|Uint32|Int8|Int16|Int32|Float32|Float64|BigInt64|BigUint64)Array\s*\([^)]*memory\.buffer/g
-for (const rel of ['../../../engine/page/bay.ts', '../../../engine/page/fine-core.ts']) {
+for (const rel of ['../../../engine/page/bay/prepare.ts', '../../../engine/page/bay/ingest.ts', '../../../engine/page/fine-core.ts']) {
   const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
   const rawMatches = src.match(rawMemViewRe) ?? []
   check(rawMatches.length === 0, `${rel} has 0 raw memory.buffer TypedArray views (found ${rawMatches.length})`)
-  check(src.includes('./wasm.ts') && src.includes('wasmView('), `${rel} uses wasmView from ./wasm.ts`)
+  check(/from ['"]\.\.?\/wasm\.ts['"]/.test(src) && src.includes('wasmView('), `${rel} uses wasmView from wasm.ts`)
 }
 
 // ── 3. Probe camera vertical look-up / look-down (#397 Ask E -> H) ─────────────────────────
