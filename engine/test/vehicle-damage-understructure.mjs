@@ -146,7 +146,7 @@ const SYNTHETIC_COMPACT_MANIFEST = Object.freeze({
 
 // ── 2. Manifest parsing, `deformWithCrashGrid: true` guard & on-disk GLB ───
 const valorManifestJson = JSON.parse(
-  readFileSync(join(repoRoot, 'tools/sculpted-cars/valor-understructure-manifest.json'), 'utf8'),
+  readFileSync(join(repoRoot, 'tools/sculpted-cars/valor_duelist/valor-understructure-manifest.json'), 'utf8'),
 )
 const valorUnderMeta = parseUnderstructureManifest(valorManifestJson)
 {

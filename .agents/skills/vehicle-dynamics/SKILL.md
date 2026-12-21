@@ -1,6 +1,6 @@
 ---
 name: vehicle-dynamics
-description: How a car makes and loses grip (tyre slip, the friction circle, load transfer, suspension, drivetrain, brakes, road surfaces wet and dry) and how shipped engines simplify it, with the pitfalls that turn into chains of handling bugs and a review rubric. Load before writing, tuning or reviewing anything that drives on wheels in engine/core/src/bodies/living/, its motor numbers, surfaces and weather, driving assists, or car damage that changes handling.
+description: "Tyre slip, friction circle, load transfer, suspension, drivetrain, brakes, and wet/dry grip. Load before tuning engine/core/src/bodies/living/."
 ---
 
 # Vehicle dynamics

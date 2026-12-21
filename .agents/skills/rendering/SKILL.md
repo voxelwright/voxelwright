@@ -1,6 +1,6 @@
 ---
 name: rendering
-description: How Voxelwright's engine makes the picture of its world of cells, as a discipline (light scale and exposure, tone mapping and colour, camera-relative precision and depth, jitter, motion vectors and every pass that keeps history, sun maps and dynamic shadows, sky, fog, clouds and water as one medium, AO, voxel GI, ReSTIR and many lights, materials that read as brick, plaster, glass, metal, asphalt and grass, and level of detail as it shows on screen), with the root mistakes that grow into chains of visual bugs and a review rubric. Load before writing, tuning or reviewing engine/page's march, march-shade, march-trace, sun, sun-compute, sky-lut, gi, gi-world, restir, gtao, taa, fog, froxel-fog, volumetric-clouds, lights, lights-cluster, dynamic-shadows, water, weather, grass, glow or far, or before judging how a frame looks.
+description: "Light scale, tone mapping, shadows, sky/fog/water, GI/ReSTIR, TAA motion vectors, and PBR materials. Load before editing marcher or render passes."
 ---
 
 # Rendering the world of cells

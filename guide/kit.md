@@ -260,4 +260,4 @@ PORT=5989 node tools/links.mjs          # every showcase page loads
 PORT=5989 node tools/default.mjs        # which renderer draws in each case
 ```
 
-[HILL.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/HILL.md) lists the full set of gates and how a change to the look is judged. Run `npm test` in `services/site/` for the tailored build. For any visual change, follow the `ui-craft` skill's screenshot and review loop ([SKILL.md](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/ui-craft/SKILL.md)).
+[HILL.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/HILL.md) lists the full set of gates and how a change to the look is judged. Run `npm test` in `services/site/` for the tailored build. Visual changes follow [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md).

@@ -34,8 +34,9 @@ const quiet = [
 
 export function uncovered(changed, bindings, touched) {
   const pages = Object.keys(bindings)
-  const docs = name => pages.filter(page => page.startsWith(name + '/')
-    || Object.keys(bindings[page]).some(source => component(source) === name))
+  const docs = name => pages.filter(page => !page.startsWith('.agents/skills/')
+    && (page.startsWith(name + '/')
+    || Object.keys(bindings[page]).some(source => component(source) === name)))
   const byComponent = new Map()
   for (const path of changed) {
     const name = component(path)

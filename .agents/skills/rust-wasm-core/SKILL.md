@@ -1,6 +1,6 @@
 ---
 name: rust-wasm-core
-description: "Verified facts and recipes for building Voxelwright's engine core in Rust as wasm (old-tracker #140): the toolchain, how the page and Node load it with no generated glue, memory views, one instance a worker, what keeps answers the same on every machine. Load before changing engine/core, its build, or how a page or worker calls it."
+description: "Building engine/core Rust to Wasm with zero generated glue, linear memory views, and determinism. Load before changing engine/core or Wasm FFI."
 ---
 
 # The engine's core: Rust built as wasm
@@ -12,7 +12,7 @@ M1 Pro. Primary sources: the Rust reference's `extern "C"` and `no_mangle` rules
 WebAssembly JS API, and the probes below.
 
 The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, one dependency), built by the same
-`core/build.mjs` into `page/brotli.wasm`: see [brotli-decoder](../brotli-decoder/SKILL.md).
+`core/build.mjs` into `page/brotli.wasm`.
 
 ## Toolchain
 

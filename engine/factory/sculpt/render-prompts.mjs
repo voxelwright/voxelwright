@@ -1,16 +1,14 @@
-// Deterministic sculptor prompt renderer (#2234).
+// Deterministic sculptor prompt renderer (#2234, #2236).
 // Fills the static templates in templates/*.txt mechanically with reference paths,
-// exact official manufacturer measurements (or nothing), optional shared Blender helpers,
-// and output paths. Never lets an LLM rewrite or expand the sculptor prompts.
+// exact official manufacturer measurements (or nothing), optional explicit shared
+// Blender helpers, and output paths. Never lets an LLM rewrite sculptor prompts.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const REPO_ROOT = resolve(HERE, '../../..')
 const TEMPLATES_DIR = join(HERE, 'templates')
-const DEFAULT_SHARED_DIR = join(REPO_ROOT, 'tools/sculpted-cars/shared')
 const DEFAULT_BLENDER_ENV = 'Blender 4.2 LTS (`blender`) with GPU rendering (Cycles with OptiX / GPU).'
 
 const REF_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg'])
@@ -32,61 +30,98 @@ function filled(v) {
   return typeof v === 'string' && v.trim().length > 0
 }
 
-export function discoverReferences(refsDir) {
+function walkImages(dir) {
+  const found = []
+  const walk = cur => {
+    for (const entry of readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith('.')) continue
+      const full = join(cur, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && REF_EXTS.has(extname(entry.name).toLowerCase())) found.push(resolve(full))
+    }
+  }
+  walk(dir)
+  return found
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+function parseDimensionEntry(row, origin) {
+  if (!row || !filled(row.name)) {
+    fail(`${origin}: invalid dimension entry (${JSON.stringify(row)})`)
+  }
+  // refs.mjs canonical schema: { name, mm, basis: 'published', source? }
+  if (typeof row.mm === 'number' && Number.isFinite(row.mm)) {
+    if (row.basis !== 'published') {
+      fail(`${origin}: dimension "${row.name}" must have basis "published"`)
+    }
+    // book.json requires source; handoff brief.json omits source after refs.mjs validated it
+    if (origin.endsWith('book.json') && !filled(row.source)) {
+      fail(`${origin}: dimension "${row.name}" must include an official published source`)
+    }
+    return `- ${row.name}: ${row.mm} mm`
+  }
+  fail(`${origin}: dimension "${row.name}" must use refs.mjs schema { name, mm, basis: "published" }`)
+}
+
+export function discoverReferences(refsDir, { runDir } = {}) {
   if (!existsSync(refsDir) || !statSync(refsDir).isDirectory()) {
     fail(`Missing references directory: ${refsDir}`)
   }
-  const found = []
-  const walk = dir => {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith('.')) continue
-      const full = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        walk(full)
-      } else if (entry.isFile() && REF_EXTS.has(extname(entry.name).toLowerCase())) {
-        found.push(resolve(full))
+
+  // If a refs.mjs handoff brief.json exists inside refsDir (or runDir), use only its approved studies + brand artwork
+  const briefPath = existsSync(join(refsDir, 'brief.json'))
+    ? join(refsDir, 'brief.json')
+    : (runDir && existsSync(join(runDir, 'brief.json')) ? join(runDir, 'brief.json') : null)
+
+  if (briefPath) {
+    const brief = readJson(briefPath)
+    if (Array.isArray(brief.studies) && brief.studies.length > 0) {
+      const base = resolve(briefPath, '..')
+      const files = brief.studies.map(s => {
+        if (!s || !filled(s.file)) fail(`${briefPath}: invalid study entry`)
+        const full = resolve(base, s.file)
+        if (!existsSync(full)) fail(`${briefPath}: missing approved study file ${full}`)
+        return full
+      })
+      const brandDir = join(refsDir, 'brand')
+      if (existsSync(brandDir) && statSync(brandDir).isDirectory()) {
+        for (const f of walkImages(brandDir)) if (!files.includes(f)) files.push(f)
       }
+      return files.sort()
     }
   }
-  walk(refsDir)
+
+  const found = walkImages(refsDir)
   if (found.length === 0) {
     fail(`No reference images found in ${refsDir}`)
   }
   return found
 }
 
-export function loadOfficialDimensions(runDir, { noDimensions = false } = {}) {
+export function loadOfficialDimensions(runDir, { refsDir, noDimensions = false } = {}) {
   if (noDimensions) return null
 
-  const bookPath = join(runDir, 'book.json')
-  if (existsSync(bookPath)) {
-    const book = JSON.parse(readFileSync(bookPath, 'utf8'))
-    if (!Array.isArray(book.dimensions)) {
-      fail(`${bookPath}: missing dimensions list (use [] if no official manufacturer figures exist)`)
+  const candidates = [
+    join(runDir, 'book.json'),
+    join(refsDir || join(runDir, 'refs'), 'brief.json'),
+    join(runDir, 'brief.json'),
+  ]
+
+  for (const path of candidates) {
+    if (!existsSync(path)) continue
+    const doc = readJson(path)
+    if (!Array.isArray(doc.dimensions)) {
+      fail(`${path}: missing dimensions list (use [] if no official manufacturer figures exist)`)
     }
-    const lines = []
-    for (const row of book.dimensions) {
-      if (!row || !filled(row.name) || typeof row.value !== 'number' || !Number.isFinite(row.value) || !filled(row.unit)) {
-        fail(`${bookPath}: invalid dimension entry (${JSON.stringify(row)})`)
-      }
-      if (row.provenance !== 'published' || !filled(row.source)) {
-        fail(`${bookPath}: dimension "${row.name}" must be an official published manufacturer figure with a source`)
-      }
-      lines.push(`- ${row.name}: ${row.value} ${row.unit}`)
-    }
+    const lines = doc.dimensions.map(row => parseDimensionEntry(row, path))
     return lines.length > 0 ? lines : null
   }
 
-  const dimsPath = join(runDir, 'refs', 'dimensions.md')
-  if (!existsSync(dimsPath)) return null
-
-  const raw = readFileSync(dimsPath, 'utf8')
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l.length > 0 && !l.startsWith('#'))
-  if (raw.length === 0) return null
-
-  return [`- Exact official manufacturer figures: ${resolve(dimsPath)}`, ...raw.map(l => (l.startsWith('- ') ? l : `- ${l}`))]
+  // Never inject unrestricted Markdown prose as official dimensions.
+  return null
 }
 
 export function formatDimensionsBlock(dimLines) {
@@ -96,7 +131,7 @@ export function formatDimensionsBlock(dimLines) {
   return [FRAME_LINE, ...dimLines].join('\n')
 }
 
-export function formatSharedHelpersBlock(sharedDir = DEFAULT_SHARED_DIR) {
+export function formatSharedHelpersBlock(sharedDir = null) {
   if (!sharedDir || !existsSync(sharedDir) || !statSync(sharedDir).isDirectory()) return ''
   const pyFiles = readdirSync(sharedDir)
     .filter(name => name.endsWith('.py') && !name.startsWith('.'))
@@ -122,12 +157,12 @@ export function fillTemplate(templateName, vars) {
 export function renderCarPrompts(runDirInput, options = {}) {
   const runDir = resolve(runDirInput)
   const refsDir = resolve(options.refsDir || join(runDir, 'refs'))
-  const references = discoverReferences(refsDir)
+  const references = discoverReferences(refsDir, { runDir })
   const refBlock = references.map(p => `- ${p}`).join('\n')
-  const dimLines = loadOfficialDimensions(runDir, { noDimensions: Boolean(options.noDimensions) })
+  const dimLines = loadOfficialDimensions(runDir, { refsDir, noDimensions: Boolean(options.noDimensions) })
   const dimensionsBlock = formatDimensionsBlock(dimLines)
-  const sharedDir = options.sharedDir === undefined ? DEFAULT_SHARED_DIR : options.sharedDir
-  const sharedHelpersBlock = formatSharedHelpersBlock(sharedDir)
+  // Opt-in only: never automatically change future artist prompts when helper files are added.
+  const sharedHelpersBlock = formatSharedHelpersBlock(options.sharedDir || null)
   const blenderEnv = options.blenderEnv || DEFAULT_BLENDER_ENV
 
   if (options.variant) {
@@ -306,7 +341,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { opts, positional } = parseArgs(process.argv.slice(2))
   if (opts.help || positional.length !== 1) {
     console.log(
-      'Usage: node engine/factory/sculpt/render-prompts.mjs <run-dir> [--no-dimensions] [--variant <name> --base <car.blend> --refs <dir> --effort high|xhigh]'
+      'Usage: node engine/factory/sculpt/render-prompts.mjs <run-dir> [--no-dimensions] [--shared-dir <dir>] [--variant <name> --base <car.blend> --refs <dir> --effort high|xhigh]'
     )
     process.exit(opts.help ? 0 : 2)
   }

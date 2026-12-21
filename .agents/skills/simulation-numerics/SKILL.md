@@ -1,6 +1,6 @@
 ---
 name: simulation-numerics
-description: How a simulation advances in time and stays right in floating point (time integration, fixed timestep, accumulators, step caps, rate-independent damping, f32 precision at city scale, NaN and infinity guards, quaternion drift, angle wrapping, cross-platform wasm determinism, units and dimensional checks), with the bug chains they prevent and a review rubric. Load before writing, tuning or reviewing stepping loops, integrators, timers, floating-point math, determinism or coordinate handling in engine/core, engine/page/mover.ts, games/voxels-world/places/sf/main.ts or engine/world.mjs.
+description: "Fixed timestep, accumulators, rate-independent damping, f32 city precision, NaN guards, and determinism. Load before editing stepping loops."
 ---
 
 # Simulation numerics

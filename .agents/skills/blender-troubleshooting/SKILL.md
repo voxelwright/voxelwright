@@ -1,6 +1,6 @@
 ---
 name: blender-troubleshooting
-description: Optional lookup for an observed Blender vehicle defect in a render, mesh check or GLB round trip. Skip routine sculpting, design briefs and clean exports.
+description: "Lookup for observed Blender vehicle defects in renders, meshes, or GLB round trips. Skip routine sculpting and clean exports."
 ---
 
 # Blender fault lookup

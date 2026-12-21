@@ -259,7 +259,7 @@ engine/bay/run-paint.sh status
 
 It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street windows from Mapillary panoramas within a shared request budget, and each batch is judged on the panel before it is accepted. While a `hold-acceptance` file exists there, no panel or publication runs. Accept a pending batch with `city_panel.py accept --batch HASH [--scores FILE]`. An accepted batch enters a release through `release.py --paint`, and `paint_publication.py` stages the combined city release.
 
-`facade_evidence.py` measures facade parameters in street photographs. The experimental tile cutter can read the full model output with `VILLAGE_FACADE_EVIDENCE=<records folder>`. Leave that unset for releases. Normal SF staging applies the smaller [reviewed source](evidence-reviewed-sf.json) after accepted street paint. It holds two colours and one material confirmed on separate street photographs. Supply another survey with `release.py ROOT OUT --facades FILE`. The [facade-evidence skill](../../.agents/skills/facade-evidence/SKILL.md) describes how to review a field and check the emitted tiles.
+`facade_evidence.py` measures facade parameters in street photographs. The experimental tile cutter can read the full model output with `VILLAGE_FACADE_EVIDENCE=<records folder>`. Leave that unset for releases. Normal SF staging applies the smaller [reviewed source](evidence-reviewed-sf.json) after accepted street paint. It holds two colours and one material confirmed on separate street photographs. Supply another survey with `release.py ROOT OUT --facades FILE`.
 
 ## Files
 

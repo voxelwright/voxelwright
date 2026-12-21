@@ -27,19 +27,19 @@ function makeTmpRun(t) {
   return dir
 }
 
-test('renders static 3-artist prompts with published dimensions and locked efforts', t => {
+test('renders static 3-artist prompts from refs.mjs book.json schema and locked efforts', t => {
   const run = makeTmpRun(t)
   writeFileSync(
     join(run, 'book.json'),
     JSON.stringify({
       dimensions: [
-        { name: 'length', value: 4682, unit: 'mm', provenance: 'published', source: 'official spec sheet' },
-        { name: 'wheelbase', value: 2990, unit: 'mm', provenance: 'published', source: 'official spec sheet' },
+        { name: 'length', mm: 4682, basis: 'published', source: 'official spec sheet' },
+        { name: 'wheelbase', mm: 2990, basis: 'published', source: 'official spec sheet' },
       ],
     })
   )
 
-  const res = renderCarPrompts(run, { sharedDir: null })
+  const res = renderCarPrompts(run)
   assert.equal(res.mode, 'car')
   assert.equal(res.hasDimensions, true)
   assert.equal(res.references.length, 3)
@@ -75,40 +75,60 @@ test('renders static 3-artist prompts with published dimensions and locked effor
   assert.equal(readFileSync(join(run, 'prompts', 'exterior.prompt.txt'), 'utf8'), res.prompts.exterior)
 })
 
-test('allows empty dimensions cleanly and rejects unpublished dimensions', t => {
+test('reads refs.mjs handoff brief.json, filters to approved studies only, and ignores raw markdown prose', t => {
+  const run = makeTmpRun(t)
+  // Unapproved stray file and arbitrary markdown should NOT leak into prompts
+  writeFileSync(join(run, 'refs', 'rejected_take.png'), 'bad-stub')
+  writeFileSync(join(run, 'refs', 'dimensions.md'), 'arbitrary unverified prose\n')
+  writeFileSync(
+    join(run, 'refs', 'brief.json'),
+    JSON.stringify({
+      identity: 'Test Car',
+      dimensions: [{ name: 'width', mm: 1895, basis: 'published' }],
+      studies: [{ file: 'E01.png' }, { file: 'E02.jpg' }],
+    })
+  )
+
+  const res = renderCarPrompts(run)
+  assert.equal(res.hasDimensions, true)
+  assert.equal(res.references.length, 2)
+  assert.match(res.prompts.exterior, /width: 1895 mm/)
+  assert.doesNotMatch(res.prompts.exterior, /rejected_take\.png/)
+  assert.doesNotMatch(res.prompts.exterior, /arbitrary unverified prose/)
+})
+
+test('allows empty dimensions cleanly and rejects non-published dimensions', t => {
   const run = makeTmpRun(t)
   writeFileSync(join(run, 'book.json'), JSON.stringify({ dimensions: [] }))
 
-  const emptyRes = renderCarPrompts(run, { sharedDir: null })
+  const emptyRes = renderCarPrompts(run)
   assert.equal(emptyRes.hasDimensions, false)
   assert.match(emptyRes.prompts.exterior, /No official manufacturer measurements/)
 
   writeFileSync(
     join(run, 'book.json'),
     JSON.stringify({
-      dimensions: [{ name: 'length', value: 4500, unit: 'mm', provenance: 'in-game', source: 'old car' }],
+      dimensions: [{ name: 'length', mm: 4500, basis: 'designed', source: 'old car' }],
     })
   )
-  assert.throws(() => renderCarPrompts(run, { sharedDir: null }), /official published manufacturer figure/)
+  assert.throws(() => renderCarPrompts(run), /basis "published"/)
 
-  // --no-dimensions explicitly omits figures even if book.json has entries
-  const omitRes = renderCarPrompts(run, { sharedDir: null, noDimensions: true })
+  const omitRes = renderCarPrompts(run, { noDimensions: true })
   assert.equal(omitRes.hasDimensions, false)
 })
 
-test('includes shared helpers only when curated .py files exist', t => {
+test('includes shared helpers only when explicitly requested via sharedDir', t => {
   const run = makeTmpRun(t)
   const shared = mkdtempSync(join(tmpdir(), 'vw-sculpt-shared-'))
   t.after(() => rmSync(shared, { recursive: true, force: true }))
-  writeFileSync(join(shared, 'README.md'), '# empty\n')
-
-  const withoutPy = renderCarPrompts(run, { sharedDir: shared })
-  assert.doesNotMatch(withoutPy.prompts.exterior, /Optional shared Blender helpers/)
-
   writeFileSync(join(shared, 'studio_cam.py'), '# helper\n')
-  const withPy = renderCarPrompts(run, { sharedDir: shared })
-  assert.match(withPy.prompts.exterior, /Optional shared Blender helpers \(read-only\):/)
-  assert.match(withPy.prompts.exterior, /studio_cam\.py/)
+
+  const defaultRes = renderCarPrompts(run)
+  assert.doesNotMatch(defaultRes.prompts.exterior, /Optional shared Blender helpers/)
+
+  const explicitRes = renderCarPrompts(run, { sharedDir: shared })
+  assert.match(explicitRes.prompts.exterior, /Optional shared Blender helpers \(read-only\):/)
+  assert.match(explicitRes.prompts.exterior, /studio_cam\.py/)
 })
 
 test('renders additive variant template over read-only base car', t => {
@@ -120,7 +140,6 @@ test('renders additive variant template over read-only base car', t => {
     variant: 'paymo',
     baseBlend,
     effort: 'high',
-    sharedDir: null,
   })
   assert.equal(res.mode, 'variant')
   assert.equal(res.dispatch.stages[0].tasks[0].effort, 'high')

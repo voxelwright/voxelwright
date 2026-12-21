@@ -70,8 +70,7 @@
   <!-- 2026-11-18: “one specimen for every new physical control family” -->
 
 The [kit specification](engine/kit/SPEC.md) covers how light travels through materials, where indicators
-sit when unlit, how shortcut caps stand above text, and how hardware moves and sounds. Use the
-[UI Craft review](.agents/skills/ui-craft/SKILL.md) to judge the result under the hand.
+sit when unlit, how shortcut caps stand above text, and how hardware moves and sounds. Inspect full-size renders beside references before sign-off.
 
 ## Game HUD
 

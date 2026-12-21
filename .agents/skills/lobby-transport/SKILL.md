@@ -1,12 +1,11 @@
 ---
 name: lobby-transport
-description: "Verified facts and recipes for player-hosted multiplayer from an https page (zahynailo.dev) - WebRTC data channels signalled by a master server, WebTransport by certificate hash, NAT traversal, and a page reaching a helper on the visitor's own 127.0.0.1. Load before building the master server, the dedicated server's door, the lobby list, or the local model helper (issue #526)."
+description: "Player-hosted multiplayer from HTTPS: WebRTC data channels, master signaling (services/master/), node-datachannel, and NAT traversal."
 ---
 
 # Lobby transport
 
-Verified November 24-25, 2026 by the historical lobby-transport probe (since removed after its helpers were folded into `engine/door.mjs`, `engine/page/wire.ts`, and `services/master/test/lib/`). Library versions and the seat-protocol facts are in
-`.agents/skills/seat-transport/SKILL.md`; this pack adds what internet play needs.
+Verified November 24-25, 2026 by the historical lobby-transport probe (since removed after its helpers were folded into `engine/door.mjs`, `engine/page/wire.ts`, and `services/master/test/lib/`). This pack covers what internet play needs (signaling in `services/master/` and `node-datachannel` for Node peers).
 
 | Package | Version | Role |
 | --- | --- | --- |

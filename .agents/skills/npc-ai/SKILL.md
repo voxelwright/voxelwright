@@ -1,6 +1,6 @@
 ---
 name: npc-ai
-description: How Voxelwright's non-player characters perceive, decide and move (pedestrians and crowds, traffic and car following, lane changes and junctions, steering and ORCA avoidance, city-scale navigation on layered nav tiles and flow fields, sight and hearing, state trees, utility and smart objects, AI level of detail, who decides in a shared world, and where a language model belongs in a character's loop and what it costs), with the root mistakes that grow into chains of bugs and a review rubric. Load before writing, tuning or reviewing kits/open-world/street/index.ts's traffic and walkers, traffic-ai.ts, residents.ts, engine/sf-walks.mjs, engine/about.mjs, engine/rules/ (sight, stimulus, statetree, smart-objects, living-city, dispatch, memory, barks, things), engine/page/social.ts, engine/core/src/nav/, perception.rs, eqs.rs, or engine/mind.
+description: "Pedestrians, traffic, ORCA avoidance, city nav tiles, perception, state trees, and AI LOD. Load before editing street traffic, walkers, or nav."
 ---
 
 # NPC AI

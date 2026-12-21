@@ -1,6 +1,6 @@
 ---
 name: visual-effects
-description: How Voxelwright's engine makes things that flare, fly, billow and fade over its world (GPU and CPU particles, sparks and debris crumbs, puffs, smoke on a grid, explosion billows and flame tongues, rain, tyre tracks, road marks and scorch, screen effects and camera shake), as a discipline (one clock with pause, slow motion and rewind, units and gravity shared with the world, fill rate and overdraw, premultiplied blending, soft intersections, sorting, effects under TAA, HDR values and bloom, effects lighting and lit by the world, shape over time and readability, budgets and eviction, flashes and motion comfort, and effects in a shared world), with the root mistakes that grow into chains of bugs and a review rubric. Load before writing, tuning or reviewing engine/page's crumbs, puffs, smoke-grid, billows, gpu-particles, combat-tools, cleave, rewind, tracks, under, marks, cockpit, or the effects and PostFx parts of glow, grass, water and main.
+description: "GPU/CPU particles, sparks, smoke grid, explosion billows, rain, tracks, and bloom under TAA. Load before editing VFX passes."
 ---
 
 # Visual effects

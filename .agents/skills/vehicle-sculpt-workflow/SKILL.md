@@ -1,11 +1,11 @@
 ---
 name: vehicle-sculpt-workflow
-description: "Lead a barebones, deterministic 3-artist Blender car sculpt using static templated prompts (persistent exterior, high wheels, xhigh interior), Google Drive asset sync, curated per-car/shared script storage, and shipping into San Francisco, the Car Podium, and Valet. Load before launching, syncing, curating, or shipping a sculpted vehicle. Skip if you are the artist building a part."
+description: "Lead only: barebones 3-artist Blender car sculpt (persistent ext, high wheel, xhigh cabin), Drive sync, script curation, and shipping. Skip if building."
 ---
 
 # Lead a vehicle sculpt
 
-Barebones, deterministic 3-artist workflow built on [Valor](references/valor.md) (#2234). Keep this skill and all repo instructions out of the sculptors' workspace and prompts.
+Barebones, deterministic 3-artist workflow built on [Valor](references/valor.md) (#2234). Keep this skill out of sculptor prompts.
 
 Run the artists on GPT-6.3 Astra (`codex2`, `gpt-6.3-astra`). Never tell sculptors where to look or not look, never describe the car in words, and never add engineering contracts, traps, JSON handoff maps, visual reviewers, or fix passes.
 
@@ -30,9 +30,9 @@ node engine/factory/sculpt/render-prompts.mjs <run>
 
 This writes frozen prompt files and a dispatch manifest into `<run>/prompts/`, filling only reference paths, exact official measurements (or nothing), optional curated shared helpers from `tools/sculpted-cars/shared/`, and output paths. Pass `--no-dimensions` if no official figures exist.
 
-## 3. Run the three artists in clean worktrees
+## 3. Run the three artists in normal worktrees
 
-Give each artist a separate worktree on a throwaway local commit with `AGENTS.md`, `.agents/skills`, and `.claude/skills` removed (never push or merge that commit). Send each rendered `.prompt.txt` verbatim:
+Give each artist a separate normal worktree off `origin/main` (no throwaway stripped commits or isolated folders). Send each rendered `.prompt.txt` verbatim:
 
 | Stage | Part | Effort | Runs | Outputs |
 | --- | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 ---
 name: bay-sources
-description: Map, elevation, lidar and imagery sources for building the San Francisco Bay Area as cells (#373), with what each holds, how it is fetched without a key, and what its licence lets us keep and serve. Load before fetching geodata, adding a source or a reader for one, changing engine/bay, or writing a credit line.
+description: "SF Bay geodata, elevation, lidar & imagery sources, fetch rules, and licenses. Load before changing engine/bay or adding map data."
 ---
 
 # Sources for the Bay Area as cells

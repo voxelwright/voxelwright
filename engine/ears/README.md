@@ -2,7 +2,7 @@
 
 The engine's sound is judged here with nobody listening. Fixed benchmark clips are rendered from the synthesiser, measured, and scored against the range that well-made reference audio of the same kind lies in. Each fault comes out in words an ear would use ("thin: no low end", "hissy: reads as white noise"). `test/judged.mjs` turns that into a check that fails when the sound gets worse.
 
-How the sound engine works, and the judge's place in it: [guide/sound.md](../../guide/sound.md). How each measure was proven and what none of them can see: the [sound-judge skill](../../.agents/skills/sound-judge/SKILL.md).
+How the sound engine works, and the judge's place in it: [guide/sound.md](../../guide/sound.md). See [game-sound](../../.agents/skills/game-sound/SKILL.md) for the audio overview.
 
 ```mermaid
 flowchart LR

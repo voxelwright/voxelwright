@@ -1,6 +1,6 @@
 ---
 name: agentic-development
-description: "How Voxelwright runs coding agents and why: writing a brief, what context an agent gets and loses, writing a skill description that loads, verifying work instead of trusting completion, choosing a review shape (plain reviewers, a judge with facts, adversarial review), keeping a handed hypothesis from anchoring a reviewer, checking a summary against git, scaling process to risk, evaluating agents on small samples, and recording dispatches. Load before writing a brief or delegating, setting up a review or a sweep, writing or editing a skill or AGENTS.md, or changing .claude/hooks or scripts/skills.mjs."
+description: "How Voxelwright runs coding agents: briefs, context budgets, review shapes, verification. Load before delegating or editing agent process."
 ---
 
 # Agentic development
@@ -31,8 +31,7 @@ runs: observations, not rules. Arithmetic on tokens and counts is not up for deb
 Read [references/facts.md](references/facts.md) before judging anything in this area. The load-bearing ones:
 
 - **A skill did not load itself.** In #304 (one run) a fresh Opus agent with every skill linked answered a braking question
-  in `living.rs` without loading `vehicle-dynamics`. Builders get their skills named in the brief from
-  `node scripts/skills.mjs for <path>`.
+  in `living.rs` without loading `vehicle-dynamics`. Builders get their skills named in the brief explicitly (at most 2 per slice).
 - **Material handed to reviewers narrowed them.** On the former sports physics and court modules (one run per arm), plain
   reviewers returned 14 and 13 findings; those given the skill, its checklist or only its facts returned 8 to 10,
   and all three missed four rollback-client defects. The lead could not tell whether any material read up front

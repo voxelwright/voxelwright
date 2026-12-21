@@ -1,6 +1,6 @@
 ---
 name: game-hud
-description: Rules for the controls laid over a game's picture while someone plays (tool and weapon choice, prompts, auto-hiding, touch sticks and thumb keys, keeping the character clear), drawn from shipped games and platform guidelines, with the source for each. Use when placing, hiding or changing anything over Voxelwright's realm picture (engine/page/realm-ui.ts, play-hud.ts, explore.ts, input.ts) on a desk or a phone.
+description: "Controls over 3D play (tools, prompts, auto-hide, touch sticks, keeping character clear). Load before editing play-hud, realm-ui, or input."
 ---
 
 # Game HUD

@@ -187,4 +187,4 @@ ingress:
 
 Run `cloudflared tunnel run village-master` and the master with `--behind-proxy cf-connecting-ip`. A tunnel carries HTTP and WebSockets only, so `--stun-port` needs its own reachable UDP port.
 
-The master's tests and end-to-end checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md). The crates and what was verified about them are in [the master-server skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/master-server/SKILL.md).
+The master's tests and end-to-end checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md). Signaling protocol details live in [lobby-transport](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/lobby-transport/SKILL.md).

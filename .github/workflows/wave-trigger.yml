@@ -1,8 +1,8 @@
 name: Wave trigger
 
+# Paused: the run-agent launcher does not work (AGENTS.md). Manual trigger only until fixed.
 on:
-  issues:
-    types: [closed]
+  workflow_dispatch:
 
 permissions:
   issues: write
