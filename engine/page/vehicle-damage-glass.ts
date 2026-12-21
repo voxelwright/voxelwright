@@ -1525,7 +1525,7 @@ export function restoreVehicleBulletGlass(deform: DeformState, glass: BulletGlas
   const count = glass?.[1] ?? 0
   const hits = deform.bulletGlassHits
   const hub = hits?.[0]?.paneUv
-  const crack = Math.max(frontCrack, laminatedCrack(count))
+  const crack = count || hits?.length ? Math.max(frontCrack, laminatedCrack(count)) : deform.glassCrack[0]
   const sameWeb = (hits?.length ?? 0) === count && (!count || (hub?.[0] === glass?.[2] && hub?.[1] === glass?.[3]))
   if (sameWeb && (deform.shatteredPanes ?? 0) === mask && deform.glassCrack[0] === crack) return
   if (!sameWeb) {

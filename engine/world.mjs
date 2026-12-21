@@ -2184,9 +2184,7 @@ function handle(said) {
   if (at) return reply({ id, kind: core.world_kind(at[0], at[1], at[2]), ground: core.ground_at(at[0], at[2]) })
   // What was done before this process began: the edits only, with nothing thrown and nothing let fall.
   if (replay) { if (said.built) builds.replayed(said.built, replay); return void edit(replay, 'replay') }
-  // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
-  // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
-  // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
+  // Commit the merged snapshot only. Replaying the request would count a windscreen hit twice.
   if (ask.thing?.bulletGlass !== undefined) {
     const { id: ref, bulletGlass } = ask.thing
     const a = alive.get(ref)
@@ -2200,6 +2198,9 @@ function handle(said) {
     if (id !== undefined) reply({ id, done: true })
     return
   }
+  // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
+  // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
+  // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
   if (ask.director) {
     const director = readDirectorCommand(ask.director)
     if (!director) return reply({ id, error: 'Invalid director command' })

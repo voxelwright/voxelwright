@@ -760,9 +760,6 @@ export function createLivingSkin(ls: LivingShared) {
       const state = snap.bulletGlass
         ? ls.dents.ensureVehicle(dentId(thing, 0), (thing.motor.front & 3) as VehicleFront)
         : ls.dents.get(dentId(thing, 0))
-      if (state && (snap.bulletGlass || prevSnap?.bulletGlass)) {
-        restoreVehicleBulletGlass(state, snap.bulletGlass, snap.glassCrack[0])
-      }
       let healedZones = 0
       for (let z = 0; z < 4; z++) {
         if (prevSnap && snap.glassCrack[z] < prevSnap.glassCrack[z] - 1e-6) healedZones |= 1 << z
@@ -785,6 +782,7 @@ export function createLivingSkin(ls: LivingShared) {
           }
         }
         if (changed) state.revision++
+        if (snap.bulletGlass || prevSnap?.bulletGlass) restoreVehicleBulletGlass(state, snap.bulletGlass, snap.glassCrack[0])
         if (target) target.deform = state
       }
       const retainedShattered = (thing.shatteredGlass ?? 0) & ~healedZones
