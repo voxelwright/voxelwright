@@ -133,6 +133,8 @@ let checks = [
   ['far-delta', 'node', ['test/far-delta.mjs'], false],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false],
   ['stored', 'node', ['test/stored.mjs'], false, here],
+  // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
+  ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
