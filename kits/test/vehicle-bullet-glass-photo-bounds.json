@@ -123,20 +123,21 @@
     "minCollarToGlass": 3.062
   },
   "gameMeasurement": {
-    "job": "1797884940403-3585594-lqbi",
-    "commit": "ad7884bc0",
+    "job": "1797885278552-3610663-vk5b",
+    "commit": "bullet-glass-context (fixture winding fix)",
     "light": "noon Globals sun 0.80,0.74,0.64 ambient 0.19,0.28,0.50, street HuskEnv",
     "intactGlassRgb": [
-      0.4009,
-      0.365,
-      0.3274
+      0.0381,
+      0.0487,
+      0.0709
     ],
-    "collar": 0.4418,
-    "glass": 0.3699,
-    "collarToGlass": 1.19,
-    "michelson": 0.896,
+    "intactGlassAlpha": 0.392,
+    "collar": 0.5381,
+    "glass": 0.0584,
+    "collarToGlass": 9.22,
+    "michelson": 0.974,
     "glassOverCollar": {
-      "game": 0.84,
+      "game": 0.109,
       "photosOutside": [
         0.245,
         0.037,
@@ -144,6 +145,14 @@
         0.099
       ]
     },
-    "note": "Glass relative to its own scene: in the photos the pane reads 4-25% of the near-white PVB collar; in the gate the intact pane reads 84% of a full-strength collar. Intact glass is ~0.50 x the sun colour, so the pane itself returns sun-proportional light; a full-strength diffuse collar adds only ~0.07 over it. collar/glass >= 3.062 needs collar ~1.13, out of reach of the collar mask alone (vehicle-pbr-glass.ts caps the bullet scatter at 0.78 x lightIrrad). Bounds unchanged."
+    "previous": {
+      "job": "1797884940403-3585594-lqbi",
+      "glass": 0.3699,
+      "collar": 0.4418,
+      "collarToGlass": 1.19,
+      "michelson": 0.896,
+      "cause": "fixture quads were wound against their normals; the windscreen drew as its back face from outside, the shader flipped the normal, read the pane edge-on (Fresnel 0.94, alpha 0.99) and drew an opaque env mirror"
+    },
+    "note": "The light grey was the gate setup, not the game look: exported packages (valor_duelist, suv, saloon) wind every windscreen triangle with its normal, and the fixture now does too. Intact glass, seen from outside over a dark cabin (clear 0.03), reads 0.048 at the centre (alpha 0.39: env reflection 0.016 + tint 0.004 + 61% of what is behind). Glass is 11% of the collar, inside the photos 4-25%. Collar shading and the bullet-scatter cap unchanged. Bounds unchanged."
   }
 }

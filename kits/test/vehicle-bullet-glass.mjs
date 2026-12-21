@@ -95,7 +95,14 @@ function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {
   const makeQuadPrim = (verts, normal, matIndex) => {
     const pos = new Float32Array(verts.flat())
     const nrm = new Float32Array([normal, normal, normal, normal].flat())
-    const idx = new Uint16Array([0, 1, 2, 0, 2, 3])
+    // Wind each quad counter-clockwise about its normal, as exported packages do (every windscreen triangle of
+    // valor_duelist, suv and saloon agrees with its normal). Wound against it, the pane drew as its back face seen
+    // from outside: the shader flipped the normal, read it edge-on (Fresnel 0.94, alpha 0.99) and drew an opaque
+    // grey env mirror at 0.37 instead of glass (#2266).
+    const e1 = verts[1].map((v, i) => v - verts[0][i]), e2 = verts[2].map((v, i) => v - verts[0][i])
+    const g = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+    const outward = g[0] * normal[0] + g[1] * normal[1] + g[2] * normal[2] > 0
+    const idx = new Uint16Array(outward ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2])
     return {
       attributes: {
         POSITION: pushTyped(pos, 5126, 'VEC3'),
@@ -761,6 +768,17 @@ if (RUN_GPU) {
   const mp = writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), VALOR_DUELIST_MANIFEST)
   const holeRadiusPx = (0.47 / (40 * sculptedCarFit(VALOR_DUELIST_MANIFEST).fit) * cpm) / (2 * h) * GPU_SIZE
   const controlWgsl = SCULPTED_CAR_COLOR_WGSL.replace(HOLE_CALL, HOLE_OFF)
+  // `--terms`: the intact pane drawn opaque, one radiance term at a time, to see what lights it (#2266).
+  const SURF_RAD = 'let surfRad = (glassBody + glassRefl + glassLocal * 0.6 + beam) * litEnv.exposure;'
+  const RET = 'return vec4f(rad, alpha);'
+  const TERMS = process.argv.includes('--terms') ? [
+    ['term-body', 'glassBody * litEnv.exposure', 'rad'], ['term-refl', 'glassRefl * litEnv.exposure', 'rad'],
+    ['term-local', 'glassLocal * 0.6 * litEnv.exposure', 'rad'], ['term-alpha', '(glassBody + glassRefl + glassLocal * 0.6 + beam) * litEnv.exposure', 'vec3f(alpha)'],
+    ['term-outerEnv', 'outerEnv * litEnv.exposure', 'rad'], ['term-sunOuter', '(sunOuter + sunInner) * litEnv.exposure', 'rad'],
+    ['term-innerEnv', 'innerEnv * litEnv.exposure', 'rad'], ['term-lacquer', 'litEnv.lacquer * litEnv.exposure', 'rad'],
+  ] : []
+  for (const [, , out] of TERMS) assert.ok(SCULPTED_CAR_COLOR_WGSL.split(SURF_RAD).length === 2 && SCULPTED_CAR_COLOR_WGSL.split(RET).length === 2, `terms ${out}`)
+  const termWgsl = TERMS.map(([, expr, out]) => SCULPTED_CAR_COLOR_WGSL.replace(SURF_RAD, `let surfRad = ${expr};`).replace(RET, `return vec4f(${out}, 1.0);`))
 
   // Light the glass the way the street does (#2266): the march's own `colours()` fills the Globals light block for a
   // clear noon (day 1, sun 1, no weather), `g.day`/`g.low`/`g.sun`/sky gain are written as `tell()` and march.ts write
@@ -808,7 +826,7 @@ if (RUN_GPU) {
           return b
         }
         const modules = []
-        for (const code of [args.wgsl, args.controlWgsl]) {
+        for (const code of [args.wgsl, args.controlWgsl, ...args.termWgsl]) {
           const mod = device.createShaderModule({ code })
           const errs = (await mod.getCompilationInfo()).messages.filter((m) => m.type === 'error').map((m) => `L${m.lineNum}:${m.message}`)
           if (errs.length) return { error: errs.join(' | ') }
@@ -911,7 +929,7 @@ if (RUN_GPU) {
           { binding: B.CRASH_META_STORAGE, resource: { buffer: shared.meta } }, { binding: B.PREV_CRASH_GRID_TEX, resource: tex3.createView({ dimension: '3d' }) },
         ] })
         // Frames: intact, 1 hit, 3 hits, and the 1-hit pose with the bullet term switched off.
-        const frames = [[args.poses[0], 0], [args.poses[1], 0], [args.poses[2], 0], [args.poses[1], 1]]
+        const frames = [[args.poses[0], 0], [args.poses[1], 0], [args.poses[2], 0], [args.poses[1], 1], ...args.termWgsl.map((_, i) => [args.poses[0], 2 + i])]
         const rowBytes = S * 8
         const enc = device.createCommandEncoder()
         const outs = frames.map(([pose, pipeIdx]) => {
@@ -950,7 +968,7 @@ if (RUN_GPU) {
       }
     }, {
       size: GPU_SIZE, stride: SCULPTED_VERTEX_STRIDE, vertexCount: wsIdx.length,
-      wgsl: SCULPTED_CAR_COLOR_WGSL, controlWgsl,
+      wgsl: SCULPTED_CAR_COLOR_WGSL, controlWgsl, termWgsl,
       vtx: Array.from(vtx), mats: Array.from(decoded.mats), mp: Array.from(mp),
       vp: Array.from(vp), eye, sun: gpuSun, sunColour, ambient, globals: Array.from(globalsWords), env: envWords,
       poses: [p0, p1, p3].map((p) => Array.from(p.pose)),
@@ -959,7 +977,8 @@ if (RUN_GPU) {
 
     check(!report.error, `Dawn GPU compile & validation clean, both shader variants (${report.error ?? '0 errors'})`)
     if (!report.error) {
-      const [f0, f1, f3, fOff] = report.rgb
+      const [f0, f1, f3, fOff, ...fTerms] = report.rgb
+      TERMS.forEach(([name], i) => { const o = (GPU_SIZE / 2 * GPU_SIZE + GPU_SIZE / 2) * 3; console.log(`  ${name}: rgb=${[0, 1, 2].map((k) => fTerms[i][o + k].toFixed(4)).join('/')}`) })
       const lumaOf = (f) => (x, y) => { const o = (y * GPU_SIZE + x) * 3; return 0.2126 * f[o] + 0.7152 * f[o + 1] + 0.0722 * f[o + 2] }
       const mid = GPU_SIZE / 2
       const search = Math.max(4, holeRadiusPx * 3)
