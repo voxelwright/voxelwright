@@ -127,6 +127,7 @@ impl Store {
 
     /// A fallback edit is about to replay this sector from history. Keep the
     /// old image visible, but it can no longer override a fresh ancestor.
+    #[cfg(test)]
     fn invalidate_sector(&mut self, key: Key) {
         if let Some(resident) = self.active.get_mut(&key) {
             resident.edited = None;

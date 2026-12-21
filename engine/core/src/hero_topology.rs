@@ -241,17 +241,12 @@ struct Buffers {
     positions: Vec<f32>,
     indices: Vec<u32>,
     output: Topology,
-    visible: Vec<u32>,
-    views: Vec<u8>,
-    votes: Vec<f32>,
     seeds: Vec<u8>,
     parts: Vec<u8>,
     reduced: crate::hero_qem::Reduced,
     source: Option<crate::hero_surface::Surface>,
     queries: Vec<[f32; 7]>,
     matches: Vec<[f32; 5]>,
-    dims: [usize; 3],
-    scale: usize,
 }
 
 thread_local! {
@@ -265,9 +260,6 @@ pub extern "C" fn hero_topology_room(vertices: usize, triangles: usize) -> *mut 
     }
     BUFFERS.with_borrow_mut(|b| {
         b.source = None;
-        b.visible.clear();
-        b.views.clear();
-        b.votes.clear();
         b.seeds.clear();
         b.positions.resize(vertices * 3, 0.0);
         b.indices.resize(triangles * 3, 0);
@@ -299,117 +291,6 @@ pub extern "C" fn hero_topology_summary() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_topology_membership() -> *const u32 {
     BUFFERS.with_borrow(|b| b.output.membership.as_ptr())
-}
-
-/// Build visibility from a selected set of triangles, in the shared bake pose.
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_visibility(w: usize, h: usize, d: usize, scale: usize) -> usize {
-    if [w, h, d].iter().any(|&n| !(1..=512).contains(&n)) || !(1..=8).contains(&scale) {
-        return 0;
-    }
-    let dims = [w, h, d];
-    let (_, _, pixels) = crate::bake::view_layout(dims, scale);
-    if pixels > 8_388_608 {
-        return 0;
-    }
-    BUFFERS.with_borrow_mut(|b| {
-        let (points, _) = b.positions.as_chunks::<3>();
-        let (faces, _) = b.indices.as_chunks::<3>();
-        let Some(visible) = crate::bake::rasterize_view_ids(points, faces, dims, scale) else {
-            return 0;
-        };
-        b.visible = visible;
-        b.dims = dims;
-        b.scale = scale;
-        b.views.clear();
-        b.views.resize(pixels, u8::MAX);
-        pixels
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_visibility_ptr() -> *const u32 {
-    BUFFERS.with_borrow(|b| b.visible.as_ptr())
-}
-
-/// Concatenated masks in right, left, top, front, rear order. Unknown pixels
-/// use 255, allowing projection coverage and seed coverage to differ.
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_masks_ptr() -> *mut u8 {
-    BUFFERS.with_borrow_mut(|b| b.views.as_mut_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mask_votes() -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let Buffers {
-            positions,
-            indices,
-            visible,
-            views,
-            votes,
-            dims,
-            scale,
-            ..
-        } = b;
-        let (points, _) = positions.as_chunks::<3>();
-        let (faces, _) = indices.as_chunks::<3>();
-        let (sizes, offsets, pixels) = crate::bake::view_layout(*dims, *scale);
-        if pixels == 0
-            || visible.len() != pixels
-            || views.len() != pixels
-            || indices.iter().any(|&i| i as usize >= points.len())
-            || visible
-                .iter()
-                .any(|&i| i != u32::MAX && i as usize >= faces.len())
-        {
-            return 0;
-        }
-        const LAYERS: usize = 7;
-        let normals: Vec<_> = faces
-            .iter()
-            .map(|&[a, b, c]| {
-                let [p, q, r] = [points[a as usize], points[b as usize], points[c as usize]];
-                let n = v_cross(v_sub(q, p), v_sub(r, p));
-                let norm = v_dot(n, n).sqrt();
-                n.map(|component| if norm > 0.0 { component / norm } else { 0.0 })
-            })
-            .collect();
-        votes.clear();
-        votes.resize(faces.len() * LAYERS, 0.0);
-        let pixel_area = 1.0 / (*scale * *scale) as f32;
-        // Resolve the vertical views before adding the top projection.
-        for v in [0, 1, 3, 4, 2] {
-            let (w, h) = sizes[v];
-            let [axis, reverse] = [[2, 0], [2, 1], [1, 0], [0, 0], [0, 1]][v];
-            let direction = if reverse == 1 { -1.0 } else { 1.0 };
-            let range = offsets[v]..offsets[v] + w * h;
-            for (&face, &layer) in visible[range.clone()].iter().zip(&views[range]) {
-                if face != u32::MAX && usize::from(layer) < LAYERS && layer != 5 {
-                    let id = face as usize;
-                    let row = &mut votes[id * LAYERS..(id + 1) * LAYERS];
-                    // A top silhouette can project bumper optics onto paint.
-                    // Keep direct paint evidence when no vertical view sees a lamp.
-                    if axis == 1 && layer == 4 && row[0] > 0.0 && row[4] == 0.0 {
-                        continue;
-                    }
-                    let cosine = (direction * normals[id][axis]).max(0.0);
-                    let grazing = if axis == 1 && matches!(layer, 2 | 4) {
-                        cosine
-                    } else {
-                        1.0
-                    };
-                    row[usize::from(layer)] += pixel_area * cosine * grazing;
-                }
-            }
-        }
-        votes.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mask_votes_ptr() -> *const f32 {
-    BUFFERS.with_borrow(|b| b.votes.as_ptr())
 }
 
 #[unsafe(no_mangle)]
