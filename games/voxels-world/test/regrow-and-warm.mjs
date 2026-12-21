@@ -93,7 +93,8 @@ try {
   // ── 3. Views ──
   console.log('3. every view of a core\'s memory goes through wasmView')
   const mainSubs = readdirSync(new URL('main/', game)).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)
-  for (const name of ['mover.ts', 'worker.ts', 'main.ts', ...mainSubs, 'bay.ts', 'fine-core.ts']) {
+  const baySubs = readdirSync(new URL('bay/', page)).filter((f) => f.endsWith('.ts')).sort().map((f) => `bay/${f}`)
+  for (const name of ['mover.ts', 'worker.ts', 'main.ts', ...mainSubs, 'bay.ts', ...baySubs, 'fine-core.ts']) {
     const raw = source(name).match(/new \w+Array\([^)]*memory\.buffer,/g) ?? []
     check(raw.length === 0, `${name}: no raw view at a signed offset (${raw.length}${raw.length ? `: ${raw[0]}` : ''})`)
   }
