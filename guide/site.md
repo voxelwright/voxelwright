@@ -28,6 +28,7 @@ cd services/site
 npm ci
 npm run new "Title"     # posts/<slug>/index.md with front matter and draft: true
 npm run dev             # drafts included, watched, served on port 4321 with live reload
+npm run edit            # Node dev server + local WYSIWYG drafts editor at /blog/drafts/
 npm run build           # the production build into dist/, drafts left out
 npm test                # the unit tests in test/
 npm run check           # builds production and a drafts-included copy, checks both, runs the tests
@@ -65,7 +66,7 @@ With `base: "/"` the site owns its whole origin instead. Then `/` is the standal
 
 ## Posts and embeds
 
-A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts appear only in the dev build.
+A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts never appear in the public static build; edit them locally at `http://localhost:4321/blog/drafts/` (`npm --prefix services/site run edit`) or live at `https://zahynailo.dev/blog/drafts/` behind Cloudflare Zero Trust Access, then click **Post** to flip `draft: false` and deploy `zahynailo.dev`.
 
 Posts may use four custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
 

@@ -11,12 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Deploy target (production = voxels.world + zahynailo.dev + release notes; dev = dev.voxels.world)'
+        description: 'Deploy target (production = voxels.world + zahynailo.dev + release notes; site = zahynailo.dev only; dev = dev.voxels.world)'
         required: true
         default: production
         type: choice
         options:
           - production
+          - site
           - dev
       notes:
         description: 'Optional curated overview notes prepended to the GitHub Release (production only)'
@@ -35,7 +36,7 @@ env:
   BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
 
 concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'dev' }}
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'dev' }}
   cancel-in-progress: false
 
 jobs:
@@ -47,7 +48,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'staging' }}
+    environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'staging' }}
     steps:
       # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -192,6 +193,8 @@ jobs:
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
             node assemble.mjs --dev --carry-from https://dev.voxels.world
+          elif [[ "$TARGET" == site ]]; then
+            node assemble.mjs --site-only
           else
             node assemble.mjs --carry-from https://voxels.world
             node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
@@ -216,7 +219,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      inputs.target != 'dev'
+      (inputs.target || 'production') == 'production'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from deploy/ after assembling target folders. Actions supplies the commit and summary file.
-# Usage: bash publish.sh [dev | production]
+# Usage: bash publish.sh [dev | site | production]
 set -euo pipefail
 target=${1:-production}
 if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
@@ -115,6 +115,11 @@ publish() (
     done
     echo "$origin/api/feedback ${status:-000} (an empty report; want 400 or 429)"
     [[ "$status" == 400 || "$status" == 429 ]]
+  else
+    # Verify owner-only blog editor fails closed without Cloudflare Access (401/403 from Worker, or 302 from Access).
+    status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$origin/blog/api/posts" || true)
+    echo "$origin/blog/api/posts ${status:-000} (unauthenticated; want 302, 401 or 403)"
+    [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 )
@@ -125,6 +130,10 @@ case "$target" in
     # Pending feedback-database migrations first: the new Worker may read what they add (migrate.mjs).
     node migrate.mjs dev
     publish voxelwright-dev world-dev https://dev.voxels.world dist-world-dev 2>&1 | sed -u 's/^/[voxelwright-dev] /'
+    ;;
+  site)
+    echo "Deploying zahynailo.dev only (zahynailo Worker + static site/blog); rolls back if its live check fails." >> "$GITHUB_STEP_SUMMARY"
+    publish zahynailo "" https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /'
     ;;
   production|prod)
     # The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
@@ -139,7 +148,7 @@ case "$target" in
     exit $rc
     ;;
   *)
-    echo "Unknown deploy target '$target' (expected 'dev' or 'production')." >&2
+    echo "Unknown deploy target '$target' (expected 'dev', 'site', or 'production')." >&2
     exit 2
     ;;
 esac

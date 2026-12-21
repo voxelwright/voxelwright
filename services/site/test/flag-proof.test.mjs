@@ -34,7 +34,7 @@ before(() => {
   git(repo, "branch", "-f", "base");
   // This fixture is a standalone site. Its installed dependencies must live inside
   // node_modules, including the kit that npm links to a sibling in the monorepo.
-  const installed = path.join(ROOT, "node_modules"), deps = path.join(repo, "node_modules");
+  const installed = fs.realpathSync(path.join(ROOT, "node_modules")), deps = path.join(repo, "node_modules");
   const kit = path.join(installed, "voxelmorphism");
   fs.cpSync(installed, deps, { recursive: true, verbatimSymlinks: true, filter: (file) => file !== kit });
   const [packed] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", repo], {

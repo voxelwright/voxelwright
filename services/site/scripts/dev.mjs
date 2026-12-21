@@ -55,8 +55,9 @@ for (const target of WATCH) {
 let child;
 const useNode = process.argv.includes("--node") || !(await startCf());
 if (useNode) {
-  await startServer({ root: path.join(ROOT, DEV_DIR), port: PORT });
+  await startServer({ root: path.join(ROOT, DEV_DIR), port: PORT, postsDir: path.join(ROOT, "posts") });
   console.log(`Serving .dev/ with the Node fallback (negotiation mimicked) at http://localhost:${PORT}${BASE}`);
+  console.log(`WYSIWYG blog drafts editor at http://localhost:${PORT}/blog/drafts/`);
 }
 
 async function startCf() {
