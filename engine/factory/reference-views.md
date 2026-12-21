@@ -11,7 +11,7 @@ Start with the [private workbook](sculpt/refs.md) and [sculpt tools](sculpt/READ
 
 ## Start with the views the artist needs
 
-Reuse a cleared front, rear and two-profile sheet when legible. Otherwise request one sheet at 2K or better, with a common scale, neutral backdrop and straight wheels. Check actual pixels. Aim for at least 2048 px across the sheet and 500 px across each end view. If a crop hides a feature, request just that view. Check hub spacing against the measured wheelbase as described below.
+Reuse a cleared front, rear and two-profile sheet when legible. Otherwise request one sheet at 2K or better, with a common scale, neutral backdrop and straight wheels. Check actual pixels. Aim for at least 2048 px across the sheet and 500 px across each end view. If a crop hides a feature, request just that view. Check hub spacing against the published wheelbase as described below.
 
 The workbook reads this table for new layouts. Use the exact input order. Review W01, E01, E02 and I01 first. Adapt the private prompts and checks to the chosen trim, including seat and pedal counts, side-specific design, spoke count and cabin materials. Keep the geometry studies and brakes free of lettering and logos. Use opaque glass in exterior views to avoid introducing a second cabin design.
 
@@ -160,4 +160,4 @@ Save the row ID, exact prompt, ordered input hashes, model, settings, returned s
 
 The initial Valor trial tested seven of the 60 shots. The short W01 prompt preserved five spoke pairs and five lugs on two independent requests, but changed the spoke roots. Use one approved face for W02 and all installed views. The short B03 prompt spelled DUELIST correctly once. Adding “automatic, two pedals” to I01 resolved an extra pedal in the returned image. These are candidate prompts. Validate repeatability on further cars before claiming a minimum.
 
-For each side view, divide the distance between hub centers by the bumper span in pixels. Compare with the measured wheelbase divided by length. Both trial profiles gave about 62% against 2,951 / 5,018 ≈ 58.8%, even with the ratio in the second prompt. Keep the shorter wording. Flag inconsistent views for styling use only (investigate drift over one percentage point) and give the sculptor measured axle locations. Never fit the body to an inconsistent profile.
+For each side view, divide the distance between hub centers by the bumper span in pixels. Compare with the published wheelbase divided by length. Both trial profiles gave about 62% against 2,951 / 5,018 ≈ 58.8%, even with the ratio in the second prompt. Keep the shorter wording. Investigate drift over one percentage point and correct or regenerate the view where you can. Give the sculptor the published axle locations. Never fit the body to an inconsistent profile.

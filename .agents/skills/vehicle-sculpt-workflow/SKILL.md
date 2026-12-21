@@ -27,9 +27,10 @@ Have the reference team follow
   before making the views that depend on it.
 - Resolve contradictions between views. Choose one trim, exhaust shape, spoke
   count and badge order, and write down each choice.
-- Settle every disagreement between the sheet and the dimensions file in the
-  workbook's [conflict list](../../../engine/factory/sculpt/refs.md#settle-sheet-vs-dimensions-conflicts).
-  Don't launch a sculptor while handoff refuses the pack.
+- Where the sheet disagrees with the published figures, correct the sheet and
+  record it in the workbook's [conflict list](../../../engine/factory/sculpt/refs.md#settle-sheet-vs-dimensions-conflicts).
+  Never tell an artist that numbers override a picture or that part of a picture
+  is styling only. Don't launch a sculptor while handoff refuses the pack.
 - Hold every car to one quality bar. Save cost with shared tools and reused
   parts, such as the wheel library, never with a lower visual tier.
 - Compare the visible rim flange diameter to the tire diameter in the wheel
@@ -39,11 +40,15 @@ Have the reference team follow
 - Supply the emblem and the make and model lettering as artwork files.
 - Use plain paint. Liveries are added in the game. Leave brakes unbadged so they
   can be reused.
-- Write one dimensions file that every artist reads. Give the axes and units, body
-  bounds, axle positions, hub centres, tire and rim sizes, wheel offset, steering
-  and suspension range, door hinges and seat positions. Mark each value as measured,
-  designed, inferred or unknown. Settle every unknown the parts share, or name the
-  artist who will design and record it.
+- Write one dimensions file that every artist reads. It holds the axes and units
+  and the maker's published figures, each with its source: overall length, width
+  and height, kerb weight, and the wheelbase, track and tire size where published.
+  Hub centres follow from those. Give no other number (owner, December 20, 2026):
+  nothing measured from the old in-game car and no design target. Caliber Hawk,
+  Marconi 3 and Marconi Polygon were built to the old game car's envelope,
+  against their own reference sheets.
+  What isn't published comes from the references, and the artist who settles it
+  records it.
 - Copy the approved references, artwork and dimensions into `<run>/refs/`. Leave out
   superseded images, so each view has one current file.
 
@@ -66,17 +71,51 @@ the checks their brief names before handoff, and you rerun the
 
 | Step | Starts | Hands over |
 | --- | --- | --- |
-| Exterior | First | An early draft shell, then the finished shell, cabin-fit map, inner glass edges and door hinges |
-| Wheels, tires and brakes | With the exterior | Four placed corners and a reusable wheel for each size, with rolling and fixed parts separate |
-| Cabin and merge | After the exterior passes Gate 1 | The cabin alone and the complete car |
+| Exterior shape | First | A static shell that looks like the car |
+| Wheels, tires and brakes | With the exterior shape | Four placed corners and a reusable wheel for each size, with rolling and fixed parts separate |
+| Exterior fit-out | After the shape passes [its look](#the-shape-look) | The same shell with named parts, opening doors, hinges, cabin-fit map and inner glass edges |
+| Cabin and merge | After the fitted-out exterior passes Gate 1 | The cabin alone and the complete car |
 
-Start with the exact dimensions, so the wheels can be built in parallel. Have the
-wheel artist try the draft shell early. Check the draft profile and reflection
-strips across panel joins before detailing the lamps. Share the inspection
-cameras, lighting and exposure. The cabin artist treats the finished body
-and wheels as read-only. Send a fault to a
+The exterior is two sessions because one could not do both. Valor's artist got
+the owner's short prompt and built a static shell. Later exterior briefs also
+asked for doors, sweeps, sidecar files, named parts and numeric checks. Those
+runs spent the same time and looked at as many pictures, but their notes are
+about sweeps and probes and none compares the body with the references. Send
+the [shape brief](references/briefs.md#exterior-shape) exactly as it is written.
+The [fit-out](references/briefs.md#exterior-fit-out) is the old door, name and
+sidecar text moved to a second session, and has not yet run in this form.
+
+Start with the published dimensions, so the wheels can be built in parallel.
+Share the inspection cameras, lighting and exposure. The cabin artist treats the
+finished body and wheels as read-only. Send a fit or delivery fault to a
 [fresh repair session](#repair-in-a-fresh-session) for the part that owns it, then
 repeat the checks on everything fitted to it.
+
+### The shape look
+
+Before anything is fitted to the shell, render it from the cameras of the main
+reference views and have someone who built none of it list the faults at full
+size beside the references. Shape, proportions and lamps must read as the car.
+
+A shell that fails is not patched (owner, December 20, 2026). Build it again
+from scratch in a new session on the same brief, at a higher effort if the first
+was below persistent, and compare the two blind. After two failed builds, stop
+and check the reference pack and the figures before a third.
+
+One blind comparison stands behind this, on Jäger T-Pose at xhigh with the same
+references and figures, scored for likeness by a reviewer who built none of it.
+These are single runs.
+
+| Exterior | Artist time | Likeness |
+| --- | ---: | ---: |
+| First pass on the loaded brief | 23 min | 4/10 |
+| The same after a patch of 25 listed fixes | 42 min | 6/10 |
+| Fresh build on the shape brief | 24 min | 7/10 |
+
+The patch fixed the details on its list. It could not reach the faults in the
+body itself: the glasshouse, the rear haunch and the rear screen. The fresh
+build had those right and had rippled panels instead, which the first pass's
+fairness check had prevented. That check now runs in the fit-out.
 
 Choose each artist's effort on purpose, the exterior and cabin above all, and
 record it with the elapsed time, tokens and cost. The evidence is single runs.
@@ -97,10 +136,13 @@ master. Freeze fresh hashes and remove duplicate export adjustments before
 rebuilding. On Caliber Hawk the master gained window seals and a fitted
 selector boot that earlier exports had added separately.
 
-- **Exterior, before the cabin starts.** Compare fitted cameras with the references.
+- **Exterior shape.** Compare fitted cameras with the references.
   Overlay the side profile and sample heights between the landmarks. Look along
   the fenders with reflection strips. Check that lenses and intakes have the depth
-  the references show. Inspect the empty cabin and the underside. Check tire clearance
+  the references show. Then hold [the shape look](#the-shape-look).
+- **Exterior fit-out, before the cabin starts.** Render the frozen shell and the
+  fitted-out one from the same cameras and confirm the outside did not change.
+  Inspect the empty cabin and the underside. Check tire clearance
   across the full steering and suspension travel together. Bound the motion
   between samples. Marconi's tightest front clearance came at full compression
   near −31.7°, short of steering lock. Repeat on the finished
@@ -129,8 +171,10 @@ references, before any score.
 
 ### Gate 1, before the cabin or any LOD
 
-Run these yourself on the frozen exterior and wheels. Both must pass before the
-cabin starts, along with the door and tire sweeps above.
+Run these yourself on the fitted-out exterior and wheels. Both must pass before the
+cabin starts, along with the door and tire sweeps above. Neither measures
+likeness: a flat slab of a bonnet scores a perfect fairness. Likeness is settled
+earlier, at [the shape look](#the-shape-look).
 
 1. **[Fairness](../../../engine/factory/sculpt/fairness.md).** Numeric ripple
    across the painted panels, as a `fairness` check in an `inspect.mjs` plan.
@@ -151,6 +195,8 @@ values, using the names the briefs give the artists.
 
 ### Repair in a fresh session
 
+This is for fit and delivery faults: a collision, a missing name, a failed
+check. A shape fault means [a new build](#the-shape-look).
 Don't resume a build session to fix a gate or review fault. Resuming sessions of
 150k tokens replayed mostly cached context (53–74%) and cost $8.8–9.7 a repair
 turn, doubling the exterior and cabin cost. Launch the
@@ -161,7 +207,8 @@ fault list, the kept rebuild scripts and the frozen master.
 
 A car gets one cold visual review at each of these points.
 
-1. The exterior in San Francisco at Gate 1, before the cabin.
+1. The exterior shell at [the shape look](#the-shape-look), then its frames in
+   San Francisco at Gate 1, before the cabin.
 2. The assembled master, before the levels of detail.
 3. The finished car in the game.
 

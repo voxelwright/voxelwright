@@ -12,7 +12,7 @@ Choose `two-seat`, `2+2` or `four-door`. The workbook copies the matching rows f
 
 ## Fill in book.json
 
-Use the checklist's **Before generating** review. Set the in-game identity, short artist requirements and dimensions, for example `[{"name":"wheelbase","mm":2849.75,"basis":"measured"}]`. Use measured, inferred or designed. Put angles, unknowns, the side-specific trim list and styling-only warnings in requirements. Record which source governs each feature.
+Use the checklist's **Before generating** review. Set the in-game identity, short artist requirements and dimensions, for example `[{"name":"length","mm":4600,"basis":"published","source":"<where the maker publishes it>"}]`. Give only the maker's published figures: overall length, width and height, kerb weight, and the wheelbase, track and tire size where published. Handoff refuses any other basis and any figure without a source, so nothing measured from the old in-game car and no design target reaches an artist. The source stays private. Leave out what isn't published and let the references govern it. Put angles, unknowns and the side-specific trim list in requirements. Record which source governs each feature.
 
 For Sheet and every additional source (Mark and Grain in the original example), enter pack-relative filenames and lowercase SHA-256 digests from `sha256sum`. Record the original URL or grant in origin, creator, licence, evidence, date and obligations (explicitly “none” if applicable). Set each permitted use to true only after review. Set decision to cleared only when all four are confirmed. Keep rejected candidates under separate IDs with decision rejected and a reason. An unknown decision blocks planning. The tool checks records, file hashes and dimensions from image headers. People verify rights, privacy and the decoded image.
 
@@ -53,7 +53,7 @@ The latest approval remains selected across rejected retries. To withdraw it cha
 
 ## Settle sheet-vs-dimensions conflicts
 
-A contradiction between the sheet and `dimensions.md` that reaches the sculpt is built into the exterior, then again into the cabin and every level of detail. Before handoff, compare the sheet and approved views with the dimensions in these places.
+A contradiction between the sheet and `dimensions.md` that reaches the sculpt is built into the exterior, then again into the cabin and every level of detail. The dimensions are published figures, so a disagreement over size means the sheet has drifted: correct or regenerate it, and record what you did. Before handoff, compare the sheet and approved views with the dimensions in these places.
 
 | Topic | Compare |
 | --- | --- |
@@ -69,17 +69,17 @@ Record each disagreement in `conflicts` in book.json. A new workbook starts with
 ```json
 "conflicts": [
   {
-    "topic": "arch-gap",
-    "sheet": "About 86 mm over the front wheel",
-    "dimensions": "55 mm",
+    "topic": "wheelbase",
+    "sheet": "Hubs 2.95 m apart at the sheet's scale",
+    "dimensions": "2850 mm",
     "authority": "dimensions",
-    "decision": "55 mm static gap front and rear",
-    "notes": "The sheet is styling only at the arches"
+    "decision": "Sheet regenerated with hubs 2.85 m apart",
+    "notes": "The first sheet stretched the cabin"
   }
 ]
 ```
 
-`sheet` and `dimensions` hold the two readings. To resolve an entry, set `authority` to the source that governs (`dimensions`, `sheet`, `view` for an approved study, or `owner`), and write the `decision` and `notes`. When anything but `dimensions` governs a measured value, correct the dimensions in book.json and `dimensions.md` to match.
+`sheet` and `dimensions` hold the two readings. To resolve an entry, set `authority` to the source that governs (`dimensions`, `sheet`, `view` for an approved study, or `owner`), and write the `decision` and `notes`. When `dimensions` governs, fix the sheet. Never tell the artist to ignore part of a picture. When anything else governs, the figure was wrong or unpublished: remove or correct it in book.json and `dimensions.md`.
 
 Handoff fails without writing anything while the list is missing, a topic is unknown or any entry lacks one of these fields. brief.json carries each `topic`, `authority` and `decision` to the artist, so keep private names and links out of `decision`. The readings and notes stay private. The gate only reads what was recorded. An empty list says you compared every row above and found no conflict.
 

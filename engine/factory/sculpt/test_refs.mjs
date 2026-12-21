@@ -33,7 +33,7 @@ test('private workbook to selected studies', t => {
   assert.throws(plan, /clearance/)
   edit(book => {
     book.requirements = 'Left cap'
-    book.dimensions = [{ name: 'wheelbase', mm: 2900, basis: 'measured', private: 'SECRET' }]
+    book.dimensions = [{ name: 'wheelbase', mm: 2900, basis: 'published', source: 'SECRET', private: 'SECRET' }]
     book.sources.Face = { file: 'face.png' }
     book.views.W01.photo = 'Face'
     for (const source of Object.values(book.sources)) Object.assign(source, {
@@ -112,7 +112,7 @@ for (const [layout, count] of [['two-seat', 10], ['2+2', 11], ['four-door', 12]]
     edit(b => {
       b.identity = 'Test car'
       b.requirements = 'Use the separate badge and model artwork'
-      b.dimensions = [{ name: 'length', mm: 4500, basis: 'designed' }]
+      b.dimensions = [{ name: 'length', mm: 4500, basis: 'published', source: 'fixture' }]
       Object.assign(b.sources.Sheet, { decision: 'cleared', origin: 'private', creator: 'fixture',
         licence: 'test', evidence: 'private', date: '2026-12-20', obligations: 'test credit',
         uses: { copy: true, provider: true, commercial: true, transform: true }, sha256: fixture('sheet.png') })
@@ -160,7 +160,7 @@ test('handoff fails until every recorded sheet-vs-dimensions conflict is resolve
   edit(b => {
     b.identity = 'Test car'
     b.requirements = 'Plain paint'
-    b.dimensions = [{ name: 'body width', mm: 1900, basis: 'designed' }]
+    b.dimensions = [{ name: 'body width', mm: 1900, basis: 'published', source: 'fixture' }]
     Object.assign(b.sources.Sheet, { decision: 'cleared', origin: 'private', creator: 'fixture',
       licence: 'test', evidence: 'private', date: '2026-12-20', obligations: 'none',
       uses: { copy: true, provider: true, commercial: true, transform: true }, sha256: fixture('sheet.png') })
@@ -169,6 +169,15 @@ test('handoff fails until every recorded sheet-vs-dimensions conflict is resolve
   run('record', root, 'W01', row('W01').key, 'approved', 'wheel.png', fixture('wheel.png'), '1x1', 'fixture')
   const dest = join(root, 'artist')
   const deliver = () => run('handoff', root, dest, 'W01')
+  // #2229: numbers taken from the old in-game car, or designed for it, never reach an artist.
+  const width = { name: 'body width', mm: 1900 }
+  for (const bad of [{ basis: 'measured' }, { basis: 'designed' }, { basis: 'inferred' },
+    { basis: 'published' }, { basis: 'published', source: ' ' }, { basis: 'measured', source: 'game car' }]) {
+    edit(b => { b.dimensions = [{ ...width, ...bad }] })
+    assert.throws(deliver, /published/)
+    assert.ok(!existsSync(dest))
+  }
+  edit(b => { b.dimensions = [{ ...width, basis: 'published', source: 'fixture' }] })
   const refuses = (conflicts, message) => {
     edit(b => { b.conflicts = conflicts })
     assert.throws(deliver, message)

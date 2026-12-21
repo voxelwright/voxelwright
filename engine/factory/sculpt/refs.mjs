@@ -246,8 +246,11 @@ export function run(command, root, ...args) {
   const [destination, ...ids] = args
   const { identity, dimensions, requirements } = book
   check(filled(requirements) && Array.isArray(dimensions) && dimensions.length &&
-    dimensions.every(d => filled(d.name) && Number.isFinite(d.mm) &&
-      ['measured', 'inferred', 'designed'].includes(d.basis)), 'Missing requirements or dimensions')
+    dimensions.every(d => filled(d.name) && Number.isFinite(d.mm)), 'Missing requirements or dimensions')
+  // Only the maker's published figures reach an artist (#2229). Numbers measured from
+  // the old in-game car or designed for it overrode the reference sheets on five cars.
+  for (const d of dimensions) check(d.basis === 'published' && filled(d.source),
+    'Dimension "' + d.name + '" needs basis "published" and a source. Remove it and let the references govern')
   const conflicts = settled(book.conflicts)
   const studies = ids.map(id => {
     const output = list.find(row => row.id === id)?.output
