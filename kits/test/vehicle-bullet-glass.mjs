@@ -13,15 +13,15 @@
 //        after hit 1, grows monotonically with hits 2..4, packs hub/count into `SculptedPose.dash.yzw`,
 //        and clears cleanly on repair.
 //      - Shooting a body panel below the beltline does NOT trigger glass shatter/cracking.
-//   3. Verifies WGSL single-exit `vehicleDamageGlassBulletHole`, zero `discard`, zero reserved-word
-//      misuse, `decals.ts` bare-metal ring on `metalSlag`, and CPU-mirror laminated hole contrast
-//      against real-photo laminated glass bullet-impact bounds.
+//   3. Verifies WGSL single-exit `vehicleDamageGlassBulletHole`, zero `discard`, one shared damage evaluation per
+//      fragment, `decals.ts` bare-metal ring on `metalSlag`, and that the photo bounds follow from their samples.
 //
 // Real Dawn WebGPU mode (`node engine/heavy.mjs submit gpu -- node kits/test/vehicle-bullet-glass.mjs --gpu`):
 //   Compiles `SCULPTED_CAR_COLOR_WGSL` on Dawn and executes `vs_sculpted` + `fs_sculpted_glass` over
 //   intact, 1-hit laminated bullet-hole, and 3-hit laminated bullet-hole windshields, asserting
 //   real-photo-derived Michelson & collar-to-glass contrast bounds and monotonic web growth.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createCombatTools } from '../combat/combat-tools.ts'
 import { VehicleDeformation } from '../../engine/page/crash-field.ts'
 import { DECAL_WGSL } from '../../engine/page/decals.ts'
@@ -62,21 +62,12 @@ const drawnGlassIndices = (dec, glassEval, extra = {}) => {
 }
 const RUN_GPU = process.argv.includes('--gpu')
 
-const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
-const mix = (a, b, t) => a + (b - a) * t
-const smoothstep = (e0, e1, x) => {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
-}
-
-// Real-photo-derived contrast floor for a bullet entry hole in laminated automotive safety glass:
-// Reference physical measurement (typical 5.56/9mm impact on tinted laminated windscreen in daylight):
-//   - Dark punched entry bore interior: reflectance ~1-3% (linear L_core ~ 0.01-0.03)
-//   - Pulverized white laminated PVB collar directly around the bore: reflectance ~50-85% (linear L_collar ~ 0.45-0.85)
-//   - Surrounding intact solar-tinted windscreen glass: reflectance ~6-16% (linear L_glass ~ 0.06-0.16)
-//   => Michelson contrast (L_collar - L_core) / (L_collar + L_core) >= 0.60, and L_collar / L_glass >= 2.2.
-const PHOTO_MIN_HOLE_COLLAR_MICHELSON = 0.60
-const PHOTO_MIN_COLLAR_TO_GLASS_RATIO = 2.2
+// Bullet-hole contrast bounds measured on openly licensed photos of a shot laminated windscreen (#2266): see
+// `vehicle-bullet-glass-photo-bounds.json` (sources, hole positions, measured values) and `bullet-hole-measure.mjs`
+// (the one measuring function, run on the photos and on rendered pixels alike).
+const PHOTO = JSON.parse(readFileSync(new URL('./vehicle-bullet-glass-photo-bounds.json', import.meta.url), 'utf8'))
+const PHOTO_MIN_HOLE_COLLAR_MICHELSON = PHOTO.bounds.minMichelson
+const PHOTO_MIN_COLLAR_TO_GLASS_RATIO = PHOTO.bounds.minCollarToGlass
 
 function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {}) {
   const chunks = []
@@ -656,35 +647,19 @@ await review('separated windscreen hits keep the first hub, past the record cap 
   assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('vehicleDamageGlassBulletHole('), 'COLOR shader composes vehicleDamageGlassBulletHole')
   assert.ok(DECAL_WGSL.includes('bareMetalRing') && DECAL_WGSL.includes('bareSteel'), 'decals.ts metalSlag includes bare-metal steel ring around dark bore')
 
-  const evalHoleLuma = (dist, hitCount) => {
-    const aaWidth = 0.05
-    const holeCore = 1 - smoothstep(0.36, 0.58 + aaWidth, dist)
-    const rimOuter = 1.35 + clamp(hitCount - 1, 0, 5) * 0.18
-    const holeRim = smoothstep(0.34, 0.56, dist) * (1 - smoothstep(rimOuter * 0.62, rimOuter + aaWidth, dist))
-    const growth = clamp((hitCount - 1) * 0.28, 0, 1)
-    const reach = mix(6.5, 20.0, growth)
-    const radialEnv = (1 - smoothstep(reach * 0.48, reach, dist)) * smoothstep(0.42, 0.72, dist)
-    const holeFrost = clamp(holeRim * 0.94 + radialEnv * 0.55 * 0.86, 0, 1)
-    const glassLuma = 0.08 * (1 - holeCore * 0.92)
-    const boreLuma = 0.008
-    const frostLuma = 0.92 * holeFrost * 1.15 * (1 - holeCore * 0.96)
-    return {
-      luma: mix(glassLuma, boreLuma, holeCore) + frostLuma,
-      holeCore,
-      holeRim,
-      reach,
-    }
-  }
-  const coreSample = evalHoleLuma(0.0, 1)
-  const collarSample = evalHoleLuma(0.75, 1)
-  const intactSample = evalHoleLuma(14.0, 1)
-  const michelson = (collarSample.luma - coreSample.luma) / (collarSample.luma + coreSample.luma)
-  const collarRatio = collarSample.luma / intactSample.luma
-  assert.ok(coreSample.luma < intactSample.luma * 0.35, `dark bullet core reads darker than intact glass (${coreSample.luma.toFixed(4)} < ${(intactSample.luma * 0.35).toFixed(4)})`)
-  assert.ok(michelson >= PHOTO_MIN_HOLE_COLLAR_MICHELSON, `hole-to-collar Michelson contrast >= ${PHOTO_MIN_HOLE_COLLAR_MICHELSON} (got ${michelson.toFixed(3)})`)
-  assert.ok(collarRatio >= PHOTO_MIN_COLLAR_TO_GLASS_RATIO, `collar-to-glass luminance ratio >= ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO} (got ${collarRatio.toFixed(2)})`)
-  assert.ok(evalHoleLuma(0.75, 3).reach > evalHoleLuma(0.75, 1).reach * 1.8, 'crack web reach grows strictly from 1 hit to 3 hits')
-  ok(`WGSL single-exit bullet hole & real-photo contrast bounds (Michelson=${michelson.toFixed(3)}, collar/glass=${collarRatio.toFixed(2)})`)
+  // The damage helpers run once per fragment and their result is shared (declaration + one call each).
+  assert.equal(SCULPTED_CAR_COLOR_WGSL.split('vehicleDamageGlassBulletHole(').length - 1, 2, 'COLOR shader calls vehicleDamageGlassBulletHole once')
+  assert.equal(SCULPTED_CAR_COLOR_WGSL.split('vehicleDamageGlassCrack(').length - 1, 2, 'COLOR shader calls vehicleDamageGlassCrack once')
+
+  // The bounds in the JSON follow from its recorded samples: smallest outside-view value x margin.
+  const outside = PHOTO.photos.filter((p) => p.view === 'outside').flatMap((p) => p.holes.map((h) => h.measured))
+  assert.ok(outside.length >= 3 && outside.every((m) => m && m.radius >= 5), `at least 3 measured outside-view holes, each >= 5 px in radius (got ${outside.length})`)
+  for (const p of PHOTO.photos) assert.ok(/^https:\/\/commons\.wikimedia\.org\//.test(p.url) && p.license && p.author, `photo ${p.file} credits its source, author and licence`)
+  const minM = Math.min(...outside.map((m) => m.michelson))
+  const minR = Math.min(...outside.map((m) => m.collarToGlass))
+  assert.ok(Math.abs(PHOTO_MIN_HOLE_COLLAR_MICHELSON - minM * PHOTO.bounds.margin) < 2e-3, `Michelson bound ${PHOTO_MIN_HOLE_COLLAR_MICHELSON} = ${minM} x ${PHOTO.bounds.margin}`)
+  assert.ok(Math.abs(PHOTO_MIN_COLLAR_TO_GLASS_RATIO - minR * PHOTO.bounds.margin) < 2e-3, `collar/glass bound ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO} = ${minR} x ${PHOTO.bounds.margin}`)
+  ok(`WGSL single-exit bullet hole, shared damage evaluation, photo bounds (Michelson >= ${PHOTO_MIN_HOLE_COLLAR_MICHELSON}, collar/glass >= ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO})`)
 }
 
 // ── 4. Optional real Dawn WebGPU frame-contrast check (--gpu) ────────────────
