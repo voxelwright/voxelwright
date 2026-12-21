@@ -132,7 +132,7 @@ export interface CombatToolCallbacks {
    * Return the struck pane hit when the bullet hits a mounted, unshattered glass pane (shattering tempered
    * side/rear panes via #2186 or opening a laminated windscreen hole + crack web, suppressing steel sparks).
    */
-  probeVehicleGlass?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly normalWorld: Vec3; readonly glassType: 'laminated' | 'tempered'; readonly shattered: boolean } | null
+  probeVehicleGlass?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly normalWorld: Vec3; readonly glassType: 'laminated' | 'tempered'; readonly shattered: boolean; /** A parked car's pane, read from its street pose: the wake applies it, so the round is not yet resolved (#2266). */ readonly deferred?: boolean } | null
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
   /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */

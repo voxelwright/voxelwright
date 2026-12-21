@@ -16,7 +16,7 @@ export interface CombatVehicleHitsDeps {
   readonly moving: ReadonlyMap<number, Piece>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: unknown
-  readonly getStreetLife: () => Pick<Street, 'snapshot' | 'hitCar'> | null
+  readonly getStreetLife: () => Pick<Street, 'snapshot' | 'hitCar' | 'glassAt'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly isResetInProgress: () => boolean
   readonly blockIfShielded: () => boolean
@@ -106,7 +106,13 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
   }
 
   const probeVehicleGlass = (hit: RayHit, origin: readonly [number, number, number], dir: readonly [number, number, number]) => {
-    if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
+    if (far || isResetInProgress() || blockIfShielded()) return null
+    // A parked car has no body yet (the shot wakes it): read its panes from its street pose so this shot's effect
+    // is glass, and leave the pane itself to the wake's one `hitGlass` along the same ray.
+    if (!hit.bodyId) {
+      const pane = hit.car ? getStreetLife()?.glassAt?.(hit.car.id, hit.pos, hit.normal, origin, dir) : null
+      return pane ? { ...pane, deferred: true } : null
+    }
     const th = driven(hit.bodyId)
     if (!th) return null
     return alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null

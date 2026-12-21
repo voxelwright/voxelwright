@@ -8,7 +8,7 @@ import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
-import { streetShotLander } from './street-shot.ts'
+import { parkedGlassAt, streetShotLander } from './street-shot.ts'
 import { chance } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
 import type { Struck } from '../../../engine/page/told.ts'
@@ -933,6 +933,12 @@ export function createTrafficReactive(tc: TrafficShared) {
     return hit
   }
 
+  const glassAt: NonNullable<Street['glassAt']> = (carId, at, normal, origin, dir) => {
+    const c = tc.vehicles.getById(carId)
+    if (!c || isEvicted(c.lifecycle) || vehicleThingOf(c.lifecycle)) return null
+    return parkedGlassAt(c, at, normal, origin, dir)
+  }
+
   const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal, shot) => {
     const simTime = tc.simTimeNow()
     const c = tc.vehicles.getById(carId)
@@ -1038,6 +1044,6 @@ export function createTrafficReactive(tc: TrafficShared) {
   return {
     probe, shaken, ejectDriver, stepEjectedDrivers, makeEntryTarget,
     dropCue, gapTo, offer, activeCrashLiving, makeCrashRoom,
-    reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar,
+    reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar, glassAt,
   }
 }

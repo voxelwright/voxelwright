@@ -1253,7 +1253,7 @@ export async function createCombatTools(
     const tireHit = muzzleHit && onVehicle ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null) : null
     const glassHit = muzzleHit && onVehicle && !tireHit ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null) : null
     const glassProbed = Boolean(muzzleHit?.bodyId && !tireHit && cb.probeVehicleGlass)
-    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, glassHit ? { glass: 'hit' } : glassProbed ? { glass: 'miss' } : {})
+    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, glassHit && !glassHit.deferred ? { glass: 'hit' } : glassProbed ? { glass: 'miss' } : {})
     if (activeKind === 'rifle') {
       audio?.bulletCrack?.({ at: origin, speed: spec.muzzleSpeed / 10 })
       audio?.ak47?.({ at: origin, crack: false })
