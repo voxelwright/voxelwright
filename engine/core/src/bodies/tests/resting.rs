@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn a_person_walks_across_poured_masonry() {
+    use living::tests::{level, person, spot};
+    let mut bodies = Bodies::new();
+    let [x, y, z] = level(&mut bodies);
+    let size = [10, 10, 12];
+    for dx in [25, 45, 65] {
+        let lo = [x + dx, y, z - 5];
+        let hi = std::array::from_fn(|i| lo[i] + size[i] as i32);
+        let brick = Body::new(1, block(size, kind(BRICK, OWN)), size, lo).seat(bodies.origin);
+        bodies.pour(&brick, lo, hi, None);
+    }
+    let id = person(&mut bodies, [x, y, z], 45.0);
+    let start = spot(&bodies, id);
+    // Walking at a third of full speed (15 cells/s), ten metres takes 400 frames.
+    let mut high = 0.0f32;
+    for _ in 0..400 {
+        bodies.walk(id, 0.0, 1.0 / 3.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        high = high.max(spot(&bodies, id)[1] - start[1]);
+    }
+    let walked = spot(&bodies, id)[0] - start[0];
+    eprintln!("walked {walked} of 100 cells across rubble, rose {high} cells");
+    assert!(walked >= 80.0, "walked only {walked} of 100 cells across rubble");
+    assert!(high > 3.0, "the walker must go up and over the heaps");
+}
+
 /// A sector all of one kind is still there to read when 4,096 others have been asked about since the last
 /// clearing out: the clearing out dropped the very sector that was being read (#264).
 #[test]
@@ -116,8 +144,8 @@ fn masonry_that_stops_askew_lies_as_a_heap() {
     eprintln!("{cells} cells of {} lie over {} columns, the highest {high} over the street, put down in {ms:.1} ms", 60 * 30 * 6, top.len());
     assert!(cells as f32 > 60.0 * 30.0 * 6.0 * 0.9 && (cells as f32) < 60.0 * 30.0 * 6.0 * 1.1, "{cells} cells of {} lie down", 60 * 30 * 6);
     assert!(high < 20, "a wall three metres high lying as rubble is a heap {high} cells high");
-    let steep = top.iter().filter(|&(&[x, z], &y)| [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| y - top.get(&[x + d[0], z + d[1]]).copied().unwrap_or_else(|| city::ground(x + d[0], z + d[1])) > 2)).count();
-    assert_eq!(steep, 0, "{steep} of {} columns stand more than two cells over the one beside them", top.len());
+    let steep = top.iter().filter(|&(&[x, z], &y)| [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| y - top.get(&[x + d[0], z + d[1]]).copied().unwrap_or_else(|| city::ground(x + d[0], z + d[1])) > 1)).count();
+    assert_eq!(steep, 0, "{steep} of {} columns stand more than one cell over the one beside them", top.len());
     // About 10 ms by itself. Beside the page checks, which share the machine, it has taken 50: the bound is for a
     // rule gone wrong (every cell asking the world hundreds of times), not for a busy machine.
     assert!(ms < 250.0, "putting it down took {ms:.1} ms");
@@ -132,13 +160,15 @@ fn a_heap_holds_up_nothing_beside_it() {
     let loose: Vec<([i32; 3], Kind)> = (1..=8).flat_map(|y| (0..8).flat_map(move |z| (0..8).map(move |x| ([X + x, ground + y, Z + z], kind(BRICK, OWN))))).collect();
     bodies.heap(&loose);
     bodies.out.clear();
-    // A place on its side where a cell of it has air beside it and under that air: a step two cells high.
-    let (x, y) = (1..12).rev().flat_map(|y| (0..40).map(move |x| (x, y))).find(|&(x, y)| {
-        let g = &mut bodies.ground;
-        g.solid(X + x - 1, ground + y, Z + 4) && !g.solid(X + x, ground + y, Z + 4) && !g.solid(X + x, ground + y - 1, Z + 4) && (0..4).all(|k| !g.solid(X + x + k, ground + y - 1, Z + 4) && !g.solid(X + x + k, ground + y, Z + 4))
+    // Find the edge of the heap, then cut away the tread under the four-cell stub.
+    // Fresh rubble now slopes one cell at a time, so the first brick would otherwise rest on it.
+    let (x, y) = (2..12).rev().flat_map(|y| (0..40).rev().map(move |x| (x, y))).find(|&(x, y)| {
+        rubble(bodies.ground.kind(X + x - 1, ground + y, Z + 4))
     }).expect("the heap has a step on its side");
-    // The stub: four cells of brick out from that cell, level, with nothing under any of them.
-    bodies.change(vec![Run { x0: X + x, x1: X + x + 4, y: ground + y, z: Z + 4, kind: kind(BRICK, OWN) }]);
+    bodies.change(vec![
+        Run { x0: X + x, x1: X + x + 4, y: ground + y - 1, z: Z + 4, kind: 0 },
+        Run { x0: X + x, x1: X + x + 4, y: ground + y, z: Z + 4, kind: kind(BRICK, OWN) },
+    ]);
     let made = bodies.release([X + x + 2, ground + y, Z + 4], 4);
     let left = (0..4).filter(|&k| bodies.ground.solid(X + x + k, ground + y, Z + 4)).count();
     eprintln!("a stub at {x}, {y} over the street: release made {made} bodies and left {left} of its four cells in the air");

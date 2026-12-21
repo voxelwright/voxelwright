@@ -195,6 +195,8 @@ export interface SculptedCarManifest {
   readonly wheelbaseMeters: number
   /** Linear base paint RGB fallback used by car reflections when no paint override is active. */
   readonly paintFallbackRgb: Vec3
+  /** Exact body finishes that accept a player respray even when the fleet package has fixed paint. */
+  readonly resprayMaterials?: readonly string[]
   /** Cabin height fraction used by car reflections proxy (`0.38` sports/coupe, `0.52` SUV/van). */
   readonly cabinFrac: number
   readonly assets: {
@@ -475,6 +477,7 @@ export function resolveSculptedCarAssets(
   query?: Pick<URLSearchParams, 'get' | 'has'> | null,
   baseHref?: string,
   shippedPkg?: ShippedSculptedPackage | null,
+  baseOnly = false,
 ): ResolvedSculptedCarAssets {
   const baseOrigin = baseHref ? new URL(baseHref).origin : null
   const toUrl = (p: string): string => {
@@ -508,7 +511,8 @@ export function resolveSculptedCarAssets(
   if (baseShaOverride && !SHA256_RE.test(baseShaOverride)) {
     throw new Error('Invalid sculptedBaseSha override: expected 64 lowercase hex chars')
   }
-  const useShippedVlod = Boolean(shippedPkg && shippedPkg.format === 'vlod1' && !overrideUrl)
+  // A hero URL can switch desktop inspections to GLB mode. Phones still need the packed L1–L4.
+  const useShippedVlod = Boolean(shippedPkg && shippedPkg.format === 'vlod1' && (baseOnly || !overrideUrl))
   const nearUrls = overrideUrl
     ? [toUrl(overrideUrl)]
     : useShippedVlod && shippedPkg
@@ -705,6 +709,7 @@ const PIOUS_STEER_RATIO = 7
 /** The origin is on the ground halfway between the axles. Keep the measured dimensions at 1:1. */
 export const KENSHO_PIOUS_MANIFEST: SculptedCarManifest = Object.freeze<SculptedCarManifest>({
   id: 'pious',
+  vlodStreetReady: true,
   displayName: 'Kensho Pious',
   lengthMm: 4599,
   authoredLengthMeters: 4.599,
@@ -712,7 +717,7 @@ export const KENSHO_PIOUS_MANIFEST: SculptedCarManifest = Object.freeze<Sculpted
   paintFallbackRgb: [0.473, 0.493, 0.546],
   cabinFrac: 0.42,
   assets: {
-    near: { urls: ['sculpted/pious_hi.glb'] },
+    near: { urls: ['sculpted/pious_hi.glb'], sha256: '6ef01ba76d5250bd86e19ebc1df3d85553ca54634b3dbc242ed083361468d704' },
     traffic: { urls: ['sculpted/pious_traffic.glb'] },
     coarse: [2, 3, 4].map((level) => ({ urls: ['sculpted/pious_L' + level + '.glb'] })),
   },
@@ -765,7 +770,7 @@ export const KENSHO_PIOUS_MANIFEST: SculptedCarManifest = Object.freeze<Sculpted
     defaultOpenDegrees: 67,
   },
   cabin: {
-    seatOffsetMeters: PIOUS_DRIVER,
+    seatOffsetMeters: [0.188, 0.294711, -0.364252],
     seatsMeters: [PIOUS_DRIVER, [0.14, 0.535, 0.359], [-0.73, 0.565, -0.384], [-0.73, 0.565, 0.384], [-0.73, 0.565, 0]],
     eyeMeters: [0.065, 1.11, -0.359],
     floorYMeters: 0.252, ceilHeightCells: 10.48, halfWidthCells: 3.0,
@@ -857,9 +862,10 @@ export function listSculptedCarManifests(): SculptedCarManifest[] {
 
 registerSculptedCar(VALOR_DUELIST_MANIFEST)
 
-// The release also carries L1–L4 in a VLOD1 pack. The GLB-only loader reads L0.
+// The release supplies all five GLBs for desktop and the packed L1–L4 for phones.
 export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar({
   id: 'polygon',
+  vlodStreetReady: true,
   displayName: 'Marconi Polygon',
   lengthMm: 5600,
   authoredLengthMeters: 5.6,
@@ -874,6 +880,10 @@ export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar
   },
   materials: {
     paintPatterns: [{ pattern: '^Inox' }],
+    lampNodes: [
+      { pattern: '^(Signature • diffuser|[LR][.]Headlamp • (tile [1-6]|diode array|flute band))$', role: 'head' },
+      { pattern: '^Stop • (core|lightpipe)$', role: 'tail' },
+    ],
     cabinPatterns: [{ pattern: '^Cabin' }],
     opticalRoles: [
       { pattern: '^(Solar|Laminated)', role: 'solar_glass' },
@@ -886,17 +896,17 @@ export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar
     ],
   },
   rig: {
-    doorNodes: { fl: 'Door_FL', fr: 'Door_FR' },
-    cabinControls: DEFAULT_SCULPTED_CABIN_CONTROLS,
+    doorNodes: { fl: 'Door_FL', fr: 'Door_FR', rl: 'Door_RL', rr: 'Door_RR' },
     // The centre display replaces the two mechanical dial needles.
-    strictRig: false,
+    cabinControls: ['Cabin.Steering', null, null, 'Cabin.Pedal.Accelerator', 'Cabin.Pedal.Brake'],
+    strictRig: true,
   },
   door: {
     lengthMeters: 1.058, topMeters: 1.73, defaultOpenDegrees: 65,
     outerMeters: [1.058, 0.012, 0.056], innerMeters: [0.74, 0.22, 0.139],
   },
   cabin: {
-    seatOffsetMeters: [0.429, 0.46, -0.42], floorYMeters: 0.46,
+    seatOffsetMeters: [0.443, 0.53475, -0.425863], floorYMeters: 0.46,
     ceilHeightCells: 12.4, halfWidthCells: 3.32,
     steeringWheel: {
       centerMeters: [0.813, 1.121, -0.42], radiusMeters: 0.167,
@@ -986,6 +996,30 @@ export const CALIBER_HAWK_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
   },
   vlodStreetReady: true,
+})
+
+export const CALIBER_HAWK_PATROL_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  ...CALIBER_HAWK_MANIFEST,
+  id: 'caliber_hawk_patrol',
+  displayName: 'Caliber Hawk Patrol',
+  paintFallbackRgb: [0.006512, 0.008023, 0.009721],
+  assets: {
+    near: {
+      urls: [
+        '/workbench/asset/sculpted/caliber_hawk_patrol_hi.glb',
+        'sculpted/caliber_hawk_patrol_hi.glb',
+      ],
+      sha256: 'ff31ed53d4df29dfb598bf449fb1334b6a493f941c294cc32cd4bae444e058a9',
+    },
+  },
+  materials: {
+    ...CALIBER_HAWK_MANIFEST.materials,
+    paintPatterns: [],
+    lampNodes: [
+      { pattern: '^Patrol[.]Signal[.]Red[.]', role: 'marker', emissiveRgb: [2.1, 0.013, 0.009] },
+      { pattern: '^Patrol[.]Signal[.]Blue[.]', role: 'marker', emissiveRgb: [0.016, 0.12, 2.35] },
+    ],
+  },
 })
 
 export const MARCONI_3_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1241,6 +1275,21 @@ export const JAGER_T_POSE_MANIFEST: SculptedCarManifest = registerSculptedCar({
   vlodStreetReady: true,
 })
 
+export const PAYMO_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  ...JAGER_T_POSE_MANIFEST,
+  id: 'paymo',
+  displayName: 'Paymo',
+  paintFallbackRgb: [0.801, 0.812, 0.821],
+  resprayMaterials: ['Paymo • pearl white', 'Paymo • white returns'],
+  assets: {
+    near: {
+      urls: ['/workbench/asset/sculpted/paymo_hi.glb', 'sculpted/paymo_hi.glb'],
+      sha256: '4c41ef68a6523a51e919b00b75300b82462d8ee99b5f29d3c8cc410754c3365d',
+    },
+  },
+  materials: { paintPatterns: [] },
+})
+
 export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
   id: 'suv',
   displayName: 'Richter K3',
@@ -1342,4 +1391,266 @@ export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
   },
   vlodStreetReady: true,
+})
+
+export const SCOOTER_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'scooter',
+  displayName: 'Delivery Scooter',
+  lengthMm: 1259,
+  authoredLengthMeters: 1.259,
+  wheelbaseMeters: 0.97,
+  paintFallbackRgb: [0.630757, 0.002732, 0.014444],
+  cabinFrac: 0.45,
+  assets: {
+    near: { urls: ['/workbench/asset/sculpted/scooter_hi.glb', 'sculpted/scooter_hi.glb'], sha256: null },
+  },
+  materials: {
+    paintPatterns: [{ pattern: '^Vermilion • (candy clearcoat|shadow line)$' }],
+    lampNodes: [
+      { pattern: '^Light_head_', role: 'head', emissiveRgb: [3.6, 3.9, 4.3] },
+      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [3, 0.012, 0.003] },
+      { pattern: '^Light_marker_', role: 'marker', emissiveRgb: [0.8, 0.18, 0.005] },
+    ],
+  },
+  rig: {
+    wheelPrefix: 'Wheel_', rollSuffix: '_Roll', rotorSuffix: '_Rotor',
+    cabinControls: ['Handlebar.Steering', null, null, null, null],
+    strictRig: false, steerRatio: 1,
+  },
+  door: {
+    lengthMeters: 0.59, topMeters: 0.183, outerMeters: [0, 0.183, 0.091],
+    innerMeters: [0, 0.183, 0.077], defaultOpenDegrees: 0,
+  },
+  cabin: {
+    seatOffsetMeters: [-0.095, 0.18295, 0], seatsMeters: [[-0.095, 0.18295, 0]],
+    eyeMeters: [-0.035, 1.72, 0], floorYMeters: 0.18295, ceilHeightCells: 19, halfWidthCells: 2.82,
+  },
+  lamps: { headMeters: [0.331, 1.13, 0], tailMeters: [-0.615, 0.278, 0], exhaustTipsMeters: [] },
+  vlodStreetReady: true,
+})
+
+export const STEINER_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'steiner',
+  displayName: 'Steiner 990 Turbo',
+  lengthMm: 4535,
+  authoredLengthMeters: 4.535,
+  wheelbaseMeters: 2.45,
+  paintFallbackRgb: [0.723, 0.735, 0.772],
+  cabinFrac: 0.46,
+  materials: {
+    paintPatterns: [{ pattern: '^990 · (Polar silver|Folded edge) [|]' }],
+    cabinPatterns: [{ pattern: '^990 · Cabin [|]' }],
+    opticalRoles: [
+      { pattern: '^990 · Solar [|]', role: 'solar_glass' },
+      { pattern: '^990 · Clear optical cover', role: 'projector_lens' },
+      { pattern: '^990 · Carmine [|] light guide', role: 'tail_continuous' },
+      { pattern: '^990 · (Carmine [|] facets|Garnet)', role: 'tail_moulded' },
+      { pattern: '^990 · Opal', role: 'light_pipe' },
+      { pattern: '^990 · (Aspheric|Cabin [|] Electrochromic mirror)', role: 'mirror' },
+      { pattern: '^990 · Black ceramic frit', role: 'ceramic_frit' }
+    ],
+    lampNodes: [
+      { pattern: '^Light_head_', role: 'head', emissiveRgb: [3.2, 3.7, 4] },
+      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [2.8, 0.012, 0.004] },
+      { pattern: '^Light_marker_', role: 'marker', emissiveRgb: [1, 0.21, 0.008] }
+    ],
+    paneNodes: {}
+  },
+  rig: {
+    doorNodes: { fl: 'Door_FL', fr: 'Door_FR' },
+    wheelPrefix: 'Wheel_',
+    rollSuffix: '_Roll',
+    rotorSuffix: '_Rotor',
+    cabinControls: ['Cabin.Steering', 'Cabin.Tach', 'Cabin.Speed', 'Cabin.Pedal.Accelerator', 'Cabin.Pedal.Brake'],
+    strictRig: true,
+    dialSweepDeg: 250,
+    maxRpm: 7500,
+    idleRpm: 800,
+    maxSpeedMph: 205,
+    steerRatio: 13.4,
+    accelTravelRad: 0.19,
+    brakeTravelRad: 0.18
+  },
+  door: {
+    lengthMeters: 1.292,
+    topMeters: 1.225,
+    outerMeters: [1.14, 0.23, 0.004],
+    innerMeters: [0.827, 0.1, 0.213],
+    defaultOpenDegrees: 65
+  },
+  cabin: {
+    seatOffsetMeters: [-0.118, 0.186, -0.353],
+    seatsMeters: [
+      [-0.181, 0.408, -0.365],
+      [-0.181, 0.408, 0.365],
+      [-0.974, 0.465, -0.304],
+      [-0.974, 0.465, 0.304]
+    ],
+    eyeMeters: [-0.16, 1.041, -0.362],
+    floorYMeters: 0.19,
+    ceilHeightCells: 10.54,
+    halfWidthCells: 3.5,
+    steeringWheel: {
+      centerMeters: [0.221, 0.755, -0.362],
+      radiusMeters: 0.163,
+      tiltSin: 0.30044657339486125,
+      tiltCos: 0.9537986456979722,
+      baseAngleRad: 0,
+      gripOffsetMeters: 0,
+      maxTurnRad: 0.62,
+      steerRatio: 13.4
+    }
+  },
+  lamps: {
+    headMeters: [1.814, 0.746, 0.686],
+    tailMeters: [-2.042, 0.762, 0.671],
+    exhaustTipsMeters: [[-2.21, 0.224, -0.431], [-2.21, 0.224, 0.431]]
+  },
+  vlodStreetReady: true,
+  assets: {
+    near: {
+      urls: ['sculpted/steiner_hi.glb?v=b46e6447d240'],
+      sha256: 'b46e6447d24009f702c84d5abb347fce6afc88f053398e160aa0b418af8de486'
+    },
+    traffic: {
+      urls: ['sculpted/steiner_traffic.glb?v=c2ef908c677b'],
+      sha256: 'c2ef908c677be84af2f604299f6d1db5a6e615f75c67847acba147df66d02e45'
+    },
+    coarse: [
+      {
+        urls: ['sculpted/steiner_L2.glb?v=7c85acc07c24'],
+        sha256: '7c85acc07c243d02c4baca3e0fe4fd15ae8a68a7c5729df35d84ee330afcf0a2'
+      },
+      {
+        urls: ['sculpted/steiner_L3.glb?v=a3a359f82572'],
+        sha256: 'a3a359f82572c8d19fdb1f0f1296d74af69e41f93cf62bc24032bcfc57d2bf88'
+      },
+      {
+        urls: ['sculpted/steiner_L4.glb?v=5d9e3256c6bc'],
+        sha256: '5d9e3256c6bcd04fc9e8bc9c9bb9e830c87c9ed1222b4f56af34d72862c06be4'
+      }
+    ]
+  }
+})
+
+export const CABLE_CAR_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'cable-car',
+  displayName: 'Cable Car',
+  lengthMm: 8382,
+  authoredLengthMeters: 8.382,
+  wheelbaseMeters: 3.898,
+  paintFallbackRgb: [0.19, 0.018, 0.021],
+  cabinFrac: 0.67,
+  vlodStreetReady: true,
+  materials: {
+    paintPatterns: [],
+    lampNodes: [
+      { pattern: '^Light_head$', role: 'head', emissiveRgb: [4, 3.12, 1.86] },
+      { pattern: '^Light_tail$', role: 'tail', emissiveRgb: [3.7, 0.015, 0.004] },
+      { pattern: '^Light_marker$', role: 'marker', emissiveRgb: [4.3, 2.67, 0.94] }
+    ]
+  },
+  rig: {
+    wheelPrefix: 'Wheel_', rollSuffix: '_Roll',
+    cabinControls: [null, null, null, null, null], strictRig: false,
+  },
+  door: {
+    lengthMeters: 0.795, topMeters: 2.6, defaultOpenDegrees: 0,
+    outerMeters: [1.972, 0.684, 1.104], innerMeters: [1.972, 0.684, 0.677],
+  },
+  cabin: {
+    seatOffsetMeters: [2.02, 1.102, -0.441],
+    seatsMeters: [
+      [2.02, 1.36, -0.441],
+      [3.25, 1.18, -0.483],
+      [3.25, 1.18, 0.483],
+      [1.13, 1.18, -0.483],
+      [1.13, 1.18, 0.483],
+      [-0.34, 1.18, -0.64],
+      [-0.34, 1.18, 0.64],
+      [-1.28, 1.18, -0.64],
+      [-1.28, 1.18, 0.64],
+      [-2.23, 1.18, -0.64],
+      [-2.23, 1.18, 0.64]
+    ],
+    eyeMeters: [2.02, 2.246, -0.441],
+    floorYMeters: 0.684,
+    ceilHeightCells: 19.45,
+    halfWidthCells: 4.12
+  },
+  lamps: { headMeters: [4.173, 1.104, 0], tailMeters: [-4.073, 1.46, 0.939], exhaustTipsMeters: [] },
+  assets: {
+    near: { urls: ['sculpted/cable-car_hi.glb?v=168873e5eeed'], sha256: '168873e5eeedc1e001a3f9561de3f89071693c280e6948d1464cba73025e72f9' },
+    traffic: { urls: ['sculpted/cable-car_traffic.glb?v=70bc7709303e'], sha256: '70bc7709303efa334c44ae14c78720c37d78c23c464900dcbee87ba087ae4e5a' },
+    coarse: [
+      { urls: ['sculpted/cable-car_L2.glb?v=61d86717ee72'], sha256: '61d86717ee723153dcf337425227b0effb2ec87455d37908505a6e921201328b' },
+      { urls: ['sculpted/cable-car_L3.glb?v=64622d3b0c24'], sha256: '64622d3b0c2489b605195d7fd8c357cc9c3f817517b3a74352e5a5c3ffcd09f3' },
+      { urls: ['sculpted/cable-car_L4.glb?v=8778e41ac212'], sha256: '8778e41ac212cf89ac4bf6d93204371552b9508a55d0bef97346a0e1351edf84' }
+    ]
+  }
+})
+
+export const BUS_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'bus',
+  displayName: 'City Bus',
+  lengthMm: 12192,
+  authoredLengthMeters: 12.192,
+  wheelbaseMeters: 7.214,
+  paintFallbackRgb: [0.79, 0.807, 0.855],
+  cabinFrac: 0.64,
+  materials: {
+    paintPatterns: [],
+    cabinPatterns: [{ pattern: '^Cabin' }],
+    lampNodes: [
+      { pattern: '^Light_head_', role: 'head', emissiveRgb: [3.5, 3.8, 4] },
+      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [2.6, 0.014, 0.004] },
+      { pattern: '^Light_marker_', role: 'marker', emissiveRgb: [1.55, 0.38, 0.006] },
+      { pattern: '^Light_red_', role: 'marker', emissiveRgb: [1.35, 0.008, 0.003] },
+      { pattern: '^Light_route_', role: 'marker', emissiveRgb: [3.4, 1.15, 0.013] },
+      { pattern: '^Light_warm_', role: 'marker', emissiveRgb: [1.8, 1.46, 1.06] },
+    ],
+  },
+  rig: {
+    wheelPrefix: 'Wheel_', rollSuffix: '_Roll', rotorSuffix: '_Rotor',
+    cabinControls: ['Cabin.Steering', null, null, null, null], strictRig: false, steerRatio: 18,
+  },
+  door: {
+    lengthMeters: 1.2, topMeters: 2.49, defaultOpenDegrees: 0,
+    outerMeters: [5.05, 0.325, 1.276], innerMeters: [5.05, 0.373, 1.13],
+  },
+  cabin: {
+    seatOffsetMeters: [4.857, 0.942, -0.72],
+    seatsMeters: [
+      [4.778, 1.179, -0.72], [-5.397, 1.352, 0.902], [-5.397, 1.352, 0.451], [-5.397, 1.352, 0],
+      [-5.397, 1.352, -0.451], [-5.397, 1.352, -0.902], [-3.21, 1.25, 0.494], [-3.21, 1.25, 0.941],
+      [-3.939, 1.25, 0.494], [-3.939, 1.25, 0.941], [-4.672, 1.25, 0.494], [-4.672, 1.25, 0.941],
+      [2.832, 0.864, 0.877], [2.36, 0.864, 0.877], [1.888, 0.864, 0.877], [1.416, 0.864, 0.877],
+      [0.944, 0.864, 0.877], [0.472, 0.864, 0.877], [0, 0.864, 0.877], [-0.472, 0.864, 0.877],
+      [-0.944, 0.864, 0.877], [-3.21, 1.25, -0.494], [-3.21, 1.25, -0.941], [-3.939, 1.25, -0.494],
+      [-3.939, 1.25, -0.941], [-4.672, 1.25, -0.494], [-4.672, 1.25, -0.941], [2.832, 0.864, -0.877],
+      [2.36, 0.864, -0.877], [1.888, 0.864, -0.877], [1.416, 0.864, -0.877], [0.944, 0.864, -0.877],
+      [0.472, 0.864, -0.877], [0, 0.864, -0.877], [-0.472, 0.864, -0.877], [-0.944, 0.864, -0.877],
+      [-1.663, 0.872, -0.494], [-1.663, 0.872, -0.941], [-2.391, 0.872, -0.494], [-2.391, 0.872, -0.941],
+    ],
+    eyeMeters: [4.797, 1.937, -0.72],
+    floorYMeters: 0.681,
+    ceilHeightCells: 18.72,
+    halfWidthCells: 4.1,
+    steeringWheel: {
+      centerMeters: [5.082, 1.655, -0.72], radiusMeters: 0.208,
+      tiltSin: 0.9079886502128081, tiltCos: 0.41899476259820106,
+      baseAngleRad: 0.24, maxTurnRad: 0.38, steerRatio: 18,
+    },
+  },
+  lamps: { headMeters: [5.92, 0.88, 1], tailMeters: [-6.01, 1.31, 1.153], exhaustTipsMeters: [[-5.9, 0.26, -0.87]] },
+  vlodStreetReady: true,
+  assets: {
+    near: { urls: ['sculpted/bus_hi.glb?v=b9bde76f24d2'], sha256: 'b9bde76f24d20a62acb605818c4c0774c23d66e9589c7b764d5040af10ed9083' },
+    traffic: { urls: ['sculpted/bus_traffic.glb?v=ff26ce7c14d8'], sha256: 'ff26ce7c14d82a9ade43e344daf7551a789312cad371e901f8962ffda18b3fca' },
+    coarse: [
+      { urls: ['sculpted/bus_L2.glb?v=f5bed05e25fe'], sha256: 'f5bed05e25fed4d8014e794ddb2c1d7b427a3c8e817df3d7391aadc85d190c3b' },
+      { urls: ['sculpted/bus_L3.glb?v=cda0c78f3d83'], sha256: 'cda0c78f3d83e78f2ec38debfc23ad616c157acc6d53aaecf4cd15867ed70f7e' },
+      { urls: ['sculpted/bus_L4.glb?v=601ae1d68642'], sha256: '601ae1d68642c0c3092b33090911f752d2b5d1d3091438da55731d2082f0f9e7' },
+    ],
+  },
 })

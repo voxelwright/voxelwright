@@ -21,7 +21,7 @@ if (!existsSync(join(site, 'index.html')) || !readFileSync(join(site, 'index.htm
   process.exit(1)
 }
 if (shots) mkdirSync(shots, { recursive: true })
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.png': 'image/png', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.gz': 'application/gzip', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8' }
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.png': 'image/png', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8' }
 
 /** A host of plain files (symbolic links followed) that writes down what is asked; `page` rewrites the page at `/sf/index.html`. */
 function serve(dir, page = (html) => html) {
@@ -42,6 +42,8 @@ function serve(dir, page = (html) => html) {
 }
 
 let failures = 0
+/** Asked for and not in the folder: a stored `.br` copy's miss is page/stored.ts falling back to a file Brotli did not shrink (#2288). */
+const notHeld = (p) => !existsSync(join(site, p)) && !(p.endsWith('.br') && existsSync(join(site, p.slice(0, -3))))
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++ }
 const seen = (page, selector) => page.evaluate((s) => { const el = document.querySelector(s); return !!el && el.checkVisibility() }, selector)
 
@@ -67,7 +69,7 @@ try {
     check(!host.asked.some((p) => /\/front\/front\.js$/.test(p)), 'live: the front page\'s script is not')
     // (The workers' shared chunks, `c-`, are the realm's files: sf/landing.mjs copies every file the landing's code reaches.)
     check(!host.asked.some((p) => /^\/assets\/main-/.test(p)), 'live: the realm\'s own page bundle is not')
-    const missing = host.asked.filter((p) => !existsSync(join(site, p)) && !existsSync(join(site, `${p}.gz`)))
+    const missing = host.asked.filter(notHeld)
     check(!missing.length, `live: everything asked for is in the landing's folder${missing.length ? ` (missing: ${missing.slice(0, 5).join(', ')})` : ''}`)
     check(!host.asked.some((p) => /\/(life|cars)\b|cars\.pack|life-/.test(p)), 'live: no street life or cars are asked for')
     // PLAY, as a keyboard or a screen reader presses it (the board's own link, boards.ts), and with Enter.
@@ -114,7 +116,7 @@ try {
     check(await seen(page, '.landing-view canvas') && !(await seen(page, '.front-column')), 'phone: the view is shown')
     // A phone's boxes are half a desk's, and ask coarser tiles at the same distance (sf/landing.mjs `GRIDS`): a tile the
     // folder lacks draws as the bare far model.
-    const missing = host.asked.filter((p) => !existsSync(join(site, p)) && !existsSync(join(site, `${p}.gz`)))
+    const missing = host.asked.filter(notHeld)
     check(!missing.length, `phone: everything asked for is in the landing's folder${missing.length ? ` (${missing.length} missing: ${missing.slice(0, 4).join(', ')})` : ''}`)
     check(await page.evaluate(() => !!document.querySelector('button[data-vx-icon="gear"]')?.checkVisibility() && [...document.querySelectorAll('button')].some((b) => /radio/i.test(b.textContent ?? '') && b.checkVisibility())), 'phone: the radio and the settings gear are there')
     check(!errors.length, `phone: no page errors${errors.length ? ` (${errors.join('; ')})` : ''}`)

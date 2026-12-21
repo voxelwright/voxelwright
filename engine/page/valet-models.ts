@@ -1,11 +1,11 @@
 // Generated from the drivable street fleet and free Delivery Scooter by sf/valet-fleet.mjs.
 export const fleetModels = {
   "saloon": "Marconi 3",
-  "paymo": "Jäger T-Pose",
+  "paymo": "Paymo",
   "streetcar": "Streetcar",
-  "bus": "City bus",
+  "bus": "City Bus",
   "trolley": "Trolleybus",
-  "cable-car": "Cable car",
+  "cable-car": "Cable Car",
   "patrol": "Caliber Interceptor",
   "suv": "Richter K3",
   "steiner": "Steiner 990 Turbo",

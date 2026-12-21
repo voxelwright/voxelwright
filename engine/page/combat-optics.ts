@@ -2,7 +2,6 @@
 //   - Two-pass half-res separable ADS depth-of-field bokeh using `#1543` Render Graph transients (depth-gated X and Y)
 //   - Swirling heat-refraction wakes (bullet trails + sustained-fire barrel shimmer)
 //   - Subtle ambient character rim light in dark alleys (exposure-scaled luminance + grazing capsule Fresnel)
-//   - World-surface-conforming projected laser/reticle (bends over 3D cover steps without doubling onto foreground cover)
 //   - Non-obstructive directional hit / suppression edge pulse (WCAG 2.3.1 trigger-gated & reduced-flash compliant)
 //   - Ironbow-style thermal / breach-scanner post-process optic with 8x8 workgroup tile-culling over up to 64 emitters
 //     reading `HeroHeat` (`heatGrid`), warm engines/brakes, and character heat signatures
@@ -66,14 +65,6 @@ export interface CombatOpticsWake {
   readonly heat: number
 }
 
-export interface CombatProjectedReticle {
-  readonly pos: readonly [number, number, number]
-  readonly normal: readonly [number, number, number]
-  readonly aimDir: readonly [number, number, number]
-  readonly radius: number
-  readonly color?: readonly [number, number, number]
-}
-
 export interface CombatOpticsInput {
   readonly view: View
   readonly time: number
@@ -89,8 +80,6 @@ export interface CombatOpticsInput {
   readonly adsFocusDepth?: number
   /** Thermal/breach scanner optic mode. */
   readonly thermalMode?: CombatThermalMode
-  /** World-surface-conforming projected laser/reticle target, or null when inactive. */
-  readonly reticle?: CombatProjectedReticle | null
   /** Subtle ambient character rim light strength in dark alleys (`0..1`). */
   readonly ambientRim?: number
   /** Non-obstructive directional hit edge pulse intensity (`0..1`), gated once at trigger time via `gateHitPulseTrigger`. */
@@ -145,7 +134,6 @@ export function isCombatOpticsActive(input: CombatOpticsInput | null | undefined
   if (!input) return false
   if (input.thermalMode === 'thermal' || input.thermalMode === 'breach') return true
   if ((input.adsBokeh ?? 0) > 0.01 && input.depth !== null) return true
-  if (input.reticle && input.depth !== null) return true
   if ((input.hitPulse ?? 0) > 0.004 || (input.suppression ?? 0) > 0.004) return true
   const wakes = input.wakeCount ?? (input.wakes?.length ?? 0)
   if (wakes > 0 && !input.reducedFlash) return true
@@ -449,7 +437,7 @@ fn cs_bokeh_y(@builtin(global_invocation_id) gid: vec3u) {
 
 // ── Unified Combat Optics Composite WGSL (#1566) ─────────────────────────────
 
-const OPTICS_UNIFORM_FLOATS = 52 // 13 vec4f = 208 bytes
+const OPTICS_UNIFORM_FLOATS = 36 // 9 vec4f = 144 bytes
 const OPTICS_UNIFORM_BYTES = OPTICS_UNIFORM_FLOATS * 4
 const EMITTER_FLOATS = 16 // 4 vec4f = 64 bytes per ThermalEmitter (includes CPU-projected screen UV rect!)
 const WAKE_FLOATS = 8 // 2 vec4f = 32 bytes per CombatOpticsWake
@@ -470,18 +458,10 @@ struct OpticsU {
   modes: vec4f,
   // x: hitPulse (0..1), y: hitAngleRad, z: suppression (0..1), w: reducedFlash (0 or 1)
   combatFx: vec4f,
-  // xyz: reticlePosRel (eye-relative cells), w: reticleRadius (cells, <=0 inactive)
-  reticlePos: vec4f,
-  // xyz: reticleAimDir, w: hasDepth (0 or 1)
-  reticleDir: vec4f,
-  // xyz: reticleAimRight, w: emitterCount (f32)
-  reticleRight: vec4f,
-  // xyz: reticleAimUp, w: wakeCount (f32)
-  reticleUp: vec4f,
-  // xyz: reticleColor, w: hasBokeh (0 or 1)
-  reticleCol: vec4f,
-  // xyz: reticleNormal, w: sceneExposure (scales darkAlley & hdrHot thresholds across day/night)
-  reticleNorm: vec4f,
+  // x: hasDepth (0 or 1), y: emitterCount (f32), z: wakeCount (f32), w: hasBokeh (0 or 1)
+  counts: vec4f,
+  // x: sceneExposure (scales darkAlley & hdrHot thresholds across day/night), yzw: unused
+  scene: vec4f,
 }
 
 struct ThermalGpuEmitter {
@@ -533,7 +513,7 @@ fn optNoise(p: vec2f) -> f32 {
 
 fn optDepthAt(uv: vec2f) -> f32 {
   var linZ = 1.0e6;
-  if (ou.reticleDir.w > 0.5) {
+  if (ou.counts.x > 0.5) {
     let dDims = max(vec2i(ou.dims.zw), vec2i(1));
     let p = clamp(vec2i(uv * ou.dims.zw), vec2i(0), dDims - vec2i(1));
     let d = textureLoad(depthTex, p, 0);
@@ -599,7 +579,7 @@ fn cs_combat_optics(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_index) lidx: u32,
 ) {
-  let emitterCount = min(u32(ou.reticleRight.w), 64u);
+  let emitterCount = min(u32(ou.counts.y), 64u);
   let invDims = vec2f(1.0) / max(ou.dims.xy, vec2f(1.0));
 
   // ── 8x8 Workgroup Shared-Memory Tile Culling over up to 64 emitters ──
@@ -638,11 +618,11 @@ fn cs_combat_optics(
   let hasHit = forwardZ < 9.0e5;
   let pixelDist = forwardZ * rayLen;
   let worldRel = rayDir * pixelDist;
-  let sceneExp = max(ou.reticleNorm.w, 0.1);
+  let sceneExp = max(ou.scene.x, 0.1);
 
   // ── 1. Swirling heat-refraction wakes (bullet wakes + hot barrel plume) ──
   var uvWarp = vec2f(0.0);
-  let wakeCount = u32(ou.reticleUp.w);
+  let wakeCount = u32(ou.counts.z);
   if (wakeCount > 0u && ou.combatFx.w < 0.5) {
     let t = ou.camF.w;
     for (var wi = 0u; wi < wakeCount; wi++) {
@@ -670,7 +650,7 @@ fn cs_combat_optics(
 
   // ── 2. Half-res ADS depth-of-field bokeh blend (#1543 two-pass hook) ──
   let adsBokeh = ou.modes.x;
-  if (adsBokeh > 0.01 && ou.reticleCol.w > 0.5) {
+  if (adsBokeh > 0.01 && ou.counts.w > 0.5) {
     let bok = textureSampleLevel(bokehTex, linSamp, clamp(uv + uvWarp * 0.5, vec2f(0.002), vec2f(0.998)), 0.0);
     let mixW = smoothstep(0.05, 0.48, bok.a) * adsBokeh;
     col = mix(col, max(bok.rgb, vec3f(0.0)), mixW);
@@ -805,40 +785,7 @@ fn cs_combat_optics(
     col = thermCol;
   }
 
-  // ── 5. World-surface-conforming projected laser / tactical reticle ──
-  let retRad = ou.reticlePos.w;
-  if (retRad > 0.01 && hasHit) {
-    let delta = worldRel - ou.reticlePos.xyz;
-    let ru = dot(delta, ou.reticleRight.xyz);
-    let rv = dot(delta, ou.reticleUp.xyz);
-    let along = dot(delta, ou.reticleDir.xyz);
-    let r = length(vec2f(ru, rv));
-    // Asymmetric longitudinal falloff: smoothly conforms onto steps behind the aim point (along >= 0),
-    // while sharply cutting off foreground occluders well in front of the target (along < -retRad * 1.4).
-    let alongFall = select(
-      1.0 - smoothstep(retRad * 0.35, retRad * 1.45, -along),
-      exp(-along * 0.011),
-      along >= 0.0,
-    );
-    if (r < retRad * 1.45 && alongFall > 0.04) {
-      let pxFoot = max(0.055, (pixelDist * ou.camU.w * 2.0) * invDims.y * 1.65);
-      let ringDist = abs(r - retRad);
-      let ringMask = 1.0 - smoothstep(pxFoot * 0.45, pxFoot * 1.45, ringDist);
-      let dotMask = 1.0 - smoothstep(max(retRad * 0.07, pxFoot * 0.5), max(retRad * 0.14, pxFoot * 1.5), r);
-      let ax = abs(ru);
-      let ay = abs(rv);
-      let onCross = (ax < pxFoot * 1.25 && ay > retRad * 0.38 && ay < retRad * 1.22)
-                 || (ay < pxFoot * 1.25 && ax > retRad * 0.38 && ax < retRad * 1.22);
-      let crossMask = select(0.0, 0.85, onCross);
-      let pattern = clamp(max(dotMask * 1.25, max(ringMask * 0.78, crossMask * 0.72)), 0.0, 1.25) * alongFall;
-      if (pattern > 0.01) {
-        let retCol = ou.reticleCol.xyz;
-        col = col * (1.0 - min(0.35, pattern * 0.28)) + retCol * (pattern * 2.15);
-      }
-    }
-  }
-
-  // ── 6. Non-obstructive directional hit / suppression outer-edge pulse ──
+  // ── 5. Non-obstructive directional hit / suppression outer-edge pulse ──
   let hitPulse = ou.combatFx.x;
   let suppression = ou.combatFx.z;
   if (hitPulse > 0.004 || suppression > 0.004) {
@@ -1340,37 +1287,6 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
       }
     }
 
-    const ret = hasDepth ? inp.reticle : null
-    let rPosX = 0, rPosY = 0, rPosZ = 0, rRad = 0
-    let rDirX = 0, rDirY = 0, rDirZ = 1
-    let rRightX = 1, rRightY = 0, rRightZ = 0
-    let rUpX = 0, rUpY = 1, rUpZ = 0
-    let rColR = 0.22, rColG = 1.05, rColB = 0.68
-    let rNormX = 0, rNormY = 1, rNormZ = 0
-    if (ret && ret.radius > 0.01) {
-      rPosX = ret.pos[0] - eye[0]
-      rPosY = ret.pos[1] - eye[1]
-      rPosZ = ret.pos[2] - eye[2]
-      rRad = ret.radius
-      const dl = Math.hypot(ret.aimDir[0], ret.aimDir[1], ret.aimDir[2]) || 1
-      rDirX = ret.aimDir[0] / dl
-      rDirY = ret.aimDir[1] / dl
-      rDirZ = ret.aimDir[2] / dl
-      const refX = Math.abs(rDirY) < 0.92 ? 0 : 1
-      const refY = Math.abs(rDirY) < 0.92 ? 1 : 0
-      const refZ = 0
-      const cx = refY * rDirZ - refZ * rDirY
-      const cy = refZ * rDirX - refX * rDirZ
-      const cz = refX * rDirY - refY * rDirX
-      const cl = Math.hypot(cx, cy, cz) || 1
-      rRightX = cx / cl; rRightY = cy / cl; rRightZ = cz / cl
-      rUpX = rDirY * rRightZ - rDirZ * rRightY
-      rUpY = rDirZ * rRightX - rDirX * rRightZ
-      rUpZ = rDirX * rRightY - rDirY * rRightX
-      if (ret.color) { rColR = ret.color[0]; rColG = ret.color[1]; rColB = ret.color[2] }
-      rNormX = ret.normal[0]; rNormY = ret.normal[1]; rNormZ = ret.normal[2]
-    }
-
     const srcUvMaxX = srcW / allocW
     const srcUvMaxY = srcH / allocH
     const invAllocX = 1 / allocW
@@ -1393,12 +1309,8 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     opticsData[16] = cf[0]; opticsData[17] = cf[1]; opticsData[18] = cf[2]; opticsData[19] = wrappedTime
     opticsData[20] = adsBokeh; opticsData[21] = thermalCode; opticsData[22] = Math.max(0, Math.min(1, inp.ambientRim ?? 0)); opticsData[23] = Math.max(0, Math.min(1, inp.night ?? 0))
     opticsData[24] = Math.max(0, Math.min(1, inp.hitPulse ?? 0)); opticsData[25] = inp.hitAngleRad ?? 0; opticsData[26] = Math.max(0, Math.min(1, inp.suppression ?? 0)); opticsData[27] = reducedFlash ? 1 : 0
-    opticsData[28] = rPosX; opticsData[29] = rPosY; opticsData[30] = rPosZ; opticsData[31] = rRad
-    opticsData[32] = rDirX; opticsData[33] = rDirY; opticsData[34] = rDirZ; opticsData[35] = hasDepth
-    opticsData[36] = rRightX; opticsData[37] = rRightY; opticsData[38] = rRightZ; opticsData[39] = emitCount
-    opticsData[40] = rUpX; opticsData[41] = rUpY; opticsData[42] = rUpZ; opticsData[43] = wakeCount
-    opticsData[44] = rColR; opticsData[45] = rColG; opticsData[46] = rColB; opticsData[47] = runBokeh ? 1 : 0
-    opticsData[48] = rNormX; opticsData[49] = rNormY; opticsData[50] = rNormZ; opticsData[51] = sceneExposure
+    opticsData[28] = hasDepth; opticsData[29] = emitCount; opticsData[30] = wakeCount; opticsData[31] = runBokeh ? 1 : 0
+    opticsData[32] = sceneExposure; opticsData[33] = 0; opticsData[34] = 0; opticsData[35] = 0
     device.queue.writeBuffer(opticsUbo, 0, opticsData)
 
     // ── Declarative Render Graph execution (zero per-frame closures/arrays) ──

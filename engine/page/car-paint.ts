@@ -22,7 +22,7 @@ const FACTORY_CLEARCOAT: NonNullable<HuskPaintOverride['finish']> = Object.freez
  */
 export const FACTORY_BASE_PAINT: Readonly<Record<string, readonly [number, number, number]>> = Object.freeze({
   saloon: [0.354, 0.048, 0.058],
-  paymo: [0.428, 0.452, 0.467],
+  paymo: [0.801, 0.812, 0.821],
   suv: [0.319, 0.335, 0.344],
   steiner: [0.408, 0.411, 0.426],
   pious: [0.286, 0.294, 0.303],
@@ -61,13 +61,15 @@ export function carPaintOverrideFor(
   model: {
     readonly id?: string
     readonly kind?: string
+    /** Explicit Valet or garage colour, including when the collision core has no paint slots. */
+    readonly coat?: number
     readonly body?: { readonly palette: readonly number[]; readonly roles?: readonly string[] }
     readonly variants?: readonly { readonly name: string; readonly body: readonly number[] }[]
   },
   paint: number,
 ): HuskPaintOverride | null {
   const variant = paint >= 0 && model.variants && paint < model.variants.length ? model.variants[paint] : null
-  if (!variant && model.id) {
+  if (!variant && model.id && model.coat === undefined) {
     const id = model.id.toLowerCase().trim()
     const factoryRgb = FACTORY_BASE_PAINT[id]
     const gain = FLEET_FACTORY_GAIN[id]
@@ -77,8 +79,8 @@ export function carPaintOverrideFor(
   if (!body) return null
   const pal = variant?.body ?? body.palette
   const roles = body.roles
-  let kind = 0
-  if (roles) {
+  let kind = model.coat ?? 0
+  if (!kind && roles) {
     for (let i = 0; i < roles.length && i < pal.length; i++) {
       if (roles[i] === 'paint' && pal[i]) { kind = pal[i]; break }
     }

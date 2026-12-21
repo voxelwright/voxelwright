@@ -4,7 +4,7 @@
 import { huskStreet } from './husk-car.ts'
 import { expectModel } from './husk-residency.ts'
 import { actions } from './actions.ts'
-import { fleetModels } from './valet-models.ts'
+import { fleetModels, meshFleet } from './valet-models.ts'
 import type { Starter } from './driver.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
@@ -21,6 +21,10 @@ export interface SummonLand {
 }
 
 export interface SummonOptions {
+  event?(kind: 'summon' | 'summon_result', data?: Record<string, unknown>): void
+  introGate?(): boolean
+  /** A street release can only draw models active in its sculpted pass. */
+  requireSculpted?: boolean
   land: SummonLand
   alive: Living
   hud: Hud
@@ -41,6 +45,8 @@ export interface SummonOptions {
 export type Remade = ({ model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }) & { respray?: Coat; rims?: 'bronze'; bareMounts?: boolean }
 
 export interface CarSummon {
+  readonly models: readonly string[]
+  readonly failure: string | null
   summon(choice?: CarChoice): Promise<Thing | null>
   /**
    * Makes the player's last car again and parks it (#711, homecoming.ts): where it was `left` (cells, facing 0 north)
@@ -89,12 +95,34 @@ export const BRONZE_WHEELS: WheelLook = {
 
 export const defaultCar: CarChoice = { model: 'saloon', color: 'Red' }
 
+const noModels: readonly string[] = []
+const failures = {
+  intro_gate: 'Finish the introduction to use Valet.',
+  already_riding: 'Get out first to request a car.',
+  busy: 'Valet is still preparing your car.',
+  cooldown: 'Wait a moment and try again.',
+  model_not_drawable: 'Car unavailable. Choose another in Valet.',
+  load_failed: 'Car couldn’t load. Try again.',
+  upload_failed: 'Car couldn’t load. Try another in Valet.',
+  no_landing_spot: 'No space nearby. Try a clearer street.',
+  staging_failed: 'Couldn’t park here. Try another spot.',
+  timeout: 'Valet took too long. Try again.',
+  cancelled: 'Request cancelled.',
+}
+type SummonFailure = keyof typeof failures
+
 export function createCarSummon(opts: SummonOptions): CarSummon {
   // Keep one sculpt, including an in-flight prewarm, regardless of how many paints the player tries.
   let cached: { key: string; data: Promise<Omit<Making, 'low'>> } | null = null
   let active: Thing | null = null
   let generation = 0
   let busy = false
+  let failure: string | null = null
+  // The live pass publishes streetSculptIds for the current release, device and URL overrides.
+  const models = () => {
+    const ids = huskStreet()?.sculptedModels
+    return ids ? (ids.length ? ids : noModels) : opts.requireSculpted ? noModels : meshFleet
+  }
   let lastAt = -Infinity
   let clearDeliveredNotice: (() => void) | null = null
 
@@ -323,10 +351,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** Spawns a car's data high in open sky, then places it rotated at wheel-rest equilibrium over `spot` (`spot.y` is top solid cell, floor top is `spot.y + 1`). */
-  const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }) => {
+  const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }, stopped?: () => SummonFailure | null) => {
     const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), Math.round(spot.y) + SKY, Math.round(spot.z - data.size[2] / 2)]
     const thing = await opts.alive.spawn({ ...data, low })
     if (!thing.alive) return null
+    if (stopped?.()) { opts.alive.vanish(thing); return null }
     const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
     const yawQ = own - spot.heading
     const q: [number, number, number, number] = [0, Math.sin(yawQ / 2), 0, Math.cos(yawQ / 2)]
@@ -350,6 +379,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   return {
+    get models() { return models() },
+    get failure() { return failure },
     get car() { return active && active.alive ? active : null },
     prewarm,
     sync() {
@@ -423,66 +454,101 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!keep) active = thing
       return thing
     },
-    async summon(choice) {
-      const now = performance.now()
-      if (busy || opts.alive.riding || now - lastAt < 500) return null
+    async summon(choice = defaultCar) {
+      const start = performance.now(), deadline = start + 10_000
+      opts.event?.('summon')
+      const report = (reason: SummonFailure | 'delivered') => {
+        opts.event?.('summon_result', { ok: reason === 'delivered', ms: Math.round(performance.now() - start), reason })
+        failure = reason === 'delivered' ? null : failures[reason]
+        // A reset or a replacement car cancels the old request quietly.
+        if (failure && reason !== 'cancelled') opts.hud.notice(failure, 3200)
+        return null
+      }
+      if (opts.introGate?.()) return report('intro_gate')
+      if (opts.alive.riding) return report('already_riding')
+      if (busy) return report('busy')
+      if (start - lastAt < 500) return report('cooldown')
+      const { model } = choice
+      if (!models().includes(model)) return report('model_not_drawable')
+
       const request = generation
       busy = true
-      lastAt = now
-      const model = choice?.model ?? defaultCar.model
+      lastAt = start
       let release: (() => void) | undefined
-      try {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let expired = false
+      let phase: SummonFailure = 'load_failed'
+      const stopped = (): SummonFailure | null => request !== generation ? 'cancelled'
+        : opts.alive.riding ? 'already_riding' : expired || performance.now() >= deadline ? 'timeout' : null
+
+      const attempt = async (): Promise<Thing | SummonFailure> => {
         // Start residency alongside the driving core, before the car exists in the world.
-        if (huskStreet()?.knowsModel?.(model) !== false) release = expectModel(model)
-        const data = await (choice ? dataOf({ model: choice.model, color: choice.color, rims: choice.rims,
-          ...(choice.respray ? { respray: coatOf(choice.respray) } : {}) }) : loadCar())
-        if (request !== generation || opts.alive.riding) return null
+        release = expectModel(model)
+        const data = await dataOf({ model, color: choice.color, rims: choice.rims,
+          ...(choice.respray ? { respray: coatOf(choice.respray) } : {}) })
+        const interrupted = stopped()
+        if (interrupted) return interrupted
+        if (opts.requireSculpted && !data.husk) return 'model_not_drawable'
         if (data.husk) {
+          phase = 'upload_failed'
           const id = data.husk.id
+          if (!models().includes(id)) return 'model_not_drawable'
           if (id !== model) {
-            release?.()
-            release = huskStreet()?.knowsModel?.(id) !== false ? expectModel(id) : undefined
+            release()
+            release = expectModel(id)
           }
-          const until = performance.now() + 15_000
           // Leave upload pacing to the renderer. A fleet slot alone cannot draw this car.
           while (true) {
             const pass = huskStreet()
-            if (!pass) break
-            if (pass.packError?.(id) || pass.knowsModel?.(id) === false || performance.now() >= until) {
-              opts.hud.notice('Could not prepare your car. Please try again.', 3200)
-              return null
+            if (!pass) {
+              if (opts.requireSculpted) return 'model_not_drawable'
+              break
             }
+            if (pass.knowsModel?.(id) === false) return 'model_not_drawable'
+            if (pass.packError?.(id)) return 'upload_failed'
             if (pass.hasFullPackReady?.(id, true)) break
             await new Promise<void>(resolve => setTimeout(resolve, 16))
-            if (request !== generation || opts.alive.riding) return null
+            const reason = stopped()
+            if (reason) return reason
           }
         }
+        phase = 'no_landing_spot'
         const o = opts.origin()
         const spot = await findStreetSpot(o.x, o.z, data.size)
-        if (request !== generation || opts.alive.riding) return null
-        if (!spot) {
-          opts.hud.notice('No clear street nearby to deliver a car', 3200)
-          return null
+        const reason = stopped()
+        if (reason) return reason
+        if (!spot) return 'no_landing_spot'
+        phase = 'staging_failed'
+        const thing = await deliver(data, spot, stopped)
+        return thing ?? stopped() ?? 'staging_failed'
+      }
+      try {
+        // One budget covers fetching, upload, road lookup and the solver's spawn reply.
+        const timeout = new Promise<SummonFailure>(resolve => {
+          timer = setTimeout(() => {
+            expired = true
+            resolve(stopped() ?? 'timeout')
+          }, deadline - performance.now())
+        })
+        const result = await Promise.race([attempt().catch(() => phase), timeout])
+        if (typeof result === 'string') {
+          if (result === 'timeout' && phase === 'load_failed') cached = null
+          return report(result)
         }
-        // Aligned smoothly along the street heading.
-        const thing = await deliver(data, spot)
-        if (!thing) {
-          opts.hud.notice('Could not deliver car right here', 2800)
-          return null
-        }
-        if (request !== generation || opts.alive.riding) {
-          opts.alive.vanish(thing)
-          return null
+        const reason = stopped()
+        if (reason) {
+          opts.alive.vanish(result)
+          return report(reason)
         }
         if (active?.alive) opts.alive.vanish(active)
-        active = thing
+        active = result
         dismissNotice()
-        if (!opts.alive.riding) {
-          const prompt = isTouch() ? 'Car delivered nearby: walk up to it, look at it and tap the wheel' : `Car delivered nearby: walk up to it and press ${actions.glyph('vehicle', 'keyboard')}`
-          clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
-        }
-        return thing
+        report('delivered')
+        const prompt = isTouch() ? 'Car delivered nearby: walk up to it, look at it and tap the wheel' : `Car delivered nearby: walk up to it and press ${actions.glyph('vehicle', 'keyboard')}`
+        clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
+        return result
       } finally {
+        clearTimeout(timer)
         release?.()
         busy = false
       }

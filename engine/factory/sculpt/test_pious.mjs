@@ -27,7 +27,8 @@ test('Pious uses the fleet id, 1:1 scale and measured cabin', () => {
   assert.deepEqual([assets.near, assets.traffic, ...assets.coarse].map(a => a.urls[0]),
     ['hi', 'traffic', 'L2', 'L3', 'L4'].map(s => 'sculpted/pious_' + s + '.glb'))
   const cabin = sculptedDriverCabin(car.size, {}, manifest)
-  close(local(cabin.seat), [0.14, 0.535, -0.359])
+  close(manifest.cabin.seatsMeters[0], [0.14, 0.535, -0.359])
+  close(local(cabin.seat), [0.188, 0.294711, -0.364252])
   assert.ok(cabin.floorY < cabin.seat[1] && cabin.ceilY > 11.1)
   assert.equal(manifest.cabin.seatsMeters.length, 5)
 })

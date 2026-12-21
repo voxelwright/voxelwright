@@ -402,6 +402,13 @@ pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
 }
 
+/// Simulation seconds the most recent `bodies_advance` call dropped by capping its step (`dt - last_dt`, `0.0` after
+/// `bodies_flush`), for the flight recorder's `frame_stall.dropped_seconds` (#2268).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_dropped_dt() -> f32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dropped_dt))
+}
+
 /// Simulated seconds between published rigid-body poses, including fractional steps.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_last_pose_dt() -> f32 {

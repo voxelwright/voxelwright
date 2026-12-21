@@ -222,7 +222,6 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     adsBokeh: 0,
     adsFocusDepth: 0,
     thermalMode: 'off',
-    reticle: null,
     ambientRim: 0,
     hitPulse: 0,
     hitAngleRad: 0,
