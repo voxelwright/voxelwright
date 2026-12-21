@@ -383,7 +383,6 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
       const framing = podiumFrame(laid.w, laid.h, tanHalf, document.documentElement.hasAttribute('data-vx-hwui') ? podiumInsets : undefined)
       tanHalf = framing.tanHalf
       yaw += framing.pan / Math.max(0.5, Math.cos(pitch))
-      pitch -= framing.tilt
     }
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const

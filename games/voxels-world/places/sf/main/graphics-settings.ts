@@ -4,6 +4,7 @@ import { RESIZE_SETTLE_MS, growScaleFor, planTargetFit } from '../../../../../en
 import { shouldDefaultTo30Fps, type AdapterHints, type DisplayHints, type GpuRates, type MemoryTier, type StorageLike } from '../../../../../engine/page/auto-detect.ts'
 import { createAutoDetectController, type ApplyTierOutcome, type AutoDetectController, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import { BUDGET, DEVICE, capCanvasSize } from '../../../../../engine/page/bay.ts'
+import { podiumInsets } from '../../../../../engine/page/podium-frame.ts'
 import type { DynamicShadows } from '../../../../../engine/page/dynamic-shadows.ts'
 import type { WindowEffect } from '../../../../../engine/page/eggs-pictures.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -479,6 +480,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let lastFitMaxPx = -1
   /** When the canvas last changed size (#1733): the targets grow only once it has held one size for `RESIZE_SETTLE_MS`. */
   let laidChangedAt = -Infinity
+  let lastFitShelfOpen = false
   let fitW = 1
   let fitH = 1
   let drainOnResume = false
@@ -534,7 +536,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (lastFitLaidW >= 0) {
         const t = performance.now()
         if (t - laidChangedAt >= RESIZE_SETTLE_MS) getTelemetry()?.event('resize', { w: laid.w, h: laid.h, dpr, px: [fitW, fitH] })
-        laidChangedAt = t
+        // (The podium's shelf opening or closing is one jump, not a burst: held, the old picture would show stretched.)
+        const shelfOpen = podiumInsets.clear > 0
+        laidChangedAt = shelfOpen === lastFitShelfOpen ? t : -Infinity
+        lastFitShelfOpen = shelfOpen
       }
       lastFitLaidW = laid.w
       lastFitLaidH = laid.h
