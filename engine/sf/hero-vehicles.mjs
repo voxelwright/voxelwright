@@ -256,8 +256,8 @@ const HEROES = {
       seals: RICHTER_SEALS,
     },
     // Bright machined double-spoke Y wheels with cobalt calipers and crimson centre caps.
-    // Real car (the references): BMW X3 M40i (G01 LCI) on 20 in staggered performance tyres, 245/45R20 and
-    // 275/40R20 (BMW's spec); its side reference reads .333 (sf/gates/tyres.mjs), the front tyre .334. Both fit the
+    // Real car (the references, a mid-size performance SUV; the model is `oem.car`) on 20 in staggered performance
+    // tyres, 245/45R20 and 275/40R20 (the maker's spec); its side reference reads .333 (sf/gates/tyres.mjs), the front tyre .334. Both fit the
     // split's arches (+3.8%, wheel-fit.mjs). Offsets nominal.
     wheels: {
       wheelId: 'richter_k3',
@@ -318,10 +318,10 @@ const HEROES = {
       },
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
-    // Real car: a Chevrolet Camaro SS 1LE (2019-, facelift), read off the source's own views: the large black front
-    // splitter, the black rear spoiler with end flags, black split-spoke 20 in wheels over red Brembo calipers. Its
-    // factory tyres are 285/30R20 front and 305/30R20 rear (Goodyear Eagle F1 Supercar 3R); the fit below says whether
-    // the arches clear them (wheel-fit.mjs patrol). Offsets nominal. (The photos/ were Mustang GTs, the wrong car; an
+    // Real car: a front-engine V8 muscle coupe (track package, facelift; the model is `oem.car`), read off the source's
+    // own views: the large black front splitter, the black rear spoiler with end flags, black split-spoke 20 in wheels
+    // over red calipers. Its factory tyres are 285/30R20 front and 305/30R20 rear; the fit below says whether the arches
+    // clear them (wheel-fit.mjs patrol). Offsets nominal. (The photos/ were of a rival muscle coupe, the wrong car; an
     // earlier pass took their 255/40R19 and 275/40R19, which are not this car's.)
     wheels: {
       wheelId: 'caliber_hawk',
@@ -391,7 +391,7 @@ const HEROES = {
       },
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
-    // Real car: Porsche 911 Turbo S (992) on 255/35ZR20 and 315/30ZR21. Both are worn as they are: the rear
+    // Real car: a rear-engine turbo sports coupe (the model is `oem.car`) on 255/35ZR20 and 315/30ZR21. Both are worn as they are: the rear
     // clears its arch by 10.1 mm though it is 7.9% taller than the split's wheel (wheel-fit.mjs).
     wheels: {
       wheelId: 'steiner_990',
@@ -450,7 +450,7 @@ const HEROES = {
       },
     },
     // Ten machined spokes in five pairs, dark pockets, grey calipers.
-    // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel and clearing
+    // Real car: a hybrid liftback (2023; the model is `oem.car`) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel and clearing
     // its arches by 13.6 and 20.8 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
       wheelId: 'kensho_pious',
@@ -508,7 +508,7 @@ const HEROES = {
       },
     },
     // Five split spokes in gloss black over black calipers.
-    // Real car: Toyota RAV4 Hybrid XSE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel and clearing
+    // Real car: a hybrid compact crossover (2019-; the model is `oem.car`) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel and clearing
     // its arches by 41 mm or more, so worn as they are (wheel-fit.mjs).
     wheels: {
       wheelId: 'kensho_rove',
@@ -560,7 +560,7 @@ const HEROES = {
       seals: { columns: [[163.0, 48.5, 31.0], [158.0, 48.5, 31.0], [148.0, 48.1, 31.0], [130.0, 47.7, 31.0], [112.0, 47.5, 31.0]], inset: 2.8 },
     },
     // Satin black aero wheels over dark calipers.
-    // Real car: Tesla Cybertruck Foundation Series on 285/65R20 all-terrain tyres, 10.9% taller than the split's
+    // Real car: a faceted stainless electric pickup (the model is `oem.car`) on 285/65R20 all-terrain tyres, 10.9% taller than the split's
     // wheel and clearing its arches by 34 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
       wheelId: 'marconi_polygon',
@@ -610,7 +610,7 @@ const HEROES = {
       seals: { columns: [[131.0, 25.5, 19.0], [126.0, 26.0, 19.0], [116.0, 26.8, 19.0], [100.0, 28.2, 19.0], [84.0, 29.6, 19.0]], inset: 2.8 },
     },
     // Black five-spoke wheels with a polished lip over red calipers.
-    // Real car: Lamborghini Diablo SV (1998) on 245/40ZR17 and 335/35ZR17, 5.8% and 9.5% taller than the split's
+    // Real car: a 1990s mid-engine V12 wedge supercar (the model is `oem.car`) on 245/40ZR17 and 335/35ZR17, 5.8% and 9.5% taller than the split's
     // wheels, clearing the arches by 11.4 and 21.8 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
       wheelId: 'toro_furia',
@@ -659,7 +659,7 @@ const HEROES = {
       seals: { columns: [[110.0, 35.0, 23.0], [105.0, 35.0, 23.0], [95.0, 34.8, 23.0], [80.0, 34.5, 23.0], [64.0, 34.2, 23.0]], inset: 2.8 },
     },
     // Black ten-spoke wheels over red calipers.
-    // Real car: Aston Martin Vantage (2019-) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
+    // Real car: a front-mid-engine V8 grand tourer coupe (2019-; the model is `oem.car`) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
     // wheels, clearing the arches by 19.9 and 23.6 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
       wheelId: 'adler_v8',
