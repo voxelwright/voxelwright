@@ -8,7 +8,7 @@ import {
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
-import { tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
+import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 
 /** The podium, Valet and every street tier must expose the same surfaces to a paint override.
@@ -248,6 +248,8 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
       const ownsShared = td.level === 1
       const vbo = alloc(`l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
       tagInferredGlassPanes(td)
+      // The street boots on the base package alone: bullets hit the L1 panes' own triangles until L0 streams in (#2266).
+      if (td.level === 1) slot.paneGeometry = extractSculptedPaneGeometry(td)
       const ibo = alloc(`l${td.level}-index`, td.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {
