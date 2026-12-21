@@ -234,9 +234,10 @@ try {
   const [leftRib, leftLip, rightRib, rightLip] = result.braces.ribs
   check(leftRib < leftLip * 0.85 && rightRib < rightLip * 0.85,
     'the offset braces interrupt both ends of the inner lip (' + result.braces.ribs + ')')
+  // A pressed cap slides down behind the lower lip of its bore, as the stylesheet's does: it loses height, not width.
   const { resume, pushed } = result
   check(Math.abs(resume.width - 115) <= 1 && Math.abs(resume.height - 54) <= 1 &&
-    pushed.width < resume.width && pushed.height < resume.height,
+    pushed.width <= resume.width && pushed.height <= resume.height - 2,
     'the orange cap fits its well and recedes on press (' + [resume.width, resume.height, pushed.width, pushed.height] + ')')
   const { bus, spaces } = result.wide
   check(bus.every((track, i) => track > spaces[i] * 1.04),

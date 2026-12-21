@@ -81,7 +81,7 @@ export interface KeycapSpec {
 /** Keycap materials, keyed as `HARDWARE_OPTIONS.keycapMaterial`. */
 export const KEYCAPS: Readonly<Record<string, KeycapSpec>> = Object.freeze({
   'sculpted-pbt': { cap: '#28282c', primary: '#ff4726', translucency: 0, roughness: 0.62, rise: 4 },
-  'clear-poly': { cap: '#74949c', primary: '#74949c', translucency: 0.85, roughness: 0.12, rise: 4 },
+  'clear-poly': { cap: '#74949c', primary: '#ff4726', translucency: 0.85, roughness: 0.12, rise: 4 },
   'ridgeline-pbt': { cap: '#d8c29c', primary: '#c77858', translucency: 0, roughness: 0.6, rise: 4 },
   'low-profile-pbt': { cap: '#252a30', primary: '#ff4726', translucency: 0, roughness: 0.58, rise: 2 },
   'glazed-ceramic': { cap: '#fefbef', primary: '#ff5b37', translucency: 0, roughness: 0.08, rise: 5 },

@@ -23,7 +23,8 @@ const range = (kind, at, attrs = '', size = '') => `<span class="vx-craft-range 
 export const PARTS = {
   key: ['', 'data-vx-kind="main"'].map((kind) => `<div class="row">${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: kind })}${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: `${kind} ${PRESSED}` })}${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: `${kind} disabled` })}</div>`).join('')
     + `<div class="row big">${key('Play now', { corner: 'P', attrs: 'data-vx-kind="main"' })}${key('GitHub ↗', { corner: '2' })}</div>
-<div class="row">${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'].map((c, i) => key(['Amber', 'Tide', 'Lilac', 'Ember'][i], { attrs: `data-cap style="--cap:${c}" aria-pressed="${i === 1}"`, led: true })).join('')}</div>`,
+<div class="row">${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'].map((c, i) => key(['Amber', 'Tide', 'Lilac', 'Ember'][i], { attrs: `data-cap style="--cap:${c}" aria-pressed="${i === 1}"`, led: true })).join('')}</div>
+<div class="row tiny">${key('Play', { attrs: 'data-vx-kind="main"' })}${key('Read')}${key('Read', { attrs: PRESSED })}${key('Read', { attrs: 'disabled' })}${key('Tide', { attrs: 'data-cap style="--cap:#3a95ac"' })}</div>`,
   lamp: `<div class="row"><span class="vx-craft-lamp" data-on><span class="vx-craft-dome"><i></i></span>On</span><span class="vx-craft-lamp"><span class="vx-craft-dome"><i></i></span>Off</span>
 <span class="vx-craft-state" data-on>Engine · online</span><span class="vx-craft-state">Engine · offline</span></div>
 <div class="row"><i class="vx-craft-led" data-on style="inline-size:90px;block-size:5px"></i><i class="vx-craft-led" style="inline-size:90px;block-size:5px"></i></div>
@@ -57,7 +58,7 @@ body { margin: 0; display: grid; grid-template-columns: 560px 560px; background:
 .board { box-sizing: border-box; padding: 24px; background: var(--vx-craft-panel), var(--vx-craft-chassis); color: var(--vx-craft-ink); --vx-font: system-ui, sans-serif; font: 14px/1.4 var(--vx-font); }
 .board > section { padding: 18px 0; border-block-end: 1px solid var(--vx-craft-line); display: grid; gap: 16px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; } .wide > * { inline-size: 320px; }
-.row > .vx-craft-key { min-inline-size: 100px; min-block-size: 50px; --vx-craft-facet: 6px; } .big > .vx-craft-key { min-inline-size: 160px; min-block-size: 82px; --vx-craft-facet: 9px; }
+.row > .vx-craft-key { min-inline-size: 100px; min-block-size: 50px; --vx-craft-facet: 6px; } .tiny > .vx-craft-key { min-block-size: 28px; min-inline-size: 54px; --vx-craft-facet: 3px; } .big > .vx-craft-key { min-inline-size: 160px; min-block-size: 82px; --vx-craft-facet: 9px; }
 </style><body>${board(false)}${board(true)}<script type="module" src="gpu.js"></script>`
 }
 

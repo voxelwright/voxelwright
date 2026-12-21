@@ -232,8 +232,23 @@ test('clear-cap north and south emitters stop before the legend and white ink cl
   const channels = rule(scope).match(/--vx-craft-clear-legend-bed: #(\w{2})(\w{2})(\w{2});/).slice(1)
   const [r, g, b] = channels.map((hex) => ((parseInt(hex, 16) / 255 + .055) / 1.055) ** 2.4)
   assert.ok(1.05 / (.05 + .2126 * r + .7152 * g + .0722 * b) >= 4.5)
-  assert.match(rule(':scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before'), /--_stem: radial-gradient/)
+  assert.match(rule(':scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-key:not([data-cap]) > .vx-craft-cap::before'), /--_stem: url\(/)
   assert.match(rule(':scope[data-vx-enclosure="glazed-ceramic"]'), /--vx-craft-bounce: 35%/)
+})
+
+test('a cap moulded in its own colour is opaque and picks the ink that reads on it', () => {
+  const moulded = rule('.vx-craft-key[data-cap]')
+  const [, dark, turn] = moulded.match(/oklch\(from var\(--cap\) clamp\((\.\d+), \((\.\d+) - l\) \* 1000, 1\)/).map(Number)
+  const linear = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+  const lightness = ([r, g, b]) => .2104542553 * Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b)
+    + .793617785 * Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b) - .0040720468 * Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b)
+  // the four caps of the finish bench, then a deep navy, a deep green and a pale cream
+  for (const hex of ['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35', '#22335c', '#1d4a36', '#e8dcc0']) {
+    const [r, g, b] = linear(hex), cap = .2126 * r + .7152 * g + .0722 * b
+    const ink = lightness([r, g, b]) > turn ? dark ** 3 : 1
+    assert.ok((Math.max(cap, ink) + .05) / (Math.min(cap, ink) + .05) >= 4.5, `the legend is lost on ${hex}`)
+  }
+  assert.match(rule(':scope[data-vx-keycap-material="clear-poly"] .vx-craft-key[data-cap] .vx-craft-legend'), /background: none/)
 })
 
 test('3D shortcuts and the aperture use fixed top faces and clipping lips', () => {

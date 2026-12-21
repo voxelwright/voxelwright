@@ -54,8 +54,12 @@ export const HW_FLAG = Object.freeze({
   opal: 16384,
   /** Broad, low travel navigation key with a shallow skirt. */
   low: 32768,
+  /** The pointer rests on this key. */
+  hover: 65536,
   /** Cannot be used: the part is there, at the strength the CSS gives it. */
-  disabled: 65536,
+  disabled: 131072,
+  /** The cap ends above a lamp slot milled in the foot of its bore (`.vx-craft-key > .vx-craft-led`). */
+  slot: 262144,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */
@@ -83,7 +87,7 @@ export interface HwPrimitive {
   led?: number
   /** Local Y of the key's light guide, as a fraction of its height. */
   emitterY?: number
-  /** Linear-light colour of a paint chip or an LED override. */
+  /** Linear-light colour of a paint chip, the plastic a keycap is moulded in, or (with `lampTint`) an LED override. */
   color?: readonly [number, number, number]
   finish?: HwFinish
   flags?: number

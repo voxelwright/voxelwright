@@ -48,8 +48,8 @@
     box-shadow: var(--vx-seated);
     translate: 0 calc(var(--vx-press) * var(--vx-craft-rise));
     /* the part of the cap that has gone under the lip */
-    clip-path: inset(-3px -3px calc(var(--vx-press) * (var(--vx-craft-rise) - 2px) - 3px * (1 - var(--vx-press))));
-    filter: brightness(calc(1 - var(--vx-press) * .12));
+    clip-path: inset(-3px calc(-3px * (1 - var(--vx-press))) calc(var(--vx-press) * (var(--vx-craft-rise) - 2px) - 3px * (1 - var(--vx-press))) round 0 0 calc(var(--_facet) + 1px) calc(var(--_facet) + 1px));
+    filter: brightness(calc(1 - var(--vx-press) * .07));
     transition: translate 125ms cubic-bezier(.2,.85,.32,1.2), clip-path 125ms cubic-bezier(.2,.85,.32,1.2), filter 125ms;
   }
   .vx-craft-key:active > .vx-craft-cap { transition-duration: 40ms; }
@@ -59,8 +59,8 @@
     position: absolute;
     z-index: -1;
     inset: -1px;
-    border-radius: calc(var(--_facet) * .7);
-    background: var(--_stem, none) center / 46% 76% no-repeat, radial-gradient(ellipse 85% 100% at 78% 88%, var(--_dish, #ffffff26), transparent 72%), linear-gradient(var(--_top, #ffffff0d) 0 0);
+    border-radius: calc(var(--_facet) * .9);
+    background: var(--_stem, none) center / auto 84% no-repeat, radial-gradient(ellipse 85% 100% at 78% 88%, var(--_dish, #ffffff26), transparent 72%), linear-gradient(var(--_top, #ffffff0d) 0 0);
     border: 1px solid;
     border-color: var(--_rim, #ffffff38 #ffffff2e #ffffff2e #ffffff24);
     pointer-events: none;
@@ -70,7 +70,7 @@
     position: absolute;
     inset: 3px auto auto 5px;
     font: 500 .625rem/1 var(--vx-mono, ui-monospace, monospace);
-    opacity: .68;
+    opacity: .8;
     pointer-events: none;
   }
   /* the legend keeps clear of what is etched above it */
@@ -80,15 +80,21 @@
     background: var(--vx-craft-primary) border-box border-box;
     color: var(--vx-craft-primary-ink);
   }
-  /* a cap moulded in a colour of its own */
+  /* dark ink on a vivid cap has no contrast to give away */
+  .vx-craft-key[data-vx-kind="main"] .vx-craft-corner { opacity: 1; }
+  /* a cap moulded in a colour of its own: opaque in every material, its legend dark on a pale plastic and white on a deep one */
   .vx-craft-key[data-cap] {
     --vx-craft-cap: linear-gradient(color-mix(in srgb, var(--cap) 88%, #fff), var(--cap) 55%, color-mix(in srgb, var(--cap) 82%, #000));
-    --vx-craft-cap-ink: #fff;
+    --vx-craft-cap-ink: #120a06;
+    --vx-craft-cap-ink: oklch(from var(--cap) clamp(.12, (.585 - l) * 1000, 1) .01 h);
   }
   .vx-craft-key:is(:disabled, [aria-disabled="true"]) { cursor: default; }
-  .vx-craft-key:is(:disabled, [aria-disabled="true"]) > .vx-craft-cap { opacity: .5; }
+  .vx-craft-key:is(:disabled, [aria-disabled="true"]) > .vx-craft-cap { opacity: .5; filter: saturate(.6); }
+  .vx-craft-key[data-vx-kind="main"]:is(:disabled, [aria-disabled="true"]) > .vx-craft-cap { color: #fff; }
   @media (hover: hover) and (pointer: fine) {
     .vx-craft-key:hover:not(:disabled, [aria-disabled="true"], :active) > .vx-craft-cap { filter: brightness(1.16); }
+    /* the cap throws more light on the lip of its bore */
+    .vx-craft-key:hover:not(:disabled, [aria-disabled="true"]) { --vx-light-lip: color-mix(in srgb, var(--vx-craft-ink) 46%, transparent); }
   }
 
   /* chosen: the lamp says so. With the lamps off the legend is underlined instead. */
@@ -124,14 +130,17 @@
   :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n+2) { --vx-craft-cap: linear-gradient(#ead2ad, #cbb18b); }
   :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n) { --vx-craft-cap: linear-gradient(#e49877, #bd7355); }
   /* the switch stem, seen through a clear cap and blurred through a frosted one */
-  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::before { --_stem: linear-gradient(90deg, #11161ee0 0 27%, #343941e0 28% 72%, #171d23e0 73%); }
-  :scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before { --_stem: radial-gradient(closest-side, #080b1159 40%, transparent); }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-key:not([data-cap]) > .vx-craft-cap::before { --_stem: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='17' fill='%2311161e' fill-opacity='.7' stroke='%23596472' stroke-width='2.5'/%3E%3Cpath d='M16 7h8v9h9v8h-9v9h-8v-9H7v-8h9z' fill='%23424a55' stroke='%2379858f' stroke-opacity='.6'/%3E%3C/svg%3E"); }
+  :scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-key:not([data-cap]) > .vx-craft-cap::before { --_stem: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cfilter id='f' x='-.3' y='-.3' width='1.6' height='1.6'%3E%3CfeGaussianBlur stdDeviation='2.2'/%3E%3C/filter%3E%3Cg filter='url(%23f)' fill='none' stroke='%23080b11' stroke-opacity='.19'%3E%3Ccircle cx='20' cy='20' r='14' stroke-width='3'/%3E%3Cpath d='M20 9v22M9 20h22' stroke-width='6'/%3E%3C/g%3E%3C/svg%3E"); }
+  /* the one action is moulded in clear vermilion */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-key[data-vx-kind="main"] { --vx-craft-primary: linear-gradient(105deg, #ff7a5cb8, #d8361ab0 25% 78%, #ff8f74b8); }
   :scope[data-vx-keycap-material="clear-poly"] .vx-craft-legend {
     color: #fff;
     background: var(--vx-craft-clear-legend-bed);
     border-radius: 2px;
     padding: 0 2px;
   }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-key[data-cap] .vx-craft-legend { color: inherit; background: none; }
   /* light led into the cap from its edge. Both emitters end well before the legend's centreline. */
   :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::after {
     content: "";

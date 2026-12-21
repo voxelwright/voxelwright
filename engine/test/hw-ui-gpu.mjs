@@ -944,6 +944,40 @@ await check('a toggle says it has its own lamp, a fader draws its own segments, 
   a.destroy()
 })
 
+await check('a keycap carries its plastic, its slot, its state and its travel to the shader (#2305)', () => {
+  const { doc, canvas, rail, tab } = scenePage()
+  const heard = {}
+  doc.addEventListener = (type, fn) => { heard[type] = fn }
+  doc.removeEventListener = () => {}
+  const key = (attrs, at) => { const k = new El('button', { class: 'vx-craft-key', ...attrs }, [at, 440, 40, 30]), c = new El('span', { class: 'vx-craft-cap' }, [at + 3, 443, 34, 24]); k.append(c); rail.append(k); return [k, c] }
+  const [tide, tideCap] = key({ 'data-cap': '' }, 610), [off] = key({ disabled: '' }, 660), [link] = key({ 'aria-disabled': 'true', 'data-vx-press': '1' }, 710), [down] = key({ 'data-vx-press': '1' }, 760)
+  off.activeState = true
+  const style = new Map([[tide, { '--cap': '#3a95ac' }], [tideCap, { '--vx-craft-rise': '4px' }]])
+  let translate = '0px'
+  globalThis.getComputedStyle = (el) => ({ overflowX: 'visible', overflowY: 'visible', borderTopLeftRadius: '9px', backgroundColor: '', paddingBottom: el === tab ? '9px' : '3px', translate, getPropertyValue: (name) => style.get(el)?.[name] ?? '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const at = (el) => a.sync().find(p => p.kind === 'keycap' && p.x === el.rect[0] * 2 && p.y === el.rect[1] * 2)
+    assert.deepEqual(at(tide).color, cssColorToLinear('#3a95ac'), 'the colour it is moulded in')
+    assert.equal(at(tide).flags & HW_FLAG.lampTint, 0, 'which is not the colour of a lamp')
+    assert.ok(at(tab).flags & HW_FLAG.slot, 'the cap ends above its lamp')
+    assert.equal(at(tide).flags & HW_FLAG.slot, 0)
+    for (const el of [off, link]) { assert.ok(at(el).flags & HW_FLAG.disabled); assert.equal(at(el).press, 0, 'a dead key does not travel') }
+    assert.equal(at(down).press, 1)
+    assert.equal(at(tide).press, 0)
+    // The legend rides the CSS transition, so the drawn cap is where the transition has it.
+    heard.transitionrun({ target: tideCap })
+    translate = '0px 2px'
+    assert.equal(at(tide).press, 0.5, 'half way down with its legend')
+    heard.transitionend({ target: tideCap })
+    assert.equal(at(tide).press, 0)
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+  const fn = wgslFn('shadeKeycap')
+  for (const bit of ['HOVER', 'DISABLED', 'SLOT', 'LAMP_TINT']) assert.match(fn, new RegExp(`p\\.flags & ${bit}\\) != 0u`), bit)
+  assert.match(fn, /let csd = max\(max\(sdShape\(cq, cb, cr, cch\), under\), sd \+ s\)/, 'a pressed cap goes under the lip of its bore')
+  assert.match(UI, /select\(vec4f\(0\.0\), p\.color, !primary && \(flags & LAMP_TINT\) != 0u\)/, 'a coloured cap does not tint the light field')
+})
+
 await check('a hardware root that has not opted in with data-vx-gpu-ready keeps its CSS whole', () => {
   // The settings console (#1372) is a hardware root whose case and plate paint over the canvas: drawn, its keys would
   // lose their CSS paint under an opaque plate. Only a root that sets data-vx-gpu-ready is drawn or marked.
