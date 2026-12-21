@@ -776,7 +776,9 @@ a.vx-craft-key { color: inherit; }
 
 /* The rack: source, dials, master. */
 .rack { display: grid; grid-template-columns: minmax(0, 1.35fr) auto minmax(0, 1fr); gap: 14px; align-items: start; }
-.variation-slots { display: flex; flex-wrap: wrap; gap: 10px; }
+/* Both banks lie side by side under the source and the dials, so the save row stays in sight on a short window. */
+.variation-slots { grid-column: 1 / span 2; display: flex; flex-wrap: wrap; gap: 10px 18px; }
+.rack:has(> .variation-slots) > .rack-master { grid-column: 3; grid-row: 1 / span 2; }
 .vu-well .vx-craft-vu-row .vx-craft-led { width: min(100%, 13px); }
 .vu-well .vx-craft-vu, .vu-ch-col { gap: 15px; }
 .rack-col { display: grid; gap: 9px; min-width: 0; align-content: start; }
@@ -952,7 +954,7 @@ a.vx-craft-key { color: inherit; }
   .mode-bank .vx-craft-key { min-block-size: 34px; height: 34px; }
   .scope-layout { grid-template-columns: minmax(0, 1fr); }
   .rack { grid-template-columns: minmax(0, 1fr) auto; }
-  .rack-master { grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); align-items: end; }
+  .rack > .rack-master, .rack:has(> .variation-slots) > .rack-master { grid-area: auto / 1 / auto / -1; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); align-items: end; }
   .monitor-rack { grid-template-columns: repeat(4, minmax(0, 1fr)); padding-inline: 8px; }
   .monitor-label { grid-column: 1 / -1; }
 }
@@ -1087,7 +1089,8 @@ a.vx-craft-key { color: inherit; }
   .station-grid .span-2 { grid-column: auto; }
   .bpm-field .vx-well { inline-size: 100%; }
   .rack-dials { justify-content: space-evenly; border-inline: 0; border-block: 1px solid var(--panel-edge); padding: 8px 0; }
-  .rack-master { grid-template-columns: minmax(0, 1fr); }
+  .variation-slots { grid-column: auto; }
+  .rack > .rack-master, .rack:has(> .variation-slots) > .rack-master { grid-template-columns: minmax(0, 1fr); }
   .switches.inline { grid-auto-flow: row; }
   .monitor-rack { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .monitor-label { grid-column: 1 / -1; }
