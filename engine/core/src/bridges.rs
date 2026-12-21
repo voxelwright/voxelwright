@@ -847,6 +847,47 @@ pub fn eval_slice(segs: &[BridgeSegEval], piers: &[BridgePier], px: f32, pz: f32
     out
 }
 
+/// Two decks closer to parallel than this (|cos| of the angle between their lines, 15°) may be two carriageways.
+const PARALLEL_COS: f32 = 0.966;
+/// Lines further apart than this (cells, 6 m) are two carriageways side by side, not a ramp joining its road.
+const PARALLEL_SEP: f32 = 60.0;
+
+/// Whose a column in two overlapping decks of one level is when they are parallel carriageways: `Some(true)` deck
+/// `a`'s, `Some(false)` deck `b`'s, `None` when the two are not such a pair and blend or wall as before.
+///
+/// A pair is two decks within 15° of parallel, their lines more than 6 m apart, one of them reaching over the other's
+/// line: a survey that walked out onto the next carriageway (span 217 over Hwy 101 SB, #2265). Merging there laid a
+/// wall or a cross slope across the other road's lanes. The overlap is split at the line midway between the two decks'
+/// facing edges. A ramp joining its road (lines nearer than 6 m) and a fork are untouched, and so are two roads whose
+/// edges only overlap short of both lines (#712), where the higher road's shut side is a wall.
+fn parallel_split(a: &BridgeHit, b: &BridgeHit) -> Option<bool> {
+    // Each deck's own normal (its `signed >= 0` side), from the outward normal on the column's side.
+    let side = |d: &BridgeHit| if d.signed >= 0.0 { 1.0 } else { -1.0 };
+    let (nax, naz) = (a.out_x * side(a), a.out_z * side(a));
+    let (nbx, nbz) = (b.out_x * side(b), b.out_z * side(b));
+    let k = nax * nbx + naz * nbz;
+    if k.abs() < PARALLEL_COS {
+        return None;
+    }
+    // Across `a`'s normal: `a`'s line at 0, the column at `a.signed`, `b`'s line at `pos_b`.
+    let pos_b = a.signed - b.signed * k;
+    let sep = pos_b.abs();
+    if sep <= PARALLEL_SEP {
+        return None;
+    }
+    let toward = pos_b.signum();
+    // `a`'s edge on `b`'s side, and `b`'s edge on `a`'s side (`a`'s line lies at `-pos_b * k` across `b`'s normal).
+    let reach_a = if toward > 0.0 { a.hl } else { a.hr };
+    let reach_b = if -pos_b * k >= 0.0 { b.hl } else { b.hr };
+    if reach_a <= sep && reach_b <= sep {
+        return None;
+    }
+    let edge_a = toward * reach_a;
+    let edge_b = pos_b - toward * reach_b;
+    let mid = 0.5 * (edge_a + edge_b);
+    Some((a.signed - mid) * toward < 0.0)
+}
+
 #[inline]
 fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut ColumnBridges) {
     let ax_dx = px - e.ax;
@@ -936,6 +977,13 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 // at all, the lower deck's side being open. The lower deck's say fades out between `WALL_STEP` and
                 // twice it, so the surface does not jump where a ramp comes away from its road. A level merge is
                 // untouched, and so is a lower deck's shut edge inside a higher one: no wall in the upper lanes.
+                // Two parallel carriageways, one deck surveyed so wide it reaches over the other's line (#2265): the
+                // overlap is split at the line midway between their facing edges, each side the deck's own, unblended.
+                if let Some(a_owns) = parallel_split(&prev, &hit) {
+                    let owner = if a_owns { prev } else { hit };
+                    out.decks[i] = Some(BridgeHit { soffit: prev.soffit.min(hit.soffit), ..owner });
+                    return;
+                }
                 let step = (prev.y4 - hit.y4).abs() * 0.25;
                 let (high, low) = if prev.y4 >= hit.y4 { (prev, hit) } else { (hit, prev) };
                 // Where the higher deck's edge stands, counted from the lower deck's own line toward this column:
@@ -1588,6 +1636,58 @@ mod tests {
             assert!(!here.decks[0].unwrap().on_barrier, "no barrier in the merge at z {z}");
             let fall = here.decks[0].unwrap().top4 - next.decks[0].unwrap().top4;
             assert!((0..=1).contains(&fall), "a fall of {fall} quarter cells at z {z}");
+        }
+    }
+
+    #[test]
+    fn parallel_carriageways_split_their_overlap_midway_between_their_edges() {
+        // Span 217 beside Hwy 101 SB span 218 (#2265): two carriageways 12 m apart, driven opposite ways, sides shut,
+        // the first 5.5 cells higher and surveyed 15 m wide on the side of the second, over its line. Road along z=200
+        // (z in [84, 350]) at 16.0 m; the other along z=320 (z in [242, 398]) at 15.45 m. Blended or walled, the
+        // overlap laid a cross slope or a wall across the lower road's lanes. Each keeps its own height to the line
+        // midway between their facing edges (z=296), and nothing stands in either's lanes.
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (5 << 6) | (3 << 9);
+        let wall = |cb: &ColumnBridges| (1..12).take_while(|up| kind_at(cb, 100, cb.decks[0].unwrap().top_g + up, 1) != 0).count();
+        let br = Bridges::parse(&make_test_bin(
+            &[
+                (f, 14, &[(0, 200, 640, 150, 116, 0), (400, 200, 640, 150, 116, 0)]),
+                (f, 14, &[(400, 320, 618, 78, 78, 0), (0, 320, 618, 78, 78, 0)]),
+            ],
+            &[],
+        ))
+        .unwrap();
+        for z in 90..392 {
+            let cb = br.eval_point(200.5, z as f32 + 0.5, 1);
+            assert_eq!(cb.deck_n, 1, "one deck at z {z}");
+            let own = if z < 296 { 644 } else { 622 };
+            assert_eq!(cb.decks[0].unwrap().top4, own, "each road's own height at z {z}");
+            assert_eq!(wall(&cb), 0, "nothing standing in the lanes at z {z}");
+        }
+        assert_eq!(wall(&br.eval_point(200.5, 85.5, 1)), 9, "the outer barrier still stands on the higher road");
+        assert_eq!(wall(&br.eval_point(200.5, 396.5, 1)), 9, "and on the lower one");
+    }
+
+    #[test]
+    fn a_ramp_converging_on_its_road_still_blends() {
+        // A ramp closing on its road at 3° (lines 5.5 m apart at x=0, 3.5 m at x=400), 0.2 m lower: the road's deck
+        // reaches over the ramp's line, but the two are nearer than two carriageways, so they blend into one cross
+        // slope with no barrier between them, as before #2265.
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (2 << 6) | (3 << 9);
+        let br = Bridges::parse(&make_test_bin(
+            &[
+                (f, 14, &[(0, 200, 640, 50, 50, 0), (400, 200, 640, 50, 50, 0)]),
+                (f, 14, &[(0, 255, 632, 50, 50, 0), (400, 235, 632, 50, 50, 0)]),
+            ],
+            &[],
+        ))
+        .unwrap();
+        for x in [100, 200, 300] {
+            for z in 160..285 {
+                let (here, next) = (br.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1), br.eval_point(x as f32 + 0.5, z as f32 + 1.5, 1));
+                let (h, n) = (here.decks[0].unwrap(), next.decks[0].unwrap());
+                assert!(!h.on_barrier, "a barrier in the merge at x {x} z {z}");
+                assert!((0..=1).contains(&(h.top4 - n.top4)), "a fall of {} quarter cells at x {x} z {z}", h.top4 - n.top4);
+            }
         }
     }
 
