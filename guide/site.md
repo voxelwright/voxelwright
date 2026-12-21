@@ -126,7 +126,7 @@ Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the k
 - **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one.
 - **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
 - **Shortcuts** are etched on the caps they press (`corner` in `key()`), and the cap goes down when its key is pressed. They are left off phones.
-- **The hero** on the list shows the contour map until `static/rack/hero.webp` exists (about 3.3:1), with an optional `hero-phone.webp` (3:2). The build picks them up by name.
+- **The hero** on the list shows the contour map until a `hero.webp` (about 3.3:1) is put in `services/site/static/rack/`, with an optional `hero-phone.webp` (3:2) beside it. The build picks them up by name.
 - **Without script** the page is whole. Its keys are links, and what only a script can work (lamps, finishes, search) stays hidden until `html[data-js]` is set. `static/rack.js` works the rest and opens no WebGPU device: the parts are the kit's CSS.
 - **Sound** is off until a reader turns on the Audio lamp. The keys then use the build's switch sound, which the kit synthesizes.
 
