@@ -1254,6 +1254,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
 
   const carSummon = createCarSummon({
+    event: (kind, data) => {
+      const recorder = getTelemetry()
+      if (recorder) recorder.event(kind, data)
+      else void ensureTelemetry().then(() => getTelemetry()?.event(kind, data))
+    },
+    introGate: () => introAsked && !highwayTest(query) && save.get('intro')?.state === 'unseen',
+    requireSculpted: !!LOCAL?.street,
     land: core,
     alive,
     hud: over,
@@ -1269,8 +1276,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const driver = !far && LOCAL ? save.get('driver') : null
   const garageChoice: CarChoice = driver ? starterCar(driver.starter) : { ...defaultCar }
   const summonCarNow = async () => {
-    if (introAsked && !highwayTest(query) && save.get('intro')?.state === 'unseen') return null
-    getTelemetry()?.event('summon')
     const choice: CarChoice = { ...garageChoice }
     const thing = await carSummon.summon(choice)
     if (thing) carKinds.set(thing, { from: 'summon', ...choice })
