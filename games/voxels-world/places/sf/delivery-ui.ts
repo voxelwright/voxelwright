@@ -783,18 +783,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             if (ord.unreadChat > 0) tags.innerHTML += `<span class="ds-tag hot">${ord.unreadChat} new msg</span>`
 
             const btns = card.querySelector('.ds-btns')!
-            if (ord.status !== 'in_transit') {
-              const enterBtn = document.createElement('button')
-              enterBtn.type = 'button'
-              enterBtn.className = 'ds-btn primary'
-              enterBtn.dataset.focusKey = `enter:${ord.id}`
-              enterBtn.textContent = ord.isSupermarket ? 'Enter Store' : 'Enter / Pickup'
-              enterBtn.addEventListener('click', () => {
-                ctrl.enterStore(ord.store)
-                render()
-              })
-              btns.append(enterBtn)
-            } else {
+            if (ord.status === 'in_transit') {
               const cargoBtn = document.createElement('button')
               cargoBtn.type = 'button'
               cargoBtn.className = 'ds-btn amber'

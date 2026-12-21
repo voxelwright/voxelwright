@@ -280,8 +280,8 @@ export function createPedestrianProbe(opts: PedestrianProbeOptions): PedestrianP
         resetTracking(true)
         return
       }
-      const gEng = (globalThis as { engine?: { rewind?: { state?: string }; interiors?: { active?: boolean } } }).engine
-      if (gEng?.rewind?.state === 'frozen' || gEng?.interiors?.active) {
+      const gEng = (globalThis as { engine?: { rewind?: { state?: string } } }).engine
+      if (gEng?.rewind?.state === 'frozen') {
         resetTracking(false)
         return
       }

@@ -807,7 +807,7 @@ test('the Min intro can enter its automatic TSR preview after dismiss without co
   assert.equal(cars.ensureVelocity(), true)
   falling.add({ faces: new Uint32Array([0, 1]), size: [4, 4, 4], com: [2, 2, 2], low: [0, 0, 0] }, true).pos = [0, 5, -50]
   const view = { eye: [0, 5, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
-  assert.ok(falling.prepare({ format, size: [826, 378] }, view, [0, 1, 0], false, undefined, undefined, { writeVelocity: true, ndcJitter: [0, 0] }))
+  assert.ok(falling.prepare({ format, size: [826, 378] }, view, [0, 1, 0], false, undefined, { writeVelocity: true, ndcJitter: [0, 0] }))
   const draws = []
   falling.record({ setPipeline(p) { draws.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, draw() {} })
   assert.deepEqual(draws, ['pieces fs_vel'])

@@ -93,7 +93,7 @@ test('cleared while aimed or while drawn (a teleport, a reset): nothing is struc
 
 test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
   // The Cleave is not told the eye jumped by how far it went (flying goes as far); main/tier2.ts tells it where it
-  // moves the eye by a jump: an arrival, a trip on the map, a place given by the world, an interior's door, a reset.
+  // moves the eye by a jump: an arrival, a trip on the map, a place given by the world, a reset.
   const { readdir, readFile } = await import('node:fs/promises')
   const mainDir = new URL('../places/sf/main/', import.meta.url)
   const mainFiles = (await readdir(mainDir)).filter((f) => f.endsWith('.ts')).sort()
@@ -107,9 +107,6 @@ test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
   ].join('\n').replace(jump[0], '')
   const moves = [...allMain.matchAll(/Object\.assign\(pose, ([^)]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))
   assert.deepEqual(moves.map((m) => m[0]), [], 'nothing else in main.ts or main/*.ts puts the eye somewhere else')
-  const playFeatures = await readFile(new URL('play-features.ts', mainDir), 'utf8')
-  const door = playFeatures.slice(playFeatures.indexOf('interiorSys = createInteriorSystem('), playFeatures.indexOf('walkInSys = '))
-  assert.match(door, /onEnterChanged: \(inside\) => \{\s*jumped\(\)/, 'an interior\'s door (in and out) clears it')
   // (Source-level, #332 third review: a trip from the map is held to clear it from when it is asked for until the eye
   // is there, by whichever way it goes; the way in's dive is driven for real below.)
   const mapNav = await readFile(new URL('map-nav.ts', mainDir), 'utf8')

@@ -476,7 +476,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     padding: 4px 6px;
   }
   /* The weapon pod shows (the wheel's HUD, a tool in hand): the stars stand under it. */
-  html[data-hud="wheel"]:not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + 50px); }
+  html[data-hud="wheel"]:not(.holstered):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + 50px); }
   .police-hud .ph-stars { gap: 6px; padding: 3px 6px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
   .police-hud .ph-star { width: 17px; height: 17px; }
 }

@@ -68,7 +68,6 @@ const HARNESS = `<!doctype html>
     hud: { notice() {}, panel: hud.panel, cue: hud.cue },
     pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
     phone,
-    interiors: { active: false, currentPlace: null, setTask() {}, enter() {} },
     map: () => null,
     street: () => null,
     places: () => null,

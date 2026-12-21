@@ -21,7 +21,6 @@ import type { Far } from '../../../../../engine/page/far.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { HeroFrame, HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../../../engine/page/march.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
 import type { SourceDisplayPass } from '../../../../../engine/page/oracle-glb.ts'
@@ -95,7 +94,6 @@ export interface OverlayFrameInput {
   readonly groundSlope?: number
   readonly aspect: number
   readonly flags: number
-  readonly indoors: boolean
   readonly podiumActive: boolean
   readonly podiumDarkroom: boolean
   readonly studioDarkBackdrop: boolean
@@ -197,7 +195,6 @@ export interface OverlayRendererDeps {
   readonly getClothBanners?: () => ClothBanners | null
   readonly getNeighborhood: () => Neighborhood | null
   readonly getWalkInSys: () => WalkInManager | null
-  readonly getInteriorSys: () => InteriorSystem | null
   readonly getCarplayUnit: () => CarPlay | null
   readonly getRacing: () => RacingFeature | null
   readonly getPlayHooks: () => PlayHooks | null

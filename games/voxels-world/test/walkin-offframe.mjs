@@ -4,8 +4,9 @@
 // chases. This drives the walk-in manager in Node over a mock street and counts the work each frame does.
 //
 //   node test/walkin-offframe.mjs
+import assert from 'node:assert/strict'
 import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint } from '../../../engine/page/walkin-interiors.ts'
-import { synthesizeInteriorBlueprint } from '../../../engine/page/interiors.ts'
+import { synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
 import { dressWindow, getInteriorModuleKit } from '../../../engine/page/interior-modules.ts'
 import { ball, boxes, rows } from '../../../engine/page/edits.ts'
 import * as walkIn from '../../../engine/page/walkin-interiors.ts'
@@ -412,8 +413,70 @@ for (const survives of [false, true]) {
   manager.reset()
 }
 
+// Delivery GPS and the Route tab follow a mixed frontage through a replacement survey.
+{
+  const { createDeliveryEngine } = await import('../places/sf/delivery.ts')
+  const shop = { x: 0, z: 0, nx: 1, nz: 0, widthM: 6 }
+  const pin = { n: 'Corner', c: 'cafe', t: '', s: 0, ...shop, w: 6 }
+  const payload = { shops: [pin], styles: [] }
+  const fit = { ...shop, doorX: 0, doorZ: 4.5, widthM: 2.9, sharedFront: true }
+  let gps, gpsZ, tab, rejected = true, placement = fit
+  const map = { setWaypoints(stops) { gps = stops.map(s => s.id); gpsZ = stops.map(s => s.z) } }
+  const player = { x: 1.6, z: fit.doorZ, y: 0, yaw: 0, onFoot: true, driving: false }
+  const engine = createDeliveryEngine({
+    land: { ground_at: () => 0, feet_at: () => 0, world_kind: () => 4, top_at: () => 4 },
+    alive: { things: [], riding: null, struck: [], telemetry: { kmh: 0 }, where: () => null },
+    hud: { cue() { assert.fail('a display-only frontage must not offer entry') }, notice() {} },
+    pieces: { add: () => ({ destroy() {} }) },
+    phone: { setStatusChip() {} }, sound: () => null,
+    walkIn: { shopWindows: true, frame() {},
+      isResurveying: id => id === 'blocked' && !placement,
+      isDoorRejected: id => rejected && id === 'blocked', placementFor: id => rejected || id === 'unknown' ? undefined : placement },
+    places: () => payload, player: () => player, engaged: () => true, map: () => map, street: () => null, hour: () => 12,
+  })
+  for (const [id, kind] of [['food', 'pickup'], ['goods', 'shop'], ['unknown', 'pickup']]) {
+    const store = { ...pin, id: id === 'unknown' ? id : 'blocked' }
+    engine.activeOrders.push({ id, store, status: 'accepted', dropoff: { x: 300, z: 0, curbVerified: true } })
+    engine.routeStops.push({ id, orderId: id, kind, x: 0, z: 0 }, { id: id + '-drop', orderId: id, kind: 'dropoff', x: 300, z: 0 })
+  }
+  engine.subscribe(() => { tab = engine.routeStops.map(s => s.id) })
+  engine.frame(0.05, 0)
+  assert.deepEqual(engine.routeStops.map(s => s.id), ['food-drop', 'goods-drop', 'unknown', 'unknown-drop'],
+    'a rejected entrance must leave the route without dropping unmeasured stops')
+  assert.deepEqual(gps, engine.routeStops.map(s => s.id), 'the map must lose the same rejected stops')
+  assert.deepEqual(tab, gps, 'the Route tab must refresh its indices after withdrawing a pickup')
+  rejected = false
+  engine.frame(0.05, 0.05)
+  assert.deepEqual(tab, ['food', 'food-drop', 'goods', 'goods-drop', 'unknown', 'unknown-drop'],
+    'the replacement survey restores a valid pickup before its dropoff')
+  assert.deepEqual(gps, tab, 'GPS and Route agree after restoring pickups')
+  assert.equal(engine.routeStops[0].z, fit.doorZ)
+  engine.offers.push({ ...engine.activeOrders[0], id: 'next', chat: [], etaSeconds: 300 })
+  assert.ok(engine.acceptOffer('next'))
+  assert.equal(gpsZ.at(-2), fit.doorZ, 'an accepted pickup must use the known fit on its first map update')
+  // A pending support check can hold the replacement survey across frames.
+  // Sample both the live stops and the coordinates published to the map.
+  const pickupPositions = () => [0, 2].flatMap(i => [engine.routeStops[i].z, gpsZ[i]])
+  const pending = []
+  placement = undefined
+  for (let i = 2; i < 8; i++) {
+    engine.frame(0.05, i * 0.05)
+    pending.push(pickupPositions())
+  }
+  assert.deepEqual(pending, Array(6).fill(Array(4).fill(fit.doorZ)), 'a pending survey routed pickups back to the home')
+  engine.cancelOrder('next')
+  engine.offers.push({ ...engine.activeOrders[0], id: 'during', chat: [], etaSeconds: 300 })
+  assert.ok(engine.acceptOffer('during'))
+  assert.ok(!gps.includes('stop:pick:during') && gps.includes('stop:drop:during'), 'new orders must wait for the replacement survey')
+  placement = { ...fit, doorZ: 6.25 }
+  engine.frame(0.05, 0.4)
+  assert.equal(gpsZ.at(-2), placement.doorZ, 'an order accepted during the survey must rejoin at the new door')
+  assert.deepEqual(pickupPositions(), Array(4).fill(placement.doorZ), 'a replacement fit must move both pickups')
+  check(!('enterStore' in engine), 'delivery only offers physical walk-in entry')
+}
+
 // A residential doorway with no alternative opening cannot be used
-// for separate-room entry. A safe gap can have a lower roof and a kerb.
+// as a storefront. A safe gap can have a lower roof and a kerb.
 for (const gap of [false, true]) {
   const store = { ...shops[1], x: 0, z: 0, nx: 0, nz: -1 }
   const memory = new WebAssembly.Memory({ initial: 1 })
@@ -430,8 +493,8 @@ for (const gap of [false, true]) {
   const fit = manager.placementFor(store.id)
   if (gap) check(fit?.sharedFront && fit.floorYCells === 404 && fit.heightM === 3,
     'a relocated shop fits beneath the roof over the higher pavement')
-  else check(!edits.length && !fit && manager.isDoorRejected(store.id) && !manager.needsSeparateRoom(store),
-    'rejecting a reserved portal never approves the original point as a separate door')
+  else check(!edits.length && !fit && manager.isDoorRejected(store.id),
+    'the residential entrance remains reserved')
   manager.reset()
 }
 

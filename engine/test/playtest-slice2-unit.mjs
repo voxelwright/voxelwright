@@ -50,7 +50,7 @@ function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () =>
     }
     const depth = z - DOOR_Z
     const sample = {
-      now, inside: !riding && depth >= 0.25 ? 1 : 0, place: !riding && depth >= 0.25 ? 'shop' : null, ready: 1, separate: 0, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
+      now, inside: !riding && depth >= 0.25 ? 1 : 0, place: !riding && depth >= 0.25 ? 'shop' : null, ready: 1, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
       riding: riding ? 1 : 0, hour, late: 4, wanted: 12, stale: 1,
     }
     edit(row, sample, foot)
@@ -131,12 +131,6 @@ test('out and in again, however slowly, is not one visit', () => {
   assert.equal(of(again, 'door-transitions').status, 'fail')
   assert.match(of(again, 'door-transitions').why, /4 changes/)
   assert.match(of(again, 'slice-played').why, /4 times/)
-})
-
-test('the separate room opening instead of the walk-in fails', () => {
-  const c = of(run({ edit: (r, s, t) => { if (t > 6) s.separate = 1 } }), 'door-transitions')
-  assert.equal(c.status, 'fail')
-  assert.match(c.why, /separate room/)
 })
 
 test('a missing interior floor fails: a drop, sunk feet, a feet teleport or the eye falling', () => {

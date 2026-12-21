@@ -44,7 +44,6 @@ import {
   type ZoomStage,
 } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
@@ -199,7 +198,6 @@ export interface CombatSpellsDeps {
   readonly getStreetLife: () => Street | null
   readonly getPoliceFeat: () => PoliceFeature | null
   readonly getRacing: () => RacingFeature | null
-  readonly getInteriorSys: () => InteriorSystem | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getPlayedHud: () => PlayHud | null
   readonly getGroundTrails?: () => GroundTrails | null
@@ -379,7 +377,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     getStreetLife,
     getPoliceFeat,
     getRacing,
-    getInteriorSys,
     getWalkInSys,
     getPlayedHud,
     getGroundTrails,
@@ -1257,7 +1254,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const stepShooter = (dt: number) => {
     const toolName = getTools()[getTool()]?.name ?? ''
     const engagedNow = !first || first.engaged
-    const active = engagedNow && isShooterWeaponName(toolName) && !alive.riding && !getInteriorSys()?.active && !getPodiumActive()
+    const active = engagedNow && isShooterWeaponName(toolName) && !alive.riding && !getPodiumActive()
     const reduce = optics.isReducedFlash()
     combat?.setReducedFlash(reduce)
     optics.decayPulses(dt)
@@ -1487,7 +1484,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     get active() { return lastShooterTelemetry.active },
     get hudMode() {
       return activeHudMode({
-        interior: !!getInteriorSys()?.active,
         garage: document.documentElement.classList.contains('garage-work'),
         racing: document.documentElement.classList.contains('racing'),
         driving: !!alive.riding,

@@ -407,7 +407,7 @@ await check('#1443: a surviving phone solver cut stays empty when a bay returns'
 
 await check('#1443: the real world, both tiers and a new mover agree after a shop leaves and returns', async () => {
   const { createWalkInManager } = await import('../../../engine/page/walkin-interiors.ts')
-  const { synthesizeInteriorBlueprint } = await import('../../../engine/page/interiors.ts')
+  const { synthesizeInteriorBlueprint } = await import('../../../engine/page/interior-blueprint.ts')
   const core = await loadCore()
   const merge = makeCoreMerge(core)
   let merges = 0

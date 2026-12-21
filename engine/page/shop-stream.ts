@@ -1,6 +1,6 @@
 // #1443. Manager work is synchronous. Terrain uploads can arrive many
 // frames later, so callers sample World.uploadBytes on the same clock.
-import type { StorePlaceMeta } from './interiors.ts'
+import type { StorePlaceMeta } from './interior-blueprint.ts'
 
 export type ShopTier = 'bay' | 'room'
 type Action = 'load' | 'upgrade' | 'recover' | 'unload'

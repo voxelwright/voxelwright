@@ -2,19 +2,17 @@
 //   1. Every store, cafe, and restaurant blueprint spawns at least one worker behind/by the counter,
 //      and maps coffee/cafe -> npc-s04-coffee-barista, restaurants/food -> npc-s05-street-chef,
 //      bodegas/groceries/retail -> npc-s06-bodega-clerk, delivery riders -> npc-s03-doorsmash-rider.
-//   2. `createInteriorSystem.folk()` assigns contextual `sfSpecialist` for workers & couriers,
-//      and `sfResident: true` (never specialist) for patrons & shoppers.
-//   3. `createDeliveryEngine.folk()` enriches `walkIn.folk()` NPCs across coffee, cafe, restaurant,
+//   2. `createDeliveryEngine.folk()` enriches `walkIn.folk()` NPCs across coffee, cafe, restaurant,
 //      pizza, burger, supermarket, corner_store, and bodega walk-in stores, as well as street hangouts
 //      and pickup queues, while dropoff customers remain `sfResident: true`.
-//   4. `createNeighborhood` plaza market stalls spawn a `npc-s06-bodega-clerk` vendor while plaza
+//   3. `createNeighborhood` plaza market stalls spawn a `npc-s06-bodega-clerk` vendor while plaza
 //      sitters/browsers/chatters/performers and patio patrons remain `sfResident: true`.
-//   5. `sfPackedRoster` keeps specialist packs strictly separate from the street resident roster.
+//   4. `sfPackedRoster` keeps specialist packs strictly separate from the street resident roster.
 //
 //   node games/voxels-world/test/specialist-npcs.mjs
 import assert from 'node:assert/strict'
 import { createDeliveryEngine, enrichWalkInPerson, rawShopToMeta } from '../places/sf/delivery.ts'
-import { createInteriorSystem, synthesizeInteriorBlueprint } from '../../../engine/page/interiors.ts'
+import { synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
 import {
   SF_SPECIALIST_SKINS,
@@ -153,58 +151,8 @@ console.log('1. Venue-to-specialist mapping & blueprint worker coverage')
   }
 }
 
-// ── 2. `createInteriorSystem.folk()` emits contextual skins per room ────────
-console.log('2. createInteriorSystem.folk() contextual assignment')
-{
-  const pose = { x: 51600, y: 18, z: 66400, yaw: 0, pitch: 0 }
-  const interiors = createInteriorSystem({
-    device: mockDevice,
-    format: 'rgba16float',
-    pieces: mockPieces,
-    hud: mockHud,
-    input: mockInput,
-    pose,
-    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 },
-  })
-  const view = { eye: [516000, 4217, 664000], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
-
-  for (const [category, wantWorkerSkin] of [
-    ['coffee', SF_SPECIALIST_SKINS.barista],
-    ['cafe', SF_SPECIALIST_SKINS.barista],
-    ['restaurant', SF_SPECIALIST_SKINS.chef],
-    ['pizza', SF_SPECIALIST_SKINS.chef],
-    ['corner_store', SF_SPECIALIST_SKINS.clerk],
-    ['bodega', SF_SPECIALIST_SKINS.clerk],
-    ['supermarket', SF_SPECIALIST_SKINS.clerk],
-    ['books', SF_SPECIALIST_SKINS.clerk],
-  ]) {
-    interiors.enter({
-      place: { id: `int-${category}`, name: `Test ${category}`, category, x: 51600, z: 66400, nx: 0, nz: 1, widthM: 10.5, heightM: 9 },
-      returnPose: { x: 51600, y: 18, z: 66402, yaw: 0 },
-      driverQueueCount: 2,
-    })
-    const people = interiors.folk(view, 5)
-    const workers = people.filter((p) => p.look?.wear?.some((w) => w.startsWith('apron')))
-    const drivers = people.filter((p) => p.look?.wear?.some((w) => w.startsWith('helmet')))
-    const nonStaff = people.filter((p) => !p.look)
-    check(
-      workers.length >= 1 && workers.every((w) => w.sfSpecialist === wantWorkerSkin),
-      `interior (${category}) emits ${workers.length} worker(s) with sfSpecialist=${wantWorkerSkin}`,
-    )
-    check(
-      drivers.length >= 1 && drivers.every((d) => d.sfSpecialist === SF_SPECIALIST_SKINS.courier),
-      `interior (${category}) emits ${drivers.length} pickup courier(s) with sfSpecialist=${SF_SPECIALIST_SKINS.courier}`,
-    )
-    check(
-      nonStaff.every((p) => p.sfResident === true && !p.sfSpecialist),
-      `interior (${category}) keeps ${nonStaff.length} patrons/shoppers as sfResident`,
-    )
-    interiors.exit()
-  }
-}
-
-// ── 3. `createDeliveryEngine.folk()` enriches `walkIn.folk()` + street riders ─
-console.log('3. Delivery engine enriches walk-in interiors & street delivery riders')
+// ── 2. `createDeliveryEngine.folk()` enriches `walkIn.folk()` + street riders ─
+console.log('2. Delivery engine enriches walk-in interiors & street delivery riders')
 {
   const bldgLand = {
     ground_at: () => 400,
@@ -214,16 +162,7 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
       return 0
     },
   }
-  const pose = { x: 51600, y: 40, z: 66400, yaw: 0, pitch: 0 }
-  const interiors = createInteriorSystem({
-    device: mockDevice,
-    format: 'rgba16float',
-    pieces: mockPieces,
-    hud: mockHud,
-    input: mockInput,
-    pose,
-    land: bldgLand,
-  })
+  const overrides = new Map()
   const walkIn = createWalkInManager({
     device: mockDevice,
     format: 'rgba16float',
@@ -233,7 +172,7 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
     land: bldgLand,
     lay: () => 1,
     shellRetained: () => true,
-    blueprintFor: (place, q) => interiors.blueprintFor(place, q),
+    blueprintFor: (place, q) => overrides.get(place.id) ?? synthesizeInteriorBlueprint(place, q),
   })
 
   const walkInPlaces = [
@@ -274,7 +213,6 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
       setStatusChip() {},
       get open() { return false },
     },
-    interiors,
     walkIn,
     map: () => null,
     street: () => null,
@@ -327,11 +265,11 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
     )
 
     // The room is let go, an authored blueprint turns the counter worker into a courier, and it is made again.
-    const workerSeed = interiors.blueprintFor(place, 2).npcs.find((n) => n.id === 'worker-main').seed
+    const workerSeed = synthesizeInteriorBlueprint(place, 2).npcs.find((n) => n.id === 'worker-main').seed
     walkIn.reset()
     del.folk(viewAt(place), 3)
-    const bp = interiors.blueprintFor(place, 2)
-    interiors.registerOverride(place.id, { ...bp, npcs: bp.npcs.map((n) => (n.id === 'worker-main' ? { ...n, role: 'delivery_driver' } : n)) })
+    const bp = synthesizeInteriorBlueprint(place, 2)
+    overrides.set(place.id, { ...bp, npcs: bp.npcs.map((n) => (n.id === 'worker-main' ? { ...n, role: 'delivery_driver' } : n)) })
     walkIn.ensureShop(place, 2)
     const again = del.folk(viewAt(place), 4).find((p) => p.seed === workerSeed)
     check(
@@ -341,7 +279,7 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
 
     // The first blueprint comes back and the room is made again with no frame in between to see it gone.
     walkIn.reset()
-    interiors.registerOverride(place.id, bp)
+    overrides.set(place.id, bp)
     walkIn.ensureShop(place, 2)
     const back = del.folk(viewAt(place), 5).find((p) => p.seed === workerSeed)
     check(
@@ -384,7 +322,6 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
     hud: mockHud,
     pieces: mockPieces,
     phone: { registerApp() {}, openPhone() {}, closePhone() {}, notify() {}, setStatusChip() {}, get open() { return false } },
-    interiors,
     walkIn,
     map: () => null,
     street: () => null,
@@ -401,8 +338,8 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
   )
 }
 
-// ── 4. Neighborhood plaza market stalls vs ambient crowd ─────────────────────
-console.log('4. Neighborhood plaza market stall vendors vs ambient sfResident crowd')
+// ── 3. Neighborhood plaza market stalls vs ambient crowd ─────────────────────
+console.log('3. Neighborhood plaza market stall vendors vs ambient sfResident crowd')
 {
   const plaza = {
     id: 'test-market-plaza',
@@ -449,8 +386,8 @@ console.log('4. Neighborhood plaza market stall vendors vs ambient sfResident cr
   )
 }
 
-// ── 5. Street resident roster strictly excludes specialist skins ─────────────
-console.log('5. Street resident roster excludes specialist skins')
+// ── 4. Street resident roster strictly excludes specialist skins ─────────────
+console.log('4. Street resident roster excludes specialist skins')
 {
   const manifest = {
     characters: [

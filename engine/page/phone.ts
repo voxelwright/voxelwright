@@ -381,17 +381,6 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
     padding: 6px 10px 6px 9px;
     border-radius: 16px;
   }
-  html.in-interior [data-panel="phone-toast"],
-  html.in-interior.riding [data-panel="phone-toast"] {
-    top: auto;
-    left: 50%;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
-    transform: translateX(-50%) translateY(12px) scale(0.95);
-  }
-  html.in-interior [data-panel="phone-toast"].show,
-  html.in-interior.riding [data-panel="phone-toast"].show {
-    transform: translateX(-50%) translateY(0) scale(1);
-  }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="phone-toast"] {

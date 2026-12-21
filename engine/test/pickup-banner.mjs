@@ -1,9 +1,9 @@
 // The DOORSMASH PICKUP banner reads cleanly over its rack (#255): it hung in the rack's own plane, 18 cm below the
 // rack's top, so the rack's top strip and shelves cut through its lettering. In every restaurant interior the page can
-// synthesize (interiors.ts `synthesizeInteriorBlueprint`), the banner must hang in front of the rack's front face.
+// synthesize (interior-blueprint.ts `synthesizeInteriorBlueprint`), the banner must hang in front of the rack's front face.
 //
 //   node test/pickup-banner.mjs
-import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { synthesizeInteriorBlueprint } from '../page/interior-blueprint.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

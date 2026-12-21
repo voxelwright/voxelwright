@@ -242,7 +242,7 @@ check('the weapon strip is one line, `<mag> / ∞ · NAME` and its silhouette, w
 })
 check('the wanted pod is the strip\'s height and tucks directly under the weapon strip', () => {
   assert.match(playCss, /html\[data-hud\]:not\(\.driving\) \.police-hud \.ph-wanted \{ height: var\(--hud-strip-h\);/)
-  assert.match(playCss, /html\[data-hud="wheel"\]:not\(\.driving\):not\(\.holstered\):not\(\.in-interior\):not\(\.first\) \.police-hud \.ph-wanted \{ top: calc\(var\(--wp-top, var\(--vx-hud-edge-top, 9px\)\) \+ var\(--hud-strip-h\) \+ \d+px\); \}/)
+  assert.match(playCss, /html\[data-hud="wheel"\]:not\(\.driving\):not\(\.holstered\):not\(\.first\) \.police-hud \.ph-wanted \{ top: calc\(var\(--wp-top, var\(--vx-hud-edge-top, 9px\)\) \+ var\(--hud-strip-h\) \+ \d+px\); \}/)
 })
 check('the weapon strip goes while holstered, and stays (dimmed and blurred with the other pods) while the wheel is open', () => {
   assert.match(playCss, /html:not\(\.first\)\[data-hud="wheel"\]\.holstered #realm \.held \{ display: none !important; \}/)
@@ -294,7 +294,7 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   assert.match(mapCss, /#hood-toast\.on \{ opacity: 1;/)
   const hide = toastHide
   assert.ok(hide, 'a hide rule')
-  for (const c of ['.first', '.map-open', '.scoped', '.in-interior', '.auto-store-open']) assert.ok(hide[1].includes(c), c)
+  for (const c of ['.first', '.map-open', '.scoped', '.auto-store-open']) assert.ok(hide[1].includes(c), c)
   assert.ok(hide[2].includes('.time-stop-pill'))
   assert.ok(hide[2].includes('[data-panel="free-roam"]:not([hidden])'), 'steps aside for free-roam dare banner (#1479)')
   assert.match(mapSrc, /const toastText = toast\.appendChild\(document\.createTextNode\(''\)\)/, 'written into a kept text node (#974)')

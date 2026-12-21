@@ -213,20 +213,8 @@
     #notices { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; max-width: min(232px, 62vw); }
     #notices p { text-align: left; font-size: 12px; line-height: 1.25; padding: 4px 10px; }
     /* (The police's stars push the street's name down a line, and this column with it.) */
-    html:not(.in-interior):has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #notices { top: calc(env(safe-area-inset-top, 0px) + 160px); }
+    html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #notices { top: calc(env(safe-area-inset-top, 0px) + 160px); }
     html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 190px); }
-    html.in-interior #notices,
-    html.in-interior.riding #notices,
-    html.in-interior:has([data-panel="phone-toast"].show) #notices,
-    html.in-interior.riding:has([data-panel="phone-toast"].show) #notices {
-      top: auto;
-      bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
-      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 56px);
-      right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
-      transform: none;
-      max-width: none;
-      align-items: stretch;
-    }
   }
   @media (pointer: coarse) and (orientation: landscape) {
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
@@ -235,14 +223,6 @@
     /* (At the wheel a phone message or stunt score takes the top band: the notice goes to the bottom edge, between the two thumbs.
        !important overrides any inline notices.style.top set by hud.ts before stunts started; :not(.phone-open) leaves the open driving strip its own top.) */
     html.driving:not(.phone-open):has([data-panel="phone-toast"].show, [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #notices { top: auto !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
-    html.in-interior #notices,
-    html.in-interior.driving #notices,
-    html.in-interior:has([data-panel="phone-toast"].show) #notices,
-    html.in-interior.driving:has([data-panel="phone-toast"].show) #notices {
-      top: auto;
-      bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
-      max-width: min(460px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 180px));
-    }
   }
   /* Top left, slim machined controls card when mounted on desktop. */
   #card { position: absolute; left: max(18px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); min-width: 148px; padding: 10px 13px 11px; border-radius: 3px; background: rgba(20, 26, 38, 0.72); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 1px 1px 0 rgba(255, 255, 255, 0.12); }

@@ -111,7 +111,7 @@ export function inPage({ route, shop }) {
     if (!sampling) return
     const eng = e(), at = eng.me.feet?.at, p = fit(), s = eng.world.stats
     slice.track.push({
-      now, inside: eng.walkIn?.inside ? 1 : 0, place: eng.walkIn?.currentPlace?.id ?? null, ready: eng.walkIn?.isWalkInReady(shop.id) ? 1 : 0, separate: eng.interiors?.active ? 1 : 0, depth: depth(),
+      now, inside: eng.walkIn?.inside ? 1 : 0, place: eng.walkIn?.currentPlace?.id ?? null, ready: eng.walkIn?.isWalkInReady(shop.id) ? 1 : 0, depth: depth(),
       x: at ? at[0] / 10 : null, y: at ? at[1] / 10 : null, z: at ? at[2] / 10 : null, floorY: p ? p.floorYCells / 10 : null,
       riding: eng.alive.riding ? 1 : 0, hour: eng.hour, late: s.lateSectorInFrustum, wanted: s.wanted, stale: s.stale,
     })

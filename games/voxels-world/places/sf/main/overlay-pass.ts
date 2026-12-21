@@ -11,8 +11,8 @@
 
 /** The overlay pass's descriptors, kept from frame to frame. */
 export interface OverlayPass {
-  /** Begins the pass the cars draw in: colour (and velocity) loaded, depth loaded or, indoors, cleared. */
-  begin(encoder: GPUCommandEncoder, color: GPUTextureView, velocity: GPUTextureView | null, depth: GPUTextureView, clearDepth: boolean, size: readonly [number, number]): GPURenderPassEncoder
+  /** Begins the pass the cars draw in: colour (and velocity) loaded, depth loaded. */
+  begin(encoder: GPUCommandEncoder, color: GPUTextureView, velocity: GPUTextureView | null, depth: GPUTextureView, size: readonly [number, number]): GPURenderPassEncoder
   /**
    * Where the draws that hold an indirect draw start (the crumbs, then the tube lights, beacons and glass): ends `pass`
    * and begins `overlay-tbdr-crumbs` over the same targets with its depth loaded; with `inline` (`engine.off`
@@ -35,7 +35,7 @@ export function createOverlayPass(): OverlayPass {
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
   ]
-  const depthFirst: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthClearValue: 0, depthStoreOp: 'store' }
+  const depthFirst: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const depthTail: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const first: GPURenderPassDescriptor = { label: 'overlay-tbdr', colorAttachments: color1, depthStencilAttachment: depthFirst }
   const tailDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-crumbs', colorAttachments: color1, depthStencilAttachment: depthTail }
@@ -46,11 +46,10 @@ export function createOverlayPass(): OverlayPass {
     return pass
   }
   return {
-    begin(encoder, color, velocity, depth, clearDepth, size) {
+    begin(encoder, color, velocity, depth, size) {
       if (velocity) { color2[0].view = color; color2[1].view = velocity; first.colorAttachments = color2 }
       else { color1[0].view = color; first.colorAttachments = color1 }
       depthFirst.view = depth
-      depthFirst.depthLoadOp = clearDepth ? 'clear' : 'load'
       depthTail.view = depth
       tailDesc.colorAttachments = first.colorAttachments
       glassDesc.colorAttachments = first.colorAttachments

@@ -1,4 +1,4 @@
-// Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
+// Client-side social interaction, Smartphone OS, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
@@ -29,7 +29,6 @@ import type { Hands } from '../../../../../engine/page/hands.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { HuskPaintOverride } from '../../../../../engine/page/husk-materials.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { IntroFeature } from '../features/intro.ts'
 import { highwayTest, afterOpening, waitForOpeningCar } from '../intro/opening.ts'
 import { save } from '../../../../../engine/page/save.ts'
@@ -120,7 +119,6 @@ export interface PlayFeaturesDeps {
   readonly getHour: () => number | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly falling: Pieces
-  readonly jumped: () => void
   readonly features: PlayFeaturesRegistry
   readonly getStreetLife: () => Street | null
   readonly onStorefrontPlacement: (fit: WalkInPlacement) => void
@@ -184,7 +182,6 @@ export interface PlayFeaturesDeps {
 export interface PlayFeaturesController {
   readonly social: SocialController | null
   readonly phone: PhoneOS | null
-  readonly interiors: InteriorSystem | null
   readonly walkIn: WalkInManager | null
   readonly delivery: DeliveryFeature | null
   readonly roam: FreeRoam | null
@@ -265,14 +262,14 @@ export function pickupCompletion(deps: Pick<PlayFeaturesDeps, 'getMoverWorker' |
 }
 
 /**
- * Wires client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
+ * Wires client-side social interaction, Smartphone OS, walk-in interiors,
  * garages, Auto Stores, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
  */
 export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesController {
   const {
     query, device, sceneFormat, core, world, mover, put, change, nearMain,
     over, controls, far, others, me, alive, pose, view, remoteActors, first,
-    grip, march, marine, falling, jumped, features, ensurePlacesPayload,
+    grip, march, marine, falling, features, ensurePlacesPayload,
     prebakeLook, carSummon, garageChoice, summonCarNow, carKinds, carKindOf,
     remadeOf, carWheels, stageWorkbench, folk, observeNpcFolk, lively,
     garagesWanted, deliveryAsked, introAsked, laid, jumpEye, smoke, debris,
@@ -286,7 +283,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const placeManifest = deps.place ?? null
   const canStartIntro = garagesWanted && !far && introAsked && hasSupportedIntroScript(placeManifest)
   const onboarding = canStartIntro && !highwayTest(query)
-  let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
   let walkInPushWrapped = false
   let delivery: DeliveryFeature | null = null
@@ -301,7 +297,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let storesFeat: AutoStoresFeature | null = null
   let garagesOpen: string[] = []
   let beforeDoorFn: typeof beforeDoor | null = null
-  let wasAfootBeforeInterior = false
   let playFeaturesPromise: Promise<void> | null = null
 
   const isBeforeGarageDoor = (xM: number, zM: number, reach?: number, width?: number) =>
@@ -343,7 +338,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
     import('../../../../../engine/page/social.ts'),
     import('../../../../../engine/page/phone.ts'),
-    import('../../../../../engine/page/interiors.ts'),
+    import('../../../../../engine/page/interior-blueprint.ts'),
     import('../../../../../engine/page/walkin-interiors.ts'),
     import('../garage.ts'),
     import('../features/delivery.ts'),
@@ -355,7 +350,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
     soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod]) => {
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -400,32 +395,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         me.phoneReading = isOpen && me.on && !driving
       },
     })
-    interiorSys = createInteriorSystem({
-      device,
-      format: sceneFormat,
-      pieces: falling,
-      hud: over,
-      input: controls,
-      pose,
-      land: core,
-      onSfx: (k) => { void import('../../../../../engine/page/delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
-      onEnterChanged: (inside) => {
-        jumped()
-        if (inside) {
-          wasAfootBeforeInterior = me.on
-          if (me.on) me.walk(false)
-        } else if (wasAfootBeforeInterior) {
-          wasAfootBeforeInterior = false
-          me.walk(true)
-        }
-      },
-    })
     walkInSys = !far ? createWalkInManager({
       shopWindows: mover.shopWindows,
       changes: activeWorld(),
       flushChanges: put,
       retire: seqs => activeWorld().retireWalkIns(seqs),
-      themeFor: place => interiorSys!.themeFor(place),
+      themeFor: storefrontTheme,
       device,
       format: sceneFormat,
       pieces: falling,
@@ -443,7 +418,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
       shellRetained: laidStill,
       onPlacement: deps.onStorefrontPlacement,
-      blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
+      blueprintFor: storefrontBlueprint,
       onSfx: (k) => { void import('../../../../../engine/page/delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
     }) : null
     // Once: a failed init is retried from the top, and each retry would otherwise wrap the last wrapper.
@@ -486,7 +461,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         const racing = deps.getRacing()
         if (racing && racing.state !== 'idle') return 'Finish the race first.'
         if (garagesFeat && garagesFeat.phase !== 'idle') return 'Leave the garage first.'
-        if (interiorSys?.active || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'Head back to the street first.'
+        if (walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'Head back to the street first.'
         return ''
       },
     }
@@ -617,13 +592,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       hud: over,
       pieces: falling,
       phone: phoneOs,
-      interiors: interiorSys,
       walkIn: walkInSys ?? undefined,
       map: () => deps.getMapSys(),
       street: () => deps.getStreetLife(),
       places: () => deps.getCachedPlaces(),
       input: controls,
-      view,
       player: () => {
         const r = alive.rider, f = me.feet
         return {
@@ -791,7 +764,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (inIntro()) return 'Finish the garage delivery first.'
           if (deliveryCtrl.northBeach?.active) return 'Finish the pizza delivery first.'
           if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
-          if (phoneOs?.open || walkInSys?.inside || interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
+          if (phoneOs?.open || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
           return null
         },
         riding: () => alive.riding,
@@ -860,7 +833,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
               }
             }
           }
-          const indoors = Boolean(interiorSys?.active || (f && walkInSys?.containsCellXZ(Math.round(f.at[0]), Math.round(f.at[2]))))
+          const indoors = Boolean(f && walkInSys?.containsCellXZ(Math.round(f.at[0]), Math.round(f.at[2])))
           if (f) {
             return {
               x: f.at[0], y: f.at[1], z: f.at[2],
@@ -1007,7 +980,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get phone() { return phoneOs },
     ensurePlayFeatures,
     get delivery() { return delivery?.ctrl ?? null },
-    get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get garages() { return garagesFeat },
     get autoStores() { return storesFeat },
@@ -1230,14 +1202,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   resetting.add(() => {
     roam?.reset()
     delivery?.ctrl?.northBeach?.reset()
-    if (interiorSys?.active) interiorSys.exit()
     walkInSys?.reset()
   })
 
   return {
     get social() { return social },
     get phone() { return phoneOs },
-    get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get delivery() { return delivery },
     get roam() { return roam },

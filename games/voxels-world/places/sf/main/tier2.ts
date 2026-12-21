@@ -145,11 +145,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     // (The weapon wheel goes as it was on a death, and the world's pace with it, #1330.)
     localUi?.playedHud?.choose(false)
     recovery?.onDeath(death)
-    playFeat?.interiors?.exit()
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
     worldUi.resetInProgress || !(first?.engaged ?? true) || (far !== null && !far.live))
 
-  const EMPTY_PEOPLE: readonly Person[] = []
   // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
   const walkBack = createWalkBack()
   const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => {
@@ -158,7 +156,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     const out: Person[] = []
     const patched = new Map<number, Person>()
     return (v: View, s: number): readonly Person[] => {
-      if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
       const list = src(v, s)
       playFeat?.social?.observeLocal(list)
       for (let i = 0; i < list.length; i++) {
@@ -678,7 +675,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getShown: () => atmos.shown, getEars: () => pipelines.ears, getCarPlay: () => carplay.unit,
     getFlames: () => sim.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    getRacing: () => racingBoot?.racing ?? null, getInteriorSys: () => playFeat?.interiors ?? null,
+    getRacing: () => racingBoot?.racing ?? null,
     getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
     getGroundTrails: () => pipelines.groundTrails,
     getWindField: () => pipelines.windField,
@@ -750,7 +747,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       worldUi.portalDraw = null
       safe(() => worldUi.neighborhood?.destroy?.())
       safe(() => worldUi.walkIn?.reset?.())
-      safe(() => worldUi.interiors?.suspendForGpuLoss?.())
       safe(() => carplay.unit?.destroy?.())
       const hs = huskStreet()
       if (hs) {
@@ -760,7 +756,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       Object.defineProperties(worldUi, {
         neighborhood: { value: null, writable: true, configurable: true, enumerable: true },
         walkIn: { value: null, writable: true, configurable: true, enumerable: true },
-        interiors: { value: null, writable: true, configurable: true, enumerable: true },
         racing: { value: null, writable: true, configurable: true, enumerable: true },
       })
       bindCombatServices(false)
@@ -1053,7 +1048,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
 
-  // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
+  // 13. Social, PhoneOS, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
     opening: env.opening, exitOnFoot: livingWiring.exitOnFoot,
     stunts: stuntHud.engine, prepareLanding, getMoverWorker: () => moverBridge.moverWorker,
@@ -1065,7 +1060,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setVehiclePreview: graphics.setVehiclePreview,
     grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
     getHour: () => atmos.hour, getEars: () => pipelines.ears,
-    falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
+    falling, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
     remembering: localUi.remembering,
@@ -1082,7 +1077,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     isCarEntryActive: () => Boolean(carEntry?.active),
     recoveryBusy, playerHealth,
     onPoliceRelease: (from) => {
-      playFeat?.interiors?.exit()
       recovery?.release('busted', from)
     },
     resetting: localUi.resetting, cuts,
@@ -1095,7 +1089,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onIntroReady: (intro) => { worldUi.intro = intro },
   })
   Object.defineProperties(worldUi, {
-    interiors: { get: () => playFeat?.interiors ?? null, configurable: true, enumerable: true },
     walkIn: { get: () => playFeat?.walkIn ?? null, configurable: true, enumerable: true },
     phone: { get: () => playFeat?.phone ?? null, configurable: true, enumerable: true },
     social: { get: () => playFeat?.social ?? null, configurable: true, enumerable: true },

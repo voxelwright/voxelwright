@@ -45,7 +45,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   |---|---|---|---|---|
   | camera yaw | `main.ts` `pose.yaw`; read back as `atan2(f.x, -f.z)` in `drive-cam.ts`, `explore.ts`, `ragdoll-bridge.ts`, `delivery.ts`, `minimap.ts` | `(sin a, 0, −cos a)` | north (−z) | clockwise (north → east) |
   | walk heading | `living_walk(heading)` (`lib.rs`), `living.rs` | `(cos a, 0, sin a)` | east (+x) | clockwise (east → south) |
-  | `yawQuat(a)` | `neighborhood.ts`, `interiors.ts`, `walkin-interiors.ts` (three copies) | turns north to `(−sin a, 0, −cos a)` | — | counter-clockwise (north → west) |
+  | `yawQuat(a)` | `neighborhood.ts`, `walkin-interiors.ts` (two copies) | turns north to `(−sin a, 0, −cos a)` | — | counter-clockwise (north → west) |
 
   Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Another form
   appears in `build-tools.ts` (`atan2(fx, fz)`).

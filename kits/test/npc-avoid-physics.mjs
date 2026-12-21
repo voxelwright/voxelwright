@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { street } from '../open-world/street/index.ts'
 import { stepLateralShift } from '../../engine/page/traffic-ai.ts'
 import { createWalkInManager, walkInLocalToWorld } from '../../engine/page/walkin-interiors.ts'
-import { synthesizeInteriorBlueprint } from '../../engine/page/interiors.ts'
+import { synthesizeInteriorBlueprint } from '../../engine/page/interior-blueprint.ts'
 import { person } from '../../engine/page/person.ts'
 
 const failures = []
@@ -206,6 +206,7 @@ console.log('1. #1132: On-foot fixture/object/NPC bump separation is bounded and
       input: { held: () => false, always: () => () => {}, push: () => () => {} },
       land: shopLand,
       lay: () => 1,
+      shellRetained: () => true,
       blueprintFor: (p, q) => synthesizeInteriorBlueprint(p, q),
       pushPlayer: (vx, vz) => pushedVels.push(Math.hypot(vx, vz)),
     })

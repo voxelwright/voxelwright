@@ -32,14 +32,14 @@ import {
   type InteriorSignPlacement,
   type ShoppingAisleZone,
 } from './interior-modules.ts'
-import { interiorPlan, interiorSeed, isSupermarketCategory } from './interiors.ts'
+import { interiorPlan, interiorSeed, isSupermarketCategory } from './interior-blueprint.ts'
 import type {
   ActiveShoppingTask,
   IndoorMapState,
-  InteriorEnterOptions,
+  PickupOrder,
   InteriorLand,
   StorePlaceMeta,
-} from './interiors.ts'
+} from './interior-blueprint.ts'
 
 import { BAY_DEPTH, stockWindow } from './shop-display.ts'
 import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior } from './storefront-layout.ts'
@@ -98,7 +98,7 @@ export interface WalkInPlacement {
 
 export interface WalkInTaskBinding {
   placeId: string
-  pickupOrder?: InteriorEnterOptions['pickupOrder']
+  pickupOrder?: PickupOrder
   shopping?: ActiveShoppingTask
 }
 
@@ -150,10 +150,9 @@ export interface WalkInManager {
   readonly currentBlueprint: InteriorBlueprint | null
   /** True when the player is physically standing inside a hydrated walk-in store. */
   readonly inside: boolean
-  /** True if the store is currently carved and open as a seamless walk-in shop (no E-teleport needed). */
   isWalkInReady(placeId: string): boolean
-  /** True once a loaded frontage is known to need a separate room. */
-  needsSeparateRoom(place: StorePlaceMeta): boolean
+  /** The fitted layout, including any custom staff, of a live shop. */
+  blueprintFor(placeId: string): InteriorBlueprint | undefined
   isDoorRejected(placeId: string): boolean
   isResurveying(placeId: string): boolean
   placementFor(placeId: string): WalkInPlacement | undefined
@@ -1178,7 +1177,66 @@ export function breachesBay(fit: WalkInPlacement, edit: Edit) {
   return false
 }
 
+const MARKER_STYLE = /* css */ `
+[data-panel="walkin-markers"] {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  overflow: hidden;
+}
+[data-panel="walkin-markers"][hidden],
+html.first [data-panel="walkin-markers"],
+html.map-open [data-panel="walkin-markers"],
+html.drawer [data-panel="walkin-markers"],
+html.choosing [data-panel="walkin-markers"] { display: none !important; }
+.sm-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 7px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.80);
+  border: 1.5px solid rgba(255, 79, 160, 0.72);
+  color: #f8fafc;
+  font: 700 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  will-change: transform;
+}
+.sm-pin.checkout { border-color: rgba(52, 211, 153, 0.85); }
+.sm-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff2a85;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 10px rgba(255, 42, 133, 0.95);
+  flex: none;
+}
+.sm-pin.checkout .sm-dot {
+  background: #10b981;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.95);
+}
+.sm-dist {
+  font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgba(255, 182, 217, 0.9);
+}
+.sm-pin.checkout .sm-dist { color: #a7f3d0; }
+`
+
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
+  if (typeof document !== 'undefined' && !document.getElementById?.('vw-walkin-markers')) {
+    const style = document.createElement('style')
+    style.id = 'vw-walkin-markers'
+    style.textContent = MARKER_STYLE
+    document.head.append(style)
+  }
   let stream = new ShopStream()
   let surveyMemory = opts.land.memory
   let retiring: number[] = []
@@ -1409,7 +1467,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (fit && opts.shopWindows && !fit.townFront) {
       fit = fitStreetFront(place, fit, opts.land, nearbyPlaces)
       // Failure here means the original doorway is a reserved entrance.
-      // Ordinary no-fit shops still have their separate-room fallback.
       if (!fit) reservedDoors.add(place.id)
     }
     if (fit && opts.shopWindows) fit = fitDisplayOpening(fit, place, opts.land)
@@ -2428,11 +2485,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     isDoorRejected(placeId) { syncSurvey(); return reservedDoors.has(placeId) },
     isResurveying(placeId) { syncSurvey(); return resurveying.has(placeId) },
     placementFor(placeId) { syncSurvey(); return measured.get(placeId) },
-    needsSeparateRoom(place) {
-      syncSurvey()
-      if (reservedDoors.has(place.id)) return false
-      return !Math.hypot(place.nx ?? 0, place.nz ?? 0) || unfitIds.has(place.id) || !!measured.get(place.id)?.sharedFront
-    },
+    blueprintFor(placeId) { return hydrated.get(placeId)?.bp },
     containsCellXZ(cx, cz) {
       if (opts.shopWindows) {
         for (const [id, store] of stream.active) {

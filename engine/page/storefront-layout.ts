@@ -1,4 +1,4 @@
-import type { StorePlaceMeta } from './interiors.ts'
+import type { StorePlaceMeta } from './interior-blueprint.ts'
 import type { RawShop, PlacesPayload } from './places-data.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 

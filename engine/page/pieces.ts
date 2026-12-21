@@ -442,14 +442,13 @@ export interface Pieces {
    * openings or hero, by the worker that made them, #958); without it they are sorted on this thread.
    */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces): void
-  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Optional `ring` selects a dynamic-offset ring slot & tube-lights buffer so reflection + main passes share one submit (#1495). Returns true when at least one piece will draw. */
+  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins. Optional `ring` selects a dynamic-offset ring slot & tube-lights buffer so reflection + main passes share one submit (#1495). Returns true when at least one piece will draw. */
   prepare(
     to: Target,
     view: View,
     sun: readonly [number, number, number],
     mirrors?: boolean,
     encoder?: GPUCommandEncoder,
-    minYCells?: number,
     temporal?: OverlayTemporal,
     advanceHistory?: boolean,
     ring?: { readonly append?: boolean; readonly tubeLights?: GPUBuffer },
@@ -1791,7 +1790,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       return true
     },
-    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true, ring) {
+    prepare(to, view, sun, mirrors = true, encoder, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
       preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer
       const ringBase = ring?.append ? uniformRingCursor : 0
@@ -1907,17 +1906,13 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let drawnFaces = 0
       let glassPieces = 0
 
-      const sweepBent = DEVICE === 'phone' && minYCells === undefined
+      const sweepBent = DEVICE === 'phone'
       const phoneBentIdleMs = 1_500
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
         if (!piece.cell || !piece.count || piece.meshDrawn || piece.sbvDrawn) {
           if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
-          continue
-        }
-        if (minYCells !== undefined && piece.pos[1] < minYCells) {
-          culled++
           continue
         }
         if (farCut !== Infinity) {

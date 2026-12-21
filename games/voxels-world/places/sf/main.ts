@@ -149,7 +149,6 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getPlayHooks: () => sim.playHooks,
       getActiveFeatures: () => gpuSvc.graphics!.activeFeatures,
       getActiveSpec: () => gpuSvc.graphics!.activeSpec,
-      getInteriorSys: () => worldUi.interiors,
       getPodiumActive: () => env.podiumActive,
       getStreetLife: () => worldUi.streetLife,
       getFalling: () => gpuSvc.pipelines!.falling,

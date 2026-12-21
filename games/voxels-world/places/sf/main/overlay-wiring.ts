@@ -62,7 +62,6 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getClothBanners: () => gpuSvc.pipelines?.clothBanners ?? null,
     getNeighborhood: () => worldUi.neighborhood,
     getWalkInSys: () => worldUi.walkIn,
-    getInteriorSys: () => worldUi.interiors,
     getCarplayUnit: () => env.carplay.unit,
     getRacing: () => worldUi.racing,
     getPlayHooks: () => sim.playHooks,

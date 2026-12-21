@@ -234,7 +234,6 @@ export function shooterHud(
       wheelAmmo(null)
     }
     currentHudMode = activeHudMode({
-      interior: html.classList.contains('in-interior'),
       garage: html.classList.contains('garage-work'),
       racing: html.classList.contains('racing'),
       driving: html.classList.contains('driving'),

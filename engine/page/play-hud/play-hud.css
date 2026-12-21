@@ -10,7 +10,7 @@
   /* The 16:9 frame (Settings, off by default): on a wider screen the corner pieces come in to the edges of a 16:9 band.
      --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
      crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
-  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], [data-panel="store-checklist"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
+  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
   html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
@@ -102,7 +102,7 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
      without its alpha.) */
   html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
   @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
-  html[data-hud].riding.driving:not(.in-interior):not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
+  html[data-hud].riding.driving:not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
 }
 /* ── On foot on a desk, the top corners are razor-slim strips of one height (#1376) ──
    Health (top left, only for 10 s after a hit or below half, police-ui.ts) and the weapon strip (top right, the pod:
@@ -115,7 +115,7 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
   html[data-hud]:not(.driving) .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
   html[data-hud]:not(.driving) .police-hud .ph-stars { padding: 2px 6px; }
   html[data-hud]:not(.driving) .police-hud .ph-star { width: 16px; height: 16px; }
-  html[data-hud="wheel"]:not(.driving):not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
+  html[data-hud="wheel"]:not(.driving):not(.holstered):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
   html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
   html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
   @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
@@ -336,8 +336,6 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 /* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
 @media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
 #realm .toolkey { touch-action: none; }
-html.in-interior #realm :is(.held, .tools) { display: none !important; }
-html.in-interior #where { display: none !important; }
 html[data-hud] #realm .time-stop-pill {
   position: absolute;
   left: 50%;
@@ -388,7 +386,7 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
   font-variant-numeric: tabular-nums;
   box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 8px 20px rgba(0, 0, 0, 0.44);
 }
-html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.in-interior):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
+html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
   display: flex;
 }
 html.shooter-hud [data-panel="radio-toast"] {
@@ -660,8 +658,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
 
   #realm[data-hud].open .act .toolkey { display: none; }
-  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { display: none !important; }
-  html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
   #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
@@ -1060,12 +1056,12 @@ html .hud-lens { display: none; }
     }
   }
   @media (orientation: landscape) {
-    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
+    html[data-hud]:not(.driving) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
-    html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
-    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"] { left: calc(var(--m-left) + 232px); transform: translateY(-12px) scale(0.95); transform-origin: left top; }
-    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
+    html[data-hud].driving #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
+    html[data-hud].driving [data-panel="phone-toast"] { left: calc(var(--m-left) + 232px); transform: translateY(-12px) scale(0.95); transform-origin: left top; }
+    html[data-hud].driving [data-panel="phone-toast"].show { transform: none; }
     html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
     /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn: centred on the screen it
