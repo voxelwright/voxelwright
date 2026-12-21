@@ -87,8 +87,10 @@ export interface DeformState {
   front: 0 | 1 | 2 | 3
   health: number
   hoodDamage: number
-  /** Front, rear, left, right (relative to motor.front). */
+  /** Visible cracks (front, rear, left, right). The front includes the laminated bullet web. */
   readonly glassCrack: Float64Array
+  /** Only collision cracks accumulate toward breaking the windscreen. */
+  frontCollisionCrack: number
   /** Localized bullet hits on laminated vehicle glass panes (crack-web hubs; cleared on repair, #2266). */
   bulletGlassHits?: BulletGlassHitRecord[]
   /** Panes a bullet shattered, bit `SCULPTED_PANE_ID` (one pane, not its whole zone; cleared on repair, #2266). */
@@ -122,6 +124,7 @@ function fresh(): DeformState {
     health: 1,
     hoodDamage: 0,
     glassCrack: new Float64Array(4),
+    frontCollisionCrack: 0,
     cornerDamage: new Float32Array(4),
     scuff: 0,
     cabin: new Float64Array(6),
@@ -210,6 +213,7 @@ export class VehicleDeformation {
     s.hoodDamage = 0
     s.scuff = 0
     s.glassCrack.fill(0)
+    s.frontCollisionCrack = 0
     if (s.bulletGlassHits) s.bulletGlassHits.length = 0
     s.shatteredPanes = 0
     s.cornerDamage.fill(0)
@@ -296,7 +300,12 @@ export class VehicleDeformation {
     s.cornerDamage[3] = clamp(s.cornerDamage[3] + cornerHit * rearW * rightW)
     const glass = clamp((severity - 0.2) / 0.8) * clamp(py / size[1] * 2) * 0.55
     const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
-    s.glassCrack[zone] = clamp(s.glassCrack[zone] + glass)
+    if (zone === 0) {
+      s.frontCollisionCrack = clamp(s.frontCollisionCrack + glass)
+      s.glassCrack[0] = Math.max(s.glassCrack[0], s.frontCollisionCrack)
+    } else {
+      s.glassCrack[zone] = clamp(s.glassCrack[zone] + glass)
+    }
     s.revision++
     if (!old) this.vehicles.set(id, s)
     return s

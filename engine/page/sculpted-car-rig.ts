@@ -321,6 +321,10 @@ export function writeSculptedDamageScalars(
   }
 }
 
+// Tally, colour and shadow passes each reuse an output array. Keep its spare spans when a
+// smaller batch shortens the active list, without sharing mutable spans between callers.
+const visibleSpanPools = new WeakMap<SculptedVisibleSpan[], SculptedVisibleSpan[]>()
+
 /**
  * Coalesces visible `(partId, paneId)` index sub-ranges into minimal contiguous spans, skipping
  * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set, or the
@@ -334,7 +338,9 @@ export function sculptedVisiblePartRanges(
   out: SculptedVisibleSpan[] = [],
   shatteredPanes = 0,
 ): SculptedVisibleSpan[] {
-  out.length = 0
+  let pool = visibleSpanPools.get(out)
+  if (!pool) visibleSpanPools.set(out, pool = [])
+  let used = 0
   const mask = partMask >>> 0
   const glassBits = shatteredGlass >>> 0
   const paneBits = shatteredPanes >>> 0
@@ -350,13 +356,17 @@ export function sculptedVisiblePartRanges(
       if (zone >= 0 && ((glassBits >>> zone) & 1) !== 0) continue
       if (r.paneId < 32 && ((paneBits >>> r.paneId) & 1) !== 0) continue
     }
-    const prev = out.length > 0 ? out[out.length - 1] : null
+    const prev = used > 0 ? out[used - 1] : null
     if (prev && prev.first + prev.count === r.first) {
       prev.count += r.count
     } else {
-      out.push({ first: r.first, count: r.count })
+      const span = pool[used] ??= { first: 0, count: 0 }
+      span.first = r.first
+      span.count = r.count
+      out[used++] = span
     }
   }
+  out.length = used
   return out
 }
 

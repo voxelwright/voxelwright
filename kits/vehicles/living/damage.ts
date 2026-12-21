@@ -589,7 +589,7 @@ export function createLivingDamage(ls: LivingShared) {
       const d = ls.dents.get(ls.dentId(thing, 0))
       if (!d) return
       const snap = thing.durableDamage
-      restoreVehicleBulletGlass(d, snap?.bulletGlass, snap?.glassCrack[0] ?? 0)
+      restoreVehicleBulletGlass(d, snap?.bulletGlass, d.frontCollisionCrack)
       thing.shatteredPaneMask = evaluateVehicleGlassDamage(d, thing.detachedPanels ?? 0, null).shatteredPaneMask
       if (thing === ls.riding) ls.syncRepairBtn()
     }
