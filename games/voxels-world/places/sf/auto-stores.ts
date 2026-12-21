@@ -53,6 +53,7 @@ export const STORE_CARS = [
   { model: 'polygon', name: fleetModels.polygon, price: 2200 },
   { model: 'suv', name: fleetModels.suv, price: 2600 },
   { model: 'caliber_hawk', name: fleetModels.caliber_hawk, price: 3200 },
+  { model: 'jager_t_pose', name: fleetModels.jager_t_pose, price: 3800 },
   { model: 'hoshi_wrt', name: fleetModels.hoshi_wrt, price: 4800 },
   { model: 'valor_duelist', name: fleetModels.valor_duelist, price: 5600 },
   { model: 'adler', name: fleetModels.adler, price: 6500 },

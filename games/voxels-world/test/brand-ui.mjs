@@ -20,7 +20,7 @@ test('Valet, library and Podium car identifiers resolve to the expected brands',
     saloon: 'marconi', polygon: 'marconi', patrol: 'caliber', caliber_hawk: 'caliber',
     suv: 'richter', pious: 'kensho', rove: 'kensho', hoshi_wrt: 'hoshi',
     steiner: 'steiner', furia: 'toro', toro_furia_60: 'toro', adler: 'adler', valor_duelist: 'valor',
-    scooter: null, paymo: 'jager', coupe: null, kart: null,
+    scooter: null, paymo: 'jager', jager_t_pose: 'jager', coupe: null, kart: null,
     streetcar: null, bus: null, trolley: null, 'cable-car': null,
   }
   for (const [id, displayName] of Object.entries(carModels)) {

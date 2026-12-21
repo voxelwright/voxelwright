@@ -249,7 +249,7 @@ const PAINT_EXCLUDE_TOKENS = new Set([
   'mirror', 'plastic', 'grille', 'grill', 'mesh', 'vent', 'liner', 'flocked', 'shut', 'carpet',
   'leather', 'cloth', 'alcantara', 'suede', 'seat', 'cabin', 'interior', 'dashboard', 'dash', 'pedal',
   'steering', 'steel', 'zinc', 'iron', 'graphite', 'basalt', 'obsidian', 'carbon', 'matte', 'satin',
-  'badge', 'emblem', 'sign', 'decal', 'plate', 'exhaust', 'headliner',
+  'badge', 'emblem', 'crest', 'roundel', 'logo', 'stag', 'wordmark', 'lettering', 'sign', 'decal', 'plate', 'exhaust', 'headliner', 'piano',
 ])
 const PAINT_INCLUDE_TOKENS = new Set([
   'paint', 'clearcoat', 'lacquer', 'enamel', 'urethane', 'body', 'shell', 'exterior', 'fender',
@@ -280,7 +280,8 @@ export function classifyPaintMaterials(gltf) {
     const trans = Number(m.extensions?.KHR_materials_transmission?.transmissionFactor ?? 0)
     const alpha = m.alphaMode === 'BLEND' || (m.pbrMetallicRoughness?.baseColorFactor?.[3] ?? 1) < 0.99
     const emissive = (m.emissiveFactor ?? [0, 0, 0]).some((v) => v > 0.05) || Boolean(m.emissiveTexture)
-    if (trans > 0.05 || alpha || emissive) continue
+    const textured = Boolean(m.pbrMetallicRoughness?.baseColorTexture)
+    if (trans > 0.05 || alpha || emissive || textured) continue
     if (tokens.some((tok) => PAINT_EXCLUDE_TOKENS.has(tok))) continue
     if (tokens.some((tok) => PAINT_INCLUDE_TOKENS.has(tok))) heuristic.push(i)
     else fallback.push(i)

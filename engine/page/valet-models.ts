@@ -20,9 +20,10 @@ export const fleetModels = {
   "kart": "Racing kart",
   "scooter": "Delivery Scooter",
   "toro_furia_60": "Toro Furia 6.0",
-  "valor_duelist": "Valor Duelist"
+  "valor_duelist": "Valor Duelist",
+  "jager_t_pose": "Jäger T-Pose"
 } as const
 /** The fleet's mesh cars (#584): summoned from the release's cars folder, where their mesh files are. */
-export const meshFleet: readonly string[] = ["saloon","paymo","streetcar","bus","trolley","cable-car","patrol","suv","steiner","pious","rove","polygon","furia","adler","hoshi_wrt","caliber_hawk","coupe","kart","scooter","toro_furia_60","valor_duelist"]
+export const meshFleet: readonly string[] = ["saloon","paymo","streetcar","bus","trolley","cable-car","patrol","suv","steiner","pious","rove","polygon","furia","adler","hoshi_wrt","caliber_hawk","coupe","kart","scooter","toro_furia_60","valor_duelist","jager_t_pose"]
 /** Vehicles always available for free in the player's Valet (#1087). */
 export const freeValetModels: readonly string[] = ["scooter"]
