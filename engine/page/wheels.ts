@@ -2105,12 +2105,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const steerLimit = v.steerLimit > 0 ? v.steerLimit : 0.55
         const maxSteer = steerLimit * 1.1
         const steerScale = calm ? 0.55 : 1.0
+        // A non-finite input is no steering, so neither angle nor the eased `held` can take a NaN and keep it (#2260).
+        const ask = v.steerInput !== undefined && Number.isFinite(v.steerInput) ? Math.max(-1, Math.min(1, v.steerInput)) : 0
         const rawSteer = coreSteer !== undefined && Number.isFinite(coreSteer)
           ? coreSteer
-          : (v.steerInput ?? 0) * steerLimit
-        const ask = Number.isFinite(v.steerInput) ? Math.max(-1, Math.min(1, v.steerInput!)) : 0
+          : ask * steerLimit
         st.held += (shownSteerAsk(ask, rawSteer) - st.held) * Math.min(1, clampedDt * SHOWN_STEER_RATE)
-        const targetSteer = Math.max(-maxSteer, Math.min(maxSteer, shownSteer(rawSteer, st.held, steerLimit) * steerScale))
+        if (!Number.isFinite(st.held)) st.held = 0
+        const targetSteer = Math.max(-maxSteer, Math.min(maxSteer, rawSteer * steerScale))
+        // The road wheels show the steering held (`shownSteer`); the cabin steering wheel (the sculpted rig's
+        // `steerRatio` × this state's `steer`, 7 to 13.4) keeps the car's own angle, or at speed it would spin past half a turn.
+        const shownTarget = Math.max(-maxSteer, Math.min(maxSteer, shownSteer(rawSteer, st.held, steerLimit) * steerScale))
         const dbg = debugView.get(v.id)
         if (dbg) dbg.steer = targetSteer
 
@@ -2272,7 +2277,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             const wreckSusp = (groundY + effR + 0.06 - restW[1]) / Math.max(0.35, bodyUp[1])
             ws.susp = Math.max(-1.25, Math.min(maxBump * 0.95, wreckSusp))
           }
-          const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
+          const wheelSteer = (foot.steers ? shownTarget : 0) + toe + wreckToe
           ws.steer = wheelSteer
           const cs = Math.cos(wheelSteer), sn = Math.sin(wheelSteer)
           // Multiplying ax by sideSign keeps det([ax, ay, az]) = +1 on both left and right sides so hardware
