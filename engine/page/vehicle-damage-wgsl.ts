@@ -684,11 +684,19 @@ fn vehicleDamageGlassBulletHole(
       // Crisp dark bullet puncture bore (~1.3 cm radius in 2.5 cm fine units).
       let holeCore = (1.0 - smoothstep(0.36, 0.58 + aaWidth, rHole)) * fritClear;
 
-      // Bright pulverized PVB laminated-glass collar immediately ringing the dark bore.
+      // Bright pulverized PVB laminated-glass collar ringing the dark bore: in shot-windscreen photos a broad, even,
+      // near-white diffuse band that holds full strength out to ~3 bore radii (~1.4 fine units) and fades by ~4.5
+      // radii, well inside the clear pane. Kept uniform (the scatter is diffuse); the glints ride on facet normals.
       let extraHits = clamp(hitCount - 1.0, 0.0, 5.0);
-      let rimOuter = 1.35 + extraHits * 0.18;
+      let rimPlateau = 1.4 + extraHits * 0.12;
+      let rimOuter = 2.1 + extraHits * 0.18;
       let holeRim = smoothstep(0.34, 0.56, rHole) *
-        (1.0 - smoothstep(rimOuter * 0.62, rimOuter + aaWidth, rHole)) * fritClear;
+        (1.0 - smoothstep(rimPlateau, rimOuter + aaWidth, rHole)) * fritClear;
+      // Crushed-glass facets: per-cell hashed tilts over the collar catch the sun as sharp glints (AA-faded).
+      let facetCell = floor(p2 * 5.5);
+      let facetA = deformHash(vec3f(facetCell, 7.1)) * 6.2831853;
+      let facetTilt = deformHash(vec3f(facetCell, 2.9)) * 0.42;
+      let facetSlope = vec2f(cos(facetA), sin(facetA)) * (facetTilt * holeRim * normalAA);
 
       // Radial fracture spokes & staggered concentric spiderweb rings growing with hit count.
       let growth = clamp(extraHits * 0.28, 0.0, 1.0);
@@ -718,8 +726,8 @@ fn vehicleDamageGlassBulletHole(
       let tDir = vec2f(-rDir.y, rDir.x);
       let spokeSign = select(-1.0, 1.0, spokeSin >= 0.0);
       let ringSign = select(-1.0, 1.0, ringWave >= 0.0);
-      let rawSlope = (rDir * (holeRim * 0.48 + ringSign * rings * 0.30 * radialEnv) +
-        tDir * (spokeSign * spokes * 0.45 * radialEnv)) * normalAA * fritClear;
+      let rawSlope = (rDir * (holeRim * 0.20 + ringSign * rings * 0.30 * radialEnv) +
+        tDir * (spokeSign * spokes * 0.45 * radialEnv)) * normalAA * fritClear + facetSlope * fritClear;
       let normalSlope = clamp(rawSlope, vec2f(-0.55), vec2f(0.55));
       outHole = VehicleGlassBulletHoleMod(holeCore, holeRim, webVein, normalSlope);
     }

@@ -319,10 +319,12 @@ console.log('vehicle-pbr-glass: verifying Wave 2.1b glass PBR & cockpit rain cli
   const glassBody = extractFnBody(VEHICLE_PBR_GLASS_WGSL, 'vehiclePbrGlassShade')
   const returnMatches = glassBody.match(/\breturn\b/g) ?? []
   assert.equal(returnMatches.length, 1, 'vehiclePbrGlassShade must be single-exit for Metal AGX')
+  // Glass damage is evaluated once in `sculptedLit` and handed to the glass shade (#2266), not recomputed here.
   assert.ok(
-    VEHICLE_PBR_GLASS_WGSL.includes('let crack = vehicleDamageGlassCrack('),
-    'Dawn uniform-CF probe anchor `let crack = vehicleDamageGlassCrack(` must remain present',
+    VEHICLE_PBR_GLASS_WGSL.includes('crack: VehicleGlassCrackMod,') && VEHICLE_PBR_GLASS_WGSL.includes('bulletHole: VehicleGlassBulletHoleMod,'),
+    'vehiclePbrGlassShade takes the shared crack and bullet-hole results',
   )
+  assert.ok(!VEHICLE_PBR_GLASS_WGSL.includes('vehicleDamageGlassCrack(') && !VEHICLE_PBR_GLASS_WGSL.includes('vehicleDamageGlassBulletHole('), 'vehiclePbrGlassShade does not re-evaluate glass damage')
   assert.ok(
     VEHICLE_PBR_GLASS_WGSL.includes('return vec4f(rad, alpha);'),
     'Dawn uniform-CF probe anchor `return vec4f(rad, alpha);` must remain present',
@@ -997,7 +999,7 @@ struct GlassProbeV {
   return vehiclePbrGlassShade(
     inV, m, surf, litEnvState, 0.01, envF,
     vec3f(0.0), vec3f(0.0), lac * envF, lac * 0.04,
-    bulbs, vec4f(0.0), lampDmg,
+    bulbs, VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0), VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0)), lampDmg,
   );
 }
 `

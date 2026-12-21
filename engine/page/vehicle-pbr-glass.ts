@@ -131,11 +131,10 @@ fn vehiclePbrGlassShade(
   skySpec: vec3f,
   coatSpec: vec3f,
   bulbs: vec4f,
-  glassCrack: vec4f,
+  crack: VehicleGlassCrackMod,
+  bulletHole: VehicleGlassBulletHoleMod,
   lampDamage: vec4f,
 ) -> vec4f {
-  let crack = vehicleDamageGlassCrack(in, m, glassCrack, fw);
-  let bulletHole = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
   let cabin = m.flags.y > 0.5;
   let window = m.flags.w == 1.0;
   let projector = m.flags.w == 2.0;
