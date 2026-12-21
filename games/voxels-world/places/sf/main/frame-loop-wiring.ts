@@ -121,7 +121,6 @@ export function wireFrameLoop(
     rainSheltered: localLights.rainSheltered,
     spoiled: env.spoiled,
     getPlayHooks: () => sim.playHooks,
-    getInteriorSys: () => worldUi.interiors,
     getWalkInSys: () => worldUi.walkIn,
     getPhoneOs: () => worldUi.phone,
     getRewind: () => worldUi.rewind,

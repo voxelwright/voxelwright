@@ -4,7 +4,7 @@
 // chase's GPU frame took 0.7 ms less. Without a GPU:
 //
 //   - the split: `tail` ends the cars' pass before it begins `overlay-tbdr-crumbs`, over the same colour (and velocity)
-//     views, its depth loaded even where the first pass cleared it (indoors), its viewport and scissor the picture's;
+//     views, its depth loaded in both passes, its viewport and scissor the picture's;
 //     with `inline` the one pass goes on;
 //   - the wiring: frame-overlays.ts records every draw of the cars' pass before the tail, and the crumbs (whose record
 //     is the indirect draw), tube lights, beacons and in-pass glass on the tail, in the order they had;
@@ -46,7 +46,7 @@ function standIn() {
 console.log('the split')
 {
   const op = createOverlayPass(), enc = standIn()
-  const pass = op.begin(enc, 'colour', 'velocity', 'depth', true, [640, 360])
+  const pass = op.begin(enc, 'colour', 'velocity', 'depth', [640, 360])
   pass.draw('cars')
   const tail = op.tail(enc, pass, [640, 360], false)
   tail.drawIndirect()
@@ -54,13 +54,13 @@ console.log('the split')
   const [a, b] = enc.passes
   check(enc.order.join(' > ') === 'begin overlay-tbdr > end overlay-tbdr > begin overlay-tbdr-crumbs > end overlay-tbdr-crumbs', `the cars' pass ends before the crumbs' begins (${enc.order.join(' > ')})`)
   check(b && JSON.stringify(b.colors.map((c) => c.view)) === JSON.stringify(['colour', 'velocity']) && b.colors.every((c) => c.loadOp === 'load'), 'the crumbs\' pass loads the same colour and velocity')
-  check(a.depth.loadOp === 'clear' && b.depth.loadOp === 'load' && b.depth.view === 'depth', 'its depth is loaded, though the first pass cleared it (indoors)')
+  check(a.depth.loadOp === 'load' && b.depth.loadOp === 'load' && b.depth.view === 'depth', 'both passes load the scene depth')
   check(JSON.stringify(b.viewport) === '[0,0,640,360,0,1]' && JSON.stringify(b.scissor) === '[0,0,640,360]', 'its viewport and scissor are the picture\'s')
   check(!a.draws.includes('indirect'), 'the cars\' pass holds no indirect draw')
   const op2 = createOverlayPass(), enc2 = standIn()
-  const p2 = op2.begin(enc2, 'colour', null, 'depth', false, [800, 450])
+  const p2 = op2.begin(enc2, 'colour', null, 'depth', [800, 450])
   check(op2.tail(enc2, p2, [800, 450], true) === p2 && enc2.passes.length === 1 && enc2.passes[0].colors.length === 1 && enc2.passes[0].depth.loadOp === 'load', 'inline (crumbsInline): one pass goes on; without TAA one colour target')
-  const p3 = op2.begin(enc2, 'colour2', 'vel2', 'depth2', false, [800, 450])
+  const p3 = op2.begin(enc2, 'colour2', 'vel2', 'depth2', [800, 450])
   const t3 = op2.tail(enc2, p3, [800, 450], false)
   check(t3.rec.colors.length === 2 && t3.rec.colors[1].view === 'vel2' && t3.rec.depth.view === 'depth2', 'the next frame\'s tail follows that frame\'s targets')
 }
@@ -84,7 +84,7 @@ console.log('a frame through the stand-in')
 {
   // The overlay block's calls, in source order, made on a stand-in: `pass` and `tail` as frame-overlays.ts makes them.
   const op = createOverlayPass(), enc = standIn()
-  const pass = op.begin(enc, 'colour', 'velocity', 'depth', false, [640, 360])
+  const pass = op.begin(enc, 'colour', 'velocity', 'depth', [640, 360])
   let tail = pass, split = false
   const calls = [...onPass, ...onTail].sort((x, y) => x.at - y.at)
   for (const c of calls) {
@@ -216,7 +216,7 @@ console.log('zero-copy car glass (#1155)')
 console.log('vehicle glass refraction copy split (#2181)')
 {
   const op = createOverlayPass(), enc = standIn()
-  const p = op.begin(enc, 'colour', 'velocity', 'depth', true, [1280, 720])
+  const p = op.begin(enc, 'colour', 'velocity', 'depth', [1280, 720])
   p.draw('husk-opaque')
   const g = op.glass(enc, p, [1280, 720], () => { enc.order.push('copy scene-color') })
   g.draw('husk-glass')

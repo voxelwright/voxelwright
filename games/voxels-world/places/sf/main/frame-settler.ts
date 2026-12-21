@@ -25,7 +25,6 @@ export function tickFrameSettler(
   first: FrameLoopDeps['first'],
   hsm: { readonly opaqueCover: boolean; readonly simPaused: boolean },
   podiumActive: boolean,
-  interiorActive: boolean,
   resetInProgress: boolean,
   resetWarmFrames: number,
   seen: SeenTimestamps,
@@ -48,7 +47,7 @@ export function tickFrameSettler(
     choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
     && !navigator.webdriver && !document.hidden
     && (!first || first.engaged) && !hsm.opaqueCover && !globalThis.VW_LANDING && !podiumActive
-    && !interiorActive && !hsm.simPaused && !resetInProgress && resetWarmFrames === 0
+    && !hsm.simPaused && !resetInProgress && resetWarmFrames === 0
     // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
     // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
     // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)

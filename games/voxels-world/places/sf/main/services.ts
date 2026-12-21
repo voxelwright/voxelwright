@@ -18,7 +18,6 @@ import type { Grass } from '../../../../../engine/page/grass.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { HwUiMount } from '../../../../../engine/page/hw-ui/mount.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { KeyGate } from '../../../../../engine/page/key-gate.ts'
 import type { MapSystem } from '../../../../../engine/page/minimap.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
@@ -177,7 +176,6 @@ export interface GameSimServices {
 }
 
 export interface GameWorldUiServices {
-  interiors: InteriorSystem | null
   walkIn: WalkInManager | null
   phone: PhoneOS | null
   rewind: Rewind | null
@@ -264,7 +262,6 @@ export function createGameServices(init: {
   }
 
   const worldUi: GameWorldUiServices = {
-    interiors: null,
     walkIn: null,
     phone: null,
     rewind: null,

@@ -3,9 +3,8 @@
 // checks for the drive's speed and streaming and for the doorway. Pure: no browser, no GPU. Unit tests:
 // playtest-slice2-unit.mjs.
 //
-// The probe's `indoors` column is the separate room's (interiors.active): a walk-in shop (engine/page/walkin-interiors.ts)
-// never sets it. So the runner samples `engine.walkIn` itself, once a frame, into `track`:
-//   { now, inside, place, ready, separate, depth, x, y, z, floorY, riding, hour, late, wanted, stale }
+// The runner also samples the walk-in manager and the doorway once a frame into `track`.
+//   { now, inside, place, ready, depth, x, y, z, floorY, riding, hour, late, wanted, stale }
 // (`now`: the rAF time the rows carry; feet `x, y, z` and `floorY` in metres; `late`: world.stats.lateSectorInFrustum).
 //
 // A check is `pass`, `fail` or `not-measured`. Missing data is never a pass.
@@ -254,7 +253,6 @@ function streamingCheck(rows, samples, track, anomalies) {
 
 function doorCheck(rows, samples, marks, track, changes) {
   const title = 'Through the door once each way: no flip-flop, no history reset'
-  if (track.some((s) => s.separate)) return check('door-transitions', title, 'fail', { why: 'the separate room opened instead of the walk-in', changes })
   const flips = []
   for (let i = 1; i < changes.length; i++) {
     const ms = changes[i].at - changes[i - 1].at

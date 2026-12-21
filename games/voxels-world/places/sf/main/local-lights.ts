@@ -4,7 +4,6 @@ import { furniture, furnitureView } from '../../../../../engine/page/street-furn
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
 import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 import { type Marcher, type View } from '../../../../../engine/page/march.ts'
@@ -97,7 +96,6 @@ export interface LocalLightsDeps {
   readonly getPlayHooks: () => PlayHooks | null
   readonly getActiveFeatures: () => Pick<QualityFeatures, 'fastShade' | 'gi'>
   readonly getActiveSpec?: () => Pick<QualitySpec, 'gi'>
-  readonly getInteriorSys: () => Pick<InteriorSystem, 'active'> | null
   readonly getPodiumActive: () => boolean
   readonly getStreetLife: () => Pick<Street, 'lights'> | null
   readonly getFalling: () => Pick<Pieces, 'emitLights'> | null
@@ -127,7 +125,7 @@ export interface LocalLightsController {
 export function createLocalLights(deps: LocalLightsDeps): LocalLightsController {
   const {
     core, pose, march, off, started, features,
-    getPlayHooks, getActiveFeatures, getActiveSpec, getInteriorSys, getPodiumActive,
+    getPlayHooks, getActiveFeatures, getActiveSpec, getPodiumActive,
     getStreetLife, getFalling, getSmoke, getCombat, getPillars, getClusterLightsEnabled,
   } = deps
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
@@ -258,13 +256,6 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     const lightQuality = activeFeatures.fastShade ? 'low' : allowLocalOcclude ? 'high' : 'medium'
     march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
     const podiumActive = getPodiumActive()
-    if (getInteriorSys()?.active) {
-      // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) and muzzle bounce affect the room.
-      if (!podiumActive) features.lights(march.localLights)
-      getCombat?.()?.emitLights(march.localLights)
-      march.localLights.finishFrame()
-      return
-    }
     const ph = getPlayHooks()
     ph?.alive.lights(march.localLights)
     getStreetLife()?.lights(march.localLights)

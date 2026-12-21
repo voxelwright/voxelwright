@@ -6,7 +6,7 @@ import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitB
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
-import type { InteriorLand, StorePlaceMeta } from '../../../../../engine/page/interiors.ts'
+import type { InteriorLand, StorePlaceMeta } from '../../../../../engine/page/interior-blueprint.ts'
 import { hasStoreInterior, rawShopToMeta } from '../delivery.ts'
 import type { PlacesPayload } from '../../../src/neighborhood.ts'
 import type { LocalLightSink } from '../../../../../engine/page/lights.ts'

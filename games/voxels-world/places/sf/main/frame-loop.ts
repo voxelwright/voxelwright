@@ -15,7 +15,6 @@ import type { GlowSource } from '../../../../../engine/page/glow.ts'
 import type { HeroFrame } from '../../../../../engine/page/hero-mesh.ts'
 import { weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { View } from '../../../../../engine/page/march.ts'
 import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
@@ -81,7 +80,7 @@ export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, no
  * The parts of the `steer` lap (`prepareFrame`, from the frame's beginning to the eye's ears and hands), in the order
  * they run (#1658). `record` is the flight recorder and the pacer's fixed step, `living` the riding and living bodies.
  */
-const STEER_PARTS = ['record', 'input', 'ahead', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
+const STEER_PARTS = ['record', 'input', 'ahead', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
 /** The parts of the `draw` lap (`renderPrepared`, excluding `present`/`ui` intervals owned by separate parent laps), in execution order (#1658/#1924). */
 const DRAW_PARTS = ['scene', 'overlays', 'spells', 'taa', 'blit', 'afterSubmit'] as const
 /** The parts of the `overlay` phase (`renderPrepared`, from HUD projection through feature overlays), in execution order (#1658/#1924). */
@@ -260,7 +259,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     rainSheltered,
     spoiled,
     getPlayHooks,
-    getInteriorSys,
     getWalkInSys,
     getPhoneOs,
     getRewind,
@@ -533,13 +531,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     podiumActive: false,
     nowResting: false,
     worldRate: 1,
-    indoors: false,
     budget: 16.67,
     samplingCost: false,
     resetInProgress: false,
     telemetry: null as Recorder | null,
     ph: null as PlayHooks | null,
-    interiorSys: null as InteriorSystem | null,
     rewind: null as Rewind | null,
     smokeRef: null as Puffs | null,
     v: null as unknown as View,
@@ -673,7 +669,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
       const budget = governorBudgetMs(pacing)
-      const interiorSys = getInteriorSys()
       const resetInProgress = isResetInProgress()
       const shot = getShot()
       steerParts.end('input')
@@ -683,7 +678,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         steerParts.end('ahead')
         // The first that takes the frame keeps it from the rest.
         let taken = resetInProgress
-        if (!taken) { taken = Boolean(interiorSys?.frame(dt)); steerParts.end('interior') }
         if (!taken) { taken = ph?.alive.frame(dt) ?? false; steerParts.end('living') }
         if (!taken) { taken = ph?.carEntry?.frame(dt) ?? false; steerParts.end('carEntry') }
         if (!taken) { taken = ph?.me.frame(dt) ?? false; steerParts.end('me') }
@@ -708,7 +702,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       /** How fast the world goes this frame (`SimClock` single source of truth). */
       const worldRate = ph ? ph.worldPace() : simClock.rate
-      const indoors = Boolean(interiorSys?.active)
       // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
       {
         const f = engineFrame, tel = ph?.alive.telemetry ?? null
@@ -717,7 +710,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const ev = ticks.reset ? (eyeTrack.reset(), eyeTrack.update(f.eye[0], f.eye[2], now)) : eyeTrack.update(f.eye[0], f.eye[2], now)
         f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
         if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
-        f.rain = march.rain; f.dark = march.lights; f.indoors = indoors
+        f.rain = march.rain; f.dark = march.lights; f.indoors = !!getWalkInSys()?.inside
         // A frame the GPU refused ran no `pacing.advance`: the last drawn frame's fixed steps must not run again (#1658).
         // The next drawn frame's gap carries the skipped time.
         if (!draw) f.steps = 0
@@ -780,29 +773,27 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // (Never last frame's: their skins may have been released since.)
       streetMeshCars = EMPTY_STREET_MESH_CARS
       if (!resetInProgress) {
-        if (!indoors) {
-          const warmFrames = getResetWarmFrames()
-          if (warmFrames > 0) {
-            // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
-            if (warmFrames <= 2) streetLife?.frame(dt * worldRate, v, getTicking())
-            if (warmFrames <= 1) neighborhood?.frame(v)
-            decResetWarmFrames()
+        const warmFrames = getResetWarmFrames()
+        if (warmFrames > 0) {
+          // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
+          if (warmFrames <= 2) streetLife?.frame(dt * worldRate, v, getTicking())
+          if (warmFrames <= 1) neighborhood?.frame(v)
+          decResetWarmFrames()
+        } else {
+          streetLife?.frame(dt * worldRate, v, getTicking())
+          neighborhood?.frame(v)
+        }
+        // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
+        streetMeshCars = to && streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
+        // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
+        const husk = huskStreet()
+        if (to && husk) {
+          if (off.has('husk')) {
+            husk.clear?.()
           } else {
-            streetLife?.frame(dt * worldRate, v, getTicking())
-            neighborhood?.frame(v)
-          }
-          // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
-          streetMeshCars = to && streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
-          // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
-          const husk = huskStreet()
-          if (to && husk) {
-            if (off.has('husk')) {
-              husk.clear?.()
-            } else {
-              streetLifeForHusk = streetLife ?? null
-              aliveForHusk = ph?.alive ?? null
-              try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null; aliveForHusk = null }
-            }
+            streetLifeForHusk = streetLife ?? null
+            aliveForHusk = ph?.alive ?? null
+            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null; aliveForHusk = null }
           }
         }
         lap('street')
@@ -822,8 +813,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         timeline.end('simulation', performance.now())
         return false
       }
-      const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
-      if (bayOn && !podiumActive && !indoors && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
+      const worldEye = eyeFine(getAhead() ?? v.eye)
+      if (bayOn && !podiumActive && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
         streamHint.follow(now, v, mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
       } else streamHint.stop()
       if (!podiumActive) {
@@ -913,12 +904,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       prepared.podiumActive = podiumActive
       prepared.nowResting = nowResting
       prepared.worldRate = worldRate
-      prepared.indoors = indoors
       prepared.budget = budget
       prepared.resetInProgress = resetInProgress
       prepared.telemetry = telemetry
       prepared.ph = ph
-      prepared.interiorSys = interiorSys
       prepared.rewind = rewind
       prepared.smokeRef = smokeRef
       prepared.v = v
@@ -938,8 +927,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     if (!prepared.valid || loopDestroyed) return
     prepared.valid = false
     const {
-      now, began, gap, dt, podiumActive, nowResting, worldRate, indoors,
-      budget, samplingCost, resetInProgress, telemetry, ph, interiorSys,
+      now, began, gap, dt, podiumActive, nowResting, worldRate,
+      budget, samplingCost, resetInProgress, telemetry, ph,
       rewind, smokeRef, v, to, eyeSpeed, worldEye, sceneRenderer,
     } = prepared
     try {
@@ -954,22 +943,20 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const timedPace = timed && timedPhase === PACE_CLOCK_PHASE
       const paceFrame = timed ? paceProbe.frame() : 0
       const carWheelsRef = getCarWheels()
-      if (!indoors) {
-        getDebris()?.step(dt * worldRate, groundAtFloor)
-        if (bayOn && FURNITURE_ON) {
-          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
-          if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
-        }
-        ph?.gathering.step(dt * worldRate)
-        smokeRef?.step(dt * worldRate)
-        if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
-        getRoadTracks()?.step(dt * worldRate)
-        if (!off.has('wheels') && carWheelsRef && ph) carWheelsRef.step(dt * worldRate, ph.wheelVehicles(), ph.groundUnder)
+      getDebris()?.step(dt * worldRate, groundAtFloor)
+      if (bayOn && FURNITURE_ON) {
+        furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
+        if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
       }
+      ph?.gathering.step(dt * worldRate)
+      smokeRef?.step(dt * worldRate)
+      if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
+      getRoadTracks()?.step(dt * worldRate)
+      if (!off.has('wheels') && carWheelsRef && ph) carWheelsRef.step(dt * worldRate, ph.wheelVehicles(), ph.groundUnder)
       lap('step')
       // A 128 m survey follows the camera in 10 m / 12 m strides. During live play, run roadFinish /
       // roadField / wallField off the synchronous rAF path (time-sliced post-frame + double-buffered upload, #1617).
-      const surveyActive = bayOn && !indoors && !podiumActive
+      const surveyActive = bayOn && !podiumActive
       const activeTierNow = getActiveTier()
       const activeSpecNow = getActiveSpec?.() ?? qualitySpecFor(activeTierNow, pacing.tier === 'phone')
       march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, pacing.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow.roadSurface === 'full')
@@ -983,8 +970,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const shadowFloor = moonShadowFloor(moving, march.fastShade, march.day, sunRoom.fixed)
       if (shadowFloor) march.sun.discardSpoiledBelow(shadowFloor)
       sunRoom.most = sunMost(budget, moving, march.fastShade, shadowFloor)
-      const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, Math.max(shadowFloor, world.wholeFrom()), sunRoom.most, timed ? sunTendTimingScratch : undefined)
-      if (!indoors && giSunPending && sunDrew === 0) {
+      const sunDrew = sunRoom.drew = march.tend(encoder, v, Math.max(shadowFloor, world.wholeFrom()), sunRoom.most, timed ? sunTendTimingScratch : undefined)
+      if (giSunPending && sunDrew === 0) {
         giSunPending = false
         sceneRenderer.bumpGiForceFull()
         sceneRenderer.giSvgfReset = true
@@ -1003,17 +990,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const smoothJumpLimitM = Math.min(18, Math.max(5, prevEyeSpeedMps * Math.min(dt, 0.2) * 1.8))
       const cameraCut = !taaPrevValid || eyeJumpM > smoothJumpLimitM || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
       prevEyeSpeedMps = cameraCut ? 0 : eyeSpeed
-      const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
 
       sceneInputScratch.encoder = encoder
       sceneInputScratch.to = to
       sceneInputScratch.v = v
-      sceneInputScratch.extView = extView
       sceneInputScratch.flags = flags
       sceneInputScratch.dt = dt
       sceneInputScratch.now = now
       sceneInputScratch.worldRate = worldRate
-      sceneInputScratch.indoors = indoors
       sceneInputScratch.podiumActive = podiumActive
       sceneInputScratch.cameraCut = cameraCut
       sceneInputScratch.timed = timed
@@ -1029,7 +1013,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
       if (motionOn()) motionSample({
         now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
-        indoors, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
+        indoors: !!getWalkInSys()?.inside, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
       })
       drawParts.end('scene')
 
@@ -1047,7 +1031,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!sceneOut.inSpace) {
         const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
           overlayInputScratch, encoder, to, v, sceneOut, dt, worldRate, activeTierNow, activeSpecNow,
-          flags, indoors, podiumActive, cameraCut, overlayAuxNeeded, upscaleMode,
+          flags, podiumActive, cameraCut, overlayAuxNeeded, upscaleMode,
           shown.direct, shown.low, timedBase, timedPace, streetMeshCars, heldAt, groundAtFloor,
         ))
         heroFrame = overlayOut.heroFrame
@@ -1077,7 +1061,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       taaPrevTanHalf = v.tanHalf
       taaPrevValid = true
       taaPrevFlags = flags; taaPrevMaps = march.maps; taaPrevUnder = march.under
-      if (indoors || pose.y > spaceY) {
+      if (pose.y > spaceY) {
         sceneRenderer.prevOverlayValid = false
       } else {
         sceneRenderer.recordPrevOverlayView(v, to.size[0] / Math.max(1, to.size[1]))
@@ -1104,7 +1088,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const glowNight = march.under || pose.y > spaceY ? 0 : 1 - march.day
         const opt = prepareBlitOptics(
           blitOpticsScratch, frameScratch, portalAlpha, farModel.portalMask, to, v, march, core, query, off,
-          activeSpecNow, lowTierNow, indoors, podiumActive, pose.y, spaceY, rainTime, glowNight, shown.direct, ph, getDriveEnergy,
+          activeSpecNow, lowTierNow, podiumActive, pose.y, spaceY, rainTime, glowNight, shown.direct, ph, getDriveEnergy,
         )
         const underCover = march.rain > 0 && rainSheltered()
         blit(
@@ -1113,7 +1097,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           backbufferView,
           // Walk-ins stay in the street world. Shelter the player from the
           // screen-space streaks without switching off rain on the street.
-          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
           glowNight,
@@ -1181,7 +1165,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (activeProbe && shaderProbeGpu) {
         probeSrgbCanvas = readbackActiveShaderProbe(canvas, probeSrgbCanvas, activeProbe, shaderProbeGpu)
       }
-      if (pose.y <= spaceY && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
+      if (pose.y <= spaceY) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
       const presentMs = texMs + (performance.now() - subBegan - uiWorkMs)
       laps.present = presentMs
       spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
@@ -1204,9 +1188,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       over.frame(project, playHudParts)
       overlayParts.end('hud')
       const walkInSys = getWalkInSys()
-      if (interiorSys || walkInSys) {
-        interiorSys?.projectOverlay(project)
-        walkInSys?.projectOverlay(project)
+      if (walkInSys) {
+        walkInSys.projectOverlay(project)
         overlayParts.end('interiors')
       }
       const social = getSocial()
@@ -1288,7 +1271,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       drawnScale.shed = pacing.governor.shed
       tickFrameSettler(
         settlerSample, pacing, choice, hasExplicitTier, hasSavedTier, fixed, query, first, hsm,
-        podiumActive, Boolean(interiorSys?.active), resetInProgress, getResetWarmFrames(),
+        podiumActive, resetInProgress, getResetWarmFrames(),
         seen, now, world.stats.stale, lastColdShadeDrawAt, coldShadeGuardMs, gap,
         getActiveTier(), gpuTimes.gpuMs, fixedGpuMs(), workCpuMs, autoDetectCtrl,
       )

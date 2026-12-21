@@ -996,7 +996,7 @@ check(() => {
   ok(`#1130 on the phone the hands hold it before the belly, at most ${(worstApart * 10).toFixed(0)} cm apart, wrists and drawn skin both (${n} poses)`)
 })
 check(() => {
-  // Eight shoppers in one shop (interiors.ts seeds: one base, +100 + 17 s), standing for two minutes: when each comes
+  // Eight shoppers in one shop (interior-blueprint.ts seeds: one base, +100 + 17 s), standing for two minutes: when each comes
   // round its loop. No two in step, and no one on a fixed beat.
   const asset = byName.get('resident-04-fidi-executive')
   const base = 0x5eed1130

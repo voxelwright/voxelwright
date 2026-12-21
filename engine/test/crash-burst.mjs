@@ -353,7 +353,7 @@ test('a voxel car rebuilds in slices and draws a complete mesh through repeated 
     const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const frame = (main = true) => {
       const before = writes.length
-      ps.prepare(to, cam, [0, 1, 0], true, undefined, undefined, undefined, main)
+      ps.prepare(to, cam, [0, 1, 0], true, undefined, undefined, main)
       let boundBuf = null
       const draws = []
       ps.record({

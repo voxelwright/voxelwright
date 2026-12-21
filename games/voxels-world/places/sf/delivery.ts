@@ -45,9 +45,8 @@ import type { Input } from '../../../../engine/page/input.ts'
 import {
   isSupermarketCategory,
   type ActiveShoppingTask,
-  type InteriorSystem,
   type StorePlaceMeta,
-} from '../../../../engine/page/interiors.ts'
+} from '../../../../engine/page/interior-blueprint.ts'
 import type { WalkInManager } from '../../../../engine/page/walkin-interiors.ts'
 import type { Living, Thing } from '../../../../engine/page/living.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../engine/page/lights.ts'
@@ -294,15 +293,12 @@ export interface DeliveryEngineOptions {
   hud: Hud
   pieces: Pieces
   phone: PhoneOS
-  interiors: InteriorSystem
   walkIn?: WalkInManager
   map: () => MapSystem | null
   street: () => Street | null
   places: () => PlacesPayload | null
   /** The keys: while a cue outside is up, E is a mode over the tools', so pressing it never also opens the wheel. */
   input?: Input
-  /** The eye: a store's door takes E only while it is looked at. */
-  view?: () => View
   player: () => { x: number; y: number; z: number; yaw: number; driving: boolean; onFoot: boolean }
   engaged: () => boolean
   sound: () => Sound | null
@@ -331,11 +327,9 @@ export interface DeliveryController {
   readonly routeStops: readonly GpsStop[]
   readonly cargo: CargoBay
   readonly hangouts: readonly HangoutSpot[]
-  readonly interiors: InteriorSystem
   readonly phone: PhoneOS
   readonly activeVehicleThing: Thing | null
   readonly doubleParked: boolean
-  readonly nearbyStore: StorePlaceMeta | null
   readonly lastReceipt: DeliveryReceipt | null
   /** Monotonic play-time clock (ms) accumulated from `frame(dt)`; pauses when the game is paused, in the map, or hidden. */
   readonly playNowMs: number
@@ -352,8 +346,6 @@ export interface DeliveryController {
   declineOffer(orderId: string): void
   cancelOrder(orderId: string): void
   reorderStop(fromIndex: number, toIndex: number): boolean
-  /** Enters the closest food/grocery store (or the specified store) into its modular 3D interior. */
-  enterStore(place?: StorePlaceMeta): boolean
   /** Picks up a ready restaurant order (or finishes supermarket checkout) and loads items into CargoBay. */
   collectOrder(orderId: string): boolean
   /** Auto-buys a supermarket checklist item (called when pressing E at the aisle shelf). */
@@ -596,72 +588,6 @@ function hasCurbBuffer(land: DeliveryLand, xM: number, zM: number, bufM = 0.6): 
   return true
 }
 
-/** One on-foot motion sample the doorway check reads: world metres, the feet's height, and the measured velocity (m/s). */
-export interface DoorwayApproach {
-  x: number
-  z: number
-  /** Feet height in metres. */
-  feetY: number
-  /** Velocity from the player's actual positions over the last few tenths of a second (m/s), not from the keys. */
-  vx: number
-  vz: number
-  /** Standable height (m) under the feet: more than a small step below them is in the air. */
-  standY: number
-  /** Street ground (m) at the storefront: far below the feet is a roof, far above is under it. */
-  frontGroundY: number
-}
-
-/** What a walk-in through a store's front reads: the outward facade normal it used and how far out of the facade the feet are. */
-export interface DoorwayEntry {
-  nx: number
-  nz: number
-  /** Metres in front of the facade plane (signed; along the normal). */
-  out: number
-  /** Metres along the facade from the door's middle. */
-  lateral: number
-}
-
-/** Walking speeds that count as going through a door (m/s): slower is standing at it, faster is not on foot. */
-const DOOR_MIN_SPEED = 0.6
-const DOOR_MAX_SPEED = 9
-/** How directly the motion must head into the facade (cosine to the inward normal). */
-const DOOR_MIN_INWARD = 0.6
-/** Front distance (m) at which a step into a mapped facade enters: the player body stops about 0.35 m short of a wall. */
-const DOOR_TRIGGER_OUT_M = 0.8
-/** Radius (m) for a store with no mapped front: the beacon point is the door, approached from any side. */
-const DOOR_TRIGGER_RADIUS_M = 0.95
-
-/**
- * Whether this approach is a person walking into `store`'s door on foot (#583): grounded on the street at the front, moving
- * at walking speed straight into the facade, inside the doorway's width and within a step of the facade. A store with no
- * mapped front normal takes the normal from where the walker comes from, so its door is the point itself.
- * Returns the entry geometry, or null for walking past, standing, flying, being on the roof or coming at it from behind.
- */
-export function doorwayWalkIn(store: Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz' | 'widthM'>, a: DoorwayApproach): DoorwayEntry | null {
-  const vals = [a.x, a.z, a.feetY, a.vx, a.vz, a.standY, a.frontGroundY, store.x, store.z]
-  if (!vals.every(Number.isFinite)) return null
-  if (a.feetY - a.standY > 0.6) return null // in the air: jumping, flying, falling
-  if (Math.abs(a.feetY - a.frontGroundY) > 1.2) return null // a roof above the shop, or a level below it
-  const speed = Math.hypot(a.vx, a.vz)
-  if (speed < DOOR_MIN_SPEED || speed > DOOR_MAX_SPEED) return null
-  const rx = a.x - store.x, rz = a.z - store.z
-  const nLen = Math.hypot(store.nx ?? 0, store.nz ?? 0)
-  if (Number.isFinite(nLen) && nLen > 0.1) {
-    const nx = store.nx! / nLen, nz = store.nz! / nLen
-    const out = rx * nx + rz * nz
-    const lateral = rx * -nz + rz * nx
-    const halfDoor = Math.max(0.9, Math.min(1.8, (store.widthM ?? 4) * 0.3))
-    if (out > DOOR_TRIGGER_OUT_M || out < -0.4 || Math.abs(lateral) > halfDoor) return null
-    if (-(a.vx * nx + a.vz * nz) / speed < DOOR_MIN_INWARD) return null
-    return { nx, nz, out, lateral }
-  }
-  const d = Math.hypot(rx, rz)
-  if (d > DOOR_TRIGGER_RADIUS_M || d < 1e-3) return null
-  const nx = rx / d, nz = rz / d
-  if (-(a.vx * nx + a.vz * nz) / speed < 0.75) return null
-  return { nx, nz, out: d, lateral: 0 }
-}
-
 /** Enriches a walk-in interior NPC person with its contextual specialist skin or resident flag. */
 export function enrichWalkInPerson(
   wp: Person,
@@ -688,11 +614,6 @@ export function enrichWalkInPerson(
     return { ...wp, sfSpecialist: sfSpecialistForVenueWorker(best?.category ?? 'restaurant') }
   }
   return { ...wp, sfResident: true }
-}
-
-/** Yaw that faces along the outward normal `(nx, nz)` (forward is `(sin yaw, -cos yaw)`). */
-export function yawFacingOut(nx: number, nz: number): number {
-  return Math.atan2(nx, -nz)
 }
 
 /**
@@ -973,7 +894,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let lastImpactAt = -1000
   /** The last crash that came as an event, of which the solver knows nothing: when, and how hard. */
   let lastEvent = { at: -1000, speed: 0 }
-  let nearbyStore: StorePlaceMeta | null = null
   const HANGOUT_COOLDOWN_MS = 60_000
   const hangoutPaidThisShift = new Set<string>()
   const hangoutCooldownUntil = new Map<string, number>()
@@ -1028,7 +948,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     walkInRoleKey = nextKey
     walkInSeedRoles.clear()
     for (const pl of readyPlaces) {
-      const bp = opts.interiors.blueprintFor(pl, 2)
+      const bp = opts.walkIn.blueprintFor(pl.id)
+      if (!bp) continue
       for (const npc of bp.npcs) {
         walkInSeedRoles.set(npc.seed, sfRoleForInteriorNpc(npc, bp.category, bp.archetype))
       }
@@ -1069,34 +990,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     cityHangoutEnsured = true
   }
 
-
-  /** How near a store's front E reaches its door, metres from where the storefront stands. */
-  const DOOR_REACH_M = 3.5
-  /**
-   * Whether E would take this store's door now: within reach, on its street side, and with the middle of the view on the
-   * door (inside the storefront's width and a doorway's height of it, as the eye sees them, and looking in, not along).
-   */
-  const atDoor = (store: StorePlaceMeta, p: { x: number; z: number }): boolean => {
-    const dx = store.x - p.x, dz = store.z - p.z
-    if (Math.hypot(dx, dz) > DOOR_REACH_M) return false
-    const nLen = Math.hypot(store.nx ?? 0, store.nz ?? 0)
-    const nx = nLen > 0 ? store.nx! / nLen : 0, nz = nLen > 0 ? store.nz! / nLen : 0
-    // Round the back or already in is not at the door.
-    if (nLen > 0 && -(dx * nx + dz * nz) < -1) return false
-    const v = opts.view?.()
-    if (!v) return true
-    const f = v.forward, ff = Math.hypot(f[0], f[2])
-    if (ff < 0.2) return false // straight up or at the feet
-    if (nLen > 0 && -(f[0] * nx + f[2] * nz) / ff < 0.35) return false
-    const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-    const tx = store.x * M - v.eye[0], ty = gy + 11 - v.eye[1], tz = store.z * M - v.eye[2]
-    const flat = Math.max(1, Math.hypot(tx, tz))
-    const side = Math.acos(Math.max(-1, Math.min(1, (f[0] * tx + f[2] * tz) / (ff * flat))))
-    const halfW = Math.max(1, Math.min(2.5, (store.widthM ?? 4) / 2)) * M
-    if (side > Math.atan2(halfW, flat) + 0.12) return false
-    const up = Math.abs(Math.atan2(f[1], ff) - Math.atan2(ty, flat))
-    return up <= Math.atan2(16, flat) + 0.25
-  }
 
   // A synthetic store sits where the player was when it was made, so its id carries its spot: two pickups from "the
   // same" synthetic chain in different places are different doors (#583).
@@ -1672,11 +1565,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       durationMs: 3800,
     })
     sfx('cash')
-    if (!opts.interiors.active && !opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
+    if (!opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
       const p = opts.player()
       opts.sound()?.play(WORLD.carTrunk, { at: [p.x, p.y, p.z], force: 0.68, gain: 0.7, bus: BUS.impact })
     }
-    if (opts.interiors.active) opts.interiors.updatePickup(undefined)
     opts.walkIn?.setTask(null)
     emit()
     return true
@@ -1696,7 +1588,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       delayRemainingS: order.delayRemaining,
       onPickup: () => {
         if (collectOrder(order.id)) {
-          if (opts.interiors.active) opts.interiors.exit()
           opts.phone.openPhone('doorsmash')
         }
       },
@@ -1714,35 +1605,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         emit()
       },
     }
-    if (opts.interiors.active) {
-      if (shoppingTask) opts.interiors.updateShopping(shoppingTask)
-      opts.interiors.updatePickup(pickupOrder)
-    }
-    if (opts.walkIn) {
-      opts.walkIn.setTask({ placeId: order.store.id, pickupOrder, shopping: shoppingTask })
-    }
-  }
-
-  const enterStore = (place?: StorePlaceMeta, returnPose?: { x: number; y: number; z: number; yaw: number }): boolean => {
-    const target = place ?? nearbyStore
-    if (!target) return false
-    const p = opts.player()
-    const matchingOrder = orderForStore(target)
-    if (matchingOrder && matchingOrder.delayRemaining > 0) {
-      matchingOrder.status = 'waiting_delay'
-    }
-    const queueCount = matchingOrder?.restaurantTrait === 'obnoxious' ? 4 : matchingOrder?.restaurantTrait === 'busy' ? 3 : 2
-    opts.interiors.enter({
-      place: target,
-      returnPose: returnPose ?? { x: p.x, y: p.y, z: p.z, yaw: p.yaw },
-      driverQueueCount: queueCount,
-      onExit: () => {
-        emit()
-      },
-    })
-    if (matchingOrder) syncInteriorTask(matchingOrder)
-    emit()
-    return true
+    opts.walkIn?.setTask({ placeId: order.store.id, pickupOrder, shopping: shoppingTask })
   }
 
   const deliverOrder = (orderId: string): DeliveryReceipt | null => {
@@ -1875,7 +1738,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     sfx(likesEarned > 0 ? 'likes' : 'finger')
     if (totalPay > 0) sfx('cash')
-    if (!opts.interiors.active && !opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
+    if (!opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
       const p = opts.player()
       opts.sound()?.play(WORLD.carTrunk, { at: [p.x, p.y, p.z], force: 0.68, gain: 0.7, bus: BUS.impact })
     }
@@ -2014,7 +1877,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   /** Summons the free Delivery Scooter cleanly to the nearest street curb (delegating to Valet when wired). */
   const spawnActiveVehicle = async (): Promise<Thing | null> => {
-    if (opts.interiors.active) opts.interiors.exit()
     if (opts.summonScooter) {
       if (opts.alive.riding) {
         opts.hud.notice('Get out of your vehicle to summon the Delivery Scooter', 2600)
@@ -2162,105 +2024,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     cueKeys = null
   }
 
-  // Doorway walk-in (#583): the player's own recent on-foot positions, so entry reads real motion and a jump from the
-  // map or a teleport (no walked path) never counts as walking through a door.
-  const doorTrail: { x: number; z: number; y: number; t: number }[] = []
-  const DOOR_TRAIL_S = 1.2
-  const DOOR_VEL_WINDOW_S = 0.3
-  let doorClock = 0
-  /** A store just walked out of stays shut to the walk-in until the player has stepped clear of its door. */
-  let doorLeftPlace: StorePlaceMeta | null = null
-
-  // A separate room on a mixed wall still needs a street-side pickup,
-  // walk-in trigger and return pose at the same point as the GPS stop.
-  const streetDoor = (store: StorePlaceMeta): StorePlaceMeta => {
-    const fit = opts.walkIn?.shopWindows && opts.walkIn.placementFor(store.id)
-    return fit && fit.sharedFront ? { ...store, x: fit.doorX, z: fit.doorZ, nx: fit.nx, nz: fit.nz, widthM: fit.widthM } : store
-  }
-
-  const entranceCueKey = (store: StorePlaceMeta, glyph: string, ground: number) =>
-    `enter:${store.id}:${glyph}:${store.x}:${ground}:${store.z}:${store.nx}:${store.nz}:${store.widthM}`
-
-  const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
-    const out: StorePlaceMeta[] = []
-    const seen = new Set<string>()
-    for (const o of activeOrders) {
-      if (o.status === 'in_transit') continue
-      const store = streetDoor(o.store)
-      if (Math.abs(store.x - px) > 4 || Math.abs(store.z - pz) > 4) continue
-      if (!seen.has(store.id)) { seen.add(store.id); out.push(store) }
-    }
-    for (const candidate of walkInCandidates) {
-      const store = streetDoor(candidate)
-      if (Math.abs(store.x - px) <= 4 && Math.abs(store.z - pz) <= 4 && !seen.has(store.id)) out.push(store)
-    }
-    return out
-  }
-
-  /** Where the walker comes back out: the last spot they actually stood on outside the door, facing out of it. */
-  const doorReturnPose = (store: StorePlaceMeta, e: DoorwayEntry, feetY: number) => {
-    const yaw = yawFacingOut(e.nx, e.nz)
-    for (let i = doorTrail.length - 1; i >= 0; i--) {
-      const s = doorTrail[i]
-      const out = (s.x - store.x) * e.nx + (s.z - store.z) * e.nz
-      const lat = (s.x - store.x) * -e.nz + (s.z - store.z) * e.nx
-      if (out >= 1.1 && out <= 3.5 && Math.abs(lat) <= 2.5) return { x: s.x, y: s.y, z: s.z, yaw }
-    }
-    // Too short a path (a slow, close approach): a step out of the door along the normal, on its ground.
-    const x = store.x + e.nx * 1.4, z = store.z + e.nz * 1.4
-    const g = opts.land.feet_at(Math.round(x * M), Math.round(z * M)) / M
-    const y = Number.isFinite(g) && Math.abs(g - feetY) < 1.2 ? g : feetY
-    return { x, y, z, yaw }
-  }
-
-  const stepDoorway = (p: ReturnType<typeof opts.player>, dt: number, ridingNow: boolean) => {
-    doorClock += dt
-    const inside = opts.interiors.active || !!opts.walkIn?.inside
-    const blocked = inside || ridingNow || p.driving || !p.onFoot || !!opts.map()?.open
-      || (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('drawer'))
-    const last = doorTrail[doorTrail.length - 1]
-    // A jump of more than a sprint's frame is a teleport, the map's arrival or a respawn: forget the path walked so far.
-    if (blocked || !Number.isFinite(p.x) || !Number.isFinite(p.z) || (last && (Math.hypot(p.x - last.x, p.z - last.z) > 2 || Math.abs(p.y - last.y) > 1.5))) {
-      doorTrail.length = 0
-    }
-    if (blocked) return
-    doorTrail.push({ x: p.x, z: p.z, y: p.y, t: doorClock })
-    while (doorTrail.length && doorClock - doorTrail[0].t > DOOR_TRAIL_S) doorTrail.shift()
-    if (doorLeftPlace && Math.hypot(p.x - doorLeftPlace.x, p.z - doorLeftPlace.z) > 2.6) doorLeftPlace = null
-    // Velocity from where the feet really were a few tenths of a second ago; a path shorter than that is no walk yet.
-    let from = -1
-    for (let i = doorTrail.length - 1; i >= 0; i--) {
-      if (doorClock - doorTrail[i].t >= DOOR_VEL_WINDOW_S) { from = i; break }
-    }
-    if (from < 0) return
-    const span = doorClock - doorTrail[from].t
-    if (span <= 0) return
-    const vx = (p.x - doorTrail[from].x) / span, vz = (p.z - doorTrail[from].z) / span
-    const standY = opts.land.feet_at(Math.round(p.x * M), Math.round(p.z * M)) / M
-    let best: { store: StorePlaceMeta; entry: DoorwayEntry; score: number } | null = null
-    for (const store of doorCandidates(p.x, p.z)) {
-      if (doorLeftPlace && doorLeftPlace.id === store.id) continue
-      const frontGroundY = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M)) / M
-      const entry = doorwayWalkIn(store, { x: p.x, z: p.z, feetY: p.y, vx, vz, standY, frontGroundY })
-      if (!entry) continue
-      // The door walked into is the one squarest ahead, never the one with the order on it.
-      const score = Math.abs(entry.lateral) + Math.max(0, entry.out)
-      if (!best || score < best.score) best = { store, entry, score }
-    }
-    if (!best) return
-    const store = best.store
-    const walkIn = opts.walkIn
-    if (walkIn && !walkIn.needsSeparateRoom(store)) {
-      // Streamer owns the opening. A pending terrain tile or a busy furniture slot must
-      // never turn a physical doorway into a teleport.
-      return
-    }
-    const ret = doorReturnPose(store, best.entry, p.y)
-    doorTrail.length = 0
-    doorLeftPlace = store
-    enterStore(store, ret)
-  }
-
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
   let scannedX = Infinity, scannedZ = Infinity
   let scannedPlaces: PlacesPayload | null = null
@@ -2382,9 +2145,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         }
       }
       if ((ord.status === 'accepted' || ord.status === 'waiting_delay') && ord.delayRemaining > 0) {
-        const nearStore = opts.interiors.active
-          ? opts.interiors.currentPlace?.id === ord.store.id
-          : Math.hypot(ord.store.x - p.x, ord.store.z - p.z) < 28
+        const nearStore = Math.hypot(ord.store.x - p.x, ord.store.z - p.z) < 28
         if (nearStore) {
           ord.delayRemaining = Math.max(0, ord.delayRemaining - simDt)
           if (ord.delayRemaining <= 0) {
@@ -2393,7 +2154,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             sfx('order')
             changed = true
           }
-          if (opts.interiors.active || opts.walkIn?.currentPlace?.id === ord.store.id) syncInteriorTask(ord)
+          if (opts.walkIn?.currentPlace?.id === ord.store.id) syncInteriorTask(ord)
         }
       }
       const clk = orderClocks.get(ord.id)
@@ -2545,7 +2306,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
 
     // 5b. Seamless walk-in street-level interiors: carve & hydrate nearby storefronts as you approach (zero teleport!)
-    if (opts.walkIn && !opts.interiors.active) {
+    if (opts.walkIn) {
       // The nearest waiting pickup: an earlier order out of the streamer's reach must not hide a closer one.
       let priorityOrd: (typeof activeOrders)[number] | undefined
       let priorityM = 56
@@ -2561,7 +2322,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const order = activeOrders.find(o => o.id === id)
         if (!order || order.status === 'in_transit') { withdrawnPickups.delete(id); continue }
         if (opts.walkIn.isDoorRejected(order.store.id)) continue
-        if (!opts.walkIn.placementFor(order.store.id) && !opts.walkIn.needsSeparateRoom(order.store)) continue
+        if (!opts.walkIn.placementFor(order.store.id)) continue
         const drop = routeStops.findIndex(s => s.orderId === id && s.kind === 'dropoff')
         routeStops.splice(drop < 0 ? routeStops.length : drop, 0, stop)
         withdrawnPickups.delete(id)
@@ -2582,10 +2343,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           continue
         }
         const door = opts.walkIn.placementFor(store.id)
-        // During a Studio reload keep the last waypoint until a new fit
-        // arrives or the survey approves a separate room at the original pin.
-        if (!door && (!opts.walkIn.shopWindows || !opts.walkIn.needsSeparateRoom(store))) continue
-        const x = door?.doorX ?? store.x, z = door?.doorZ ?? store.z
+        // During a Studio reload keep the last waypoint until the new doorway is measured.
+        if (!door) continue
+        const x = door.doorX, z = door.doorZ
         if (stop.x !== x || stop.z !== z) {
           stop.x = x
           stop.z = z
@@ -2608,13 +2368,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
     }
 
-    // 5c. Walking into a store's door on foot enters its modular room when the building could not be opened in place
-    // (didn't fit, a synthetic pickup with no mapped front, or a shared realm that takes no client voxel edits) (#583).
-    stepDoorway(p, stepDt, ridingNow)
-
-    // 6. Outside street contextual cues (Enter store fallback, Deliver to customer, or Hang out with drivers!)
-    nearbyStore = null
-    if (!opts.interiors.active && !opts.walkIn?.inside && !ridingNow) {
+    // 6. Street cues for customer dropoffs and courier hangouts.
+    if (!opts.walkIn?.inside && !ridingNow) {
       let bestKey = ''
       let bestText = ''
       let bestAt: [number, number, number] = [0, 0, 0]
@@ -2635,49 +2390,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         }
       }
 
-      // Priority 2: Active order pickup store within 12 m (only show Enter prompt if store isn't already open as walk-in!)
-      if (!bestKey) {
-        for (const ord of activeOrders) {
-          if (ord.status === 'in_transit') continue
-          const store = streetDoor(ord.store)
-          const d = Math.hypot(store.x - p.x, store.z - p.z)
-          if (d < 12) {
-            nearbyStore = store
-            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
-              const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-              bestKey = entranceCueKey(store, interactGlyph, gy)
-              bestText = `${interactGlyph}  Enter ${store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
-              bestAt = [store.x * M, gy + 22, store.z * M]
-              bestAct = () => { enterStore(store) }
-            }
-            break
-          }
-        }
-      }
-
-      // Priority 3: Any food/grocery storefront in places.json within 7.5 m (skip prompt when already open as walk-in!)
-      if (!bestKey && !nearbyStore) {
-        let bestD = 7.5
-        let meta: StorePlaceMeta | null = null
-        for (const candidate of walkInCandidates) {
-          const store = streetDoor(candidate)
-          const d = Math.hypot(store.x - p.x, store.z - p.z)
-          if (d < bestD) { bestD = d; meta = store }
-        }
-        if (meta) {
-          const store = meta
-          nearbyStore = store
-          if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
-            const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-            bestKey = entranceCueKey(store, interactGlyph, gy)
-            bestText = `${interactGlyph}  Enter ${store.name}`
-            bestAt = [store.x * M, gy + 22, store.z * M]
-            bestAct = () => { enterStore(store) }
-          }
-        }
-      }
-
-      // Priority 4: Nearby courier hangout spot within 10 m
+      // Priority 2: Nearby courier hangout spot within 10 m
       if (!bestKey) {
         for (const h of hangouts) {
           const d = Math.hypot(h.x - p.x, h.z - p.z)
@@ -2706,7 +2419,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           cueKeys = opts.input?.push({
             name: 'door',
             key: (code, e) => {
-              if (!actions.matches('interact', code) || e.repeat || !worldCue || opts.interiors.active || opts.alive.riding || opts.alive.near) return false
+              if (!actions.matches('interact', code) || e.repeat || !worldCue || opts.alive.riding || opts.alive.near) return false
               worldCue.act()
               return true
             },
@@ -2724,7 +2437,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   // Listen for interact key when standing by a delivery cue outside (with no input stack to ask: the keys' mode above has it otherwise)
   if (typeof window !== 'undefined' && !opts.input) {
     window.addEventListener('keydown', (e) => {
-      if (!actions.matches('interact', e.code) || e.repeat || opts.interiors.active || opts.alive.riding || !worldCue) return
+      if (!actions.matches('interact', e.code) || e.repeat || opts.alive.riding || !worldCue) return
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       if (opts.alive.near) return // Never steal E from getting into a car right beside you
@@ -2733,8 +2446,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
 
   const lights = (sink: LocalLightSink, seconds: number) => {
-    opts.interiors.lights(sink)
-    if (!opts.interiors.active) opts.walkIn?.lights(sink)
+    opts.walkIn?.lights(sink)
     const litThing = opts.alive.riding && opts.alive.riding.alive
       ? opts.alive.riding
       : (activeVehicleThing && activeVehicleThing.alive ? activeVehicleThing : null)
@@ -2758,7 +2470,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const folk = (view: View, seconds: number): readonly Person[] => {
     folkBuf.length = 0
     if (!opts.engaged()) return folkBuf
-    if (opts.interiors.active) return opts.interiors.folk(view, seconds)
     if (opts.walkIn) {
       const walkPeople = opts.walkIn.folk(view, seconds)
       if (walkPeople.length) {
@@ -2885,14 +2596,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     get routeStops() { return routeStops },
     cargo,
     get hangouts() { return hangouts },
-    interiors: opts.interiors,
     phone: opts.phone,
     get activeVehicleThing() { return activeVehicleThing && activeVehicleThing.alive ? activeVehicleThing : null },
     get activeVehicleId() { return profile.activeVehicle },
     get mountedVehicleId() { return vehicleIdOf(opts.alive.riding) },
     upgradesFor,
     get doubleParked() { return doubleParked },
-    get nearbyStore() { return nearbyStore },
     get lastReceipt() { return lastReceipt },
     get playNowMs() { return syncPlayMs() },
     orderRemainingSeconds,
@@ -2904,7 +2613,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     declineOffer,
     cancelOrder,
     reorderStop,
-    enterStore,
     collectOrder,
     collectShoppingItem,
     deliverOrder,

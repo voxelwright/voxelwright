@@ -481,7 +481,7 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
   // Guard: verify prompt hides cleanly while flying, airborne, or inside a 3D interior, and reappears on foot.
   const prevEngine = globalThis.engine
   try {
-    globalThis.engine = { me: { on: false, aloft: false }, interiors: { active: false } }
+    globalThis.engine = { me: { on: false, aloft: false }, walkIn: { inside: false } }
     social.observeLocal([localPed])
     social.frame(nowMs)
     check(
@@ -489,21 +489,21 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
       'auto-hides prompt and ignores KeyG while flying (!me.on)',
     )
 
-    globalThis.engine = { me: { on: true, aloft: true }, interiors: { active: false } }
+    globalThis.engine = { me: { on: true, aloft: true }, walkIn: { inside: false } }
     social.frame(nowMs)
     check(
       promptEl.hidden === true && !social.promptVisible,
       'auto-hides prompt while airborne (me.aloft)',
     )
 
-    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: true } }
+    globalThis.engine = { me: { on: true, aloft: false }, walkIn: { inside: true } }
     social.frame(nowMs)
     check(
       promptEl.hidden === true && !social.promptVisible,
-      'auto-hides prompt while inside a 3D building interior (interiors.active)',
+      'auto-hides prompt while inside a 3D building interior (walkIn.inside)',
     )
 
-    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: false } }
+    globalThis.engine = { me: { on: true, aloft: false }, walkIn: { inside: false } }
     social.observeLocal([localPed])
     social.frame(nowMs)
     check(

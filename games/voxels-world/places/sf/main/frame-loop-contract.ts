@@ -15,7 +15,6 @@ import type { FrameCost, GpuPassBreakdown } from '../../../../../engine/page/gpu
 import type { GraphicsSetupChoice } from '../../../../../engine/page/graphics-setup.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { MapSystem } from '../../../../../engine/page/minimap.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
@@ -182,7 +181,6 @@ export interface FrameLoopDeps {
   readonly roomedBy: (dt: number, speed: number) => number
   readonly spoiled: Pick<Edit, 'box'>[]
   readonly getPlayHooks: () => PlayHooks | null
-  readonly getInteriorSys: () => InteriorSystem | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getPhoneOs: () => PhoneOS | null
   readonly getRewind: () => Rewind | null

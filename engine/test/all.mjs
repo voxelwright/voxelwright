@@ -605,7 +605,6 @@ let checks = [
   ['flight', 'node', ['test/flight.mjs'], true],
   ['phone', 'node', ['test/flight.mjs', '--phone'], true],
   ['stunts-delivery-regressions', 'node', ['../games/voxels-world/test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
-  ['doorway-walkin', 'node', ['../games/voxels-world/test/doorway-walkin.mjs'], false, here, { noCore: true }],
   ['walkin-offframe', 'node', ['../games/voxels-world/test/walkin-offframe.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['../kits/test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
   ['combat-tools-headless', 'node', ['../kits/test/combat-tools.mjs', '--headless'], false],

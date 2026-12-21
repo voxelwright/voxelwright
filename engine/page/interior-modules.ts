@@ -106,11 +106,6 @@ export interface ShoppingAisleZone {
   items: string[]
 }
 
-export interface InteriorCustomVoxel {
-  x0: number; x1: number; y0: number; y1: number; z0: number; z1: number
-  kind: number
-}
-
 /**
  * Serializable blueprint describing any store or restaurant interior.
  * Works identically for procedural data-driven interiors AND hand-crafted or photo/video 1:1 overrides.
@@ -144,8 +139,6 @@ export interface InteriorBlueprint {
   pickupPoint: [number, number]
   /** Local metres [x, z] inside the front entrance door. */
   exitPoint: [number, number]
-  /** Optional raw voxel boxes for 1:1 bespoke architecture or photo-scanned rooms. */
-  customVoxels?: InteriorCustomVoxel[]
 }
 
 export interface ModuleAsset {
@@ -913,122 +906,4 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
     lantern_cluster,
   }
   return cachedModules
-}
-
-/** Builds a 3D rolling supermarket shopping cart whose basket fills visually as items are collected! */
-export function buildShoppingCartAsset(itemCount: number): ModuleAsset {
-  const g = makeGrid(0.95, 1.05, 0.62, 2)
-  // Four corner caster wheels + lower tubular frame
-  for (const x of [0.14, 0.80]) for (const z of [0.10, 0.52]) g.box(x - 0.04, x + 0.04, 0, 0.10, z - 0.03, z + 0.03, IRON)
-  g.box(0.10, 0.84, 0.10, 0.16, 0.08, 0.54, STEEL_BRT)
-  // Upright rear handle frame + red push bar
-  for (const z of [0.08, 0.50]) g.box(0.08, 0.14, 0.14, 1.00, z, z + 0.05, STEEL_BRT)
-  g.box(0.06, 0.15, 0.94, 1.02, 0.06, 0.56, PACK_CORAL)
-  // Wire basket walls
-  g.box(0.14, 0.88, 0.42, 0.48, 0.06, 0.56, STEEL_BRT)
-  for (const z of [0.06, 0.52]) g.box(0.14, 0.88, 0.48, 0.86, z, z + 0.04, STEEL_BRT)
-  g.box(0.84, 0.88, 0.48, 0.86, 0.06, 0.56, STEEL_BRT)
-  g.box(0.14, 0.18, 0.48, 0.86, 0.06, 0.56, STEEL_BRT)
-  // Grocery packages visually stacked inside the basket!
-  const cols = [PACK_GREEN, PACK_GOLD, PACK_CREAM, PACK_CORAL, PACK_BLUE, PACK_PURPLE]
-  for (let i = 0; i < Math.min(6, itemCount); i++) {
-    const col = i % 3
-    const row = Math.floor(i / 3)
-    const x0 = 0.20 + col * 0.21
-    const z0 = 0.12 + row * 0.19
-    g.box(x0, x0 + 0.18, 0.48, 0.72 + (i % 2) * 0.10, z0, z0 + 0.16, cols[i % cols.length])
-  }
-  return finishModule(g, 0.95, 0.62, false)
-}
-
-/** Builds the complete enclosing 3D voxel room shell (floor, patterned tile/wood, walls, storefront glass door, ceiling beams, and optional custom 1:1 voxels). */
-export function buildRoomShellAsset(bp: InteriorBlueprint): { born: Born; cell: number } {
-  // 10 cm voxel resolution (per = 1) keeps large 16x16x4 m supermarkets ultra fast (<5 ms) while modules are crisp 5 cm!
-  const per = 1
-  const s = 10
-  const W = Math.max(40, Math.round(bp.room.widthM * s))
-  const H = Math.max(30, Math.round(bp.room.heightM * s))
-  const D = Math.max(50, Math.round(bp.room.depthM * s))
-  const cells = new Uint16Array(W * H * D)
-  const set = (x: number, y: number, z: number, v: number) => {
-    if (x >= 0 && x < W && y >= 0 && y < H && z >= 0 && z < D) cells[x + W * (z + D * y)] = v
-  }
-  const { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind } = bp.theme
-
-  // 1. Patterned floor (y = 0..1)
-  for (let z = 0; z < D; z++) {
-    for (let x = 0; x < W; x++) {
-      let f = floorKindA
-      if (floor === 'checker') f = (((x >> 2) + (z >> 2)) & 1) === 0 ? floorKindA : floorKindB
-      else if (floor === 'wood') f = ((x >> 1) & 1) === 0 && ((z + (x * 3)) % 14) !== 0 ? floorKindA : floorKindB
-      else if (floor === 'terrazzo') f = ((x * 7 + z * 13) % 11 === 0) ? floorKindB : floorKindA
-      else if (floor === 'tile') f = (x % 6 === 0 || z % 6 === 0) ? floorKindB : floorKindA
-      set(x, 0, z, f)
-    }
-  }
-
-  // 2. Ceiling + architectural beams + flush recessed lighting coves (y = H - 2 .. H - 1)
-  for (let z = 0; z < D; z++) {
-    for (let x = 0; x < W; x++) {
-      const recessedLight = (x === Math.floor(W * 0.3) || x === Math.floor(W * 0.7)) && z > 8 && z < D - 8 && (z % 18) < 6
-      set(x, H - 1, z, recessedLight ? WARM_LAMP : ceilingKind)
-      if (z % 26 === 0 || z % 26 === 1) set(x, H - 2, z, trimKind)
-    }
-  }
-
-  // 3. Left, Right & Back walls with wainscoting + accent stripe
-  const wainH = Math.min(11, Math.floor(H * 0.30))
-  for (let y = 1; y < H - 1; y++) {
-    const isStripe = y === wainH || y === H - 4
-    const mat = isStripe ? accentKind : y < wainH ? wainscotKind : wallKind
-    for (let z = 0; z < D; z++) {
-      set(0, y, z, mat)
-      set(W - 1, y, z, mat)
-    }
-    for (let x = 0; x < W; x++) {
-      set(x, y, D - 1, mat)
-    }
-  }
-
-  // 4. Front Storefront Wall (z = 0): crisp glass windows + framed double entry door at exitPoint!
-  const doorCX = Math.round(bp.exitPoint[0] * s)
-  const doorHalfW = 9 // 1.8 m wide entrance
-  const doorH = 23 // 2.3 m tall doorway
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const inDoor = Math.abs(x - doorCX) <= doorHalfW && y <= doorH
-      const onDoorFrame = (Math.abs(x - doorCX) === doorHalfW && y <= doorH + 1) || (Math.abs(x - doorCX) <= doorHalfW && y === doorH + 1)
-      const inWindow = !inDoor && y >= 7 && y <= doorH && x > 4 && x < W - 5 && Math.abs(x - doorCX) > doorHalfW + 2
-      if (onDoorFrame) set(x, y, 0, trimKind)
-      else if (inDoor) set(x, y, 0, Math.abs(x - doorCX) === 0 ? trimKind : GLASS_CLR)
-      else if (inWindow) set(x, y, 0, (x % 16 === 0) ? trimKind : GLASS_CLR)
-      else set(x, y, 0, y < 7 ? wainscotKind : accentKind)
-    }
-  }
-
-  // 5. Optional custom 1:1 raw voxel geometry from custom overrides / future photo-scans!
-  if (bp.customVoxels?.length) {
-    for (const v of bp.customVoxels) {
-      const X0 = Math.max(1, Math.round(v.x0 * s)), X1 = Math.min(W - 1, Math.round(v.x1 * s))
-      const Y0 = Math.max(1, Math.round(v.y0 * s)), Y1 = Math.min(H - 1, Math.round(v.y1 * s))
-      const Z0 = Math.max(1, Math.round(v.z0 * s)), Z1 = Math.min(D - 1, Math.round(v.z1 * s))
-      for (let y = Y0; y < Y1; y++)
-        for (let z = Z0; z < Z1; z++)
-          for (let x = X0; x < X1; x++) set(x, y, z, v.kind)
-    }
-  }
-
-  let filled = 0
-  for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
-  return {
-    born: {
-      id: 0,
-      cells: filled,
-      size: [W, H, D],
-      com: [0, 0, 0],
-      low: [0, 0, 0],
-      faces: facesOf(cells, [W, H, D]),
-    },
-    cell: 1 / per,
-  }
 }

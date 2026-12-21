@@ -2,7 +2,7 @@
 // calls the dresser again. Coordinates are local, half-open 10 cm cells.
 import type { Fitting } from './interior-modules.ts'
 import { dressShopWindow } from './shop-props.ts'
-import type { StorePlaceMeta } from './interiors.ts'
+import type { StorePlaceMeta } from './interior-blueprint.ts'
 
 export const BAY_DEPTH = 12
 

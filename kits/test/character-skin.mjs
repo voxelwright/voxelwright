@@ -969,7 +969,7 @@ if (existsSync(shippedManifest)) {
   // 15-25 cm of travel), so the player sprinting with nothing in hand looked like it still carried a rifle. A person
   // walking or running swings each hand 35-55 cm fore and aft; at every on-foot pace, unarmed, the clip chosen must swing
   // each hand at least 30 cm (3 cells). Armed, the Sprint clip still carries the legs under the weapon layer.
-  // Shop staff stand at their counters and never walk (interiors.ts), and the Chinatown elder's own Old Man Walk keeps
+  // Shop staff stand at their counters and never walk (interior-blueprint.ts), and the Chinatown elder's own Old Man Walk keeps
   // the hands still on purpose; those two are chosen gaits, not a weapon carry.
   const SWING = 3
   const standing = new Set([SF_SPECIALIST_SKINS.barista, SF_SPECIALIST_SKINS.chef, SF_SPECIALIST_SKINS.clerk])

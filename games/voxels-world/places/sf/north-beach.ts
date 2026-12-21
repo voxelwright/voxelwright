@@ -3,7 +3,7 @@
 import type { DeliveryEngineOptions, DeliveryOrder, DeliveryReceipt } from './delivery.ts'
 import type { Edit } from '../../../../engine/page/edits.ts'
 import type { Thing } from '../../../../engine/page/living.ts'
-import type { StorePlaceMeta } from '../../../../engine/page/interiors.ts'
+import type { StorePlaceMeta } from '../../../../engine/page/interior-blueprint.ts'
 import type { StuntEngine } from '../../../../engine/page/stunts.ts'
 import { createStreetRecords, streetNameAt, type StreetRecords } from '../../../../engine/page/street-records.ts'
 import { save, type PrefStorage } from '../../../../engine/page/save.ts'

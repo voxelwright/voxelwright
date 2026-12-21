@@ -95,11 +95,7 @@ export async function rebindTier2Gpu(
     nextPipelines.folk.footGround = retainedFolk.footGround
     nextPipelines.folk.viewWeapon = retainedFolk.viewWeapon
   }
-  // Rebind interiors & walk-in shops onto the replacement GPU device and restore their live getters.
-  if (playFeat?.interiors && nextPipelines.falling) {
-    playFeat.interiors.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling })
-    Object.defineProperty(worldUi, 'interiors', { get: () => deps.getPlayFeat()?.interiors ?? null, configurable: true, enumerable: true })
-  }
+  // Rebind walk-in shops to the replacement device.
   if (playFeat?.walkIn && nextPipelines.falling) {
     playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
     Object.defineProperty(worldUi, 'walkIn', { get: () => deps.getPlayFeat()?.walkIn ?? null, configurable: true, enumerable: true })
@@ -203,7 +199,7 @@ export function wireTier2Recovery(deps: {
       home: { x: began.x * M, z: began.z * M },
       map: () => mapNav.mapSys?.data ?? null, ensureMap: mapNav.ensureMap,
       available: () => (!far || far.live) && !getPodiumActive() && !worldUi.resetInProgress && (first?.engaged ?? true) &&
-        !mapNav.visiting && !getPlayFeat()?.interiors?.active,
+        !mapNav.visiting,
       racing: racingNow,
       localRecovery: !far,
       promptAllowed: () => {

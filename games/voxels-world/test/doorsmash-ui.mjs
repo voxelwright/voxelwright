@@ -44,7 +44,6 @@ const HARNESS = `<!doctype html>
     hud: { notice(msg) { notes.push(msg) }, panel() { return document.createElement('div') }, cue() { return { remove() {} } } },
     pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
     phone: { setStatusChip() {}, notify(n) { notes.push(n) }, dismissNotification() {} },
-    interiors: { active: false, currentPlace: null, setTask() {}, enter() {} },
     map: () => null,
     street: () => null,
     places: () => null,
@@ -114,6 +113,9 @@ try {
   console.log('1. A typed chat reply survives updates (#384)')
   {
     const page = await open({ viewport: { width: 1280, height: 720 } })
+    await tab(page, 'orders')
+    check(await page.locator('.ds-chat-btn').count() === 2 && !await page.locator('[data-focus-key^="enter:"]').count(),
+      'both accepted orders keep chat available without offering remote shop entry')
     await tab(page, 'chat')
     await page.click('.ds-chat-input')
     await page.keyboard.type('Running late, sorry')

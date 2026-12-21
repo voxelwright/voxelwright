@@ -1063,8 +1063,8 @@ export function createSocial(opts: SocialOptions): SocialController {
     if (destroyed) return true
     if (opts.disabled?.()) return true
     if (typeof globalThis !== 'undefined') {
-      const eng = (globalThis as { engine?: { interiors?: { active?: boolean }; me?: { on?: boolean; aloft?: boolean; carEntryPose?: unknown }; billows?: { stats?: { activeBlasts?: number } } } }).engine
-      if (eng?.interiors?.active) return true
+      const eng = (globalThis as { engine?: { walkIn?: { inside?: boolean }; me?: { on?: boolean; aloft?: boolean; carEntryPose?: unknown }; billows?: { stats?: { activeBlasts?: number } } } }).engine
+      if (eng?.walkIn?.inside) return true
       if (eng?.me && (!eng.me.on || eng.me.aloft || eng.me.carEntryPose)) return true
       if ((eng?.billows?.stats?.activeBlasts ?? 0) > 0) return true
     }

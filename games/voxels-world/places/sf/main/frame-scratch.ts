@@ -33,7 +33,6 @@ interface MutableOverlayFrameInput {
   groundSlope: number
   aspect: number
   flags: number
-  indoors: boolean
   podiumActive: boolean
   podiumDarkroom: boolean
   studioDarkBackdrop: boolean
@@ -158,12 +157,10 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     encoder: null as unknown as GPUCommandEncoder,
     to: null as unknown as Offscreen,
     v: null as unknown as View,
-    extView: null as unknown as View,
     flags: 0,
     dt: 0,
     now: 0,
     worldRate: 1,
-    indoors: false,
     podiumActive: false,
     cameraCut: false,
     timed: false,
@@ -186,7 +183,6 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     groundSlope: 0,
     aspect: 1,
     flags: 0,
-    indoors: false,
     podiumActive: false,
     podiumDarkroom: false,
     studioDarkBackdrop: false,

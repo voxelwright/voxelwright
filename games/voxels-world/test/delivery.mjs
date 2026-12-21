@@ -11,8 +11,8 @@ import { createWallet } from '../../../engine/page/money.ts'
 import { openSave } from '../../../engine/page/save.ts'
 import { DEFAULTS as DRIVE_TOUCH_DEFAULTS, layout as driveTouchLayout } from '../../../engine/page/drive-touch.ts'
 import { computeMultiStopRoute } from '../../../engine/page/gps.ts'
-import { buildRoomShellAsset, buildShoppingCartAsset, getInteriorModuleKit } from '../../../engine/page/interior-modules.ts'
-import { computeInteriorExteriorView, resolveExteriorPortal, synthesizeInteriorBlueprint } from '../../../engine/page/interiors.ts'
+import { getInteriorModuleKit } from '../../../engine/page/interior-modules.ts'
+import { storefrontBlueprint, storefrontTheme, synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
 import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld, walkInWorldToLocal } from '../../../engine/page/walkin-interiors.ts'
 import { computeMobileDriveDock, ROAD_AHEAD } from '../../../engine/page/phone.ts'
 import { arg, has, start } from '../../../engine/test/kit.mjs'
@@ -148,11 +148,13 @@ console.log('3. Modular non-cookie-cutter store & restaurant interiors + 1:1 blu
   const bodegaHasAll = neededCats.every((c) => bodegaBp.shoppingZones.some((z) => z.category === c && z.shelfAt?.length === 3))
   check(marketBp.shoppingZones.length >= 5 && marketHasAll && bodegaHasAll && marketBp.npcs.some((n) => n.role === 'worker') && marketBp.npcs.some((n) => n.role === 'delivery_driver'),
     `both supermarkets and compact bodegas expose all 5 department shelf zones with 3D shelf coordinates, NPC workers & couriers`)
-  const shell = buildRoomShellAsset(marketBp)
-  const cart0 = buildShoppingCartAsset(0)
-  const cart4 = buildShoppingCartAsset(4)
-  check(shell.born.cells > 5000 && cart4.born.cells > cart0.born.cells,
-    `3D voxel room shell (${shell.born.cells} cells) & shopping cart visually fills (${cart0.born.cells} -> ${cart4.born.cells} cells)`)
+  for (const [brandId, category] of [['whole-foods', 'supermarket'], ['dominos', 'pizza']]) {
+    const branch = { id: 'branch', brandId, category, name: 'Harbor', x: 33, z: 44 }
+    const bp = storefrontBlueprint(branch)
+    check(bp.id === `proc:sig:${brandId}` && bp.name === branch.name
+      && bp.signs.some(s => s.title === 'HARBOR') && JSON.stringify(bp.theme) === JSON.stringify(storefrontTheme(branch)),
+      `${category} walk-in uses its signature layout, local sign and matching display palette`)
+  }
 
   // Regression gate: no standing NPC inside any solid fixture (e.g. Staff/Chef inside pizza oven),
   // no NPC clipping walls, and no solid modules overlapping each other across all categories & sizes.
@@ -235,67 +237,7 @@ console.log('3b. Customer drop-off sidewalk snapping (never in the middle of asp
   check(findSidewalkDropoff(unloadedLand, 10, 10, 1, 0) === null, 'unloaded tile returns null instead of committing road coordinates')
 }
 
-console.log('3d. Grounded street-level exterior view through storefront windows (never floating at 420 m)')
-{
-  // Mock street: storefront wall at x <= 100.5 m (1005 cells), open sidewalk at x >= 101.0 m with ground at 40.2 m (402 cells)
-  // plus an adjacent jutting wall at z >= 202.5 m so lateral parallax must clamp before hitting it.
-  const streetLand = {
-    ground_at(cx, cz) {
-      // Gentle uphill slope toward -z (40.2 m at door, rising to 41.0 m at z = 197 m)
-      return Math.round(402 + Math.max(0, (2000 - cz) * 0.25))
-    },
-    top_at: () => 7,
-    world_kind(cx, cy, cz) {
-      if (cx <= 1005 && cy >= 400 && cy <= 500) return 8 // store facade wall
-      if (cz >= 2025 && cy >= 400 && cy <= 500) return 8 // neighboring wall along +z
-      return 0
-    },
-  }
-  // Even if returnPose had a flying altitude (y = 350 m), portal grounds strictly to the loaded sidewalk (40.2 m)
-  const portal = resolveExteriorPortal(
-    { x: 100, z: 200, nx: 1, nz: 0 },
-    { x: 102, y: 350, z: 200, yaw: -Math.PI * 0.5 },
-    streetLand,
-  )
-  check(
-    portal.grounded && portal.x >= 101.1 && Math.abs(portal.groundY - 40.2) < 0.15 && Math.abs(portal.nx - 1) < 1e-6 && Math.abs(portal.nz) < 1e-6,
-    `facade portal grounds to open-air sidewalk (${JSON.stringify(portal)})`,
-  )
-
-  // Room camera at 421.72 m looking straight out storefront glass (-z, pitch -0.3 rad) must project to street eye level (40.2 + 1.72 = 41.92 m) facing +x (nx=1, nz=0)
-  const cp = Math.cos(-0.3), sp = Math.sin(-0.3)
-  const roomView = {
-    eye: [1045, 4217.2, 2010],
-    forward: [0, sp, -cp],
-    right: [1, 0, 0],
-    up: [0, cp, sp],
-    tanHalf: 0.84,
-  }
-  const ext = computeInteriorExteriorView(roomView, 4200, 4.5, 4.5, portal, streetLand, 1)
-  check(
-    Math.abs(ext.eye[1] / 10 - 41.92) < 0.1 && ext.eye[1] / 10 < 100
-    && Math.abs(ext.forward[0] - cp) < 1e-5 && Math.abs(ext.forward[1] - sp) < 1e-5 && Math.abs(ext.forward[2]) < 1e-5
-    && Math.abs(ext.right[2] - 1) < 1e-5,
-    `room camera at 421.72 m maps to grounded street eye ${(ext.eye[1] / 10).toFixed(2)} m facing facade normal [${ext.forward.map((n) => n.toFixed(2)).join(',')}]`,
-  )
-
-  // Walking +4 m right inside the room (toward +z along the east-facing facade) clamps lateral parallax before the z = 202.5 m wall
-  const extLat = computeInteriorExteriorView(roomView, 4200, 8.5, 4.5, portal, streetLand, 1)
-  check(
-    extLat.eye[2] / 10 > 200.5 && extLat.eye[2] / 10 < 202.5,
-    `lateral window parallax shifts cleanly along sidewalk and stops before adjacent wall (z=${(extLat.eye[2] / 10).toFixed(2)} m)`,
-  )
-
-  // Walking -3 m left (uphill toward -z) keeps eye above the rising uphill sidewalk
-  const extUp = computeInteriorExteriorView(roomView, 4200, 1.5, 4.5, portal, streetLand, 1)
-  const uphillGround = streetLand.ground_at(Math.round(extUp.eye[0]), Math.round(extUp.eye[2])) / 10
-  check(
-    extUp.eye[1] / 10 >= uphillGround + 1.65,
-    `uphill sidewalk parallax stays above rising terrain (eye=${(extUp.eye[1] / 10).toFixed(2)} m, ground=${uphillGround.toFixed(2)} m)`,
-  )
-}
-
-console.log('3e. Seamless walk-in street-level interiors (footprint fitting, axis-aligned & angled voxel carving)')
+console.log('3d. Seamless walk-in street-level interiors (footprint fitting, axis-aligned & angled voxel carving)')
 {
   // Mock solid building: x in [88..100 m] (880..1000 cells), z in [194..206 m] (1940..2060 cells), height 10 m above ground 40 m (400 cells)
   const bldgLand = {
@@ -425,7 +367,7 @@ if (!unitOnly) {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   try {
-    await page.waitForFunction(() => Boolean(globalThis.engine?.phone && globalThis.engine?.delivery && globalThis.engine?.interiors), null, { timeout: 30_000 })
+    await page.waitForFunction(() => Boolean(globalThis.engine?.phone && globalThis.engine?.delivery && globalThis.engine?.walkIn), null, { timeout: 30_000 })
     await page.waitForTimeout(800)
 
     // A. Shift sign-up / sign-off & shift-only notifications + Phone OS extensibility
@@ -513,116 +455,59 @@ if (!unitOnly) {
     check(orderFlow.acc1 && orderFlow.acc2 && orderFlow.activeCount === 2 && orderFlow.reordered && orderFlow.swapped,
       `stacked 2 orders & reordered multi-stop GPS (${JSON.stringify({ active: orderFlow.activeCount, stops: orderFlow.stopsBefore, swapped: orderFlow.swapped })})`)
 
-    // C. Enter modular 3D Supermarket Interior: verify HUD checklist, GTA 6 pink markers, indoor floorplan radar, grounded street window view, cart & checkout!
-    await page.evaluate((store) => {
-      globalThis.engine.phone.closePhone()
-      globalThis.engine.delivery.enterStore(store)
-    }, orderFlow.marketStore)
-    await page.waitForFunction(() => document.querySelectorAll('[data-panel="store-markers"] .sm-pin').length >= 1, null, { timeout: 10_000 })
-    if (shotsDir) await page.screenshot({ path: join(shotsDir, '02-supermarket-interior.png') })
-
-    const marketHud = await page.evaluate(() => {
-      const e = globalThis.engine
-      const int = e.interiors
-      const checklistEl = document.querySelector('[data-panel="store-checklist"]')
-      const itemsCount = checklistEl ? checklistEl.querySelectorAll('.sc-item').length : 0
-      const markersCount = document.querySelectorAll('[data-panel="store-markers"] .sm-pin').length
-      const radar = int.indoorMapState()
-      const mmVisible = !!document.querySelector('#minimap') && !document.querySelector('#minimap').hidden
-      const roomView = e.view()
-      const extView = int.exteriorView(roomView)
-      const extEyeY = extView ? extView.eye[1] / 10 : null
-      const extGroundY = extView ? e.ground(extView.eye[0] / 10, extView.eye[2] / 10) : null
-      return {
-        checklistVisible: !!checklistEl && !checklistEl.hidden,
-        itemsCount,
-        markersCount,
-        radarFixtures: radar?.fixtures.length ?? 0,
-        radarTargets: radar?.targets.length ?? 0,
-        mmVisible,
-        roomEyeY: +(roomView.eye[1] / 10).toFixed(2),
-        extEyeY: extEyeY !== null ? +extEyeY.toFixed(2) : null,
-        extGroundY: extGroundY !== null ? +extGroundY.toFixed(2) : null,
-      }
-    })
-    check(
-      marketHud.checklistVisible && marketHud.itemsCount >= 4 && marketHud.markersCount >= 1
-      && marketHud.radarFixtures >= 5 && marketHud.radarTargets >= 4 && marketHud.mmVisible,
-      `supermarket HUD checklist, pink shelf markers, floorplan data & minimap shown (${JSON.stringify(marketHud)})`,
-    )
-    check(
-      marketHud.roomEyeY > 400 && marketHud.extEyeY !== null && marketHud.extGroundY !== null
-      && marketHud.extEyeY < 200 && Math.abs(marketHud.extEyeY - (marketHud.extGroundY + 1.72)) < 2.5,
-      `interior exterior window view stays grounded at street eye level instead of floating at 420 m (${JSON.stringify({ roomEyeY: marketHud.roomEyeY, extEyeY: marketHud.extEyeY, extGroundY: marketHud.extGroundY })})`,
-    )
-
-    const marketResult = await page.evaluate((marketOrderId) => {
-      const d = globalThis.engine.delivery
-      const int = globalThis.engine.interiors
-      const bp = int.currentBlueprint
-      const ord = d.activeOrders.find((o) => o.id === marketOrderId)
-      for (const it of ord.shoppingList) d.collectShoppingItem(ord.id, it.id)
-      const doneText = document.querySelector('[data-panel="store-checklist"] .sc-count')?.textContent ?? ''
-      const picked = d.collectOrder(ord.id)
-      // Also pick up the pizza+soup order (skip delay for test) and verify cargo items loaded
-      const ordP = d.activeOrders.find((o) => o.id !== marketOrderId)
-      ordP.delayRemaining = 0
-      const pickedP = d.collectOrder(ordP.id)
-      int.exit()
-      const checklistHiddenAfterExit = document.querySelector('[data-panel="store-checklist"]')?.hidden === true
-      return {
-        bpArchetype: bp?.archetype,
-        aisles: bp?.shoppingZones.length ?? 0,
-        npcs: bp?.npcs.length ?? 0,
-        doneText,
-        picked,
-        pickedP,
-        cargoItems: d.cargo.items.length,
-        exited: !int.active,
-        checklistHiddenAfterExit,
-      }
-    }, orderFlow.oMarketId)
-    check(
-      marketResult.aisles >= 5 && marketResult.npcs >= 4 && marketResult.doneText === 'CHECKOUT'
-      && marketResult.picked && marketResult.pickedP && marketResult.cargoItems >= 3 && marketResult.exited && marketResult.checklistHiddenAfterExit,
-      `walkable 3D supermarket interior shopping + checklist completion + checkout + exit (${JSON.stringify(marketResult)})`,
-    )
-
-    // Also capture a Pizzeria interior screenshot so we visually verify non-cookie-cutter interior variety!
-    if (shotsDir) {
-      await page.evaluate((store) => { globalThis.engine.delivery.enterStore(store) }, orderFlow.pizzaStore)
-      await page.waitForTimeout(900)
-      await page.screenshot({ path: join(shotsDir, '02b-pizzeria-interior.png') })
-      await page.evaluate(() => { globalThis.engine.interiors.exit() })
-      await page.waitForTimeout(400)
+    // C. Position the player on the pavement. Walk through each doorway with normal controls.
+    const walkInside = async store => {
+      await page.evaluate(s => {
+        const e = globalThis.engine
+        e.phone.closePhone()
+        e.me.walk(false)
+        const x = s.x + 3 * s.nx, z = s.z + 3 * s.nz
+        Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-s.nx, s.nz), pitch: 0 })
+        e.me.walk(true)
+      }, store)
+      await page.waitForFunction(id => engine.walkIn.isWalkInReady(id) && engine.me.feet, store.id)
+      await page.keyboard.down('w')
+      try {
+        await page.waitForFunction(id => engine.walkIn.currentPlace?.id === id, store.id)
+      } finally { await page.keyboard.up('w') }
+      const inShop = await page.evaluate(() => {
+        const e = globalThis.engine, [x, y, z] = e.me.feet.at
+        return !!e.walkIn.indoorMapState() && e.walkIn.containsCellXZ(x, z)
+          && Math.abs(y - e.walkIn.currentPlacement.floorYCells) < 20
+      })
+      check(inShop, `walked into ${store.name} at street level`)
     }
-
-    // C2. Return to the pizza order's actual street door after pickup. Only the approach is
-    // positioned by the harness. The movement keys and the physics body cross both thresholds.
-    const door = orderFlow.pizzaStore
-    await page.evaluate((s) => {
-      const e = globalThis.engine
-      e.phone.closePhone()
-      e.me.walk(false)
-      const x = s.x + 3 * s.nx, z = s.z + 3 * s.nz
-      Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-s.nx, s.nz), pitch: 0 })
-      e.me.walk(true)
-    }, door)
-    await page.waitForFunction(id => engine.walkIn.isWalkInReady(id) && engine.me.feet, door.id)
-    await page.keyboard.down('w')
-    try {
-      await page.waitForFunction(id => engine.walkIn.currentPlace?.id === id, door.id)
-    } finally { await page.keyboard.up('w') }
-    const inShop = await page.evaluate(() => {
-      const e = globalThis.engine, [x, y, z] = e.me.feet.at
-      return !!e.walkIn.indoorMapState() && e.walkIn.containsCellXZ(x, z)
-        && !e.interiors.active && Math.abs(y - e.walkIn.currentPlacement.floorYCells) < 20
-    })
-    await page.keyboard.down('s')
-    try {
-      await page.waitForFunction(() => !engine.walkIn.inside && !engine.interiors.active)
-    } finally { await page.keyboard.up('s') }
-    check(inShop, 'walked into the completed pickup store and back out at street level')
+    const walkOutside = async () => {
+      await page.keyboard.down('s')
+      try {
+        await page.waitForFunction(() => !engine.walkIn.inside)
+      } finally { await page.keyboard.up('s') }
+    }
+    await walkInside(orderFlow.marketStore)
+    await page.waitForFunction(() => document.querySelector('[data-panel="walkin-markers"] .sm-pin'))
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, '02-supermarket-interior.png') })
+    const market = await page.evaluate(id => {
+      const { delivery, walkIn } = globalThis.engine
+      const order = delivery.activeOrders.find(o => o.id === id)
+      const map = walkIn.indoorMapState()
+      const pin = document.querySelector('[data-panel="walkin-markers"] .sm-pin')
+      const markerPosition = getComputedStyle(pin).position
+      for (const item of order.shoppingList) delivery.collectShoppingItem(id, item.id)
+      const checkout = walkIn.indoorMapState().targets.some(t => t.isCheckout)
+      return { fixtures: map.fixtures.length, targets: map.targets.length, markerPosition, checkout, picked: delivery.collectOrder(id) }
+    }, orderFlow.oMarketId)
+    check(market.fixtures >= 5 && market.targets >= 4 && market.markerPosition === 'absolute' && market.checkout && market.picked,
+      `walk-in supermarket fixtures, shelf markers and checkout (${JSON.stringify(market)})`)
+    await walkOutside()
+    await walkInside(orderFlow.pizzaStore)
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, '02b-pizzeria-interior.png') })
+    const picked = await page.evaluate(id => {
+      const d = globalThis.engine.delivery
+      d.activeOrders.find(o => o.id === id).delayRemaining = 0
+      return d.collectOrder(id) && d.cargo.items.length >= 3
+    }, orderFlow.oPizzaId)
+    check(picked, 'collected the pizza order alongside the groceries')
+    await walkOutside()
 
     // D. Buy delivery upgrades for a player vehicle (using unified save.ts wallet), summon free Delivery Scooter, mount it, open Phone while riding!
     const drivePhone = await page.evaluate(async () => {

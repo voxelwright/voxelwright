@@ -85,7 +85,6 @@ export function populateOverlayInput(
   activeTierNow: QualityTier,
   activeSpecNow: QualitySpec,
   flags: number,
-  indoors: boolean,
   podiumActive: boolean,
   cameraCut: boolean,
   overlayAuxNeeded: boolean,
@@ -108,7 +107,7 @@ export function populateOverlayInput(
   scratch.qualityTier = activeTierNow
   scratch.qualitySpec = activeSpecNow
   const gx = v.eye[0], gz = v.eye[2]
-  const hasGroundAtEye = !indoors && heldAt(gx, gz)
+  const hasGroundAtEye = heldAt(gx, gz)
   scratch.groundY = hasGroundAtEye ? groundAtFloor(gx, gz) : undefined
   if (hasGroundAtEye && heldAt(gx + 80, gz) && heldAt(gx - 80, gz) && heldAt(gx, gz + 80) && heldAt(gx, gz - 80)) {
     const sx = Math.abs(groundAtFloor(gx + 80, gz) - groundAtFloor(gx - 80, gz)) / 160
@@ -119,7 +118,6 @@ export function populateOverlayInput(
   }
   scratch.aspect = sceneOut.aspect
   scratch.flags = flags
-  scratch.indoors = indoors
   scratch.podiumActive = podiumActive
   scratch.podiumDarkroom = sceneOut.podiumDarkroom
   scratch.studioDarkBackdrop = sceneOut.studioDarkBackdrop
@@ -170,7 +168,6 @@ export function prepareBlitOptics(
   off: ReadonlySet<string>,
   activeSpecNow: QualitySpec,
   lowTierNow: boolean,
-  indoors: boolean,
   podiumActive: boolean,
   poseY: number,
   spaceY: number,
@@ -222,7 +219,7 @@ export function prepareBlitOptics(
 
   const dvNow = ph?.alive.drivingVisuals ?? null
   let drivingOpticsNow: DrivingOpticsInput | null = null
-  if (activeSpecNow.drivingOptics !== 'off' && dvNow && !indoors && !podiumActive && !march.under && poseY <= spaceY && !off.has('drivingOptics')) {
+  if (activeSpecNow.drivingOptics !== 'off' && dvNow && !podiumActive && !march.under && poseY <= spaceY && !off.has('drivingOptics')) {
     const ds = typeof document !== 'undefined' ? document.documentElement.dataset : null
     const chromaRaw = ds?.vxChromatic
     const chromaticLevel: SpeedOpticsLevel = chromaRaw === 'off' || chromaRaw === 'low' || chromaRaw === 'high' ? chromaRaw : 'high'
@@ -246,7 +243,7 @@ export function prepareBlitOptics(
   const reducedMotionAtmo = isReducedMotion()
   const forceMirage = query.get('mirage') === '1'
   const fastRoadHeat = activeSpecNow.gpuFluids === 'full' && dvNow && dvNow.kmh > 35 && march.day > 0.85 && shownDirect > 0.65 && march.rain < 0.01 && march.cloud < 0.15
-  const mirageAllowed = !indoors && !podiumActive && !march.under && !lowTierNow && !reducedMotionAtmo && !off.has('mirage')
+  const mirageAllowed = !podiumActive && !march.under && !lowTierNow && !reducedMotionAtmo && !off.has('mirage')
     && poseY <= spaceY && (forceMirage || fastRoadHeat)
   if (mirageAllowed) {
     const groundHere = core.ground_at(Math.round(v.eye[0]), Math.round(v.eye[2]))

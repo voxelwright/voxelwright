@@ -93,7 +93,7 @@ export interface MarcherDrawExtra {
   readonly dynShadowActive?: boolean
   /** Enables 512-light 3D frustum-clustered local-light shading (`@group(2)`) in `march-shade.ts`. */
   readonly clusterActive?: boolean
-  /** Skips local-light evaluation in `march-shade.ts` when `localLights` is anchored to a different camera frame (e.g. sky-elevated interior room lighting). */
+  /** Skips transient local lights for repeatable comparison shots. */
   readonly skipLocalLights?: boolean
   /** Skips the GTAO compute passes and binds the 1.0 fallback AO view without switching shade pipelines (`gtaoOff` shed step, #2114). */
   readonly skipGtao?: boolean

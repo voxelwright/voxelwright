@@ -138,12 +138,11 @@ export function actionCues(
 
   function prompts(now: number, gap: number, touch: boolean, shooterTelemetry: ShooterTelemetry | null) {
     // What has been done, for the cues.
-    const inInterior = html.classList.contains('in-interior')
     let didChanged = false
     if (o.me.canopy && !wasCanopy) { did.chute++; didChanged = true }
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
-    if (o.vehicle?.() || inInterior) wasOn = true
+    if (o.vehicle?.()) wasOn = true
     else {
       if (!o.me.on && wasOn) { if (!did.flew) didChanged = true; did.flew = true; flyingSince = now }
       if (o.me.on && !wasOn) { did.landed++; didChanged = true }
@@ -151,16 +150,16 @@ export function actionCues(
     }
     if (didChanged) saveDid()
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
-    const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
+    const off = o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
-    const cueChute = !inInterior && falling && did.chute < 3
+    const cueChute = falling && did.chute < 3
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
-    if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !shooterTelemetry?.raised && !shooterTelemetry?.ads && !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
-    const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
+    if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
+    const cueFly = !shooterTelemetry?.raised && !shooterTelemetry?.ads && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueLand = !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
     const pad = o.input.device === 'pad'
@@ -168,7 +167,7 @@ export function actionCues(
     if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : actions.glyph('jump', 'keyboard'), 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
     if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
     if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
-    return { cueChute, cueFly, cueLand, falling, inInterior, pad }
+    return { cueChute, cueFly, cueLand, falling, pad }
   }
 
   function layout(
@@ -176,7 +175,7 @@ export function actionCues(
     frame: { now: number; gap: number; touch: boolean; blocked: boolean; wantAimBody: boolean; tool: number },
     screen: { safe: Box; vw: number; vh: number; bounds: Box | null; parts: Box[] },
   ) {
-    const { cueChute, cueFly, cueLand, inInterior } = promptsNow
+    const { cueChute, cueFly, cueLand } = promptsNow
     const { now, gap, touch, blocked, wantAimBody, tool: t } = frame
     const { safe: s, vw, vh, bounds: b, parts: all } = screen
     const drawer = touch && root.classList.contains('open')
@@ -197,7 +196,7 @@ export function actionCues(
       cueReadLand = wantLand
       cueReadAimBody = wantAimBody
       const cueBits = (wantChute ? 1 : 0) | (wantFly ? 2 : 0) | (wantLand ? 4 : 0)
-      const layoutKey = `${vw}x${vh}|${touch ? 1 : 0}|${drawer ? 1 : 0}|${inInterior ? 1 : 0}|${wantAimBody ? 1 : 0}|${t}|${cueBits}|${said.get(shownCue) ?? ''}|${shownCue.hasAttribute('data-vx-live') ? 1 : 0}`
+      const layoutKey = `${vw}x${vh}|${touch ? 1 : 0}|${drawer ? 1 : 0}|${wantAimBody ? 1 : 0}|${t}|${cueBits}|${said.get(shownCue) ?? ''}|${shownCue.hasAttribute('data-vx-live') ? 1 : 0}`
       cueGeom = cueLayout.get(layoutKey, now)
     }
 

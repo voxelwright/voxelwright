@@ -270,7 +270,7 @@ export function createPostOverlayFx(
     record(frameInput: OverlayFrameInput, result: OverlayDrawResult): void {
       const {
         encoder, to, view: v, overlayTemporal, seconds, dt, worldRate = 1, qualityTier = 'high', groundY,
-        groundSlope = 0, aspect, flags, indoors, podiumActive, studioDarkBackdrop, isDebugOrPlain, cameraCut, taaActive,
+        groundSlope = 0, aspect, flags, podiumActive, studioDarkBackdrop, isDebugOrPlain, cameraCut, taaActive,
         taaReset, jitter, fogLvl, overcast, shownDirect, streetMeshCars,
       } = frameInput
       const falling = getFalling()
@@ -294,7 +294,7 @@ export function createPostOverlayFx(
       let drawCarRefl = false
       const wantCarRefl = Boolean(
         carReflQuality !== 'off'
-        && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under
+        && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under
         && !off.has('carRefl') && (flags & MIRRORS) !== 0
         && (falling?.debugView ?? 'beauty') === 'beauty'
         && march.vis0View && march.vis1View && to.color && to.depth,
@@ -416,12 +416,12 @@ export function createPostOverlayFx(
       }
       const drivingVfx = getDrivingVfx?.() ?? null
       const drivingOpticsMode = activeSpec.drivingOptics
-      const drivingVfxShown = drivingOpticsMode !== 'off' && !indoors && !podiumActive && !march.under && !off.has('drivingVfx')
+      const drivingVfxShown = drivingOpticsMode !== 'off' && !podiumActive && !march.under && !off.has('drivingVfx')
       if (smoke) {
         smoke.coverBoostJets(drivingVfx && drivingVfxShown && dv?.boosting ? dv.exhaustTips : null)
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
-        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
+        if (!off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
           drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, true)
           if (smoke.billowsWroteReactive) reactiveWritten = true
         }
@@ -441,7 +441,7 @@ export function createPostOverlayFx(
       // Sun-directed multiplicative contact grounding over unified refined `to.depth` (#1557):
       // smoothly fades out well before dusk (`march.day <= 0.18`) so streetlamp/headlight-lit dusk & night curbs stay untouched.
       const contactDayWeight = Math.max(0, Math.min(1, (march.day - 0.18) / 0.35))
-      if (wantContactShadows && !indoors && !podiumActive && !off.has('contact') && contactShadows.ready && to.depth && contactDayWeight > 0.01 && shownDirect > 0.05) {
+      if (wantContactShadows && !podiumActive && !off.has('contact') && contactShadows.ready && to.depth && contactDayWeight > 0.01 && shownDirect > 0.05) {
         contactProjScratch.tanHalfFovY = v.tanHalf
         contactProjScratch.aspect = aspect
         contactProjScratch.right = v.right
@@ -460,7 +460,7 @@ export function createPostOverlayFx(
       const lowTier = phone || qualityTier === 'min'
       const ambientAir = getAmbientAir?.() ?? null
       let drawAmbientAir = false
-      if (ambientAir && ambientAir.ready && (!lowTier || query.get('ambient_air') === '1') && (activeSpec.ambientAir || query.get('ambient_air') === '1') && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
+      if (ambientAir && ambientAir.ready && (!lowTier || query.get('ambient_air') === '1') && (activeSpec.ambientAir || query.get('ambient_air') === '1') && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
         ambientAirParamsScratch.view = v
         ambientAirParamsScratch.target = to
         ambientAirParamsScratch.dt = dt
@@ -491,7 +491,7 @@ export function createPostOverlayFx(
       const reducedMotionNow = isReducedMotion()
       let drawRacingRibbon = false
       const racingRibbon = getRacingRibbon?.() ?? null
-      const raceLine = (racing?.state === 'racing' || racing?.state === 'countdown') && !indoors && !podiumActive && !off.has('racingRibbon')
+      const raceLine = (racing?.state === 'racing' || racing?.state === 'countdown') && !podiumActive && !off.has('racingRibbon')
         ? racing.courseLine
         : null
       if (raceLine && raceLine.length >= 4 && dv && groundAtM) {
@@ -554,7 +554,7 @@ export function createPostOverlayFx(
       // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle or off, #1567, #1600).
       const roosterParticles = getRoosterParticles?.() ?? null
       let drawRooster = false
-      if (drivingOpticsMode === 'full' && roosterParticles && roosterParticles.active && !indoors && !podiumActive && !march.under && !off.has('roosterTails')) {
+      if (drivingOpticsMode === 'full' && roosterParticles && roosterParticles.active && !podiumActive && !march.under && !off.has('roosterTails')) {
         roosterParticles.step(encoder, {
           dt: worldRate > 0 ? Math.min(0.1, dt * worldRate) : 0,
           camera: v,
@@ -615,11 +615,11 @@ export function createPostOverlayFx(
       // Only activate shoreline pass when the player is near Bay waterfront elevation (ground <= 2.4 m above sea) or has active wakes/puddles.
       const nearWaterfront = BAY_ON && groundY !== undefined && groundY <= 24 && v.eye[1] > -30 && v.eye[1] < 180
       const shallowWater = getShallowWaterWakes?.() ?? null
-      if (!shallowWater && !lowTierV4 && !indoors && !podiumActive && !off.has('wakes') && nearWaterfront) {
+      if (!shallowWater && !lowTierV4 && !podiumActive && !off.has('wakes') && nearWaterfront) {
         ensureShallowWaterWakes?.()
       }
       let drawShallowWater = false
-      if (shallowWater && !indoors && !podiumActive && !march.under && !off.has('wakes')) {
+      if (shallowWater && !podiumActive && !march.under && !off.has('wakes')) {
         shallowWater.setEnabled(!lowTierV4)
         if (!lowTierV4) {
           if (shallowWater.active) {

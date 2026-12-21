@@ -137,12 +137,10 @@ export interface ScenePassInput {
   encoder: GPUCommandEncoder
   to: Offscreen
   v: View
-  extView: View
   flags: number
   dt: number
   now: number
   worldRate: number
-  indoors: boolean
   podiumActive: boolean
   cameraCut: boolean
   timed: boolean
