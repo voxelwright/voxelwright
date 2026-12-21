@@ -282,6 +282,25 @@ async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
   }
 }
 
+// The car-sized light arches cross the scooter's rear wheel. Keep the same camera
+// and use overhead tubes with a soft fill so the frame reads against a dark floor.
+function lightScooter() {
+  const light = (patch) => wb('light', JSON.stringify(patch))
+  light({ clearLights: true, floorGloss: 0, darkBackdrop: 1, envDim: 0.9, sunElevationDeg: -22, overcast: 0, fog: 0, rain: 0 })
+  const tube = (id, a, b, intensity) => light({ addTube: {
+    id, label: id, group: 'overhead', a, b, intensity, radius: 0.53, enabled: true, color: [1, 1, 1],
+  } })
+  const fill = (id, pos, intensity) => light({ addPoint: {
+    id, label: id, pos, intensity, range: 45, enabled: true, color: [0.96, 0.98, 1],
+  } })
+  tube('key', [-12, 19, 14], [15, 19, 14], 3.5)
+  tube('rim', [-10, 20, -16], [13, 20, -16], 3.8)
+  tube('face', [15, 22, -8], [15, 22, 12], 4.2)
+  fill('key-fill', [13, 12, 11], 1.9)
+  fill('high-fill', [12, 16, -12], 2.1)
+  fill('edge', [-11, 8, 10], 0.85)
+}
+
 function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   wb(
     'load',
@@ -297,15 +316,19 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   wb('knobs', '--reset')
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.
   wb('light', 'nfs-white', '--gloss', '0')
+  const scooter = id === 'scooter'
+  if (scooter) lightScooter()
   const rolePng = join(tmp, `${id}-role.png`)
   wb('shot', rolePng, ...podiumView, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))
+  if (scooter) crop.y += Math.round(crop.h * 0.03)
+  const lighting = scooter ? ['--lamps', '1.4,0'] : ['--light', 'nfs-white', '--lamps', '1,0']
   // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
   const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
   cut(encoder, rolePng, crop, done[0][0], { nearest: true })
   for (const colour of Object.keys(carColors)) {
     const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
-    wb('shot', png, ...podiumView, '--light', 'nfs-white', '--lamps', '1,0', '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
+    wb('shot', png, ...podiumView, ...lighting, '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
     cut(encoder, png, crop, webp, { quality: 84 })
     done.push([webp, join(outDir, `${id}-${colour}.webp`)])
   }

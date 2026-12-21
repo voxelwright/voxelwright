@@ -29,6 +29,7 @@ import {
   writeSculptedModelParams,
 } from './sculpted-car-rig.ts'
 import { decodeSculptedGlbOffThread } from './sculpted-car-runtime.ts'
+import { renderMaterials } from './sculpted-car-runtime/upload.ts'
 import { SCULPTED_BINDINGS, SCULPTED_CAR_COLOR_WGSL } from './sculpted-car-shader.ts'
 import { SCULPTED_CRASH_META_WORDS, writeIntactCrashMeta } from './vehicle-damage-bridge.ts'
 import type { Piece } from './pieces.ts'
@@ -354,7 +355,7 @@ export function createSculptedView(
     }
     const vertex = alloc('vbo', decoded.geo, GPUBufferUsage.VERTEX)
     const index = alloc('ibo', decoded.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
-    const materials = alloc('materials', decoded.mats.buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
+    const materials = alloc('materials', renderMaterials(manifest, decoded).buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
     const modelParamsCpu = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
     writeSculptedModelParams(modelParamsCpu, manifest)
     const modelParams = alloc('model-params', modelParamsCpu.buffer as ArrayBuffer, GPUBufferUsage.UNIFORM)

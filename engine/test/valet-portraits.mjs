@@ -82,14 +82,31 @@ async function decode(page, path) {
 }
 const HUE = { Red: 0, Green: 1, Blue: 2 }
 const luma = (p, i) => 0.2126 * p[i * 3] + 0.7152 * p[i * 3 + 1] + 0.0722 * p[i * 3 + 2]
-// What a vehicle does not have, by name: a kart and a scooter are open and unlit, the cable car's windows are open
-// frames, and the streetcar's one headlamp is part of its painted nose. Every other vehicle must show both.
-const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass', 'lamp'], 'cable-car': ['glass', 'lamp'], streetcar: ['lamp'] }
+// The scooter has working lamps and no glass. The kart and cable car lack both.
+// The streetcar's one headlamp is part of its painted nose.
+const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass'], 'cable-car': ['glass', 'lamp'], streetcar: ['lamp'] }
 // Lamps that are there and do not glow in the model as it was made (#1861): nothing else may join them unseen.
 const UNLIT = ['bus', 'furia']
 const ENOUGH = { paint: 5000, glass: 300, lamp: 40 }
+// Only the narrow frame, guards and deck take paint. The delivery bag stays red.
+const SCOOTER_ENOUGH = { ...ENOUGH, paint: 1250 }
 
 const median = (v) => v.sort((a, b) => a - b)[v.length >> 1]
+
+// In the fixed three-quarter crop, a studio light across the rear guard obscures the wheel.
+// Sample the area directly above the guard and the centre of the insulated bag in every colour.
+function scooterFaults({ rgb }) {
+  const faults = []
+  let red = 0, glare = 0
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 24; x++) {
+    const i = ((96 + y) * W + 340 + x) * 3
+    if (rgb[i] > 80 && rgb[i] > 1.8 * Math.max(rgb[i + 1], rgb[i + 2])) red++
+    if (luma(rgb, (162 + y) * W + 216 + x) > 240) glare++
+  }
+  if (red < 0.7 * 24 * 16) faults.push('delivery bag lost its red finish')
+  if (glare > 0.25 * 24 * 16) faults.push('studio glare washes out the rear guard')
+  return faults
+}
 
 /**
  * What is wrong with portrait `img` of a car in `colour` against its role masks (`faults`, empty when none), and the
@@ -142,14 +159,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       assert.deepEqual([role.width, role.height], [W, H], `${id}: role frame is ${role.width} x ${role.height}`)
       const masks = roleMasks(role)
       // A frame with no lamps or glass would pass every portrait, so only a vehicle named in LACKS may have none.
-      for (const part of Object.keys(ENOUGH)) {
+      const enough = id === 'scooter' ? SCOOTER_ENOUGH : ENOUGH
+      for (const [part, minimum] of Object.entries(enough)) {
         if (LACKS[id]?.includes(part)) masks[part] = []
-        else if (masks[part].length <= ENOUGH[part]) failed.push(`${id}: role frame has only ${masks[part].length} ${part} pixels`)
+        else if (masks[part].length <= minimum) failed.push(`${id}: role frame has only ${masks[part].length} ${part} pixels`)
       }
       const seen = []
       for (const colour of Object.keys(carColors)) {
         const file = `${id}-${colour}.webp`
-        const { faults, measured } = portraitFaults(await decode(page, join(dir, file)), colour, masks, { unlit: UNLIT.includes(id) })
+        const img = await decode(page, join(dir, file))
+        const { faults, measured } = portraitFaults(img, colour, masks, { unlit: UNLIT.includes(id) })
+        if (id === 'scooter') faults.push(...scooterFaults(img))
         if (faults.length) failed.push(`${file}: ${faults.join('; ')}`)
         seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
       }

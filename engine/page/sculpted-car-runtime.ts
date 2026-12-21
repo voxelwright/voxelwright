@@ -72,9 +72,11 @@ export function createSculptedCarRuntime(
   if (shippedList) {
     for (let i = 0; i < shippedList.length; i++) {
       const pkg = shippedList[i]
-      // 5-GLB release sets (`lods.length === 4`) use `withReleaseAssets`;
-      // two-file VLOD1 packages (`base` + `hi` without `lods`) use on-demand VLOD1 streaming.
-      if (pkg && pkg.format === 'vlod1' && pkg.base?.url && !pkg.lods?.length) shippedById.set(pkg.id, pkg)
+      if (pkg?.format !== 'vlod1' || !pkg.base?.url) continue
+      // Phones use a verified L1–L4 base even when the release also carries the desktop GLBs.
+      if (!pkg.lods?.length || (opts.maxL0 === 0 && getSculptedCarManifest(pkg.id)?.vlodStreetReady)) {
+        shippedById.set(pkg.id, pkg)
+      }
     }
   }
   const manifests: SculptedCarManifest[] = []
