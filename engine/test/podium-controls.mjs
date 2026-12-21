@@ -27,7 +27,16 @@ try {
     const open = await canvas.boundingBox()
     const box = await panel.boundingBox()
     if (await page.locator('html[data-vx-hwui="1"]').count()) {
-      assert.deepEqual(open, full)
+      // The phone's canvas reaches above the window, its middle in the middle of what the shelf leaves clear (#2324).
+      if (touch) {
+        assert.ok(Math.abs(open.y + open.height - height) < 1 && open.width === width)
+        // One jump, drawn at the new shape at once: the old picture is never held stretched.
+        await page.waitForTimeout(700)
+        const shelf = await panel.boundingBox()
+        assert.ok(Math.abs(open.y + open.height / 2 - shelf.y / 2) < 8, 'the picture is centred above the shelf')
+        const drawn = await canvas.evaluate(el => el.width / el.height)
+        assert.ok(Math.abs(drawn / (open.width / open.height) - 1) < 0.01, 'the picture has the shape of its canvas')
+      } else assert.deepEqual(open, full)
       await page.locator('#podium-panel[data-vx-gpu="1"]').waitFor()
     } else assert.ok(touch ? open.height <= box.y : open.width <= box.x)
     const graphics = panel.getByRole('tab', { name: 'Optics' })

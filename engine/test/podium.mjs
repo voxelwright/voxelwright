@@ -209,13 +209,20 @@ try {
   })
 
   check('the projected car centre clears the inspector and the mobile camera strip', () => {
-    for (const [w, h, right, bottom] of [[1440, 810, 328, 0], [390, 844, 0, 456]]) {
-      const { tanHalf, pan, tilt } = podiumFrame(w, h, 0.38, { right, bottom })
-      const x = (w - h * Math.tan(pan) / tanHalf) / 2
-      const y = h * (1 - Math.tan(tilt) / tanHalf) / 2
-      assert.ok(Math.abs(x - (w - right) / 2) < 0.08 * w)
-      assert.ok(Math.abs(y - (h - bottom) / 2) < 1)
-      assert.ok((w - right) * tanHalf / h >= 0.68)
+    const { tanHalf, pan } = podiumFrame(1440, 810, 0.38, { right: 328, clear: 0 })
+    assert.ok(Math.abs((1440 - 810 * Math.tan(pan) / tanHalf) / 2 - (1440 - 328) / 2) < 1)
+    assert.ok((1440 - 328) * tanHalf / 810 >= 0.68)
+    // A phone's canvas reaches above the window by the shelf, so its middle is the middle of the clear part.
+    assert.match(PODIUM_STYLE, /html\[data-vx-hwui="1"\][^{]*canvas:first-of-type \{\s*top: calc\(-1 \* var\(--podium-shelf, 0px\)\);\s*height: calc\(var\(--app-h, 100dvh\) \+ var\(--podium-shelf, 0px\)\);/)
+  })
+
+  check('opening the phone shelf keeps the car in proportion and its size (#2324)', () => {
+    for (const [w, h, shelf] of [[390, 677, 366], [390, 844, 454], [360, 560, 305]]) {
+      const closed = podiumFrame(w, h, 0.38), open = podiumFrame(w, h + shelf, 0.38, { right: 0, clear: h - shelf })
+      // Off the lens's axis a flat picture stretches what it shows by 1 / cos of the angle.
+      assert.ok(!('tilt' in open) && open.pan === 0, 'the car stays on the axis of the lens')
+      const perPixel = (f, tall) => f.tanHalf / tall
+      assert.ok(Math.abs(perPixel(open, h + shelf) / perPixel(closed, h) - 1) < 1e-9, `${w}x${h}: the car changed size`)
     }
   })
 

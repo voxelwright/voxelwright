@@ -48,9 +48,9 @@ export async function mirrorPage(context) {
       const world = canvas.parentElement === document.body, style = getComputedStyle(canvas)
       if (!k.copy) { k.copy = document.createElement('canvas'); k.copy.dataset.hwOverlay = 'mirror'; k.pen = k.copy.getContext('2d') }
       if (canvas.nextSibling !== k.copy) canvas.after(k.copy)
-      Object.assign(k.copy.style, world ? { position: 'fixed', inset: '0', width: '100%', height: '100%' }
-        : { position: 'absolute', inset: 'auto', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` },
-      { margin: '0', pointerEvents: 'none', zIndex: style.zIndex, opacity: style.opacity, borderRadius: style.borderRadius, display: style.display, visibility: style.visibility })
+      // (The world's canvas is fixed too, and not always the size of the window: the podium's reaches above it on a phone.)
+      Object.assign(k.copy.style, { position: world ? 'fixed' : 'absolute', inset: 'auto', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` },
+      { margin: '0', pointerEvents: 'none', zIndex: style.zIndex, opacity: style.opacity, objectFit: style.objectFit, borderRadius: style.borderRadius, display: style.display, visibility: style.visibility })
     }
     const mirror = (context, texture) => {
       const canvas = context.canvas, k = known.get(context)

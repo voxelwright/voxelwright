@@ -103,7 +103,14 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 
 @media (max-width: 640px) {
-  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: 100dvh; }
+  /* Until the canvas is drawn at its new shape, the last picture shows at its own proportions and the full width. */
+  html[data-vx-hwui="1"] body:has(#podium-panel) > canvas:first-of-type { object-fit: cover; }
+  /* Reaching above the window by the shelf's height centres the picture in the part left clear (podium-frame.ts, #2324). */
+  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type {
+    top: calc(-1 * var(--podium-shelf, 0px));
+    height: calc(var(--app-h, 100dvh) + var(--podium-shelf, 0px));
+    object-fit: contain;
+  }
 }
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
@@ -1443,7 +1450,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
   const fitStage = () => {
-    podiumInsets.right = podiumInsets.bottom = 0
+    podiumInsets.right = podiumInsets.clear = 0
     if (root.hidden) {
       document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
       document.documentElement.style.setProperty('--podium-rail', '0px')
@@ -1455,7 +1462,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const cs = getComputedStyle(root)
     const rightInset = Number.parseFloat(cs.right) || 12
     const bottomInset = Number.parseFloat(cs.bottom) || 8
-    if (matchMedia('(max-width: 640px)').matches) podiumInsets.bottom = h + bottomInset + 6
+    if (matchMedia('(max-width: 640px)').matches) podiumInsets.clear = Math.max(1, innerHeight - h - bottomInset - 6)
     else podiumInsets.right = w + rightInset + 8
     document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
     document.documentElement.style.setProperty('--podium-rail', `${Math.ceil(w + rightInset + 8)}px`)
