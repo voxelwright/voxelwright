@@ -957,6 +957,15 @@ pub fn load() -> i32 {
             });
         }
     });
+    // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
+    // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
+    // replaces and 72% or less of anything else.
+    for i in 0..pack.buildings.len() {
+        let b = &pack.buildings[i];
+        if b.special == 0 && b.stands() && landmark_share(&pack, b) >= 0.9 {
+            pack.buildings[i].eave_med = i32::from(NONE);
+        }
+    }
     STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(&mut pack, k)));
     let held = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).

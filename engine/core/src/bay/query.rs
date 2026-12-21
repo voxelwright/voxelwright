@@ -2459,6 +2459,64 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     }))
 }
 
+/// Whether a landmark comes anywhere near a building, before asking wall by wall.
+pub(super) fn landmark_near(b: &Building) -> bool {
+    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter().any(|h| {
+        b.low[0] <= h.high[0] && b.low[1] <= h.high[1] && b.high[0] >= h.low[0] && b.high[1] >= h.low[1]
+    })))
+}
+
+/// Whether a landmark decides the cell at (x, y, z), solid or air, as `kind_outside_tunnels` has it. What is drawn
+/// from a building's record (shop fronts, sashes, wall planes) has no wall left to stand on there (#2318).
+pub(super) fn landmark_at(p: &Pack, x: i32, y: i32, z: i32) -> bool {
+    landmark_over(x, y, z, || p.ground(x, z))
+}
+
+fn landmark_over(x: i32, y: i32, z: i32, ground: impl Fn() -> i32) -> bool {
+    let (heroes, n) = heroes_at(x, z, 1);
+    if n == 0 { return false; }
+    let over_g = (y - ground()) as f32 * 0.1 + 0.05;
+    heroes[..n as usize].iter().flatten().any(|(h, u, w)| {
+        let up = (y - h.at[1]) as f32 * 0.1 + 0.05;
+        landmarks::owns_world(h.sort, *u, up, over_g, *w) || landmarks::kind_at_world(h.sort, *u, up, over_g, *w, 0.1) != 0
+    })
+}
+
+/// The share of a building's footprint that landmarks decide both a metre up and half way up, so a bridge over a roof
+/// does not count. Asked of the whole outline and its own base, which every tile carrying the building has alike.
+pub(super) fn landmark_share(p: &Pack, b: &Building) -> f32 {
+    if !landmark_near(b) { return 0.0; }
+    let (wide, deep) = (b.high[0] - b.low[0], b.high[1] - b.low[1]);
+    let step = (wide.max(deep) / 40).max(3) as usize;
+    let heights = [b.base + 10, (b.base + b.eave_med) / 2];
+    let (mut inside, mut taken) = (0, 0);
+    for z in (b.low[1]..=b.high[1]).step_by(step) {
+        for x in (b.low[0]..=b.high[0]).step_by(step) {
+            if p.point_inside(b, x, z) {
+                inside += 1;
+                taken += i32::from(heights.iter().all(|&y| landmark_over(x, y, z, || b.base)));
+            }
+        }
+    }
+    taken as f32 / inside.max(1) as f32
+}
+
+/// `landmark_at` every metre of a wall `width` long about `mid`. A landmark's outline can lie a few decimetres inside
+/// the surveyed one (City Hall's does), so this looks a metre behind the plane too. The last half metre at each end is
+/// left out, so a neighbour that only meets a landmark at its corner keeps its trim.
+pub(super) fn landmark_on_wall(p: &Pack, mid: [f32; 2], n: [f32; 2], width: f32, y: i32) -> bool {
+    let half = (width * 0.5 - 5.0).max(0.0);
+    let steps = (half * 0.2).ceil() as i32;
+    (0..=steps).any(|i| {
+        let u = if steps == 0 { 0.0 } else { half * (2.0 * i as f32 / steps as f32 - 1.0) };
+        [1.0, 5.0, 10.0].into_iter().any(|d| {
+            let x = (mid[0] + n[1] * u - n[0] * d).floor() as i32;
+            let z = (mid[1] - n[0] * u - n[1] * d).floor() as i32;
+            landmark_at(p, x, y.max(p.ground(x, z) + 1), z)
+        })
+    })
+}
+
 /// The top solid cell of a measured stair tread. Its upper face is the walking height.
 pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     places.iter().flatten().find_map(|(h, u, w)| {

@@ -1,7 +1,7 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
 use super::segments::{Family, Use};
-use super::{Building, Pack, STATE, is_style_c, pick};
+use super::{Building, Pack, STATE, is_style_c, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -72,6 +72,12 @@ impl StreetFace {
         crosses::<false>(a, b, |u, v| {
             ground.edited_box([x + u, bottom, z + v], [x + u, top, z + v])
         })
+    }
+
+    /// Whether a landmark stands where this row would be drawn, seen from the query at (x, z).
+    pub(super) fn on_landmark(&self, p: &Pack, x: i32, z: i32) -> bool {
+        let mid = [self.x + x as f32, self.z + z as f32];
+        landmark_on_wall(p, mid, [self.nx, self.nz], self.width, (self.ground + self.height * 0.5) as i32)
     }
 
     fn point(&self, along: f32, out: f32) -> (f32, f32) {
@@ -378,11 +384,13 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                         if b.home || b.ground_floor == 1 || !p.segments_for(b.first, b.count).is_empty() {
                             joinery(p, b, [x, z], out);
                         }
+                        let landmark = landmark_near(b);
                         let mut i = n;
                         while i < out.len() {
                             let r = out[i];
                             if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
                                 .is_some_and(|owner| std::ptr::eq(p, owner))
+                                && !(landmark && r.on_landmark(p, x, z))
                             {
                                 i += 1;
                             } else {

@@ -63,6 +63,9 @@ pub fn upper_window_at(wx: i32, wy: i32, wz: i32) -> Option<[f32; UPPER_WINDOW_W
             if b.special != 0 {
                 return None;
             }
+            if landmark_at(p, px, py, pz) {
+                return None;
+            }
             let g = p.ground(px, pz);
             let roof = if let Some(ev) = p.eval_fitted_roof(bi, px, pz, probe.far, 1) {
                 ev.roof
