@@ -300,15 +300,22 @@ console.log('phone portrait & safe area')
 const phone = /@media \(max-width: 640px\) \{([\s\S]*?)\n\}/g
 const phoneCss = [...css.matchAll(phone)].map((x) => x[1]).join('\n')
 check('collapsed: back keycap top-left, plate bottom-left, Vermilion inspector key bottom-right, full-width camera dock', () => {
-  assert.ok(ts.includes("const studioHref = window.self === window.top ? '/' : '/studio/'"))
+  assert.ok(ts.includes("const studioHref = '/studio/'"), 'the back key quits to the Studio, framed or opened alone')
   assert.match(ts, /back\.href = studioHref[\s\S]*header\.append\(back, caption\)/)
   assert.ok(ts.includes('<a href="${studioHref}">Studio</a>'), 'the expanded inspector uses the same return route')
-  assert.match(phoneCss, /body:has\(#podium-panel\[hidden\]\) #podium-back \{ display: inline-flex; \}/)
+  assert.match(css, /#podium-back \{ display: inline-flex;/, 'the back key shows at every size, inspector open or closed')
+  assert.doesNotMatch(css, /#podium-back \{ display: none/, 'no viewport hides the only way back to the Studio')
   assert.match(phoneCss, /body:has\(#podium-panel\[hidden\]\) #podium-name \{\s*position: fixed;\s*left: max\(14px, env\(safe-area-inset-left, 0px\)\);[^}]*bottom: calc\(max\(12px, env\(safe-area-inset-bottom, 0px\)\) \+ var\(--podium-cams-h, 46px\) \+ 10px\)/)
   assert.match(phoneCss, /#podium-gear \{\s*top: auto;\s*right: max\(14px, env\(safe-area-inset-right, 0px\)\);\s*bottom: calc\(/)
   assert.match(ts, /gear-cap" data-vx-kind="main">\$\{SLIDERS_SVG\}/, 'the inspector key is the Vermilion primary cap with the sliders mark')
   assert.match(phoneCss, /#podium-cams \{\s*left: max\(14px, env\(safe-area-inset-left, 0px\)\);\s*right: max\(14px, env\(safe-area-inset-right, 0px\)\);[^}]*transform: none;/)
   assert.match(phoneCss, /#podium-cams \.cam-primary-bank > \.vx-hw-key \{ flex: 1 1 0; min-inline-size: 0; \}/)
+})
+check('the loading screen has its own way back to the Studio, and a failed load still finds its reload link', () => {
+  const loading = read('podium/loading.html')
+  assert.match(loading, /<a class="podium-load-back" href="\/studio\/"[^>]*>/, 'a stalled or failed load can still quit to the Studio')
+  assert.match(loading, /<a hidden href="" data-reload>Reload the podium<\/a>/)
+  assert.ok(read('page/podium.ts').includes("loader.querySelector<HTMLAnchorElement>('a[data-reload]')!.hidden = false"), 'failure unhides the reload link, not the back link')
 })
 check('open: plate top-left with no overlap, dock right above the sheet, milled fader scrollbar with a knurled thumb', () => {
   // The plate docks into the top-left header beside Radio (#1335's rule) whenever the sheet is open.

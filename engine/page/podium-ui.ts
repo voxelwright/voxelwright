@@ -989,7 +989,7 @@ ${paintPickerCss('#podium-panel')}
 }
 #podium-name { max-inline-size: min(340px, calc(100vw - 92px)); }
 /* Back keycap (phones, inspector collapsed) */
-#podium-back { display: none; padding: 3px; flex: none; pointer-events: auto; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+#podium-back { display: inline-flex; padding: 3px; flex: none; pointer-events: auto; text-decoration: none; -webkit-tap-highlight-color: transparent; }
 #podium-back .back-cap { inline-size: 40px; block-size: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; pointer-events: none; }
 #podium-back:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 /* Inspector toggle: a sculpted Vermilion keycap with the sliders mark, seated in a deep socket. */
@@ -1074,8 +1074,7 @@ ${paintPickerCss('#podium-panel')}
 /* ── Mobile portrait <= 640px: two-state ergonomics (refs 37 open, 38 collapsed) ── */
 @media (max-width: 640px) {
   #podium-cheeks .cheek { display: block; }
-  /* Collapsed (fullscreen showcase): back key top-left, plate bottom-left, inspector key bottom-right, full-width dock. */
-  body:has(#podium-panel[hidden]) #podium-back { display: inline-flex; }
+  /* Collapsed (fullscreen showcase): back key top-left (shown at every size), plate bottom-left, inspector key bottom-right, full-width dock. */
   body:has(#podium-panel[hidden]) #podium-name {
     position: fixed;
     left: max(14px, env(safe-area-inset-left, 0px));
@@ -1254,8 +1253,9 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     if (radio.parentElement !== header) header.prepend(radio)
     return true
   }
-  // A raised back keycap to the Studio, shown on phones while the inspector is collapsed (ref 38).
-  const studioHref = window.self === window.top ? '/' : '/studio/'
+  // A raised back keycap to the Studio, always in the top-left header (ref 38). The page lives at /studio/podium/ framed
+  // or opened alone, so /studio/ is the Studio either way (the shell's frame hook turns the framed click into a route).
+  const studioHref = '/studio/'
   const back = document.createElement('a')
   back.id = 'podium-back'
   back.href = studioHref
