@@ -87,10 +87,10 @@ export function createResidency(
           : Promise.resolve(null),
       ])
       if (state.unloaded || seq !== slot.hiSeq || !data) return false
-      const uploaded = uploadTier(slot, data.decoded, data.fetchMs, data.decodeMs, data.url, 0)
+      const uploaded = await uploadTier(slot, data.decoded, data.fetchMs, data.decodeMs, data.url, 0)
       let underMesh: SculptedTierMesh | null = null
       if (underData && !slot.understructure) {
-        underMesh = uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
+        underMesh = await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
       }
       await device.queue.onSubmittedWorkDone()
       if (state.unloaded || seq !== slot.hiSeq) {
@@ -197,7 +197,7 @@ export function createResidency(
       slot.boundLightBuf = null
       slot.boundKnobBuf = null
 
-      const { primary, allTiers } = uploadVlodBase(slot, baseData.decoded, baseData.fetchMs, baseData.decodeMs, baseData.url)
+      const { primary, allTiers } = await uploadVlodBase(slot, baseData.decoded, baseData.fetchMs, baseData.decodeMs, baseData.url)
       await device.queue.onSubmittedWorkDone()
       if (state.unloaded) {
         destroyAllTiers(slot)
@@ -243,14 +243,14 @@ export function createResidency(
     slot.boundKnobBuf = null
 
     slot.paneGeometry = extractSculptedPaneGeometry(nearData!.decoded)
-    const primary = uploadTier(slot, nearData!.decoded, nearData!.fetchMs, nearData!.decodeMs, nearData!.url, 0)
+    const primary = await uploadTier(slot, nearData!.decoded, nearData!.fetchMs, nearData!.decodeMs, nearData!.url, 0)
     slot.tiers[0] = primary
     slot.hiGpuBytes = primary.timing.geometryBytes + primary.timing.textureBytes + primary.timing.materialBytes
     slot.hiStream.state = 'resident'
     const allTiers: HuskLoaded[] = [primary.model]
     let secondary: SculptedTierMesh | undefined
     if (trafficData) {
-      secondary = uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
+      secondary = await uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
       slot.tiers[1] = secondary
       allTiers.push(secondary.model)
       primary.model.levels.push({ level: 1, triangles: secondary.info.triangles, draws: [] })
@@ -262,13 +262,13 @@ export function createResidency(
       const cd = coarseData[ci]
       const tierIdx = 2 + ci
       if (!cd || tierIdx >= SCULPTED_LOD_COUNT) continue
-      const coarseTier = uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)
+      const coarseTier = await uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)
       slot.tiers[tierIdx] = coarseTier
       allTiers.push(coarseTier.model)
       primary.model.levels.push({ level: tierIdx, triangles: coarseTier.info.triangles, draws: [] })
     }
     if (underData) {
-      const underMesh = uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
+      const underMesh = await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
       slot.understructure = underMesh
       allTiers.push(underMesh.model)
       const parsedAnchors = underData.decoded.understructureAnchors

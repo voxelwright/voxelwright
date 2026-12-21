@@ -1,0 +1,124 @@
+// A sculpted car's tier is written over frames, never tens of megabytes in one task (#2269).
+//
+// The 2026-12-21 desktop report stalled 170-380 ms about every 10 s on the highway: each high tier (14-55 MB of RGBA8
+// textures plus geometry) was written in one task whenever a car came within 24 m. This drives the real
+// `createTierStorage` (and `createSlicedUpload` under it) with a fake device whose `nextFrame` counts frames, and holds
+// every frame's bytes to the budget, with the bytes landing exactly where they were sent. No GPU, no timing.
+import assert from 'node:assert/strict'
+
+globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+
+const { createTierStorage } = await import('../page/sculpted-car-runtime/upload.ts')
+const { createSlicedUpload } = await import('../page/sliced-upload.ts')
+const { VALOR_DUELIST_MANIFEST } = await import('../page/sculpted-car-manifest.ts')
+
+const MB = 1024 * 1024
+let passed = 0
+const check = async (name, fn) => { await fn(); passed++; console.log(`  ok ${name}`) }
+
+/** A device that keeps what is written, and the bytes written in each frame (task between `nextFrame`s). */
+function fakeDevice() {
+  const frames = [0]
+  const buffers = [], textures = []
+  const note = (n) => { frames[frames.length - 1] += n }
+  const device = {
+    createBuffer(d) {
+      const b = { label: d.label, size: d.size, usage: d.usage, data: new Uint8Array(d.size), destroy() {} }
+      if (d.mappedAtCreation) {
+        b.getMappedRange = () => b.data.buffer
+        b.unmap = () => note(d.size)
+      }
+      buffers.push(b)
+      return b
+    },
+    createTexture(d) {
+      const [w, h] = d.size
+      const t = { label: d.label, levels: Array.from({ length: d.mipLevelCount ?? 1 }, (_, k) => new Uint8Array(Math.max(1, w >> k) * Math.max(1, h >> k) * 4)), width: w, createView: () => ({}), destroy() {} }
+      textures.push(t)
+      return t
+    },
+    queue: {
+      writeBuffer(buf, at, data, dataOffset = 0, size) {
+        const src = new Uint8Array(data.buffer, data.byteOffset + dataOffset, size ?? data.byteLength - dataOffset)
+        buf.data.set(src, at)
+        note(src.byteLength)
+      },
+      writeTexture(dest, data, layout, [w, rows]) {
+        const level = dest.texture.levels[dest.mipLevel]
+        const y = dest.origin?.y ?? 0, rowBytes = layout.bytesPerRow, off = layout.offset ?? 0
+        const tw = Math.max(1, dest.texture.width >> dest.mipLevel)
+        assert.equal(rowBytes, w * 4)
+        assert.equal(w, tw)
+        level.set(new Uint8Array(data.buffer, data.byteOffset + off, rows * rowBytes), y * rowBytes)
+        note(rows * rowBytes)
+      },
+      onSubmittedWorkDone: () => Promise.resolve(),
+    },
+  }
+  const nextFrame = async () => { frames.push(0) }
+  return { device, frames, buffers, textures, nextFrame }
+}
+
+const pattern = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = (i * 31 + seed) & 255; return a }
+const mips = (w, h, seed) => { const levels = []; for (let k = 0; ; k++) { const lw = Math.max(1, w >> k), lh = Math.max(1, h >> k); levels.push(pattern(lw * lh * 4, seed + k)); if (lw === 1 && lh === 1) break } return levels }
+
+/** A high tier the size of the shipped ones: a 2048x2048 and a 1824x646 texture with mips, 12 MB of vertices. */
+function heavyTier() {
+  const images = [
+    { name: 'paint', width: 2048, height: 2048, srgb: true, nearest: false, kind: 'color', clamp: false, levels: mips(2048, 2048, 1) },
+    { name: 'decal', width: 1824, height: 646, srgb: true, nearest: false, kind: 'color', clamp: true, levels: mips(1824, 646, 7) },
+  ]
+  const geo = pattern(12 * MB + 6, 3).buffer // not a multiple of 4: the tail is padded
+  const indices = new Uint32Array(pattern(2 * MB, 5).buffer)
+  const mats = new Float32Array(pattern(4096, 9).buffer)
+  const info = { triangles: 1000, tierKind: 'hero' }
+  return { info, images, geo, indices, mats, rig: [], batches: [], shadowCount: 0 }
+}
+
+const slot = () => ({ id: 'test_car', manifest: VALOR_DUELIST_MANIFEST })
+
+await check('a high tier is spread over frames, none over the budget', async () => {
+  const f = fakeDevice(), budget = 4 * MB
+  const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
+  const decoded = heavyTier()
+  const tier = await store.uploadTier(slot(), decoded, 0, 0, 'mem://hi', 0)
+  const total = f.frames.reduce((a, b) => a + b, 0)
+  assert.ok(total > 30 * MB, `the fixture writes a real tier's size (${(total / MB).toFixed(1)} MB)`)
+  const worst = Math.max(...f.frames)
+  assert.ok(worst <= budget, `no frame writes over ${budget / MB} MB (worst ${(worst / MB).toFixed(1)} MB in ${f.frames.length} frames)`)
+  assert.ok(f.frames.length >= Math.ceil(total / budget), 'the upload took as many frames as its bytes need')
+  assert.equal(tier.timing.textureBytes, decoded.images.reduce((s, im) => s + im.levels.reduce((t, l) => t + l.byteLength, 0), 0) + 4)
+  // Every byte landed where it was sent.
+  const vbo = f.buffers.find((b) => b.label.endsWith('vertex'))
+  assert.equal(vbo.size, (decoded.geo.byteLength + 3) & ~3)
+  assert.deepEqual(vbo.data.subarray(0, decoded.geo.byteLength), new Uint8Array(decoded.geo))
+  assert.ok(vbo.usage & GPUBufferUsage.VERTEX && vbo.usage & GPUBufferUsage.COPY_DST)
+  const ibo = f.buffers.find((b) => b.label.endsWith('index'))
+  assert.deepEqual(ibo.data, new Uint8Array(decoded.indices.buffer))
+  for (const im of decoded.images) {
+    const tex = f.textures.find((t) => t.label.endsWith(im.name))
+    im.levels.forEach((lv, k) => assert.deepEqual(tex.levels[k], lv, `${im.name} level ${k}`))
+  }
+})
+
+await check('a row wider than the budget is still written whole, alone in its frame', async () => {
+  const f = fakeDevice()
+  const w = createSlicedUpload(f.device, { budgetBytes: 4096, nextFrame: f.nextFrame })
+  await w.buffer('small', new Uint8Array(100), GPUBufferUsage.VERTEX)
+  await w.texture({ size: [2048, 4], mipLevelCount: 1 }, { width: 2048, height: 4, levels: [pattern(2048 * 4 * 4, 2)] })
+  w.finish()
+  assert.deepEqual(f.frames.slice(1), [8192, 8192, 8192, 8192])
+  assert.equal(w.bytes, 100 + 4 * 8192)
+})
+
+await check('small uploads share one frame', async () => {
+  const f = fakeDevice()
+  const w = createSlicedUpload(f.device, { budgetBytes: MB, nextFrame: f.nextFrame })
+  for (let i = 0; i < 10; i++) await w.buffer(`b${i}`, new Uint8Array(1000), GPUBufferUsage.STORAGE)
+  w.finish()
+  assert.equal(f.frames.length, 1)
+  assert.equal(w.slices, 1)
+})
+
+console.log(`sliced-upload: ${passed} passed`)
