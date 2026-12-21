@@ -100,6 +100,7 @@ function buildSyntheticVlod({ materialFloats = 24, name = 'Synthetic VLOD' } = {
   const rig = Array.from({ length: 16 }, (_, i) => ({
     name: i === 0 ? 'Body' : `Bone_${i}`,
     pivot: [0, 0.4, 0],
+    ...(i === 3 ? { steerLimitRad: 0 } : i === 5 ? { steerLimitRad: 0.42 } : {}),
     axis: [0, 1, 0],
     present: true,
   }))
@@ -484,6 +485,9 @@ function makeMockGpuDevice() {
   assert.equal(dec24.tiers.length, 4)
   assert.deepEqual(dec24.tiers.map((t) => t.level), [1, 2, 3, 4])
   assert.equal(dec24.rig.length, SCULPTED_BONE_COUNT)
+  assert.equal(dec24.rig[3].steerLimitRad, 0, 'a locked axle must remain locked when the base pack is decoded')
+  assert.equal(dec24.rig[5].steerLimitRad, 0.42)
+  assert.equal(dec24.rig[7].steerLimitRad, undefined)
   assert.equal(dec24.mats.length, 2 * SCULPTED_MATERIAL_FLOATS, '24-float v1 materials upgrade cleanly to 32 floats')
   assert.equal(dec24.mats[20], 1, 'paint flag preserved across 24->32 upgrade')
   assert.equal(dec24.mats[SCULPTED_MATERIAL_FLOATS + 23], 1, 'opticalRole preserved across 24->32 upgrade')
@@ -531,13 +535,15 @@ function makeMockGpuDevice() {
 }
 
 // ── 4. realm.sculpted auto-activation, streetSculptIds gating, huskStreetModels, and asset resolution ──
-const readyWithLods = ['jager_t_pose', 'suv', 'paymo', 'caliber_hawk_patrol', 'scooter']
-const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'polygon', 'pious', 'caliber_hawk', ...readyWithLods]
-const phoneIds = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', ...readyWithLods]
+const readyWithLods = [
+  'jager_t_pose', 'suv', 'paymo', 'caliber_hawk_patrol', 'scooter', 'steiner', 'cable-car', 'bus', 'polygon', 'pious',
+  'toro_furia_60', 'trolley', 'streetcar',
+]
+const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', ...readyWithLods]
 const fleet = allNames.map(id => {
   const asset = suffix => ({ url: '/sf/sculpted/' + id + suffix, sha256: sha256Hex(id + suffix) })
   const pkg = { id, format: 'vlod1', base: asset('_base.vlod'), hi: asset('_hi.glb') }
-  if (id === 'pious' || readyWithLods.includes(id)) {
+  if (readyWithLods.includes(id)) {
     pkg.lods = ['_traffic.glb', '_L2.glb', '_L3.glb', '_L4.glb'].map(asset)
   }
   return pkg
@@ -551,16 +557,16 @@ const fleet = allNames.map(id => {
     understructure: { url: 'sculpted/valor_duelist_understructure.glb', sha256: 'c'.repeat(64) },
     fit: 0.9366,
   }]
-  const desktop = ['valor_duelist', 'hoshi_wrt', 'saloon', 'pious', 'caliber_hawk', ...readyWithLods]
-  assert.deepEqual(streetSculptIds(null, 'desktop', allNames, fleet), desktop,
-    'desktop accepts verified bases and complete GLB sets, including Pious')
-  assert.deepEqual(streetSculptIds(null, 'phone', allNames, fleet), phoneIds,
-    'phone accepts verified bases even alongside a full GLB set')
-  assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=polygon'), 'desktop', allNames, fleet),
-    [...desktop, 'polygon'], 'explicit opt-in still works for inspecting an unverified base')
+  const twoFile = fleet.map(({ lods, ...car }) => car)
+  for (const variant of ['desktop', 'phone']) {
+    assert.deepEqual(streetSculptIds(null, variant, allNames, fleet), allNames, variant + ' accepts all shipped formats')
+    assert.deepEqual(streetSculptIds(null, variant, allNames, twoFile), allNames, variant + ' accepts verified base packs')
+  }
+  assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=polygon'), 'desktop', allNames, shipped),
+    ['valor_duelist', 'polygon'], 'explicit opt-in still works for inspecting a model outside the release')
   assert.deepEqual(streetSculptIds(new URLSearchParams('sculptedCar=0'), 'desktop', allNames, fleet), [])
   const desktopStreet = createHuskStreet(makeMockGpuDevice().device, allNames, { shippedSculpted: fleet })
-  assert.deepEqual(desktopStreet.sculptedModels, desktop)
+  assert.deepEqual(desktopStreet.sculptedModels, allNames)
   for (const pkg of fleet.filter(s => s.lods)) {
     assert.equal(desktopStreet.sculptedStreamStats(pkg.id).vlodMode, false, pkg.id + ' keeps desktop GLBs')
     const manifest = withReleaseAssets(getSculptedCarManifest(pkg.id), fleet)
@@ -568,7 +574,6 @@ const fleet = allNames.map(id => {
     assert.equal(desktopAssets.vlodBase, null)
     assert.deepEqual([desktopAssets.near, desktopAssets.traffic, ...desktopAssets.coarse],
       [pkg.hi, ...pkg.lods].map(a => ({ urls: [a.url], sha256: a.sha256 })))
-    if (!phoneIds.includes(pkg.id)) continue
     const phoneAssets = resolveSculptedCarAssets(manifest, null, undefined, pkg, true)
     assert.deepEqual(phoneAssets.vlodBase, { urls: [pkg.base.url], sha256: pkg.base.sha256 })
     assert.equal(phoneAssets.traffic, null)
@@ -845,10 +850,9 @@ const fleet = allNames.map(id => {
       variant: 'phone', shippedSculpted: phoneFleet,
       sculptedQuery: new URLSearchParams('sculptedCarUrl.suv=/hi.glb'),
     })
-    assert.deepEqual(phone.sculptedModels, phoneIds)
+    assert.deepEqual(phone.sculptedModels, allNames)
     await phone.warm('rgba16float')
     for (const pkg of phoneFleet) {
-      if (!phoneIds.includes(pkg.id)) continue
       const start = fetchedUrls.length
       const loaded = await phone.loadModel(pkg.id, [])
       assert.equal(loaded.url, pkg.base.url)

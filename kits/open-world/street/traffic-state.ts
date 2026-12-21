@@ -350,6 +350,7 @@ export interface TrafficShared {
   pushOutFoot: Street["pushOutFoot"]
   raycast: Street["raycast"]
   hitCar: Street["hitCar"]
+  glassAt: NonNullable<Street["glassAt"]>
 }
 
 export function createTrafficShared(
@@ -547,7 +548,7 @@ export function createTrafficShared(
     dropCue: () => {}, gapTo: () => Infinity, offer: () => {}, activeCrashLiving: () => 0,
     makeCrashRoom: () => false, reaches: () => {},
     shove: () => {}, reactiveDrive: () => {}, pushOutFoot: () => null,
-    raycast: () => null, hitCar: () => false,
+    raycast: () => null, hitCar: () => false, glassAt: () => null,
   }
 
   return tc

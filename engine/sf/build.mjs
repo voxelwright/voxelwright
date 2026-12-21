@@ -448,7 +448,7 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
 const GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
-const bridges = bridgesBin()
+const bridges = bridgesBin(undefined, GRAPHS, join(out, 'sf', dirname(pointer.manifest), 'tiles', '0'))
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
 const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: coreWasmBytes, bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
@@ -797,11 +797,12 @@ put('sf/CREDITS.txt', [
 ].join('\n'))
 
 // ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
-// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site, and nothing in it is Brotli'd
-// (its host sends its binary files as .gz, page/landing-setup.ts).
+// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site. sf/landing.mjs writes its
+// releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
+// the Brotli pass below leaves landing/ alone, and a --fast build's landing has them too.
 if (landingScript) {
-  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
-  console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
+  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
+  console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before Brotli), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
 
 // A release's raw graph/ is build input, omitted by deploy. Players use the folded junction

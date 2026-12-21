@@ -8,6 +8,7 @@ import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
+import { parkedGlassAt, streetShotLander } from './street-shot.ts'
 import { chance } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
 import type { Struck } from '../../../engine/page/told.ts'
@@ -932,7 +933,13 @@ export function createTrafficReactive(tc: TrafficShared) {
     return hit
   }
 
-  const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal) => {
+  const glassAt: NonNullable<Street['glassAt']> = (carId, at, normal, origin, dir) => {
+    const c = tc.vehicles.getById(carId)
+    if (!c || isEvicted(c.lifecycle) || vehicleThingOf(c.lifecycle)) return null
+    return parkedGlassAt(c, at, normal, origin, dir)
+  }
+
+  const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal, shot) => {
     const simTime = tc.simTimeNow()
     const c = tc.vehicles.getById(carId)
     if (!c || isEvicted(c.lifecycle)) return false
@@ -958,9 +965,11 @@ export function createTrafficReactive(tc: TrafficShared) {
     const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
     c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
 
+    const applyStreetHit = streetShotLander(tc.o.alive, weapon, hitAt, norm, d, hitSpeed, hitPush, shot)
+
     const th = vehicleThingOf(c.lifecycle)
     if (th?.alive) {
-      tc.o.alive.hit(th, hitAt, norm, hitSpeed, hitPush)
+      applyStreetHit(th)
       if (isHeavy) tc.o.alive.kick(th, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
       const inner = unwrapLifecycle(c.lifecycle)
       const prevCrashed = vehicleCrashedAtOf(c.lifecycle)
@@ -1000,14 +1009,14 @@ export function createTrafficReactive(tc: TrafficShared) {
           existing.push = [nx, Math.max(prev[1], pushUp), nz]
         }
         const prevThen = existing.then
-        existing.then = (thing: Thing) => { prevThen?.(thing); tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
+        existing.then = (thing: Thing) => { prevThen?.(thing); applyStreetHit(thing) }
       } else {
         const how: Waking = {
           inside: false,
           push: [px, pushUp, pz],
           asked: performance.now() / 1000,
           crashedAt: simTime,
-          then: (thing: Thing) => tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
+          then: (thing: Thing) => applyStreetHit(thing),
         }
         tc.pending.set(c, how)
         void tc.wake(c, how)
@@ -1035,6 +1044,6 @@ export function createTrafficReactive(tc: TrafficShared) {
   return {
     probe, shaken, ejectDriver, stepEjectedDrivers, makeEntryTarget,
     dropCue, gapTo, offer, activeCrashLiving, makeCrashRoom,
-    reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar,
+    reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar, glassAt,
   }
 }

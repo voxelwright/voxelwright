@@ -143,14 +143,16 @@ console.log('the wasm decoder, as Chromium uses it')
   check(!posted.some((m) => m.type === 'EVICT_RELEASE_ASSET' && /w[01]\.bin\.br$/.test(m.url)), 'a decoder that will not load evicts nothing')
 }
 
-console.log('the landing reads its own .gz copies')
+console.log('the landing reads the same copies, as a worker does (#2288)')
 {
+  // zahynailo.dev's landing (`VW_LANDING`) holds the release's files as their `.br` copies (sf/landing.mjs). Its workers
+  // are the realm's builds and never see `VW_LANDING`: the page must ask exactly what they ask.
   globalThis.VW_LANDING = true
   const landing = await import('../page/stored.ts?landing')
   delete globalThis.VW_LANDING
   asked.length = 0
   await landing.fetchStored(at('/releases/abc/manifest.json'))
-  check(asked.join() === '/releases/abc/manifest.json', `on the landing, never a .br ask (${asked.join()})`)
+  check(asked.join() === '/releases/abc/manifest.json.br', `on the landing, the .br copy first, as in a worker (${asked.join()})`)
 }
 
 console.log('the deploy sends copies as static assets')

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
+import { lookAtCamera } from '../page/workbench-camera.ts'
 import { palette } from '../page/palette.ts'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -301,8 +302,24 @@ function lightScooter() {
   fill('edge', [-11, 8, 10], 0.85)
 }
 
+// The standard light arches cross the overhead collectors. Light the poles
+// from above, leaving a dark backdrop behind their tips.
+function lightCollectors() {
+  wb('light', JSON.stringify({ clearLights: true, darkBackdrop: 1, envDim: 0.6, floorGloss: 0 }))
+  for (const [id, pos, intensity] of [
+    ['front', [85, 32, 30], 3], ['side', [-10, 35, 55], 3], ['collector', [-62, 65, 12], 5],
+  ]) wb('light', JSON.stringify({ addPoint: { id, pos, intensity, range: 100, color: [1, 1, 1] } }))
+}
+
+// Frame the full 6.30 m pole height, above the drivable body's centre.
+function trolleyView([x, y, z]) {
+  const eye = lookAtCamera([x + 10, y + 5, z - 6], [110, 7, 117], 38)
+  return ['--env', 'podium', '--scenario', 'pristine', '--at', [eye.x, eye.y, eye.z].join(','),
+    '--look', [eye.yaw, eye.pitch].map(rad => rad * 180 / Math.PI).join(','), '--fov', String(eye.fov)]
+}
+
 function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
-  wb(
+  const loaded = wb(
     'load',
     target.basePath,
     '--id',
@@ -318,21 +335,40 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   wb('light', 'nfs-white', '--gloss', '0')
   const scooter = id === 'scooter'
   if (scooter) lightScooter()
+  const overhead = id === 'trolley' || id === 'streetcar'
+  if (overhead) lightCollectors()
+  const view = id === 'trolley' ? trolleyView(JSON.parse(loaded).asset.origin) : podiumView
   const rolePng = join(tmp, `${id}-role.png`)
-  wb('shot', rolePng, ...podiumView, '--debug', 'role')
+  wb('shot', rolePng, ...view, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))
   if (scooter) crop.y += Math.round(crop.h * 0.03)
   const lighting = scooter ? ['--lamps', '1.4,0'] : ['--light', 'nfs-white', '--lamps', '1,0']
   // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
   const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
   cut(encoder, rolePng, crop, done[0][0], { nearest: true })
-  for (const colour of Object.keys(carColors)) {
-    const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
-    wb('shot', png, ...podiumView, ...lighting, '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
-    cut(encoder, png, crop, webp, { quality: 84 })
-    done.push([webp, join(outDir, `${id}-${colour}.webp`)])
+  // The night preset puts a white reflection over the Steiner's hood badge.
+  // Keep the studio tubes in the pristine daytime shot and light the small projectors.
+  const steiner = id === 'steiner'
+  const shotLighting = steiner || overhead ? ['--lamps', '2,0'] : lighting
+  try {
+    if (overhead) {
+      wb('light', JSON.stringify({ floorGloss: 0.6 }))
+      wb('knobs', JSON.stringify(id === 'trolley' ? { lampGlowGain: 3, exposure: 1.5, drlGain: 2 } : { exposure: 1.2 }))
+    }
+    if (steiner) {
+      wb('knobs', JSON.stringify({ tubeIntensity: 1.25, lampGlowGain: 2 }))
+      wb('light', JSON.stringify({ floorGloss: 0.6 }))
+    }
+    for (const colour of Object.keys(carColors)) {
+      const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
+      wb('shot', png, ...view, ...shotLighting, '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
+      cut(encoder, png, crop, webp, { quality: 84 })
+      done.push([webp, join(outDir, `${id}-${colour}.webp`)])
+    }
+  } finally {
+    if (steiner || overhead) wb('knobs', '--reset')
   }
-  wb('shot', join(tmp, 'reset.png'), ...podiumView, '--light', 'nfs-white', '--lamps', '0,0')
+  wb('shot', join(tmp, 'reset.png'), ...view, '--light', 'nfs-white', '--lamps', '0,0')
   mkdirSync(outDir, { recursive: true })
   mkdirSync(rolesOutDir, { recursive: true })
   for (const [from, to] of done) copyFileSync(from, to)

@@ -18,7 +18,7 @@ import type { ZoomStage } from '../../engine/page/hud-shell.ts'
 
 export type { FirearmId }
 import { createRenderPipelineAsync, warmupBuffer, warmupGroup, warmupPass, type WarmDraw } from '../../engine/page/pipeline-registry.ts'
-import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
+import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, VehicleShotResolution, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
 export type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools }
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
@@ -1246,7 +1246,17 @@ export async function createCombatTools(
     const muzzleHit = blocked ? obstruction : (raycast?.(origin, shotDir, shotReach) ?? null)
     const end = muzzleHit?.pos ?? add(origin, mul(shotDir, shotReach))
 
-    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit)
+    // Resolve the round against vehicle tire and glass once, before damage, so the host never also dents the
+    // body for a pane the probe already broke (#2266); the same result feeds the impact effects below.
+    const flesh = muzzleHit ? muzzleHit.npcSeed !== undefined : false
+    const onVehicle = Boolean(muzzleHit && !flesh && (muzzleHit.bodyId || muzzleHit.car))
+    const tireHit = muzzleHit && onVehicle ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null) : null
+    const glassHit = muzzleHit && onVehicle && !tireHit ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null) : null
+    const shot: VehicleShotResolution = tireHit ? { tire: 'hit' }
+      : glassHit && !glassHit.deferred ? { glass: 'hit' }
+      : onVehicle && muzzleHit?.bodyId && cb.probeVehicleGlass ? { glass: 'miss' }
+      : {}
+    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, shot)
     if (activeKind === 'rifle') {
       audio?.bulletCrack?.({ at: origin, speed: spec.muzzleSpeed / 10 })
       audio?.ak47?.({ at: origin, crack: false })
@@ -1328,11 +1338,7 @@ export async function createCombatTools(
     }
 
     if (!muzzleHit) return true
-    const flesh = muzzleHit.npcSeed !== undefined
-    const tireHit = !flesh && (muzzleHit.bodyId || muzzleHit.car)
-      ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null)
-      : null
-    const hard = !tireHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
+    const hard = !tireHit && !glassHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
     const bits = spec.impactCaliber >= 2 ? 16 : 10
     if (flesh) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [0.36, 0.035, 0.06], 36, 'flesh')
@@ -1341,16 +1347,21 @@ export async function createCombatTools(
       sparksOf(tireHit.hitWorld, tireHit.puffDir, bits + 4, [0.76, 0.75, 0.72], 42, 'dust')
       cb.emitImpactDust?.(tireHit.hitWorld, tireHit.puffDir, MAT.ASPHALT, spec.impactCaliber)
       audio?.tireDeflate?.({ at: tireHit.hitWorld, force: 0.88 })
+    } else if (glassHit) {
+      // Crisp glass-crystal spray on laminated puncture or tempered shatter (no steel sparks or ricochet).
+      sparksOf(glassHit.hitWorld, glassHit.normalWorld, glassHit.shattered ? bits + 6 : bits, [0.86, 0.93, 0.98], glassHit.shattered ? 44 : 30, 'dust')
+      cb.emitImpactDust?.(glassHit.hitWorld, glassHit.normalWorld, MAT.GLASS, spec.impactCaliber)
+      audio?.bulletImpact?.('glass', { at: glassHit.hitWorld, dist: muzzleHit.dist, caliber: spec.impactCaliber })
     } else if (hard) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [1, 0.75, 0.4], 50)
     } else {
       const dust: V3 = muzzleHit.material === MAT.BRICK ? [0.60, 0.29, 0.18] : [0.58, 0.51, 0.42]
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, dust, 28, 'dust')
     }
-    if (!flesh && !tireHit) {
+    if (!flesh && !tireHit && !glassHit) {
       cb.emitImpactDust?.(muzzleHit.pos, muzzleHit.normal, muzzleHit.material, spec.impactCaliber)
     }
-    if (!tireHit) {
+    if (!tireHit && !glassHit) {
       audio?.bulletImpact?.(
         muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
         { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },

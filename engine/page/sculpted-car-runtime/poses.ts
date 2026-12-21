@@ -67,6 +67,7 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
       const hiddenMask = hiddenMaskForCar(car, tier.tierKind, input.wheels)
       slot.instPartMask[i] = hiddenMask.partMask
       slot.instShatteredGlass[i] = hiddenMask.shatteredGlass
+      slot.instShatteredPanes[i] = hiddenMask.shatteredPanes
       slot.carShreddedTires.set(car.key, (car.tireShredded ?? 0) & 0x0f)
 
       const deform = deformOf(car) ?? null
@@ -175,6 +176,7 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
         writeIntactCrashMeta(slot.crashMetaCpu, mo)
         slot.instPartMask[inst] = dw.partMask
         slot.instShatteredGlass[inst] = 0
+        slot.instShatteredPanes[inst] = 0
         slot.instUnderstructureMask[inst] = 0
         slot.instCrashViews[inst] = null
         slot.instPrevCrashViews[inst] = null

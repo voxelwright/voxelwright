@@ -2,12 +2,10 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
-import { gzipSync } from 'node:zlib'
 import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
@@ -445,9 +443,9 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   const page = (attrs, body) => `<!doctype html>\n<html lang="en"${attrs}>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">\n<title>San Francisco</title>\n<style>\n  canvas { position: fixed; }\n</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
   const loader = '<link rel="preload" href="../kit/fonts/face.woff2" as="font" type="font/woff2" crossorigin>\n<div id="loading"></div>\n<script>\n(() => {\n  document.title = "loading"\n})()\n</script>'
   put('realm/sf/index.html', page('', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="../assets/main-deadbeef.js"></script>`))
-  put('realm/landing/index.html', page(' data-squeezed="gzip" data-play="https://voxels.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
+  put('realm/landing/index.html', page(' data-play="https://voxels.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
   put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
-  put('realm/landing/releases/p/tiles/0/1_2.bay.gz', 'gzipped tile')
+  put('realm/landing/releases/p/tiles/0/1_2.bay.br', 'stored brotli tile')
   put('realm/landing/current.json', '{"version":1}')
   put('realm/assets/main-deadbeef.js', 'console.log("hi")')
   const front = (at) => `<!doctype html>\n<html lang="en" data-vx-look="lit">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Personal</title>\n<link rel="canonical" href="https://zahynailo.dev${at}">\n<style>.front-page{color:red}</style>\n<script>document.documentElement.dataset.early = "1"</script>\n</head>\n<body class="front-page" data-page="front">\n<main class="front-column"><h1>Personal</h1></main>\n<script type="module" src="/blog/front/front.js"></script>\n</body>\n</html>\n`
@@ -461,7 +459,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
 
   // zahynailo.dev: "/" holds both pages, the gate choosing one; /lite/ is the front page as it was
   const index = read('dist/index.html')
-  assert.match(index, /<html lang="en" data-vx-look="lit" data-squeezed="gzip" data-play="https:\/\/voxels\.world\/">/)
+  assert.match(index, /<html lang="en" data-vx-look="lit" data-play="https:\/\/voxels\.world\/">/)
   assert.match(index, /<main class="front-column"><h1>Personal<\/h1><\/main>/, 'the front page\'s words are in it, for crawlers and as the plain page')
   assert.match(index, /<style id="front-style">\.front-page\{color:red\}<\/style>/)
   assert.match(index, /<style id="landing-style" media="not all">/)
@@ -475,7 +473,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   assert.match(index, /<script type="application\/json" id="realm">\{"to":"\/blog\/"\}<\/script>/, 'BLOG stays on zahynailo.dev')
   assert.equal(read('dist/lite/index.html'), front('/lite/'))
   assert.equal(read('dist/assets/landing-0badf00d.js'), 'console.log("landing")')
-  assert.equal(read('dist/releases/p/tiles/0/1_2.bay.gz'), 'gzipped tile')
+  assert.equal(read('dist/releases/p/tiles/0/1_2.bay.br'), 'stored brotli tile')
   assert.match(read('dist/_headers'), /\/releases\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
   assert.match(read('dist/_headers'), /Example: personal/)
@@ -493,7 +491,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
 
 test('landingFront gate imports landing bundle immediately in <head> when live and keeps DOMContentLoaded for plain', () => {
   const front = '<!doctype html>\n<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.f{}</style><script>void 0</script></head><body><main class="front-column">Hi</main><script type="module" src="/blog/front/front.js"></script></body></html>'
-  const landing = '<!doctype html>\n<html lang="en" data-squeezed="gzip" data-play="https://voxels.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
+  const landing = '<!doctype html>\n<html lang="en" data-play="https://voxels.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
   const merged = landingFront(front, landing)
   const gateMatch = merged.match(/<script>\n(\{\n  const r = document\.documentElement[\s\S]*?\n\})\n<\/script>/)
   assert.ok(gateMatch, 'head gate script found')
@@ -540,78 +538,6 @@ test('landingFront gate imports landing bundle immediately in <head> when live a
   assert.equal(plainRun.domReady.length, 1, 'plain visit defers front.js to DOMContentLoaded')
   plainRun.domReady[0]()
   assert.deepEqual(plainRun.imported, ['/blog/front/front.js'], 'plain visit loads front.js on DOMContentLoaded')
-})
-
-test('landing-setup streams .gz decompression without buffering full response and handles Content-Encoding and 404s', async () => {
-  const src = readFileSync(new URL('../../engine/page/landing-setup.ts', import.meta.url), 'utf8')
-  const js = stripTypeScriptTypes(src).replace(/\bexport \{\}\s*$/, '')
-  const calls = []
-  let customFetch
-  const handlers = new Map()
-  const sandbox = {
-    URL,
-    Request,
-    Response,
-    ReadableStream,
-    DecompressionStream,
-    Uint8Array,
-    Object,
-    location: { href: 'https://zahynailo.dev/', origin: 'https://zahynailo.dev' },
-    document: { documentElement: { dataset: { squeezed: 'gzip' } } },
-    fetch: async (input) => {
-      const u = new URL(input instanceof Request ? input.url : String(input), 'https://zahynailo.dev/')
-      calls.push(u.pathname)
-      return handlers.get(u.pathname)()
-    },
-  }
-  sandbox.globalThis = sandbox
-  vm.runInNewContext(js, sandbox)
-  customFetch = sandbox.fetch
-  assert.equal(sandbox.VW_LANDING, true)
-
-  // 1. True streaming: first unzipped chunk arrives while later .gz chunks are still pending, even across a 1-byte magic split.
-  const payload = Buffer.from('BAY1-' + 'voxelwright-streaming-tile-'.repeat(400))
-  const gz = gzipSync(payload, { level: 1 })
-  let pushRest
-  let restSent = false
-  handlers.set('/releases/p/tiles/0/1_2.bay.gz', () => new Response(new ReadableStream({
-    start(c) {
-      c.enqueue(new Uint8Array(gz.subarray(0, 1)))
-      c.enqueue(new Uint8Array(gz.subarray(1, Math.min(gz.length, 64))))
-      pushRest = () => {
-        restSent = true
-        c.enqueue(new Uint8Array(gz.subarray(Math.min(gz.length, 64))))
-        c.close()
-      }
-    },
-  }), { status: 200, headers: { 'Content-Type': 'application/gzip' } }))
-
-  const res = await customFetch('https://zahynailo.dev/releases/p/tiles/0/1_2.bay')
-  assert.equal(restSent, false, 'response resolves before full .gz stream finishes arriving')
-  pushRest()
-  const out = Buffer.from(await res.arrayBuffer())
-  assert.deepEqual(out, payload)
-
-  // 2. Host already decompressed via Content-Encoding: gzip -> passes stream straight through.
-  handlers.set('/bay/marks.bin.gz', () => new Response(new Uint8Array([0x1f, 0x8b, 0x01, 0x02]), {
-    status: 200,
-    headers: { 'Content-Encoding': 'gzip' },
-  }))
-  const ceRes = await customFetch('/bay/marks.bin')
-  assert.deepEqual(new Uint8Array(await ceRes.arrayBuffer()), new Uint8Array([0x1f, 0x8b, 0x01, 0x02]))
-
-  // 3. Plain bytes without gzip magic -> passed through without DecompressionStream error.
-  handlers.set('/bay/kerbs.bin.gz', () => new Response(Buffer.from('PLAIN_KERBS'), { status: 200 }))
-  const plainRes = await customFetch('/bay/kerbs.bin')
-  assert.equal(Buffer.from(await plainRes.arrayBuffer()).toString('utf8'), 'PLAIN_KERBS')
-
-  // 4. Missing .gz (404) falls back to the unsqueezed path.
-  calls.length = 0
-  handlers.set('/bay/bridges.bin.gz', () => new Response('missing', { status: 404 }))
-  handlers.set('/bay/bridges.bin', () => new Response(Buffer.from('BRIDGES'), { status: 200 }))
-  const fbRes = await customFetch('/bay/bridges.bin')
-  assert.equal(Buffer.from(await fbRes.arrayBuffer()).toString('utf8'), 'BRIDGES')
-  assert.deepEqual(calls, ['/bay/bridges.bin.gz', '/bay/bridges.bin'])
 })
 
 // #1732: each Workers deploy replaces the whole asset set, so a page still open on the previous build asked for a lazy

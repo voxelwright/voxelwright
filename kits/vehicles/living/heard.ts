@@ -24,8 +24,8 @@ import { isSculptedThing, sculptedPoseDamageFields, sculptedPoseMasks, type Livi
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
 
-export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> {
-  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> = {
+export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "hitGlass" | "repair" | "refit"> {
+  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "hitGlass" | "repair" | "refit"> = {
     huskCars(id, out) {
       const isSculpted = isSculptedCarId(id, huskStreet()?.sculptedModels)
       for (const t of ls.things) {
@@ -797,6 +797,9 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         ls.o.fx?.sparks(worldHit, strength)
         ls.o.fx?.crash?.(worldHit, strength, 12, Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05, ls.panelHeatAt(thing, worldHit))
       }
+    },
+    hitGlass(thing, worldHit, worldNormal, rayOrigin, rayDir) {
+      return ls.applyBulletGlass(thing, worldHit, worldNormal, rayOrigin, rayDir)
     },
     repair: (thing) => ls.repairCar(thing),
     refit: (thing, wear) => ls.repairCar(thing, wear),

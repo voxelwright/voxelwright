@@ -162,7 +162,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
   assert.equal(isSculptedCarId('valor_duelist', undefined), false, 'absent activeSculpted must return false')
   assert.equal(isSculptedCarId('valor_duelist', ['valor_duelist']), true, 'explicit opt-in returns true')
   // Zero-allocation computeSculptedHiddenMaskInto matches computeSculptedHiddenMask bit-for-bit.
-  const scratchMask = { partMask: 0, hiddenPartMask: 0, shatteredGlass: 0, hiddenPaneMask: 0, hasHidden: false, tierKind: 'hero' }
+  const scratchMask = { partMask: 0, hiddenPartMask: 0, shatteredGlass: 0, hiddenPaneMask: 0, shatteredPanes: 0, hasHidden: false, tierKind: 'hero' }
   const dmgProbe = { detached_panels: 1 << 2, detached_wheels: 1 << 3, glassCrack: [0.8, 0, 0, 0] }
   assert.deepEqual(
     computeSculptedHiddenMaskInto(dmgProbe, 'coarse', scratchMask),

@@ -131,14 +131,20 @@ When a car ships both formats, desktop loads the five GLBs together. Phones use 
 
 Run `node engine/test/valet-drive.mjs --dist <build> --only jager_t_pose,suv --shots <private-directory>` on the GPU queue. Repeat with `--phone` and check that the only sculpted car requests are for base packs.
 
-### Marconi Polygon
+### Steiner 990 Turbo, Marconi Polygon and Kensho Pious
 
-The roster key is `polygon`. Its release has a base pack and a hero GLB. The base in release `065c6c632105` has no paint flags in any of its 180 material records, even though the hero matches two `^Inox` materials. Keep automatic street activation off until the repacked base carries paint on L1–L4. The old HSK1 entries are unused. Keep the hero digest in the registered manifest aligned with the release.
+Ship the complete packages for `steiner`, `polygon` and `pious`. Keep the hero digests in the registered manifests aligned with the release. Polygon's packed tiers now carry the Inox paint flags and use the four-door rig. Its headlamps and front strip light independently of the body paint. Pious uses the 28-slot rig with rear doors at 26 and 27. Both keep their existing save keys.
 
-After repacking, check `polygon` with the same drive test on both variants. Inspect the paint on approach, the rims, the glass and the lit front strip by day and at night.
+Run `node engine/test/valet-drive.mjs --dist <build> --only steiner,polygon,pious --shots <private-directory>` on the GPU queue and repeat with `--phone`. The desktop check verifies the hero URL and all five triangle counts. Inspect the paint, wheels, glass and lamps in both sets of captures.
 
-### Kensho Pious
+### Toro Furia 6.0 and the polished Polygon
 
-The game and save key is `pious`. Ship the base and hero files with `pious_traffic.glb`, `pious_L2.glb`, `pious_L3.glb` and `pious_L4.glb` in the same package directory. Desktop uses the five GLBs. The base in release `065c6c632105` has only 14 rig slots, with the rear doors at 12 and 13. Repack it with the standard rig and rear doors at 26 and 27 before enabling phone streaming.
+Ship `toro_furia_60` with its two-door rig and fitted motor (power 190, top 675 cells/s, grip 1.66). Keep the fleet table and the upgrade for older stock motors in sync. Inspect the Polygon’s panel seams, clear coat, dark roof glass and continuous smoked rear light under the stock Podium lights.
 
-Run `node engine/test/valet-drive.mjs --dist <build> --only pious --shots <private-directory>` on the GPU queue. It checks the hero URL and all five triangle counts, summons the car, drives it and switches to the driver's seat.
+### City Bus, Trolleybus, Streetcar and Cable Car
+
+Keep each route body and leave the top-level motor absent for `bus`, `trolley`, `streetcar` and `cable-car`. The fitted player vehicle belongs in `drive`. Valet and Car Podium use that body with the same `sculpted` assets as the route. Both rail vehicles have rolling wheelsets with zero steering, including in the packed tiers.
+
+Run `node engine/test/valet-portraits.mjs --ids bus,cable-car,trolley,streetcar` to check all five swatches for fixed colours, dark glass and lit lamps. Keep both 6.30 m trolley pole tips in frame above the silver and red 5712 coach. Check its 1 CALIFORNIA signs and the cream and maroon 1051 streetcar’s F Market destination.
+
+Run `node engine/test/valet-drive.mjs --only toro_furia_60,trolley,streetcar,polygon` on the GPU queue and repeat with `--phone`. The desktop run checks all five GLBs. On phone, each vehicle loads its packed base.
