@@ -603,6 +603,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // Express both intervals at wall pace in slow motion so the 4 ms guard
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
+    pagedSbv.drawAhead(now, pace)
     const rider = drivingStep ? moving.get(drivingStep) : undefined
     for (const piece of moving.values()) {
       const w = went.get(piece)
