@@ -11,7 +11,8 @@ Node 24 or later. Run `npm ci` once.
 | Command | What it does |
 | --- | --- |
 | `npm run new "Title"` | Creates `posts/<slug>/index.md` with front matter and `draft: true`. |
-| `npm run dev` | Builds with drafts into `.dev/`, watches, and serves http://localhost:4321/ with live reload. Uses `cf dev` (the Workers runtime, Markdown negotiation on) and falls back to a Node server that mimics it; `npm run dev -- --node` forces the fallback. |
+| `npm run dev` | Builds with drafts into `.dev/`, watches, and serves http://localhost:4321/ with live reload. Uses `cf dev` (the Workers runtime, Markdown negotiation on) and falls back to a Node server that mimics it; `npm run dev -- --node` forces the fallback and mounts the local WYSIWYG editor at `/blog/drafts/`. |
+| `npm run edit` | Starts the local Node dev server with the WYSIWYG blog drafts dashboard at http://localhost:4321/blog/drafts/ and live editor at `/blog/edit/<slug>/`, writing directly to `posts/<slug>/index.md`. |
 | `npm run build` | The production build into `dist/`: the front page at `/` and the blog under `/blog/`, drafts left out. `SITE_PERSONAL_HOME=0` leaves out `/`. |
 | `npm test` | The unit tests in `test/`. |
 | `npm run check` | Builds production and a drafts-included copy, checks both outputs, then runs the tests. |
@@ -34,7 +35,7 @@ draft: true
 ---
 ```
 
-Drafts appear only in `npm run dev`. Set `draft: false` to publish.
+Drafts appear only in `npm run dev` / `npm run edit` and in the owner-only drafts area at `https://zahynailo.dev/blog/drafts/` (protected by Cloudflare Zero Trust Access). Set `draft: false`—or click **Post** in the WYSIWYG editor—to publish.
 
 Write embeds straight into the Markdown, each as its own block (a blank line before, no indentation). The build fails when a required attribute or file is missing.
 
@@ -95,6 +96,7 @@ posts/<slug>/index.md   posts and their files
 site.config.mjs         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
 lib/paths.mjs           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
+lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store
 lib/flags.mjs           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
 src/worker.mjs          the Markdown negotiation Worker (dev only)

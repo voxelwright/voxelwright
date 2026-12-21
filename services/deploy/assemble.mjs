@@ -15,7 +15,7 @@
 // reads the live /build.json and its files (with CF_ACCESS_CLIENT_ID/SECRET where the origin is behind Access),
 // `--carry <dir>` an earlier output folder. Every world build writes /build.json, the live commit and the builds served.
 //
-//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only] [--carry-from <origin> | --carry <dir>]
+//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only | --site-only] [--carry-from <origin> | --carry <dir>]
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -30,13 +30,14 @@ import { BAY_CACHE, RELEASE_CACHE, securityHeaders } from './worker.mjs'
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
 const flag = (name) => process.argv.includes(`--${name}`)
-const dev = flag('dev'), worldOnly = flag('world-only')
+const dev = flag('dev'), worldOnly = flag('world-only'), siteOnly = flag('site-only')
+if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
 const raw = (name) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'services/site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
-if (!existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
+if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
 if (!existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
 if (!existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
 
@@ -53,6 +54,9 @@ const placeWorld = (from, path) => {
   worldFiles.set(path, from)
 }
 const omitted = path => UNUSED(path) || (!dev && path.startsWith('races/'))
+let realmCommit = null, ownFiles = {}, buildId = '', ownMain = null, carried = { builds: [], files: new Map(), dropped: [], why: null }
+const now = Date.now()
+if (!siteOnly) {
 for (const file of files(realm)) {
   let path = relative(realm, file).split(sep).join('/')
   if (path.startsWith('sf/')) path = path.slice(3)
@@ -73,17 +77,17 @@ for (const file of files(realm)) {
 }
 // The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
 const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
-const realmCommit = (() => {
+realmCommit = (() => {
   const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
   try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
 })()
 // This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
 // and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
-const ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
-const buildId = idOf(realmCommit, ownFiles)
+ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
+buildId = idOf(realmCommit, ownFiles)
 // The page tells its build by the module script it actually loads (engine/page/build-skew.ts `ownBuild`), so name the
 // same file here: the realm page's entry script, never the first main-*.js that happens to sort first.
-const ownMain = (() => {
+ownMain = (() => {
   for (const m of realmPage.matchAll(/<script\b[^>]*\btype="module"[^>]*>/g)) {
     const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1]
     const path = src ? new URL(src, 'https://page.invalid/sf/').pathname.replace(/^\/+/, '') : ''
@@ -91,7 +95,6 @@ const ownMain = (() => {
   }
   return null
 })()
-const now = Date.now()
 let carryDir = raw('carry') && resolve(raw('carry'))
 // assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
 for (const folder of ['dist-world', 'dist-world-dev']) {
@@ -106,7 +109,7 @@ if (carryFrom) {
   const why = await fetchCarry(carryFrom, carryDir, { current: buildId, now, headers })
   if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
 }
-const carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [], why: null }
+carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [], why: null }
 if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
 // A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
 for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
@@ -124,6 +127,7 @@ for (const file of ['index.html', 'transfer.mjs']) {
 }
 for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
+}
 }
 
 const siteFiles = new Map()
@@ -351,4 +355,4 @@ function assemble(folder, entries, headers, world) {
 }
 
 if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
-assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
+if (!siteOnly) assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)

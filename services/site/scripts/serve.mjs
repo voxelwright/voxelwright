@@ -9,6 +9,7 @@ import http from "node:http";
 import path from "node:path";
 import worker from "../src/worker.mjs";
 import { matchesRunWorkerFirst } from "../lib/paths.mjs";
+import { handleLocalEditorRequest, isLocalEditorPath } from "../lib/editor/local-store.mjs";
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -121,14 +122,30 @@ function applyRules(rules, pathname, headers) {
   }
 }
 
-export function startServer({ root, port, host }) {
+export function startServer({ root, port, host, postsDir }) {
   const ASSETS = directoryAssets(path.resolve(root));
+  const resolvedPosts = postsDir ? path.resolve(postsDir) : null;
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://localhost:${port}`);
-    const request = new Request(url, { method: req.method, headers: req.headers });
-    const response = matchesRunWorkerFirst(url.pathname) ? await worker.fetch(request, { ASSETS }) : await ASSETS.fetch(request);
+    const url = new URL(req.url, `http://${req.headers.host || `localhost:${port}`}`);
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readReqBody(req);
+    const request = new Request(url, { method: req.method, headers: req.headers, body });
+    const response =
+      resolvedPosts && isLocalEditorPath(url.pathname)
+        ? await handleLocalEditorRequest(request, { postsDir: resolvedPosts })
+        : matchesRunWorkerFirst(url.pathname)
+          ? await worker.fetch(request, { ASSETS })
+          : await ASSETS.fetch(request);
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(req.method === "HEAD" ? undefined : Buffer.from(await response.arrayBuffer()));
   });
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
+}
+
+function readReqBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
 }

@@ -1,0 +1,1684 @@
+// Shared HTML, CSS, and client scripts for the owner-only Blog Drafts dashboard
+// (`/blog/drafts/`) and WYSIWYG Editor (`/blog/edit/<slug>/`).
+// Works identically in local dev (direct disk writes) and production (Cloudflare Worker + GitHub).
+import { countWords, escapeHtml, parseFrontMatter, renderEditorBody } from "./markdown.mjs";
+
+export const EDITOR_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+export function editorSecurityHeaders(contentType) {
+  return {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    "X-Robots-Tag": "noindex, nofollow",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": EDITOR_CSP,
+  };
+}
+
+function safeJsonScript(data) {
+  return JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+}
+
+const SHARED_CSS = `
+@font-face {
+  font-family: "Source Serif 4";
+  src: url(/blog/fonts/source-serif-4/source-serif-4-latin-opsz-normal.woff2) format("woff2");
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url(/blog/vendor/village/kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2) format("woff2");
+  font-weight: 100 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url(/blog/vendor/village/kit/fonts/ibm-plex-mono/ibm-plex-mono-latin-400-normal.woff2) format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  color-scheme: light dark;
+  --bg: #f9f7f2;
+  --surface: #ffffff;
+  --surface-2: #efece4;
+  --ink: #1b1d21;
+  --muted: #50555d;
+  --border: #d5d0c5;
+  --accent: #9a4a00;
+  --accent-bg: #1b1d21;
+  --accent-fg: #f9f7f2;
+  --saved: #12663f;
+  --warn: #8a4b00;
+  --error: #a6241b;
+  --code-bg: #1f2428;
+  --code-fg: #eceae4;
+  --ring: #9a4a00;
+  --serif: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --measure: 44rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121418;
+    --surface: #1a1e24;
+    --surface-2: #252a32;
+    --ink: #ecebe6;
+    --muted: #b5bcc6;
+    --border: #363c46;
+    --accent: #ffcf55;
+    --accent-bg: #ffcf55;
+    --accent-fg: #17140d;
+    --saved: #7be0ae;
+    --warn: #ffcf55;
+    --error: #ff9c92;
+    --code-bg: #0e1014;
+    --code-fg: #ecebe6;
+    --ring: #ffcf55;
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 1rem/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-underline-offset: 0.2em; }
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.35rem;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  font: 600 0.875rem/1.2 var(--sans);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out);
+}
+button:active:not(:disabled) { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled) { background: var(--surface-2); border-color: var(--muted); }
+}
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+  border-color: var(--accent-bg);
+}
+@media (hover: hover) and (pointer: fine) {
+  button.primary:hover:not(:disabled) { opacity: 0.9; background: var(--accent-bg); border-color: var(--accent-bg); }
+}
+button.danger {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font: 600 0.75rem/1.3 var(--mono);
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.badge.draft { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.badge.published { color: var(--saved); border-color: color-mix(in srgb, var(--saved) 45%, var(--border)); }
+.badge.local { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  button:active:not(:disabled) { transform: none; }
+}
+@media (max-width: 540px) {
+  button { min-height: 2.75rem; }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Drafts Dashboard (`/blog/drafts/`)
+
+const DRAFTS_CSS = `
+${SHARED_CSS}
+.wrap {
+  max-width: 54rem;
+  margin: 0 auto;
+  padding: 1.25rem clamp(1rem, 4vw, 2rem) 4rem;
+}
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.brand {
+  font: 650 1.25rem/1.2 var(--serif);
+  color: var(--ink);
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+.topbar-sep { color: var(--muted); }
+.topbar-title { font: 600 0.9375rem/1.2 var(--sans); color: var(--muted); }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.topbar-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.35rem;
+  padding: 0 0.5rem;
+  font: 500 0.875rem/1 var(--sans);
+  color: var(--muted);
+  text-decoration: none;
+}
+.topbar-link:hover { color: var(--ink); text-decoration: underline; }
+.subline {
+  margin: 1rem 0 1.75rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.subline code { font: 400 0.8125rem/1.4 var(--mono); }
+.section { margin-top: 2rem; }
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin: 0 0 0.75rem;
+}
+.section-head h2 {
+  margin: 0;
+  font: 600 0.8125rem/1.4 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.section-head span { font: 400 0.8125rem/1.4 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.post-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.post-row { border-bottom: 1px solid var(--border); }
+.post-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.35rem 1.25rem;
+  padding: 1rem 0.5rem;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 0.35rem;
+  transition: background-color 140ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .post-link:hover { background: var(--surface-2); }
+}
+.post-row-title {
+  font: 600 1.25rem/1.25 var(--serif);
+  color: var(--ink);
+  text-wrap: balance;
+}
+.post-row-summary {
+  grid-column: 1 / -1;
+  margin: 0.15rem 0 0;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.post-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font: 400 0.8125rem/1.4 var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.empty {
+  padding: 1.5rem 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.error-banner {
+  margin: 1.25rem 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--error) 55%, var(--border));
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--error) 8%, var(--surface));
+  color: var(--error);
+  font-size: 0.9375rem;
+}
+dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+dialog h3 { margin: 0 0 1rem; font: 600 1.35rem/1.2 var(--serif); }
+.field { display: grid; gap: 0.35rem; margin-bottom: 0.9rem; }
+.field label { font: 600 0.8125rem/1.3 var(--sans); color: var(--muted); }
+.field input {
+  width: 100%;
+  min-height: 2.6rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--bg);
+  font-size: 1rem;
+}
+.field small { color: var(--muted); font: 400 0.75rem/1.4 var(--mono); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
+.dialog-error { color: var(--error); font-size: 0.875rem; margin: 0.5rem 0 0; }
+@media (max-width: 540px) {
+  .post-link { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; padding: 1rem 0.25rem; }
+  .post-row-meta { justify-content: flex-start; }
+  .topbar-link { min-height: 2.75rem; }
+}
+`;
+
+export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], error = null } = {}) {
+  const drafts = posts.filter((p) => p.draft);
+  const published = posts.filter((p) => !p.draft);
+  const renderRow = (p) => `
+    <li class="post-row" data-slug="${escapeHtml(p.slug)}" data-sha="${escapeHtml(p.sha || "")}">
+      <a class="post-link" href="/blog/edit/${encodeURIComponent(p.slug)}/">
+        <span class="post-row-title">${escapeHtml(p.title || p.slug)}</span>
+        <span class="post-row-meta">
+          <span class="badge ${p.draft ? "draft" : "published"}">${p.draft ? "Draft" : "Published"}</span>
+          <span class="badge local" data-local-badge hidden>Unsaved local edits</span>
+          <span>${escapeHtml(p.date || "")}</span>
+          <span>${p.words ? `${p.words.toLocaleString()} words` : ""}</span>
+        </span>
+        ${p.summary ? `<p class="post-row-summary">${escapeHtml(p.summary)}</p>` : ""}
+      </a>
+    </li>`;
+
+  const modeLine =
+    mode === "local"
+      ? `Local dev mode · editing <code>services/site/posts/</code> directly on disk`
+      : `Connected to <code>${escapeHtml(repoLabel || "GitHub")}</code> · drafts stay private behind Cloudflare Access`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>Drafts · Pavlo Zahynailo</title>
+<style>${DRAFTS_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="/blog/">Pavlo Zahynailo</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">Drafts</span>
+    <div class="topbar-actions">
+      <a class="topbar-link" href="/blog/">Public blog ↗</a>
+      <button type="button" class="primary" id="new-draft-btn">+ New draft</button>
+    </div>
+  </header>
+  <p class="subline"><span>${modeLine}</span><span>${drafts.length} draft${drafts.length === 1 ? "" : "s"} · ${published.length} published</span></p>
+  ${error ? `<div class="error-banner" role="alert">${escapeHtml(error)}</div>` : ""}
+  <section class="section" aria-labelledby="h-drafts">
+    <div class="section-head"><h2 id="h-drafts">Drafts</h2><span>${drafts.length}</span></div>
+    ${drafts.length ? `<ul class="post-list">${drafts.map(renderRow).join("")}</ul>` : `<p class="empty">No unpublished drafts right now. Click “+ New draft” or create one with an agent in T3.</p>`}
+  </section>
+  <section class="section" aria-labelledby="h-published">
+    <div class="section-head"><h2 id="h-published">Published</h2><span>${published.length}</span></div>
+    ${published.length ? `<ul class="post-list">${published.map(renderRow).join("")}</ul>` : `<p class="empty">Nothing published yet. Open a draft and click Post when it’s ready.</p>`}
+  </section>
+</div>
+<dialog id="new-draft-dialog" aria-labelledby="new-draft-title">
+  <form id="new-draft-form" method="dialog">
+    <h3 id="new-draft-title">New blog draft</h3>
+    <div class="field">
+      <label for="nd-title">Title</label>
+      <input id="nd-title" name="title" required autocomplete="off" placeholder="Working title">
+    </div>
+    <div class="field">
+      <label for="nd-slug">URL slug</label>
+      <input id="nd-slug" name="slug" required autocomplete="off" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="my-post-slug">
+      <small>Will publish at /blog/<span id="nd-slug-preview">…</span>/</small>
+    </div>
+    <div class="field">
+      <label for="nd-tags">Tags (comma separated)</label>
+      <input id="nd-tags" name="tags" autocomplete="off" value="voxelwright, ai">
+    </div>
+    <p class="dialog-error" id="nd-error" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="nd-cancel">Cancel</button>
+      <button type="submit" class="primary" id="nd-create">Create draft</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="/blog/drafts/client.js"></script>
+</body>
+</html>`;
+}
+
+export const DRAFTS_CLIENT_JS = `
+const slugify = (s) =>
+  String(s || "")
+    .normalize("NFKD")
+    .replace(/[\\u0300-\\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+// Mark any rows that have unsaved local edits in localStorage.
+for (const row of document.querySelectorAll(".post-row[data-slug]")) {
+  const slug = row.dataset.slug;
+  const serverSha = row.dataset.sha || "";
+  try {
+    const raw = localStorage.getItem("vw-blog-draft:" + slug);
+    if (!raw) continue;
+    const saved = JSON.parse(raw);
+    if (saved && saved.dirty && saved.text && (!serverSha || saved.baseSha === serverSha || saved.updatedAt)) {
+      const badge = row.querySelector("[data-local-badge]");
+      if (badge) badge.hidden = false;
+    }
+  } catch {}
+}
+
+const dialog = document.getElementById("new-draft-dialog");
+const openBtn = document.getElementById("new-draft-btn");
+const cancelBtn = document.getElementById("nd-cancel");
+const form = document.getElementById("new-draft-form");
+const titleInput = document.getElementById("nd-title");
+const slugInput = document.getElementById("nd-slug");
+const slugPreview = document.getElementById("nd-slug-preview");
+const tagsInput = document.getElementById("nd-tags");
+const errEl = document.getElementById("nd-error");
+const createBtn = document.getElementById("nd-create");
+let slugTouched = false;
+
+openBtn?.addEventListener("click", () => {
+  errEl.hidden = true;
+  slugTouched = false;
+  titleInput.value = "";
+  slugInput.value = "";
+  slugPreview.textContent = "…";
+  dialog.showModal();
+  titleInput.focus();
+});
+cancelBtn?.addEventListener("click", () => dialog.close());
+titleInput?.addEventListener("input", () => {
+  if (!slugTouched) {
+    slugInput.value = slugify(titleInput.value);
+    slugPreview.textContent = slugInput.value || "…";
+  }
+});
+slugInput?.addEventListener("input", () => {
+  slugTouched = true;
+  slugPreview.textContent = slugInput.value || "…";
+});
+
+form?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  errEl.hidden = true;
+  const title = titleInput.value.trim();
+  const slug = slugify(slugInput.value.trim());
+  const tags = tagsInput.value.split(",").map((t) => t.trim()).filter(Boolean);
+  if (!title || !slug) {
+    errEl.textContent = "Enter a title and a lowercase slug.";
+    errEl.hidden = false;
+    return;
+  }
+  createBtn.disabled = true;
+  createBtn.textContent = "Creating…";
+  try {
+    const res = await fetch("/blog/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-VW-Blog-Editor": "1",
+      },
+      body: JSON.stringify({ title, slug, tags }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      errEl.textContent = data.error || (data.errors || []).join("; ") || "Could not create draft.";
+      errEl.hidden = false;
+      return;
+    }
+    location.href = "/blog/edit/" + encodeURIComponent(data.slug || slug) + "/";
+  } catch {
+    errEl.textContent = "Network error while creating draft.";
+    errEl.hidden = false;
+  } finally {
+    createBtn.disabled = false;
+    createBtn.textContent = "Create draft";
+  }
+});
+`;
+
+// ---------------------------------------------------------------------------
+// WYSIWYG Post Editor (`/blog/edit/<slug>/`)
+
+const EDITOR_CSS = `
+${SHARED_CSS}
+html, body { height: 100dvh; overflow: hidden; }
+.shell {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.65rem clamp(0.75rem, 2.5vw, 1.75rem);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.35rem;
+  padding: 0 0.45rem;
+  font: 600 0.875rem/1 var(--sans);
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: 0.4rem;
+}
+.back-link:hover { background: var(--surface-2); }
+.segmented {
+  display: inline-flex;
+  padding: 0.18rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-2);
+  gap: 0.15rem;
+}
+.segmented button {
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 0;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.segmented button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  padding: 0.45rem clamp(0.75rem, 2.5vw, 1.75rem);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.toolbar button {
+  min-width: 2.25rem;
+  min-height: 2.1rem;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.8125rem;
+  background: transparent;
+  border-color: transparent;
+}
+@media (hover: hover) and (pointer: fine) {
+  .toolbar button:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); }
+}
+.toolbar-sep {
+  width: 1px;
+  height: 1.25rem;
+  background: var(--border);
+  margin: 0 0.2rem;
+}
+.toolbar-hint {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.6rem clamp(0.75rem, 2.5vw, 1.75rem);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  font-size: 0.875rem;
+}
+.banner.error { background: color-mix(in srgb, var(--error) 10%, var(--surface)); color: var(--error); }
+.banner.success { background: color-mix(in srgb, var(--saved) 12%, var(--surface)); color: var(--saved); }
+.banner-actions { margin-left: auto; display: flex; gap: 0.4rem; }
+.workspace {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1.75rem clamp(1rem, 4vw, 2.5rem) 5rem;
+}
+article.ed-article {
+  max-width: 68rem;
+  margin: 0 auto;
+}
+.ed-meta, #ed-title, #ed-deck, .ed-prose, .ed-list, .ed-quote, .ed-code, .ed-raw, .ed-article hr {
+  max-width: var(--measure);
+  margin-left: auto;
+  margin-right: auto;
+}
+.ed-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+  font: 400 0.8125rem/1.4 var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ed-meta-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.ed-meta-field input {
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
+  background: transparent;
+  padding: 0.2rem 0.4rem;
+  font: 400 0.8125rem/1.3 var(--mono);
+  color: var(--ink);
+}
+.ed-meta-field input:hover, .ed-meta-field input:focus {
+  border-color: var(--border);
+  background: var(--surface);
+}
+#ed-date { width: 6.8rem; }
+#ed-tags { width: 20rem; max-width: 100%; }
+.ed-meta-tags { flex: 1 1 14rem; min-width: 0; }
+.ed-meta-tags input { flex: 1 1 auto; min-width: 0; }
+.preview-mode .ed-meta-edit { display: none; }
+#ed-title {
+  margin: 0.25rem auto 0.9rem;
+  font: 600 clamp(2rem, 5.2vw, 3.15rem)/1.08 var(--serif);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  font-optical-sizing: auto;
+}
+#ed-deck {
+  margin: 0 auto 1.75rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--border);
+  font: 400 1.2rem/1.5 var(--sans);
+  color: var(--muted);
+  text-wrap: pretty;
+}
+#ed-title:empty::before, #ed-deck:empty::before, .ed-caption:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  opacity: 0.65;
+  pointer-events: none;
+}
+#story { overflow: visible; }
+.ed-prose {
+  font: 400 1.15rem/1.65 var(--serif);
+  overflow-wrap: anywhere;
+}
+.ed-prose p { margin: 1.15em 0; text-wrap: pretty; }
+.ed-prose h2 {
+  margin: 1.85em 0 0.55em;
+  font: 600 1.7rem/1.2 var(--serif);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.ed-prose h3 {
+  margin: 1.5em 0 0.45em;
+  font: 600 1.3rem/1.25 var(--serif);
+  letter-spacing: -0.015em;
+}
+.ed-prose code, .ed-list code, .ed-quote code {
+  font: 400 0.88em/1.4 var(--mono);
+  padding: 0.1em 0.35em;
+  border-radius: 0.25rem;
+  background: var(--surface-2);
+}
+.ed-list {
+  margin: 1.1em auto;
+  padding-left: 1.5rem;
+  font: 400 1.12rem/1.6 var(--serif);
+}
+.ed-list li { margin: 0.45em 0; }
+.ed-quote {
+  margin: 1.25em auto;
+  padding: 0.25rem 0 0.25rem 1.15rem;
+  border-left: 3px solid var(--accent);
+  font: 400 1.1rem/1.6 var(--serif);
+  color: var(--muted);
+}
+.ed-quote p { margin: 0.5em 0; }
+.ed-code {
+  margin: 1.5rem auto;
+  border-radius: 0.6rem;
+  overflow: hidden;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  border: 1px solid var(--border);
+}
+.ed-code-bar {
+  display: flex;
+  align-items: center;
+  padding: 0.35rem 0.85rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.1);
+  font: 500 0.75rem/1.3 var(--mono);
+  color: #aeb6c2;
+}
+.ed-code pre {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  font: 400 0.875rem/1.55 var(--mono);
+}
+.ed-code code { display: block; white-space: pre; outline: none; }
+.ed-raw {
+  margin: 1.5rem auto;
+  border: 1px dashed var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+.ed-raw-head {
+  padding: 0.4rem 0.8rem;
+  background: var(--surface-2);
+  font: 500 0.75rem/1.3 var(--mono);
+  color: var(--muted);
+}
+.ed-raw pre {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+  font: 400 0.8125rem/1.5 var(--mono);
+}
+.ed-figure {
+  max-width: 68rem;
+  margin: 1.75rem auto;
+}
+.ed-figure img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 0.6rem;
+  background: var(--surface-2);
+}
+.ed-caption {
+  max-width: var(--measure);
+  margin: 0.5rem auto 0;
+  font: 400 0.875rem/1.45 var(--sans);
+  color: var(--muted);
+  text-align: center;
+}
+.preview-mode .ed-caption { display: none; }
+.ed-scroll {
+  max-width: 68rem;
+  margin: 1.5rem auto;
+  overflow-x: auto;
+}
+.ed-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 0.9rem/1.45 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.ed-scroll th, .ed-scroll td {
+  padding: 0.6rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.ed-scroll th { font-weight: 600; color: var(--muted); font-size: 0.8125rem; }
+.ed-article hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2rem auto;
+}
+[data-edit]:focus {
+  outline: 1px dashed var(--ring);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+.ed-prose[data-edit]:focus { outline: none; }
+.ed-prose:focus > .caret { outline: 1px dashed var(--ring); outline-offset: 2px; border-radius: 0.25rem; }
+.ed-prose.blank:not(:focus), .ed-prose:not(:focus) > .blank, .ed-prose:focus > .blank:not(.caret) { display: none; }
+.md-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.75rem clamp(0.75rem, 2.5vw, 1.75rem) 1rem;
+  gap: 0.6rem;
+}
+.md-panel-bar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+#md-source {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  font: 400 0.875rem/1.6 var(--mono);
+  resize: none;
+}
+.footbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem clamp(0.75rem, 2.5vw, 1.75rem);
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  font: 400 0.8125rem/1.4 var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#status { margin-left: auto; }
+#status[data-state="saved"] { color: var(--saved); }
+#status[data-state="warn"] { color: var(--warn); }
+#status[data-state="error"] { color: var(--error); font-weight: 600; }
+dialog {
+  width: min(34rem, calc(100vw - 2rem));
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+dialog h3 { margin: 0 0 0.75rem; font: 600 1.4rem/1.2 var(--serif); }
+.pub-summary {
+  margin: 0.85rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.9rem;
+  display: grid;
+  gap: 0.35rem;
+}
+.pub-url { font: 400 0.8125rem/1.4 var(--mono); color: var(--accent); word-break: break-all; }
+.pub-errors {
+  margin: 0.75rem 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--error) 55%, var(--border));
+  background: color-mix(in srgb, var(--error) 8%, var(--surface));
+  color: var(--error);
+  font-size: 0.875rem;
+}
+.dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; margin-top: 1.25rem; }
+.dialog-actions .spacer { margin-right: auto; }
+@media (max-width: 600px) {
+  .toolbar-hint, #word-count, .foot-slug { display: none; }
+  .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .toolbar::-webkit-scrollbar { display: none; }
+  .ed-prose { font-size: 1.08rem; }
+  .ed-meta-field input, #md-source { font-size: 1rem; }
+  #ed-date { width: 7.4rem; }
+  .topbar { gap: 0.35rem; }
+  .segmented button { min-height: 2.35rem; padding: 0.3rem 0.55rem; }
+  .toolbar button { min-height: 2.5rem; min-width: 2.5rem; flex: none; }
+}
+`;
+
+export function renderEditorPage({
+  mode = "github",
+  slug,
+  source,
+  sha = "",
+  assetBase = `/blog/api/asset/${encodeURIComponent(slug)}/`,
+  publishedUrl = `https://zahynailo.dev/blog/${encodeURIComponent(slug)}/`,
+}) {
+  const parsed = parseFrontMatter(source);
+  const data = parsed.data || { title: slug, date: new Date().toISOString().slice(0, 10), summary: "", tags: [], draft: true };
+  const isDraft = data.draft !== false;
+  const { html: articleHtml, scripts } = renderEditorBody(parsed.body, { assetBase });
+  const words = countWords(parsed.body);
+  const minutes = Math.max(1, Math.round(words / 220));
+  const boot = {
+    mode,
+    slug,
+    sha,
+    source,
+    assetBase,
+    publishedUrl,
+    draft: isDraft,
+    scripts,
+  };
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>${escapeHtml(data.title || slug)} · Editor</title>
+<style>${EDITOR_CSS}</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="back-link" href="/blog/drafts/">‹ Drafts</a>
+    <span class="badge ${isDraft ? "draft" : "published"}" id="draft-badge">${isDraft ? "Draft" : "Published"}</span>
+    <div class="segmented" role="group" aria-label="Editor view">
+      <button type="button" data-view="edit" aria-pressed="true">Edit</button>
+      <button type="button" data-view="preview" aria-pressed="false">Preview</button>
+      <button type="button" data-view="markdown" aria-pressed="false">Markdown</button>
+    </div>
+    <div class="topbar-right">
+      <button type="button" id="save-btn">${mode === "local" ? "Save" : "Save draft"}</button>
+      <button type="button" class="primary" id="post-btn">${isDraft ? "Post" : "Publish changes"}</button>
+    </div>
+  </header>
+
+  <section class="toolbar" id="toolbar" aria-label="Formatting">
+    <button type="button" data-cmd="undo" title="Undo">↶</button>
+    <button type="button" data-cmd="redo" title="Redo">↷</button>
+    <span class="toolbar-sep" aria-hidden="true"></span>
+    <button type="button" data-cmd="bold" title="Bold"><strong>B</strong></button>
+    <button type="button" data-cmd="italic" title="Italic"><em>I</em></button>
+    <button type="button" data-cmd="code" title="Inline code">&lt;/&gt;</button>
+    <button type="button" data-cmd="link" title="Insert link">Link</button>
+    <span class="toolbar-sep" aria-hidden="true"></span>
+    <button type="button" data-cmd="h2" title="Toggle H2 heading">H2</button>
+    <button type="button" data-cmd="h3" title="Toggle H3 heading">H3</button>
+    <button type="button" data-cmd="removeFormat" title="Clear formatting">Clear</button>
+    <span class="toolbar-hint">Enter for a new paragraph · ${mode === "local" ? "Autosaves to index.md" : "Cmd/Ctrl+S saves to GitHub"}</span>
+  </section>
+
+  <div class="banner" id="recovery-banner" hidden role="status">
+    <span id="recovery-text">Recovered unsaved local edits.</span>
+    <div class="banner-actions">
+      <button type="button" id="recovery-apply">Restore</button>
+      <button type="button" id="recovery-discard">Discard</button>
+    </div>
+  </div>
+
+  <div class="banner" id="deploy-banner" hidden role="status">
+    <span id="deploy-text"></span>
+    <div class="banner-actions" id="deploy-actions"></div>
+  </div>
+
+  <main class="workspace" id="workspace">
+    <article class="ed-article">
+      <header class="ed-meta">
+        <span>DEV BLOG</span>
+        <span aria-hidden="true">/</span>
+        <label class="ed-meta-field ed-meta-edit">Date <input id="ed-date" type="text" value="${escapeHtml(data.date || "")}" placeholder="YYYY-MM-DD"></label>
+        <span id="ed-date-read">${escapeHtml(data.date || "")}</span>
+        <span aria-hidden="true">/</span>
+        <span id="read-time">${minutes} MIN READ</span>
+        <label class="ed-meta-field ed-meta-edit ed-meta-tags">Tags <input id="ed-tags" type="text" value="${escapeHtml((data.tags || []).join(", "))}" placeholder="voxelwright, ai"></label>
+      </header>
+      <h1 id="ed-title" data-edit="plain" data-placeholder="Post title">${escapeHtml(data.title || "")}</h1>
+      <p id="ed-deck" data-edit="plain" data-placeholder="One-sentence summary (required before publishing)">${escapeHtml(data.summary || "")}</p>
+      <div id="story">${articleHtml}</div>
+    </article>
+  </main>
+
+  <section class="md-panel" id="md-panel" hidden>
+    <div class="md-panel-bar">
+      <button type="button" id="md-apply">Apply Markdown to editor</button>
+      <button type="button" id="md-copy">Copy Markdown</button>
+      <button type="button" id="md-download">Download index.md</button>
+      <span id="md-copy-status" style="font-size:0.8125rem;color:var(--muted)"></span>
+    </div>
+    <textarea id="md-source" spellcheck="false" aria-label="Markdown source"></textarea>
+  </section>
+
+  <footer class="footbar">
+    <span id="word-count">${words.toLocaleString()} words</span>
+    <span class="foot-slug">/blog/${escapeHtml(slug)}/</span>
+    <span id="status" role="status">${mode === "local" ? "Autosave on · index.md" : "Synced with GitHub"}</span>
+    <button type="button" id="retry-btn" hidden>Retry</button>
+  </footer>
+</div>
+
+<dialog id="publish-dialog" aria-labelledby="pub-title">
+  <h3 id="pub-title">${isDraft ? "Post to zahynailo.dev?" : "Update live post?"}</h3>
+  <p id="pub-desc" style="margin:0;color:var(--muted);font-size:0.9375rem">
+    ${mode === "local"
+      ? "This sets draft: false in services/site/posts/" + escapeHtml(slug) + "/index.md on disk."
+      : "This commits draft: false to main and deploys zahynailo.dev (~1 minute to go live)."}
+  </p>
+  <div class="pub-summary">
+    <strong id="pub-preview-title"></strong>
+    <span id="pub-preview-summary" style="color:var(--muted)"></span>
+    <span class="pub-url" id="pub-preview-url">${escapeHtml(publishedUrl)}</span>
+  </div>
+  <div class="pub-errors" id="pub-errors" hidden role="alert"></div>
+  <div class="dialog-actions">
+    <button type="button" class="danger spacer" id="unpublish-btn" ${isDraft ? "hidden" : ""}>Move back to drafts</button>
+    <button type="button" id="pub-cancel">Cancel</button>
+    <button type="button" class="primary" id="pub-confirm">${isDraft ? "Post now" : "Publish changes"}</button>
+  </div>
+</dialog>
+
+<script type="application/json" id="editor-boot">${safeJsonScript(boot)}</script>
+<script type="module" src="/blog/edit/client.js"></script>
+</body>
+</html>`;
+}
+
+export const EDITOR_CLIENT_JS = `
+const boot = JSON.parse(document.getElementById("editor-boot").textContent);
+const $ = (s) => document.querySelector(s);
+const all = (s) => Array.from(document.querySelectorAll(s));
+
+const workspace = $("#workspace");
+const article = $(".ed-article");
+const story = $("#story");
+const titleEl = $("#ed-title");
+const deckEl = $("#ed-deck");
+const dateEl = $("#ed-date");
+const dateReadEl = $("#ed-date-read");
+const tagsEl = $("#ed-tags");
+const toolbar = $("#toolbar");
+const mdPanel = $("#md-panel");
+const mdArea = $("#md-source");
+const statusEl = $("#status");
+const retryBtn = $("#retry-btn");
+const saveBtn = $("#save-btn");
+const postBtn = $("#post-btn");
+const draftBadge = $("#draft-badge");
+const recoveryBanner = $("#recovery-banner");
+const deployBanner = $("#deploy-banner");
+const deployText = $("#deploy-text");
+const deployActions = $("#deploy-actions");
+
+const STORAGE_KEY = "vw-blog-draft:" + boot.slug;
+let currentView = "edit";
+let activeEdit = null;
+let revision = boot.sha || "";
+let isDraft = Boolean(boot.draft);
+let writing = false;
+let conflict = false;
+let autoTimer = null;
+let mdDirty = false;
+let lastSavedText = boot.source;
+
+document.execCommand("defaultParagraphSeparator", false, "p");
+
+// ---- Serialization: DOM -> canonical Markdown ----
+
+function formatTags(str) {
+  return [...new Set(String(str || "").split(",").map((t) => t.trim()).filter(Boolean))];
+}
+
+function formatFrontMatter({ title, date, summary, tags, draft }) {
+  const tagItems = tags.map((t) => (/^[a-z0-9-]+$/i.test(t) ? t : JSON.stringify(t))).join(", ");
+  return [
+    "---",
+    "title: " + JSON.stringify(String(title || "").trim()),
+    "date: " + String(date || "").trim(),
+    "summary: " + JSON.stringify(String(summary || "").trim()),
+    "tags: [" + tagItems + "]",
+    "draft: " + (draft ? "true" : "false"),
+    "---",
+  ].join("\\n");
+}
+
+function inlineMd(node) {
+  if (node.nodeType === 3) return node.data.replaceAll("\\u00a0", " ");
+  if (node.nodeType !== 1) return "";
+  const tag = node.tagName;
+  if (tag === "BR") return "  \\n";
+  if (tag === "CODE") return "\`" + node.textContent.replaceAll("\\u00a0", " ") + "\`";
+  const inner = Array.from(node.childNodes, inlineMd).join("");
+  if (tag === "B" || tag === "STRONG") return inner ? "**" + inner + "**" : "";
+  if (tag === "I" || tag === "EM") return inner ? "*" + inner + "*" : "";
+  if (tag === "A") {
+    const href = node.dataset.href || node.getAttribute("href") || "";
+    return "[" + inner + "](" + href + ")";
+  }
+  if (tag === "DIV" || tag === "P") return "\\n\\n" + inner;
+  return inner;
+}
+
+function alignSep(align) {
+  if (align === "right") return "---:";
+  if (align === "center") return ":---:";
+  if (align === "left") return ":---";
+  return "---";
+}
+
+function serializeBlock(el) {
+  if (el.hasAttribute("data-comparison")) return "";
+  const kind = el.dataset.block;
+  if (kind === "script" || kind === "raw") return el.dataset.raw || "";
+  if (kind === "hr") return "---";
+  if (kind === "image") {
+    const src = el.dataset.src || "";
+    const cap = el.querySelector(".ed-caption");
+    const img = el.querySelector("img");
+    const alt = (cap ? cap.textContent : img?.alt || el.dataset.alt || "").replaceAll("\\u00a0", " ").trim();
+    return "![" + alt + "](" + src + ")";
+  }
+  if (kind === "code") {
+    const langEl = el.querySelector(".ed-code-lang");
+    const codeEl = el.querySelector("code");
+    const lang = (langEl ? langEl.textContent : el.dataset.lang || "").trim();
+    const code = (codeEl ? codeEl.textContent : "").replace(/\\r\\n/g, "\\n").replace(/\\n$/, "");
+    return "\`\`\`" + lang + "\\n" + code + "\\n\`\`\`";
+  }
+  if (kind === "table") {
+    const aligns = (el.dataset.align || "").split(",");
+    const trs = Array.from(el.querySelectorAll("tr"));
+    if (!trs.length) return "";
+    const rows = trs.map(
+      (r) => "| " + Array.from(r.cells, (c) => c.textContent.replaceAll("\\u00a0", " ").trim().replaceAll("|", "\\\\|")).join(" | ") + " |"
+    );
+    const cols = trs[0].cells.length;
+    const sep = "| " + Array.from({ length: cols }, (_, i) => alignSep(aligns[i])).join(" | ") + " |";
+    rows.splice(1, 0, sep);
+    return rows.join("\\n");
+  }
+  if (kind === "ul" || kind === "ol") {
+    const items = Array.from(el.querySelectorAll(":scope > li"))
+      .map((li) => inlineMd(li).trim())
+      .filter(Boolean);
+    return items.map((t, i) => (kind === "ol" ? (i + 1) + ". " : "- ") + t).join("\\n");
+  }
+  if (kind === "quote") {
+    const paras = Array.from(el.children).map((c) => inlineMd(c).trim()).filter(Boolean);
+    const lines = paras.length ? paras : [inlineMd(el).trim()].filter(Boolean);
+    return lines.map((p) => "> " + p).join("\\n>\\n");
+  }
+  if (kind === "prose") {
+    const out = [];
+    let inlineBuf = "";
+    const flush = () => {
+      if (inlineBuf.trim()) out.push(inlineBuf.trim());
+      inlineBuf = "";
+    };
+    for (const node of el.childNodes) {
+      if (node.nodeType !== 1 || !node.matches("p,h2,h3,div")) {
+        inlineBuf += inlineMd(node);
+        continue;
+      }
+      flush();
+      const text = inlineMd(node).trim();
+      if (!text) continue;
+      if (node.matches("h2")) out.push("## " + text);
+      else if (node.matches("h3")) out.push("### " + text);
+      else out.push(text);
+    }
+    flush();
+    return out.join("\\n\\n");
+  }
+  return "";
+}
+
+function serializeMarkdown(overrideDraft) {
+  if (currentView === "markdown" && mdDirty) return mdArea.value;
+  const front = formatFrontMatter({
+    title: titleEl.textContent.replaceAll("\\u00a0", " ").trim(),
+    date: dateEl.value.trim(),
+    summary: deckEl.textContent.replaceAll("\\u00a0", " ").trim(),
+    tags: formatTags(tagsEl.value),
+    draft: overrideDraft !== undefined ? overrideDraft : isDraft,
+  });
+  const body = Array.from(story.children).map(serializeBlock).filter(Boolean).join("\\n\\n");
+  return front + "\\n\\n" + body + "\\n";
+}
+
+// ---- Caret, counts, and view modes ----
+
+function updateCounts() {
+  const words = (story.innerText || "").trim().split(/\\s+/).filter(Boolean).length;
+  $("#word-count").textContent = words.toLocaleString() + " words";
+  $("#read-time").textContent = Math.max(1, Math.round(words / 220)) + " MIN READ";
+  dateReadEl.textContent = dateEl.value.trim();
+}
+
+function setStatus(label, kind = "") {
+  statusEl.textContent = label;
+  statusEl.dataset.state = kind;
+  retryBtn.hidden = kind !== "error" || conflict;
+}
+
+function updateDraftUI() {
+  draftBadge.textContent = isDraft ? "Draft" : "Published";
+  draftBadge.className = "badge " + (isDraft ? "draft" : "published");
+  postBtn.textContent = isDraft ? "Post" : "Publish changes";
+  $("#pub-title").textContent = isDraft ? "Post to zahynailo.dev?" : "Update live post?";
+  $("#pub-confirm").textContent = isDraft ? "Post now" : "Publish changes";
+  $("#unpublish-btn").hidden = isDraft;
+}
+
+function setView(view) {
+  if (view === currentView) return;
+  if (currentView === "markdown" && mdDirty && view !== "markdown") {
+    applyMarkdownToEditor(mdArea.value);
+  }
+  currentView = view;
+  for (const btn of all(".segmented button")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.view === view));
+  }
+  const editing = view === "edit";
+  workspace.hidden = view === "markdown";
+  mdPanel.hidden = view !== "markdown";
+  toolbar.hidden = !editing;
+  article.classList.toggle("preview-mode", view === "preview");
+  dateReadEl.hidden = editing;
+  for (const el of all("[data-edit]")) {
+    if (!editing) {
+      el.contentEditable = "false";
+    } else {
+      const kind = el.dataset.edit;
+      el.contentEditable = kind === "plain" || kind === "code" ? "plaintext-only" : "true";
+    }
+  }
+  if (view === "markdown") {
+    mdArea.value = serializeMarkdown();
+    mdDirty = false;
+  } else {
+    updateCounts();
+  }
+}
+
+function currentProseBlock() {
+  const node = getSelection()?.focusNode;
+  return (node?.nodeType === 1 ? node : node?.parentElement)?.closest(".ed-prose > *");
+}
+
+function trackCaret(event) {
+  const block = currentProseBlock();
+  for (const old of all(".ed-prose > .caret")) {
+    if (old !== block) {
+      old.classList.remove("caret");
+      if (event?.inputType !== "insertParagraph" && !old.textContent.trim()) old.classList.add("blank");
+    }
+  }
+  block?.classList.add("caret");
+}
+
+function markEmpty(section, kind) {
+  if (!section?.matches?.(".ed-prose")) return;
+  section.classList.toggle("blank", !section.textContent.trim());
+  for (const block of section.children) {
+    if (block.matches("p,h2,h3,div")) {
+      block.classList.toggle("blank", !block.textContent.trim() && (kind !== "insertParagraph" || block.classList.contains("blank")));
+    }
+  }
+}
+
+// ---- Local backup & persistence ----
+
+function writeLocalBackup(text, dirty) {
+  try {
+    if (!dirty) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        text,
+        baseSha: revision,
+        dirty: true,
+        updatedAt: new Date().toISOString(),
+      }));
+    }
+  } catch {}
+}
+
+function checkLocalRecovery() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved?.dirty || !saved.text || saved.text === lastSavedText) return;
+    const when = saved.updatedAt ? new Date(saved.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "earlier";
+    $("#recovery-text").textContent = "Unsaved local edits from " + when + " found in this browser.";
+    recoveryBanner.hidden = false;
+    $("#recovery-apply").onclick = () => {
+      applyMarkdownToEditor(saved.text);
+      recoveryBanner.hidden = true;
+      setStatus("Restored local edits · unsaved", "warn");
+    };
+    $("#recovery-discard").onclick = () => {
+      writeLocalBackup("", false);
+      recoveryBanner.hidden = true;
+    };
+  } catch {}
+}
+
+async function applyMarkdownToEditor(markdownText) {
+  try {
+    const res = await fetch("/blog/api/preview-blocks/" + encodeURIComponent(boot.slug), {
+      method: "POST",
+      headers: { "Content-Type": "text/markdown", "X-VW-Blog-Editor": "1" },
+      body: markdownText,
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    titleEl.textContent = data.title || "";
+    deckEl.textContent = data.summary || "";
+    dateEl.value = data.date || "";
+    tagsEl.value = (data.tags || []).join(", ");
+    isDraft = data.draft !== false;
+    story.innerHTML = data.html || "";
+    mdDirty = false;
+    updateDraftUI();
+    updateCounts();
+    setView(currentView === "markdown" ? "edit" : currentView);
+    mountPostScripts(data.scripts || []);
+  } catch {}
+}
+
+function onEdit() {
+  updateCounts();
+  const text = serializeMarkdown();
+  const dirty = text !== lastSavedText;
+  writeLocalBackup(text, dirty);
+  if (!dirty) {
+    setStatus(boot.mode === "local" ? "Saved to index.md" : "Synced with GitHub", "saved");
+    return;
+  }
+  if (boot.mode === "local") {
+    setStatus("Saving…");
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(() => saveDraft(), 450);
+  } else {
+    setStatus("Saved locally · click Save draft to sync", "warn");
+  }
+}
+
+async function saveDraft() {
+  clearTimeout(autoTimer);
+  if (writing || conflict) return false;
+  const text = serializeMarkdown();
+  if (text === lastSavedText) {
+    setStatus(boot.mode === "local" ? "Saved to index.md" : "Synced with GitHub", "saved");
+    return true;
+  }
+  if (!titleEl.textContent.trim() && currentView !== "markdown") {
+    setStatus("Add a title before saving", "error");
+    return false;
+  }
+  writing = true;
+  saveBtn.disabled = true;
+  setStatus(boot.mode === "local" ? "Saving…" : "Saving to GitHub…");
+  try {
+    const res = await fetch("/blog/api/post/" + encodeURIComponent(boot.slug), {
+      method: "PUT",
+      headers: {
+        "Content-Type": "text/markdown",
+        "If-Match": revision,
+        "X-VW-Blog-Editor": "1",
+      },
+      body: text,
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 409) {
+        conflict = true;
+        setStatus("Conflict: post changed on disk/GitHub since you opened it. Copy Markdown before reloading.", "error");
+        showDeployBanner("Conflict detected — an agent or another tab updated this post. Copy your Markdown before reloading.", "error", [
+          { label: "Copy my Markdown", onClick: () => { setView("markdown"); $("#md-copy").click(); } },
+          { label: "Reload latest", onClick: () => location.reload() },
+        ]);
+      } else {
+        setStatus(data.error || (data.errors || []).join("; ") || "Could not save", "error");
+      }
+      return false;
+    }
+    revision = data.sha || revision;
+    lastSavedText = text;
+    mdDirty = false;
+    writeLocalBackup(text, false);
+    setStatus(boot.mode === "local" ? "Saved to index.md" : "Saved to GitHub", "saved");
+    return true;
+  } catch {
+    setStatus("Save unconfirmed. Your edits are safe in this browser — retry when ready.", "error");
+    return false;
+  } finally {
+    writing = false;
+    saveBtn.disabled = false;
+  }
+}
+
+// ---- Publish / Unpublish flow ----
+
+const publishDialog = $("#publish-dialog");
+const pubErrors = $("#pub-errors");
+const pubConfirm = $("#pub-confirm");
+const unpublishBtn = $("#unpublish-btn");
+
+function showDeployBanner(text, kind = "", actions = []) {
+  deployText.textContent = text;
+  deployBanner.className = "banner" + (kind ? " " + kind : "");
+  deployActions.replaceChildren();
+  for (const act of actions) {
+    if (act.href) {
+      const a = document.createElement("a");
+      a.href = act.href;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = act.label;
+      deployActions.append(a);
+    } else {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = act.label;
+      b.onclick = act.onClick;
+      deployActions.append(b);
+    }
+  }
+  deployBanner.hidden = false;
+}
+
+async function pollDeployStatus(commitSha, targetDraft) {
+  if (boot.mode === "local" || !commitSha) return;
+  const started = Date.now();
+  const liveLink = { label: "Open live post ↗", href: boot.publishedUrl };
+  const check = async () => {
+    try {
+      const res = await fetch("/blog/api/deploy-status?sha=" + encodeURIComponent(commitSha));
+      const data = await res.json().catch(() => ({}));
+      const actions = [];
+      if (data.htmlUrl) actions.push({ label: "Build log ↗", href: data.htmlUrl });
+      if (data.status === "completed") {
+        if (data.conclusion === "success") {
+          showDeployBanner(
+            targetDraft ? "Unpublished. zahynailo.dev has been updated." : "Published! Your post is live on zahynailo.dev.",
+            "success",
+            targetDraft ? actions : [liveLink, ...actions]
+          );
+        } else {
+          showDeployBanner("Site deploy finished with status: " + (data.conclusion || "failed") + ".", "error", actions);
+        }
+        return;
+      }
+      const elapsed = Math.round((Date.now() - started) / 1000);
+      const phase = data.status === "in_progress" ? "Deploying zahynailo.dev…" : "Building site…";
+      showDeployBanner(phase + " (" + elapsed + "s)", "", actions);
+      if (elapsed < 300) setTimeout(check, 5000);
+    } catch {
+      if (Date.now() - started < 300000) setTimeout(check, 6000);
+    }
+  };
+  setTimeout(check, 4000);
+}
+
+async function submitPublish(targetDraft) {
+  pubErrors.hidden = true;
+  pubConfirm.disabled = true;
+  unpublishBtn.disabled = true;
+  const endpoint = targetDraft ? "unpublish" : "publish";
+  const source = serializeMarkdown(targetDraft);
+  try {
+    const res = await fetch("/blog/api/post/" + encodeURIComponent(boot.slug) + "/" + endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "If-Match": revision,
+        "X-VW-Blog-Editor": "1",
+      },
+      body: JSON.stringify({ source, sha: revision }),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      pubErrors.textContent = data.error || (data.errors || []).join(" · ") || "Could not update post.";
+      pubErrors.hidden = false;
+      return;
+    }
+    revision = data.sha || revision;
+    isDraft = Boolean(targetDraft);
+    lastSavedText = data.source || source;
+    mdDirty = false;
+    writeLocalBackup("", false);
+    updateDraftUI();
+    publishDialog.close();
+    if (boot.mode === "local") {
+      setStatus(isDraft ? "Moved back to drafts on disk" : "Marked published on disk", "saved");
+      showDeployBanner(
+        isDraft
+          ? "Set draft: true in services/site/posts/" + boot.slug + "/index.md."
+          : "Set draft: false in services/site/posts/" + boot.slug + "/index.md.",
+        "success",
+        [{ label: "Preview built post ↗", href: "/blog/" + encodeURIComponent(boot.slug) + "/" }]
+      );
+    } else {
+      setStatus(isDraft ? "Unpublished · deploying…" : "Published · deploying…", "saved");
+      const actions = data.workflowUrl ? [{ label: "Build log ↗", href: data.workflowUrl }] : [];
+      showDeployBanner(
+        data.deployTriggered
+          ? (isDraft ? "Unpublished in GitHub. Deploying zahynailo.dev…" : "Committed to main! Deploying zahynailo.dev (~1 min)…")
+          : "Committed to main (deploy workflow could not be dispatched automatically).",
+        data.deployTriggered ? "" : "error",
+        actions
+      );
+      if (data.deployTriggered) pollDeployStatus(data.commitSha, isDraft);
+    }
+  } catch {
+    pubErrors.textContent = "Network error while publishing. Your edits are still safe locally.";
+    pubErrors.hidden = false;
+  } finally {
+    pubConfirm.disabled = false;
+    unpublishBtn.disabled = false;
+  }
+}
+
+postBtn.addEventListener("click", () => {
+  const title = titleEl.textContent.trim();
+  const summary = deckEl.textContent.trim();
+  $("#pub-preview-title").textContent = title || "(Untitled)";
+  $("#pub-preview-summary").textContent = summary || "(Missing summary — add a one-sentence summary before posting)";
+  const problems = [];
+  if (!title) problems.push("Title is required.");
+  if (!summary) problems.push("Summary is required before publishing.");
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dateEl.value.trim())) problems.push("Date must be YYYY-MM-DD.");
+  pubErrors.textContent = problems.join(" ");
+  pubErrors.hidden = problems.length === 0;
+  pubConfirm.disabled = problems.length > 0;
+  publishDialog.showModal();
+});
+$("#pub-cancel").addEventListener("click", () => publishDialog.close());
+pubConfirm.addEventListener("click", () => submitPublish(false));
+unpublishBtn.addEventListener("click", () => submitPublish(true));
+
+// ---- Toolbar & input wiring ----
+
+for (const btn of all(".segmented button")) {
+  btn.addEventListener("click", () => setView(btn.dataset.view));
+}
+
+toolbar.addEventListener("mousedown", (e) => e.preventDefault());
+toolbar.addEventListener("click", (e) => {
+  const cmd = e.target.closest("button")?.dataset.cmd;
+  if (!cmd) return;
+  if (cmd === "h2" || cmd === "h3") {
+    if (activeEdit?.matches?.(".ed-prose")) {
+      const cur = currentProseBlock();
+      document.execCommand("formatBlock", false, cur?.matches(cmd) ? "p" : cmd);
+      onEdit();
+    }
+    return;
+  }
+  if (cmd === "code") {
+    const sel = getSelection();
+    if (sel && sel.rangeCount && !sel.isCollapsed) {
+      const text = sel.toString();
+      document.execCommand("insertHTML", false, "<code>" + text.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</code>");
+      onEdit();
+    }
+    return;
+  }
+  if (cmd === "link") {
+    const sel = getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const href = prompt("Link URL (https://… or /blog/…):");
+    if (href && /^(?:https?:\\/\\/|mailto:|\\/|#)/i.test(href.trim())) {
+      document.execCommand("createLink", false, href.trim());
+      onEdit();
+    }
+    return;
+  }
+  document.execCommand(cmd, false, null);
+  onEdit();
+});
+
+article.addEventListener("focusin", (e) => {
+  if (e.target.matches("[data-edit]")) activeEdit = e.target;
+});
+article.addEventListener("input", (e) => {
+  trackCaret(e);
+  markEmpty(e.target, e.inputType);
+  onEdit();
+});
+article.addEventListener("focusout", (e) => {
+  markEmpty(e.target);
+  if (boot.mode === "local" && !writing && serializeMarkdown() !== lastSavedText) saveDraft();
+});
+article.addEventListener("paste", (e) => {
+  e.preventDefault();
+  document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+});
+article.addEventListener("drop", (e) => e.preventDefault());
+article.addEventListener("click", (e) => {
+  if (e.target.closest("a") && currentView === "edit") e.preventDefault();
+});
+article.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("#ed-title,#ed-deck,th,td,.ed-caption,.ed-code-lang")) {
+    e.preventDefault();
+  }
+});
+dateEl.addEventListener("input", onEdit);
+tagsEl.addEventListener("input", onEdit);
+document.addEventListener("selectionchange", trackCaret);
+
+mdArea.addEventListener("input", () => {
+  mdDirty = true;
+  writeLocalBackup(mdArea.value, mdArea.value !== lastSavedText);
+  setStatus("Editing Markdown · unsaved", "warn");
+});
+$("#md-apply").addEventListener("click", () => applyMarkdownToEditor(mdArea.value));
+$("#md-copy").addEventListener("click", async () => {
+  mdArea.select();
+  try {
+    await navigator.clipboard.writeText(mdArea.value);
+    $("#md-copy-status").textContent = "Copied";
+  } catch {
+    $("#md-copy-status").textContent = document.execCommand("copy") ? "Copied" : "Press Cmd/Ctrl+C";
+  }
+});
+$("#md-download").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([mdArea.value], { type: "text/markdown" }));
+  a.download = boot.slug + "-index.md";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+});
+
+saveBtn.addEventListener("click", () => saveDraft());
+retryBtn.addEventListener("click", () => saveDraft());
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    saveDraft();
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && boot.mode === "local" && serializeMarkdown() !== lastSavedText) saveDraft();
+});
+window.addEventListener("beforeunload", (e) => {
+  if (writing || serializeMarkdown() !== lastSavedText) {
+    if (boot.mode === "local") saveDraft();
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
+
+// ---- Mount post-local interactive scripts (compare.js) ----
+async function mountPostScripts(scripts) {
+  for (const s of scripts) {
+    const clean = String(s || "").replace(/^\\.\\//, "");
+    if (!/^[a-z0-9_.-]+\\.js$/i.test(clean)) continue;
+    const url = boot.assetBase + clean + "?v=" + Date.now();
+    try {
+      await import(url);
+    } catch (err) {
+      console.warn("Could not load post script", clean, err);
+    }
+  }
+}
+
+// Initialize editing state
+for (const el of all("[data-edit]")) {
+  const kind = el.dataset.edit;
+  el.contentEditable = kind === "plain" || kind === "code" ? "plaintext-only" : "true";
+}
+dateReadEl.hidden = true;
+updateCounts();
+updateDraftUI();
+checkLocalRecovery();
+mountPostScripts(boot.scripts || []);
+`;

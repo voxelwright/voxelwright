@@ -240,7 +240,7 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
   )
 })
 
-test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with the realm Worker', async () => {
+test('cloudflare.config.ts deploys zahynailo with editor-only Worker routes and voxelwright with the realm Worker', async () => {
   const prevFeedbackStorage = process.env.FEEDBACK_STORAGE
   const prevFeedbackR2 = process.env.FEEDBACK_R2
   try {
@@ -249,9 +249,9 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
     const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
     assert.equal(personal.name, 'zahynailo')
-    assert.equal(personal.entrypoint, undefined)
-    assert.equal(personal.env, undefined)
-    assert.equal(personal.assets.runWorkerFirst, undefined)
+    assert.equal(personal.entrypoint, './zahynailo-worker.mjs')
+    assert.equal(personal.env.ASSETS.type, 'assets')
+    assert.deepEqual(personal.assets.runWorkerFirst, ['/blog/drafts', '/blog/drafts/*', '/blog/edit', '/blog/edit/*', '/blog/api/*'])
     assert.equal(personal.assets.notFoundHandling, '404-page')
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
@@ -329,8 +329,8 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
 
     const workflowSrc = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
     assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
-    assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) == 'production' && 'production' \|\| 'staging' \}\}/)
-    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+inputs\.target != 'dev'/)
+    assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) != 'dev' && 'production' \|\| 'staging' \}\}/)
+    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+\(inputs\.target \|\| 'production'\) == 'production'/)
   } finally {
     if (prevDbId === undefined) delete process.env.DEV_FEEDBACK_DB_ID
     else process.env.DEV_FEEDBACK_DB_ID = prevDbId

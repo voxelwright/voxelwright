@@ -11,6 +11,7 @@ import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 import { feedbackDbFor } from "./feedback-db.mjs";
+import { BLOG_EDITOR_ROUTES } from "./zahynailo-worker.mjs";
 
 
 function buildWorldWorker({ dev, feedbackR2 }) {
@@ -93,6 +94,7 @@ export default defineConfig(({ mode }) => {
     return buildWorldWorker({ dev: mode === "world-dev", feedbackR2 });
   }
   const negotiate = site.negotiateMarkdown;
+  const runWorkerFirst = [...BLOG_EDITOR_ROUTES, ...(negotiate ? PAGE_ROUTE_PATTERNS : [])];
   return {
     worker: {
       name: "zahynailo",
@@ -104,10 +106,12 @@ export default defineConfig(({ mode }) => {
       assets: {
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
-        // With negotiateMarkdown off, zahynailo.dev is assets-only: no Worker code runs and static assets never count against Worker requests.
-        ...(negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
+        // Public blog and front-page traffic stays 100% free static assets; only owner-only editor/draft routes
+        // (and page routes if negotiateMarkdown is enabled) invoke zahynailo-worker.mjs.
+        runWorkerFirst,
       },
-      ...(negotiate ? { entrypoint: "../site/src/worker.mjs", env: { ASSETS: bindings.assets() } } : {}),
+      entrypoint: "./zahynailo-worker.mjs",
+      env: { ASSETS: bindings.assets() },
     },
   };
 });
