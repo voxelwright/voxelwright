@@ -21,7 +21,19 @@ import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, m
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
-import { BUILD_SCHEMA, buildId as idOf, fetchCarry, readCarry, sha256 } from './carry.mjs'
+import {
+  BUILD_SCHEMA,
+  VERSION_FILE_RESERVE,
+  VERSION_MAX_FILES,
+  buildId as idOf,
+  fetchCarry,
+  isSafeReleaseId,
+  isSafeReleasePath,
+  readCarry,
+  releaseCarryIndex,
+  releaseCarryIndexPath,
+  sha256,
+} from './carry.mjs'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { AUDIO_PREFIX, DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
@@ -54,7 +66,8 @@ const placeWorld = (from, path) => {
   worldFiles.set(path, from)
 }
 const omitted = path => UNUSED(path) || (!dev && path.startsWith('races/'))
-let realmCommit = null, ownFiles = {}, buildId = '', ownMain = null, carried = { builds: [], files: new Map(), dropped: [], why: null }
+let realmCommit = null, ownFiles = {}, ownRelease = null, ownReleaseFiles = {}, buildId = '', ownMain = null, tempCarryDir = null
+let carried = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 const now = Date.now()
 if (!siteOnly) {
 for (const file of files(realm)) {
@@ -75,47 +88,6 @@ for (const file of files(realm)) {
   if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
-// The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
-const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
-realmCommit = (() => {
-  const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
-  try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
-})()
-// This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
-// and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
-ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
-buildId = idOf(realmCommit, ownFiles)
-// The page tells its build by the module script it actually loads (engine/page/build-skew.ts `ownBuild`), so name the
-// same file here: the realm page's entry script, never the first main-*.js that happens to sort first.
-ownMain = (() => {
-  for (const m of realmPage.matchAll(/<script\b[^>]*\btype="module"[^>]*>/g)) {
-    const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1]
-    const path = src ? new URL(src, 'https://page.invalid/sf/').pathname.replace(/^\/+/, '') : ''
-    if (/^assets\/main-[^/]+\.js$/.test(path) && Object.hasOwn(ownFiles, path)) return path
-  }
-  return null
-})()
-let carryDir = raw('carry') && resolve(raw('carry'))
-// assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
-for (const folder of ['dist-world', 'dist-world-dev']) {
-  if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
-}
-const carryFrom = raw('carry-from')
-if (carryFrom) {
-  carryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
-  const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
-    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
-    : {}
-  const why = await fetchCarry(carryFrom, carryDir, { current: buildId, now, headers })
-  if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
-}
-carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [], why: null }
-if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
-// A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
-for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
-  if (ownFiles[path] && ownFiles[path] !== sha) { delete b.files[path]; carried.files.delete(path); carried.dropped.push(`${path} (${b.id})`) }
-}
-if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: ${carried.dropped.length} earlier chunk(s) were missing or changed and are not carried: ${carried.dropped.slice(0, 5).join(', ')}`)
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
 const manifest = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'utf8'))
@@ -128,6 +100,72 @@ for (const file of ['index.html', 'transfer.mjs']) {
 for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
 }
+// The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
+const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
+realmCommit = (() => {
+  const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
+  try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
+})()
+// This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
+// and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
+ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
+buildId = idOf(realmCommit, ownFiles)
+// This build's pinned release and its served files under releases/<pin>/ (#2264), hashed once for carry.json.
+ownRelease = (() => {
+  const entry = worldFiles.get('current.json')
+  if (!entry) return null
+  try {
+    const rawPointer = typeof entry === 'object' ? entry.text : readFileSync(entry, 'utf8')
+    const id = JSON.parse(rawPointer)?.release
+    return isSafeReleaseId(id) ? id : null
+  } catch { return null }
+})()
+if (ownRelease) {
+  const prefix = `releases/${ownRelease}/`
+  const entries = []
+  for (const path of [...worldFiles.keys()].sort()) {
+    if (!path.startsWith(prefix)) continue
+    const relPath = path.slice(prefix.length)
+    if (!isSafeReleasePath(relPath)) continue
+    const src = worldFiles.get(path)
+    entries.push([relPath, sha256(typeof src === 'object' ? src.text : readFileSync(src))])
+  }
+  if (entries.length) ownReleaseFiles = Object.fromEntries(entries)
+  else ownRelease = null
+}
+// The page tells its build by the module script it actually loads (engine/page/build-skew.ts `ownBuild`), so name the
+// same file here: the realm page's entry script, never the first main-*.js that happens to sort first.
+ownMain = (() => {
+  for (const m of realmPage.matchAll(/<script\b[^>]*\btype="module"[^>]*>/g)) {
+    const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1]
+    const path = src ? new URL(src, 'https://page.invalid/sf/').pathname.replace(/^\/+/, '') : ''
+    if (/^assets\/main-[^/]+\.js$/.test(path) && Object.hasOwn(ownFiles, path)) return path
+  }
+  return null
+})()
+const ownTotalFiles = worldFiles.size + 5 + (ownRelease ? 1 : 0)
+const versionHeadroom = Math.max(0, VERSION_MAX_FILES - VERSION_FILE_RESERVE - ownTotalFiles)
+let carryDir = raw('carry') && resolve(raw('carry'))
+// assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
+for (const folder of ['dist-world', 'dist-world-dev']) {
+  if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
+}
+const carryFrom = raw('carry-from')
+if (carryFrom) {
+  carryDir = tempCarryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
+  const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+    : {}
+  const why = await fetchCarry(carryFrom, carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom, headers })
+  if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
+}
+carried = carryDir ? readCarry(carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom }) : { builds: [], releases: [], files: new Map(), dropped: [], why: null }
+if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
+// A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
+for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
+  if (ownFiles[path] && ownFiles[path] !== sha) { delete b.files[path]; carried.files.delete(path); carried.dropped.push(`${path} (${b.id})`) }
+}
+if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: ${carried.dropped.length} earlier file(s) were missing or changed and are not carried: ${carried.dropped.slice(0, 5).join(', ')}`)
 }
 
 const siteFiles = new Map()
@@ -245,7 +283,7 @@ function assemble(folder, entries, headers, world) {
   }
 
   if (world) {
-    // Earlier builds' chunks (#1732): beside the new ones, never in `entries`, so no old shell enters the precache.
+    // Earlier builds' chunks (#1732) and releases (#2264): beside the new ones, never in `entries`, so no old shell enters the precache.
     let carriedCount = 0
     for (const [path, from] of carried.files) {
       if (entries.has(path)) continue
@@ -253,9 +291,31 @@ function assemble(folder, entries, headers, world) {
       cloneOrCopy(from, join(out, path))
       carriedCount++
     }
+    const releases = []
+    if (ownRelease) {
+      const indexPath = releaseCarryIndexPath(ownRelease)
+      const indexText = releaseCarryIndex(ownRelease, ownReleaseFiles)
+      mkdirSync(dirname(join(out, indexPath)), { recursive: true })
+      writeFileSync(join(out, indexPath), indexText)
+      releases.push({ id: ownRelease, live: new Date(now).toISOString(), index: indexPath, sha256: sha256(indexText), files: Object.keys(ownReleaseFiles).length })
+    }
+    for (const r of carried.releases) {
+      mkdirSync(dirname(join(out, r.index)), { recursive: true })
+      writeFileSync(join(out, r.index), r.indexText)
+      const { indexText: _, ...meta } = r
+      releases.push(meta)
+    }
     const builds = [{ id: buildId, commit: realmCommit ?? '', live: new Date(now).toISOString(), files: ownFiles }, ...carried.builds]
-    writeFileSync(join(out, 'build.json'), JSON.stringify({ version: BUILD_SCHEMA, id: buildId, commit: realmCommit ?? '', main: ownMain, builds }) + '\n')
-    console.log(`deploy/${folder}: build ${buildId}, carrying ${carriedCount} chunk(s) of ${carried.builds.length} earlier build(s)`)
+    writeFileSync(join(out, 'build.json'), JSON.stringify({
+      version: BUILD_SCHEMA,
+      id: buildId,
+      commit: realmCommit ?? '',
+      main: ownMain,
+      ...(ownRelease ? { release: ownRelease } : {}),
+      builds,
+      ...(releases.length ? { releases } : {}),
+    }) + '\n')
+    console.log(`deploy/${folder}: build ${buildId}, carrying ${carriedCount} file(s) (${carried.builds.length} earlier build(s), ${carried.releases.length} earlier release(s))`)
     page('404.html', NOT_FOUND)
     const audioRules = ['auth/', 'staging/', 'mcp'].map((path) => `Disallow: ${AUDIO_PREFIX}/${path}`).join('\n')
     writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\n${audioRules}\n`)
@@ -357,5 +417,9 @@ function assemble(folder, entries, headers, world) {
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')
 }
 
-if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
-if (!siteOnly) assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
+try {
+  if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
+  if (!siteOnly) assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
+} finally {
+  if (tempCarryDir) rmSync(tempCarryDir, { recursive: true, force: true })
+}
