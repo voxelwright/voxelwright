@@ -728,23 +728,6 @@ fn vehicleDamageGlassBulletHole(
 }
 `
 
-/** Frozen physical & AA tuning constants mirroring `vehicleDamageGlassBulletHole` inside `VEHICLE_DAMAGE_WGSL` (#2266). */
-export const VEHICLE_GLASS_BULLET_HOLE_SPEC = Object.freeze({
-  coreInnerFine: 0.36,
-  coreOuterFine: 0.58,
-  baseRimOuterFine: 1.35,
-  perHitRimGrowthFine: 0.18,
-  baseWebReachFine: 6.5,
-  maxWebReachFine: 20.0,
-  spokeFreq: 12.0,
-  ringFreq: 1.15,
-  // Real-photo laminated safety-glass bullet impact contrast floor:
-  // dark entry bore (~0.01-0.03 linear) ringed by bright pulverized white PVB collar (~0.45-0.85)
-  // over solar-tinted glass (~0.05-0.16) yields Michelson contrast >= 0.60 across bore vs collar.
-  minHoleCollarMichelsonContrast: 0.60,
-  minCollarToGlassContrastRatio: 2.2,
-})
-
 /** Frozen physical & AA tuning constants mirroring `vehicleDamageGlassCrack` inside `VEHICLE_DAMAGE_WGSL` (#2186). */
 export const VEHICLE_GLASS_CRACK_SPEC = Object.freeze({
   crackNoopEps: 0.001,

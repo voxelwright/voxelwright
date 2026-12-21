@@ -720,6 +720,8 @@ export interface VehicleWorldPose {
   readonly originMode?: 'bottom-center' | 'center'
   /** Suppresses particle bursts when `prefers-reduced-motion: reduce` is active. */
   readonly reducedMotion?: boolean
+  /** Vehicle forward axis in body-local space (`0: +X, 1: -X, 2: +Z, 3: -Z`, default `0`): the same basis the bullet hit test uses. */
+  readonly front?: 0 | 1 | 2 | 3
 }
 
 export interface GlassShatterAudioTarget {
@@ -819,7 +821,8 @@ export function paneLocalCenterCells(
 /** Transforms a local sculpted glass pane centroid into f64 world-space 10 cm cells. */
 export function paneWorldCenterCells(paneId: number, pose: VehicleWorldPose): [number, number, number] {
   const [len, height, width] = resolveCarSizeCells(pose.size, pose.manifest)
-  const local = paneLocalCenterCells(paneId, [len, height, width], pose.manifest, pose.paneGeometry)
+  // Authored panes are `+x` forward: turn them onto the body's own front first, as `rayHitVehicleGlass` does.
+  const local = forwardToBodyMeters(paneLocalCenterCells(paneId, [len, height, width], pose.manifest, pose.paneGeometry), ((pose.front ?? 0) & 3) as 0 | 1 | 2 | 3)
   const yOffset = pose.originMode === 'center' ? -height * 0.5 : 0
   const shifted: Vec3 = [local[0], local[1] + yOffset, local[2]]
   const worldOff = rotateByQuat(shifted, pose.rot)
@@ -1106,8 +1109,6 @@ export function syncCockpitWindshieldDamage(
 // ── Bullet-on-Vehicle Glass Hit Detection & Laminated/Tempered Resolution ────
 
 export interface VehicleBulletGlassCarInput extends VehicleWorldPose {
-  /** Vehicle forward axis in body-local space (`0: +X, 1: -X, 2: +Z, 3: -Z`, default `0`). */
-  readonly front?: 0 | 1 | 2 | 3
   /** Existing 4-bit shattered glass zone bitmask (`0..0xf`). */
   readonly shatteredGlass?: number
   /** 6-bit authoritative detached panel bitmask (`0..0x3f`). */

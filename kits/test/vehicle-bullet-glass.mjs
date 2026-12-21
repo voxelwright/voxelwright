@@ -474,6 +474,23 @@ ok('pane glass types resolved from sculpted package roles and geometric forward-
   ok('parked-car rounds keep the shot ray through the wake; each round lands on glass or body once')
 }
 
+// ── 2c. A shattered pane's shard burst comes from the pane the round hit, on any front axis (#2266) ──
+{
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const reversed = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 1, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: paneGeom, originMode: 'bottom-center' }
+  const y = 1.17 * cpm
+  // front=1: the car faces -X, so its rear window sits at +X; shoot it from behind (+X, travelling -X).
+  const hit = glassDmg.rayHitVehicleGlass(reversed, [23.5, y, 0], [300, y, 0], [-1, 0, 0], [1, 0, 0])
+  assert.equal(hit?.paneId, SCULPTED_PANE_ID.BACKLIGHT, `front=1 rear shot reports Backlight (got ${hit?.paneName ?? 'null'})`)
+  const bursts = []
+  const res = glassDmg.applyVehicleBulletGlassHit(reversed, new VehicleDeformation().ensureVehicle(1, 1), hit, 0, {
+    crumbs: { burst(at) { bursts.push([...at]) } },
+  })
+  const burstAt = res.emitResult?.origins?.[0]
+  assert.ok(burstAt && burstAt[0] > 0 && Math.abs(burstAt[0] - hit.hitWorld[0]) < 6, `front=1 Backlight burst sits at the rear (+X) beside the hit (hit x=${hit.hitWorld[0].toFixed(2)}, burst x=${burstAt?.[0]?.toFixed(2)})`)
+  ok('shard bursts use the same front-axis basis as the hit test')
+}
+
 // ── 3. WGSL bullet-hole & metal bare-ring hygiene + CPU-mirror contrast ──────
 {
   const holeBody = extractFnBody(VEHICLE_DAMAGE_WGSL, 'vehicleDamageGlassBulletHole')
