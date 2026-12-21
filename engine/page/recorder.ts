@@ -617,7 +617,7 @@ export interface RecorderDeps {
   /** Optional probe for the live release SHA when a release tile returns 404 (defaults to `/current.json`, #2264). */
   liveRelease?: () => Promise<string | null>
   /** `targetFps`: frames a second the pacer aims at (absent or 0: every refresh, judged against 60). */
-  perf: () => { frameMs: number; gpuMs: number; totalGpuMs?: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
+  perf: () => { frameMs: number; gpuMs: number; totalGpuMs?: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Simulation seconds dropped by the world_dt cap during this frame, when supplied (#2268). */ droppedSeconds?: number; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   /** The dynamic resolution governor's state (res-governor.ts), read when `low_frame_rate` fires and in reports. */
   governor?: () => GovernorFacts | null
@@ -1709,7 +1709,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         noteWasmGrowth(wasmBytesWas, bytes, now)
         wasmBytesWas = bytes
       }
-      timingProbe.sampleFrame(gapMs, now, p, rawPerf)
+      timingProbe.sampleFrame(gapMs, now, p, rawPerf, dt)
 
       hotNum[4] = now
       vehicleProbe.trackRideTransition()

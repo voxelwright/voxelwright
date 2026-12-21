@@ -1,7 +1,7 @@
 // Frame timing, stall suppression holds, and low-frame-rate probe (#1686).
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
-import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
+import { r1, r2, r3, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
 import { blameWindow, culpritName, firstUsesIn, STEER_DETAIL_MS, type FrameSample, type FrameTimeline, type StallCulprit } from '../stall-blame.ts'
 
 /** How far before a stall's gap a first use still counts, ms. */
@@ -113,6 +113,7 @@ export interface TimingProbe extends RecorderProbe {
     now: number,
     p: ReturnType<RecorderDeps['perf']>,
     rawPerf?: TimingSample,
+    stepDt?: number,
   ): void
   pauseChanged(paused: boolean, at: number): void
   suppressHidden(untilMs: number, hidden: boolean): void
@@ -235,6 +236,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     p: ReturnType<RecorderDeps['perf']>,
     rawPerf?: TimingSample,
     frameGapMs = stallMs,
+    stepDt?: number,
   ) => {
     stalls++
     const measured = rawPerf?.timeline?.read(endMs - stallMs, endMs)
@@ -325,6 +327,9 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     // Pass 0 when allowed and Infinity when suppressed so recorder.ts enforces timingProbe's single rAF-clock decision
     // instead of mixing callback-time `performance.now()` against rAF `endMs` (#1658/#1924).
     const cooldownMs = allow ? 0 : Infinity
+    const frameDropped = typeof stepDt === 'number' && Number.isFinite(stepDt) && stepDt >= 0 ? Math.max(0, stallMs / 1000 - stepDt) : 0
+    const perfDropped = typeof p.droppedSeconds === 'number' && Number.isFinite(p.droppedSeconds) && p.droppedSeconds > 0 ? p.droppedSeconds : 0
+    const droppedSeconds = Math.max(perfDropped, frameDropped)
     const pushed = opts.pushAnomaly(
       'frame_stall',
       'medium',
@@ -334,6 +339,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         behindLoader,
         gpuIntervalMs,
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+        ...(droppedSeconds > 0 ? { dropped_seconds: r3(droppedSeconds) } : {}),
         culprit,
         ...(queueWaitMs !== undefined && queue ? { queueWaitMs, gpuInFlight: queue.depth } : {}),
         ...(outsideFrameMs !== undefined ? { outsideFrameMs: r1(outsideFrameMs) } : {}),
@@ -362,10 +368,10 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
 
   const measureActive = (
     ms: number, end: number, frameGapMs: number,
-    p: ReturnType<RecorderDeps['perf']>, rawPerf?: TimingSample,
+    p: ReturnType<RecorderDeps['perf']>, rawPerf?: TimingSample, stepDt?: number,
   ) => {
     if (ms > worstGapMs) worstGapMs = ms
-    if (ms > STALL_MS && end - opts.startedMs > 3000) recordFrameStall(ms, end, p, rawPerf, frameGapMs)
+    if (ms > STALL_MS && end - opts.startedMs > 3000) recordFrameStall(ms, end, p, rawPerf, frameGapMs, stepDt)
   }
 
   const judgeFrameRate = (p: ReturnType<RecorderDeps['perf']>) => {
@@ -452,7 +458,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       return coldDrawTracks.map((tr) => ({ ...tr.gap }))
     },
 
-    sampleFrame(gapMs, now, p, rawPerf) {
+    sampleFrame(gapMs, now, p, rawPerf, stepDt) {
       frames++
       gpuIntervalMs = rawPerf?.queue?.gpuIntervalMs ?? null
       const paused = p.paused || p.mapOpen
@@ -479,7 +485,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
           if (!skip && !wasPaused && edge.at > from) {
             const sliceMs = edge.at - from
             if (sliceMs > activeMaxMs) activeMaxMs = sliceMs
-            measureActive(sliceMs, edge.at, gapMs, p, rawPerf)
+            measureActive(sliceMs, edge.at, gapMs, p, rawPerf, stepDt)
           }
           wasPaused = edge.paused
           from = Math.max(from, edge.at)
@@ -487,13 +493,13 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         if (!skip && !wasPaused && now > from) {
           const sliceMs = now - from
           if (sliceMs > activeMaxMs) activeMaxMs = sliceMs
-          measureActive(sliceMs, now, gapMs, p, rawPerf)
+          measureActive(sliceMs, now, gapMs, p, rawPerf, stepDt)
         }
         if (pendingColdDraws > 0 && activeMaxMs > 0) observeColdDrawGap(activeMaxMs, now)
         return // Partial frames do not belong in the frame-rate distribution.
       }
       if (skip || paused) return
-      measureActive(gapMs, now, gapMs, p, rawPerf)
+      measureActive(gapMs, now, gapMs, p, rawPerf, stepDt)
       if (pendingColdDraws > 0 && gapMs > 0) observeColdDrawGap(gapMs, now)
       gapRing[gapHead] = gapMs
       gapHead = gapHead + 1 === GAPS_MAX ? 0 : gapHead + 1

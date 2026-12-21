@@ -1265,3 +1265,36 @@ test('release_gone probe cools down after same-pin or failed answers and detects
   assert.equal(recovered.detail.liveRelease, relB)
   recErr.dispose()
 })
+
+test('frame_stall records dropped_seconds when world_dt is capped (#2268)', () => {
+  let perfDropped
+  const env = makeDeps()
+  const basePerf = env.deps.perf
+  env.deps.perf = () => ({ ...basePerf(), ...(perfDropped !== undefined ? { droppedSeconds: perfDropped } : {}) })
+  const rec = createRecorder(env.deps)
+
+  // 1. Frame clock capped dt at 0.1 s across a 250 ms stall -> 0.15 s dropped.
+  let now = 10_000
+  rec.frame(0.1, 250, now)
+  let stalls = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(stalls.length, 1)
+  assert.equal(stalls[0].detail.dropped_seconds, 0.15, '0.1 s frame cap over 250 ms stall drops 0.15 s')
+
+  // 2. Tighter core world_dt cap (e.g. STEPS=3 / 0.025 s past MANY=48 awake) supplied via perf().droppedSeconds.
+  perfDropped = 0.225
+  now += 2500
+  rec.frame(0.1, 250, now)
+  stalls = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(stalls.length, 2)
+  assert.equal(stalls[1].detail.dropped_seconds, 0.225, 'tighter core cap droppedSeconds is preserved')
+
+  // 3. Uncapped step (dt == gap / 1000, no perf droppedSeconds) omits dropped_seconds.
+  perfDropped = undefined
+  now += 2500
+  rec.frame(0.2, 200, now)
+  stalls = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(stalls.length, 3)
+  assert.equal(stalls[2].detail.dropped_seconds, undefined, 'uncapped stall omits dropped_seconds')
+
+  rec.dispose()
+})

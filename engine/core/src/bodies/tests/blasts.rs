@@ -1589,3 +1589,157 @@ fn tower_slab_is_transient_even_if_it_crosses_a_stocked_room() {
     b.ground.clear_edit(1);
     assert_eq!(b.ground.region(at, [1; 3]).cells[0], stock);
 }
+
+fn body_has_support_under(bodies: &mut Bodies, idx: usize) -> bool {
+    let origin = bodies.origin;
+    let b = &bodies.list[idx];
+    let r = b.aabb();
+    // Check world cells beneath any collision point of the body.
+    for &p_local in &b.points {
+        let p = add(b.pos, turn(b.rot, p_local));
+        for dy in [0.75f32, 1.25] {
+            let c = origin.cell([p[0], p[1] - dy, p[2]]);
+            if bodies.ground.stops(c[0], c[1], c[2]) {
+                return true;
+            }
+        }
+    }
+    // Check any other body beneath or propping this body.
+    let below = Aabb::new(
+        [r.min[0] - 0.75, r.min[1] - 1.25, r.min[2] - 0.75],
+        [r.max[0] + 0.75, r.max[1] + 0.25, r.max[2] + 0.75],
+    );
+    let my_id = bodies.list[idx].id;
+    let my_pos_y = bodies.list[idx].pos[1];
+    bodies.list.iter().any(|other| {
+        other.id != my_id
+            && below.intersects(&other.aabb())
+            && other.aabb().min[1] < my_pos_y + 0.5
+    })
+}
+
+#[test]
+fn six_blasts_on_four_storey_block_leave_no_hanging_debris() {
+    let g = city::ground(X, Z);
+    let mut bodies = Bodies::new();
+    // 4-storey hollow masonry block (floors every 35 cells = 3.5 m, 140 cells = 14 m tall).
+    let low = [X - 40, g + 1, Z - 40];
+    let size = [80, 140, 80];
+    cleave_building(&mut bodies, low, size);
+
+    // Six blasts within 10 s of sim time across the walls and base of the 4-storey block.
+    let blasts: [[i32; 3]; 6] = [
+        [X - 38, g + 18, Z - 20],
+        [X - 10, g + 18, Z - 38],
+        [X + 20, g + 22, Z - 38],
+        [X + 38, g + 50, Z - 10],
+        [X - 30, g + 12, Z - 30],
+        [X + 10, g + 14, Z + 38],
+    ];
+
+    let dt = 1.0 / 60.0;
+    let mut hung_secs: Map<u32, f32> = Map::default();
+    let mut worst_hung: (f32, u32, [f64; 3], V) = (0.0, 0, [0.0; 3], [0.0; 3]);
+    let mut peak_bodies = 0usize;
+
+    let mut step_and_check = |bodies: &mut Bodies, steps: usize| {
+        for tick in 0..steps {
+            bodies.out.clear();
+            bodies.advance(dt);
+            peak_bodies = peak_bodies.max(bodies.list.len());
+            if tick % 6 == 0 {
+                let unsup = bodies.asleep_unsupported();
+                assert_eq!(
+                    unsup, 0,
+                    "unsupported sleeper during barrage (at={:?})",
+                    bodies.unsupported_at
+                );
+            }
+            // Track awake non-living bodies with |vel| < 0.5 cells/s and nothing under them.
+            let live_ids: Vec<u32> = bodies.list.iter().map(|b| b.id).collect();
+            hung_secs.retain(|id, _| live_ids.contains(id));
+            for i in 0..bodies.list.len() {
+                let (id, awake_debris, speed_sq, vel, pos) = {
+                    let b = &bodies.list[i];
+                    (b.id, !b.asleep && b.live.is_none(), dot(b.vel, b.vel), b.vel, bodies.place_of(b))
+                };
+                if awake_debris && speed_sq < 0.25 && !body_has_support_under(bodies, i) {
+                    let entry = hung_secs.entry(id).or_insert(0.0);
+                    *entry += dt;
+                    if *entry > worst_hung.0 {
+                        worst_hung = (*entry, id, pos, vel);
+                    }
+                } else {
+                    hung_secs.remove(&id);
+                }
+            }
+        }
+    };
+
+    // Drop six blasts 1.5 s apart (total 9.0 s < 10 s of sim time).
+    for &at in &blasts {
+        bodies.blast(at, 16, None, true);
+        step_and_check(&mut bodies, 90);
+    }
+    // Step 10 s more with advance(1/60).
+    step_and_check(&mut bodies, 600);
+
+    assert!(peak_bodies >= 40, "barrage should spawn >= 40 live bodies (peak={peak_bodies})");
+    assert_eq!(
+        bodies.asleep_unsupported(),
+        0,
+        "no sleeper may remain unsupported (at={:?})",
+        bodies.unsupported_at
+    );
+    assert!(
+        worst_hung.0 <= 2.0,
+        "awake non-living body {} hung with |vel|<0.5 and nothing under it for {:.2} s (pos={:?}, vel={:?})",
+        worst_hung.1,
+        worst_hung.0,
+        worst_hung.2,
+        worst_hung.3,
+    );
+    assert_eq!(bodies.dropped_seconds, 0.0, "uncapped 60 Hz advance drops zero time");
+}
+
+#[test]
+fn capped_advance_records_dropped_seconds() {
+    let g = city::ground(X, Z);
+    let mut bodies = Bodies::new();
+
+    // 1. Uncapped step and invalid/zero inputs drop 0 s.
+    bodies.advance(1.0 / 60.0);
+    assert_eq!(bodies.last_dropped_dt, 0.0);
+    assert_eq!(bodies.dropped_seconds, 0.0);
+    bodies.advance(0.0);
+    bodies.advance(-0.2);
+    bodies.advance(f32::NAN);
+    assert_eq!(bodies.last_dropped_dt, 0.0);
+    assert_eq!(bodies.dropped_seconds, 0.0);
+
+    // 2. Stall past the 0.1 s world_dt cap drops `dt - 0.1` seconds.
+    bodies.advance(0.25);
+    assert!((bodies.last_dt - 0.1).abs() < 1e-6, "world_dt capped at 0.1 s");
+    assert!((bodies.last_dropped_dt - 0.15).abs() < 1e-6, "dropped 0.15 s, got {}", bodies.last_dropped_dt);
+    assert!((bodies.dropped_seconds - 0.15).abs() < 1e-6);
+
+    // 3. Past MANY (48) awake bodies, world_dt caps at STEP * STEPS = 0.025 s and records the dropped remainder.
+    let size = [4, 4, 4];
+    for i in 0..=MANY {
+        let bx = X + (i as i32 % 10) * 12;
+        let bz = Z + (i as i32 / 10) * 12;
+        let b = Body::new(i as u32 + 1, block(size, kind(WOOD, OWN)), size, [bx, g + 80, bz]).seat(bodies.origin);
+        bodies.list.push(b);
+    }
+    bodies.next = MANY as u32 + 2;
+    bodies.advance(0.08);
+    let expected_world = STEP * STEPS;
+    let expected_drop = 0.08 - expected_world;
+    assert!((bodies.last_dt - expected_world).abs() < 1e-6, "busy world_dt capped at {expected_world}, got {}", bodies.last_dt);
+    assert!((bodies.last_dropped_dt - expected_drop).abs() < 1e-6, "dropped {expected_drop}, got {}", bodies.last_dropped_dt);
+    assert!(
+        (bodies.dropped_seconds - (0.15 + f64::from(expected_drop))).abs() < 1e-5,
+        "cumulative dropped_seconds must sum both caps, got {}",
+        bodies.dropped_seconds
+    );
+}
