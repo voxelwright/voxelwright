@@ -997,7 +997,7 @@ struct GlassProbeV {
   return vehiclePbrGlassShade(
     inV, m, surf, litEnvState, 0.01, envF,
     vec3f(0.0), vec3f(0.0), lac * envF, lac * 0.04,
-    bulbs, vec4f(0.0), lampDmg,
+    bulbs, VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0), VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0)), lampDmg,
   );
 }
 `
