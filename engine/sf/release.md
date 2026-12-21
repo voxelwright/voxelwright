@@ -125,14 +125,20 @@ $PY engine/bay/compact_store.py MANIFEST DESTINATION [--object PATH]
 
 The store shares zstd geometry bases and `SFPT` rows across releases. Every hash still describes the decoded bytes, so the public files are the ordinary static format.
 
-### Marconi Polygon
+### Street assets on desktop and phone
 
-The roster key is `polygon`. Its record pairs the original VLOD1 and high-detail GLB with desktop and phone HSK1 meshes built from the sculpt's traffic geometry. Until the default street and workbench renderers consume VLOD1, they use those HSK1 meshes, the existing Marconi Polygon wheel pack and the new 10 cm core. The GLB loader can select the hero separately with `?sculptedCar=polygon`. Keep its digest in the registered manifest aligned with the release. Use the combined record for Podium and Valet so they use the same fallback as the street.
+When a car ships both formats, desktop loads the five GLBs together. Phones use only the L1–L4 `_base.vlod` and skip every GLB, including the L0 hero. Desktop also uses the base when the four lower-detail GLBs are incomplete or absent, then streams the hero on approach. Both paths that use the base require `vlodStreetReady` for automatic street activation. Verify the pinned pack with `decodeSculptedVlod` and check the rig, glass, lamp roles and repaintable vertices at each level before enabling it.
 
-For a visual check, run `node engine/test/valet-drive.mjs --only polygon` on the built release and pass a pictures directory to `engine/test/podium-visit.mjs`. Both use GPU readback for headless screenshots. Check that the rims are present in the Valet previews as well as the glass and lit front strip.
+Run `node engine/test/valet-drive.mjs --dist <build> --only jager_t_pose,suv --shots <private-directory>` on the GPU queue. Repeat with `--phone` and check that the only sculpted car requests are for base packs.
 
-### Kensho Pious
+### Steiner 990 Turbo, Marconi Polygon and Kensho Pious
 
-The game and save key is `pious`. Ship the base and hero files with `pious_traffic.glb`, `pious_L2.glb`, `pious_L3.glb` and `pious_L4.glb` in the same package directory. The desktop street loads the five GLBs together when it requests the model. It verifies each hash from the realm. Phones retain the phone pack. The packed base is also in the release for VLOD1 consumers.
+Ship the complete packages for `steiner`, `polygon` and `pious`. Keep the hero digests in the registered manifests aligned with the release. Polygon's packed tiers now carry the Inox paint flags and use the four-door rig. Its headlamps and front strip light independently of the body paint. Pious uses the 28-slot rig with rear doors at 26 and 27. Both keep their existing save keys.
 
-Run `node engine/test/valet-drive.mjs --dist <build> --only pious --shots <private-directory>` on the GPU queue. It checks the hero URL and all five triangle counts, summons the car, drives it and switches to the driver's seat. Repeat with `--phone` for the fallback.
+Run `node engine/test/valet-drive.mjs --dist <build> --only steiner,polygon,pious --shots <private-directory>` on the GPU queue and repeat with `--phone`. The desktop check verifies the hero URL and all five triangle counts. Inspect the paint, wheels, glass and lamps in both sets of captures.
+
+### City Bus and Cable Car
+
+Keep the original route body and leave the top-level motor absent for `bus` and `cable-car`. The fitted player vehicle belongs in `drive`. Valet and Car Podium use that body with the same `sculpted` assets as the route. The cable car's wheelsets roll but their steering limits stay at zero, including in the packed tiers.
+
+Both vehicles keep their livery when a player chooses a colour. Run `node engine/test/valet-portraits.mjs --ids bus,cable-car` to check all five swatches for the bus's silver panels and red ribbon, the cable car's maroon and cream panels, dark glass and lit lamps.

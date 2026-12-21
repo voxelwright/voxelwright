@@ -16,6 +16,7 @@
 //             cells; what is in the way is left, and what then has nothing under it falls by the world's rule.
 import { rows, type Edit } from './edits.ts'
 import type { View } from './march.ts'
+import { BLAST_LATENCY_EVENT, r1 } from './recorder/shared.ts'
 import type { Mode, Target } from './wand.ts'
 
 export type Deed =
@@ -120,8 +121,107 @@ export interface Caster {
   readonly last: { spell: string; cells: number; rows: number; edits: number } | null
 }
 
+export interface FireballTiming {
+  /** `performance.now()` when `cast()` accepted the fireball deed. */
+  castAt: number
+  /** `performance.now()` when the fireball reached its target and invoked `does.strike()`. */
+  impactAt: number
+  /** Wall ms from cast to impact (`impactAt - castAt`). */
+  fireballFlightMs: number
+}
+
+let activeFireballImpact: FireballTiming | null = null
+/** Consumes the in-flight fireball timing stamped for the current synchronous `does.strike()` call, if any. */
+export function takeFireballImpact(): FireballTiming | null {
+  const out = activeFireballImpact
+  activeFireballImpact = null
+  return out
+}
+
+export interface PendingBlastLatency {
+  impactAt: number
+  fireballFlightMs: number | null
+  blastAt: number | null
+  impactToBlastMs: number | null
+  firstBodyAt: number | null
+  age: number
+}
+
+/** Tracks cast -> impact -> blast -> first loose body latency and emits `BLAST_LATENCY_EVENT` to the recorder (#2268). */
+export function createBlastLatencyTracker(
+  getAge: () => number,
+  emit: (kind: string, data: Record<string, unknown>) => void,
+) {
+  const pendingImpact: PendingBlastLatency[] = []
+  const awaitingBody: PendingBlastLatency[] = []
+  const record = (entry: PendingBlastLatency, blastToFirstBodyMs: number | null): void => {
+    emit(BLAST_LATENCY_EVENT, {
+      fireballFlightMs: entry.fireballFlightMs === null ? null : r1(entry.fireballFlightMs),
+      impactToBlastMs: r1(entry.impactToBlastMs ?? 0),
+      blastToFirstBodyMs: blastToFirstBodyMs === null ? null : r1(blastToFirstBodyMs),
+    })
+  }
+  return {
+    begin(queueNow = false): PendingBlastLatency {
+      const fb = takeFireballImpact()
+      const entry: PendingBlastLatency = {
+        impactAt: fb ? fb.impactAt : performance.now(),
+        fireballFlightMs: fb ? fb.fireballFlightMs : null,
+        blastAt: null,
+        impactToBlastMs: null,
+        firstBodyAt: null,
+        age: getAge(),
+      }
+      if (queueNow) pendingImpact.push(entry)
+      return entry
+    },
+    enqueue(entry: PendingBlastLatency): void { pendingImpact.push(entry) },
+    drop(entry: PendingBlastLatency): void {
+      const idx = pendingImpact.indexOf(entry)
+      if (idx >= 0) pendingImpact.splice(idx, 1)
+    },
+    onPresentImpact(at: number, direct?: PendingBlastLatency): void {
+      let entry = direct
+      if (entry) this.drop(entry)
+      else entry = pendingImpact.shift()
+      if (!entry || entry.age !== getAge()) return
+      entry.blastAt = at
+      entry.impactToBlastMs = Math.max(0, at - entry.impactAt)
+      if (entry.firstBodyAt !== null) {
+        record(entry, Math.max(0, entry.firstBodyAt - at))
+        return
+      }
+      if (awaitingBody.length >= 16) {
+        const stale = awaitingBody.shift()!
+        if (stale.age === getAge()) record(stale, null)
+      }
+      awaitingBody.push(entry)
+    },
+    onFirstBodyBorn(at: number): void {
+      const age = getAge()
+      while (awaitingBody.length > 0) {
+        const entry = awaitingBody.shift()!
+        if (entry.age !== age) continue
+        record(entry, Math.max(0, at - (entry.blastAt ?? at)))
+        return
+      }
+      const pending = pendingImpact.find((e) => e.age === age && e.firstBodyAt === null)
+      if (pending) pending.firstBodyAt = at
+    },
+    flushUnborn(): void {
+      const age = getAge()
+      while (awaitingBody.length > 0) {
+        const entry = awaitingBody.shift()!
+        if (entry.age !== age) continue
+        record(entry, null)
+      }
+    },
+    clear(): void { pendingImpact.length = 0; awaitingBody.length = 0 },
+  }
+}
+
 export function caster(does: Does): Caster {
-  const flights: { from: number[]; to: [number, number, number]; t: number; span: number; radius: number }[] = []
+  const flights: { from: number[]; to: [number, number, number]; t: number; span: number; radius: number; castAt: number }[] = []
   let last: Caster['last'] = null
   /** The cells a change is done to, with their kinds. */
   const cellsOf = (target: Target) => {
@@ -169,7 +269,7 @@ export function caster(does: Does): Caster {
           // From the caster's hand: a little ahead of the eye, low and to the right.
           const from = view.eye.map((e, a) => e + view.forward[a] * 16 + view.right[a] * 5 - view.up[a] * 4)
           const far = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
-          flights.push({ from, to, t: 0, span: Math.max(0.16, far / 420), radius: deed.radius })
+          flights.push({ from, to, t: 0, span: Math.max(0.16, far / 420), radius: deed.radius, castAt: performance.now() })
           last = { spell: spell.name, cells: 0, rows: 0, edits: 0 }
           continue
         }
@@ -218,7 +318,13 @@ export function caster(does: Does): Caster {
         if (k < 1) continue
         flights.splice(i, 1)
         const at = f.to.map(Math.round) as [number, number, number]
-        does.strike(at, f.radius, true)
+        const impactAt = performance.now()
+        activeFireballImpact = { castAt: f.castAt, impactAt, fireballFlightMs: Math.max(0, impactAt - f.castAt) }
+        try {
+          does.strike(at, f.radius, true)
+        } finally {
+          activeFireballImpact = null
+        }
         does.light(at, Math.min(8, Math.round(f.radius * 0.6)))
       }
     },

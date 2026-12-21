@@ -22,13 +22,13 @@ import {
 } from '../sf/valet-podium.mjs'
 import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
 import { planShipValet } from '../sf/ship-cars.mjs'
-import { roleOf } from './valet-portraits.mjs'
+import { portraitFaults, roleOf } from './valet-portraits.mjs'
 import { buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { carPaintOverrideFor } from '../page/car-paint.ts'
-import { PAYMO_MANIFEST, CALIBER_HAWK_PATROL_MANIFEST } from '../page/sculpted-car-manifest.ts'
+import { BUS_MANIFEST, CABLE_CAR_MANIFEST, PAYMO_MANIFEST, CALIBER_HAWK_PATROL_MANIFEST } from '../page/sculpted-car-manifest.ts'
 import { SCULPTED_MATERIAL_LAYOUT } from '../page/sculpted-car-decode.ts'
 import { renderMaterials } from '../page/sculpted-car-runtime/upload.ts'
 import { onlyPolice } from '../page/traffic-ai.ts'
@@ -66,6 +66,24 @@ try {
   assert.equal(renderMaterials(CALIBER_HAWK_PATROL_MANIFEST, { materials, mats }), mats)
   assert.ok(onlyPolice(CALIBER_HAWK_PATROL_MANIFEST))
   assert.ok(!meshFleet.includes('caliber_hawk_patrol') && !Object.hasOwn(carModels, 'caliber_hawk_patrol'))
+
+  // A blank or repainted transit portrait must fail even with no paint in the role mask.
+  for (const manifest of [BUS_MANIFEST, CABLE_CAR_MANIFEST]) {
+    const { id } = manifest
+    assert.ok(meshFleet.includes(id))
+    assert.deepEqual(manifest.materials.paintPatterns, [])
+    assert.equal(manifest.resprayMaterials, undefined)
+    const img = { rgb: new Uint8Array(PORTRAIT[0] * PORTRAIT[1] * 3) }
+    const masks = { paint: [], glass: [0], lamp: [1] }
+    const { faults } = portraitFaults(img, 'Blue', masks, { id })
+    assert.ok(faults.some(f => f.includes(id === 'bus' ? 'red ribbon' : 'maroon panel')))
+    assert.ok(faults.some(f => f.includes('lamps dark')))
+    img.rgb.fill(255)
+    masks.paint.push(2)
+    const bright = portraitFaults(img, 'White', masks, { id })
+    assert.ok(bright.faults.includes('transit windows washed out'))
+    assert.ok(bright.faults.includes('fixed livery has repaintable pixels'))
+  }
 
   // 2. findMissingValetPortraits detects missing .webp and missing role fixture separately.
   const outDir = join(tmp, 'valet'), rolesDir = join(tmp, 'roles')

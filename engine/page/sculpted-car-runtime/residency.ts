@@ -126,7 +126,7 @@ export function createResidency(
 
   async function ensureHiLoaded(modelId: string): Promise<boolean> {
     const slot = byId.get(modelId)
-    if (!slot || state.unloaded) return false
+    if (!slot || state.unloaded || slot.lod.maxL0 === 0) return false
     if (slot.tiers[0]) {
       slot.hiStream.state = 'resident'
       return true

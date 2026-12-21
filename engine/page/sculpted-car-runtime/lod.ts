@@ -111,7 +111,7 @@ export function selectTiers(
     slot.lastL0HeldAtL1 = plan.l0HeldAtL1
     slot.lastNearestDistM = plan.nearestDistM
 
-    if (slot.lod.maxL0 > 0 || slot.forceTier === 0) {
+    if (slot.lod.maxL0 > 0) {
       const streamAction = stepSculptedHiStream(
         slot.hiStream,
         plan.nearestDistM,

@@ -78,10 +78,12 @@ impl Bodies {
         stats::begin();
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
+            self.last_dropped_dt = 0.0;
             self.last_pose_dt = 0.0;
             return;
         }
         if dt == 0.0 {
+            self.last_dropped_dt = 0.0;
             self.flush();
             return;
         }
@@ -99,7 +101,10 @@ impl Bodies {
         }
         let budget = self.step_budget();
         let world_dt = dt.min(budget.world);
+        let dropped_dt = (dt - world_dt).max(0.0);
         self.last_dt = world_dt;
+        self.last_dropped_dt = dropped_dt;
+        self.dropped_seconds += f64::from(dropped_dt);
         let prev_owed = self.owed;
         // The city accepts up to 12 new steps. A fraction already earned
         // must survive a full 100 ms request without adding a thirteenth.

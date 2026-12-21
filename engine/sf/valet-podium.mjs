@@ -326,11 +326,23 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
   const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
   cut(encoder, rolePng, crop, done[0][0], { nearest: true })
-  for (const colour of Object.keys(carColors)) {
-    const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
-    wb('shot', png, ...podiumView, ...lighting, '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
-    cut(encoder, png, crop, webp, { quality: 84 })
-    done.push([webp, join(outDir, `${id}-${colour}.webp`)])
+  // The night preset puts a white reflection over the Steiner's hood badge.
+  // Keep the studio tubes in the pristine daytime shot and light the small projectors.
+  const steiner = id === 'steiner'
+  const shotLighting = steiner ? ['--lamps', '2,0'] : lighting
+  try {
+    if (steiner) {
+      wb('knobs', JSON.stringify({ tubeIntensity: 1.25, lampGlowGain: 2 }))
+      wb('light', JSON.stringify({ floorGloss: 0.6 }))
+    }
+    for (const colour of Object.keys(carColors)) {
+      const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
+      wb('shot', png, ...podiumView, ...shotLighting, '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
+      cut(encoder, png, crop, webp, { quality: 84 })
+      done.push([webp, join(outDir, `${id}-${colour}.webp`)])
+    }
+  } finally {
+    if (steiner) wb('knobs', '--reset')
   }
   wb('shot', join(tmp, 'reset.png'), ...podiumView, '--light', 'nfs-white', '--lamps', '0,0')
   mkdirSync(outDir, { recursive: true })

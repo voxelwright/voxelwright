@@ -5,7 +5,7 @@ import { brandForCar, setBrandMark } from '../../../../engine/page/brands.ts'
 import { paintName } from '../../../../engine/page/paint.ts'
 import type { PhoneApp } from '../../../../engine/page/phone.ts'
 import { save, type OwnedCarRecord } from '../../../../engine/page/save.ts'
-import { carColors, carModels, type CarChoice } from '../../../../engine/page/summon.ts'
+import { carColors, carModels, type CarChoice, type CarSummon } from '../../../../engine/page/summon.ts'
 import { isStarter, STARTERS, starterPaint } from '../../../../engine/page/driver.ts'
 import { freeValetModels } from '../../../../engine/page/valet-models.ts'
 
@@ -30,7 +30,8 @@ const finishes = {
 } satisfies Record<CarChoice['color'], { name: string; chip: string }>
 
 export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null, owned: () => readonly OwnedCarRecord[] = () => save.collection(),
-  prizes?: Pick<import('./north-beach.ts').LocalHistory, 'clean' | 'bronze' | 'rep'>): PhoneApp {
+  prizes?: Pick<import('./north-beach.ts').LocalHistory, 'clean' | 'bronze' | 'rep'>,
+  valet?: Pick<CarSummon, 'models' | 'failure'>): PhoneApp {
   return {
     id: 'garage', name: 'Valet', accent: 'linear-gradient(140deg,#384239,#121713)', order: 20,
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
@@ -71,6 +72,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage h2 { margin:0; font:600 12px/1 system-ui,sans-serif; letter-spacing:.21em; text-transform:uppercase; }
           .garage-hero { position:relative; background:#151412; }
           .garage-portrait { display:block; width:100%; aspect-ratio:780/355; object-fit:cover; }
+          .garage-portrait[hidden] { display:none; }
           .garage-badge { position:absolute; inset-block-start:8px; inset-inline-end:8px; }
           .garage main { padding:14px 16px 10px; }
           .garage-model { position:relative; display:block; border-bottom:1px solid #3d4039; }
@@ -146,7 +148,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         options.set(id, { option, name })
         model.add(option)
       }
-      for (const [id, label] of Object.entries(models)) addModel(id, label)
+      let offered: readonly string[] | undefined
       for (const key of Object.keys(carColors) as CarChoice['color'][]) {
         const label = document.createElement('label')
         label.className = 'garage-swatch'
@@ -227,7 +229,16 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       let busy = false
       let known = '', knownRep = -1, knownGlass = false, knownBronze = false
       const showOwned = () => {
-        const cars = owned(), now = JSON.stringify(cars)
+        // The street pass can finish warming after the phone opens. Rebuild only when its list changes.
+        const ids = valet?.models
+        if (!known || ids !== offered) {
+          offered = ids
+          options.clear()
+          model.replaceChildren()
+          for (const [id, label] of Object.entries(models)) if (!ids || ids.includes(id)) addModel(id, label)
+          known = ''
+        }
+        const cars = owned().filter(car => options.has(car.model)), now = JSON.stringify(cars)
         if (now === known && knownRep === (prizes?.rep ?? 0) && knownGlass === !!prizes?.clean && knownBronze === !!prizes?.bronze) return
         knownRep = prizes?.rep ?? 0
         knownGlass = !!prizes?.clean
@@ -235,13 +246,17 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : null
         known = now
         count.textContent = String(options.size)
-        if (!options.has(choice.model)) { choice.model = 'saloon'; wearOwn() }
-        model.value = choice.model
+        portrait.hidden = !options.size
         collection.replaceChildren()
+        if (!options.size) {
+          shelf.hidden = true
+          return
+        }
+        if (!options.has(choice.model)) { choice.model = model.value as CarChoice['model']; wearOwn() }
+        model.value = choice.model
         shelf.hidden = !cars.length && !knownRep
         shelf.querySelector('summary')!.textContent = 'Collection  ·  ' + cars.length + ' owned' + (knownRep ? '  ·  ' + knownRep + ' rep' : '')
         for (const car of cars) {
-          if (!Object.hasOwn(models, car.model)) continue
           const id = car.model as CarChoice['model']
           const row = document.createElement('button')
           row.type = 'button'
@@ -261,8 +276,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           list.textContent = [prizes.clean && 'Sea Glass pearl', prizes.bronze && 'Bronze twin spokes'].filter(Boolean).join('  ·  ')
           collection.append(list)
         }
-        for (const [id, label] of Object.entries(models)) {
-          options.get(id)!.name.data = `${label}${cars.some((c) => c.model === id) ? ' · Owned' : ''}`
+        for (const [id, { name }] of options) {
+          name.data = `${models[id]}${cars.some((c) => c.model === id) ? ' · Owned' : ''}`
         }
         // A service coat survives a first mount. The default gift paint,
         // however, must yield to a matching purchase in the collection.
@@ -273,18 +288,19 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       }
       showOwned()
       const setBusy = (value: boolean) => {
-        busy = model.disabled = colors.disabled = bronze.disabled = value
+        busy = value
         for (const row of collection.querySelectorAll('button')) row.disabled = value
       }
       const refresh = () => {
-        const reason = unavailable()
+        const reason = unavailable() ?? (options.size ? null : 'No vehicles available')
+        model.disabled = colors.disabled = bronze.disabled = busy || !options.size
         const disabled = busy || !!reason
         if (button.disabled !== disabled) button.disabled = disabled
         const label = busy ? 'Requesting…' : reason ?? 'Request vehicle'
         if (action.textContent !== label) action.textContent = label
       }
       button.onclick = async () => {
-        if (busy || unavailable()) return
+        if (busy || unavailable() || !options.size) return
         ctx?.sfx('tap')
         showOwned()
         dropLockedPaint()
@@ -294,7 +310,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         try {
           const ok = await summon()
           ctx?.sfx(ok ? 'order' : 'spill')
-          status.value = ok ? 'Your vehicle is parked nearby.' : 'Couldn’t deliver your vehicle. Try again.'
+          status.value = ok ? 'Your vehicle is parked nearby.' : valet?.failure ?? 'Couldn’t deliver your vehicle. Try again.'
         } catch {
           ctx?.sfx('spill')
           status.value = 'Delivery failed. Try again.'

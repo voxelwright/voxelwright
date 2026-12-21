@@ -704,6 +704,15 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const at = told.live.find((l) => l.id === left.id)
         ls.leftStill = at && Math.max(Math.abs(at.speed), at.horizontalSpeed ?? 0) >= LEFT_STILL ? 0 : ls.leftStill + moved
         if (!at || !left.alive || ls.leftStill > 1) ls.left = null
+        else if (!at.wrecked && left.motor.feet.length && !left.motor.lift) {
+          // A drive command expires after one solver second. Keep the handbrake on while rolling,
+          // without asking for reverse or waking a parked car. Mount, pilot and place clear left.
+          ls.leftBrakeIn -= moved
+          if (!ls.leftStill && ls.leftBrakeIn <= 0) {
+            ls.tell(left, 0, 0, 1)
+            ls.leftBrakeIn = 0.25
+          }
+        }
       }
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.
