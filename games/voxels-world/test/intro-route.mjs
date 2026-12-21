@@ -228,10 +228,10 @@ test('openSteps: an open side with a deck a step away beside it, and a level mer
   const found = openSteps(span(1), beside(-8))
   assert.ok(found.length >= 20 && found.every((f) => f.side === 1 && f.value === -0.8 && f.x === -76), JSON.stringify(found.slice(0, 2)))
 })
-const wasm = join(here, 'page', 'core.wasm')
+const wasm = process.env.INTRO_ROUTE_CORE ?? join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
   const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.mjs'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.mjs')
-  const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(process.env.INTRO_ROUTE_CORE ?? wasm)))).exports
+  const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasm)))).exports
   api.bay_begin()
   loadLandmarksInto(api)
   for (const h of JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8'))) {
@@ -242,7 +242,20 @@ if (existsSync(wasm)) {
   const bytes = process.env.INTRO_ROUTE_BRIDGES ? readFileSync(process.env.INTRO_ROUTE_BRIDGES) : bridgesBin(), room = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, room, bytes.length).set(bytes)
   assert.ok(api.bay_bridges() > 0, 'the core reads sf/bridges.mjs\'s bytes')
-  const deckAt = (x, z, layer) => { const y = api.bay_bridge_y(x, z, layer); return y > -1_000_000 ? y : null }
+  // A grounded ramp-in tail gives way to the ground road it lands on (core bridges.rs `yield_to_ground`, #2265), so
+  // the decks are read over the pinned release's L0 tiles where it is staged: without the ground the yield never runs
+  // and a step it makes goes unseen. Tiles load as the route reaches them, at most HELD at a time.
+  const l0 = process.env.INTRO_ROUTE_TILES ?? join(release, 'tiles', '0'), TILE = 2500, HELD = 16, held = new Map()
+  const ground = (x, z) => {
+    const key = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`, path = join(l0, `${key}.bay`)
+    if (held.has(key) || !existsSync(path)) return
+    if (held.size >= HELD) { const [k, a] = held.entries().next().value; api.bay_drop(...a); held.delete(k) }
+    const tile = readFileSync(path), h = new Int32Array(tile.buffer, tile.byteOffset, 16), at = api.bay_room(tile.length)
+    new Uint8Array(api.memory.buffer, at, tile.length).set(tile)
+    assert.ok(api.bay_load() > 0, `the core reads ${path}`)
+    held.set(key, [h[6], h[7], h[4]])
+  }
+  const deckAt = (x, z, layer) => { ground(x, z); const y = api.bay_bridge_y(x, z, layer); return y > -1_000_000 ? y : null }
   test('the decks the road rides have no lip, from the bridge to the county line', () => {
     const { lips, bare } = deckSteps(route, deckAt), runs = stretches(lips.map((f) => ({ kind: f.across ? 'ACROSS' : 'ALONG', ...f })))
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}${f.to > f.from ? `-${f.to}` : ''} m, ${f.value} m at ${f.lat} m`), [])
@@ -337,7 +350,7 @@ if (existsSync(wasm)) {
   } else console.log('  skip the spans against their traffic: no street graphs here (VILLAGE_BAY_GRAPHS)')
   // (The street graphs, as above; INTRO_ROUTE_MARKS reads a built realm's bay/marks.bin instead of making them here.)
   if (process.env.INTRO_ROUTE_MARKS || existsSync(graphs)) {
-    const deckTop = await coreDecks({ wasm: readFileSync(process.env.INTRO_ROUTE_CORE ?? wasm), bridges: bytes, heroes: JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')) })
+    const deckTop = await coreDecks({ wasm: readFileSync(wasm), bridges: bytes, heroes: JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')) })
     let segs
     if (process.env.INTRO_ROUTE_MARKS) {
       const w = new Int32Array(new Uint8Array(readFileSync(process.env.INTRO_ROUTE_MARKS)).buffer), nc = w[1], ns = w[2]

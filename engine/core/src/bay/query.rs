@@ -1765,7 +1765,8 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
-    bridges.yield_to_ground(((ground_height + 1.0) * 4.0).round() as i32);
+    let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
+    bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
@@ -2481,7 +2482,8 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
-    bridges.yield_to_ground(((ground_height + 1.0) * 4.0).round() as i32);
+    let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
+    bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
     let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let facade = p.facade_idx(x, z, size);

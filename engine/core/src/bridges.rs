@@ -50,9 +50,21 @@ const NO_SPAN: u16 = u16::MAX;
 /// nothing where the tail begins (#2265). Over it the deck's say fades in, so the yield adds no step of its own.
 const YIELD_BLEND: f32 = 40.0;
 /// A ramp-in deck at most this far (quarter cells, 2.5 m) over the ground surface gives way to it entirely; from there
-/// its say fades out to nothing at `YIELD_REACH`, so a deck standing over another road at a real clearance keeps it.
+/// how far it comes down shrinks to nothing at `YIELD_REACH4` (4.5 m), so a deck standing over another road at a real
+/// clearance keeps it. The shrink is linear and gentle (`YIELD_LOW4 / (YIELD_REACH4 - YIELD_LOW4)` = 1.25 quarter
+/// cells of deck per quarter cell of ground), so ground under the fade moves the deck about as much as it moves itself,
+/// never the 1.5x to 3.5x a fade of the clearance's own square gave.
 const YIELD_LOW4: f32 = 100.0;
-const YIELD_REACH4: f32 = 140.0;
+const YIELD_REACH4: f32 = 180.0;
+/// How far (cells, 2.4 m) to each side of a column the yield reads the ground to see whether it is an approach road's
+/// grade. So wide a baseline spans a kerb's single step (it reads as a gentle grade) and changes little from one column
+/// to the next, so how much say the ground has (`YIELD_GRADE_*`) cannot jump between neighbours.
+const YIELD_STENCIL: i32 = 24;
+/// The ground's grade (quarter cells per cell, the steeper axis) up to which a tail gives way to it in full (0.5: 20%,
+/// steeper than any approach road's grade and bank), fading to not at all at 1.5 (60%). Steep terrain under a tail is
+/// not a road it lands on (#2265).
+const YIELD_GRADE_ON4: f32 = 0.5;
+const YIELD_GRADE_OFF4: f32 = 1.5;
 
 #[derive(Clone, Copy)]
 struct BridgeVert {
@@ -294,23 +306,36 @@ impl ColumnBridges {
     /// A grounded ramp-in tail gives way to the ground road it lands on (#2265). The survey carries a deck some 9 to
     /// 12 m past its bridge way's ends at the road's centre-line height, flat across, while the road under it is on
     /// grade and banked: the deck's low side stood 0.2 to 0.6 m over the lanes as a slab. A real approach is an
-    /// embankment that meets the road at grade, so where such a deck is close over the ground (`surface4`, the
+    /// embankment that meets the road at grade, so where such a deck is close over the ground (`surface4(x, z)`, the
     /// ground's top in quarter cells, as `surface4` in `bay::query`) it comes down onto it, by its `yields` (which
-    /// fades in over `YIELD_BLEND` from where the tail begins) and by how near it is (all of it up to 2.5 m over, none
-    /// from 3.5 m: a deck over another road at a real clearance keeps it). A deck below the ground is left alone.
-    pub fn yield_to_ground(&mut self, surface4: i32) {
+    /// fades in over `YIELD_BLEND` from where the tail begins) and by how near it is (all of it up to 2.5 m over,
+    /// shrinking to none at 4.5 m: a deck over another road at a real clearance keeps it). Only an approach road's
+    /// continuous grade has that say: the ground is read `YIELD_STENCIL` cells to each side, and where it climbs
+    /// steeper than `YIELD_GRADE_ON4` (terrain, not a road) the yield fades out by `YIELD_GRADE_OFF4`, so a steep bank
+    /// under a tail does not step the deck. A deck below the ground is left alone.
+    pub fn yield_to_ground(&mut self, x: i32, z: i32, surface4: impl Fn(i32, i32) -> i32) {
+        if !self.any_yield() {
+            return;
+        }
+        let here = surface4(x, z);
+        let grade = |dx: i32, dz: i32| (surface4(x + dx, z + dz) - surface4(x - dx, z - dz)).abs() as f32 / (2 * YIELD_STENCIL) as f32;
+        let steep = grade(YIELD_STENCIL, 0).max(grade(0, YIELD_STENCIL));
+        let road = ((YIELD_GRADE_OFF4 - steep) / (YIELD_GRADE_OFF4 - YIELD_GRADE_ON4)).clamp(0.0, 1.0);
+        if road <= 0.0 {
+            return;
+        }
         let n = self.deck_n as usize;
         for slot in self.decks[..n].iter_mut() {
             let Some(d) = slot.as_mut() else { continue };
             if d.yields <= 0.0 {
                 continue;
             }
-            let over4 = d.y4 + 4.0 - surface4 as f32;
+            let over4 = d.y4 + 4.0 - here as f32;
             if over4 <= 0.0 {
                 continue;
             }
-            let near = ((YIELD_REACH4 - over4) / (YIELD_REACH4 - YIELD_LOW4)).clamp(0.0, 1.0);
-            let drop4 = over4 * d.yields * near;
+            let reach = if over4 <= YIELD_LOW4 { over4 } else { YIELD_LOW4 * ((YIELD_REACH4 - over4) / (YIELD_REACH4 - YIELD_LOW4)).max(0.0) };
+            let drop4 = reach * d.yields * road;
             if drop4 <= 0.0 {
                 continue;
             }
@@ -1657,7 +1682,7 @@ mod tests {
     /// The deck surface drawn at `(x, z)` once the ground there has had its say, in quarter cells (`top4`).
     fn landed(br: &Bridges, surface4: &impl Fn(i32, i32) -> i32, x: i32, z: i32) -> Option<i32> {
         let mut cb = br.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1);
-        cb.yield_to_ground(surface4(x, z));
+        cb.yield_to_ground(x, z, surface4);
         cb.decks[0].map(|d| d.top4)
     }
 
@@ -1689,6 +1714,52 @@ mod tests {
             for x in 60..260 {
                 let (here, next) = (meets(x), meets(x + 1));
                 assert!((next - here).abs() <= 2, "a step of {} quarter cells at x {x}, {off} cells across", next - here);
+            }
+        }
+    }
+
+    /// A flat flagged tail (deck top `y4`, quarter cells) from x = 0 to 400 along z = 500, deep in its tail from x = 40,
+    /// over ground `ground(x, z)` (quarter cells, as `surface4`): the drawn `top_g` at `(x, z)` with and without the yield.
+    fn tail_over(y4: i32, x: i32, z: i32, ground: &impl Fn(i32, i32) -> i32) -> (i32, i32) {
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (5 << 6) | (3 << 9);
+        let br = Bridges::parse(&make_test_bin(
+            &[(f, 14, &[(-200, 500, y4, 90, 90, VFLAG_RAMP_IN), (400, 500, y4, 90, 90, VFLAG_RAMP_IN), (800, 500, y4, 90, 90, 0)])],
+            &[],
+        ))
+        .unwrap();
+        let raw = br.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1);
+        let mut cb = raw;
+        cb.yield_to_ground(x, z, ground);
+        (cb.decks[0].unwrap().top_g, raw.decks[0].unwrap().top_g)
+    }
+
+    #[test]
+    fn steep_ground_under_a_tail_never_steps_its_deck() {
+        // Way 27183377 (#2265): a tail 3.2 m over a bank falling 7 quarter cells a cell drew (525066, 719710) and its
+        // neighbour at 133 and 138, where the deck itself stands at 146 and 146: the fade of the clearance turned the
+        // bank into deck steps. A bank is not the road the tail lands on, so it keeps the deck as surveyed.
+        let bank = |x: i32, _z: i32| 459 - 7 * (x - 66);
+        let (a, a_raw) = tail_over(580, 66, 500, &bank);
+        let (b, b_raw) = tail_over(580, 67, 500, &bank);
+        assert_eq!((a_raw, b_raw), (145, 145));
+        assert!((a - b).abs() <= (a_raw - b_raw).abs(), "the bank stepped the deck: {a} to {b}, surveyed {a_raw} to {b_raw}");
+        // And over every grade from a road's to a cliff's, along the tail and across it, through the whole height band
+        // the yield reads: neighbouring columns never differ by more than the surveyed deck's own step plus one cell.
+        for grade in [0.1f32, 0.3, 0.45, 0.6, 0.75, 0.9, 1.2, 2.0, 4.0, 7.0] {
+            for (gx, gz) in [(grade, 0.0), (0.0, grade), (grade * 0.7, grade * 0.7)] {
+                let ground = move |x: i32, z: i32| (400.0 - gx * (x - 100) as f32 - gz * (z - 500) as f32).round() as i32;
+                for x in 40..360 {
+                    for z in (440..=560).step_by(4) {
+                        let (here, here_raw) = tail_over(560, x, z, &ground);
+                        for (dx, dz) in [(1, 0), (0, 1)] {
+                            let (next, next_raw) = tail_over(560, x + dx, z + dz, &ground);
+                            assert!(
+                                (next - here).abs() <= (next_raw - here_raw).abs() + 1,
+                                "grade {gx},{gz}: {here} to {next} at ({x}, {z})+({dx}, {dz}), surveyed {here_raw} to {next_raw}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
