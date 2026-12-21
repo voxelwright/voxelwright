@@ -209,7 +209,9 @@ also keep the CSS. A measured modal layer shares the scene's viewport even when 
 Its adapter reads the craft and machined classes above, or an explicit `data-vx-hw="<role>"`, inside
 roots that opt in with `data-vx-gpu-ready`, and sets `data-vx-gpu="1"` on each root it draws. `css/hardware-gpu.css` then removes only the painted
 fills, borders, shadows and blur inside that root, so the markup, text and layout stay the same
-with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. A
+with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. The pass draws
+`.vx-craft-module` with its corner screws, `.vx-craft-well` and `.vx-craft-display`. It leaves a
+`dialog`, `.vx-craft-window` with its `.vx-craft-cheeks`, and `.vx-craft-swatch` to the CSS. A
 `data-vx-surface="software"` boundary stops both the pass and the strip rules.
 
 ## 1. Principles

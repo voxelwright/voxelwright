@@ -12,6 +12,7 @@ const PRIMARY = ${HW_FLAG.primary}u;
 const GUIDED = ${HW_FLAG.emitter}u;
 const UPRIGHT = ${HW_FLAG.upright}u;
 const RINGED = ${HW_FLAG.ring}u;
+const RACK = ${HW_FLAG.rack}u;
 const LOW_KEY = ${HW_FLAG.low}u;
 const LAMP_TINT = ${HW_FLAG.lampTint}u;
 const HOVER = ${HW_FLAG.hover}u;

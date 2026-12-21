@@ -51,11 +51,13 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-craft-plate', 'panel'],
   ['.vx-machined', 'panel'],
   ['.vx-plate', 'panel'],
+  ['.vx-craft-module:not(dialog, dialog .vx-craft-module)', 'panel'],
   ['.vx-craft-key', 'keycap'],
   ['.vx-hw-key', 'keycap'],
   ['.paint-key', 'keycap'],
   ['.vx-key-socket', 'cavity'],
   ['.vx-key-bank', 'cavity'],
+  ['.vx-craft-well:not(dialog .vx-craft-well)', 'cavity'],
   ['.vx-hw-key > .led', 'groove-led'],
   ['.vx-craft-led', 'led'],
   ['.vx-groove', 'groove-led'],
@@ -77,6 +79,8 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
 /** The kit's thumb key: a regular octagon with a lamp round its rim (hardware-octagon.css). */
 const OCTAGON = '.vx-craft-octagon'
 const KEY_SELECTOR = ['[data-vx-hw="keycap"]', ...CRAFT_ROLES.filter(([, role]) => role === 'keycap').map(([sel]) => sel)].join(', ')
+/** A rack module and a well cut in one, drawn plain in the finish's own colours (HW_FLAG.rack). */
+const RACK = '.vx-craft-module, .vx-craft-well'
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
 const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
@@ -229,6 +233,8 @@ interface Part {
   clips: Element[]
   radius: number
   ring: boolean
+  /** HW_FLAG.rack, and the screws a module holds itself with unless its page takes them out. */
+  rack: number
   emitter: Element | null
   /** A toggle whose lamp is a part of its own: its collar carries none. */
   lamp: boolean
@@ -562,9 +568,10 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     const touch = kind === 'touchGlass' ? el.parentElement?.getAttribute('data-act') ?? el.getAttribute('data-touch') : null
     const accent = touch === 'gas' ? '#2ee578' : touch === 'brake' || touch === 'radio' ? '#ff4726' : touch === 'boost' ? '#4be8ff' : null
     const lamp = el.matches(OCTAGON) ? style?.getPropertyValue('--vx-lamp') : null
+    const rack = el.matches(RACK) ? style?.getPropertyValue(kind === 'panel' ? '--vx-craft-tile' : '--vx-craft-well') : null
     // A cap moulded in its own colour (hardware-key.css `[data-cap]`).
     const cap = kind === 'keycap' && el.hasAttribute('data-cap') ? style?.getPropertyValue('--cap') : null
-    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? cap ?? accent ?? lamp) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? cap ?? accent ?? lamp ?? rack) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }
@@ -601,6 +608,14 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         computedStyleReads++
         style = getComputedStyle(el)
       }
+      let rack = 0
+      if ((kind === 'panel' || kind === 'cavity') && el.getAttribute('data-vx-hw') === null && el.matches(RACK)) {
+        rack = HW_FLAG.rack
+        if (kind === 'panel' && style) {
+          computedStyleReads++
+          if (getComputedStyle(el, '::before').content !== 'none') rack |= HW_FLAG.mounted
+        }
+      }
       const clips = clipChain(el, root, overflowCache, noteStyleRead)
       const dynamicLed = el.getAttribute('data-vx-hw') === null && el.matches('.vx-craft-led')
       parts.push({
@@ -611,12 +626,14 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         clips,
         radius: num(style?.borderTopLeftRadius),
         ring: el.hasAttribute('data-vx-ring') || el.matches(OCTAGON),
+        rack,
         emitter: kind === 'keycap' ? el.querySelector('[data-vx-hw="groove-led"], .vx-craft-led, .vx-groove, .led') : null,
         lamp: kind === 'metalToggle' && el.querySelector('.vx-craft-led, .vx-led-pip') !== null,
         // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
         chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' || el.matches(OCTAGON) ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
         // `.vx-hw-key` moves its whole box when pressed, legend and all, so its cap has only the rest of the travel left.
-        depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : kind === 'keycap' && !el.matches('.vx-craft-key') ? 1.5 : undefined,
+        depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : kind === 'keycap' && !el.matches('.vx-craft-key') ? 1.5
+          : rack && num(style?.getPropertyValue('--vx-depth')) || undefined,
         cap: kind === 'keycap' ? el.querySelector('.vx-craft-cap') : null,
         slot: kind === 'keycap' && num(style?.paddingBottom) >= 8 && el.querySelector('.vx-craft-led') !== null,
         color: colorOf(el, kind, style),
@@ -654,6 +671,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       | (part.ring ? HW_FLAG.ring : 0) | (part.lamp ? HW_FLAG.emitter : 0)
     // the native control is disabled, or a link stands there with nowhere to go
     if (part.input?.disabled || (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true')) p.flags |= HW_FLAG.disabled
+    p.flags |= part.rack
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
     if (part.kind === 'keycap') {

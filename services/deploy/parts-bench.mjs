@@ -41,9 +41,10 @@ export const PARTS = {
   slide: `<div class="row">${toggle(true)}${toggle(false)}${toggle(true, 'disabled')}<span style="zoom:2.4">${toggle(true)}</span></div>
 <div class="row"><div style="inline-size:320px">${range('', 0.4)}${range('', 0)}${range('', 1, 'disabled')}${range('vx-craft-roller', 0.6)}${range('vx-craft-roller', 0.1)}</div>
 ${range('', 0.6, UPRIGHT, 'block-size:180px')}${range('vx-craft-roller', 0.6, UPRIGHT, 'block-size:180px')}${range('vx-craft-roller', 0.3, UPRIGHT, 'block-size:90px')}</div>`,
-  module: `<div class="vx-craft-module" style="padding:22px 24px"><p class="vx-craft-title">Module</p><p class="vx-craft-label">Etched label</p><div class="vx-craft-well" style="padding:12px">A well <span class="vx-craft-tag">Tag</span></div></div>`,
+  module: `<div class="vx-craft-module" style="padding:22px 24px"><p class="vx-craft-title">Module</p><p class="vx-craft-label">Etched label</p><div class="vx-craft-well" style="padding:12px">A well <span class="vx-craft-tag">Tag</span></div></div>
+<div class="vx-craft-well row" style="padding:12px;gap:12px">${['Plate', 'In a tray'].map((s) => `<div class="vx-craft-module bare" style="--vx-depth:4px;padding:10px 13px;border-radius:6px">${s}</div>`).join('')}${key('Read', { corner: '1' })}</div>`,
   swatch: `<div class="row">${['walnut-bronze', 'graphite-walnut', 'forged-carbon', 'glazed-ceramic', 'jade-poly', 'purple-poly'].map((s, i) => `<button type="button" class="vx-craft-swatch" style="inline-size:72px" aria-pressed="${i === 1}"><span class="vx-craft-swatch-bore"><i data-sample="${s}"></i></span>${s.split('-')[0]}</button>`).join('')}</div>`,
-  display: `<div class="row"><div class="vx-craft-display" style="inline-size:240px;block-size:74px;padding:10px">FIELD SCOPE / 01</div></div>`,
+  display: `<div class="row"><div class="vx-craft-display" style="inline-size:240px;block-size:74px;padding:10px">FIELD SCOPE / 01</div><output class="vx-craft-display" style="padding:5px 10px">13:30</output></div>`,
   octagon: `<div class="row"><a class="vx-craft-octagon" data-vx-hw="touch-glass"><span>Prev</span></a><a class="vx-craft-octagon" data-lit data-vx-hw="touch-glass"><span>Index</span></a><a class="vx-craft-octagon" aria-disabled="true" data-vx-hw="touch-glass"><span>Next</span></a></div>`,
   window: `<div class="vx-craft-cheeks"><div class="vx-craft-window" style="block-size:120px;padding:20px;box-sizing:border-box">Glass</div></div>`,
 }
@@ -59,7 +60,7 @@ export function benchHtml(finish, parts = Object.keys(PARTS)) {
 body { margin: 0; display: grid; grid-template-columns: 560px 560px; background: #000; }
 .board { box-sizing: border-box; padding: 24px; background: var(--vx-craft-panel), var(--vx-craft-chassis); color: var(--vx-craft-ink); --vx-font: system-ui, sans-serif; font: 14px/1.4 var(--vx-font); }
 .board > section { padding: 18px 0; border-block-end: 1px solid var(--vx-craft-line); display: grid; gap: 16px; }
-.row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; } .wide > * { inline-size: 320px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; } .wide > * { inline-size: 320px; } .board .bare::before { content: none; }
 .row > .vx-craft-key { min-inline-size: 100px; min-block-size: 50px; --vx-craft-facet: 6px; } .tiny > .vx-craft-key { min-block-size: 28px; min-inline-size: 54px; --vx-craft-facet: 3px; } .big > .vx-craft-key { min-inline-size: 160px; min-block-size: 82px; --vx-craft-facet: 9px; }
 </style><body>${board(false)}${board(true)}<script type="module" src="gpu.js"></script>`
 }

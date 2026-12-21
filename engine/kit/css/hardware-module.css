@@ -19,22 +19,26 @@
     box-shadow: var(--vx-raised);
     color: var(--vx-craft-ink);
   }
+  /* The milled edge is a border, lit on the side of the lamp. Its far side is the plate's tile with a little ink in
+     it, which is lighter than a dark plate and darker than a pale one, so the plate ends in a line in every finish. */
+  .vx-craft-module {
+    --_plate: linear-gradient(var(--vx-craft-tile) 0 0) padding-box;
+    --_edge: linear-gradient(152deg, color-mix(in srgb, var(--vx-craft-tile) 62%, #fff), color-mix(in srgb, var(--vx-craft-tile) 78%, var(--vx-craft-ink)) 62%) border-box;
+    border: 1px solid transparent;
+    background: var(--vx-craft-panel) padding-box, var(--_plate), var(--_edge);
+  }
   .vx-craft-bar { border-radius: 0; background: var(--vx-craft-top); }
-  /* Four hex screws from one drawing: the tile is the plate less one screw, so its first corner lands in all four. */
+  /* Four socket screws, each seated in a countersink. One drawing is enough: the tile is the plate less one screw,
+     so its first corner lands in all four. The metal is the finish's, the cut and its light are the drawing's. */
   :is(.vx-craft-module, .vx-craft-bar)::before {
-    --_s: 13px;
-    --_at: calc(var(--_s) / 2) calc(var(--_s) / 2);
-    --_tile: 0 0 / calc(100% - var(--_s)) calc(100% - var(--_s));
+    --_tile: 0 0 / calc(100% - 14px) calc(100% - 14px);
     content: "";
     position: absolute;
-    inset: 6px;
+    inset: 5px;
     pointer-events: none;
     background:
-      radial-gradient(circle at var(--_at), #000000d9 0 1.7px, transparent 2.3px) var(--_tile),
-      radial-gradient(circle at calc(var(--_s) / 2 + .6px) calc(var(--_s) / 2 + .8px), var(--vx-light-lip) 2px, transparent 2.8px) var(--_tile),
-      radial-gradient(circle at var(--_at), transparent 3.9px, var(--vx-craft-bolt-lo) 4.7px 5.4px, var(--vx-light-lip) 6px) var(--_tile),
-      conic-gradient(from -45deg at var(--_at), color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff), var(--vx-craft-bolt) 25%, var(--vx-craft-bolt-lo) 50%, var(--vx-craft-bolt) 78%, color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff)) var(--_tile);
-    mask: radial-gradient(circle at var(--_at), #000 5.9px, transparent 6.4px) var(--_tile);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cdefs%3E%3ClinearGradient id='c' x1='.2' y1='.1' x2='.8' y2='.9'%3E%3Cstop stop-color='%23000' stop-opacity='.8'/%3E%3Cstop offset='.55' stop-color='%23000' stop-opacity='.42'/%3E%3Cstop offset='1' stop-color='%23fff' stop-opacity='.42'/%3E%3C/linearGradient%3E%3ClinearGradient id='h' x1='.2' y1='.1' x2='.8' y2='.9'%3E%3Cstop stop-color='%23fff' stop-opacity='.42'/%3E%3Cstop offset='.45' stop-color='%23fff' stop-opacity='.06'/%3E%3Cstop offset='1' stop-color='%23000' stop-opacity='.42'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='7' cy='7' r='5.5' fill='none' stroke='url(%23c)' stroke-width='1.7'/%3E%3Ccircle cx='7' cy='7' r='4.6' fill='url(%23h)' stroke='%23000' stroke-opacity='.6' stroke-width='.6'/%3E%3Cpath d='M7 4.6 9.1 5.8V8.2L7 9.4 4.9 8.2V5.8Z' fill='%23000' fill-opacity='.86'/%3E%3Cpath d='M9.1 5.8V8.2L7 9.4 4.9 8.2' fill='none' stroke='%23fff' stroke-opacity='.4' stroke-width='.6'/%3E%3C/svg%3E") var(--_tile),
+      radial-gradient(circle at 7px 7px, var(--vx-craft-bolt) 4.5px, transparent 5px) var(--_tile);
   }
   .vx-craft-bar::before { inset: 4px; }
 
@@ -86,7 +90,7 @@
   }
 
   /* a plate brought up over the rack: the palette, the export window */
-  dialog.vx-craft-module { --vx-depth: 34px; border: 0; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  dialog.vx-craft-module { --vx-depth: 34px; }
   dialog.vx-craft-module::backdrop { background: #05070ab3; }
   :scope[data-vx-enclosure="glazed-ceramic"] dialog.vx-craft-module::backdrop { background: #2a282170; }
   .vx-craft-toast { --vx-depth: 16px; --vx-lamp: var(--vx-lamp-green); --vx-on: 1; border: 0; border-radius: 8px; background: var(--vx-craft-panel), var(--vx-craft-chassis); }

@@ -855,6 +855,38 @@ await check('the thumb octagon is drawn with eight sides, its ring lamp and its 
   } finally { a.destroy(); delete globalThis.getComputedStyle }
 })
 
+await check('a rack module and its well are drawn once, in the finish\'s colours, and a dialog keeps its CSS', () => {
+  const { doc, canvas, rail } = scenePage()
+  const module = new El('section', { class: 'vx-craft-module' }, [640, 80, 200, 120])
+  const bare = new El('div', { class: 'vx-craft-module' }, [640, 210, 90, 30])
+  const well = new El('div', { class: 'vx-craft-well' }, [650, 100, 180, 40])
+  module.append(well)
+  const both = new El('div', { class: 'vx-craft-plate vx-craft-module' }, [640, 250, 90, 30])
+  // The top layer is over the canvas, so what a dialog holds cannot be drawn under it.
+  const dialog = new El('dialog', { class: 'vx-craft-module' }, [620, 300, 200, 100])
+  dialog.append(new El('div', { class: 'vx-craft-well' }, [630, 320, 100, 30]), new El('div', { class: 'vx-craft-module' }, [630, 360, 60, 20]))
+  rail.append(module, bare, both, dialog)
+  const tokens = { '--vx-craft-tile': '#252a31', '--vx-craft-well': '#0f1115', '--vx-depth': '9px' }
+  globalThis.getComputedStyle = (el, pseudo) => ({ content: pseudo && el !== bare ? '""' : 'none', getPropertyValue: name => tokens[name] ?? '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const list = a.sync(), rack = list.filter(p => p.flags & HW_FLAG.rack)
+    assert.deepEqual(rack.map(p => p.kind), ['panel', 'cavity', 'panel', 'panel'], 'one plate a module, painted before its well')
+    const [plate, cut, plain] = rack
+    assert.deepEqual([plate.color, cut.color], [cssColorToLinear('#252a31'), cssColorToLinear('#0f1115')])
+    assert.equal(plate.depth, 9)
+    assert.ok(plate.flags & HW_FLAG.mounted, 'held by its screws')
+    assert.ok(!(plain.flags & HW_FLAG.mounted), 'a page that takes the screws out has none')
+    assert.equal(list.filter(p => p.kind === 'panel' && !(p.flags & HW_FLAG.rack)).length, 1, 'the console keeps its own case')
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+})
+
+await check('the lamp of a disabled control fades with it, and a readout is the same glass in every finish', () => {
+  assert.match(UI.slice(UI.indexOf('fn shadeLed('), UI.indexOf('fn shadeLed(') + 4500), /return rested\(o, p\);/)
+  const pane = UI.slice(UI.indexOf('fn shadeAperture('), UI.indexOf('fn primitive('))
+  assert.doesNotMatch(pane, /T\.(?:plate\.rgb|cap|cheek|metal)/, 'no part of a readout takes the case\'s colour')
+})
+
 await check('a raised overlay paints only its own controls and returns the underlying rail to CSS', () => {
   const { doc, canvas, rail } = scenePage()
   const modal = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [20, 30, 400, 200])

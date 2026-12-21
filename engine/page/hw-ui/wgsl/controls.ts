@@ -351,26 +351,35 @@ fn shadeTouchGlass(p: Prim, amb: vec3f) -> Shaded {
   return Shaded(col, coverage(sd), halo * (1.0 - smoothstep(0.0, p.depth * 1.8, sd)), dropShadow(sd, p.depth, 0.28));
 }
 
+/**
+ * A readout: dark smoked glass in a machined bezel, the same in every finish (.vx-craft-display). The bezel is cut down
+ * into the plate, so its upper face is in shade and its lower one catches the lamp.
+ */
 fn shadeAperture(p: Prim, amb: vec3f) -> Shaded {
   var o: Shaded;
   let sd = sdShape(p.q, p.b, p.r, p.ch);
   let g = sdGrad(p.q, p.b, p.r, p.ch);
-  let lipW = 2.0 * p.scale;
-  let t = clamp(-sd / lipW, 0.0, 1.0);
-  let n = normalize(vec3f(-g * (1.0 - t) * 2.0, 1.0));
-  // Dark smoked glass set into the plate (OLED wells, readouts, the wheel's hub): it stays dark over a sunlit street
-  // so its legends read anywhere. A translucent build lets a trace of the world through, capped well below grey.
-  var behind = T.plate.rgb * 0.04;
+  let white = 1.0 / max(F.exposure, 1e-3);
+  let deep = -sd / p.scale;
+  let rim = clamp(min(p.b.x, p.b.y) / p.scale * 0.08, 1.0, 2.0);
+  let toLamp = -dot(g, KEY_N_XY);
+  let bezel = mix(vec3f(0.004, 0.0045, 0.0055), vec3f(0.115, 0.128, 0.147), smoothstep(-0.25, 0.95, toLamp))
+    * mix(0.45, 1.0, clamp(deep / rim, 0.0, 1.0));
+  // It stays dark over a sunlit street so its legends read anywhere: the glass takes the display's white for its light,
+  // not the day's. A translucent build lets a trace of the world through, capped well below grey.
+  var behind = vec3f(0.0);
   if (TRANSLUCENT && T.plate.a > 0.5) { behind = min(sceneAt(p.px) * 0.05, vec3f(APERTURE_CAP)); }
-  // The top lip shades the well.
-  let top = smoothstep(0.0, 10.0 * p.scale, p.q.y + p.b.y);
-  let fr = schlick(vec3f(0.04), n.z);
-  // A cut rim separates the smoked readout from its surrounding plate.
-  let seat = smoothstep(0.5, 1.4, -sd / p.scale);
-  let edge = (1.0 - smoothstep(0.0, 0.62, abs(sd / p.scale + 0.5))) * max(g.y, 0.0);
-  let col = (behind * (0.5 + 0.5 * top) + envSpec(p.px, n, 0.05, p.depth + 8.0 * p.scale, amb) * fr * 0.6)
-    * mix(0.18, 1.0, seat) + vec3f(0.075 * edge * keyLevel(amb));
-  o.col = col;
+  let uv = p.q / max(p.b, vec2f(1.0));
+  let top = max((p.q.y + p.b.y) / p.scale - rim, 0.0);
+  let lid = 1.0 - 0.72 * exp(-top / 2.6);
+  // One soft window of the room, right of where a readout starts and level enough to read through.
+  let across = uv.x + 0.22 * uv.y;
+  let sheen = smoothstep(-0.02, 0.44, across) * smoothstep(1.02, 0.44, across);
+  let smoke = mix(vec3f(0.0034, 0.0043, 0.0055), vec3f(0.0088, 0.0110, 0.0150), smoothstep(0.2, -1.0, uv.y));
+  let pane = (smoke + vec3f(0.0078, 0.0083, 0.0090) * (sheen * (0.86 - 0.14 * uv.y))) * lid;
+  // The display's toe takes most of a level this low, so the glass is given back about what it takes.
+  let glassCol = pane * (1.9 * white) + behind * 0.3;
+  o.col = mix(glassCol, bezel * keyLevel(amb) * 1.35, clamp((rim - deep) * p.scale + 0.5, 0.0, 1.0));
   o.cov = coverage(sd);
   o.glow = vec3f(0.0);
   o.shade = 0.0;

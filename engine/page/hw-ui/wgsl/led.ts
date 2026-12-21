@@ -85,6 +85,6 @@ fn shadeLed(p: Prim, amb: vec3f, isRound: bool) -> Shaded {
   o.shade = 0.34 * (1.0 - 0.7 * power) * (1.0 - smoothstep(0.2, 1.3, out));
   o.glow = vec3f(0.045 * key * (1.0 - smoothstep(0.0, 0.7, abs(out - 0.7))) * max(0.0, g.y * 0.9 + g.x * 0.3)) * (1.0 - 0.5 * power);
   spillOnPlate(&o, lit, power, lampSpill(sd, p.scale));
-  return o;
+  return rested(o, p);
 }
 `

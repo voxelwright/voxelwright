@@ -3280,11 +3280,21 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
    Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-display {
-    color: #f2f3f4;
-    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
+    /* Smoked glass in a machined bezel, the same in every finish: the bezel's upper face turned from the lamp, its
+       lower one toward it. The glass shows one soft window of the room, right of where a readout starts. */
+    --vx-light-well: #000000c4;
+    --vx-light-foot: #00000080;
     --vx-depth: 5px;
+    color: #f2f3f4;
+    background:
+      linear-gradient(#040506, #0b0d10) 0 0 / 100% 2px no-repeat,
+      linear-gradient(#79828d, #4a5159) 0 100% / 100% 2px no-repeat,
+      linear-gradient(90deg, #0b0d10, #1b1f24) 0 0 / 2px 100% no-repeat,
+      linear-gradient(90deg, #4d545d, #2f343a) 100% 0 / 2px 100% no-repeat,
+      linear-gradient(112deg, transparent 46%, #ffffff06 53%, #ffffff10 64%, #ffffff12 70%, #ffffff0d 78%, #ffffff05 88%, transparent 96%),
+      linear-gradient(172deg, #181c22, #0d1014 45%, #090b0d);
     box-shadow: var(--vx-sunk);
-    border-radius: 3px;
+    border-radius: 4px;
   }
 
   /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
@@ -3351,9 +3361,10 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
       .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
       .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
       .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
-      .paint-swatch, .paint-swatch > i, .vx-craft-octagon, .vx-craft-octagon > span, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
+      .paint-swatch, .paint-swatch > i, .vx-craft-octagon, .vx-craft-octagon > span,
+      .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), .vx-craft-well:not(dialog .vx-craft-well, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
-      .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::before,
+      .vx-craft-track, .paint-swatch, .vx-craft-octagon, .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]))::before,
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
@@ -3844,22 +3855,26 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     box-shadow: var(--vx-raised);
     color: var(--vx-craft-ink);
   }
+  /* The milled edge is a border, lit on the side of the lamp. Its far side is the plate's tile with a little ink in
+     it, which is lighter than a dark plate and darker than a pale one, so the plate ends in a line in every finish. */
+  .vx-craft-module {
+    --_plate: linear-gradient(var(--vx-craft-tile) 0 0) padding-box;
+    --_edge: linear-gradient(152deg, color-mix(in srgb, var(--vx-craft-tile) 62%, #fff), color-mix(in srgb, var(--vx-craft-tile) 78%, var(--vx-craft-ink)) 62%) border-box;
+    border: 1px solid transparent;
+    background: var(--vx-craft-panel) padding-box, var(--_plate), var(--_edge);
+  }
   .vx-craft-bar { border-radius: 0; background: var(--vx-craft-top); }
-  /* Four hex screws from one drawing: the tile is the plate less one screw, so its first corner lands in all four. */
+  /* Four socket screws, each seated in a countersink. One drawing is enough: the tile is the plate less one screw,
+     so its first corner lands in all four. The metal is the finish's, the cut and its light are the drawing's. */
   :is(.vx-craft-module, .vx-craft-bar)::before {
-    --_s: 13px;
-    --_at: calc(var(--_s) / 2) calc(var(--_s) / 2);
-    --_tile: 0 0 / calc(100% - var(--_s)) calc(100% - var(--_s));
+    --_tile: 0 0 / calc(100% - 14px) calc(100% - 14px);
     content: "";
     position: absolute;
-    inset: 6px;
+    inset: 5px;
     pointer-events: none;
     background:
-      radial-gradient(circle at var(--_at), #000000d9 0 1.7px, transparent 2.3px) var(--_tile),
-      radial-gradient(circle at calc(var(--_s) / 2 + .6px) calc(var(--_s) / 2 + .8px), var(--vx-light-lip) 2px, transparent 2.8px) var(--_tile),
-      radial-gradient(circle at var(--_at), transparent 3.9px, var(--vx-craft-bolt-lo) 4.7px 5.4px, var(--vx-light-lip) 6px) var(--_tile),
-      conic-gradient(from -45deg at var(--_at), color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff), var(--vx-craft-bolt) 25%, var(--vx-craft-bolt-lo) 50%, var(--vx-craft-bolt) 78%, color-mix(in srgb, var(--vx-craft-bolt) 60%, #fff)) var(--_tile);
-    mask: radial-gradient(circle at var(--_at), #000 5.9px, transparent 6.4px) var(--_tile);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cdefs%3E%3ClinearGradient id='c' x1='.2' y1='.1' x2='.8' y2='.9'%3E%3Cstop stop-color='%23000' stop-opacity='.8'/%3E%3Cstop offset='.55' stop-color='%23000' stop-opacity='.42'/%3E%3Cstop offset='1' stop-color='%23fff' stop-opacity='.42'/%3E%3C/linearGradient%3E%3ClinearGradient id='h' x1='.2' y1='.1' x2='.8' y2='.9'%3E%3Cstop stop-color='%23fff' stop-opacity='.42'/%3E%3Cstop offset='.45' stop-color='%23fff' stop-opacity='.06'/%3E%3Cstop offset='1' stop-color='%23000' stop-opacity='.42'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='7' cy='7' r='5.5' fill='none' stroke='url(%23c)' stroke-width='1.7'/%3E%3Ccircle cx='7' cy='7' r='4.6' fill='url(%23h)' stroke='%23000' stroke-opacity='.6' stroke-width='.6'/%3E%3Cpath d='M7 4.6 9.1 5.8V8.2L7 9.4 4.9 8.2V5.8Z' fill='%23000' fill-opacity='.86'/%3E%3Cpath d='M9.1 5.8V8.2L7 9.4 4.9 8.2' fill='none' stroke='%23fff' stroke-opacity='.4' stroke-width='.6'/%3E%3C/svg%3E") var(--_tile),
+      radial-gradient(circle at 7px 7px, var(--vx-craft-bolt) 4.5px, transparent 5px) var(--_tile);
   }
   .vx-craft-bar::before { inset: 4px; }
 
@@ -3911,7 +3926,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   }
 
   /* a plate brought up over the rack: the palette, the export window */
-  dialog.vx-craft-module { --vx-depth: 34px; border: 0; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  dialog.vx-craft-module { --vx-depth: 34px; }
   dialog.vx-craft-module::backdrop { background: #05070ab3; }
   :scope[data-vx-enclosure="glazed-ceramic"] dialog.vx-craft-module::backdrop { background: #2a282170; }
   .vx-craft-toast { --vx-depth: 16px; --vx-lamp: var(--vx-lamp-green); --vx-on: 1; border: 0; border-radius: 8px; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
@@ -4475,6 +4490,10 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     cursor: pointer;
   }
   .vx-craft-swatch-bore {
+    /* down in the hole it is dark whatever the case is, and a chip there has no white lip */
+    --vx-light-lip: #ffffff38;
+    --vx-light-foot: #00000073;
+    --vx-light-cast: #000000b3;
     --vx-depth: 5px;
     position: relative;
     display: block;
@@ -4482,7 +4501,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     block-size: 54px;
     padding: 4px 4px 10px;
     border-radius: 8px;
-    background: var(--vx-light-seam);
+    background: #07080a;
     box-shadow: var(--vx-bore);
   }
   .vx-craft-swatch-bore > i { display: block; block-size: 100%; border-radius: 5px; box-shadow: var(--vx-seated); }
@@ -5210,32 +5229,40 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
 
      <section class="vx-craft-cheeks"><div class="vx-craft-window"><picture>…</picture> words </div></section> */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  /* The frame and the glass are dark in every finish, so they keep the dark cases' light: a pale case's white lip on
+     them is a stray line. */
   .vx-craft-cheeks {
+    --vx-light-lip: #ffffff24;
+    --vx-light-foot: #00000080;
+    --vx-light-well: #000000c4;
+    --vx-light-seam: #07080a;
     --vx-depth: 12px;
     position: relative;
     box-sizing: border-box;
-    padding: 21px 45px;
-    background: linear-gradient(#2c3037, #1f2227 22%, #191b20);
+    padding: 16px 40px;
+    background: linear-gradient(#31353c, #23262b 20%, #1b1d21);
     box-shadow: var(--vx-raised);
   }
+  /* Oiled walnut. The figure is noise stretched along the board, so no two lines of it repeat; over it, the board's
+     rounded edges and the end grain showing where it is sawn at the top and the bottom. */
   .vx-craft-cheeks::before, .vx-craft-cheeks::after {
     --vx-depth: 8px;
+    --_end: repeating-linear-gradient(90deg, #1c0c0599 0 1px, #40221380 1px 2px, #2a140a99 2px 3px);
     content: "";
     position: absolute;
     inset-block: -4px;
     inline-size: 27px;
     border-radius: 4px;
-    /* the turned edge, two figures of grain, the board */
     background:
-      linear-gradient(90deg, #ffdcb82e, transparent 9% 70%, #0000006b),
-      linear-gradient(#ffe2c226, transparent 3% 95%, #00000080),
-      repeating-linear-gradient(91.2deg, #2a130a52 0 1px, transparent 1px 4px, #c5804f1f 4px 5px, transparent 5px 9px),
-      repeating-linear-gradient(88.9deg, transparent 0 6px, #30160b47 6px 7px, transparent 7px 13px),
-      linear-gradient(177deg, #7e4c2e, #5f3620 28%, #744427 52%, #54301c 77%, #683c24);
+      linear-gradient(#ffe0bc73 0 1px, #ffe0bc1f 1px 3px, #120703a6 3px 4px, #ffe0bc2e 4px, transparent 9px calc(100% - 12px), #0000004d calc(100% - 4px), #ffe0bc1f calc(100% - 4px) calc(100% - 3px), #00000080 calc(100% - 3px)),
+      var(--_end) 0 0 / 100% 3px no-repeat, var(--_end) 0 100% / 100% 3px no-repeat,
+      linear-gradient(90deg, #ffe0bc52 0 1px, #ffe0bc1f 2px, transparent 7px calc(100% - 9px), #00000040 calc(100% - 2px), #0000008c),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='420'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.055 .0048' numOctaves='5' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix values='2.5 0 0 0 -.75 2.5 0 0 0 -.75 2.5 0 0 0 -.75 0 0 0 0 1'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='table' tableValues='.21 .33 .42 .48 .56'/%3E%3CfeFuncG type='table' tableValues='.11 .185 .245 .29 .35'/%3E%3CfeFuncB type='table' tableValues='.05 .10 .145 .18 .235'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8 .022' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .07 0 0 0 0 .03 0 0 0 0 .015 0 3.4 0 0 -1.75'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E") var(--_board, 0) 0;
     box-shadow: var(--vx-raised);
   }
   .vx-craft-cheeks::before { inset-inline-start: 0; }
-  .vx-craft-cheeks::after { inset-inline-end: 0; }
+  .vx-craft-cheeks::after { --_board: -47px; inset-inline-end: 0; }
+  /* The border is the rebate the glass sits in, cut down through the frame. */
   .vx-craft-window {
     --vx-depth: 9px;
     --vx-craft-ink: #f4f3ef;
@@ -5245,14 +5272,30 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     --vx-focus: #f4f3ef;
     position: relative;
     isolation: isolate;
+    box-sizing: border-box;
     overflow: hidden;
-    border-radius: 8px;
-    background: #0a0d12;
+    border: 5px solid;
+    border-color: #040506 #0e1013 #14171b #08090b;
+    border-radius: 11px;
+    background: linear-gradient(172deg, #171c23, #0c1015 38%, #080a0d);
+    box-shadow: var(--vx-seated);
     color: var(--vx-craft-ink);
-    outline: 5px solid #0c0d10;
   }
-  /* the bezel's shade falls on the picture, and the picture darkens toward the words at its foot */
-  .vx-craft-window::after { content: ""; position: absolute; z-index: 1; inset: 0; border-radius: inherit; box-shadow: var(--vx-sunk); pointer-events: none; }
+  /* The pane: a polished edge all round, the frame's shade under its upper side, and one window of the room, up where
+     no words stand. The picture darkens toward the words at its foot. */
+  .vx-craft-window::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    border: 1px solid;
+    border-color: #ffffff3d #ffffff14 #ffffff1f #ffffff1f;
+    border-radius: 6px;
+    background: linear-gradient(118deg, transparent 50%, #ffffff08 57%, #ffffff17 67%, #ffffff1a 72%, #ffffff12 80%, #ffffff06 90%, transparent 97%);
+    box-shadow: var(--vx-sunk);
+    mask: linear-gradient(#000 25%, #0003 85%);
+    pointer-events: none;
+  }
   .vx-craft-window:has(> picture, > img)::before { content: ""; position: absolute; z-index: 1; inset: 30% 0 0; background: linear-gradient(transparent, #060a0fb8 58%, #060a0fe6); pointer-events: none; }
   @media (forced-colors: active) {
     .vx-craft-window { border: 1px solid CanvasText; }

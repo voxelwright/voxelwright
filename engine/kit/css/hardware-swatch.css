@@ -51,6 +51,10 @@
     cursor: pointer;
   }
   .vx-craft-swatch-bore {
+    /* down in the hole it is dark whatever the case is, and a chip there has no white lip */
+    --vx-light-lip: #ffffff38;
+    --vx-light-foot: #00000073;
+    --vx-light-cast: #000000b3;
     --vx-depth: 5px;
     position: relative;
     display: block;
@@ -58,7 +62,7 @@
     block-size: 54px;
     padding: 4px 4px 10px;
     border-radius: 8px;
-    background: var(--vx-light-seam);
+    background: #07080a;
     box-shadow: var(--vx-bore);
   }
   .vx-craft-swatch-bore > i { display: block; block-size: 100%; border-radius: 5px; box-shadow: var(--vx-seated); }
