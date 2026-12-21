@@ -60,16 +60,11 @@ What each step does:
 
 ## 4. Surface 2 — Hosted Car Podium (`voxels.world/studio/podium`)
 
-Build and check the hosted Car Podium from the restocked release's `cars/` folder (note the pinned release names Marconi 3 as `saloon.json` until a dedicated `marconi_3.json` ships):
+Build and check the hosted Car Podium from the restocked release's `cars/` folder. `--cars` takes every sculpted vehicle in it, so a newly shipped one needs no list edit (note the pinned release names Marconi 3 as `saloon.json` until a dedicated `marconi_3.json` ships):
 
 ```sh
 npm --prefix engine run core -- --release
-node engine/podium/build.mjs \
-  --car "$cars/valor_duelist.json" \
-  --car "$cars/hoshi_wrt.json" \
-  --car "$cars/saloon.json" \
-  --car "$cars/caliber_hawk.json" \
-  --out engine/dist-podium
+node engine/podium/build.mjs --cars "$cars" --out engine/dist-podium
 ```
 
 - `engine/podium/build.mjs` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
@@ -79,7 +74,7 @@ node engine/podium/build.mjs \
 - Publish to `voxels.world/studio/podium` once verified:
 
 ```sh
-node services/deploy/studio.mjs publish --car "$cars/valor_duelist.json" --car "$cars/hoshi_wrt.json" --car "$cars/saloon.json" --car "$cars/caliber_hawk.json"
+node services/deploy/studio.mjs publish --cars "$cars"
 ```
 
 ## 5. Surface 3 — Valet fleet & portraits

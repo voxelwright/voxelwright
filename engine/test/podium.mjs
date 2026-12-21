@@ -4,17 +4,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { all, carSidecars, copyCar } from '../podium/build.mjs'
+import { all, carSidecars, carsFrom, copyCar } from '../podium/build.mjs'
 import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
 import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { podiumFrame } from '../page/podium-frame.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { attachOrbitControls } from '../page/workbench.ts'
+import { showroomCars } from '../serve/studio.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -39,6 +40,29 @@ try {
 
   check('a missing --car argument fails the build', () => {
     assert.throws(() => all('--car', ['--car', 'one.json', '--car', '--branch', 'main']), /needs a value/)
+  })
+  check('--cars takes every sculpted vehicle in a release folder, the lead models first, and no other record', () => {
+    const lib = join(work, 'fleet')
+    mkdirSync(lib)
+    const put = (id, name, sculpted) => writeFileSync(join(lib, `${id}.json`), JSON.stringify({ name, ...(sculpted ? { sculpted: { format: 'vlod1' } } : {}) }))
+    writeFileSync(join(lib, 'index.json'), '[]')
+    put('trolley', 'trolleybus', true); put('paymo', 'Paymo', true); put('bus', 'city bus', true); put('kart', 'Racing kart', false)
+    put('hoshi_wrt', 'Hoshi WRT', true); put('valor_duelist', 'Valor Duelist', true)
+    assert.deepEqual(carsFrom(['--cars', lib]), ['valor_duelist', 'hoshi_wrt', 'bus', 'paymo', 'trolley'].map((id) => join(lib, `${id}.json`)))
+    assert.deepEqual(carsFrom(['--car', 'one.json', '--car', 'two.json']), ['one.json', 'two.json'])
+    assert.throws(() => carsFrom(['--cars', lib, '--car', 'one.json']), /not both/)
+    assert.throws(() => carsFrom(['--cars']), /needs a value/)
+    assert.throws(() => carsFrom(['--cars', bake]), /no sculpted cars/)
+    // The dev server's Podium asks for the same fleet.
+    const dev = showroomCars(here, lib)
+    assert.deepEqual(dev, ['--cars', lib, '--link'])
+    for (const file of carsFrom(showroomCars(here, join(lib, 'absent')))) assert.ok(existsSync(file), file)
+  })
+  check('copyCar can link the sidecars for a local build', () => {
+    const out = join(work, 'linked')
+    copyCar(join(bake, 'car.json'), out, undefined, { link: true })
+    assert.ok(lstatSync(join(out, meshName)).isSymbolicLink())
+    assert.deepEqual(readFileSync(join(out, meshName)), mesh)
   })
   check('carSidecars finds every content-named file the car names, once, and nothing else', () => {
     assert.deepEqual(carSidecars(doc), [meshName, maskName].sort())

@@ -7,12 +7,12 @@ of the workshop's Studio. The build loads the podium settings before the Voxels.
 ```sh
 cd engine
 npm run core -- --release
-node podium/build.mjs --car "$cars/suv.json" --car "$cars/patrol.json" --car "$cars/bus.json" --out dist-podium
+node podium/build.mjs --cars "$cars" --out dist-podium
 ```
 
 `npm run core` builds both `page/core.wasm` and the page's Brotli decoder `page/brotli.wasm` (#1113); the build fails without either.
 
-Set `cars` to the folder of car records in an SF release, or pass individual records with their sidecars beside them. The first car is the default. A full mesh car brings its desktop and phone packs and its wheel; a 5-tier sculpted vehicle brings its content-addressed `VLOD1` base pack (`<sha256>.vlod`), `L0` hero GLB (`<sha256>.glb`), and optional under-structure GLB, each hash-verified and checked against the `25 MiB` static-asset cap (`sf/vlod-read.mjs`). The page downloads a car when it is picked, and the one on the stage stays until the next can be drawn (#1861). A bus or tram stands as the body a player drives. The gear opens the v1 machined Vermilion configurator with the Model selector, shared curated Paint & Finish selector (family keys, 18 named shades a family, RESET to stock, and six finishes: Gloss, Metallic, Pearl, Satin, Matte, Brushed), metal toggle bats, and the seven Hardware Builds (`vw.hwBuild`); changing cars keeps the current scene, camera and radio.
+Set `cars` to the `cars/` folder of the pinned SF release (`engine/sf/pilot/current.json`). `--cars` includes every vehicle there with a sculpted package, so a new launch vehicle joins the Model list at the next publish. To build only some, pass `--car <record.json>` for each, with its sidecars beside it. The first car is the default. A legacy mesh car brings only its wheel (its HSK1 packs were retired in #2239); a 5-tier sculpted vehicle brings its content-addressed `VLOD1` base pack (`<sha256>.vlod`), `L0` hero GLB (`<sha256>.glb`), and optional under-structure GLB, each hash-verified and checked against the `25 MiB` static-asset cap (`sf/vlod-read.mjs`). The page downloads a car when it is picked, and the one on the stage stays until the next can be drawn (#1861). A bus or tram stands as the body a player drives. The gear opens the v1 machined Vermilion configurator with the Model selector, shared curated Paint & Finish selector (family keys, 18 named shades a family, RESET to stock, and six finishes: Gloss, Metallic, Pearl, Satin, Matte, Brushed), metal toggle bats, and the seven Hardware Builds (`vw.hwBuild`); changing cars keeps the current scene, camera and radio.
 
 The loading screen and configurator header show the selected car's metallic badge. The corner nameplate uses its flat icon. The build copies both sets of emblems beside its car files.
 
