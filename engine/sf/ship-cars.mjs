@@ -157,7 +157,7 @@ async function main(argv) {
   console.log('retired:', retire(lib).join(' ') || 'none left')
   for (const id of add) {
     const sculptedDir = sculptedDirs.find((dir) => resolveSculptedPackage(dir, id))
-    if (sculptedDir) addSculptedCar(lib, sculptedDir, id)
+    if (sculptedDir) addSculptedCar(lib, sculptedDir, id, { dropHusk: true })
     else addFactoryCar(lib, garage, id)
   }
   // The same library restocked again is the release already staged (release.py refuses to overwrite it).
