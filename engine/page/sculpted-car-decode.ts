@@ -1765,6 +1765,7 @@ interface VlodHeaderJson {
     readonly pivot?: readonly number[]
     readonly axis?: readonly number[]
     readonly openRadians?: number
+    readonly steerLimitRad?: number
     readonly present?: boolean
   }[]
   readonly materials?: readonly {
@@ -1959,6 +1960,8 @@ export async function decodeSculptedVlod(
       pivot,
       axis,
       openRadians,
+      ...(typeof rb?.steerLimitRad === 'number' && Number.isFinite(rb.steerLimitRad)
+        ? { steerLimitRad: Math.abs(rb.steerLimitRad) } : {}),
       present,
     }
   })

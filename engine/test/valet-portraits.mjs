@@ -3,6 +3,7 @@
 // same podium view (test/fixtures/valet-roles/<id>.png, written by sf/valet-podium.mjs beside the portraits) says
 // which pixels are paint, glass and lamp; this reads every portrait (page/valet/<id>-<Colour>.webp) against it:
 //   - the car is where the frame has it: its paint pixels are painted (the colour's hue, or a neutral white or silver);
+//   - the bus and cable car have no paint slots and keep their two-tone liveries in every colour;
 //   - its glass is not paint: in a coloured car, at most a quarter of the glass is the paint's hue, and in a white or
 //     silver one the glass is darker than the paint;
 //   - its lamps are not paint: in a coloured car, at most a quarter of the lamp pixels are the paint's hue. A white or
@@ -82,16 +83,44 @@ async function decode(page, path) {
 }
 const HUE = { Red: 0, Green: 1, Blue: 2 }
 const luma = (p, i) => 0.2126 * p[i * 3] + 0.7152 * p[i * 3 + 1] + 0.0722 * p[i * 3 + 2]
-// The scooter has working lamps and no glass. The kart and cable car lack both.
+// The scooter has working lamps and no glass. The kart lacks both.
 // The streetcar's one headlamp is part of its painted nose.
-const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass'], 'cable-car': ['glass', 'lamp'], streetcar: ['lamp'] }
+const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass'], streetcar: ['lamp'] }
 // Lamps that are there and do not glow in the model as it was made (#1861): nothing else may join them unseen.
-const UNLIT = ['bus', 'furia']
+const UNLIT = ['furia']
+const FIXED_LIVERY = ['bus', 'cable-car']
 const ENOUGH = { paint: 5000, glass: 300, lamp: 40 }
 // Only the narrow frame, guards and deck take paint. The delivery bag stays red.
 const SCOOTER_ENOUGH = { ...ENOUGH, paint: 1250 }
 
 const median = (v) => v.sort((a, b) => a - b)[v.length >> 1]
+
+function coverage(rgb, x, y, w, h, matches) {
+  let hits = 0
+  for (let row = y; row < y + h; row++) for (let col = x; col < x + w; col++) {
+    const i = 3 * (row * W + col)
+    if (matches(rgb[i], rgb[i + 1], rgb[i + 2])) hits++
+  }
+  return hits / (w * h)
+}
+
+// Fixed three-quarter crops. Check the red ribbon and silver body on the bus,
+// and the maroon panel and cream band above the cable car's saloon windows.
+function checkLivery(id, rgb, masks, faults, measured) {
+  const red = (r, g, b) => r > 40 && r > 1.7 * Math.max(g, b)
+  if (id === 'bus') {
+    measured.ribbon = coverage(rgb, 139, 135, 52, 23, red)
+    measured.silver = coverage(rgb, 140, 121, 42, 12, (r, g, b) => Math.min(r, g, b) > 50 && Math.max(r, g, b) - Math.min(r, g, b) < 25)
+    if (measured.ribbon < 0.2 || measured.silver < 0.8) faults.push('missing red ribbon or silver body')
+  } else {
+    measured.maroon = coverage(rgb, 170, 147, 74, 14, red)
+    measured.cream = coverage(rgb, 177, 86, 22, 6, (r, g, b) => r > g && g > b && b > 75 && r - b > 15)
+    if (measured.maroon < 0.75 || measured.cream < 0.7) faults.push('missing maroon panel or cream band')
+  }
+  if (masks.paint.length) faults.push('fixed livery has repaintable pixels')
+  measured.glassLuma = median(masks.glass.map(i => luma(rgb, i)))
+  if (measured.glassLuma > 80) faults.push('transit windows washed out')
+}
 
 // In the fixed three-quarter crop, a studio light across the rear guard obscures the wheel.
 // Sample the area directly above the guard and the centre of the insulated bag in every colour.
@@ -112,11 +141,18 @@ function scooterFaults({ rgb }) {
  * What is wrong with portrait `img` of a car in `colour` against its role masks (`faults`, empty when none), and the
  * shares and lumas it was judged by (`measured`).
  */
-export function portraitFaults(img, colour, masks, { unlit = false } = {}) {
+export function portraitFaults(img, colour, masks, { id, unlit = false } = {}) {
   const p = img.rgb, faults = [], measured = {}
   const share = (list, test) => list.filter(test).length / list.length
   const pct = (v) => `${Math.round(v * 100)}%`
-  if (colour in HUE) {
+  if (id === 'steiner') {
+    // Sample the centre of the crest. The paint beside it can itself be white.
+    measured.badgeInk = coverage(p, 480, 116, 12, 9, (r, g, b) => Math.max(r, g, b) < 150)
+    if (measured.badgeInk < 0.1) faults.push('studio glare washes out the hood badge')
+  }
+  if (FIXED_LIVERY.includes(id)) {
+    checkLivery(id, p, masks, faults, measured)
+  } else if (colour in HUE) {
     const c = HUE[colour]
     // The paint's channel well over the others, and for red well over green: an amber indicator is no red paint.
     const hued = (i) => {
@@ -161,6 +197,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       // A frame with no lamps or glass would pass every portrait, so only a vehicle named in LACKS may have none.
       const enough = id === 'scooter' ? SCOOTER_ENOUGH : ENOUGH
       for (const [part, minimum] of Object.entries(enough)) {
+        if (part === 'paint' && FIXED_LIVERY.includes(id)) continue
         if (LACKS[id]?.includes(part)) masks[part] = []
         else if (masks[part].length <= minimum) failed.push(`${id}: role frame has only ${masks[part].length} ${part} pixels`)
       }
@@ -168,7 +205,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       for (const colour of Object.keys(carColors)) {
         const file = `${id}-${colour}.webp`
         const img = await decode(page, join(dir, file))
-        const { faults, measured } = portraitFaults(img, colour, masks, { unlit: UNLIT.includes(id) })
+        const { faults, measured } = portraitFaults(img, colour, masks, { id, unlit: UNLIT.includes(id) })
         if (id === 'scooter') faults.push(...scooterFaults(img))
         if (faults.length) failed.push(`${file}: ${faults.join('; ')}`)
         seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
