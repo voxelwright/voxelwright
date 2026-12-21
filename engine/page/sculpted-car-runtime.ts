@@ -10,7 +10,7 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DeformState } from './crash-field.ts'
 import { createVehicleDamageBridge, extractCarDeformState } from './vehicle-damage-bridge.ts'
 import { DetachedWheelTracker } from './vehicle-damage-wheels.ts'
-import { withReleaseAssets, type ShippedSculpts } from './sculpted-car-release.ts'
+import { streetSculptSource, withReleaseAssets } from './sculpted-car-release.ts'
 import {
   defaultSculptedCarManifest,
   getSculptedCarManifest,
@@ -67,15 +67,11 @@ export function createSculptedCarRuntime(
   requestedIds: readonly string[],
   opts: SculptedCarRuntimeOptions = {},
 ): SculptedCarRuntime | null {
-  const shippedList = opts.shipped ?? (opts.shippedSculpts as readonly ShippedSculptedPackage[] | undefined)
+  const shippedList = opts.shipped ?? opts.shippedSculpts
+  const variant = opts.maxL0 === 0 ? 'phone' : 'desktop'
   const shippedById = new Map<string, ShippedSculptedPackage>()
-  if (shippedList) {
-    for (let i = 0; i < shippedList.length; i++) {
-      const pkg = shippedList[i]
-      // 5-GLB release sets (`lods.length === 4`) use `withReleaseAssets`;
-      // two-file VLOD1 packages (`base` + `hi` without `lods`) use on-demand VLOD1 streaming.
-      if (pkg && pkg.format === 'vlod1' && pkg.base?.url && !pkg.lods?.length) shippedById.set(pkg.id, pkg)
-    }
+  for (const pkg of shippedList ?? []) {
+    if (pkg && streetSculptSource(pkg, variant) === 'vlod1') shippedById.set(pkg.id, pkg)
   }
   const manifests: SculptedCarManifest[] = []
   const seen = new Set<string>()
@@ -86,7 +82,7 @@ export function createSculptedCarRuntime(
     const manifest = getSculptedCarManifest(id) ?? (shippedPkg ? defaultSculptedCarManifest(id, shippedPkg.fit) : null)
     if (!manifest) continue
     seen.add(id)
-    manifests.push(withReleaseAssets(manifest, opts.shippedSculpts ?? (opts.shipped as ShippedSculpts)))
+    manifests.push(shippedPkg ? manifest : withReleaseAssets(manifest, shippedList))
   }
   if (!manifests.length) return null
 

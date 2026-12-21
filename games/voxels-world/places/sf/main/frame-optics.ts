@@ -201,7 +201,6 @@ export function prepareBlitOptics(
     s.adsBokeh = 0
     s.adsFocusDepth = rawCombatOptics.adsFocusDepth
     s.thermalMode = rawCombatOptics.thermalMode
-    s.reticle = rawCombatOptics.reticle
     s.ambientRim = rawCombatOptics.ambientRim
     s.hitPulse = rawCombatOptics.hitPulse
     s.hitAngleRad = rawCombatOptics.hitAngleRad

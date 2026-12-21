@@ -7,6 +7,34 @@ Per-car Blender Python build scripts live here so future fixups, variants, and r
 - `tools/sculpted-cars/<car_id>/` — bespoke build scripts for one vehicle (clean of private reference paths and real-world brand names; point brand artwork at `engine/page/brands/`).
 - `tools/sculpted-cars/shared/` — strictly curated, lean Blender helpers shared across multiple vehicles.
 
+## Rebuild Paymo, Caliber Hawk Patrol and the Delivery Scooter
+
+Run these commands from this folder with Blender 4.2. Set `OUT` to a scratch directory outside the checkout. Set `JAGER` and `HAWK` to the paths of the original civilian Jäger T-Pose and Caliber Hawk master blends. Each variant adds a collection and saves a separate blend and GLB. The scooter builds from an empty scene.
+
+```sh
+blender -b "$JAGER" -t 2 --python-exit-code 1 -P paymo/paymo.py -- "$OUT/paymo"
+python3 caliber_hawk_patrol/graphics.py "$OUT/patrol"
+blender -b "$HAWK" -t 2 --python-exit-code 1 -P caliber_hawk_patrol/patrol.py -- "$OUT/patrol"
+blender -b --factory-startup -t 2 --python-exit-code 1 -P scooter/scooter.py -- "$OUT/scooter"
+```
+
+The patrol artwork uses Python FontTools, Liberation Sans, `fc-match` and `rsvg-convert`. The Blender script packs all seven generated images into the master. The [SF release instructions](../../engine/sf/release.md) cover shipping verified five-tier packages.
+
+## Rebuild Steiner 990 Turbo, Cable Car and City Bus
+
+Use Blender 4.2 LTS with OptiX. Run from this folder with `OUT` set to a scratch directory outside the checkout. The bus and cable car lettering uses Liberation Sans, Liberation Serif and Noto Serif. The Steiner scripts read the artwork from `engine/page/brands/` and use ImageMagick's `magick`. Set `STEINER_PY_LIB` to a Python 3.11 site-packages directory containing SciPy 1.12, Shapely 2.1, Triangle and Pillow.
+
+```sh
+for car in steiner cable-car bus; do
+  for part in exterior wheel_unit interior; do
+    flock ~/.village/heavy.lock blender -b --factory-startup -t 2 --python-exit-code 1 \
+      -P "$car/$part.py" -- "${OUT:?Set OUT}/$car" || exit 1
+  done
+done
+```
+
+The interior step combines the exterior and wheel masters with the cabin and saves `car.blend` and `car.glb`. Keep Steiner's `wheel_preview` directory until assembly finishes. It contains the baked wheel finishes.
+
 ## Post-run curation rule
 
 Review each run's `.py` scripts **separately after the run finishes**:

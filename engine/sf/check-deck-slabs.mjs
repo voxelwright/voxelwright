@@ -13,8 +13,8 @@
 // along at the centre of each of its lanes (LANE cells wide, so a five-lane carriageway is read at 0, ±3.5 and ±7 m),
 // and ask the core for any layer-1..4 deck there (the road rides any layer-0 deck under it, so that counts as its
 // ground). A deck whose driving surface is 2..25 cells (20 cm to 2.5 m) over the ground is a slab sample. A tile fails
-// with SLAB_MIN or more. Lane samples within LANDING cells of a bridge way's end are left out, where a ground road
-// meets its own bridge's deck. A way's segment is read once, whichever way round and whichever square's graph lists it.
+// with SLAB_MIN or more. Skip stations within LANDING cells of a bridge way's end only on ground ways that share
+// that node. A way's segment is read once, whichever way round and whichever square's graph lists it.
 import { parseArgs } from 'node:util'
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -37,17 +37,42 @@ export const segmentKey = (id) => {
   return `${way}/${lo}/${hi}`
 }
 
-/** Ground motorway segments, and the ends of every bridge way, from street graphs (each with a `roads` array). */
+/** Ground motorway segments and their connected bridge landings, grouped by ground way. */
 export function groundSegments(graphs) {
   const segs = new Map()
-  const landings = []
+  const bridges = new Set()
+  const bridgeNodes = new Map()
   for (const g of graphs) {
     for (const r of g.roads ?? []) {
-      if (r.bridge === 'yes' && r.line?.length >= 2) landings.push(r.line[0], r.line.at(-1))
-      if (!/^motorway(_link)?$/.test(r.highway ?? '') || r.bridge === 'yes' || r.tunnel === 'yes' || Number(r.layer ?? 0) !== 0) continue
       if (!r.line || r.line.length < 2) continue
+      if (r.bridge === 'yes') {
+        const key = segmentKey(r.id)
+        if (bridges.has(key)) continue
+        bridges.add(key)
+        // A node seen on two distinct segments of this bridge way is internal, even across graph squares.
+        const [way, a, b] = key.split('/')
+        for (const node of [a, b]) {
+          const id = `${way}/${node}`
+          bridgeNodes.set(id, bridgeNodes.has(id) ? null : node)
+        }
+        continue
+      }
+      if (!/^motorway(_link)?$/.test(r.highway ?? '') || r.tunnel === 'yes' || Number(r.layer ?? 0) !== 0) continue
       const key = segmentKey(r.id)
-      if (!segs.has(key)) segs.set(key, { way: key.split('/')[0], name: r.name ?? '', lanes: r.lanes || 1, hw: r.highway, line: r.line })
+      if (!segs.has(key)) {
+        const [way, a, b] = r.id.split('/')
+        segs.set(key, { way, a, b, name: r.name ?? '', lanes: r.lanes || 1, hw: r.highway, line: r.line })
+      }
+    }
+  }
+  // A short approach segment may end inside the landing. Carry the exemption along its way only.
+  const ends = new Set(bridgeNodes.values())
+  const landings = new Map()
+  for (const { way, a, b, line } of segs.values()) {
+    for (const [node, point] of [[a, line[0]], [b, line.at(-1)]]) {
+      if (!ends.has(node)) continue
+      if (!landings.has(way)) landings.set(way, [])
+      landings.get(way).push(point)
     }
   }
   return { segs, landings }
@@ -62,6 +87,7 @@ export function countSlabs(segs, landings, probe, only = null) {
   let samples = 0
   for (const s of segs.values()) {
     const offsets = laneOffsets(s.lanes)
+    const ends = landings.get(s.way) ?? []
     for (let i = 0; i + 1 < s.line.length; i++) {
       const [a, b] = [s.line[i], s.line[i + 1]]
       const len = Math.hypot(b[0] - a[0], b[1] - a[1])
@@ -69,7 +95,7 @@ export function countSlabs(segs, landings, probe, only = null) {
       const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len
       for (let d = 0; d <= len; d += 10) {
         const cx = a[0] + ux * d, cz = a[1] + uz * d
-        if (landings.some(([lx, lz]) => Math.abs(lx - cx) < LANDING && Math.abs(lz - cz) < LANDING && Math.hypot(lx - cx, lz - cz) < LANDING)) continue
+        if (ends.some(([lx, lz]) => Math.hypot(lx - cx, lz - cz) < LANDING)) continue
         for (const off of offsets) {
           const x = Math.round(cx - uz * off)
           const z = Math.round(cz + ux * off)
@@ -100,13 +126,19 @@ export function countSlabs(segs, landings, probe, only = null) {
 async function main() {
   const here = new URL('..', import.meta.url).pathname
   const { values: options } = parseArgs({
-    options: { dist: { type: 'string' }, core: { type: 'string' }, tiles: { type: 'string' }, json: { type: 'string' } },
+    options: { dist: { type: 'string' }, core: { type: 'string' }, tiles: { type: 'string', multiple: true }, json: { type: 'string' } },
   })
   const dist = resolve(options.dist ?? join(here, 'dist-sf'))
+  const only = options.tiles ? new Set(options.tiles.join(',').split(',').map((t) => t.trim())) : null
+  for (const key of only ?? []) {
+    if (!/^-?\d+_-?\d+$/.test(key)) throw Error(`Invalid --tiles entry ${JSON.stringify(key)}. Use x_z keys such as 208_291,208_292.`)
+  }
   const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
   const release = join(dist, 'sf', 'releases', pointer.release)
   const l0 = join(release, 'tiles', '0')
-  const only = options.tiles ? new Set(options.tiles.split(',').map((t) => t.trim())) : null
+  for (const key of only ?? []) {
+    if (!existsSync(join(l0, key + '.bay'))) throw Error(`Missing requested tile 0/${key} in release ${pointer.release}`)
+  }
 
   const { instance } = await WebAssembly.instantiate(readFileSync(resolve(options.core ?? join(here, 'page/core.wasm'))), {})
   const api = instance.exports
@@ -156,6 +188,12 @@ async function main() {
   }
 
   const { samples, tiles } = countSlabs(segs, landings, probe, only)
+  if (only) {
+    const covered = new Set(tiles.map((t) => t.tile))
+    const empty = [...only].filter((key) => !covered.has(key))
+    if (empty.length) throw Error(`No lane samples for requested tiles: ${empty.join(', ')}`)
+  }
+  if (!samples) throw Error('No lane samples across the release')
   const failing = tiles.filter((t) => t.slabs >= SLAB_MIN)
   console.log(`check-deck-slabs (release ${pointer.release.slice(0, 12)}): ${segs.size} ground motorway segments, ${tiles.length} tiles, ${samples} lane samples`)
   for (const t of tiles.filter((t) => t.slabs > 0).slice(0, 40)) {

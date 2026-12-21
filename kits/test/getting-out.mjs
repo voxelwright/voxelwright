@@ -3,6 +3,8 @@
 // in the frame between the mover's making the body and its saying where that is.
 //
 //   node ../kits/test/getting-out.mjs
+import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.mjs'
+
 const stubElement = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => Array.from({ length: 24 }, stubElement), checkVisibility: () => true })
 globalThis.document ??= { documentElement: stubElement(), head: stubElement(), body: stubElement(), createElement: stubElement, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, hidden: false }
 globalThis.window ??= globalThis
@@ -22,13 +24,14 @@ const hud = { panel: () => stubElement(), cue: () => ({ remove() {} }), card() {
 
 // 1. Wrecked at speed: the wide lens comes in over some frames, and all the way.
 /** Someone at the wheel of a car. `is.fov`: how much wider the lens is; `is.handed`: the eye its leaver was told of; `key`: a key pressed at the wheel. */
-const driver = async () => {
+const driver = async (making = car([0, 0, 0]), onDrive = () => {}) => {
   const is = { body: null, fov: 0, handed: null, key: () => {} }
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   const sys = living({
     body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
     input: { ...input, push: (layer) => { if (layer.name === 'mounted') is.key = layer.key; return () => {} } },
     send: (ask) => {
+      if (ask.drive) onDrive(ask.drive)
       if (!ask.spawn) return
       const { size, low } = ask.spawn, com = size.map((v) => v / 2)
       is.body = { pos: low.map((v, i) => v + com[i]), rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com, size, faces: new Uint32Array(0) } }
@@ -42,7 +45,7 @@ const driver = async () => {
     ridden: (on, eye) => { if (!on) is.handed = eye },
     ground: () => 0, made: () => [], pose, seat: true,
   })
-  const thing = await sys.spawn(car([0, 0, 0]))
+  const thing = await sys.spawn(making)
   sys.mount(thing)
   return { is, sys, thing, pose }
 }
@@ -61,6 +64,30 @@ for (const fps of [30, 60]) {
   check(handed && Math.hypot(handed.x - drawn[0], handed.y - drawn[1], handed.z - drawn[2]) < 1e-6, 'the body set down is told where the eye was')
   check(sys.riding === null && fast > 5, `at 144 km/h the lens is ${fast.toFixed(1)} degrees wider, and the wreck sets the driver down`)
   check(worst < fast * 0.3 && fov === 0, `on foot it comes back by ${worst.toFixed(1)} degrees a frame at the most at ${fps} fps, to ${fov}`)
+}
+
+// #2267. Feed the local controller's dismount commands back into the real solver.
+// Neutral coasts for over 60 m in five seconds from 72 km/h on this road.
+{
+  const lab = createLab(openCore(), FLAT_STRIP), making = loadCar('steiner')
+  const id = lab.spawn(making, [100, PAD_Y + 1, 4000])
+  const { sys, thing } = await driver({ ...making, low: [0, 0, 0] }, input => {
+    if (input.id === thing.id) lab.drive(id, input.go, input.turn, input.rise)
+  })
+  const { told } = createToldScratch()
+  let s = lab.settle(id)
+  for (let i = 0; i < 420 && s.speed < 200; i++) s = lab.step(id, 1)
+  check(s.speed >= 200, 'the car reaches 72 km/h before dismount')
+  const start = s.pos[0]
+  sys.mount(null)
+  for (let i = 0; i < 300; i++) {
+    const reply = lab.advance()
+    told.live = reply.live.map(l => ({ ...l, id: thing.id }))
+    sys.heard({ step: true, steps: 2 }, told)
+  }
+  const metres = (s.pos[0] - start) / 10
+  check(Math.abs(s.speed) < 1 && metres > 0 && metres < 35,
+    `dismounted car stops within 35 m and 5 s (travel ${metres.toFixed(1)} m, speed ${(s.speed / 10).toFixed(2)} m/s)`)
 }
 
 // ... and it is told only from behind the car. From the bonnet, the bumper, the seat or a cinema shot the eye is cut to: the way

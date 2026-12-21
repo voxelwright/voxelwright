@@ -27,6 +27,7 @@ export const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown'
 export const DELIBERATE_MOVE_EVENTS: ReadonlySet<string> = new Set([
   'summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset',
 ])
+export const BLAST_LATENCY_EVENT = 'blast_latency' as const
 
 export function cellToGeo(
   cell: readonly [number, number, number],

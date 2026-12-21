@@ -14,6 +14,7 @@ export const EVERY = '*'
 const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
+  [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
@@ -126,6 +127,7 @@ export const RULES = [
   [/^engine\/page\/(paged-cascade-mips(-wgsl)?|deferred-surface-material)\.ts$/, 'Phase 5 GPU directional SGGX cascade mips and compiled .vxshader Pass 2 deferred surface module (#1767)', ['types', 'phase5-surfaces-gpu', 'brickmap-bmd2', 'brickmap-paged', 'wgsl-dawn-check']],
   [/^engine\/page\/(secondary-accel(-wgsl)?|secondary-rays(-wgsl)?|sharc-gi(-wgsl)?|phase6-gi)\.ts$/, 'Phase 6 wavefront secondary-ray sorting, 6-axis NAADF acceleration, and 32-bit WebGPU SHaRC / Split Radiance Cascades (#1768)', ['types', 'phase6-restir-march', 'restir-reprojection', 'wgsl-dawn-check']],
   [/^engine\/page\/dynamic-sbv(-desc|-wgsl)?\.ts$/, 'raytraced tile-binned Dynamic SBV rendering, 2-pass Hi-Z culling, pool-pressure LOD fallback, and moving sun shadows (#1776)', ['types', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'phase4c-gpu', 'sun-walls', 'wgsl-dawn-check']],
+  [/^games\/voxels-world\/places\/sf\/main\/physics-sbv-bridge\.ts$/, 'slabs of the paged world drawn on between two mover answers (#2268)', ['types', 'sbv-draw-ahead']],
   [/^engine\/page\/debris-shards\.ts$/, 'cosmetic 3D instanced chipped GPU debris shards with SurfaceAttr, sun shadows, L0/paged bounce & sub-pixel cull (#1778)', ['types', 'phase4c-gpu', 'wgsl-dawn-check']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
   [/^engine\/page\/car-reflections\.ts$/, 'multi-tier player and traffic car reflections pass', ['types', 'wgsl-dawn-check', 'car-reflections', 'quality-tier-matrix']],
@@ -133,7 +135,7 @@ export const RULES = [
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],
   [/^engine\/page\/(atmosphere-optics|sdf-sculpt|smoke-grid|water|gpu-particles)\.ts$/, 'GPU compute fluids, visual debris shards, coastal atmosphere & 120 fps GPU SDF sculpting (#1568, #1778)', ['types', 'wgsl-dawn-check', 'gpu-particles', 'fluids-debris-sculpt-v4', 'phase4c-gpu', 'smoke-grid']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
-  [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'ragdoll-live', 'upright', 'driving-v4-shaders', 'env-probe-calibration']],
+  [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'wheel-steer-shown', 'ragdoll-live', 'upright', 'driving-v4-shaders', 'env-probe-calibration']],
   [/^engine\/page\/(gi-world|gi|gi\/inject)\.ts$/, 'GI world sampling, slice injection and tracing (#1867)', ['types', 'gi-mass', 'gi-demand', 'gi-stall', 'rooms-gi', 'wgsl-dawn-check']],
   [/^engine\/page\/(restir(-lights|-spatial-wgsl|-wgsl)?|march\/draw-lighting)\.ts$/, "ReSTIR-DI many-light sampling, its scene denoiser and the history each keeps, and the march's GI and ReSTIR passes that write the shade's light layers (#1681, #1768; restir.mjs is its standalone check)", ['types', 'wgsl-dawn-check', 'restir-reprojection', 'phase6-restir-march', 'device-lost-recovery']],
   [/^engine\/page\/storefront-signs\.ts$/, 'storefront lettering and wall-relative motion (#1844)', ['types', 'wgsl-dawn-check', 'sign-words', 'storefront-slots', 'temporal-velocity']],

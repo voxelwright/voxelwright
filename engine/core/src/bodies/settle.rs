@@ -37,12 +37,33 @@ impl Pour {
     }
 }
 
+/// Of every hundred cells a pour lays, how many are the grey of dust rather than the colour they had (#2268: 72
+/// made every heap one flat grey, navy under the night sky, whatever the building's colour).
+const DUST_GREY_PERCENT: u32 = 15;
+
+/// Roll down even a single cell. Two-cell steps can catch a walker's leading corners (#2268).
+/// Keep rolling in the same direction where possible, turning only when blocked.
+fn downhill([x, y, z]: [i32; 3], direction: &mut usize, mut full: impl FnMut([i32; 3]) -> bool) -> Option<[i32; 3]> {
+    // Directions are paired by axis. Try either side before reversing, breaking ties by position.
+    let forward = *direction;
+    let side = ((forward & 2) ^ 2) | (hash3(x, y, z, 77) & 1) as usize;
+    for next in [forward, side, side ^ 1, forward ^ 1] {
+        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][next];
+        let step = [x + dx, y - 1, z + dz];
+        if !full([x + dx, y, z + dz]) && !full(step) {
+            *direction = next;
+            return Some(step);
+        }
+    }
+    None
+}
+
 impl Bodies {
     /// A body of masonry that has stopped askew cannot lie as cells of the world, which are square to it: cut along
     /// them it was a slab of stairs with holes in it. It is rubble. Each of its cells, the lowest first, comes down
     /// its own column onto what is under it, and where the heap beside it is two cells or more lower, on down that
     /// side: so what lies there is a heap with nothing under it empty and sides no steeper than one in one. Most
-    /// of it is the grey of its dust; a bit here and there keeps the colour it had. `stays` is `sitting`'s answer, if asked.
+    /// of it keeps the colour it had; a cell here and there (`DUST_GREY_PERCENT`) is the grey of its dust. `stays` is `sitting`'s answer, if asked.
     pub(super) fn pour(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stays: Option<&[Kind]>) {
         let (across, deep) = ((hi[0] - lo[0]) as usize, (hi[2] - lo[2]) as usize);
         let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
@@ -384,6 +405,7 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
+                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
                 let mut deflections = 0u8;
                 loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
@@ -427,25 +449,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let h = hash3(c[0], c[1], c[2], 77);
-                    let lazy = h >> 8 & 3 == 0;
-                    let mut slid = false;
-                    for d in 0..4 {
-                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
-                        let s = [c[0] + dx, c[1], c[2] + dz];
-                        if in_grid(s[0], s[2])
-                            && !full(&cols, ground, s)
-                            && !full(&cols, ground, [s[0], s[1] - 1, s[2]])
-                            && (lazy || !full(&cols, ground, [s[0], s[1] - 2, s[2]]))
-                        {
-                            c = [s[0], s[1] - 1, s[2]];
-                            slid = true;
-                            break;
-                        }
-                    }
-                    if !slid {
-                        break;
-                    }
+                    let Some(next) = downhill(c, &mut direction, |s| full(&cols, ground, s)) else { break };
+                    c = next;
                     slide += 1;
                 }
                 // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
@@ -455,7 +460,7 @@ impl Bodies {
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
                 let out_kind = crate::kinds::RUBBLE
-                    | if d % 100 < 72 {
+                    | if d % 100 < DUST_GREY_PERCENT {
                         crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3))
                     } else {
                         kind
@@ -543,6 +548,7 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
+                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
                 let mut deflections = 0u8;
                 loop {
                     while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
@@ -576,21 +582,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let h = hash3(c[0], c[1], c[2], 77);
-                    let lazy = h >> 8 & 3 == 0;
-                    let mut slid = false;
-                    for d in 0..4 {
-                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
-                        let s = [c[0] + dx, c[1], c[2] + dz];
-                        if !full(&put, s) && !full(&put, [s[0], s[1] - 1, s[2]]) && (lazy || !full(&put, [s[0], s[1] - 2, s[2]])) {
-                            c = [s[0], s[1] - 1, s[2]];
-                            slid = true;
-                            break;
-                        }
-                    }
-                    if !slid {
-                        break;
-                    }
+                    let Some(next) = downhill(c, &mut direction, |s| full(&put, s)) else { break };
+                    c = next;
                     slide += 1;
                 }
                 let below = [c[0], c[1] - 1, c[2]];
@@ -599,7 +592,7 @@ impl Bodies {
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
                 if carry { landed.push((at, c)); }
-                put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
+                put.insert(c, crate::kinds::RUBBLE | if d % 100 < DUST_GREY_PERCENT { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
             }
             cells.extend(put);
         }

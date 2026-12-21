@@ -685,3 +685,33 @@ fn a_living_body_cut_is_told_as_carved_on_every_birth() {
     reborn(&mut bodies);
     assert_eq!(carved(&bodies.out), vec![true], "and stays so");
 }
+
+#[test]
+fn poured_rubble_keeps_the_colour_of_the_building_it_came_from() {
+    // #2268: a body of masonry come to rest askew pours as rubble cells (`pour`). 72 % of them were laid as one
+    // mid grey whatever the building's colour, so a street of rubble from a teal, an orange and a cream building
+    // was one flat colour (navy under the night sky). Most of what lands keeps its own colour now; a few cells
+    // stay the grey of dust.
+    let low = living::tests::level(&mut Bodies::new());
+    let mut bodies = Bodies::new();
+    living::tests::level(&mut bodies);
+    let teal = kind(BRICK, crate::kinds::colour(12, 3));
+    let size = [6usize, 6, 6];
+    let origin = bodies.origin;
+    let mut body = Body::new(1, block(size, teal), size, [low[0], low[1] + 8, low[2]]).seat(origin);
+    body.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+    bodies.rest(body);
+    let (mut laid, mut own) = (0usize, 0usize);
+    for y in low[1] - 2..low[1] + 16 {
+        for z in low[2] - 12..low[2] + 18 {
+            for x in low[0] - 12..low[0] + 18 {
+                let k = bodies.ground.kind(x, y, z);
+                if k & crate::kinds::RUBBLE == 0 { continue; }
+                laid += 1;
+                if k >> 8 == teal >> 8 { own += 1; }
+            }
+        }
+    }
+    assert!(laid >= 100, "the askew block poured as rubble ({laid} cells)");
+    assert!(own * 100 >= laid * 60, "of {laid} rubble cells only {own} kept the building's colour");
+}

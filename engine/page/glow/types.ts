@@ -164,7 +164,7 @@ export type GlowDraw = (
   rcas?: number,
   /** Precompile on equip. While looking through the lens, pass the active depth extent before temporal upscaling. */
   scope?: 'warm' | readonly [number, number],
-  /** Optional third-person combat optics (half-res ADS bokeh, heat shimmer, projected reticle, thermal/breach optic, #1566). */
+  /** Optional third-person combat optics (half-res ADS bokeh, heat shimmer, thermal/breach optic, #1566). */
   combatOptics?: CombatOpticsInput | null,
   /** Active depth extent while looking out from under cover in rain. */
   shelteredSize?: readonly [number, number],

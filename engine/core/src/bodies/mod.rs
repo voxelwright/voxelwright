@@ -1828,6 +1828,10 @@ pub struct Bodies {
     rest_budget: usize,
     /// Clamped simulation `dt` stepped by the last `advance` call (`0.0` after `flush`), for host clock parity (#334).
     pub last_dt: f32,
+    /// Simulation seconds dropped by the `world_dt` cap in the last `advance` call (`dt - world_dt`, #2268).
+    pub last_dropped_dt: f32,
+    /// Cumulative simulation seconds dropped by the `world_dt` cap across all `advance` calls (#2268).
+    pub dropped_seconds: f64,
     /// Seconds between the two most recent interpolated rigid-body samples.
     pub last_pose_dt: f32,
     /// How many steps the last call took, and what was counted in them: for measuring.
@@ -2255,6 +2259,8 @@ impl Bodies {
             hang_queue_owed: 0.0,
             rest_budget: 0,
             last_dt: 0.0,
+            last_dropped_dt: 0.0,
+            dropped_seconds: 0.0,
             last_pose_dt: 0.0,
             steps: 0,
             tried: 0,

@@ -1,16 +1,16 @@
 // Real headless Chrome WebGPU regression & visual capture suite for Issue #1566 (Track C Visual & Compute V4):
 //   1. Zero pass overhead when combat optics are inactive (0 Render Graph passes, 0 transients, lazy glow hook).
-//   2. Active firefight GPU budget <= 0.5 ms at 1280x720 (half-res ADS bokeh + wakes + reticle + rim + hit pulse & thermal).
+//   2. Active firefight GPU budget <= 0.5 ms at 1280x720 (half-res ADS bokeh + wakes + rim + hit pulse & thermal).
 //   3. Cooling metal slag curve monotonicity (CPU + GPU DECAL_WGSL luminance & blackbody shift across t = 0..4.5 s).
 //   4. Soft depth-fade continuity (C1 Hermite CPU + GPU Puffs intersecting angled depth wall + forward scattering).
 //   5. Material-aware impact decals (concreteSpall + 10 cm fresh-fracture voxel edge contrast, metalSlag, woodSplinter).
 //   6. Ballistics: HDR velocity-stretched tracers, swirling heat wakes, barrel heat, 2-frame WCAG-bounded muzzle bounce light,
 //      and reduced-flash / prefers-reduced-motion compliance.
-//   7. World-surface-conforming projected laser/reticle bending across a 3D cover step.
+//   7. No projected crosshair stamped onto world surfaces while aiming (removed; the HUD #aim crosshair is the only one).
 //   8. Subtle dark-alley ambient character rim light (present in dark alleys, suppressed in bright daylight).
 //   9. Thermal & breach-scanner optic reading live HeroHeat (`heatGrid`), glowing brake rotors, and character signatures.
 //  10. Optional `--shots <dir>` full-size 1280x720 PNG captures of daylight firefight, night firefight, impact decals close-up,
-//      ADS bokeh + projected reticle + hit pulse, and thermal/breach optic.
+//      ADS bokeh + hit pulse, and thermal/breach optic.
 //
 //   node kits/test/combat-v4-optics.mjs
 //   node kits/test/combat-v4-optics.mjs --shots /tmp/combat-v4-shots
@@ -288,7 +288,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     let wBack = hitBox(ro, rd, vec3f(-36.0, 0.0, -120.0), vec3f(36.0, 56.0, -110.0));
     if (wBack.x < h.t) { h.t = wBack.x; h.n = wBack.yzw; h.albedo = vec3f(0.40, 0.36, 0.33); h.rough = 0.86; h.mat = 1u; }
 
-    // Stepped near concrete cover barrier (left half at z = -35) for projected reticle bending & ADS bokeh!
+    // Stepped near concrete cover barrier (left half at z = -35) for ADS bokeh!
     let cover = hitBox(ro, rd, vec3f(-24.0, 0.0, -40.0), vec3f(0.2, 13.5, -34.0));
     if (cover.x < h.t) { h.t = cover.x; h.n = cover.yzw; h.albedo = vec3f(0.44, 0.43, 0.40); h.rough = 0.88; h.mat = 1u; }
 
@@ -497,7 +497,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       night: 0,
       adsBokeh: 0,
       thermalMode: 'off',
-      reticle: null,
       ambientRim: 0,
       hitPulse: 0,
       suppression: 0,
@@ -808,7 +807,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         night: 0,
         adsBokeh: 0,
         thermalMode: 'off',
-        reticle: { pos: [-6.0, 8.2, -34.0], normal: [0, 0, 1], aimDir: [-0.12, -0.10, -0.98], radius: 1.8 },
         ambientRim: 0,
         hitPulse: 0,
         suppression: 0,
@@ -825,7 +823,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // 5. WORLD-SURFACE-CONFORMING PROJECTED RETICLE & ADS HALF-RES BOKEH (GPU)
+    // 5. NO PROJECTED WORLD CROSSHAIR & ADS HALF-RES BOKEH (GPU)
     // ════════════════════════════════════════════════════════════════════════
     // Aim right at the 3D cover edge at (0.2, 10.0, -34.0): left side is near cover (z=-34), right side steps back to far wall (z=-70)!
     const stepView = makeView([0.2, 10.5, 0], [0.2, 9.5, -34], 0.50)
@@ -839,8 +837,8 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     }
     const baseStepPx = await readRgba16f(sceneTarget.texture, W, H)
 
-    // With projected reticle centered right on the cover corner step (0.2, 9.5, -34.0)
-    const reticleInput = {
+    // ADS aimed right at the cover corner step (0.2, 9.5, -34.0)
+    const adsInput = {
       view: stepView,
       time: 2.0,
       depth: sceneTarget.depth,
@@ -849,13 +847,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       adsBokeh: 0.85,
       adsFocusDepth: 34.0,
       thermalMode: 'off',
-      reticle: {
-        pos: [0.2, 9.5, -34.0],
-        normal: [0, 0, 1],
-        aimDir: stepView.forward,
-        radius: 2.8,
-        color: [0.20, 1.15, 0.72],
-      },
       ambientRim: 0,
       hitPulse: 0.65,
       hitAngleRad: 0.0, // incoming fire from right edge
@@ -870,54 +861,39 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     {
       const enc = device.createCommandEncoder()
       renderScene(enc, stepView, 2, 0.35)
-      adsOutSrc = optics.apply(enc, sceneTarget, reticleInput)
+      adsOutSrc = optics.apply(enc, sceneTarget, adsInput)
       blit(enc, adsOutSrc, sdrView, 0, 0, [1.22, 0.34], 0.35)
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
     }
     const adsStats = { ...optics.stats() }
     const adsPx = await readRgba16f(adsOutSrc.texture, W, H)
-    if (wantShots) shots['04-ads-bokeh-reticle-hitpulse.png'] = await readRgba8Png(sdrTex, W, H)
+    if (wantShots) shots['04-ads-bokeh-hitpulse.png'] = await readRgba8Png(sdrTex, W, H)
 
-    // Measure projected reticle green-channel lift on BOTH sides of the 3D step (left = near cover, right = far wall)
-    let nearStepLift = 0, farStepLift = 0
+    // The owner asked for the extra blue/cyan crosshair projected onto walls and cover to go: the HUD `#aim`
+    // crosshair is the only one. An old caller still sending a `reticle` target while aiming must stamp nothing,
+    // so the aim point region stays at its baseline colour (bokeh and hit pulse off, so nothing else moves it).
+    let aimStampLift = 0
     const cy = Math.floor(H * 0.5)
-    for (let dy = -60; dy <= 60; dy++) {
-      for (let dx = -90; dx <= -4; dx++) {
-        const o = ((cy + dy) * W + (Math.floor(W * 0.5) + dx)) * 4
-        nearStepLift = Math.max(nearStepLift, adsPx[o + 1] - baseStepPx[o + 1])
-      }
-      for (let dx = 4; dx <= 90; dx++) {
-        const o = ((cy + dy) * W + (Math.floor(W * 0.5) + dx)) * 4
-        farStepLift = Math.max(farStepLift, adsPx[o + 1] - baseStepPx[o + 1])
-      }
-    }
-    // Verify foreground occluder cut-off (Finding #9): when reticle targets the FAR wall (z=-70),
-    // the near concrete cover (z=-34, along = -36 << 0) must NOT receive a doubled projected ring!
-    let farTargetNearCoverLift = 0
     {
       const enc = device.createCommandEncoder()
       renderScene(enc, stepView, 2, 0.35)
-      const farRetOut = optics.apply(enc, sceneTarget, {
-        ...reticleInput,
+      const aimOut = optics.apply(enc, sceneTarget, {
+        ...adsInput,
         adsBokeh: 0,
         hitPulse: 0,
         suppression: 0,
-        reticle: {
-          pos: [0.2, 9.5, -70.0],
-          normal: [0, 0, 1],
-          aimDir: stepView.forward,
-          radius: 2.8,
-          color: [0.20, 1.15, 0.72],
-        },
+        wakes: [{ ax: 40, ay: 60, az: -10, bx: 42, by: 60, bz: -12, radius: 0.5, heat: 0.4 }],
+        wakeCount: 1,
+        reticle: { pos: [0.2, 9.5, -34.0], normal: [0, 0, 1], aimDir: stepView.forward, radius: 2.8, color: [0.20, 1.15, 0.72] },
       })
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
-      const farRetPx = await readRgba16f(farRetOut.texture, W, H)
+      const aimPx = await readRgba16f(aimOut.texture, W, H)
       for (let dy = -60; dy <= 60; dy++) {
-        for (let dx = -90; dx <= -6; dx++) {
+        for (let dx = -90; dx <= 90; dx++) {
           const o = ((cy + dy) * W + (Math.floor(W * 0.5) + dx)) * 4
-          farTargetNearCoverLift = Math.max(farTargetNearCoverLift, farRetPx[o + 1] - baseStepPx[o + 1])
+          aimStampLift = Math.max(aimStampLift, aimPx[o + 1] - baseStepPx[o + 1], aimPx[o + 2] - baseStepPx[o + 2])
         }
       }
     }
@@ -953,7 +929,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         night: 1.0,
         adsBokeh: 0,
         thermalMode: 'off',
-        reticle: null,
         ambientRim: 0.85,
         hitPulse: 0,
         suppression: 0,
@@ -1010,7 +985,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         night: 1.0,
         adsBokeh: 0,
         thermalMode: 'off',
-        reticle: null,
         ambientRim: 0.90,
         hitPulse: 0,
         suppression: 0,
@@ -1061,7 +1035,6 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         night: 0.85,
         adsBokeh: 0,
         thermalMode: modeName,
-        reticle: { pos: [-7.0, 11.0, -54.0], normal: [0, 0, 1], aimDir: alleyView.forward, radius: 2.2, color: [0.22, 1.15, 1.05] },
         ambientRim: 0,
         hitPulse: 0,
         suppression: 0,
@@ -1102,7 +1075,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     }, 80)
 
     const activeFirefightInput = {
-      ...reticleInput,
+      ...adsInput,
       wakes: [
         { ax: -2, ay: 11, az: -12, bx: -6, by: 9, bz: -34, radius: 2.2, heat: 0.75 },
       ],
@@ -1219,9 +1192,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         adsPasses: adsStats.lastPasses,
         adsBokehPasses: adsStats.lastBokehPasses,
         adsTransients: adsStats.lastTransients,
-        nearStepLift,
-        farStepLift,
-        farTargetNearCoverLift,
+        aimStampLift,
         hitRightRedLift: hitRightEdge.r - baseRightEdge.r,
         hitLeftRed: hitLeftEdge.r,
         maxNightRimLift,
@@ -1259,7 +1230,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
   console.log(`  info GPU pace (canTime=${result.perf.canTime}): firefight=${result.perf.activeFirefightMs.toFixed(3)} ms, thermal/breach(64 emitters)=${result.perf.thermalBreach64Ms.toFixed(3)} ms`)
   const budgetCapMs = result.perf.canTime ? 0.5 : 4.0
   check(result.perf.activeFirefightMs <= budgetCapMs,
-    `active firefight optics (2-pass half-res bokeh + wakes + reticle + rim + hit pulse) within budget (${result.perf.activeFirefightMs.toFixed(3)} ms <= ${budgetCapMs} ms)`)
+    `active firefight optics (2-pass half-res bokeh + wakes + rim + hit pulse) within budget (${result.perf.activeFirefightMs.toFixed(3)} ms <= ${budgetCapMs} ms)`)
   check(result.perf.thermalBreach64Ms <= budgetCapMs,
     `worst-case 64-emitter thermal/breach optic with 8x8 tile culling within budget (${result.perf.thermalBreach64Ms.toFixed(3)} ms <= ${budgetCapMs} ms)`)
   check(result.perf.postTrimIdle, '60+ idle frames trim lazily allocated GPU optics targets cleanly')
@@ -1302,13 +1273,11 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
   check(result.ballistics.safeNormRapidPulse < result.ballistics.safeNorm1Pulse && result.ballistics.safeReducedPulse <= result.ballistics.hitPulseMaxReduced + 1e-6,
     `hit pulse safety gate damps rapid flashes and honors reducedFlash (norm=${result.ballistics.safeNorm1Pulse.toFixed(2)}, rapid=${result.ballistics.safeNormRapidPulse.toFixed(2)}, reduced=${result.ballistics.safeReducedPulse.toFixed(2)})`)
 
-  console.log('\n6. Render Graph two-pass ADS bokeh, world-conforming projected reticle & dark-alley rim')
+  console.log('\n6. Render Graph two-pass ADS bokeh, no projected world crosshair & dark-alley rim')
   check(result.optics.adsPasses === 3 && result.optics.adsBokehPasses === 2 && result.optics.adsTransients === 2,
     `ADS bokeh executes Render Graph 2-pass half-res blur + composite (passes=${result.optics.adsPasses}, bokehPasses=${result.optics.adsBokehPasses}, transients=${result.optics.adsTransients})`)
-  check(result.optics.nearStepLift > 0.25 && result.optics.farStepLift > 0.20,
-    `projected laser/reticle conforms across 3D cover step onto BOTH near cover & far wall (nearLift=${result.optics.nearStepLift.toFixed(3)}, farLift=${result.optics.farStepLift.toFixed(3)})`)
-  check(result.optics.farTargetNearCoverLift < 0.02,
-    `projected reticle aimed past cover onto far wall does NOT double onto foreground cover (nearCoverLift=${result.optics.farTargetNearCoverLift.toFixed(4)})`)
+  check(result.optics.aimStampLift < 0.02,
+    `aiming stamps no projected crosshair onto world surfaces (aimStampLift=${result.optics.aimStampLift.toFixed(4)})`)
   check(result.optics.hitRightRedLift > 0.12 && result.optics.hitRightRedLift > result.optics.hitLeftRed,
     `directional hit edge pulse illuminates incoming right outer edge (rightLift=${result.optics.hitRightRedLift.toFixed(3)} > left=${result.optics.hitLeftRed.toFixed(3)})`)
   check(result.optics.maxNightRimLift > 0.025 && result.optics.maxNightRimLift < 0.35,

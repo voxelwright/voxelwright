@@ -1388,6 +1388,40 @@ export function setVehicleSteer(id: number, rad: number): void {
   if (Number.isFinite(rad)) reportedSteer.set(id, rad)
 }
 
+/**
+ * The least share of full lock the drawn front wheels show for steering held at full (#2260). The core fades the real
+ * angle with speed (about 17° at 40 km/h, 7° at 60 and 3° at 100 on the launch cars), which is right for the tyres but
+ * reads as no steering at all from the chase camera. Handling is untouched: this is only what is drawn.
+ */
+export const SHOWN_STEER_SHARE = 0.5
+/** How fast (1/s) the drawn wheels follow a steering key, near the core's own ramp (steering.rs, 6.5 to 9.5/s). */
+export const SHOWN_STEER_RATE = 8
+
+/** How far (radians) the core's angle may turn against the steering held before the floor is gone (a held slide's catch). */
+export const SHOWN_STEER_FADE = 0.05
+
+/**
+ * What the drawn steering eases toward (-1..1) for the key or stick `ask` while the core steers `coreRad`. In a held
+ * slide the core turns the fronts against the key to catch it (20 to 40° on the launch cars): the floor eases away
+ * over `SHOWN_STEER_FADE` of that, so the wheels show the counter-lock the car has and not the bend the key asks for.
+ */
+export function shownSteerAsk(ask: number, coreRad: number): number {
+  const along = coreRad * Math.sign(ask)
+  return along >= 0 ? ask : ask * Math.max(0, 1 + along / SHOWN_STEER_FADE)
+}
+
+/**
+ * The front-wheel angle to draw (radians): the core's angle, with whatever it falls short of `SHOWN_STEER_SHARE` of
+ * full lock for what is held (`held`, -1..1, eased) added the way the driver steers. Anything the core turns past that
+ * (low speed, a slide), and counter-steer with nothing held, is drawn as the core has it. It is continuous in both.
+ */
+export function shownSteer(coreRad: number, held: number, limit: number): number {
+  const floor = Math.max(-1, Math.min(1, held)) * limit * SHOWN_STEER_SHARE
+  if (floor === 0) return coreRad
+  const way = Math.sign(floor)
+  return coreRad + way * Math.max(0, Math.abs(floor) - Math.max(0, coreRad * way))
+}
+
 /** Clears cached physics steering angles (one vehicle id, or all when omitted). */
 export function clearVehicleSteer(id?: number): void {
   if (id === undefined) reportedSteer.clear()
@@ -1470,6 +1504,8 @@ export function wheelCrashBend(deform: DeformState, hub: readonly [number, numbe
 interface VehicleState {
   surface: VehicleSurface
   prevPos: [number, number, number] | null
+  /** The steering held, eased toward `steerInput` at `SHOWN_STEER_RATE`, for `shownSteer`. */
+  held: number
   deformState?: DeformState
   deformRev: number
   /** The crash grid the cached bend read (`crashGridShown`), or undefined before upload. */
@@ -2012,6 +2048,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           st = {
             surface: { heat: 0, speedKmh: 0, grime: 0 },
             prevPos: [v.pos[0], v.pos[1], v.pos[2]],
+            held: 0,
             deformState: undefined,
             deformRev: -1,
             wheels: v.feet.map(() => ({
@@ -2068,10 +2105,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const steerLimit = v.steerLimit > 0 ? v.steerLimit : 0.55
         const maxSteer = steerLimit * 1.1
         const steerScale = calm ? 0.55 : 1.0
+        // A non-finite input is no steering, so neither angle nor the eased `held` can take a NaN and keep it (#2260).
+        const ask = v.steerInput !== undefined && Number.isFinite(v.steerInput) ? Math.max(-1, Math.min(1, v.steerInput)) : 0
         const rawSteer = coreSteer !== undefined && Number.isFinite(coreSteer)
           ? coreSteer
-          : (v.steerInput ?? 0) * steerLimit
+          : ask * steerLimit
+        st.held += (shownSteerAsk(ask, rawSteer) - st.held) * Math.min(1, clampedDt * SHOWN_STEER_RATE)
+        if (!Number.isFinite(st.held)) st.held = 0
         const targetSteer = Math.max(-maxSteer, Math.min(maxSteer, rawSteer * steerScale))
+        // The road wheels show the steering held (`shownSteer`); the cabin steering wheel (the sculpted rig's
+        // `steerRatio` × this state's `steer`, 7 to 13.4) keeps the car's own angle, or at speed it would spin past half a turn.
+        const shownTarget = Math.max(-maxSteer, Math.min(maxSteer, shownSteer(rawSteer, st.held, steerLimit) * steerScale))
         const dbg = debugView.get(v.id)
         if (dbg) dbg.steer = targetSteer
 
@@ -2159,7 +2203,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
           const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
           const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
-          const minDroop = -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
+          // A profiled tandem pair seats on its true radius and has short travel in both directions.
+          const tandem = prof !== undefined && v.feet.length === 2 && wheelLat === latSpan * 0.5
+          const minDroop = tandem ? -maxBump : -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
           const tireShredded = ((v.tireShredded ?? 0) & (1 << i)) !== 0
           const rawPressure = v.tirePressure && i < v.tirePressure.length ? v.tirePressure[i] : 1
           const tirePressure = Number.isFinite(rawPressure) ? Math.max(0, Math.min(1, rawPressure)) : 1
@@ -2170,7 +2216,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
               : 0
           ws.tireDropCells = tireDropCells
           const effectiveRadius = Math.max(0.5, radius - tireDropCells)
-          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + 0.04 - restW[1]) / bodyUp[1] : 0
+          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + (tandem ? 0 : 0.04) - restW[1]) / bodyUp[1] : 0
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
@@ -2184,9 +2230,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
           // Roll integration: road speed + rear burnout/drift wheelspin + handbrake rear lockup.
           // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
-          let omega = fwdSpeed / Math.max(1.5, radius)
+          const rollRadius = tandem ? radius : Math.max(1.5, radius)
+          let omega = fwdSpeed / rollRadius
           if (v.rims && i < v.rims.length) {
-            omega = v.rims[i] / Math.max(1.5, radius)
+            omega = v.rims[i] / rollRadius
           } else if (pinned && foot.steers) {
             // The core holds the steering wheels still whenever it is in a burnout, whatever the burnout look says.
             omega = 0
@@ -2233,7 +2280,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             const wreckSusp = (groundY + effR + 0.06 - restW[1]) / Math.max(0.35, bodyUp[1])
             ws.susp = Math.max(-1.25, Math.min(maxBump * 0.95, wreckSusp))
           }
-          const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
+          const wheelSteer = (foot.steers ? shownTarget : 0) + toe + wreckToe
           ws.steer = wheelSteer
           const cs = Math.cos(wheelSteer), sn = Math.sin(wheelSteer)
           // Multiplying ax by sideSign keeps det([ax, ay, az]) = +1 on both left and right sides so hardware
