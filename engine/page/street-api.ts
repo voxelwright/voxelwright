@@ -1,3 +1,4 @@
+import type { VehicleShotResolution } from './combat-api.ts'
 import type { DrivingSide, GameplayLoopId, PlaceActivityProfile, PlaceManifest, SpeedUnit } from '../runtime/place-manifest.ts'
 import type { VehicleHero } from './hero-vehicle.ts'
 import type { StreetCarHit } from './ray-hit.ts'
@@ -673,9 +674,8 @@ export interface SignalHead {
 }
 
 /** The round behind a `Street.hitCar` strike (#2266). */
-export interface StreetShot {
+export interface StreetShot extends VehicleShotResolution {
   readonly origin?: readonly number[]
-  readonly glass?: 'hit' | 'miss'
 }
 
 /** A pane a round would take on a street car (#2266): `Street.glassAt`'s read-only answer, with nothing applied. */

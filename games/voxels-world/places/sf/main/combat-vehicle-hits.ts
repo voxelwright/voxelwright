@@ -37,14 +37,14 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     return th && (th.controls ?? 'drive') === 'drive' ? th : null
   }
 
-  /** `origin` and `shot` (rifle only) carry the round's start and what the glass probe already did with it (#2266). */
+  /** `origin` and `shot` (rifle only) carry the round's start and what the vehicle probes already did with it (#2266). */
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: VehicleWeapon, origin?: readonly number[], shot?: VehicleShotResolution) => {
-    const glass = weapon === 'rifle' ? shot?.glass : undefined
+    const round = weapon === 'rifle' ? shot : undefined
     const streetLife = getStreetLife()
     const policeFeat = getPoliceFeat()
     if (hit.car) {
       const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
-      streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal, weapon === 'rifle' ? { origin, glass } : undefined)
+      streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal, weapon === 'rifle' ? { origin, ...round } : undefined)
       policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
       markShot(weapon === 'laser' ? 'laser' : 'rifle', false)
       return true
@@ -52,7 +52,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     if (!hit.bodyId) return false
     const th = driven(hit.bodyId)
     if (!th) return false
-    if (glass === 'hit') {
+    if (round?.tire === 'hit' || round?.glass === 'hit') {
       triggerHitmarker(false)
       return true
     }
@@ -106,10 +106,11 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
   }
 
   const probeVehicleGlass = (hit: RayHit, origin: readonly [number, number, number], dir: readonly [number, number, number]) => {
-    if (far || isResetInProgress() || blockIfShielded()) return null
+    if (isResetInProgress() || blockIfShielded()) return null
     // A parked car has no body yet (the shot wakes it): read its panes from its street pose so this shot's effect
     // is glass, and leave the pane itself to the wake's one `hitGlass` along the same ray.
     if (!hit.bodyId) {
+      if (far) return null // Shared play skips the local wake. Live bodies send their own glass request below.
       const pane = hit.car ? getStreetLife()?.glassAt?.(hit.car.id, hit.pos, hit.normal, origin, dir) : null
       return pane ? { ...pane, deferred: true } : null
     }
