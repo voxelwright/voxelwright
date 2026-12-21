@@ -37,7 +37,7 @@ import type { World } from '../../../../../engine/page/world.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'
 
 import type { CompatHarness } from './compat-global.ts'
-import { coreDroppedWithin } from './core-dropped.ts'
+import { coreDroppedWithin } from '../../../../../engine/page/core-dropped.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 

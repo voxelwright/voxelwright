@@ -1267,7 +1267,7 @@ test('release_gone probe cools down after same-pin or failed answers and detects
 })
 
 test('a mover answer\'s core-dropped seconds reach the next frame_stall even when the page cap did not trigger (#2268)', async () => {
-  const { noteCoreDropped, coreDroppedWithin, resetCoreDropped } = await import('../../games/voxels-world/places/sf/main/core-dropped.ts')
+  const { noteCoreDropped, coreDroppedWithin, resetCoreDropped } = await import('../page/core-dropped.ts')
   resetCoreDropped()
   const env = makeDeps()
   const basePerf = env.deps.perf

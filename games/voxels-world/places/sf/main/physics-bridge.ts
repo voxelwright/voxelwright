@@ -38,7 +38,7 @@ import {
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
-import { noteCoreDropped } from './core-dropped.ts'
+import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
 import {
   auditInvisibleHits,
