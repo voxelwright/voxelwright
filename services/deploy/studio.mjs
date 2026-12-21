@@ -35,8 +35,9 @@ const sfMapPath = '/bay/map.bin?featured=1&police=1'
 const finishes = [
   ['walnut-bronze', 'Walnut'], ['purple-poly', 'Atomic Purple'], ['glazed-ceramic', 'Ceramic'], ['forged-carbon', 'Carbon'],
 ]
-const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vws-key" data-vx-hw="keycap" data-shortcut="${shortcut}" href="${href}" aria-keyshortcuts="${shortcut.toUpperCase()}"${shortcut === 'p' ? ' data-vx-kind="main"' : ''}>
-  <kbd aria-hidden="true">${shortcut.toUpperCase()}</kbd><span class="vx-label"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></a>`
+// One cap a door: its name on the face and its shortcut etched in the corner.
+const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vws-key vx-craft-key" data-shortcut="${shortcut}" href="${href}" aria-keyshortcuts="${shortcut.toUpperCase()}"${shortcut === 'p' ? ' data-vx-kind="main"' : ''}>
+  <span class="vx-craft-cap"><span class="vx-craft-corner" aria-hidden="true">${shortcut.toUpperCase()}</span><span class="vx-craft-legend"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></span></a>`
 
 function audioPreview() {
   // Separate phosphor bars, with a quiet interval either side of the centre.
@@ -53,18 +54,18 @@ function audioPreview() {
 
 function finishPreview() {
   const traces = scopePaths(1, 46, 0).map(d => `<path d="${d}"/>`).join('')
-  const samples = finishes.map(([id, label]) => `<div><span class="socket"><i data-sample="${id}"></i></span><span>${label}</span></div>`).join('')
-  return `<div class="vws-signal" data-vx-surface="software" aria-hidden="true"><strong>Signal Desk · SD-01</strong><div class="vws-instrument">
-    <svg class="vx-craft-display" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vws-mini-dial"></span></div>
+  const samples = finishes.map(([id, label]) => `<div><span class="vx-craft-swatch-bore"><i data-sample="${id}"></i></span><span>${label}</span></div>`).join('')
+  return `<div class="vws-signal" aria-hidden="true"><strong>Signal Desk · SD-01</strong><div class="vws-instrument">
+    <svg class="vx-craft-display" data-vx-hw="none" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vws-mini-dial"></span></div>
     <span class="vws-mini-track"></span>
     <div class="vws-samples">${samples}</div></div>`
 }
 
 export function landingHtml(kitCss) {
-  const pushbutton = (id, label) => `<button class="vws-toggle" type="button" data-${id} aria-pressed="false" disabled>
-    <span class="vws-lens" aria-hidden="true"></span>${label}</button>`
-  const bay = (id, title, copy, shortCopy, preview, actions) => `<article class="vws-bay vws-${id}"><i class="screws" aria-hidden="true"></i>
-    <div class="vws-window">${preview}</div><div class="vws-bay-copy"><h2>${title}</h2><p>${copy}</p><p>${shortCopy}</p></div>
+  const pushbutton = (id, label) => `<button class="vx-craft-lamp" type="button" data-${id} aria-pressed="false" disabled>
+    <span class="vx-craft-dome" aria-hidden="true"><i></i></span>${label}</button>`
+  const bay = (id, title, copy, shortCopy, preview, actions) => `<article class="vws-bay vws-${id} vx-craft-module">
+    <div class="vws-window vx-craft-well">${preview}</div><div class="vws-bay-copy"><h2>${title}</h2><p>${copy}</p><p>${shortCopy}</p></div>
     <div class="vws-cavity">${actions}</div></article>`
   const escape = value => String(value).replace(/[&<>"]/g, char => `&#${char.charCodeAt(0)};`)
   return `<!doctype html><html lang="en" data-theme="dark" data-vx-plain><head>
@@ -73,16 +74,16 @@ export function landingHtml(kitCss) {
 <link rel="stylesheet" data-studio-style href="${escape(kitCss)}"><link rel="stylesheet" data-studio-style href="${STUDIO_PREFIX}/hardware.css">
 <link rel="stylesheet" data-studio-style href="${hubPath}/deck.css">
 <meta name="studio-entry" data-studio-entry content="${hubPath}/deck.js"><script type="module" src="${STUDIO_PREFIX}/navigation.js"></script>
-</head><body class="vws" data-studio-page="hub" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate" data-vx-flush>
-  <header class="vws-head"><div class="vws-brand"><span class="vws-oled"><img src="./icons/icon-192.png" width="34" height="34" alt=""></span><h1>Studio</h1></div>
+</head><body class="vws" data-studio-page="hub" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck vx-craft-deck"><div class="vws-face vx-craft-plate" data-vx-flush>
+  <header class="vws-head"><div class="vws-brand"><span class="vx-craft-badge"><img src="./icons/icon-192.png" width="34" height="34" alt=""></span><h1>Studio</h1></div>
   <div class="vws-controls">${pushbutton('gpu', 'WebGPU')}${pushbutton('audio', 'Audio')}
     <label class="vws-dial"><span class="vx-craft-range vx-craft-dial">
       <input type="range" min="0" max="100" value="80" data-light aria-label="Light brightness">
       <span class="vx-craft-dial-face"></span><span class="vx-craft-dial-well"><span class="vx-craft-knob"></span></span>
-    </span>Light</label></div></header>
+    </span><span class="vx-craft-label">Light</span></label></div></header>
   <main class="vws-content">
-    <section class="vws-hero" aria-label="San Francisco"><i class="screws" aria-hidden="true"></i>
-      <div class="vws-map" data-map aria-label="San Francisco map" role="region" aria-describedby="vws-map-help">
+    <section class="vws-hero" aria-label="San Francisco">
+      <div class="vws-map vx-craft-well" data-map aria-label="San Francisco map" role="region" aria-describedby="vws-map-help">
         <span id="vws-map-help" class="vws-visually-hidden">Use arrow keys to pan, plus or minus to zoom, and Home to recenter.</span>
         <canvas data-map-lite aria-hidden="true"></canvas><canvas data-map-gpu aria-hidden="true" hidden></canvas>
         <i class="vws-beacon" data-beacon aria-hidden="true" hidden></i><span class="vws-coordinates" data-coordinates hidden></span>
@@ -115,66 +116,24 @@ export const hubStyle = `
   content: ""; position: absolute; inset: 1.4svh; border: 2px dashed var(--vx-craft-stitch);
   border-radius: min(2vw, 27px); filter: drop-shadow(0 1px 1px #000); pointer-events: none;
 }
-.vws[data-vx-enclosure="graphite-walnut"] .vws-deck, .vws [data-vx-enclosure="graphite-walnut"].vws-deck {
-  --vx-craft-case: repeating-radial-gradient(ellipse 34px 680px at 0 64%, #451b0c33, #f9a77935 4%, #642f1e1a 7% 13%),
-    repeating-radial-gradient(ellipse 28px 1160px at 100% 35%,#22090447,#c7774720 3%,transparent 8% 15%),
-    linear-gradient(#d6a682, #8c5133 5%, #804028 48%, #925130 79%, #552916);
-}
-.vws-deck {
-  width: min(100%, 108rem); margin-inline: auto; min-width: 0; padding-inline: clamp(9px, 2vw, 30px);
-  border-radius: 9px; background: linear-gradient(90deg,#1b100dbb,transparent 1.5% 98.5%,#170c09bd), var(--vx-craft-case);
-  box-shadow: inset 0 2px 2px #ffe4ca7a, inset 0 -3px 4px #090503a6, 0 8px 21px #000a;
-}
-.vws .vws-face {
-  border-radius: 3px; border: 1px solid #000b; border-block-end: 2px solid #0009;
-  background: var(--vx-craft-plate, linear-gradient(#333337,#18191b));
-  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -5px 10px -6px #0009, 0 2px 4px #000a;
-}
-.vws-face[data-vx-gpu] :is(.vws-cavity, .vws-bay) { background: transparent; }
-.vws-face[data-vx-gpu] .vws-bay { box-shadow: inset 0 1px #ffffff25, 0 1px #000a; }
-.vws-face[data-vx-gpu] .vws-key:active > * { transform: translateY(2px); }
+.vws .vws-deck { width: min(100%, 108rem); margin-inline: auto; min-width: 0; padding-inline: clamp(9px, 2vw, 30px); border-radius: 9px; }
+/* The GPU draws the caps on a canvas behind the page, so a plate over them lets it through. */
+.vws-face[data-vx-gpu] .vws-bay { background: transparent; }
 .vws-head, .vws-brand, .vws-controls { display: flex; align-items: center; }
-.vws-head { justify-content: space-between; gap: 8px; padding: 7px var(--vws-gutter); border-bottom: 1px solid #000b; box-shadow: 0 1px var(--vx-craft-bevel); }
+.vws-head { justify-content: space-between; gap: 8px; padding: 7px var(--vws-gutter); border-bottom: 1px solid var(--vx-craft-line); }
 .vws-brand { gap: clamp(6px, 1vw, 15px); }
-.vws-brand h1 { font: 600 clamp(1.12rem, 1.9vw, 2rem)/1.1 system-ui, sans-serif; }
-.vws-oled {
-  display: grid; place-items: center; width: clamp(35px, 4.2vw, 58px); aspect-ratio: 1; border-radius: 8px;
-  background: radial-gradient(ellipse at 50% 66%, #1b272a, #080a0a 75%); box-shadow: inset 0 2px 4px #000, 0 1px var(--vx-craft-bevel);
-}
-.vws-oled img { width: 70%; height: auto; display: block; }
-.vws-controls { gap: clamp(2px, 1.1vw, 18px); }
-.vws-toggle, .vws-dial {
-  display: grid; justify-items: center; gap: 1px; min-width: 44px; padding: 0;
-  border: 0; background: none; color: inherit; font: 500 clamp(.64rem, 1.13vw, .9rem)/1.25 system-ui, sans-serif;
-}
-.vws-toggle:disabled { cursor: default; }
-.vws-lens {
-  display: grid; place-items: center; width: clamp(38px, 3.7vw, 50px); aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle, #18241e 51%, #0c1010 54% 65%, #48514b 68%, #151718 73%);
-  box-shadow: inset 0 2px 4px #000a, 0 1px var(--vx-craft-bevel);
-}
-.vws-lens::before {
-  content: ''; width: 61%; aspect-ratio: 1; border-radius: inherit;
-  background: radial-gradient(circle at 42% 35%, #53615b, #313b35 55%, #171e1a 78%);
-  box-shadow: inset 0 1px 2px #fff4, 0 1px 3px #000; transition: transform 120ms ease-out;
-}
-.vws-toggle[aria-pressed="true"] .vws-lens::before {
-  background: radial-gradient(circle at 45% 42%, #e0fff2 15%, #a7e3c9 56%, #4c9b7d 80%);
-  box-shadow: inset 0 1px 4px #fff9, 0 0 12px 2px #57db9d70;
-}
-.vws-toggle:active:not(:disabled) .vws-lens::before { transform: scale(.86); }
-.vws .vws-dial .vx-craft-range { min-block-size: 44px; min-inline-size: 44px; }
-.vws .vws-dial .vx-craft-dial-face { inline-size: clamp(40px, 4.05vw, 52px); }
-.vws .vws-dial .vx-craft-dial-well { inline-size: clamp(34px, 3.3vw, 42px); }
-.vws .vws-dial .vx-craft-knob { inline-size: clamp(26px, 2.67vw, 34px); --vx-craft-metal: linear-gradient(116deg,#6b4d2a,#efd198 34%,#ad864a 56%,#594022); }
+.vws-brand h1 { font: 600 clamp(1.12rem, 1.9vw, 2rem)/1.1 var(--vx-font, system-ui); }
+.vws-brand .vx-craft-badge { inline-size: clamp(38px, 4.2vw, 58px); }
+.vws-brand .vx-craft-badge > img { inline-size: 76%; block-size: auto; }
+.vws-controls { align-items: end; gap: clamp(2px, 1.1vw, 18px); }
+.vws-dial { display: grid; justify-items: center; gap: 1px; min-width: 44px; }
+.vws-controls .vx-craft-lamp:disabled { cursor: default; }
+.vws-controls .vx-craft-lamp { font-size: clamp(.625rem, .8vw, .72rem); }
+.vws-controls .vx-craft-label { color: var(--vx-craft-ink); font: 500 clamp(.625rem, .8vw, .72rem)/1 var(--vx-font, system-ui); }
 .vws-content { display: grid; gap: clamp(10px, 1.4vw, 22px); padding: clamp(10px, 1.5vw, 24px) var(--vws-gutter) 0; }
 .vws-hero { position: relative; min-width: 0; }
-.vws-hero .screws { display: none; }
-.vws-map, .vws-window {
-  position: relative; isolation: isolate; min-width: 0; overflow: hidden; border: 2px solid #090c0e; border-radius: 8px;
-  background: #10191e; box-shadow: inset 0 1px 5px #000c, 0 1px #ffffff36;
-}
-.vws-map {
+.vws-map, .vws-window { position: relative; isolation: isolate; min-width: 0; overflow: hidden; }
+.vws .vws-map {
   height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y;
   background: repeating-linear-gradient(90deg,#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), #0c171d;
 }
@@ -182,7 +141,7 @@ export const hubStyle = `
 .vws-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .vws-map::after, .vws-window::after {
   content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
-  background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); box-shadow: inset 0 0 0 1px #afc3c34d, inset 0 0 18px #0008;
+  background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); 
 }
 .vws-map::after { background: linear-gradient(160deg,#cadaec20, #a8cbe210 33%, transparent 33.2%), linear-gradient(transparent 58%,#0a111978),
   repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
@@ -198,37 +157,33 @@ export const hubStyle = `
   grid-template-columns: minmax(0, 1fr) minmax(140px, 15%); gap: 12px; padding: 13px 16px; }
 .vws-hero-controls .vws-cavity { pointer-events: auto; position: relative; isolation: isolate; }
 .vws-world img { display: block; width: min(100%, 330px); height: auto; }
-.vws-world p { color: #f0f2f3; font: 400 clamp(.8rem, 1vw, 1rem)/1.28 system-ui, sans-serif; }
+.vws-world p { color: #f0f2f3; font: 400 clamp(.8rem, 1vw, 1rem)/1.28 var(--vx-font, system-ui); }
 .vws-bays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(9px, 1.6vw, 25px); }
-.vws-bay {
-  position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: clamp(6px, .8vw, 12px); min-width: 0;
-  padding: clamp(12px, 1.35vw, 24px); border: 1px solid #0d0e10; border-radius: 8px;
-  background: linear-gradient(140deg,#ffffff0c,#0a0c101c), var(--vx-craft-plate); color: var(--vx-craft-ink);
-  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -1px #0008, 0 1px #0008;
+.vws .vws-bay {
+  display: grid; grid-template-rows: auto 1fr auto; gap: clamp(6px, .8vw, 12px); padding: clamp(20px, 1.6vw, 26px) clamp(16px, 1.5vw, 26px);
 }
-.vws-bay .screws { inset: 3px; opacity: .8; }
 .vws-window { aspect-ratio: 3.2; }
-.vws-podium .vws-window {
+.vws .vws-podium .vws-window {
   background: radial-gradient(ellipse 40% 32% at 50% 86%, #141415 48%, #373638 79%, #27262a 85%, #050505 86%, #424043 87%, #111 92%, #080809 98%, transparent),
     radial-gradient(ellipse at 50% 85%, #4b4a4e, #08080a 76%);
 }
 .vws-podium img { display: block; width: auto; max-width: 100%; height: 88%; margin: 3.2% auto 0; object-fit: contain;
   filter: brightness(1.12) saturate(1.17); mask-image: radial-gradient(ellipse 52% 58% at 50% 49%, #000 80%, transparent 100%); }
-.vws-audio .vws-window { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 1px; padding: 3% 5%;
+.vws .vws-audio .vws-window { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 1px; padding: 3% 5%;
   background: repeating-linear-gradient(90deg,#92bec957 0 1px,transparent 1px 10%), repeating-linear-gradient(#7db6be40 0 1px,transparent 1px 33%),#060d12;
   background-origin: content-box; background-color: #050c10; }
 .vws-audio .audio-wave { stroke-width: 1.25; filter: drop-shadow(0 0 2.5px #51d6ffad); }
 .vws-audio .vws-window::after { background: linear-gradient(156deg,#c9eafe25, #a1c3d915 38%,transparent 38.3%); }
 .vws-scale span:nth-child(even) { display: none; }
 .vws-scale { display: flex; justify-content: space-between; gap: 3px; color: #a8c4c8; font: 500 clamp(.5rem,.8vw,.7rem)/1 ui-monospace, monospace; }
-.vws-finish .vws-window { display: grid; place-items: center; background: radial-gradient(ellipse at 42% 0,#3b3e43,#131519 72%); }
+.vws .vws-finish .vws-window { display: grid; place-items: center; background: radial-gradient(ellipse at 42% 0,#3b3e43,#131519 72%); }
 .vws-signal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 2px; width: min(79%, 340px); height: 90%; min-height: 0; padding: 3px 6px; border: 1px solid #0e0f12; border-radius: 5px;
   background: linear-gradient(156deg,#39383d,#222325 42%,#18191d); box-shadow: inset 0 1px #fff4, 0 2px 4px #0008; color: #dedbd3; font: 500 clamp(.47rem,.75vw,.66rem)/1.1 ui-monospace, monospace; }
 .vws-signal > strong { font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: #c4c3bf; }
 .vws-instrument { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .vws-instrument svg { display: block; width: 100%; height: 100%; min-height: 0; fill: none; stroke: #70d2e0; stroke-width: .8; }
-/* The miniature sits inside a smoked window above the GPU. It is a
-   picture, so the interactive dial and fader selectors skip it. */
+/* The miniature is a picture of the desk behind smoked glass, so it has
+   no working fittings in it. */
 .vws-instrument { min-height: 0; gap: 8%; padding-inline: 2%; }
 .vws-instrument svg {
   background: radial-gradient(ellipse at 48% 45%, #20404f, #0c181f 68%);
@@ -251,94 +206,67 @@ export const hubStyle = `
 .vws-audio .audio-wave { stroke-width: 1.9; stroke: #5fb8cd; filter: drop-shadow(0 0 3px #41b5cd85); }
 .vws-podium img { transform: scaleX(-1); }
 .vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
-.vws .vws-samples .socket { height: clamp(14px, 2.15vw, 29px); padding: 2px; border-radius: 4px; }
+/* A picture of four chips: nothing here can be chosen, so the bores have no lamp. */
+.vws-samples .vx-craft-swatch-bore { block-size: clamp(16px, 2.15vw, 29px); padding: 3px; border-radius: 4px; }
+.vws-samples .vx-craft-swatch-bore > i { border-radius: 3px; }
+.vws-samples .vx-craft-swatch-bore::after { content: none; }
 .vws-samples span + span { display: none; margin-top: 3px; }
-.vws-samples [data-sample="walnut-bronze"] {
-  --sample: repeating-radial-gradient(ellipse 70% 8% at 85% 80%, #e2a27525, #4d21132e 48%, transparent 62% 99%), linear-gradient(#9d6746, #704026 90%);
-}
-.vws-samples [data-sample="purple-poly"] {
-  --sample: radial-gradient(circle at 86% 50%, #2e0a4644 1px,#debdfc66 2px,transparent 3px),
-    radial-gradient(circle at 14% 50%, #2e0a4644 1px,#debdfc66 2px,transparent 3px),linear-gradient(115deg,#70428b,#a37bbc 59%,#55326c);
-}
-.vws-samples [data-sample="forged-carbon"] {
-  --sample: repeating-linear-gradient(132deg, #0006 0 2px,transparent 2px 4px),repeating-conic-gradient(#68686b 0 25%,#28292d 0 50%) 0 0/6px 6px;
-}
-.vws-samples [data-sample="glazed-ceramic"] { --sample: linear-gradient(135deg,#fefcf4, #e0dacb 80%); }
-.vws-samples .socket i { box-shadow: inset 2px 2px 2px #fff6, inset -2px -3px 1px #0003, 0 2px 3px #000b; }
-.vws-bay h2 { font: 600 clamp(.95rem,1.35vw,1.4rem)/1.18 system-ui,sans-serif; letter-spacing: -.028em; }
-.vws-bay p { margin-top: 3px; font: 400 clamp(.72rem,1vw,.96rem)/1.25 system-ui,sans-serif; }
-.vws-bay p + p, .vws-key .vx-label > span + span, .vws-key kbd { display: none; }
-.vws-cavity { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; padding: 2px;
-  background: #0d0e10; border: 1px solid #060709; border-radius: 6px; box-shadow: inset 0 3px 4px #000c, 0 1px #ffffff3a; }
+.vws-bay h2 { font: 600 clamp(.95rem,1.35vw,1.4rem)/1.18 var(--vx-font, system-ui); }
+.vws-bay p { color: var(--vx-craft-quiet); margin-top: 3px; font: 400 clamp(.72rem,1vw,.96rem)/1.25 var(--vx-font, system-ui); }
+.vws-bay p + p, .vws-key .vx-craft-legend > span + span { display: none; }
+.vws-cavity { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 8px; }
 .vws-finish .vws-cavity { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
-.vws .vws-key { --vx: 3px; --_on: #fff7ef; --vws-key-face: var(--vx-craft-cap); --vws-key-skirt: #131416;
-  display: grid; place-items: center; position: relative; text-decoration: none; cursor: pointer;
-  width: 100%; min-inline-size: 0; min-block-size: 44px; padding: 3px 7px 5px; border-radius: 4px; font: 550 clamp(.73rem, 1.1vw, .94rem)/1.08 system-ui,sans-serif;
-  white-space: normal; text-align: center; color: var(--vx-craft-cap-ink); }
-.vws .vws-key[data-vx-kind="main"] { --vws-key-face: linear-gradient(164deg,#ff8268,var(--vws-vermilion) 32%,#c72d14 98%); --vws-key-skirt: #741b0d; color: #fff7ef; font-size: 1.06rem; }
-.vws .vws-key:not([data-vx-live]) { background: var(--vws-key-face); box-shadow: inset 0 1px #ffffff58, inset 1px 0 #fff2, inset -2px -5px var(--vws-key-skirt); transform: none; }
-.vws .vws-key:not([data-vx-live])::before { content: none; }
-.vws .vws-key:not([data-vx-live]):active { transform: translateY(2px); }
-.vws .vws-key .vx-label { margin: 0; max-width: 100%; }
-.vws-key kbd { position: absolute; z-index: 2; inset: 5px auto auto 6px; font: 550 .72rem/1 ui-monospace, monospace; color: #fff7efaa; text-shadow: 0 1px #000b; pointer-events: none; }
+.vws .vws-key { --vx-craft-facet: 6px; width: 100%; min-inline-size: 0; min-block-size: 50px; font-size: clamp(.8rem, 1.1vw, .94rem); }
+.vws .vws-key[data-vx-kind="main"] { font-size: 1.06rem; }
 .vws-bezel { display: flex; justify-content: end; padding: 8px var(--vws-gutter) 16px; }
-.vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 8%, #080809); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 650 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
+.vws-bezel span { color: var(--vx-craft-ink); font: 600 clamp(.76rem,1.3vw,1.1rem)/1 var(--vx-mono, ui-monospace, monospace); }
 .vws-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (hover: hover) and (pointer: fine) and (min-width: 601px) { .vws-key kbd { display: block; } .vws .vws-key { padding-inline: 16px 7px; } }
 /* The console has two 44-unit cheeks around a 1704-unit plate.
    Size the instruments off that plate, including on wide, shallow windows. */
 @media (min-width: 1200px) and (min-height: 680px) {
   .vws .vws-mat { padding: 4.25svh 4vw 2.5svh; outline-offset: -1.4svh; }
-  .vws-deck { width: min(89.6vw, 177svh, 2400px); padding-inline: min(2.2vw, 4.35svh, 59px); container-type: inline-size;
-    border-radius: 12px; box-shadow: inset 0 4px 5px #ffe4ca80, inset 0 -8px 8px #120803ae, 0 12px 34px #000d; }
+  .vws .vws-deck { width: min(89.6vw, 177svh, 2400px); padding-inline: min(2.2vw, 4.35svh, 59px); container-type: inline-size; border-radius: 12px; }
   .vws .vws-face { --vws-gutter: 2.2cqi; --vws-grid: 3.05cqi; }
   .vws-head { min-height: 6.78cqi; padding: .46cqi 1.92cqi .2cqi 1.32cqi; }
   .vws-brand { gap: 1cqi; }
   .vws-brand h1 { font-size: 1.98cqi; letter-spacing: -.005em; }
-  .vws-oled { width: 3.78cqi; border-radius: .65cqi; }
+  .vws-brand .vx-craft-badge { inline-size: 3.78cqi; }
   .vws-controls { gap: 1.34cqi; }
-  .vws-toggle, .vws-dial { min-width: 4cqi; font: 400 max(12px,.96cqi)/1.2 system-ui, sans-serif; }
-  .vws-lens { width: max(44px,3.3cqi); }
-  .vws .vws-dial .vx-craft-dial-face { inline-size: max(44px,3.75cqi); }
-  .vws .vws-dial .vx-craft-dial-well { inline-size: 3.15cqi; }
-  .vws .vws-dial .vx-craft-knob { inline-size: 2.45cqi; }
-  .vws-content { gap: 1.5cqi; padding-top: 1.48cqi; }
-  .vws-map { height: 17.6cqi; border-radius: 1.15cqi; border-width: 3px; }
+  .vws-controls :is(.vx-craft-lamp, .vx-craft-label) { font-size: max(11px,.72cqi); }
+  .vws-controls .vx-craft-dome { inline-size: max(40px,2.9cqi); }
+  .vws-content { gap: 1.5cqi; padding-top: 1.3cqi; }
+  .vws .vws-map { height: 17.6cqi; border-radius: 1.15cqi; }
   .vws-beacon { width: .76cqi; height: .76cqi; box-shadow: 0 0 0 4px #ff4726bf, 0 0 0 6px #f8724d33, 0 0 0 17px #ff472612, 0 0 0 18px #ff927499, 0 0 0 27px #ff472610, 0 0 0 28px #ff92747a, 0 0 17px 10px #ff47264c; }
   .vws-coordinates { font-size: max(10px,.82cqi); font-weight: 390; letter-spacing: -.022em; margin-inline: .58cqi; }
   .vws-hero-controls { padding: 1.45cqi 1.62cqi; grid-template-columns: minmax(0,1fr) 13.4cqi; }
   .vws-world img { width: 27cqi; }
-  .vws-world p { font-weight: 350; font-size: max(12px,1cqi); text-shadow: 0 1px 4px #000; }
+  .vws-world p { font-size: max(12px,1cqi); text-shadow: 0 1px 4px #000; }
   .vws-bays { gap: 2.08cqi; }
-  .vws-bay { border: 3px solid #08090a; border-radius: 1.3cqi; gap: .81cqi; padding: 1.22cqi 2.04cqi; }
-  .vws-face[data-vx-gpu] .vws-bay { box-shadow: inset 1px 2px 1px #ffffff36, inset 0 -3px 4px #0006, 0 1px #ffffff35; }
-  .vws-bay .screws { display: none; }
-  .vws-window { border-radius: .91cqi; border-width: 3px; }
+  .vws .vws-bay { gap: .81cqi; padding: 1.5cqi 2.04cqi 1.3cqi; }
+  .vws .vws-window { border-radius: .91cqi; }
   .vws-scale { font-size: .75cqi; }
   .vws-scale span:nth-child(even) { display: inline; }
   .vws-signal { width: 72%; padding: .38cqi .88cqi; gap: .25cqi; }
   .vws-bay h2 { font-size: 1.42cqi; letter-spacing: -.012em; }
-  .vws-bay p { font-size: max(12px,1cqi); line-height: 1.33; font-weight: 350; letter-spacing: 0; color: color-mix(in srgb, currentColor 83%, transparent); }
-  .vws-cavity { border-radius: .55cqi; }
-  .vws .vws-key, .vws .vws-key[data-vx-kind="main"] { min-block-size: max(44px,3.96cqi); font-size: 1.15cqi; font-weight: 500; border-radius: .45cqi; }
-  .vws .vws-key kbd { inset: .78cqi auto auto .94cqi; font: 450 .9cqi/1 system-ui, sans-serif; }
-  .vws-bezel { padding-block: .91cqi 1.34cqi; }
-  .vws-bezel span { font-size: 2.13cqi; }
+  .vws-bay p { font-size: max(12px,1cqi); line-height: 1.33; }
+  .vws .vws-key, .vws .vws-key[data-vx-kind="main"] { min-block-size: max(50px,3.96cqi); font-size: 1.15cqi; }
+  .vws-key .vx-craft-corner { font-size: max(10px,.72cqi); }
+  .vws-bezel { padding-block: .91cqi 1.95cqi; }
+  .vws-bezel span { font-size: 1.3cqi; }
 }
 @media (max-width: 900px) and (orientation: landscape) {
   .vws .vws-mat { padding: 6px; } .vws-window { aspect-ratio: 4.4; }
   .vws-head { padding-block: 3px; }
   .vws-map { height: clamp(100px, 29svh, 178px); }
   .vws-content { gap: 6px; padding-top: 5px; }
-  .vws .vws-bay { padding: 6px; gap: 4px; }
+  .vws .vws-bay { padding: 20px 14px 10px; gap: 4px; }
   .vws .vws-bezel { padding-block: 3px 5px; }
   .vws .vws-world p, .vws .vws-bay p { display: none; }
   .vws .vws-bay h2 { font-size: .8rem; }
   .vws-coordinates, .vws-coordinates[data-left] { inset: 5px 5px auto auto !important; translate: none; }
   .vws-world img { max-width: 240px; }
-  .vws-bay { padding: 8px; }
-  .vws-bay p:first-of-type, .vws-key .vx-label:has(>span + span) > span:first-child { display: none; }
-  .vws-bay p + p, .vws-key .vx-label > span + span { display: block; }
+  .vws-bay p:first-of-type, .vws-key .vx-craft-legend:has(>span + span) > span:first-child { display: none; }
+  .vws-bay p + p, .vws-key .vx-craft-legend > span + span { display: block; }
 }
 @media (max-width: 600px) {
   .vws { --vws-gutter: clamp(6px, 2.4vw, 14px); }
@@ -347,29 +275,25 @@ export const hubStyle = `
   .vws .vws-deck { padding-inline: clamp(12px, 4.4vw, 26px); border-radius: 5px; }
   .vws-brand { gap: 2vw; }
   .vws-controls { gap: 0; }
-  .vws-toggle, .vws-dial { font-weight: 380; font-size: clamp(9px,2.12vw,12px); }
-  .vws-lens { width: clamp(28px,7.4vw,38px); }
-  .vws .vws-dial .vx-craft-dial-face { inline-size: 31px; }
-  .vws .vws-dial .vx-craft-dial-well { inline-size: 26px; }
-  .vws .vws-dial .vx-craft-knob { inline-size: 22px; }
-  .vws .vws-dial .vx-craft-range { min-block-size: 32px; }
+  .vws-controls :is(.vx-craft-lamp, .vx-craft-label) { font-size: .625rem; letter-spacing: 0; }
+  .vws-controls .vx-craft-dome { inline-size: 32px; }
+  .vws-dial .vx-craft-dial-face { inline-size: 40px; }
+  .vws-dial .vx-craft-dial-well { inline-size: 32px; }
+  .vws-dial .vx-craft-knob { inline-size: 28px; }
+  .vws-dial .vx-craft-range { min-block-size: 40px; min-inline-size: 44px; }
   .vws-content { gap: 8px; padding-top: 8px; }
   .vws-head { padding-block: 2px; }
-  .vws .vws-bay { gap: 6px; padding: 9px 11px; }
-  .vws .vws-cavity { padding: 0; gap: 4px; }
-  .vws .vws-bay .screws, .vws-hero .screws { display: block; inset: 2px; }
-  .vws .vws-bay p { margin-top: 2px; color: color-mix(in srgb, currentColor 76%, transparent); font-weight: 350; font-size: clamp(9px, 2.42vw, 12px); }
-  .vws .vws-bay h2 { font-size: clamp(11px,2.9vw,14px); }
-  .vws .vws-key { padding: 2px 4px 4px; min-block-size: 32px; font-weight: 490; font-size: clamp(10px,2.63vw,13px); }
-  .vws .vws-key[data-vx-kind="main"] { font-size: clamp(12px, 3.1vw, 16px); }
-  .vws .vws-key::after { content: ""; position: absolute; inset: -6px 0; }
+  .vws .vws-bay { gap: 6px; padding: 20px 11px 21px; }
+  .vws .vws-bay p { margin-top: 2px; font-size: clamp(11px, 2.9vw, 13px); }
+  .vws .vws-bay h2 { font-size: clamp(13px,3.4vw,16px); }
+  .vws .vws-key { --vx-craft-facet: 5px; min-block-size: 44px; font-size: clamp(12px,3.2vw,14px); }
+  .vws .vws-key[data-vx-kind="main"] { min-block-size: 50px; font-size: 16px; }
   .vws .vws-scale { font-size: clamp(6px,1.5vw,8px); gap: 1px; font-weight: 400; }
   .vws-scale span:nth-child(even) { display: inline; }
   .vws .vws-window { aspect-ratio: 2.32; }
   .vws .vws-finish .vws-window { aspect-ratio: auto; }
   .vws .vws-bezel { padding-top: 4px; }
-  .vws-hero { padding: clamp(8px, 2.85vw, 14px); border: 1px solid #0d0e10; border-radius: 8px; box-shadow: inset 0 1px var(--vx-craft-bevel), 0 1px #0009; }
-  .vws-map { height: auto; aspect-ratio: 3.08; }
+  .vws .vws-map { height: auto; aspect-ratio: 3.08; }
   .vws-map::after { --vws-grid: 3.2vw; background: linear-gradient(156deg,#d7edff23,#bcd9f618 34%,transparent 34.4%),
     repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
   .vws-coordinates { font: 430 clamp(6px,1.57vw,9px)/1.2 ui-monospace,monospace; max-width: none; padding: 1px 2px; letter-spacing: -.025em; transform-origin: left center; }
@@ -380,22 +304,22 @@ export const hubStyle = `
   .vws-hero-controls { position: static; grid-template-columns: minmax(0, 1fr); gap: 6px; pointer-events: auto; padding: 5px 0 0; text-align: center; }
   .vws-world img { width: min(100%, 63vw); margin: 0 auto 3px; }
   .vws[data-vx-enclosure="glazed-ceramic"] .vws-world img { padding: 4px 8px; border-radius: 4px; background: #242629; }
-  .vws-world p { color: color-mix(in srgb, var(--vx-craft-ink) 82%, transparent); font-weight: 375; margin-inline: auto; max-width: 31em; font-size: clamp(10px, 2.7vw, 14px); }
+  .vws-world p { color: var(--vx-craft-quiet); margin-inline: auto; max-width: 31em; font-size: clamp(10px, 2.7vw, 14px); }
   .vws-bays { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .vws-finish { grid-column: 1 / -1; }
   .vws-finish .vws-bay-copy { grid-row: 1; }
   .vws-finish .vws-signal { display: contents; }
   .vws-signal > :not(.vws-samples) { display: none; }
-  .vws .vws-finish .vws-window { background: transparent; border: 0; box-shadow: none; }
+  .vws .vws-finish .vws-window { background: transparent; box-shadow: none; overflow: visible; }
   .vws-finish .vws-window::after { content: none; }
-  .vws-samples { width: 100%; gap: 2vw; font: 400 clamp(8px, 2.12vw, 11px)/1.15 system-ui, sans-serif; color: color-mix(in srgb, currentColor 70%, transparent); }
+  .vws-samples { width: 100%; gap: 2vw; font: 400 clamp(10px, 2.6vw, 12px)/1.15 var(--vx-font, system-ui); color: var(--vx-craft-quiet); }
   .vws-samples span + span { display: block; }
-  .vws .vws-samples .socket { height: clamp(25px, 7vw, 40px); }
-  .vws-bay p:first-of-type, .vws-key .vx-label:has(>span + span) > span:first-child { display: none; }
-  .vws-bay p + p, .vws-key .vx-label > span + span { display: block; }
+  .vws .vws-samples .vx-craft-swatch-bore { block-size: clamp(30px, 8vw, 42px); }
+  .vws-bay p:first-of-type, .vws-key .vx-craft-legend:has(>span + span) > span:first-child { display: none; }
+  .vws-bay p + p, .vws-key .vx-craft-legend > span + span { display: block; }
   .vws-bezel { padding-bottom: 18px; }
 }
-@media (prefers-reduced-motion: reduce) { .vws-beacon::before { animation: none; } .vws-lens::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .vws-beacon::before { animation: none; } }
 `
 
 // These browser functions are also called by the deploy tests. Bundle them with their browser-only imports below.

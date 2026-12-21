@@ -67,14 +67,16 @@
   }
   .vx-craft-legend { position: relative; }
   .vx-craft-corner {
-    position: absolute;
-    inset: 3px auto auto 5px;
+    align-self: start;
+    justify-self: start;
     font: 500 .625rem/1 var(--vx-mono, ui-monospace, monospace);
     opacity: .92;
     pointer-events: none;
   }
-  /* the legend keeps clear of what is etched above it */
-  .vx-craft-cap:has(> .vx-craft-corner) { padding: 9px 14px 2px; }
+  /* The shortcut has a column of its own, so no word on it can reach the legend whatever the cap's size. The
+     column opposite is as wide while there is room, which keeps the legend in the middle. */
+  .vx-craft-cap:has(> .vx-craft-corner) { grid-template-columns: minmax(max-content, 1fr) auto minmax(0, 1fr); column-gap: 3px; padding: 3px 5px 2px; }
+  .vx-craft-corner ~ .vx-craft-legend { grid-column: 2; text-align: center; }
 
   .vx-craft-key[data-vx-kind="main"] > .vx-craft-cap {
     background: var(--vx-craft-primary) border-box border-box;
@@ -174,7 +176,8 @@
   .vx-craft-key:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
   @media (pointer: coarse) {
     .vx-craft-corner { display: none; }
-    .vx-craft-cap:has(> .vx-craft-corner) { padding: 2px 8px; }
+    .vx-craft-cap:has(> .vx-craft-corner) { grid-template-columns: 1fr; padding: 2px 8px; }
+    .vx-craft-corner ~ .vx-craft-legend { grid-column: 1; }
   }
   @media (prefers-reduced-motion: reduce) {
     .vx-craft-cap { transition: none; }

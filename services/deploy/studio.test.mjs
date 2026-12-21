@@ -16,6 +16,7 @@ import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
 import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
 import * as hardwareTheme from '../../engine/kit/src/core/hardware-theme.js'
+import { hardwareCss } from '../../engine/kit/tools/css.mjs'
 import { latLon, place } from '../../engine/runtime/utm.ts'
 import { cssColorToLinear } from '../../engine/page/hw-ui/dom.ts'
 import { parseMap } from '../../engine/page/nav-data.ts'
@@ -56,8 +57,8 @@ test('VWS-01 has a playable hero, three recessed tool bays and five canonical de
   assert.match(html, /Open world sandbox in San Francisco with cars, guns, and fully destructible environment/)
   assert.match(html, /data-map[\s\S]+data-map-lite[\s\S]+data-map-gpu[\s\S]+data-beacon[\s\S]+data-coordinates/)
   assert.equal((html.match(/<article /g) || []).length, 3)
-  assert.equal((html.match(/class="vws-window"/g) || []).length, 3)
-  const links = [...html.matchAll(/data-shortcut="(.)" href="([^"]+)"[^>]*>\s*<kbd aria-hidden="true">(.)<\/kbd>/g)]
+  assert.equal((html.match(/class="vws-window vx-craft-well"/g) || []).length, 3)
+  const links = [...html.matchAll(/data-shortcut="(.)" href="([^"]+)"[^>]*>\s*<span class="vx-craft-cap"><span class="vx-craft-corner" aria-hidden="true">(.)<\/span>/g)]
   assert.deepEqual(links.map(([, key, href, legend]) => [key, href, legend]), [
     ['p', '/', 'P'], ['1', '/studio/podium', '1'], ['2', '/studio/audio', '2'], ['3', '/studio/finish', '3'], ['4', '/studio/ui-kit', '4'],
   ])
@@ -311,27 +312,27 @@ test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', 
   assert.match(html, /FF-03/)
   assert.match(html, /SIGNAL DESK · SD-01/)
   assert.match(html, /FIELD SCOPE \/ 01/)
-  const presets = [...html.matchAll(/data-preset="([^"]+)" aria-pressed="false">([^<]+)/g)]
+  const presets = [...html.matchAll(/data-preset="([^"]+)" aria-pressed="false"><i data-sample="[^"]+"><\/i>([^<]+)/g)]
   assert.deepEqual(presets.map(m => m[2]), ['Obsidian', 'Prism Poly', 'Atomic Purple', 'Atomic Jade', 'Bay Mist', 'Ceramic', 'Carbon'])
   assert.deepEqual(presets.map(m => m[1]).sort(), Object.keys(HARDWARE_PRESETS).sort())
   const choices = field => [...html.matchAll(new RegExp(`data-field="${field}" value="([^"]+)"`, 'g'))].map(m => m[1])
   assert.deepEqual(choices('enclosure').sort(), [...HARDWARE_OPTIONS.enclosure].sort())
-  assert.equal(html.match(/class="empty socket" aria-hidden="true"/g)?.length, 1)
   assert.equal(choices('keycapMaterial').length, 4)
   assert.deepEqual(choices('lightingMode'), HARDWARE_OPTIONS.lightingMode)
   assert.equal(new Set(choices('lightingColor')).size, 7)
   assert.deepEqual(choices('deskMat').sort(), [...HARDWARE_OPTIONS.deskMat].sort())
   for (const material of HARDWARE_OPTIONS.keycapMaterial) assert.ok(choices('keycapMaterial').includes(capFamily(material)))
-  const metal = html.match(/<label>HARDWARE FINISH<select id="hardware-finish">([\s\S]+?)<\/select><\/label>/)
+  const metal = html.match(/<label><span class="vx-craft-label">Hardware finish<\/span><span class="picker"><select id="hardware-finish" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
   assert.ok(metal)
   assert.deepEqual([...metal[1].matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), HARDWARE_OPTIONS.hardwareFinish)
-  const sound = html.match(/<label>SWITCH SOUND<select id="switch-sound">([\s\S]+?)<\/select><\/label>/)
+  const sound = html.match(/<label><span class="vx-craft-label">Switch sound<\/span><span class="picker"><select id="switch-sound" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
   assert.ok(sound)
   const sounds = [...sound[1].matchAll(/<option value="[^"]+">([^<]+)/g)].map(m => m[1])
   assert.deepEqual(sounds, ['Tactile Brown', 'Linear Red', 'Clicky Blue', 'Silent Thock'])
   assert.equal([...html.matchAll(/data-light\b/g)].length, 2)
   assert.equal([...html.matchAll(/data-lamp="/g)].length, 4)
-  assert.match(html, /id="contour" type="range"/)
+  assert.match(html, /class="vx-craft-range"><input type="range"[^>]*id="contour"/)
+  assert.match(html, /class="vx-craft-range"><input type="range"[^>]*data-light aria-label="Brightness"/)
   assert.match(html, /id="match" type="checkbox" role="switch"/)
   assert.match(html, /Audition switch sound/)
   assert.match(html, /Apply to workspace/)
@@ -362,9 +363,7 @@ for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
 test('the Hub has three desktop bays, a two-column portrait Bento and clearance for the bezel', () => {
   assert.match(hubStyle, /\.vws-bays \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/)
   assert.match(hubStyle, /\.vws-cavity \{[^}]*grid-auto-columns: minmax\(0, 1fr\); grid-auto-flow: column/)
-  assert.match(hubStyle, /\.vws-key \{[^}]*min-block-size: 44px/)
-  assert.match(hubStyle, /\.vws-key kbd \{ display: none/)
-  assert.match(hubStyle, /@media \(hover: hover\) and \(pointer: fine\) and \(min-width: 601px\) \{ \.vws-key kbd \{ display: block/)
+  for (const [, height] of hubStyle.matchAll(/\.vws-key\S* \{[^}]*min-block-size: (?:max\()?(\d+)px/g)) assert.ok(+height >= 44, 'a key is a thumb tall')
   const landscape = hubStyle.split('@media (max-width: 900px) and (orientation: landscape)')[1].split('@media (max-width: 600px)')[0]
   assert.match(landscape, /\.vws-coordinates\[data-left\] \{ inset: 5px 5px auto auto !important/)
   const portrait = hubStyle.split('@media (max-width: 600px)')[1]
@@ -384,8 +383,8 @@ test('Finish & Fittings keeps safe areas, keyboard hints and touch-sized selects
   assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
   assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
   assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x proximity/)
-  assert.match(studioStyle, /\.hints \{ display: none;/)
-  assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
+  assert.match(studioStyle, /\.dial-row kbd \{ display: none;/)
+  assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.dial-row kbd \{ display: block;/)
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
   assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)
   assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
@@ -676,7 +675,7 @@ test('the workbench publishes seven real themes, all grouped specimens and direc
   for (const [, id, card] of cards) {
     const anchor = card.match(/href="https:\/\/voxelwright\.mintlify\.app\/kit#([\w-]+)"/)?.[1]
     assert.ok(anchors.has(anchor), `${id} has a direct guide anchor`)
-    assert.match(card, /class="ui-tag"/)
+    assert.match(card, /class="ui-tag /)
   }
   for (const id of Object.keys(HARDWARE_PRESETS)) assert.match(html, new RegExp(`<option value="${id}">`))
   assert.match(html, /Glossy White Ceramic/)
@@ -685,15 +684,12 @@ test('the workbench publishes seven real themes, all grouped specimens and direc
   assert.doesNotMatch(html, /PRODUCTION|HARDWARE ENGINE|FACTORY|Factory paint/)
   assert.deepEqual([...html.matchAll(/name="workbench-finish" value="\d+">([^<]+)/g)].map(([, name]) => name),
     ['Matte', 'Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
-  assert.equal([...html.matchAll(/<button[^>]*data-category-filter="[^"]+"[^>]*>\s*<i class="ui-groove /g)].length, 7)
-  assert.equal([...html.matchAll(/<button[^>]*data-view="[^"]+"[^>]*>\s*<i class="ui-groove /g)].length, 4)
-  assert.equal([...html.matchAll(/class="ui-bat"/g)].length, 3, 'the horizontal bat is used by mobile mode and both placements of the animation switch')
+  assert.equal([...html.matchAll(/<button[^>]*class="vx-craft-link" data-category-filter="/g)].length, 7)
+  assert.equal([...html.matchAll(/<button[^>]*class="vx-craft-seg" data-view="/g)].length, 4)
+  assert.equal([...html.matchAll(/<label class="vx-craft-toggle"><input data-[\w-]+ type="checkbox" role="switch"/g)].length, 4,
+    'mobile mode, headlamps and both placements of the animation switch')
   const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
   assert.match(css, /--ui-board: #F2EFEA/)
-  assert.match(css, /\.ui-kit \.ui-groove, \.ui-kit \.ui-mode-dot\s*\{\s*background: linear-gradient\(102deg, #0b0d10/)
-  assert.match(css, /\.ui-bat \{\s*width: 29px; height: 26px;/)
-  assert.match(css, /\.ui-bottom \.ui-groove \{[^}]+height:/)
-  assert.match(css, /\.ui-category-list \.ui-groove \{[^}]+width:/)
   assert.match(css, /--ui-glass: rgb\(31 42 48 \/ \.55\)/)
   assert.match(css, /aspect-ratio: 2 \/ 1/)
   assert.match(css, /prefers-reduced-transparency: reduce/)
@@ -723,16 +719,17 @@ test('the workbench paint wells let WebGPU draw the chips and themed keycaps abo
   assert.equal([...html.matchAll(/<label data-vx-hw="keycap"><input type="radio" name="workbench-finish"/g)].length, 6)
 })
 
-test('WebGPU keeps the round CSS lenses and the opaque mobile navigation rail', () => {
+test('WebGPU keeps the round CSS lamps and the opaque mobile navigation rail', () => {
   const html = uiKitHtml('/kit.css')
   const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
-  assert.deepEqual([...html.matchAll(/<i class="ui-lens" data-vx-hw="none" aria-hidden="true"><\/i>([^<]+)<\/button>/g)]
-    .map(([, label]) => label), ['WebGPU', 'Audio', 'Monitor'])
-  assert.match(css, /\.ui-lens \{[^}]+border-radius: 50%/)
+  for (const page of [html, landingHtml('/kit.css')]) {
+    const lamps = [...page.matchAll(/<button class="vx-craft-lamp"[^>]*>\s*<span class="vx-craft-dome" aria-hidden="true"><i><\/i><\/span>([^<]+)<\/button>/g)].map(([, label]) => label)
+    assert.deepEqual(lamps, page === html ? ['WebGPU', 'Audio', 'Monitor'] : ['WebGPU', 'Audio'])
+  }
   const [, navAttrs, nav] = /<nav class="ui-bottom vx-craft-plate"([^>]+)>([\s\S]+?)<\/nav>/.exec(html)
   assert.match(navAttrs, /data-vx-surface="hardware"/)
   assert.doesNotMatch(navAttrs, /data-vx-gpu-ready/)
-  assert.deepEqual([...nav.matchAll(/class="ui-groove [^"]+"[^>]*><\/i>([^<]+)<\/button>/g)].map(([, label]) => label),
+  assert.deepEqual([...nav.matchAll(/class="vx-craft-seg"[^>]*>([^<]+)<\/button>/g)].map(([, label]) => label),
     ['Components', 'Tokens', 'Themes', 'Lab'])
   assert.match(css, /\.ui-kit \.ui-bottom\.vx-craft-plate \{[^}]*background-color: var\(--ui-board\)/)
   assert.match(css, /\.ui-kit \.ui-bottom \{[^}]*position: fixed;[^}]*z-index: 3/)
@@ -741,9 +738,9 @@ test('WebGPU keeps the round CSS lenses and the opaque mobile navigation rail', 
 
 test('mobile workbench headings clear the top-left screw even when they wrap', () => {
   const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
-  const screw = /\.ui-screws \{[^}]*inset: (\d+)px;[^}]*0 0 \/ (\d+)px (\d+)px/.exec(css)
-  assert.ok(screw, 'top-left screw geometry')
-  const [, inset, width] = screw.map(Number)
+  const plate = /\.vx-craft-bar\)::before \{\s*--_s: (\d+)px;[\s\S]*?inset: (\d+)px;/.exec(hardwareCss())
+  assert.ok(plate, "the kit's top-left screw")
+  const [, width, inset] = plate.map(Number)
   const mobile = css.slice(css.indexOf('@media (max-width: 720px)'))
   const padding = /\.ui-kit \.ui-card header \{ padding: (\d+)px \d+px \d+px (\d+)px;/.exec(mobile)
   assert.ok(padding, 'mobile header padding')
@@ -752,11 +749,51 @@ test('mobile workbench headings clear the top-left screw even when they wrap', (
   assert.ok(top >= inset + 2, 'heading has room at the top')
 })
 
+const studioPages = { hub: landingHtml('/kit.css'), finish: finishHtml('/kit.css'), 'ui-kit': uiKitHtml('/kit.css') }
+
+test('one cap an action: a Studio key shows its shortcut only etched in its corner', () => {
+  for (const [page, html] of Object.entries(studioPages)) {
+    const keys = [...html.matchAll(/<(a|button)\b([^>]*)>([\s\S]*?)<\/\1>/g)]
+    for (const [, , attrs, body] of keys) {
+      const shortcut = /aria-keyshortcuts="([^"]+)"/.exec(attrs)?.[1]
+      assert.doesNotMatch(body, /<kbd/, `${page}: a second cap inside ${attrs}`)
+      const etched = [...body.matchAll(/<span class="vx-craft-corner" aria-hidden="true">([^<]+)<\/span>/g)].map(([, text]) => text)
+      assert.deepEqual(etched, shortcut ? [{ Escape: 'Esc' }[shortcut] ?? shortcut] : [], `${page}: ${attrs}`)
+    }
+    assert.ok(keys.some(([, , attrs]) => attrs.includes('aria-keyshortcuts=')), `${page} has a key with a shortcut`)
+    assert.doesNotMatch(html, /vx-craft-kbd/, `${page} draws no keycap that cannot be pressed`)
+  }
+  // The etching has a column of its own in the cap. Lifted out of the flow, a long one ran into the name.
+  const corner = /\n  \.vx-craft-corner \{([^}]*)\}/.exec(hardwareCss())
+  assert.ok(corner)
+  assert.doesNotMatch(corner[1], /position|inset/)
+})
+
+test("the UI Kit's sheet places the shared parts and never paints one", () => {
+  const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const fitting = /\.vx-craft-(?!plate|module|bar)|\.ui-(?:key|radio-led|mode-dot|health|round|lens|bat|groove|screws)\b(?!-bank)/
+  const paint = /^(?:background(?!-color)[\w-]*|background-color|box-shadow|filter|border(?:-color)?|text-shadow|--vx-(?:raised|seated|sunk|bore|face|lens|glow|light)[\w-]*|--vx-craft-(?:cap|led|light|metal|carriage)[\w-]*)$/
+  let seen = 0
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    for (const [, name, value] of body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
+      const where = `${selector.trim()} { ${name}: ${value.trim()} }`
+      // the tachometer is a picture of the game's own dial; everything else is lit by the kit
+      if (name === 'box-shadow') assert.ok(value.trim() === 'none' || /\.dh-/.test(selector), where)
+      if (!fitting.test(selector)) continue
+      seen++
+      if (name === '--vx-lamp') assert.match(value, /^var\(--vx-lamp-/, where)
+      if (/\.ui-tools\.vx-craft-bar/.test(selector)) continue
+      assert.doesNotMatch(name, paint, where)
+    }
+  }
+  assert.ok(seen > 40, 'the sheet was read')
+})
+
 function workbenchFixture() {
   const singles = [
     'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'workbench-view', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
     'time', 'offset', 'roller', 'time-readout', 'radio', 'monitor', 'start', 'drive-out', 'open-menu', 'demo-menu', 'sweep',
-  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-header', '.ui-toolbar', '.ui-health', '[data-card="paint"]'])
+  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-header', '.ui-tools', '.ui-health', '[data-card="paint"]'])
   const { doc, win, stored, find } = hubFixture(singles)
   const batch = new Map()
   const nodes = (selector, values, data) => {
@@ -860,11 +897,11 @@ test('theme, filters, preview mode, keyboard search and animation operate on the
   assert.equal(find('[data-empty]').hidden, false)
   assert.ok(matchesComponent('   Curve · Health bars ', ' Bars HEALTH '))
   f.animate.dispatch('click')
-  assert.equal(f.labAnimate.getAttribute('aria-checked'), 'true')
+  assert.equal(f.labAnimate.checked, true)
   draw(1750)
   assert.equal(f.doc.body.dataset.animationStep, '1')
   f.labAnimate.dispatch('click')
-  assert.equal(f.animate.getAttribute('aria-checked'), 'false')
+  assert.equal(f.animate.checked, false)
   assert.equal(f.doc.body.hasAttribute('data-animation-step'), false)
   assert.equal(f.stars[2].getAttribute('aria-pressed'), 'true')
   f.controller.abort()

@@ -144,8 +144,8 @@ Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/c
 | --- | --- |
 | `hardware-light.css` | The one light: what a height, a press and a driven lamp look like |
 | `hardware-craft.css`, `hardware-case.css` | What each enclosure, cap and mat is made of |
-| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner` |
-| `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link` |
+| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner`, which has a column of its own so a long shortcut never meets the legend |
+| `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link`, a link with `aria-current` or a button with `aria-pressed` |
 | `hardware-lamp.css` | Domes, states, meters and the LED |
 | `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller |
 | `hardware-octagon.css` | The phone's thumb key |

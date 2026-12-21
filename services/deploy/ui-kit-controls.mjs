@@ -147,17 +147,15 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     body.dataset.preview = mobile ? 'mobile' : 'desktop'
     // The desktop tool groups sit directly on the mat. On the phone
     // they share a second faceplate immediately under the header.
-    const toolbar = find('.ui-toolbar')
-    if (preview.matches) toolbar.removeAttribute('data-vx-hw')
-    else toolbar.setAttribute('data-vx-hw', 'none')
-    for (const plate of [find('.ui-header'), ...cards]) plate.toggleAttribute('data-vx-mounted', !preview.matches)
+    find('.ui-tools').setAttribute('data-vx-hw', preview.matches ? 'panel' : 'none')
+    for (const plate of all('.ui-header > *, .ui-card > *')) plate.toggleAttribute('data-vx-mounted', !preview.matches)
     for (const button of all('[data-mode]')) setBoolean(button, 'aria-pressed', button.dataset.mode === body.dataset.preview)
     for (const lamp of all('[data-mode-lamp]')) {
       const on = lamp.dataset.modeLamp === body.dataset.preview
       lamp.toggleAttribute('data-on', on)
       lamp.setAttribute('data-vx-led', on ? 'on' : 'off')
     }
-    setBoolean(find('[data-mobile-mode]'), 'aria-checked', mobile)
+    find('[data-mobile-mode]').checked = mobile
     filter()
   }
   for (const button of categories) listen(button, 'click', () => {
@@ -224,16 +222,14 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     schedule()
   })
 
-  for (const [selector, attribute] of [['[data-radio]', 'aria-pressed'], ['[data-monitor]', 'aria-pressed'], ['[data-headlamps]', 'aria-checked']]) {
-    const button = find(selector)
-    listen(button, 'click', () => {
-      setBoolean(button, attribute, !isOn(button, attribute))
-      city.toggleAttribute('data-headlamps-on', isOn(lights, 'aria-checked'))
-    })
+  for (const button of [find('[data-radio]'), find('[data-monitor]')]) {
+    listen(button, 'click', () => setBoolean(button, 'aria-pressed', !isOn(button, 'aria-pressed')))
   }
+  listen(lights, 'change', () => city.toggleAttribute('data-headlamps-on', lights.checked))
   const start = find('[data-start]'), exit = find('[data-drive-out]')
   function setRevs(value) {
     throttle.value = String(value)
+    for (const range of ranges) range.sync()
     target = value / 100
     schedule(560)
   }
@@ -264,7 +260,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   listen(find('[data-open-menu]'), 'click', () => menu.showModal())
   listen(find('[data-sweep]'), 'click', () => { showView('components'); runSweep() })
   function syncAnimation() {
-    for (const button of animation) setBoolean(button, 'aria-checked', demoStart !== null)
+    for (const input of animation) input.checked = demoStart !== null
     city.toggleAttribute('data-demo', demoStart !== null)
     if (demoStart === null) {
       animatedStep = -1
@@ -371,7 +367,8 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   for (const event of ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input', 'focusin', 'focusout', 'change', 'scroll']) {
     body.addEventListener(event, () => schedule(320), { capture: true, passive: true, signal })
   }
-  listen(body, 'click', event => { if (event.target.closest('button, a')) cue() })
+  // a toggle's words click its input too: the cue is for the input, once
+  listen(body, 'click', event => { if (event.target.closest('button, a, input[type="checkbox"]')) cue() })
   listen(win, 'scroll', () => schedule(50))
   listen(win, 'resize', () => schedule())
 

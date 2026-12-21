@@ -336,9 +336,9 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         await p.setViewportSize({ width: 2000, height: 1125 })
         await settle(p)
         for (const group of ['.ui-category-list', '.ui-desktop-modes']) {
-          const lamp = await pixels(p, group + ' [aria-pressed="true"] .ui-groove')
+          const lamp = await pixels(p, group + ' [aria-pressed="true"]')
           check(lamp.some((v, i) => i % 4 === 0 && v > 180 && v > lamp[i + 1] * 1.4),
-            'the selected groove remains lit through the face of ' + group)
+            'the selected key keeps its lamp lit in ' + group)
         }
         check(await p.locator('.ui-cards').evaluate(el => {
           const rail = document.querySelector('.ui-sidebar').getBoundingClientRect()

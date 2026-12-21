@@ -2,7 +2,7 @@
    Low keys that choose one of a set. Each has its own lamp, dark in its slot until it is the one.
 
      .vx-craft-strip > .vx-craft-seg    a bank of caps in one well: the lamp is along the foot of each
-     .vx-craft-link                     a side rail's key: the lamp stands upright at its left */
+     .vx-craft-link                     a side rail's key, a link or a button: the lamp stands upright at its left */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-strip {
     --vx-depth: 5px;
@@ -69,10 +69,14 @@
     gap: 12px;
     min-block-size: 38px;
     padding: 0 11px;
+    border: 0;
     border-radius: 7px;
+    background: none;
     color: var(--vx-craft-quiet);
     font: 500 .875rem/1.2 var(--vx-font, system-ui);
+    text-align: start;
     text-decoration: none;
+    cursor: pointer;
   }
   .vx-craft-link::before {
     content: "";
@@ -86,16 +90,16 @@
     background: linear-gradient(0deg, #0000 var(--_fill, 100%), var(--vx-lens-dark) 0), linear-gradient(90deg, var(--_rim), var(--_die) 50%, var(--_rim));
     box-shadow: var(--vx-glow);
   }
-  .vx-craft-link[aria-current] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
+  .vx-craft-link:is([aria-current], [aria-pressed="true"]) { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
   .vx-craft-count { margin-inline-start: auto; color: var(--vx-craft-dim); font: 500 .75rem/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
   /* on the lit row it is read against the lamp's light, so it takes the row's own ink */
-  .vx-craft-link[aria-current] .vx-craft-count { color: inherit; }
+  .vx-craft-link:is([aria-current], [aria-pressed="true"]) .vx-craft-count { color: inherit; }
 
   @media (hover: hover) and (pointer: fine) {
     .vx-craft-seg:hover:not(:disabled) { filter: brightness(1.12); }
     .vx-craft-link:hover { color: var(--vx-craft-ink); }
     /* the lamp warms up under the pointer */
-    .vx-craft-link:not([aria-current]):hover { --vx-on: .8; --_fill: 62%; }
+    .vx-craft-link:not([aria-current], [aria-pressed="true"]):hover { --vx-on: .8; --_fill: 62%; }
   }
   :is(.vx-craft-seg, .vx-craft-link):focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
   @media (pointer: coarse) {
@@ -103,7 +107,7 @@
   }
   @media (forced-colors: active) {
     .vx-craft-seg { border: 1px solid ButtonText; }
-    .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]), .vx-craft-link[aria-current] { outline: 2px solid Highlight; }
+    .vx-craft-seg:is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]), .vx-craft-link:is([aria-current], [aria-pressed="true"]) { outline: 2px solid Highlight; }
     .vx-craft-seg::after, .vx-craft-link::before { forced-color-adjust: none; }
   }
 }

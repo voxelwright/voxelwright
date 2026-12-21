@@ -1,5 +1,5 @@
 // Static markup is usable before the module loads. The same SD-01 fittings appear in the hub window.
-import { HARDWARE_OPTIONS, SWITCH_SOUNDS } from '../../engine/kit/src/core/hardware-theme.js'
+import { HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS } from '../../engine/kit/src/core/hardware-theme.js'
 import { STUDIO_PREFIX } from './public-routes.mjs'
 
 const presets = {
@@ -15,12 +15,12 @@ const colors = { '#FF4726': 'Vermilion', '#FF7A2F': 'Tangerine', '#FF9E3B': 'Amb
 const mats = { 'dark-weave': 'Dark Weave', 'sf-topo': 'SF Topo', oatmeal: 'Oatmeal', 'dove-felt': 'Dove Felt', plum: 'Plum', 'slate-navy': 'Slate Navy', 'forest-weave': 'Forest Weave' }
 const metals = Object.fromEntries(HARDWARE_OPTIONS.hardwareFinish.map(id => [id, id.replaceAll('-', ' ').replace(/\b\w/g, c => c.toUpperCase())]))
 const entries = (items, render) => Object.entries(items).map(([id, label]) => render(id, label)).join('\n')
-const kbd = text => `<kbd class="vx-craft-kbd">${text}</kbd>`
+// The arrow that turns the dial, printed on the panel beside it: a legend, not a second cap to press.
+const arrow = text => `<kbd aria-hidden="true">${text}</kbd>`
 // One cap an action, its shortcut etched on it. A key that can stay chosen (aria-pressed) also has a lamp.
 const cap = (label, etched = '') => `<span class="vx-craft-cap">${etched ? `<span class="vx-craft-corner" aria-hidden="true">${etched}</span>` : ''}<span class="vx-craft-legend">${label}</span></span>`
 const lamp = attrs => attrs.includes('aria-pressed') ? '<i class="vx-craft-led" aria-hidden="true"></i>' : ''
 const key = (label, attrs = '', etched = '') => `<button type="button" class="vx-craft-key" ${attrs}>${cap(label, etched)}${lamp(attrs)}</button>`
-const bolts = '<i class="screws" aria-hidden="true"></i>'
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 function page(title, kitCss, bodyClass, content) {
   return `<!doctype html><html lang="en"><head>
@@ -31,51 +31,53 @@ function page(title, kitCss, bodyClass, content) {
 </head><body class="${bodyClass}" data-studio-page="${bodyClass}" data-vx-surface="hardware">${content}</body></html>`
 }
 function dial() {
-  return `<label class="dial"><span class="vx-craft-range vx-craft-dial">
+  return `<label class="dial"><span class="dial-row">${arrow('←')}<span class="vx-craft-range vx-craft-dial">
   <input type="range" min="0" max="100" value="80" data-light aria-label="Light brightness">
   <span class="vx-craft-dial-face"></span><span class="vx-craft-dial-well"><span class="vx-craft-knob"></span></span>
-  </span><span>LIGHT <output data-percent>80%</output></span></label>`
+  </span>${arrow('→')}</span><span class="vx-craft-label">Light <output data-percent>80%</output></span></label>`
 }
+const fader = attrs => `<span class="vx-craft-range"><input type="range" min="0" max="100" ${attrs}><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span>`
 function signalDesk() {
-  const lamps = ['Amber', 'Tide', 'Lilac', 'Ember']
-  return `<div class="signal vx-craft-deck"><div class="signal-face vx-craft-plate">${bolts}
-    <div class="signal-head"><strong>SIGNAL DESK · SD-01</strong>${key('Scan', 'id="scan" aria-keyshortcuts="Space"', 'Space')}</div>
+  const lamps = { Amber: '#c47c3c', Tide: '#3a95ac', Lilac: '#aa86c9', Ember: '#da5b35' }
+  return `<div class="signal vx-craft-deck"><div class="signal-face vx-craft-plate">
+    <div class="signal-head"><strong>SIGNAL DESK · SD-01</strong>${key('Scan', 'id="scan" data-vx-kind="alt" aria-keyshortcuts="Space"', 'Space')}</div>
     <div class="instrument"><div class="screen vx-craft-display"><div class="scope-label">FIELD SCOPE / 01 <span data-lamp-name>Amber</span></div>
     <svg class="wave" viewBox="0 0 300 68" preserveAspectRatio="none" aria-hidden="true"><g data-traces></g></svg></div>
     ${dial()}</div>
-    <div class="fader"><span>CONTOUR</span><span class="vx-craft-range"><input id="contour" type="range" min="0" max="100" value="46" aria-label="Contour">
-    <span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span></div>
-    <div class="lamp-bank">${lamps.map((l, i) => key(l, `data-vx-color="${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'][i]}" data-lamp="${i}" aria-pressed="${i === 0}"`)).join('')}</div>
+    <div class="fader"><span class="vx-craft-label">Contour</span>${fader('id="contour" value="46" aria-label="Contour"')}</div>
+    <div class="lamp-bank">${Object.entries(lamps).map(([l, colour], i) => key(l, `data-lamp="${i}" data-cap data-vx-color="${colour}" style="--cap:${colour}" aria-pressed="${i === 0}"`)).join('')}</div>
     </div></div>`
 }
-function swatches(field, items) {
-  return entries(items, (id, label) => `<button class="swatch" data-field="${field}" value="${id}" aria-pressed="false">
-    <span class="socket"><i data-sample="${id}"${field === 'lightingColor' ? ` style="--lens:${id}"` : ''}></i></span><span>${label}</span></button>`)
+// A chip of the material in its bore, or the lens itself on a dome: both are dark until chosen.
+const chip = id => `<span class="vx-craft-swatch-bore"><i data-sample="${id}"></i></span>`
+const lens = id => `<span class="vx-craft-dome"${id === '#EC75BB' ? ' data-prism' : ''} style="--vx-lamp:${id}"><i></i></span>`
+function swatches(field, items, face = chip) {
+  return entries(items, (id, label) => `<button type="button" class="vx-craft-swatch" data-field="${field}" value="${id}" aria-pressed="false">${face(id)}<span>${label}</span></button>`)
 }
 function select(id, label, items) {
-  return `<label>${label}<select id="${id}">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></label>`
+  return `<label><span class="vx-craft-label">${label}</span><span class="picker"><select id="${id}" class="vx-craft-well">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></span></label>`
 }
+const segment = (label, attrs) => `<button type="button" class="vx-craft-seg" ${attrs} aria-pressed="false">${label}</button>`
 export function finishHtml(kitCss) {
   return page('Finish &amp; Fittings · Voxelwright Studio', kitCss, 'finish', `<main class="builder">
   <header class="intro"><a class="back" href="${STUDIO_PREFIX}/">‹　VOXELWRIGHT STUDIO</a><small>FF-03</small><a href="${STUDIO_PREFIX}/ui-kit">UI Kit</a>
   <h1>FINISH &amp; FITTINGS</h1><p>Customize your hardware kit. Every studio and menu follows your build.</p>
-  <div class="presets" role="group" aria-label="Quick builds">${entries(presets, (id, label) => `<button data-preset="${id}" aria-pressed="false">${label}</button>`)}</div></header>
-  <section class="stage" aria-label="Live hardware preview"><div class="stage-mat vx-craft-mat">${signalDesk()}</div>
-  <div class="hints">${kbd('←')} ${kbd('→')} turn dial</div></section>
-  <aside class="rail" aria-label="Hardware inspector">${bolts}
+  <div class="presets vx-craft-strip" role="group" aria-label="Quick builds">${entries(presets, (id, label) => segment(`<i data-sample="${HARDWARE_PRESETS[id].build.enclosure}"></i>${label}`, `data-preset="${id}"`))}</div></header>
+  <section class="stage" aria-label="Live hardware preview"><div class="stage-mat vx-craft-mat">${signalDesk()}</div></section>
+  <aside class="rail vx-craft-module" aria-label="Hardware inspector">
     <section><h2>ENCLOSURE <output data-read="enclosure"></output></h2>
-    <div class="sockets">${swatches('enclosure', enclosures)}<span class="empty socket" aria-hidden="true"></span></div></section>
+    <div class="sockets">${swatches('enclosure', enclosures)}</div></section>
     <section><h2>KEYCAPS <output data-read="keycapMaterial"></output></h2><div class="sockets">${swatches('keycapMaterial', caps)}</div></section>
     <section><h2>CASE LIGHTING <output data-read="lightingMode"></output></h2>
-    <div class="mode-bank">${['Off', 'Steady', 'Spectrum'].map(mode => key(mode, `data-field="lightingMode" value="${mode.toLowerCase()}" aria-pressed="false"`)).join('')}</div>
-    <div class="lenses">${swatches('lightingColor', colors)}</div>
-    <label class="brightness">Brightness <input type="range" min="0" max="100" value="80" data-light><output data-percent>80%</output></label></section>
+    <div class="mode-bank vx-craft-strip">${['Off', 'Steady', 'Spectrum'].map(mode => segment(mode, `data-field="lightingMode" value="${mode.toLowerCase()}"`)).join('')}</div>
+    <div class="lenses">${swatches('lightingColor', colors, lens)}</div>
+    <label class="brightness"><span class="vx-craft-label">Brightness</span>${fader('value="80" data-light aria-label="Brightness"')}<output data-percent>80%</output></label></section>
     <section><div class="mat-head"><h2>DESK MAT <output data-read-mat></output></h2><label class="vx-craft-toggle"><input id="match" type="checkbox" role="switch" checked>
     <span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span>Match enclosure</label></div>
     <div class="mats">${swatches('deskMat', mats)}</div></section>
-    <footer class="apply-bar">${select('hardware-finish', 'HARDWARE FINISH', metals)}
-    ${select('switch-sound', 'SWITCH SOUND', SWITCH_SOUNDS)}
-    <button class="audition" aria-label="Audition switch sound" title="Audition switch sound"><i></i></button>
-    ${key('Apply to workspace', 'id="apply"')}<output id="result" role="status"></output></footer>
+    <footer class="apply-bar">${select('hardware-finish', 'Hardware finish', metals)}
+    ${select('switch-sound', 'Switch sound', SWITCH_SOUNDS)}
+    <button type="button" class="audition vx-craft-key" aria-label="Audition switch sound" title="Audition switch sound">${cap('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9l7.5-4.5z"/></svg>')}</button>
+    ${key('Apply to workspace', 'id="apply" data-vx-kind="main"')}<output id="result" role="status"></output></footer>
   </aside></main>`)
 }
