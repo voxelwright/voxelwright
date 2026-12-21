@@ -21,7 +21,7 @@
   :scope[data-vx-enclosure="glazed-ceramic"] { color-scheme: light; }
   /* white words on the main key, and a cap deep enough to carry them (4.6:1 where they stand) */
   :scope[data-vx-keycap-material="sculpted-pbt"] {
-    --vx-craft-primary: linear-gradient(#ea5029, #d83f16 34%, #c43410);
+    --vx-craft-primary: linear-gradient(#cf421c, #c03710 34%, #ae2d0b);
     --vx-craft-primary-ink: #fff;
   }
 

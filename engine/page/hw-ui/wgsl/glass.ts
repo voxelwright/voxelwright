@@ -39,6 +39,66 @@ fn glass(px: vec2f, n: vec3f, ior: f32, thick: f32, depthPx: f32, rough: f32, si
   return g;
 }
 
+/**
+ * The octagonal thumb key (.vx-craft-octagon): a chamfered bezel, the lamp set in it as a ring, and a pane of dark
+ * glass inside, lit from its edge when the ring is on. The game's own lenses stay plain glass (shadeTouchGlass).
+ */
+fn shadeTouchKey(p: Prim, amb: vec3f) -> Shaded {
+  var o: Shaded;
+  let short = min(p.b.x, p.b.y);
+  // Its rings keep their shares of the key: 62 px on a phone, 28 at its smallest.
+  let k = p.scale * clamp(short / (31.0 * p.scale), 0.55, 1.5);
+  let sd = sdShape(p.q, p.b, 0.0, p.ch);
+  let g = sdGrad(p.q, p.b, 0.0, p.ch);
+  let key = keyLevel(amb);
+  let white = 1.0 / max(F.exposure, 1e-3);
+  let power = clamp(p.led, 0.0, 1.0);
+  let hue = fullHue(select(T.lens.rgb, p.color.rgb, p.color.a > 0.5));
+  let deep = -sd / k;
+
+  // The bezel falls away to the plate; its faces toward the light are the bright ones.
+  let toLight = max(dot(normalize(vec3f(g, 0.8)), KEY_N), 0.0);
+  let edge = 1.0 - smoothstep(0.0, 0.9, abs(deep - 0.55));
+  let bezel = (mix(T.plate.rgb, T.cap.rgb, 0.5) * (0.10 + 0.42 * toLight) + vec3f(0.004 + 0.10 * edge * toLight)) * key
+    + hue * (power * 0.16 * white) * smoothstep(0.6, 2.2, deep);
+
+  // The lamp: a groove 2.2 px wide with the same lens as every other.
+  let across = clamp(1.0 - abs(deep - 3.3) / 1.1, 0.0, 1.0);
+  let ringN = normalize(vec3f(g * (sign(3.3 - deep) * (1.0 - across) * 0.85), 1.0));
+  let ring = lampLens(hue, hue, power, across, ringN, amb);
+
+  // The pane: the finish's cap colour in glass, a window of sky on its upper left, the ring's light in its edge.
+  let pane = deep - 5.0 - 0.7 * p.press;
+  let uv = p.q / max(p.b, vec2f(1.0));
+  let sky = smoothstep(0.55, -0.95, uv.y + 0.35 * uv.x);
+  let cut = 1.0 - smoothstep(0.0, 0.9, abs(pane - 0.5));
+  let glassCol = T.cap.rgb * mix(1.0, 0.22, T.cap.a) * ((0.62 + 0.40 * sky) * (1.0 - 0.18 * p.press) * key)
+    + vec3f((0.012 * sky + 0.10 * cut * toLight) * key)
+    + hue * (white * power * (0.012 + 0.17 * exp(-max(pane, 0.0) / 4.2)));
+
+  let seam = T.cap.rgb * 0.03 * key + hue * (power * 0.10 * white);
+  let aa = 1.0 / k;
+  var col = mix(bezel, seam, smoothstep(2.0 - aa * 0.5, 2.0 + aa * 0.5, deep));
+  col = mix(col, ring, clamp((1.1 - abs(deep - 3.3)) * k + 0.5, 0.0, 1.0));
+  col = mix(col, glassCol, clamp(pane * k + 0.5, 0.0, 1.0));
+  o.col = col;
+  o.cov = coverage(sd);
+  o.shade = dropShadow(sd, p.depth, 0.16);
+  o.glow = vec3f(0.0);
+  spillOnPlate(&o, hue, power, lampSpill(sd, p.scale) * 0.9);
+  let present = select(1.0, 0.45, (p.flags & DISABLED) != 0u);
+  o.cov *= present;
+  o.shade *= present;
+  return o;
+}
+
+/** Touch glass: the kit's lamp-ringed thumb key, or the game's plain lens over the street. */
+fn shadeTouch(p: Prim, amb: vec3f) -> Shaded {
+  var s: Shaded;
+  if ((p.flags & RINGED) != 0u) { s = shadeTouchKey(p, amb); } else { s = shadeTouchGlass(p, amb); }
+  return s;
+}
+
 /** The encased PCB: copper traces on a grid and pads, in the slab's own coordinates; returns rgb and cover. */
 fn pcb(q: vec2f, b: vec2f, scale: f32) -> vec4f {
   // The copper fan runs to a row of vias at either end. Package centres

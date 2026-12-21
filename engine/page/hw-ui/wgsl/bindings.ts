@@ -11,7 +11,13 @@ const LED_GAIN = ${floatLiteral(LED_GAIN)};
 const PRIMARY = ${HW_FLAG.primary}u;
 const GUIDED = ${HW_FLAG.emitter}u;
 const UPRIGHT = ${HW_FLAG.upright}u;
+const RINGED = ${HW_FLAG.ring}u;
+const RACK = ${HW_FLAG.rack}u;
 const LOW_KEY = ${HW_FLAG.low}u;
+const LAMP_TINT = ${HW_FLAG.lampTint}u;
+const HOVER = ${HW_FLAG.hover}u;
+const DISABLED = ${HW_FLAG.disabled}u;
+const SLOT = ${HW_FLAG.slot}u;
 const CENTER_T = ${floatLiteral(CENTER_THICKNESS)};
 const WALL_T = ${floatLiteral(WALL_THICKNESS)};
 const VIEW_IN = vec3f(0.0, 0.0, -1.0);
@@ -56,7 +62,7 @@ struct Theme {
   optics: vec4f,     // ior, roughness, centre thickness, wall thickness
   sigma: vec4f,      // Beer-Lambert per reference thickness, a = PCB on
   trace: vec4f,      // PCB copper, a = brass standoffs on
-  cheek: vec4f,      // side cheek / thick wall
+  cheek: vec4f,      // side cheek / thick wall, a = moving parts are gunmetal
   metal: vec4f,      // F0 of the finish, a = roughness
   cap: vec4f,        // cap face, a = translucency
   capOptics: vec4f,  // roughness, rise px, ior, brushed finish
@@ -64,6 +70,7 @@ struct Theme {
   led: vec4f,        // rgb HDR LED, a = mode (0 off, 1 steady, 2 spectrum)
   led2: vec4f,       // spectrum second hue, a = wall bounce
   capSigma: vec4f,   // cap Beer-Lambert, a = glaze clear coat
+  lens: vec4f,       // the LED's own colour with no power on it, a = how hard the case drives it
 };
 
 @group(0) @binding(0) var<uniform> F: Frame;

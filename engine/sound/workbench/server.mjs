@@ -16,6 +16,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foreign, named } from '../../guard.mjs'
+import { engineModules } from '../../kit/browser.mjs'
 import {
   AudioLibraryService,
   DEFAULT_RUNTIME_PATH,
@@ -32,6 +33,9 @@ const publicDir = join(here, 'public')
 // engine/kit/tools/serve.mjs sends them: same origin, so they work on loopback and Tailscale Serve alike.
 const engineDir = resolve(here, '../..')
 const KIT_ROOTS = ['kit', 'blocks', 'probe']
+// Of engine/page only the modules that renderer imports: the rest of the folder is the game.
+let pageModules
+const isPageModule = (file) => (pageModules ??= engineModules()).has(file.split(sep).join('/'))
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -52,7 +56,7 @@ const MIME = {
   '.jpg': 'image/jpeg',
 }
 
-/** Sends a file from engine/kit, engine/blocks or engine/probe; TypeScript goes out with its types stripped. */
+/** Sends a file of the kit or of the renderer it draws with; TypeScript goes out with its types stripped. */
 function serveKitFile(res, path) {
   let rel
   try {
@@ -62,8 +66,8 @@ function serveKitFile(res, path) {
   }
   const file = normalize(join(engineDir, rel))
   const inside = file.slice(engineDir.length + 1)
-  // nothing outside the three folders, nothing whose name starts with a dot, nothing from node_modules
-  if (!file.startsWith(engineDir + sep) || !KIT_ROOTS.includes(inside.split(sep)[0]) || /(^|[/\\])\./.test(inside) || /node_modules/.test(inside)) {
+  // nothing outside the kit's folders and the renderer's own modules, nothing whose name starts with a dot, nothing from node_modules
+  if (!file.startsWith(engineDir + sep) || !(KIT_ROOTS.includes(inside.split(sep)[0]) || isPageModule(inside)) || /(^|[/\\])\./.test(inside) || /node_modules/.test(inside)) {
     return sendText(res, 403, 'Forbidden')
   }
   if (!existsSync(file) || !statSync(file).isFile()) return sendText(res, 404, 'Not found')
@@ -349,7 +353,7 @@ export async function createAudioWorkbenchServer({
           return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
         }
 
-        if (readable && /^\/(kit|blocks|probe)\//.test(path)) {
+        if (readable && /^\/(kit|blocks|probe|page)\//.test(path)) {
           return serveKitFile(res, path)
         }
       }

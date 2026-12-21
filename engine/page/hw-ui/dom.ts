@@ -51,16 +51,18 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-craft-plate', 'panel'],
   ['.vx-machined', 'panel'],
   ['.vx-plate', 'panel'],
+  ['.vx-craft-module:not(dialog, dialog .vx-craft-module)', 'panel'],
   ['.vx-craft-key', 'keycap'],
   ['.vx-hw-key', 'keycap'],
   ['.paint-key', 'keycap'],
   ['.vx-key-socket', 'cavity'],
   ['.vx-key-bank', 'cavity'],
+  ['.vx-craft-well:not(dialog .vx-craft-well)', 'cavity'],
   ['.vx-hw-key > .led', 'groove-led'],
   ['.vx-craft-led', 'led'],
   ['.vx-groove', 'groove-led'],
   ['.vx-led-pip', 'pinhole-led'],
-  ['.vx-craft-dial-well', 'knob'],
+  ['.vx-craft-knob', 'knob'],
   ['.vx-craft-toggle-slot', 'toggle'],
   ['.vx-slide-toggle', 'toggle'],
   ['.vx-craft-roller > .vx-craft-track', 'roller'],
@@ -71,8 +73,14 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-oled', 'aperture'],
   ['.vx-swatch', 'paint-chip'],
   ['.paint-swatch', 'paint-chip'],
+  ['.vx-craft-octagon', 'touch-glass'],
 ] as const)
 
+/** The kit's thumb key: a regular octagon with a lamp round its rim (hardware-octagon.css). */
+const OCTAGON = '.vx-craft-octagon'
+const KEY_SELECTOR = ['[data-vx-hw="keycap"]', ...CRAFT_ROLES.filter(([, role]) => role === 'keycap').map(([sel]) => sel)].join(', ')
+/** A rack module and a well cut in one, drawn plain in the finish's own colours (HW_FLAG.rack). */
+const RACK = '.vx-craft-module, .vx-craft-well'
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
 const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
@@ -225,12 +233,20 @@ interface Part {
   clips: Element[]
   radius: number
   ring: boolean
+  /** HW_FLAG.rack, and the screws a module holds itself with unless its page takes them out. */
+  rack: number
   emitter: Element | null
+  /** A toggle whose lamp is a part of its own: its collar carries none. */
+  lamp: boolean
   chamfer: number
   depth: number | undefined
   color: [number, number, number] | null
   finish: HwFinish
   primary: boolean
+  /** The moving cap inside a key; its running transition is the key's press. */
+  cap: Element | null
+  /** A lamp slot is milled below the cap. */
+  slot: boolean
   vertical: boolean
   /** Cached layout rect & clip from the last layout pass (used by state-only updates). */
   lastRect: { x: number; y: number; w: number; h: number } | null
@@ -270,6 +286,8 @@ function valueOf(part: Part, isOn: (el: Element | null) => boolean): number {
     return hi > lo ? (v - lo) / (hi - lo) : 0
   }
   if (part.kind === 'metalToggle') return isOn(part.stateEl) ? 1 : 0
+  // A knob the page turns, with no range behind it.
+  if (part.kind === 'knob') return num((part.el as HTMLElement).style?.getPropertyValue('--vx-craft-position'))
   if (part.kind === 'roller' && part.clipEl && 'scrollTop' in part.clipEl) {
     const s = part.clipEl as Element & { scrollTop: number; scrollHeight: number; clientHeight: number }
     const room = s.scrollHeight - s.clientHeight
@@ -280,7 +298,7 @@ function valueOf(part: Part, isOn: (el: Element | null) => boolean): number {
 
 function ledOf(part: Part, isOn: (el: Element | null) => boolean): number {
   const own = part.el.getAttribute('data-vx-led')
-  if (own === null && part.el.hasAttribute('data-on')) return 1
+  if (own === null && (part.el.hasAttribute('data-on') || part.el.hasAttribute('data-lit'))) return 1
   if (own === null && part.kind === 'cavity') return 0
   if (own === 'on') return 1
   if (own === 'off') return 0
@@ -291,10 +309,11 @@ function ledOf(part: Part, isOn: (el: Element | null) => boolean): number {
 function pressOf(part: Part): number {
   if (part.kind === 'touchGlass') return part.el.matches(':active') || part.el.parentElement?.matches('.hud-down, :active') || part.el.getAttribute('data-vx-press') === '1' ? 1 : 0
   if (part.kind !== 'keycap') return 0
-  const el = part.el
-  if (el.matches(':active')) return 1
-  return 0
+  if (isDisabled(part.el)) return 0
+  return part.el.matches(':active') || part.el.getAttribute('data-vx-press') === '1' ? 1 : 0
 }
+
+const isDisabled = (el: Element) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true'
 
 export interface HwAdapterStats {
   readonly computedStyleReads: number
@@ -337,7 +356,7 @@ const STYLE_STRUCTURE_ATTRS = new Set(['class', 'style'])
 const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open'])
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
-  'data-on', 'data-vx-led', 'data-vx-value', 'data-vx-press',
+  'data-on', 'data-lit', 'disabled', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
   'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
 ])
 
@@ -498,6 +517,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   const onScroll = () => { layoutDirty = true }
   const onResize = () => { layoutDirty = true }
   const onStateEvent = () => { stateDirty = true }
+  const finePointer = doc.defaultView?.matchMedia?.('(hover: hover) and (pointer: fine)')
+  const onHover = (e: Event) => { if ((e.target as Element | null)?.closest?.(KEY_SELECTOR)) stateDirty = true }
   const onTransitionStart = (e: Event) => {
     const target = e.target as Element | null
     if (target && typeof target.matches === 'function' && touchesHardware(target)) {
@@ -529,6 +550,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     eventTarget.addEventListener('pointerdown', onStateEvent, { capture: true, passive: true })
     eventTarget.addEventListener('pointerup', onStateEvent, { capture: true, passive: true })
     eventTarget.addEventListener('pointercancel', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('pointerover', onHover, { capture: true, passive: true })
+    eventTarget.addEventListener('pointerout', onHover, { capture: true, passive: true })
     eventTarget.addEventListener('input', onStateEvent, { capture: true, passive: true })
     eventTarget.addEventListener('change', onStateEvent, { capture: true, passive: true })
     eventTarget.addEventListener('keydown', onStateEvent, { capture: true, passive: true })
@@ -544,7 +567,11 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     const zone = el.hasAttribute('data-vx-zone') ? style?.getPropertyValue('--vx-craft-light') : null
     const touch = kind === 'touchGlass' ? el.parentElement?.getAttribute('data-act') ?? el.getAttribute('data-touch') : null
     const accent = touch === 'gas' ? '#2ee578' : touch === 'brake' || touch === 'radio' ? '#ff4726' : touch === 'boost' ? '#4be8ff' : null
-    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
+    const lamp = el.matches(OCTAGON) ? style?.getPropertyValue('--vx-lamp') : null
+    const rack = el.matches(RACK) ? style?.getPropertyValue(kind === 'panel' ? '--vx-craft-tile' : '--vx-craft-well') : null
+    // A cap moulded in its own colour (hardware-key.css `[data-cap]`).
+    const cap = kind === 'keycap' && el.hasAttribute('data-cap') ? style?.getPropertyValue('--cap') : null
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? cap ?? accent ?? lamp ?? rack) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }
@@ -568,6 +595,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       if (inSoftware(el)) continue
       if (instrument && el.closest('[data-vx-instrument]') !== instrument) continue
       if (!el.matches(PART_SELECTOR)) continue
+      // A fader draws the lamps in its slot itself, under its cap.
+      if (el.parentElement?.matches('.vx-craft-segments')) continue
       // A part belongs to its nearest hardware root.
       if (!instrument && el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
       layoutReads++
@@ -579,6 +608,14 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         computedStyleReads++
         style = getComputedStyle(el)
       }
+      let rack = 0
+      if ((kind === 'panel' || kind === 'cavity') && el.getAttribute('data-vx-hw') === null && el.matches(RACK)) {
+        rack = HW_FLAG.rack
+        if (kind === 'panel' && style) {
+          computedStyleReads++
+          if (getComputedStyle(el, '::before').content !== 'none') rack |= HW_FLAG.mounted
+        }
+      }
       const clips = clipChain(el, root, overflowCache, noteStyleRead)
       const dynamicLed = el.getAttribute('data-vx-hw') === null && el.matches('.vx-craft-led')
       parts.push({
@@ -588,11 +625,17 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
         clips,
         radius: num(style?.borderTopLeftRadius),
-        ring: el.hasAttribute('data-vx-ring'),
+        ring: el.hasAttribute('data-vx-ring') || el.matches(OCTAGON),
+        rack,
         emitter: kind === 'keycap' ? el.querySelector('[data-vx-hw="groove-led"], .vx-craft-led, .vx-groove, .led') : null,
+        lamp: kind === 'metalToggle' && el.querySelector('.vx-craft-led, .vx-led-pip') !== null,
         // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
-        chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
-        depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
+        chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' || el.matches(OCTAGON) ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
+        // `.vx-hw-key` moves its whole box when pressed, legend and all, so its cap has only the rest of the travel left.
+        depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : kind === 'keycap' && !el.matches('.vx-craft-key') ? 1.5
+          : rack && num(style?.getPropertyValue('--vx-depth')) || undefined,
+        cap: kind === 'keycap' ? el.querySelector('.vx-craft-cap') : null,
+        slot: kind === 'keycap' && num(style?.paddingBottom) >= 8 && el.querySelector('.vx-craft-led') !== null,
         color: colorOf(el, kind, style),
         finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
         primary: el.getAttribute('data-vx-kind') === 'main',
@@ -607,8 +650,16 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     return parts
   }
 
+  /** While the CSS moves the cap, how far down it is now: the drawn cap and its DOM legend travel as one. */
+  const travelOf = (part: Part): number | null => {
+    if (!part.cap || !activeTransitions.has(part.cap)) return null
+    noteStyleRead()
+    const style = getComputedStyle(part.cap), rise = num(style.getPropertyValue('--vx-craft-rise'))
+    return rise > 0 ? Math.min(1, Math.max(0, num(style.translate?.split(' ')[1]) / rise)) : null
+  }
+
   const fillState = (part: Part, p: HwPrimitive, measureEmitter: boolean) => {
-    p.press = pressOf(part)
+    p.press = travelOf(part) ?? pressOf(part)
     p.value = valueOf(part, isOn)
     p.led = ledOf(part, isOn)
     p.color = part.color ?? undefined
@@ -617,9 +668,17 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     // The focused HTML control owns its outline, including forced colours.
     // A second additive halo here washes the edge of a clear cap to white.
     p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
-      | (part.ring ? HW_FLAG.ring : 0)
+      | (part.ring ? HW_FLAG.ring : 0) | (part.lamp ? HW_FLAG.emitter : 0)
+    // the native control is disabled, or a link stands there with nowhere to go
+    if (part.input?.disabled || (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true')) p.flags |= HW_FLAG.disabled
+    p.flags |= part.rack
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
+    if (part.kind === 'keycap') {
+      if (part.slot) p.flags |= HW_FLAG.slot
+      if (isDisabled(part.el)) p.flags |= HW_FLAG.disabled
+      else if (finePointer?.matches && part.el.matches(':hover')) p.flags |= HW_FLAG.hover
+    }
     if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
     if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
     if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
@@ -796,6 +855,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         eventTarget.removeEventListener('pointerdown', onStateEvent, true)
         eventTarget.removeEventListener('pointerup', onStateEvent, true)
         eventTarget.removeEventListener('pointercancel', onStateEvent, true)
+        eventTarget.removeEventListener('pointerover', onHover, true)
+        eventTarget.removeEventListener('pointerout', onHover, true)
         eventTarget.removeEventListener('input', onStateEvent, true)
         eventTarget.removeEventListener('change', onStateEvent, true)
         eventTarget.removeEventListener('keydown', onStateEvent, true)

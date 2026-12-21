@@ -49,7 +49,8 @@ const INSERT_REACH = ${floatLiteral(insertRadius)};
   o.pos = select(vec4f(0.0, 0.0, 0.0, 1.0), vec4f((px * F.invTarget * 2.0 - 1.0) * vec2f(1.0, -1.0), 0.0, 1.0), enabled);
   o.q = (px - center) / scale;
   o.bounds = vec4f(b, p.shape.xy / scale);
-  o.color = select(p.color, vec4f(0.0), primary);
+  // A key's own colour is its plastic's. Only a lamp's tint colours the light.
+  o.color = select(vec4f(0.0), p.color, !primary && (flags & LAMP_TINT) != 0u);
   o.drive = select(p.state.y, 1.0, primary) * (1.0 - p.shape.w * 0.23);
   o.flags = flags;
   o.center = center;

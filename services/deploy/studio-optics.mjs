@@ -95,7 +95,7 @@ try {
         rollerEdge: sum(125, 6, 14, 8), rollerMiddle: sum(125, 6, 60, 8),
         carriageEdge: sum(38, 1, 63, 2), carriage: sum(51, 8, 59, 10),
         fill: sum(53, 2, 63, 2), gap: sum(61, 2, 63, 2),
-        lever: sum(65, 2, 63, 6), bezel: sum(54, 1, 62, 4),
+        lever: sum(65, 2, 63, 6), bezel: sum(58, 1, 62, 4),
         joint: sum(127, 2, 18, 9), flange: sum(134, 2, 18, 9),
         ribs: [22, 8, 237, 251].map(x => sum(x, 2, 21, 2)),
         // The IC at the right of the upper connector row has soldered
@@ -234,9 +234,10 @@ try {
   const [leftRib, leftLip, rightRib, rightLip] = result.braces.ribs
   check(leftRib < leftLip * 0.85 && rightRib < rightLip * 0.85,
     'the offset braces interrupt both ends of the inner lip (' + result.braces.ribs + ')')
+  // A pressed cap slides down behind the lower lip of its bore, as the stylesheet's does: it loses height, not width.
   const { resume, pushed } = result
   check(Math.abs(resume.width - 115) <= 1 && Math.abs(resume.height - 54) <= 1 &&
-    pushed.width < resume.width && pushed.height < resume.height,
+    pushed.width <= resume.width && pushed.height <= resume.height - 2,
     'the orange cap fits its well and recedes on press (' + [resume.width, resume.height, pushed.width, pushed.height] + ')')
   const { bus, spaces } = result.wide
   check(bus.every((track, i) => track > spaces[i] * 1.04),

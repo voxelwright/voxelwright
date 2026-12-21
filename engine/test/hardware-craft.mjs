@@ -114,7 +114,7 @@ test('changing one axis preserves every other axis and the independent mat choic
   assert.equal(root.getAttribute('data-vx-mat'), 'dove-felt')
   assert.equal(root.getAttribute('data-vx-desk-mat'), 'plum')
   assert.match(rule(':scope[data-vx-lighting-mode="off"]'), /--vx-craft-power: 0;/)
-  assert.match(rule('.vx-craft-led::after'), /var\(--vx-craft-secondary\)/, 'spectrum works without a smoke enclosure')
+  assert.match(rule('.vx-craft-led::after'), /var\(--vx-lamp-2/, 'spectrum works without a smoke enclosure')
 })
 
 test('missing or broken storage falls back and bad axes normalize independently', () => {
@@ -159,10 +159,21 @@ test('BayOS and the world map keep software styling even when nested under a bui
 })
 
 test('dark fittings are present on inactive tabs, unselected rows and unchecked toggles', () => {
-  assert.match(rule('.vx-craft-led'), /background: linear-gradient\(90deg, var\(--vx-lens-dark\)/)
+  assert.match(rule('.vx-craft-led::before'), /background: [^;]*var\(--vx-lens-dark\)/)
   assert.match(rule('.vx-craft-led'), /--vx-on: 0;/)
-  assert.match(rule('.vx-craft-led::after'), /opacity: var\(--vx-on\);/)
+  assert.match(rule('.vx-craft-led'), /--_drive: var\(--vx-on\);/)
+  assert.match(rule('.vx-craft-led::after'), /opacity: calc\(var\(--_drive\) \*/)
   assert.match(rule('.vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led'), /--vx-on: var\(--vx-craft-power\)/)
+})
+
+test('a lamp that is off is still a lens in its own colour, wherever a page styles one', () => {
+  const paint = [...read('../page/paint.ts').matchAll(/> \.led(?:,[^{]*)? \{([^}]*(?:\}[^}`]*)?)/g)].map(([, body]) => body)
+    .filter((body) => /background:/.test(body))
+  assert.ok(paint.length >= 4, 'the paint picker styles its lamps, lit and unlit')
+  for (const body of paint) assert.match(/background: ([^;]+);/.exec(body)[1], /--paint-accent/)
+  const audio = read('../sound/workbench/public/styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const [, selector, body] of audio.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+    if (/\.vx-craft-led\s*$/.test(selector.trim())) assert.doesNotMatch(body, /background/, `${selector.trim()} leaves its lens to the kit`)
 })
 
 test('only a physical press moves the cap, behind the fixed plate lip', () => {
@@ -231,8 +242,23 @@ test('clear-cap north and south emitters stop before the legend and white ink cl
   const channels = rule(scope).match(/--vx-craft-clear-legend-bed: #(\w{2})(\w{2})(\w{2});/).slice(1)
   const [r, g, b] = channels.map((hex) => ((parseInt(hex, 16) / 255 + .055) / 1.055) ** 2.4)
   assert.ok(1.05 / (.05 + .2126 * r + .7152 * g + .0722 * b) >= 4.5)
-  assert.match(rule(':scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before'), /--_stem: radial-gradient/)
+  assert.match(rule(':scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-key:not([data-cap]) > .vx-craft-cap::before'), /--_stem: url\(/)
   assert.match(rule(':scope[data-vx-enclosure="glazed-ceramic"]'), /--vx-craft-bounce: 35%/)
+})
+
+test('a cap moulded in its own colour is opaque and picks the ink that reads on it', () => {
+  const moulded = rule('.vx-craft-key[data-cap]')
+  const [, dark, turn] = moulded.match(/oklch\(from var\(--cap\) clamp\((\.\d+), \((\.\d+) - l\) \* 1000, 1\)/).map(Number)
+  const linear = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+  const lightness = ([r, g, b]) => .2104542553 * Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b)
+    + .793617785 * Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b) - .0040720468 * Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b)
+  // the four caps of the finish bench, then a deep navy, a deep green and a pale cream
+  for (const hex of ['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35', '#22335c', '#1d4a36', '#e8dcc0']) {
+    const [r, g, b] = linear(hex), cap = .2126 * r + .7152 * g + .0722 * b
+    const ink = lightness([r, g, b]) > turn ? dark ** 3 : 1
+    assert.ok((Math.max(cap, ink) + .05) / (Math.min(cap, ink) + .05) >= 4.5, `the legend is lost on ${hex}`)
+  }
+  assert.match(rule(':scope[data-vx-keycap-material="clear-poly"] .vx-craft-key[data-cap] .vx-craft-legend'), /background: none/)
 })
 
 test('3D shortcuts and the aperture use fixed top faces and clipping lips', () => {
@@ -245,9 +271,33 @@ test('3D shortcuts and the aperture use fixed top faces and clipping lips', () =
   assert.match(read('../kit/css/scroll-area.css'), /\.vx-scroll-bar:not\(\[data-vx-live\]\)::after\s*\{[^}]*--_len[^}]*--_at/)
 })
 
+test('a knob turns under a light that stays put', () => {
+  for (const part of ['.vx-craft-knob', '.vx-craft-knob::before']) assert.doesNotMatch(rule(part), /(?:^|[;\s])(?:rotate|transform):/, `${part} carries the sheen round with it`)
+  assert.match(rule('.vx-craft-knob::after'), /rotate: calc\(-135deg \+ 270deg \* var\(--vx-craft-position, 0\)\)/)
+})
+
+test('the ribs of a roller run on from band to band as it turns', () => {
+  const ribs = rule('.vx-craft-cylinder::before')
+  const pitch = Object.fromEntries([...ribs.matchAll(/--_([a-d]): calc\(([.\d]+) \* var\(--_n\)/g)].map(([, band, share]) => [band, Number(share)]))
+  const bands = [...ribs.matchAll(/var\(--_r([a-d])\) ([.\d]+)% \S+ \/ ([.\d]+)%/g)].map(([, band, at, size]) => {
+    const start = at / 100 * (100 - size)
+    return { band, start, end: start + Number(size), size: Number(size) }
+  }).sort((a, b) => a.start - b.start)
+  assert.equal(bands.length, 7)
+  for (const [i, { band, start, size }] of bands.entries()) {
+    // --_n divides the ribs by up to 4 on a short barrel, and each band still holds a whole number
+    const count = size / pitch[band]
+    assert.ok(Math.abs(count / 4 - Math.round(count / 4)) < .01, `band ${band} holds ${count} ribs`)
+    if (i) assert.ok(Math.abs(start - bands[i - 1].end) < .02, `a seam before band ${band}`)
+  }
+  assert.ok(pitch.a > pitch.b && pitch.b > pitch.c && pitch.c > pitch.d, 'the ribs crowd together toward the ends')
+})
+
 test('the recessed smoked scrub strip lights by segment and tracks native range input', () => {
-  assert.match(rule('.vx-craft-track'), /background: #191c21;/)
-  assert.match(rule('.vx-craft-fader-thumb'), /clip-path: polygon/)
+  // a slim slot, dark in every case, with its unlit lamps still in it and a cap that stands out of it
+  assert.match(rule('.vx-craft-track'), /background: #0c0e11;/)
+  assert.match(rule('.vx-craft-range:not(.vx-craft-roller) > .vx-craft-track:not(:has(> .vx-craft-segments))::before'), /var\(--vx-lens\) var\(--_at\), var\(--vx-lens-dark\) 0/)
+  assert.match(rule('.vx-craft-fader-thumb'), /box-shadow: var\(--vx-raised\)/)
   assert.match(rule('.vx-craft-dial-face'), /repeating-conic-gradient/)
   assert.match(rule('.vx-craft-cylinder'), /--vx-craft-position/)
 

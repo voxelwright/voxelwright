@@ -195,7 +195,7 @@ export async function lightInstrument(root: HTMLElement, buildRoot: HTMLElement,
   try {
     instance = await openWorkbenchGpu(canvas, stop, root, device)
     if (!instance || signal.aborted || !root.isConnected) { stop(); return }
-    let last = ''
+    let last = '', moving = 0
     function paint() {
       frame = 0
       if (!instance) return
@@ -203,16 +203,23 @@ export async function lightInstrument(root: HTMLElement, buildRoot: HTMLElement,
       const key = JSON.stringify(build)
       if (key !== last) { instance.setTheme(build); last = key }
       instance.draw()
-      if (build.lightingMode === 'spectrum') redraw()
+      // A travelling cap is drawn on every frame of its transition, not only on the one that started it.
+      if (build.lightingMode === 'spectrum' || performance.now() < moving) redraw()
     }
     function redrawFrame() { if (!frame) frame = requestAnimationFrame(paint) }
     redraw = redrawFrame
     observer.observe(root, { subtree: true, attributes: true, childList: true,
-      attributeFilter: ['aria-pressed', 'aria-selected', 'aria-checked', 'data-vx-led', 'data-on', 'hidden', 'class'] })
+      attributeFilter: ['aria-pressed', 'aria-selected', 'aria-checked', 'data-vx-led', 'data-on', 'hidden', 'class', 'disabled', 'aria-disabled'] })
     if (buildRoot !== root) observer.observe(buildRoot, { attributes: true })
     size.observe(root)
     for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'input', 'change', 'keydown', 'keyup', 'scroll']) {
       root.ownerDocument.addEventListener(type, redraw, { signal: events.signal, capture: true, passive: true })
+    }
+    root.addEventListener('transitionrun', () => { moving = performance.now() + 250; redrawFrame() }, { signal: events.signal, passive: true })
+    root.addEventListener('transitionend', redrawFrame, { signal: events.signal, passive: true })
+    // With reduced motion a hovered key has no transition to announce it.
+    for (const type of ['pointerover', 'pointerout']) {
+      root.addEventListener(type, (e) => { if ((e.target as Element).closest('.vx-craft-key, .vx-hw-key')) redrawFrame() }, { signal: events.signal, passive: true })
     }
     paint()
   } catch { stop() }

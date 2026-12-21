@@ -10,28 +10,42 @@
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   :scope { --vx-lamp-green: #2ee578; --vx-lamp-accent: #ff4f24; }
 
+  /* a slot, a smoked lens seated in it, and the same lens lit */
   .vx-craft-led {
     --vx-depth: 2px;
     --vx-lamp: var(--vx-craft-led, #ff4726);
     --vx-on: 0;
+    --_drive: var(--vx-on);
     position: relative;
     display: block;
     border-radius: 2px;
-    background: linear-gradient(90deg, var(--vx-lens-dark), var(--vx-lens-dark-2));
+    background: color-mix(in srgb, var(--vx-lamp) calc(var(--vx-on) * 34%), color-mix(in srgb, var(--vx-light-seam) 55%, #000));
     box-shadow: var(--vx-sunk);
     pointer-events: none;
   }
-  :scope[data-vx-lighting-mode="spectrum"] .vx-craft-led { --vx-lamp-2: #ec52f1; }
-  .vx-craft-led::after {
+  .vx-craft-led::before, .vx-craft-led::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: min(1px, 12%);
     border-radius: inherit;
-    background: linear-gradient(#fff6, transparent 40% 70%, #0003), linear-gradient(90deg, var(--vx-craft-light), var(--vx-craft-secondary));
+  }
+  .vx-craft-led::before {
+    background: linear-gradient(#ffffff24, #fff0 40%, #0003), linear-gradient(to bottom right, color-mix(in srgb, var(--vx-lamp) 12%, var(--vx-lens-dark)), color-mix(in srgb, var(--vx-lamp-2, var(--vx-lamp)) 12%, var(--vx-lens-dark-2)));
+  }
+  /* pure colour at the lens's edge, burning toward white over the die: three steps, whichever way the strip runs */
+  .vx-craft-led::after {
+    --vx-on: 1;
+    box-sizing: border-box;
+    border: .75px solid transparent;
+    padding: .5px;
+    background: linear-gradient(#ffffff3b 0 0) content-box, linear-gradient(#ffffff2b 0 0) padding-box,
+      linear-gradient(to bottom right, var(--vx-lamp), var(--vx-lamp-2, var(--vx-lamp))) border-box;
     box-shadow: var(--vx-glow);
-    opacity: var(--vx-on);
+    /* the eye takes half the power for most of the light */
+    opacity: calc(var(--_drive) * (1.6 - .6 * var(--_drive)));
     transition: opacity 90ms ease-out;
   }
+  :scope[data-vx-lighting-mode="spectrum"] .vx-craft-led:not([data-vx-zone]) { --vx-lamp-2: #ec52f1; }
   .vx-craft-led[data-on],
   .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], [aria-current="true"]) > .vx-craft-led,
   .vx-craft-row:is([aria-selected="true"], [aria-current="true"]) > .vx-craft-led,
@@ -48,7 +62,8 @@
     --vx-lamp: var(--vx-craft-light);
     --vx-craft-power: 1;
   }
-  .vx-craft-vu-row .vx-craft-led::after { background: radial-gradient(circle at 38% 32%, #ffffffe0 0 9%, var(--vx-craft-light) 46%, color-mix(in srgb, var(--vx-craft-light) 55%, #000) 100%); }
+  .vx-craft-vu-row .vx-craft-led::before { background: radial-gradient(circle at 36% 30%, #ffffff5c, #fff0 34%), radial-gradient(circle, color-mix(in srgb, var(--vx-lamp) 38%, #07080a), color-mix(in srgb, var(--vx-lamp) 17%, #07080a)); }
+  .vx-craft-vu-row .vx-craft-led::after { --vx-spread: 4px; background: radial-gradient(circle at 36% 30%, #ffffffc4, #fff0 30%), radial-gradient(circle, color-mix(in srgb, var(--vx-lamp) 58%, #fff), var(--vx-lamp) 58%, color-mix(in srgb, var(--vx-lamp) 74%, #000)) border-box; }
   .vx-craft-vu-row [data-vx-zone="emerald"] { --vx-craft-light: #36d977; }
   .vx-craft-vu-row [data-vx-zone="amber"] { --vx-craft-light: #ffbe56; }
   .vx-craft-vu-row [data-vx-zone="vermilion"] { --vx-craft-light: #ff4726; }
@@ -89,14 +104,18 @@
     inset: 4px;
     border-radius: 50%;
     border: 1.5px solid #050607;
-    background: radial-gradient(circle at 50% 55%, color-mix(in srgb, var(--vx-lamp) 44%, #0b0d0e), color-mix(in srgb, var(--vx-lamp) 24%, #07080a) 58%, color-mix(in srgb, var(--vx-lamp) 10%, #050607));
+    /* the die under the glass, the room caught in the far side of the dome, the glass */
+    background: radial-gradient(circle at 50% 52%, color-mix(in srgb, color-mix(in srgb, var(--vx-lamp) 60%, #fff) 60%, transparent) 0 2%, transparent 13%),
+      radial-gradient(circle at 68% 78%, color-mix(in srgb, var(--vx-lamp) 46%, transparent), transparent 32%),
+      radial-gradient(circle at 50% 54%, color-mix(in srgb, var(--vx-lamp) 40%, #0b0d0e), color-mix(in srgb, var(--vx-lamp) 23%, #07080a) 56%, color-mix(in srgb, var(--vx-lamp) 8%, #050607));
   }
   .vx-craft-dome::after {
     content: "";
     position: absolute;
     inset: 5.5px;
     border-radius: 50%;
-    background: radial-gradient(circle at 50% 50%, #fbfffc 0 8%, color-mix(in srgb, var(--vx-lamp) 45%, #fff) 30%, var(--vx-lamp) 66%, color-mix(in srgb, var(--vx-lamp) 62%, #000));
+    background: radial-gradient(circle at 68% 80%, #ffffff42, transparent 30%),
+      radial-gradient(circle at 50% 52%, #fff 0 5%, color-mix(in srgb, var(--vx-lamp) 48%, #fff) 24%, var(--vx-lamp) 58%, color-mix(in srgb, var(--vx-lamp) 58%, #000));
     box-shadow: var(--vx-glow);
     opacity: var(--vx-on);
     transition: opacity 140ms ease-out;
@@ -133,10 +152,12 @@
   .vx-craft-state::before {
     content: "";
     --vx-spread: 6px;
-    inline-size: 7px;
+    box-sizing: border-box;
+    inline-size: 11px;
     aspect-ratio: 1;
     border-radius: 50%;
-    background: var(--vx-lens);
+    border: 1.5px solid #050607;
+    background: radial-gradient(circle at 36% 30%, #ffffff70, #fff0 36%), radial-gradient(circle, color-mix(in srgb, var(--vx-lens-lit) calc(var(--vx-on) * 100%), var(--vx-lens-dark)) 20%, color-mix(in srgb, var(--vx-lamp) calc(var(--vx-on) * 100%), var(--vx-lens-dark)) 62%) #050607;
     box-shadow: var(--vx-glow);
   }
   .vx-craft-state[data-on] { --vx-on: 1; }
@@ -144,6 +165,9 @@
   .vx-craft-meter {
     --vx-depth: 3px;
     --vx-lamp: var(--vx-lamp-green);
+    /* what the lit ones take of the light; the tray itself has no lamp */
+    --vx-on: 1;
+    --vx-spread: 3.5px;
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
@@ -153,8 +177,11 @@
     background: #0a0b0d;
     box-shadow: var(--vx-sunk);
   }
-  .vx-craft-meter > i { block-size: 7px; border-radius: 1.5px; background: linear-gradient(#ffffff1a, transparent 45%), color-mix(in srgb, var(--vx-lamp) 24%, #07080a); }
-  .vx-craft-meter > i[data-on] { background: linear-gradient(#ffffff80, transparent 55%), var(--vx-lamp); }
+  .vx-craft-meter > i { block-size: 7px; border-radius: 1.5px; background: linear-gradient(#ffffff2e, #fff0 40%), var(--vx-lens-dark); }
+  .vx-craft-meter > i[data-on] {
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--vx-lamp) 58%, #fff), var(--vx-lamp) 88%), var(--vx-lamp);
+    box-shadow: var(--vx-glow);
+  }
 
   .vx-craft-lamp:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; border-radius: 8px; }
   @media (prefers-reduced-motion: reduce) {

@@ -1,10 +1,22 @@
 /* ---------- Dials ----------
-   A turned metal knob in a well with its ticks engraved round it. The native range above it keeps the
-   drag, the keys and the focus (bindHardwareRange sets --vx-craft-position, 0 to 1).
+   A turned metal knob standing on the plate, its ticks engraved round it. The native range above it keeps
+   the drag, the keys and the focus (bindHardwareRange sets --vx-craft-position, 0 to 1). The lamp does not
+   move when the knob does: the pointer and the knurl turn, the sheen on the face stays where the light is.
 
      .vx-craft-range.vx-craft-dial    the control: a range, .vx-craft-dial-face, .vx-craft-dial-well > .vx-craft-knob
      .vx-craft-knob-mount             a small knob on a header, turned by the page */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  /* A finish as one colour and how sharply it mirrors, for the parts that shape their own light on it. These are
+     the F0 and 1 - 1.1 x roughness of the WebGPU pass (engine/page/hw-ui/theme.ts FINISHES). Knobs wear
+     --vx-metal; what slides wears --vx-carriage, which is gunmetal beside the default brass. */
+  :scope { --vx-metal: #dcbb78; --vx-carriage: #a9aeb2; --vx-gloss: .67; }
+  :scope[data-vx-hardware-finish="silver-chrome"] { --vx-metal: #d3dae0; --vx-carriage: var(--vx-metal); --vx-gloss: .87; }
+  :scope[data-vx-hardware-finish="brushed-brass"] { --vx-metal: #cdb377; --vx-carriage: var(--vx-metal); --vx-gloss: .63; }
+  :scope[data-vx-hardware-finish="silver-titanium"] { --vx-metal: #b3b8bb; --vx-carriage: var(--vx-metal); --vx-gloss: .67; }
+  :scope[data-vx-hardware-finish="mirror-chrome"] { --vx-metal: #e4e8eb; --vx-carriage: var(--vx-metal); --vx-gloss: .96; }
+  :scope[data-vx-hardware-finish="satin-brass"] { --vx-metal: #d3b688; --vx-carriage: var(--vx-metal); --vx-gloss: .54; }
+  :scope[data-vx-hardware-finish="blasted-chrome"] { --vx-metal: #bdb9c5; --vx-carriage: var(--vx-metal); --vx-gloss: .4; }
+
   .vx-craft-dial {
     justify-items: center;
     min-inline-size: 54px;
@@ -12,18 +24,22 @@
   }
   .vx-craft-dial > input { cursor: ns-resize; touch-action: none; }
 
+  /* A tick every 9 degrees of the 270, a longer and heavier one every 45. */
   .vx-craft-dial-face {
     box-sizing: border-box;
     display: grid;
     place-items: center;
-    inline-size: 52px;
+    inline-size: 54px;
     aspect-ratio: 1;
     border-radius: 50%;
-    background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
-    /* Leave the turned face and its witness line clear of the ticks. */
-    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
-      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
-    mask-composite: intersect;
+    --_tick: color-mix(in srgb, var(--vx-craft-ink) 62%, transparent);
+    background: repeating-conic-gradient(from -136.4deg, var(--_tick) 0 2.8deg, transparent 0 45deg),
+      repeating-conic-gradient(from -136.1deg, var(--_tick) 0 2.2deg, transparent 0 9deg);
+    mask-image: conic-gradient(from -137deg, #000 0 274deg, transparent 0),
+      radial-gradient(closest-side, transparent 78%, #000 79% 92%, transparent 93%),
+      repeating-conic-gradient(from -137deg, #000 0 4deg, transparent 0 45deg),
+      radial-gradient(closest-side, transparent 78%, #000 79%);
+    mask-composite: intersect, add, intersect;
   }
   .vx-craft-dial-well {
     position: absolute;
@@ -32,42 +48,54 @@
     inline-size: 42px;
     aspect-ratio: 1;
     border-radius: 50%;
-    background: #14161b;
-    --vx-depth: 6px;
-    box-shadow: var(--vx-sunk);
     pointer-events: none;
   }
+  /* The skirt: straight knurling that turns, under light that does not. */
   .vx-craft-knob {
+    --_hi: color-mix(in srgb, var(--vx-metal), #fff calc(62% * var(--vx-gloss)));
+    --_mid: color-mix(in srgb, var(--vx-metal) 80%, #1a120a);
+    --_lo: color-mix(in srgb, var(--vx-metal), #1a120a calc(58% * var(--vx-gloss)));
     display: block;
     position: relative;
-    inline-size: 34px;
+    inline-size: 38px;
     aspect-ratio: 1;
     border-radius: 50%;
-    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
-    background:
-      repeating-radial-gradient(circle, #0000 0 1px, #0002 1px 1.5px) center / 100% 100%,
-      conic-gradient(from -40deg, #fff0, #fff9, #0006, #fff3, #0005, #fff0),
-      var(--vx-craft-metal);
-    --vx-depth: 5px;
+    background: linear-gradient(152deg, #fff5, #0000 38%, #000a),
+      repeating-conic-gradient(from calc(270deg * var(--vx-craft-position, 0)), color-mix(in srgb, var(--vx-metal) 36%, #0d0906) 0 2.8deg, var(--_mid) 4.4deg 6deg, color-mix(in srgb, var(--vx-metal) 36%, #0d0906) 7.5deg);
+    --vx-depth: 6px;
     box-shadow: var(--vx-raised);
   }
+  /* The face, turned on a lathe: its grooves draw the light out into two fans. */
+  .vx-craft-knob::before {
+    content: "";
+    position: absolute;
+    inset: 7%;
+    border-radius: 50%;
+    background: repeating-radial-gradient(circle, #0000 0 .7px, #0000000d 1px 1.4px),
+      repeating-conic-gradient(from 309deg, var(--_hi) 0, var(--vx-metal) 17deg, var(--_mid) 42deg, var(--_lo) 74deg, var(--_mid) 91deg, var(--_lo) 108deg, var(--_mid) 142deg, var(--vx-metal) 163deg, var(--_hi) 180deg);
+    box-shadow: var(--vx-seated);
+  }
+  /* The pointer is cut into the face and turns about the knob's centre. */
   .vx-craft-knob::after {
     content: "";
     position: absolute;
-    inset: 3px calc(50% - 1px) auto;
-    block-size: 6px;
-    border-radius: 1px;
-    background: #14161b;
+    inset: 11% calc(50% - max(1px, 3.4%)) auto;
+    block-size: 28%;
+    border-radius: 2px;
+    transform-origin: 50% 139.3%;
+    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
+    background: #15120f;
     --vx-depth: 1px;
     box-shadow: var(--vx-sunk);
   }
 
   .vx-craft-knob-mount { position: relative; display: grid; place-items: center; inline-size: 44px; block-size: 38px; }
   .vx-craft-knob-mount > .vx-craft-dial-face { position: absolute; inline-size: 46px; }
-  .vx-craft-knob-mount > .vx-craft-knob { inline-size: 31px; transition: rotate 220ms cubic-bezier(.3, .8, .3, 1); }
+  .vx-craft-knob-mount > .vx-craft-knob { inline-size: 31px; }
+  .vx-craft-knob-mount > .vx-craft-knob::after { transition: rotate 220ms cubic-bezier(.3, .8, .3, 1); }
 
-  .vx-craft-dial:has(input:focus-visible) .vx-craft-dial-well { outline: 2px solid var(--vx-craft-ink); outline-offset: 1px; }
-  @media (prefers-reduced-motion: reduce) { .vx-craft-knob-mount > .vx-craft-knob { transition: none; } }
+  .vx-craft-dial:has(input:focus-visible) .vx-craft-dial-well { outline: 2px solid var(--vx-craft-ink); outline-offset: 7px; }
+  @media (prefers-reduced-motion: reduce) { .vx-craft-knob-mount > .vx-craft-knob::after { transition: none; } }
   @media (forced-colors: active) {
     .vx-craft-dial-well { border: 1px solid ButtonText; }
     .vx-craft-knob { forced-color-adjust: none; }

@@ -40,7 +40,7 @@ fn control(i: VOut, p: Prim) -> Shaded {
     case ${K.paintChip}u: { s = shadeChip(p, amb); }
     case ${K.aperture}u: { s = shadeAperture(p, amb); }
     case ${K.sceneWindow}u: { s = shadeSceneWindow(p); }
-    case ${K.touchGlass}u: { s = shadeTouchGlass(p, amb); }
+    case ${K.touchGlass}u: { s = shadeTouch(p, amb); }
     default: { s.col = vec3f(0.0); s.cov = 0.0; s.glow = vec3f(0.0); s.shade = 0.0; }
   }
   return s;

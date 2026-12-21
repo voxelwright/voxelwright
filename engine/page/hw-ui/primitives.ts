@@ -38,7 +38,7 @@ export const HW_FLAG = Object.freeze({
   mounted: 64,
   /** Panel with full-depth removable side rails. */
   rails: 128,
-  /** Key has a measured light guide. Its centre is in state.xw. */
+  /** Key has a measured light guide. Its centre is in state.xw. A toggle has a lamp of its own beside it. */
   emitter: 256,
   /** The light guide runs along Y, perpendicular to a horizontal slot. */
   upright: 512,
@@ -54,6 +54,14 @@ export const HW_FLAG = Object.freeze({
   opal: 16384,
   /** Broad, low travel navigation key with a shallow skirt. */
   low: 32768,
+  /** The pointer rests on this key. */
+  hover: 65536,
+  /** Cannot be used: the part is there, at the strength the CSS gives it. */
+  disabled: 131072,
+  /** The cap ends above a lamp slot milled in the foot of its bore (`.vx-craft-key > .vx-craft-led`). */
+  slot: 262144,
+  /** A rack module or a well in it (.vx-craft-module, .vx-craft-well): one plain part in its colour, not a console's case. */
+  rack: 524288,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */
@@ -81,7 +89,7 @@ export interface HwPrimitive {
   led?: number
   /** Local Y of the key's light guide, as a fraction of its height. */
   emitterY?: number
-  /** Linear-light colour of a paint chip or an LED override. */
+  /** Linear-light colour of a paint chip, the plastic a keycap is moulded in, or (with `lampTint`) an LED override. */
   color?: readonly [number, number, number]
   finish?: HwFinish
   flags?: number
