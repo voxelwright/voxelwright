@@ -13,6 +13,14 @@ async function measure({ shot, within }) {
   under.drawImage(img, 0, 0)
   const lin = (v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
   const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  // said to a screen reader only: clipped to a point
+  const aloud = (el) => {
+    for (let e = el; e; e = e.parentElement) {
+      const { clipPath, overflow } = getComputedStyle(e)
+      if (clipPath.startsWith('inset(50%') || (overflow === 'hidden' && e.offsetWidth <= 1)) return true
+    }
+    return false
+  }
   const words = []
   for (const root of document.querySelectorAll(within)) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
@@ -21,8 +29,7 @@ async function measure({ shot, within }) {
       // WCAG leaves out what cannot be used; what cannot be seen is not read
       if (!text || el.closest('script, style, noscript, svg, :disabled, [aria-disabled="true"], label:has(:disabled)')) continue
       if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
-      // said aloud only: clipped to a point
-      if (((e0) => { for (let e = e0; e; e = e.parentElement) { const c = getComputedStyle(e); if (c.clipPath.startsWith('inset(50%') || (c.overflow === 'hidden' && e.offsetWidth <= 1)) return true } return false })(el)) continue
+      if (aloud(el)) continue
       const style = getComputedStyle(el), size = parseFloat(style.fontSize)
       let alpha = 1
       for (let e = el; e; e = e.parentElement) alpha *= +getComputedStyle(e).opacity
