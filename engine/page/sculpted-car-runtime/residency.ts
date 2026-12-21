@@ -200,21 +200,35 @@ export function createResidency(
       throw err
     }
 
-    // Release any previously uploaded tiers & under-structure for this slot on reload.
+    // Upload every tier first (over frames, #2269), then swap them all in at once: the slot keeps what it had while
+    // the new tiers are written, and is never seen with some tiers and not others.
     slot.hiSeq++
+    const primary = await uploadTier(slot, nearData!.decoded, nearData!.fetchMs, nearData!.decodeMs, nearData!.url, 0)
+    const secondary = trafficData
+      ? await uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
+      : undefined
+    const coarseTiers: [number, SculptedTierMesh][] = []
+    for (let ci = 0; ci < coarseData.length; ci++) {
+      const cd = coarseData[ci]
+      const tierIdx = 2 + ci
+      if (!cd || tierIdx >= SCULPTED_LOD_COUNT) continue
+      coarseTiers.push([tierIdx, await uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)])
+    }
+    const underMesh = underData
+      ? await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
+      : null
+
+    // Release any previously uploaded tiers & under-structure for this slot on reload.
     destroyAllTiers(slot)
     slot.boundLightBuf = null
     slot.boundKnobBuf = null
 
     slot.paneGeometry = extractSculptedPaneGeometry(nearData!.decoded)
-    const primary = await uploadTier(slot, nearData!.decoded, nearData!.fetchMs, nearData!.decodeMs, nearData!.url, 0)
     slot.tiers[0] = primary
     slot.hiGpuBytes = primary.timing.geometryBytes + primary.timing.textureBytes + primary.timing.materialBytes
     slot.hiStream.state = 'resident'
     const allTiers: HuskLoaded[] = [primary.model]
-    let secondary: SculptedTierMesh | undefined
-    if (trafficData) {
-      secondary = await uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
+    if (secondary) {
       slot.tiers[1] = secondary
       allTiers.push(secondary.model)
       primary.model.levels.push({ level: 1, triangles: secondary.info.triangles, draws: [] })
@@ -222,17 +236,12 @@ export function createResidency(
       warnedTrafficFallback.add(slot.id)
       console.warn(`[SculptedCar] "${slot.id}": optional traffic GLB unavailable; rendering traffic distances with L0 near tier`)
     }
-    for (let ci = 0; ci < coarseData.length; ci++) {
-      const cd = coarseData[ci]
-      const tierIdx = 2 + ci
-      if (!cd || tierIdx >= SCULPTED_LOD_COUNT) continue
-      const coarseTier = await uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)
+    for (const [tierIdx, coarseTier] of coarseTiers) {
       slot.tiers[tierIdx] = coarseTier
       allTiers.push(coarseTier.model)
       primary.model.levels.push({ level: tierIdx, triangles: coarseTier.info.triangles, draws: [] })
     }
-    if (underData) {
-      const underMesh = await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
+    if (underMesh && underData) {
       slot.understructure = underMesh
       allTiers.push(underMesh.model)
       const parsedAnchors = underData.decoded.understructureAnchors

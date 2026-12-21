@@ -15,11 +15,18 @@ import { noteBusy } from './stall-blame.ts'
 /** Bytes written in one task before waiting for the next frame: about 2-5 ms of copying on a desktop. */
 export const SLICED_UPLOAD_BUDGET_BYTES = 4 * 1024 * 1024
 
-export interface SlicedUploadOptions {
-  /** Most bytes written in one task (one slice); a single row of a texture wider than this is still written whole. */
+export interface UploadPaceOptions {
+  /** Most bytes written per window, across every upload sharing the pace; one texture row wider than this is still written whole. */
   readonly budgetBytes?: number
-  /** Resolves when the next slice may run: the next animation frame on a page, a macrotask elsewhere. */
+  /** Resolves at the next frame: the next animation frame on a page, a macrotask elsewhere. */
   readonly nextFrame?: () => Promise<void>
+  /** Shortest time between windows, whatever the display's refresh: a 165 Hz panel's frames come 3 to a 55 fps lock. */
+  readonly minIntervalMs?: number
+}
+
+export interface SlicedUploadOptions extends UploadPaceOptions {
+  /** The pace to share with other uploads (one is made for this upload alone otherwise). */
+  readonly pace?: UploadPace
   /** The stall-blame name of the work (`upload` spans are noted under it). */
   readonly name?: string
 }
@@ -37,15 +44,51 @@ const defaultNextFrame = (): Promise<void> =>
     else setTimeout(resolve, 0)
   })
 
+export type UploadPace = ReturnType<typeof createUploadPace>
+
 /**
- * One upload's writer: call `buffer` and `texture` (awaiting each) and the writes are spread over frames, never more
- * than `budgetBytes` in a task. `finish()` notes the last slice; call it when done (or abandoned).
+ * The byte budget every upload sharing it draws on: at most `budgetBytes` a window, and a new window no sooner than the
+ * next frame and `minIntervalMs` after the last one opened. Concurrent uploads wait for the same window, so two cars
+ * loading at once still write one budget a frame between them, not two.
  */
-export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions = {}) {
+export function createUploadPace(opts: UploadPaceOptions = {}) {
   const budget = Math.max(4096, Math.floor(opts.budgetBytes ?? SLICED_UPLOAD_BUDGET_BYTES))
   const nextFrame = opts.nextFrame ?? defaultNextFrame
-  const name = opts.name ?? 'sliced upload'
+  const minInterval = Math.max(0, opts.minIntervalMs ?? (opts.nextFrame ? 0 : 16))
   let spent = 0
+  let opened = -Infinity
+  let waiting: Promise<void> | null = null
+  const turn = async (): Promise<void> => {
+    do await nextFrame()
+    while (performance.now() - opened < minInterval)
+    spent = 0
+    opened = performance.now()
+  }
+  return {
+    budget,
+    /** Whether `n` more bytes fit in the current window now. */
+    fits(n: number): boolean { return spent === 0 || spent + n <= budget },
+    /** Takes `n` bytes of a window, waiting for one with room (opening new ones as frames pass). The check and the
+     *  take happen in one step, so uploads resuming together cannot both fill the same window. */
+    async take(n: number): Promise<void> {
+      while (spent > 0 && spent + n > budget) {
+        waiting ??= turn().finally(() => { waiting = null })
+        await waiting
+      }
+      if (opened === -Infinity) opened = performance.now()
+      spent += n
+    },
+  }
+}
+
+/**
+ * One upload's writer: call `buffer` and `texture` (awaiting each) and the writes are spread over frames, never more
+ * than the pace's budget in a window. `finish()` notes the last slice; call it when done (or abandoned).
+ */
+export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions = {}) {
+  const pace = opts.pace ?? createUploadPace(opts)
+  const budget = pace.budget
+  const name = opts.name ?? 'sliced upload'
   let sliceStart = -1
   let slices = 0
   let bytes = 0
@@ -53,21 +96,17 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
   const closeSlice = (): void => {
     if (sliceStart >= 0) noteBusy('upload', name, sliceStart, performance.now())
     sliceStart = -1
-    spent = 0
   }
-  /** Waits for the next frame first when `n` more bytes would take this task over its budget. */
+  /** Waits for room in the pace's window when `n` more bytes would take it over its budget. */
   const room = async (n: number): Promise<void> => {
-    if (spent > 0 && spent + n > budget) {
-      closeSlice()
-      await nextFrame()
-    }
+    if (!pace.fits(n)) closeSlice() // the time waiting is not this upload's work
+    await pace.take(n)
     if (sliceStart < 0) {
       sliceStart = performance.now()
       slices++
     }
   }
   const spend = (n: number): void => {
-    spent += n
     bytes += n
   }
 

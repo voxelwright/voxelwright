@@ -8,7 +8,7 @@ import {
 import { sculptedCarFit, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
-import { createSlicedUpload, type SlicedUploadOptions } from '../sliced-upload.ts'
+import { createSlicedUpload, createUploadPace, type UploadPaceOptions } from '../sliced-upload.ts'
 
 /** A white 1x1 texture every tier carries last, for batches without an image. */
 const WHITE_FALLBACK = {
@@ -30,8 +30,10 @@ const WHITE_FALLBACK = {
 export function createTierStorage(
   device: GPUDevice,
   gpu: ReturnType<typeof createHuskGpu>,
-  slicing: Pick<SlicedUploadOptions, 'budgetBytes' | 'nextFrame'> = {},
+  slicing: UploadPaceOptions = {},
 ) {
+  // One budget for every tier this storage writes: two cars streaming in at once share it.
+  const pace = createUploadPace(slicing)
   const uploadImages = async (
     writer: ReturnType<typeof createSlicedUpload>,
     prefix: string,
@@ -88,7 +90,7 @@ export function createTierStorage(
     const { info, images, geo, indices, mats, rig, batches, shadowCount } = decoded
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
-    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
+    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
     const vbo = await writer.buffer(prefix + 'vertex', geo, GPUBufferUsage.VERTEX)
     const ibo = await writer.buffer(prefix + 'index', indices, GPUBufferUsage.INDEX)
     const matBuf = await writer.buffer(prefix + 'materials', mats, GPUBufferUsage.STORAGE)
@@ -164,7 +166,7 @@ export function createTierStorage(
   ): Promise<{ primary: SculptedTierMesh; allTiers: HuskLoaded[] }> {
     const stageStart = performance.now()
     const prefix = `sculpted-${slot.id}-vlod-`
-    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} base tiers` })
+    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} base tiers` })
     const matBuf = await writer.buffer(prefix + 'materials', decoded.mats, GPUBufferUsage.STORAGE)
     const { textures: sharedTextures, textureBytes, allImages } = await uploadImages(writer, prefix, decoded.images)
     const views = sharedTextures.map((t) => t.createView())
@@ -195,6 +197,7 @@ export function createTierStorage(
     const allTiers: HuskLoaded[] = []
     let primary: SculptedTierMesh | null = null
     const levelSummaries: { level: number; triangles: number; draws: [] }[] = []
+    const built: [number, SculptedTierMesh][] = []
 
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
@@ -258,7 +261,7 @@ export function createTierStorage(
         url,
         ownsShared,
       }
-      slot.tiers[td.level] = mesh
+      built.push([td.level, mesh])
       allTiers.push(model)
       levelSummaries.push({ level: td.level, triangles: td.triangles, draws: [] })
       if (td.level === 1) primary = mesh
@@ -266,6 +269,8 @@ export function createTierStorage(
 
     writer.finish()
     if (!primary) throw new Error(`SculptedCar "${slot.id}": VLOD1 base missing required L1 tier`)
+    // Only now, after the last slice: a slot with some tiers and no rig or levels would be drawn half-made.
+    for (const [level, mesh] of built) slot.tiers[level] = mesh
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
     slot.baseGpuBytes = totalGeomBytes + textureBytes + matBuf.size

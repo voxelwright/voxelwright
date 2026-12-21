@@ -56,7 +56,8 @@ function fakeDevice() {
       onSubmittedWorkDone: () => Promise.resolve(),
     },
   }
-  const nextFrame = async () => { frames.push(0) }
+  // A frame begins when the wait resolves (as an animation frame's callback runs), not when it is asked for.
+  const nextFrame = () => new Promise((resolve) => setTimeout(() => { frames.push(0); resolve() }, 0))
   return { device, frames, buffers, textures, nextFrame }
 }
 
@@ -100,6 +101,36 @@ await check('a high tier is spread over frames, none over the budget', async () 
     const tex = f.textures.find((t) => t.label.endsWith(im.name))
     im.levels.forEach((lv, k) => assert.deepEqual(tex.levels[k], lv, `${im.name} level ${k}`))
   }
+})
+
+await check('two cars loading at once share one budget a frame', async () => {
+  const f = fakeDevice(), budget = 4 * MB
+  const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
+  await Promise.all([store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://a', 0), store.uploadTier({ ...slot(), id: 'other_car' }, heavyTier(), 0, 0, 'mem://b', 0)])
+  const worst = Math.max(...f.frames)
+  assert.ok(worst <= budget, `no frame writes over ${budget / MB} MB between both (worst ${(worst / MB).toFixed(1)} MB)`)
+})
+
+await check('a VLOD1 base (L1-L4) is spread over frames and its tiers appear only when all are written', async () => {
+  const f = fakeDevice(), budget = 4 * MB
+  const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: async () => { seen.push(s.tiers.filter(Boolean).length); await f.nextFrame() } })
+  const seen = []
+  const s = { ...slot(), tiers: [null, null, null, null, null], understructure: null, baseGpuBytes: 0, hiGpuBytes: 0, baseRig: null }
+  const tier = (level, mb) => ({ level, geo: pattern(mb * MB, level).buffer, indices: new Uint32Array(pattern(MB, level + 1).buffer), tierKind: 'coarse', vertices: 10, triangles: 10, counts: { interior: 0, glass: 0 }, shadowCount: 0, batches: [] })
+  const decoded = {
+    mats: new Float32Array(pattern(4096, 2).buffer),
+    images: [{ name: 'paint', width: 2048, height: 2048, srgb: true, nearest: false, kind: 'color', clamp: false, levels: mips(2048, 2048, 4) }],
+    tiers: [tier(1, 8), tier(2, 4), tier(3, 2), tier(4, 1)],
+    rig: [],
+    info: { sha256: '', name: 'test', bytes: 0, materials: 1, textures: 1, geometryMs: 0, decodeMs: 0 },
+  }
+  const { primary } = await store.uploadVlodBase(s, decoded, 0, 0, 'mem://base')
+  assert.ok(Math.max(...f.frames) <= budget, `no frame over budget (worst ${(Math.max(...f.frames) / MB).toFixed(1)} MB)`)
+  assert.ok(f.frames.length > 5, 'the base took several frames')
+  assert.ok(seen.every((n) => n === 0), `no tier is on the slot while others are still being written (${seen.join(',')})`)
+  assert.equal(s.tiers.filter(Boolean).length, 4)
+  assert.equal(s.tiers[1], primary)
+  assert.deepEqual(primary.model.levels.map((l) => l.level), [1, 2, 3, 4])
 })
 
 await check('a row wider than the budget is still written whole, alone in its frame', async () => {
