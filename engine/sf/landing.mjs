@@ -55,7 +55,7 @@ export function reached(assetDir, start) {
   const seen = new Set([start]), todo = [start]
   while (todo.length) {
     const file = todo.pop(), text = readFileSync(join(assetDir, file), 'utf8')
-    for (const [, name] of text.matchAll(/["'`(]\.\/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?=["'`)?#])/g)) {
+    for (const [, name] of text.matchAll(/["'`(]\.\/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?![A-Za-z0-9_.-])/g)) {
       if (seen.has(name) || !existsSync(join(assetDir, name))) continue
       seen.add(name)
       if (name.endsWith('.js')) todo.push(name)

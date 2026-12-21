@@ -18,7 +18,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Emitted assets as the bundles name them (sf/bundle.mjs: `[name]-[hash]` and the hashed stylesheets). */
-const ASSET = /["'`(]\.\/([A-Za-z0-9_.-]+-[0-9a-f]{8}\.(?:js|wasm|css))(?=["'`)?#])/g
+const ASSET = /["'`(]\.\/([A-Za-z0-9_.-]+-[0-9a-f]{8}\.(?:js|wasm|css))(?![A-Za-z0-9_.-])/g
 /** What page/stored.ts asks for as a copy first, and what must come only as one. */
 const STORED = /^(?:releases|bay)\//
 const BINARY = /\.(bay|far|bin|pack)$/

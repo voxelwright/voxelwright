@@ -15,9 +15,10 @@ function landing(t, { css = true, stored = '.br' } = {}) {
   const put = (path, body) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), body) }
   put('index.html', `<!doctype html><html data-play="https://voxels.world/"><head><script>{ if (live) { r.classList.add("landing-live"); import("./assets/landing-0badf00d.js") } }</script></head><body data-egg-media><script type="application/json" id="realm">{"packs":{"landing":"packs/landing.pack"}}</script></body></html>`)
   put('assets/landing-0badf00d.js', `import("./l-chunk-11111111.js");new URL("./realm-ui-22222222.css",import.meta.url)`)
-  put('assets/l-chunk-11111111.js', `new Worker(new URL("./far-unpack-33333333.js",import.meta.url));fetch("./core-44444444.wasm")`)
+  put('assets/l-chunk-11111111.js', `new Worker(new URL("./far-unpack-33333333.js",import.meta.url));new Worker(new URL(\`./worker-88888888.js\${q}\`,import.meta.url));fetch("./core-44444444.wasm")`)
   put('assets/far-unpack-33333333.js', 'self.onmessage=()=>{}')
   put('assets/core-44444444.wasm', 'wasm')
+  put('assets/worker-88888888.js', 'self.onmessage=()=>{}')
   if (css) put('assets/realm-ui-22222222.css', '.esc{color:red}')
   put('current.json', JSON.stringify({ manifest: `${REL}/manifest.json` }))
   put(`${REL}/manifest.json`, '{"far":{}}')
@@ -30,7 +31,7 @@ function landing(t, { css = true, stored = '.br' } = {}) {
 test('a landing holding everything it asks for passes', async (t) => {
   const { ok, lines } = await checkLanding(folderHost(landing(t)))
   assert.ok(ok, lines.join('\n'))
-  assert.match(lines.join('\n'), /5 files, 1 stylesheets/)
+  assert.match(lines.join('\n'), /6 files, 1 stylesheets/)
 })
 
 test('a landing without its stylesheet fails (#1500 left them out of the folder)', async (t) => {
