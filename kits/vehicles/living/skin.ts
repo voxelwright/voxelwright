@@ -230,6 +230,7 @@ export function createLivingSkin(ls: LivingShared) {
       health: src.health,
       hoodDamage: src.hoodDamage,
       glassCrack: new Float64Array(src.glassCrack),
+      frontCollisionCrack: src.frontCollisionCrack,
       cornerDamage: new Float32Array(src.cornerDamage),
       scuff: src.scuff,
       cabin: new Float64Array([
@@ -260,6 +261,7 @@ export function createLivingSkin(ls: LivingShared) {
           hoodDamage: 1,
           scuff: 1,
           glassCrack: new Float64Array([1, 1, 1, 1]),
+          frontCollisionCrack: 1,
           cornerDamage: new Float32Array([1, 1, 1, 1]),
           cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
           fineSize: new Float64Array([rw, rh, rd]),
@@ -271,6 +273,7 @@ export function createLivingSkin(ls: LivingShared) {
           health: 0,
           hoodDamage: 1,
           glassCrack: new Float64Array([1, 1, 1, 1]),
+          frontCollisionCrack: 1,
           cornerDamage: new Float32Array([1, 1, 1, 1]),
           scuff: 1,
           cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
@@ -768,9 +771,16 @@ export function createLivingSkin(ls: LivingShared) {
         let changed = false
         for (let z = 0; z < 4; z++) {
           const healed = (healedZones & (1 << z)) !== 0
-          const want = healed ? snap.glassCrack[z] : Math.max(state.glassCrack[z], snap.glassCrack[z])
-          if (Math.abs(want - state.glassCrack[z]) > 1e-6) {
-            state.glassCrack[z] = want
+          const collision = z === 0 ? state.frontCollisionCrack : state.glassCrack[z]
+          const want = healed ? snap.glassCrack[z] : Math.max(collision, snap.glassCrack[z])
+          if (z === 0) {
+            state.frontCollisionCrack = want
+            if (snap.bulletGlass || prevSnap?.bulletGlass) restoreVehicleBulletGlass(state, snap.bulletGlass, want)
+          }
+          // Keep the visible web above the collision floor, including shots still awaiting acknowledgement.
+          const visible = z === 0 && state.bulletGlassHits?.length ? Math.max(want, state.glassCrack[z]) : want
+          if (Math.abs(visible - state.glassCrack[z]) > 1e-6) {
+            state.glassCrack[z] = visible
             changed = true
           }
           if (primaryWorn && state.glassCrack[z] >= SCULPTED_GLASS_SHATTER_THRESHOLD && (primaryWorn.shatteredGlass & (1 << z)) === 0 && primaryWorn.glass.length) {
@@ -782,7 +792,6 @@ export function createLivingSkin(ls: LivingShared) {
           }
         }
         if (changed) state.revision++
-        if (snap.bulletGlass || prevSnap?.bulletGlass) restoreVehicleBulletGlass(state, snap.bulletGlass, snap.glassCrack[0])
         if (target) target.deform = state
       }
       const retainedShattered = (thing.shatteredGlass ?? 0) & ~healedZones

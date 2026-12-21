@@ -23,6 +23,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createCombatTools } from '../combat/combat-tools.ts'
+import { createLivingDamage } from '../vehicles/living/damage.ts'
+import { createLivingSkin } from '../vehicles/living/skin.ts'
+import { setHuskStreet } from '../../engine/page/husk-car.ts'
+import { accumulateGlassCrack, freshDamageSnapshot, nextBulletGlass } from '../../engine/page/vehicle-damage.ts'
 import { VehicleDeformation } from '../../engine/page/crash-field.ts'
 import { DECAL_WGSL } from '../../engine/page/decals.ts'
 import { decodeSculptedGlb, SCULPTED_PANE_ID, SCULPTED_VERTEX_STRIDE } from '../../engine/page/sculpted-car-decode.ts'
@@ -252,6 +256,77 @@ for (const temperedId of [
   assert.equal(unlabelledGeom.byPaneId[temperedId]?.glassTypeSource, 'geometry', `unlabelled paneId ${temperedId} reports geometry source`)
 }
 ok('pane glass types resolved from sculpted package roles and geometric forward-axis fallback')
+
+await review('pane-only tally and draw reuse spans across smaller batches', () => {
+  const ranges = decoded.batches.find((b) => b.glass).partRanges
+  const scratch = []
+  const visible = (bits) => sculptedVisiblePartRanges(ranges, 0xffffffff, 0, true, scratch, bits)
+  const rear = 1 << SCULPTED_PANE_ID.BACKLIGHT
+  const tally = visible(rear).slice()
+  assert.equal(tally.length, 2)
+  assert.equal(visible(0).length, 1)
+  const draw = visible(rear)
+  assert.equal(draw.length, 2)
+  for (let i = 0; i < tally.length; i++) assert.equal(draw[i], tally[i], `reuse span ${i}`)
+  assert.equal(draw[0].count + draw[1].count, 30)
+})
+
+await review('four windscreen hits then a 0.281 collision agree live and on late join', () => {
+  const modelId = VALOR_DUELIST_MANIFEST.id
+  const size = [47, 14, 20], low = [0, 0, 0]
+  const client = () => {
+    const thing = { id: 1, modelId, size, low, motor: { front: 0 }, alive: true }
+    const body = { pos: low, rot: [0, 0, 0, 1], born: { low, com: low, size } }
+    const ls = {
+      o: { piece: () => body }, looks: new Map(), origSkins: new Map(), dents: new VehicleDeformation(),
+      placeOf: () => [23.5, 0, 10], crashWheels: () => [], reducedMotion: { matches: false },
+    }
+    Object.assign(ls, createLivingSkin(ls), createLivingDamage(ls))
+    return { thing, body, ls }
+  }
+  const view = ({ thing, body: { deform } }) => ({
+    crack: deform.glassCrack[0], hits: deform.bulletGlassHits.length, impacts: deform.impactCount,
+    zones: thing.shatteredGlass, panes: thing.shatteredPaneMask,
+  })
+  setHuskStreet({ sculptedModels: [modelId], paneGeometryFor: () => paneGeom })
+  try {
+    const live = client(), late = client()
+    const center = glassDmg.paneWorldCenterCells(SCULPTED_PANE_ID.WINDSHIELD, {
+      at: live.ls.placeOf(), rot: live.body.rot, size, front: 0, manifest: VALOR_DUELIST_MANIFEST,
+      paneGeometry: paneGeom, originMode: 'bottom-center',
+    })
+    let bulletGlass
+    for (let i = 1; i <= 4; i++) {
+      const hit = live.ls.applyBulletGlass(live.thing, center, [1, 0, 0])
+      assert.equal(hit?.paneId, SCULPTED_PANE_ID.WINDSHIELD)
+      bulletGlass = nextBulletGlass(bulletGlass, live.body.deform.bulletGlassHits[i - 1].paneUv)
+      live.ls.reconcileDamage(live.thing, { ...freshDamageSnapshot(i), bulletGlass })
+    }
+    const impact = { at: [45, 10, 10], normal: [1, 0, 0], speed: 91, push: 6500 }
+    const snap = { ...freshDamageSnapshot(5), bulletGlass, impacts: [impact] }
+    accumulateGlassCrack(snap.glassCrack, impact.at, size, 0, impact.speed, impact.push)
+    assert.equal(snap.glassCrack[0], 0.281)
+    live.ls.applyDent(live.thing, impact.at, impact.normal, impact.speed, impact.push)
+    const predicted = view(live)
+    live.ls.reconcileDamage(live.thing, snap)
+    late.ls.reconcileDamage(late.thing, snap)
+    assert.deepEqual(view(live), view(late))
+    assert.deepEqual(predicted, view(late))
+    assert.deepEqual(view(late), { crack: 0.68, hits: 4, impacts: 1, zones: 0, panes: 0 })
+
+    // Further collisions still add up, even while the web hides their lower severity.
+    for (const c of [live, late]) {
+      for (let i = 0; i < 2; i++) {
+        c.ls.applyDent(c.thing, impact.at, impact.normal, impact.speed, impact.push)
+        assert.equal(c.thing.shatteredPaneMask, i === 0 ? 0 : 1 << SCULPTED_PANE_ID.WINDSHIELD)
+      }
+      c.ls.dents.repairVehicle(c.ls.dentId(c.thing, 0))
+      assert.equal(c.body.deform.frontCollisionCrack, 0)
+    }
+  } finally {
+    setHuskStreet(null)
+  }
+})
 
 // ── 1b. Inferred panes hide in the draw, not only in the bounds (#2266 review, blocker 3) ──
 const shootRearAt = (geom, dec) => {

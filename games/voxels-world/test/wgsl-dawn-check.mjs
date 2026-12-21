@@ -85,14 +85,20 @@ try {
       'return VehicleVertexDeform(p, n, 0.0);',
       'let s = clamp(sculptedPose[car].tireDamage.x * length(bodyPose[1].xyz - bonePose[1].xyz), 0.0, 1.0); return VehicleVertexDeform(p, n, s);',
     )
+    const probeSurface = mustReplace(
+      VEHICLE_DAMAGE_WGSL.slice(VEHICLE_DAMAGE_VERTEX_WGSL.length),
+      'return surf;',
+      'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.wear = clamp(s.wear + duv.x * 0.0 + t.a * 0.0, 0.0, 1.0); return s;',
+    )
+    // sculptedLit now calls both damage hooks once and shares their results with the glass shade.
     const probeDamageFrag = mustReplace(
       mustReplace(
-        VEHICLE_DAMAGE_WGSL.slice(VEHICLE_DAMAGE_VERTEX_WGSL.length),
-        'return surf;',
-        'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.wear = clamp(s.wear + duv.x * 0.0 + t.a * 0.0, 0.0, 1.0); return s;',
+        probeSurface,
+        'var outMod = VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);',
+        'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var outMod = VehicleGlassCrackMod(duv * 0.0, t.a * 0.0, 0.0);',
       ),
-      'var outMod = VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);',
-      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var outMod = VehicleGlassCrackMod(duv * 0.0, t.a * 0.0, 0.0);',
+      'var outHole = VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0));',
+      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var outHole = VehicleGlassBulletHoleMod(t.a * 0.0, 0.0, 0.0, duv * 0.0);',
     )
     const probePaint = mustReplace(
       mustReplace(
@@ -135,13 +141,9 @@ try {
         'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var em = baseEm + vec3f(duv.x * 0.0 + t.r * 0.0);',
       ),
       glass: mustReplace(
-        mustReplace(
-          VEHICLE_PBR_GLASS_WGSL,
-          'let crack = vehicleDamageGlassCrack(',
-          'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); let crack = vehicleDamageGlassCrack(',
-        ),
+        VEHICLE_PBR_GLASS_WGSL,
         'return vec4f(rad, alpha);',
-        'return vec4f(rad + vec3f(duv.x * 0.0 + t.r * 0.0), alpha);',
+        'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); return vec4f(rad + vec3f(duv.x * 0.0 + t.r * 0.0), alpha);',
       ),
     })
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
