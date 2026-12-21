@@ -215,13 +215,15 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `pious` | Kensho Pious | 380 (137 km/h) | 72 | 1.30 | 0.56 | 380 | 0.10 | 0.00 |
 | `polygon` | Marconi Polygon | 500 (180 km/h) | 150 | 1.25 | 0.48 | 620 | 0.30 | 0.70 |
 | `furia` | Toro Furia Classic | 625 (225 km/h) | 165 | 1.45 | 0.56 | 380 | 1.00 | 0.05 |
-| `toro_furia_60` | Toro Furia 6.0 | 625 (225 km/h) | 190 | 1.66 | 0.56 | 380 | 1.00 | 0.05 |
+| `toro_furia_60` | Toro Furia 6.0 | 675 (243 km/h) | 190 | 1.66 | 0.56 | 380 | 1.00 | 0.05 |
 | `valor_duelist` | Valor Duelist | 565 (203 km/h) | 145 | 1.12 | 0.57 | 460 | 0.58 | 0.76 |
 | `adler` | Adler V8 GT | 590 (212 km/h) | 150 | 1.40 | 0.55 | 440 | 0.80 | 0.15 |
 | `jager_t_pose` | Jäger T-Pose (clean consumer EV crossover) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `robotaxi` | Jäger T-Pose (PayMo) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
+
+The fitted Toro Furia 6.0 carries 40% of its weight on the front axle. Its stock yaw moment is 3,800 kg·m² so the driver can catch a high-speed handbrake slide. The core computes roll and pitch inertia from the body cells. Explicit ballast takes precedence.
 
 When an older pinned SF release carries an unmodified pre-tuning baseline record for `toro_furia_60`, `caliber_hawk`, or `caliber_hawk_patrol` (matching baseline power, top speed, grip, steer, toughness, traits, and mass), `withCurb` in `engine/page/living/motor.ts` upgrades it in memory to the current `HANDLING` row while leaving customized or Race Tuner motors untouched.
 
