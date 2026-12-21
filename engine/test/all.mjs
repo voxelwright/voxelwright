@@ -366,6 +366,7 @@ let checks = [
   ['pop-in', 'node', ['test/pop-in.mjs'], false, here, { noCore: true }],
   ['wheel-spec', 'node', ['test/wheel-spec.mjs'], false],
   ['wheel-lod', 'node', ['--test', 'test/wheel-lod.mjs'], false, here, { noCore: true }],
+  ['wheel-steer-shown', 'node', ['test/wheel-steer-shown.mjs'], false],
   ['wheel-pack', 'node', ['--test', 'test/wheel-pack.mjs'], false, here, { noCore: true }],
   ['wheel-materials', 'node', ['test/wheel-materials.mjs'], true],
   ['ship-cars', 'node', ['--test', 'test/ship-cars.mjs'], false, here, { noCore: true }],
