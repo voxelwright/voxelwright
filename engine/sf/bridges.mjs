@@ -98,6 +98,38 @@ export const PROFILE_FIXES = [
   // 2.9%. A car at 160 km/h rode 0.2 m light for 15 m over it. (Its start is SPAN_FIXES' joint and stays put.)
   { wids: ['48191417'], from: [527488, 746499, 990], to: [527669, 747032, 1080], window: 40 },
 ]
+/**
+ * Vertices whose surveyed heights followed something standing on the road rather than the road itself, each set to
+ * the lidar's road surface beside it. The survey takes a deck's height from the lidar top along its own line; a truck
+ * caught in the scan reads as a deck about 4 m higher, and the profile climbs to meet it. Fairing cannot take that
+ * out when the hump fills the run. `at` is the first vertex index, `was` the surveyed y4 from there on and `now` the
+ * heights to use: the lidar top at the vertex, or the mean of the tops 3 m to either side where the vertex itself is
+ * more than 1 m over them, never under the bare-earth DEM. A fix names what it replaces, so a survey that has moved on
+ * fails here instead of being bent. Piers keep their tops: the ones under these stretches stay inside the girder.
+ */
+export const LEVEL_FIXES = [
+  {
+    // US-101 North over the low ground by the Alemany interchange, and on 19 m past its south end (#2265, 0/208_291):
+    // the lane line reads a 4 m return for 25 m (v6-v10) while the ground 3 m to either side keeps a steady 1.3%
+    // grade. The surveyed deck rose to a 1.45 m hump over that grade, standing 1-2 m over the ground lanes it lands
+    // on (way 33645895), and traffic stopped against it.
+    wid: '28326948', at: 3, was: [558, 583, 596, 618, 624, 626, 622, 613], now: [552, 556, 559, 563, 566, 568, 571, 573],
+  },
+]
+
+/** `survey` with LEVEL_FIXES' vertices at their lidar road heights (a new object; the survey itself is left alone). */
+export function leveledSpans(survey, fixes = LEVEL_FIXES) {
+  let spans = [...(survey?.spans ?? [])]
+  for (const f of fixes) {
+    const s = spanOf(spans, f.wid, 'level')
+    const got = s.v.slice(f.at, f.at + f.was.length).map((p) => p[2])
+    if (f.was.length !== f.now.length || got.join() !== f.was.join()) throw new Error(`bridges: way ${f.wid}'s heights from vertex ${f.at} are ${got}, not the ${f.was} its level fix was written for: redo the fix`)
+    const moved = new Map(f.was.map((y, i) => [`${s.v[f.at + i][0]},${s.v[f.at + i][1]},${y}`, f.now[i]]))
+    spans = raised(spans, moved)
+  }
+  return { ...survey, spans }
+}
+
 /** A pier moves with a faired deck when it stood within this of the run's line (cells) and its top this far or less under the deck's (cells). */
 const PIER_REACH = 160, PIER_UNDER = 25
 
@@ -394,7 +426,7 @@ export function bridgesSurvey(path = DEFAULT_SURVEY, graphDir = process.env.VILL
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
   const survey = JSON.parse(text)
   if (resolve(path) !== DEFAULT_SURVEY) return survey
-  return clippedSpans(fixedSpans(againstSpans(shutSpans(joinedSpans(fairedSpans(survey))))), graphDir)
+  return clippedSpans(fixedSpans(againstSpans(shutSpans(joinedSpans(fairedSpans(leveledSpans(survey)))))), graphDir)
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */
