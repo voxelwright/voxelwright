@@ -44,6 +44,7 @@ const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', '
 const f = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n))
 const { die, sans, word, site, exempt, spread, width, height } = PLATE_ATLAS
 const L = PLATE_LAYOUT
+const DIE_COLS = die.cols
 const centre = (c: { x: number; y: number; w: number; h: number }): string => `vec2f(${f(c.x + c.w / 2)}, ${f(c.y + c.h / 2)})`
 const half = (c: { w: number; h: number }): string => `vec2f(${f(c.w / 2 - 1)}, ${f(c.h / 2 - 1)})`
 const monthTable = MONTHS.map((bits) => `${bits}u`).join(', ')
@@ -59,7 +60,7 @@ fn plateHash(a: f32, b: f32) -> f32 {
 }
 
 fn plateDie(i: u32) -> vec2f {
-  return vec2f(f32(i % ${die.cols}u) * ${f(die.w)} + ${f(die.w / 2)}, f32(i / ${die.cols}u) * ${f(die.h)} + ${f(die.h / 2)});
+  return vec2f(f32(i % ${DIE_COLS}u) * ${f(die.w)} + ${f(die.w / 2)}, f32(i / ${DIE_COLS}u) * ${f(die.h)} + ${f(die.h / 2)});
 }
 
 fn plateSans(i: u32) -> vec2f {
