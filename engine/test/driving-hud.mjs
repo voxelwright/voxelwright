@@ -669,7 +669,7 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   const e = new Event('storage'); e.key = 'vw.hwBuild'
   ev.dispatchEvent(e)
   assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
-  assert.match(read('page/realm-ui/controls.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+  assert.match(read('page/realm-ui/comfort.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
   assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)

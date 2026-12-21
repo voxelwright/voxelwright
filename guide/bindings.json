@@ -1351,7 +1351,7 @@
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
-    "engine/page/realm-ui/controls.ts": "lines:Your AI\u2026"
+    "engine/page/realm-ui/markup.ts": "lines:Your AI\u2026"
   },
   "guide/racing.md": {
     "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",

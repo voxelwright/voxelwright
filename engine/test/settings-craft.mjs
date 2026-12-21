@@ -27,6 +27,7 @@ import {
   onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
 } from '../page/settings-console.ts'
 import { here } from './kit.mjs'
+import { realmSource as rui } from './realm-ui-source.mjs'
 
 const failures = []
 const check = (what, fn) => {
@@ -221,7 +222,6 @@ check('every option key of every bank has a groove (one rule for all banks), lit
   assert.match(rest, /background:\s*var\(--esc-groove-dark\)/)
   assert.doesNotMatch(rest, /--esc-lit/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label:has\(input:checked\)::after$/), /var\(--esc-lit\)/)
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   for (const bank of ['modes', 'weather', 'themes', 'window-fx', 'setups', 'limits', 'upscale-modes', 'vision-bank', 'engine-sound', 'speed-units']) {
     const src = bank === 'speed-units' ? readFileSync(join(here, 'page/settings-console.ts'), 'utf8') : rui
     assert.match(src, new RegExp(`class="vx-toggle-group ${bank}"`), `${bank} is a .vx-toggle-group bank`)
@@ -269,7 +269,6 @@ check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, h
   assert.match(ticks, /calc\(\(100% - 1px\) \/ 24\)/, 'a tick each hour')
   assert.match(ticks, /calc\(\(100% - 1px\) \/ 4\)/, 'a major tick each six hours')
   assert.match(one(/^#realm-sky \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.match(rui, /<div class="esc-field esc-tod">[\s\S]*?faderMarks\(0, 24, \[0, 6, 12, 18, 24\], clock\)/)
 })
 
@@ -278,7 +277,6 @@ check('the OLED lights seven distinct segments and the scale ends at 24:00', () 
   assert.equal(new Set(digits).size, 10)
   const eight = decodeURIComponent(digits[8])
   assert.ok(eight.includes('M2 1h9M12 3v7M12 14v7M2 23h9M1 14v7M1 3v7M2 12h9'))
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.doesNotMatch(rui.match(/const clock = .*/)[0], /% 1440/)
 })
 
@@ -288,7 +286,6 @@ check('TIME OF DAY reads on a recessed amber OLED (and the world pane\'s first o
   assert.match(oled, /color:\s*#ffac3d/)
   assert.match(oled, /var\(--vx-mono\)/)
   assert.match(oled, /box-shadow:\s*inset 0 2px 5px #000/)
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   const world = rui.slice(rui.indexOf('id="esc-pane-world"'), rui.indexOf('id="esc-pane-graphics"'))
   assert.match(world.slice(world.indexOf('<output')), /^<output class="vx-oled esc-tod-oled"/)
 })
@@ -368,7 +365,6 @@ check('no page serves /studio yet: the Studio key, S and the badge link wait for
   setSettingsNavigator(null)
   assert.equal(heard, 2, 'the console hears the hook come and go')
   assert.match(one(/^#realm-sky\[data-esc-studio="off"\] \.esc-studio-housing$/), /display:\s*none/)
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.match(rui, /panel\.dataset\.escStudio = on \? 'on' : 'off'\s*studioKey\.hidden = !on\s*badgeKey\.disabled = !on/)
   assert.match(rui, /onSettingsNavigator\(syncStudio\)/)
   assert.match(rui, /isStudioShortcut\(e, document\.activeElement as HTMLElement \| null\) && studioReachable\(\)/)
@@ -379,15 +375,18 @@ check('no page serves /studio yet: the Studio key, S and the badge link wait for
 })
 
 check('realm-ui wires it: build binding resynced on open, S after the rebind guard, nav keys, console released from voxels', () => {
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.match(rui, /ensureStylesheet\(new URL\('\.\/realm-ui\.css', import\.meta\.url\)\.href, 'realm-ui'\)/)
   assert.match(rui, /style\.textContent = SETTINGS_CRAFT_CSS/)
   assert.match(rui, /\$\{craftHeaderMarkup\(savedEnclosure\(\)\)\}/)
   assert.match(rui, /bindHardwareBuild\(\{ root: panel, win: window, doc: document \}\)/)
   assert.match(rui, /if \(!wasOpen && isOpen\) \{\s*craft\.sync\(\)\s*aperture\.sync\(\)/)
-  const guard = rui.indexOf('if (listeningId !== null) return'), s = rui.indexOf('isStudioShortcut(e, document.activeElement')
-  assert.ok(guard > 0 && s > guard, 'S is ignored while a key is being rebound')
-  assert.match(rui.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
+  const controls = readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
+  const handler = controls.indexOf('const handleSettingsOpenKeyDown =')
+  const guard = controls.indexOf('if (panel.hidden || bindings.listening) return false', handler)
+  const s = controls.indexOf('isStudioShortcut(e, document.activeElement', handler)
+  assert.match(rui, /get listening\(\) \{ return listeningId !== null \}/)
+  assert.ok(handler > 0 && guard > handler && s > guard, 'S is ignored while a key is being rebound')
+  assert.match(controls.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
   assert.match(rui, /studioKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(STUDIO_ROUTE\) \}\)/)
   assert.match(rui, /badgeKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
   assert.doesNotMatch(rui, /kit\/src\/index\.js/, 'realm-ui does not import legacy kit/src/index.js WebGPU stage (#1490)')
@@ -406,7 +405,6 @@ check('desktop footer: raised kbd hints (Esc, ↑, ↓, Tab) on the left, hidden
   assert.match(kit, /kbd\.vx-craft-kbd\s*\{[^}]*box-shadow:[^}]*var\(--vx-craft-skirt\)/, 'the kit draws the raised kbd')
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.part\.acts \.foot$/), /margin-inline-start:\s*auto/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.part\.acts \.foot > \.home$/), /order:\s*-1/, 'Back to the view leads the bank')
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.match(rui, /<div class="esc-foot">\s*\$\{KBD_HINTS_MARKUP\}\s*<div class="part acts"/)
 })
 
@@ -433,7 +431,6 @@ check('phone aperture: recessed window with machined lips over the scroll, nativ
   assert.match(phone, /\.esc-scroll-thumb\s*\{[^}]*block-size:\s*var\(--esc-thumb-size[^}]*translateY\(var\(--esc-thumb-at[^}]*repeating-linear-gradient\(0deg/)
   assert.match(phone, /\[data-scrollable="false"\] \.esc-scroll-thumb\s*\{\s*display:\s*none/)
   assert.match(one(/^#realm-sky \.esc-scrollbar$/), /display:\s*none/, 'desktop keeps its own scrollbar')
-  const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
   assert.match(rui, /<div class="vx-craft-aperture esc-aperture" data-vx-hw="none">\s*<div class="esc-panes vx-fade-y">/)
   assert.match(rui, /<div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"><\/span><\/div>\s*<\/div>\s*<\/div>/)
 })
@@ -501,7 +498,7 @@ check('scrollbar at a HUD zoom of 1.25: drag, track press and pixel wheel are me
   assert.equal(scroller.scrollTop, 300, 'a pixel wheel step is screen pixels too')
   track.fire('wheel', { deltaY: 2, deltaMode: 1, preventDefault() {} })
   assert.equal(scroller.scrollTop, 332, 'a line step is already in local pixels')
-  assert.match(readFileSync(join(here, 'page', 'realm-ui', 'controls.ts'), 'utf8'), /bindApertureScrollbar\(\{[^\n]*zoom: \(\) => hudZoom\(/, 'the console passes its zoom')
+  assert.match(readFileSync(join(here, 'page', 'realm-ui', 'panel.ts'), 'utf8'), /bindApertureScrollbar\(\{[^\n]*zoom: \(\) => hudZoom\(/, 'the console passes its zoom')
 })
 
 check('radio banks keep their click cues once released from voxels: press on pointer or Space, tick on a moved choice', () => {
@@ -562,7 +559,7 @@ check('#1331 still holds under the craft: walking the rail by d-pad, arrows and 
 // ── 7. The first view's dock and the phone footer, measured ──
 // No browser here, so these add up the boxes the sheets give and set the text against them at fallback-font widths.
 
-const sheet = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
+const sheet = rui
 const kitCraft = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
 const num = (text, re, what) => { const m = text.match(re); assert.ok(m, `cannot read ${what}`); return Number(m[1]) }
 /** A 320px portrait screen with no notch still needs both clearance margins. */
