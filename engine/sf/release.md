@@ -131,14 +131,14 @@ When a car ships both formats, desktop loads the five GLBs together. Phones use 
 
 Run `node engine/test/valet-drive.mjs --dist <build> --only jager_t_pose,suv --shots <private-directory>` on the GPU queue. Repeat with `--phone` and check that the only sculpted car requests are for base packs.
 
-### Marconi Polygon
+### Steiner 990 Turbo, Marconi Polygon and Kensho Pious
 
-The roster key is `polygon`. Its release has a base pack and a hero GLB. The base in release `065c6c632105` has no paint flags in any of its 180 material records, even though the hero matches two `^Inox` materials. Keep automatic street activation off until the repacked base carries paint on L1–L4. The old HSK1 entries are unused. Keep the hero digest in the registered manifest aligned with the release.
+Ship the complete packages for `steiner`, `polygon` and `pious`. Keep the hero digests in the registered manifests aligned with the release. Polygon's packed tiers now carry the Inox paint flags and use the four-door rig. Its headlamps and front strip light independently of the body paint. Pious uses the 28-slot rig with rear doors at 26 and 27. Both keep their existing save keys.
 
-After repacking, check `polygon` with the same drive test on both variants. Inspect the paint on approach, the rims, the glass and the lit front strip by day and at night.
+Run `node engine/test/valet-drive.mjs --dist <build> --only steiner,polygon,pious --shots <private-directory>` on the GPU queue and repeat with `--phone`. The desktop check verifies the hero URL and all five triangle counts. Inspect the paint, wheels, glass and lamps in both sets of captures.
 
-### Kensho Pious
+### City Bus and Cable Car
 
-The game and save key is `pious`. Ship the base and hero files with `pious_traffic.glb`, `pious_L2.glb`, `pious_L3.glb` and `pious_L4.glb` in the same package directory. Desktop uses the five GLBs. The base in release `065c6c632105` has only 14 rig slots, with the rear doors at 12 and 13. Repack it with the standard rig and rear doors at 26 and 27 before enabling phone streaming.
+Keep the original route body and leave the top-level motor absent for `bus` and `cable-car`. The fitted player vehicle belongs in `drive`. Valet and Car Podium use that body with the same `sculpted` assets as the route. The cable car's wheelsets roll but their steering limits stay at zero, including in the packed tiers.
 
-Run `node engine/test/valet-drive.mjs --dist <build> --only pious --shots <private-directory>` on the GPU queue. It checks the hero URL and all five triangle counts, summons the car, drives it and switches to the driver's seat.
+Both vehicles keep their livery when a player chooses a colour. Run `node engine/test/valet-portraits.mjs --ids bus,cable-car` to check all five swatches for the bus's silver panels and red ribbon, the cable car's maroon and cream panels, dark glass and lit lamps.
