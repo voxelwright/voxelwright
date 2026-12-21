@@ -345,7 +345,7 @@ function assemble(folder, entries, headers, world) {
       p === 'page/core.wasm' ||
       /^assets\/(?:main|core)-[^/]+\.(?:js|wasm)$/.test(p) ||
       /^kit\/voxelmorphism(?:-[0-9a-f]+)?\.css$/.test(p) ||
-      /^loading-[^/]+\.webp$/.test(p) ||
+      /^loader-card-(?:wide|upright)-0-[^/]+\.webp$/.test(p) || // (The first postcard, so a launch from the cache has its picture at once.)
       p === 'kit/fonts/vox-zakon/vox-zakon-400-normal.woff2' ||
       p === 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2' ||
       p === 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2' ||
@@ -394,7 +394,7 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=3600',
       '/icons/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
-      '# The loader\'s pictures, posters, postcards and films are named by their content.',
+      '# The loader\'s postcards are named by their content (and so were the pictures of earlier builds still carried).',
       '/loading-*.webp',
       '  Cache-Control: public, max-age=31536000, immutable',
       '/loader-*',

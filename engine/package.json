@@ -21,6 +21,7 @@
     "pre-push:shaders": "node test/pre-push-shader-gate.mjs",
     "typecheck": "tsc --noEmit",
     "sf": "node test/sf-suite.mjs",
+    "postcards": "node sf/loading-postcards.mjs",
     "lobby": "node test/lobby-suite.mjs"
   },
   "devDependencies": {

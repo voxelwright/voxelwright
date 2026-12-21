@@ -368,6 +368,7 @@ export function street(o: StreetOptions): Street {
     holdLine: trafficSys.holdLine,
     restage: trafficSys.restage,
     raceTraffic: trafficSys.raceTraffic,
+    pinCast: models.pinCast,
     hasModel: models.hasModel,
     policeModel: models.policeModel,
     pace: trafficSys.pace,

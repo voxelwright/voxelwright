@@ -1086,8 +1086,11 @@ export function createModelsRender(
     return out
   }
 
+  /** The models `pinCast` holds the street to, or null: the cast of the hour. */
+  let castPinned: readonly string[] | null = null
   /** The mesh models traffic draws from now (#1861). Null while the fleet is small enough for all of them to stay loaded. */
   const castNow = (): readonly string[] | null => {
+    if (castPinned) return castPinned
     // (The marked patrol car is no part of it: traffic never draws it, and a pursuit asks for its own.)
     const ids = library.filter((c) => { const m = ready.get(c.id); return c.kind === 'car' && hasMeshPack(m) && !onlyPolice(m!) }).map((c) => c.id)
     const size = STREET_CAST[DEVICE === 'phone' ? 'phone' : 'desktop']
@@ -1100,6 +1103,11 @@ export function createModelsRender(
     if (t - castAt > 1000) { castAt = t; const c = castNow(); castKept = c && new Set(c) }
     return !castKept || !hasMeshPack(m) || castKept.has(m.id)
   }
+  /**
+   * Holds the street to these mesh models, whatever the hour and however the fleet has grown, or with null lets it turn
+   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.mjs). Cars already out stay out.
+   */
+  const pinCast = (ids: readonly string[] | null) => { castPinned = ids && [...ids]; castAt = -Infinity }
   /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */
   const huskNeeds = (eye: readonly number[], out: Map<string, number>) => {
     const need = (id: string, d: number) => { if (d < (out.get(id) ?? Infinity)) out.set(id, d) }
@@ -1172,6 +1180,7 @@ export function createModelsRender(
     huskCars,
     huskNeeds,
     inCast,
+    pinCast,
     nearCars,
     hasDetailedExterior,
     maybeTrimPhoneFineKept,

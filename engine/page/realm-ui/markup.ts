@@ -3,7 +3,6 @@ import { WEATHERS } from "../weather.ts"
 import { MODES } from "../modes.ts"
 import { clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY } from "../input.ts"
 import { loadSavedLookTheme } from "../looks.ts"
-import { loaderChoice } from "../loaders/choice.ts"
 import {
   craftHeaderMarkup, drivingHudMarkup, faderMarkup, faderMarks, finishTilesMarkup, KBD_HINTS_MARKUP,
   pctText, savedEnclosure, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
@@ -348,8 +347,6 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                 <output class="saved-said" aria-live="polite"></output>
               </div>` : ''}
 
-              <div class="sys-loader-slot"></div>
-
             </div>
           </div>
           <div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"></span></div>
@@ -425,9 +422,6 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
       postFxHost.append(label)
     }
   }
-
-  // Mount Loading sequence picker in AUDIO & SYSTEM (comes after GRAPHICS .custom in DOM order)
-  root.querySelector('.sys-loader-slot')?.append(loaderChoice())
 
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.

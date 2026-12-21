@@ -174,8 +174,8 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   if (realm.packs?.landing) copy(join(from, realm.packs.landing), `${rel}/${realm.packs.landing}`)
   else for (const rec of Object.values(manifest.far?.landing?.tiles ?? {})) copy(join(from, rec.path), `${rel}/${rec.path}`)
 
-  // ── Beside the page: the loader's pictures, the credits, the eggs ──
-  for (const f of readdirSync(join(out, 'sf'))) if (/^loading-.*\.webp$/.test(f) || f === 'CREDITS.txt') copy(join(out, 'sf', f), f)
+  // ── Beside the page: the loader's postcards, the credits, the eggs ──
+  for (const f of readdirSync(join(out, 'sf'))) if (/^loader-card-.*\.webp$/.test(f) || f === 'CREDITS.txt') copy(join(out, 'sf', f), f)
   if (existsSync(join(out, 'sf/eggs'))) cpSync(join(out, 'sf/eggs'), join(dest, 'eggs'), { recursive: true })
 
   // ── The page ──

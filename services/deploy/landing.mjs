@@ -41,7 +41,7 @@ export function landingFront(front, landing) {
   const viewport = take(l.head, /<meta name="viewport" content="([^"]+)">/, "the landing's viewport")[1];
   const script = take(l.body, /\n?<script type="module" src="([^"]+)"><\/script>/, "the landing's bundle");
   const own = (attrs) => [...attrs.matchAll(/\s(data-play)="([^"]*)"/g)].map(([, k, v]) => ` ${k}="${v}"`).join("");
-  // What the loader asks for ahead (its face) and its script, which draws its fog from the first byte: only when live.
+  // What the loader asks for ahead (its face) and its script, which shows its first postcard from the first byte: only when live.
   const preloads = [...l.body.matchAll(/<link rel="preload" href="([^"]+)" as="([a-z]+)"(?: type="([^"]+)")?( crossorigin)?>\n?/g)]
   const body = preloads.reduce((b, [all]) => b.replace(all, ""), l.body.replace(script[0], "")).replace(/<script>\n(\(\(\) => \{[\s\S]*?\}\)\(\))\n<\/script>/, (_, run) => `<script>\nif (document.documentElement.classList.contains("landing-live")) {\n${run}\n}\n</script>`);
   const gate = `<script>
@@ -115,7 +115,7 @@ export const LANDING_HEADERS = `# The realm's first view at "/" (#708, deploy/la
   Cache-Control: public, max-age=31536000, immutable
 /releases/*
   Cache-Control: public, max-age=31536000, immutable
-/loading-*.webp
+/loader-*.webp
   Cache-Control: public, max-age=31536000, immutable
 /kit/voxelmorphism-*.css
   Cache-Control: public, max-age=31536000, immutable

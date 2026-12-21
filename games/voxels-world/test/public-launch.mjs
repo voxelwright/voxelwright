@@ -201,51 +201,45 @@ test('loss while cached stops drawing and shows one reload card when the page re
   assert.equal(reloads, 1)
 })
 
-test('failed loader cancels the scheduled film and ignores late boot stages', () => {
+test('failed loader stops its reel and ignores late boot stages', async () => {
   const html = readFileSync(new URL('../../../engine/page/loading.html', import.meta.url), 'utf8')
   const program = /<script>([\s\S]*?)<\/script>/.exec(html)[1]
-    .replace('/*podium*/null', '{"wide":{"film":"fixture.mp4","poster":"fixture.webp","size":[1200,630]}}')
+    .replace('/*postcards*/null', '{"wide":[{"file":"a.webp","size":[1200,630],"pan":[[0.5,0.5,1],[0.5,0.5,1]]},{"file":"b.webp","size":[1200,630],"pan":[[0.5,0.5,1],[0.5,0.5,1]]}]}')
   const tasks = new Map()
   const attrs = new Map()
-  const reel = {
-    append() {}, appendChild: (image) => image, getAnimations: () => [], setAttribute() {},
-  }
   const classes = new Set()
   const el = {
     classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name) },
     style: {}, dataset: {},
     setAttribute: (name, value) => attrs.set(name, value), removeAttribute: (name) => attrs.delete(name),
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
-    insertBefore: () => reel, querySelector: () => el,
+    append() {}, getAnimations: () => [], querySelector: () => el,
   }
   const removed = []
-  let film
   const document = {
     ...el,
     documentElement: { ...el, hasAttribute: () => false, getAttribute: () => null },
     getElementById: () => el,
-    createElement: (tag) => {
-      const node = { tag, addEventListener() {}, setAttribute() {}, pause() {}, play() {}, remove() { removed.push(tag) } }
-      if (tag === 'video') film = node
-      return node
-    },
+    createElement: (tag) => ({ tag, addEventListener() {}, setAttribute() {}, remove() { removed.push(tag) } }),
   }
   const ctx = {
     document, navigator: {}, location: { search: '' }, performance, URLSearchParams,
     innerWidth: 1200, innerHeight: 630, matchMedia: () => ({ matches: false }),
-    Image: class { decode() { return new Promise(() => {}) } },
+    Image: class { style = {}; animate() {} getAnimations() { return [] } remove() {} decode() { return Promise.resolve() } },
     addEventListener() {}, removeEventListener() {}, setInterval() {}, clearInterval() {},
     setTimeout(fn, delay) { tasks.set(delay, fn); return delay },
     clearTimeout(delay) { tasks.delete(delay) },
   }
   vm.runInNewContext(program, ctx)
-  assert.equal(tasks.has(800), true)
+  await new Promise(setImmediate)
+  assert.equal(tasks.has(7000), true, 'the first card is up and the next is due')
   ctx.villageLoading.fail()
-  assert.equal(tasks.has(800), false)
+  assert.equal(tasks.has(7000), false)
   ctx.villageLoading.step('gpu')
   ctx.villageLoading.progress(1)
   ctx.villageLoading.done()
-  assert.equal(film?.src, undefined)
+  assert.equal(classes.has('done'), false)
+  assert.equal(tasks.has(7000), false)
   assert.equal(removed.includes('span'), true)
   assert.equal(attrs.get('aria-valuetext'), 'Could not open')
 })

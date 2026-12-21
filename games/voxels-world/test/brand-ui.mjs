@@ -9,7 +9,6 @@ import { STORE_CARS } from '../places/sf/auto-stores.ts'
 import { BRAND_IDS, brandForBake, brandForCar, brandForCarName, brandForVehicle } from '../../../engine/page/brands.ts'
 import { carModels } from '../../../engine/page/summon.ts'
 import { brandForCar as atlasBrandForCar } from '../../../engine/sf/badges.mjs'
-import { loaderPage } from '../../../engine/sf/loading-page.mjs'
 
 const engine = new URL('../../../engine/', import.meta.url)
 const brandsDir = new URL('page/brands/', engine)
@@ -97,7 +96,7 @@ test('all brand WebPs keep a visible silhouette at UI size on light and dark enc
   }
 })
 
-test('showroom model cards and the SF loading reel reference the correct assets', () => {
+test('showroom model cards reference the correct assets', () => {
   const html = autoStoreHtml()
   for (const { model } of STORE_CARS) {
     const row = html.split(`value="${model}">`)[1].split('</label>')[0]
@@ -105,6 +104,4 @@ test('showroom model cards and the SF loading reel reference the correct assets'
     if (brand) assert.ok(row.includes(brand.iconUrl), model)
     else assert.doesNotMatch(row, /<img/, model)
   }
-  const loader = loaderPage({ root: fileURLToPath(engine), name: 'San Francisco', release: '', put() {}, say() {} })
-  assert.match(loader, /"feature":\{"name":"Richter K3","badge":"\.\.\/page\/brands\/richter-badge\.webp"\}/)
 })

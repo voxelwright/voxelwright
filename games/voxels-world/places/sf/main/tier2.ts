@@ -758,7 +758,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setRecoreState: personShadow.setRecoreState,
     getShadow: () => personShadow.shadow, getShadowAge: () => personShadow.shadowAge,
     getShadowCoreReverted: () => personShadow.shadowCoreReverted,
-    budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff, debris, smoke, water,
+    budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, clocks: { started: env.started, sim: simClock, get solving() { return sim.ticking || moverBridge.waiting > 0 } }, staff, debris, smoke, water,
     carWheels, streaks, pluginDraws, shades, groundUnder, groundSample: cs.groundSample,
     off, overlayPasses: gpuSvc.overlayRenderer!.overlayPasses, spent: frameLoop.spent, laps: frameLoop.laps,
     pacing, engineGraphics: graphics.engineGraphics,

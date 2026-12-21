@@ -1,30 +1,22 @@
-// The SF realm's loaders, checked (#450, #710, page/loading.html): the folder `node sf/build.mjs` writes, served as
+// The SF realm's loader, checked (#450, #710, page/loading.html): the folder `node sf/build.mjs` writes, served as
 // plain files, opened cold on a throttled link (25 Mbit/s, 40 ms) in Chrome with WebGPU, wide and on an upright phone.
 //
-//   node test/sf-loader.mjs [--no-build] [--dist dist-sf] [--only fog|podium|postcards]
+//   node test/sf-loader.mjs [--no-build] [--dist dist-sf] [--only postcards|shaders]
 //
-// The fog (`?loader=fog`) fails unless:
-//   - no frame of it is blocky: of its picture's 4 x 4 pixel squares, sampled every 0.4 s until the park is shown,
-//     never half or more are one flat colour (the owner's fault with the cells it had before, whose first frames were
-//     0.93 flat wide and 0.96 on a phone; under the fog 0.19 and 0.31 at worst, the phone's calm sky the most);
-//   - the page asks for the one picture its window frames and not the other, and draws it under the fog (the top of
-//     the frame, sky over the fog, is opaque);
-//   - keys are held while it loads and are the page's once the place is ready, and it is gone within two seconds of that.
-// The podium and the postcards (and the podium with no address at all, the one shown unless chosen) fail unless:
-//   - its first picture (the podium's poster, the first card) has come within a second of the page's first paint;
-//   - the podium's film plays, dropping few of its frames while the page's own thread is busy starting the engine;
-//   - it asks for its own framing's files alone (the podium), or for a card only once the one before it has come;
+// The postcards fail unless:
+//   - the first card has come within a second of the page's first paint;
+//   - it asks for its own framing's cards alone, and a window that turns has the other framing's cover them with no gap;
+//   - the meter never claims 99% before the place is ready;
 //   - keys are held while it loads and are the page's once ready; it is gone within two seconds of that;
 //   - it dissolves into the live picture with no flash: no frame taken during the handoff is darker or lighter than
 //     both the reel before it and the live picture after it, by more than a margin.
-// The postcards on the phone are chosen in the save. No loader choice in the address for that or the default podium.
 // Ask for the map on both: a new player's opening instead cuts to black for two frames (checked separately).
-// Every card and film sf/loaders/ lists must be named in the page and written beside it.
-// Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
+// Every card sf/loaders/ lists must be named in the page and written beside it.
+// Each visit says how long the place took to be shown, so that the loader's cost to the page can be compared.
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { arg, CHROME, has, here, loadPlaywright, turn } from '../../../engine/test/kit.mjs'
+import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
 import { plain } from '../../../engine/player/serve.mjs'
 import { decodePng } from '../../../engine/sf/corridor-shots.mjs'
 import { loaderPage } from '../../../engine/sf/loading-page.mjs'
@@ -345,108 +337,34 @@ if (has('unit')) {
   process.exit(failures.length ? 1 : 0)
 }
 
-const { chromium } = await loadPlaywright()
 const only = arg('only', null)
 let page0 = null
-let files = { wide: null, upright: null }
 if (only !== 'shaders') {
   if (!has('no-build')) {
     const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : [])], { cwd: here, encoding: 'utf8' })
     if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   }
   page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8')
-  files = { wide: /loading-wide-[0-9a-f]+\.webp/.exec(page0)?.[0], upright: /loading-upright-[0-9a-f]+\.webp/.exec(page0)?.[0] }
-  check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
-  check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
-  check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
+  check(/loader-card-wide-0-[0-9a-f]+\.webp/.test(page0) && /loader-card-upright-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards, wide and upright')
   check(/aria-valuemax="100"/.test(page0) && /class="skip"/.test(page0), 'the built page carries the 7-stage loader and Skip control')
-  // Every card and every film, poster and still that sf/loaders/ lists is in the page and beside it (a card missing
-  // from the build is a black gap in the reel): as many cards as postcards.json has, each file there.
+  // Every card that sf/loaders/ lists is in the page and beside it (a card missing from the build is a black gap in
+  // the reel): as many cards as postcards.json has, each file there.
   {
-    const listed = JSON.parse(readFileSync(join(here, 'sf/loaders/postcards.json'), 'utf8')).cards.length
-    const named = [...new Set(page0.match(/loader-(?:card|podium)-[\w-]+?-[0-9a-f]{12}\.(?:webp|mp4)/g) ?? [])]
-    const cards = named.filter((f) => f.startsWith('loader-card-')), missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
-    check(cards.length === listed, `the page names every postcard (${cards.length} of ${listed})`)
-    check(named.length > listed && !missing.length, `every loader file the page names is beside it (${named.length} named${missing.length ? `; missing ${missing.join(', ')}` : ''})`)
+    const postcards = JSON.parse(readFileSync(join(here, 'sf/loaders/postcards.json'), 'utf8')), listed = postcards.wide.length + postcards.upright.length
+    check(postcards.wide.map((c) => c.id).join() === postcards.upright.map((c) => c.id).join(), 'every postcard is there wide and upright, in one order')
+    const named = [...new Set(page0.match(/loader-card-\w+-\d+-[0-9a-f]{12}\.webp/g) ?? [])], missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
+    check(named.length === listed, `the page names every postcard (${named.length} of ${listed})`)
+    check(!missing.length, `every postcard the page names is beside it${missing.length ? ` (missing ${missing.join(', ')})` : ''}`)
+    // (zahynailo.dev's "/" is this page with a bundle of its own, in a folder of its own: sf/landing.mjs.)
+    const landing = join(dist, 'landing')
+    if (existsSync(join(landing, 'index.html'))) {
+      const lacks = [...new Set(readFileSync(join(landing, 'index.html'), 'utf8').match(/loader-[\w-]+\.\w+/g) ?? [])].filter((f) => !existsSync(join(landing, f)))
+      check(!lacks.length, `every file the landing's loader names is beside it${lacks.length ? ` (missing ${lacks.join(', ')})` : ''}`)
+    }
   }
 }
 const back = await turn()
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
-
-/** One cold visit: how blocky its frames were at worst, which pictures it asked for, and how it left. */
-const visit = async (name, view, mobile) => {
-  const site = await plain(dist, '127.0.0.1', 0, {})
-  const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
-  try {
-    const page = await context.newPage(), link = await context.newCDPSession(page)
-    await link.send('Network.enable')
-    await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
-    await page.exposeFunction('visibleFog', async () => (await page.screenshot()).toString('base64'))
-    await page.goto(`${site.url}/sf/index.html?loader=fog`)
-    await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
-    let pressed = false
-    let premature = false
-    // The share of the loader's 4 x 4 squares that are one flat colour, as often as the page lets, until the park is shown.
-    const flat = [], until = Date.now() + 120_000
-    let drawn = false
-    for (;;) {
-      if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s (${await page.locator('#loading .job').innerText()})`); return }
-      const r = await page.evaluate(async () => {
-        const l = document.getElementById('loading')
-        const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
-        if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
-        if (shown || !canvas?.width) return { shown }
-        // Read the meter in the same task as 'done'. Handoff can finish during the capture.
-        const nearEnd = Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99
-        const W = canvas.width, H = canvas.height
-        let d = canvas.getContext('2d').getImageData(0, 0, W, H).data
-        const top = d[(2 * W + (W >> 1)) * 4 + 3]
-        // Before the picture fades in, the sky is a CSS gradient behind translucent haze.
-        // Measure those first frames as presented, including the sky under the canvas.
-        if (top < 255) {
-          const img = new Image()
-          img.src = 'data:image/png;base64,' + await globalThis.visibleFog()
-          await img.decode()
-          const ctx = new OffscreenCanvas(W, H).getContext('2d')
-          ctx.drawImage(img, 0, 0, W, H)
-          d = ctx.getImageData(0, 0, W, H).data
-        }
-        let same = 0, all = 0
-        for (let y = 0; y + 4 <= H; y += 4) for (let x = 0; x + 4 <= W; x += 4) {
-          all++
-          const o = (y * W + x) * 4
-          let one = true
-          for (let j = 0; j < 4 && one; j++) for (let i = 0; i < 4; i++) { const q = ((y + j) * W + x + i) * 4; if (d[q] !== d[o] || d[q + 1] !== d[o + 1] || d[q + 2] !== d[o + 2] || d[q + 3] !== d[o + 3]) { one = false; break } }
-          if (one) same++
-        }
-        return { shown, nearEnd, flat: same / all, at: performance.now(), top }
-      })
-      if (r.nearEnd) premature = true
-      if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
-      if (r.top === 255) drawn = true
-      if (r.shown) break
-      if (!pressed && flat.length === 3) { await page.keyboard.press('Shift'); pressed = true }
-      await page.waitForTimeout(250)
-    }
-    console.log(`  .... ${name}: the place shown at ${await page.evaluate(() => Math.round(performance.now()))} ms`)
-    check(!premature, `${name}: the meter never claims 99% during an unmeasured handoff`)
-    const worst = flat.reduce((m, [, f]) => Math.max(m, f), 0)
-    check(flat.length >= 5 && worst < 0.5, `${name}: no frame is blocky (at worst ${worst} of its 4 x 4 squares one flat colour, bound 0.5; ${flat.length} frames)`)
-    // (The page says `done` on its next tick after the park is shown.)
-    const ready = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000 }).then(() => true, () => false)
-    const held = await page.evaluate(() => globalThis.keysHeard)
-    await page.keyboard.press('Shift')
-    const heard = await page.evaluate(() => globalThis.keysHeard)
-    check(pressed && ready && held === 0 && heard === 1, `${name}: a key while it loads is held, and one once it is ready is the page's (${held} heard while loading, ${heard - held} after)`)
-    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
-    check(gone, `${name}: the loader is gone within 2 s of the park being shown`)
-    const asked = site.asked.filter((a) => a.path.includes('/sf/loading-')).map((a) => a.path.split('/').pop())
-    const wanted = mobile ? files.upright : files.wide, other = mobile ? files.wide : files.upright
-    const got = site.asked.some((a) => a.path.endsWith(`/${wanted}`) && a.status === 200)
-    check(got && !asked.includes(other), `${name}: asks for its own picture alone (${asked.join(', ') || 'none'}), and has it`)
-    check(drawn, `${name}: draws it under the fog`)
-  } finally { await context.close(); site.stop() }
-}
+const browser = await launchChrome()
 
 /** The mean light of a screenshot (0 to 255), every eighth pixel each way. */
 const light = (png) => {
@@ -483,33 +401,28 @@ const cardOnTop = async (page) => {
   await page.evaluate(() => {
     document.querySelector('#loading .card').style.visibility = ''
     for (const a of globalThis.heldStill) a.play()
-    document.querySelector('#loading .reel video')?.play()
   })
   return apart(shown, hidden)
 }
 
-/** One cold visit to a reel (`?loader=<kind>`, or none for the one shown unless chosen): when its first picture came, how its film played, what it asked for, and how it left. */
-const reel = async (name, kind, ask, view, mobile, chosen = null) => {
+/** One cold visit: when its first card came, what it asked for, and how it left. */
+const reel = async (name, view, mobile) => {
   const site = await plain(dist, '127.0.0.1', 0, {})
   const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
-  // Chosen in the settings: the game's save (page/save.ts) as the settings write it, its `loader` record.
-  if (chosen) await context.addInitScript((id) => { if (!localStorage.getItem('voxelwright.save')) localStorage.setItem('voxelwright.save', JSON.stringify({ v: 1, records: { loader: { at: 1, value: { id } } } })) }, chosen)
   try {
     const page = await context.newPage(), link = await context.newCDPSession(page)
     await link.send('Network.enable')
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
-    await page.goto(`${site.url}/sf/index.html${ask}`)
+    await page.goto(`${site.url}/sf/index.html?intro=0`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
-    const loader = await page.evaluate(() => {
+    await page.evaluate(() => {
       const root = document.getElementById('loading')
       const observer = new MutationObserver(() => {
         if (!root.classList.contains('done')) return
         globalThis.dissolveAt = Date.now()
-        globalThis.filmPaused = root.querySelector('video')?.paused
         observer.disconnect()
       })
       observer.observe(root, { attributes: true, attributeFilter: ['class'] })
-      return root.dataset.loader
     })
     // A busy main thread can take longer than the dissolve to answer a screenshot request.
     // Keep the compositor's frames on either side of done(), including the last intact reel.
@@ -520,27 +433,25 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       if (frames.length > 180) frames.shift()
     })
     let recording = false
-    check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
-    let pressed = false, first = null, film = null, card = null, ready = 0
+    let pressed = false, first = null, card = null, ready = 0, premature = false
     const until = Date.now() + 120_000
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
       const r = await page.evaluate(() => {
         const l = document.getElementById('loading')
-        const shown = !l || l.classList.contains('done'), video = document.querySelector('#loading .reel video')
+        const shown = !l || l.classList.contains('done')
         if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
         // The first picture: when its bytes had come (the loader shows it as soon as it is decoded), after the first paint.
         const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime
         const img = document.querySelector('#loading .reel img')
         const came = img?.complete && img.naturalWidth ? performance.getEntriesByName(img.src)[0]?.responseEnd : undefined
-        const q = video?.getVideoPlaybackQuality?.()
-        // (Its picture fully in: the film, or the poster or a card dissolved in.)
-        const full = !!document.querySelector('#loading .reel video.on') || [...document.querySelectorAll('#loading .reel img')].some((i) => Number(getComputedStyle(i).opacity) > 0.99)
-        return { shown, progress: Number(l?.querySelector('.bar')?.getAttribute('aria-valuenow')), paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
+        // (A card fully dissolved in.)
+        const full = [...document.querySelectorAll('#loading .reel img')].some((i) => Number(getComputedStyle(i).opacity) > 0.99)
+        return { shown, progress: Number(l?.querySelector('.bar')?.getAttribute('aria-valuenow')), paint, came, full, at: performance.now() }
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
-      if (r.film) film = r.film
       if (r.shown) { ready = Math.round(r.at); break }
+      if (r.progress >= 99) premature = true
       if (!recording && r.progress >= 50) {
         await link.send('Page.startScreencast', { format: 'png', maxWidth: 320, maxHeight: 320 })
         recording = true
@@ -549,8 +460,8 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
       await page.waitForTimeout(100)
     }
-    const [dissolveAt, paused] = await page.evaluate(() => [globalThis.dissolveAt, globalThis.filmPaused])
-    if (kind === 'podium') check(paused, `${name}: no film cut can play over the map dissolve`)
+    const dissolveAt = await page.evaluate(() => globalThis.dissolveAt)
+    check(!premature, `${name}: the meter never claims 99% during an unmeasured handoff`)
     const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
     await page.waitForTimeout(200)
@@ -559,9 +470,8 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     const looks = before < 0 ? [] : frames.slice(before).map(f => light(Buffer.from(f.data, 'base64')))
     looks.push(light(await page.screenshot()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
-    check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
+    check(!!first && first.came - first.paint < 1000, `${name}: its first card came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
     check(card !== null && card > 6, `${name}: the card is drawn over the reel (its box ${card?.toFixed(1)} apart with it and without it, at least 6)`)
-    if (kind === 'podium') check(!!film && film.time > 1 && film.total > 24 && film.dropped / film.total < 0.1, `${name}: the film plays while the engine starts (at ${film?.time.toFixed(1)} s, ${film?.dropped} of ${film?.total} frames dropped)`)
     const held = await page.evaluate(() => globalThis.keysHeard)
     await page.keyboard.press('Shift')
     const heard = await page.evaluate(() => globalThis.keysHeard)
@@ -570,15 +480,13 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     const ends = [looks[0], looks[looks.length - 1]], low = Math.min(...ends) - 14, high = Math.max(...ends) + 14
     check(looks.length >= 3 && looks.every((l) => l >= low && l <= high), `${name}: no flash in the handoff (light ${looks.map((l) => Math.round(l)).join(' → ')}, bounds ${Math.round(low)} to ${Math.round(high)})`)
     const asked = site.asked.filter((a) => /\/sf\/load(?:ing|er)-/.test(a.path)).map((a) => a.path.split('/').pop())
-    if (kind === 'podium') {
-      const mine = mobile ? 'upright' : 'wide', other = mobile ? 'wide' : 'upright'
-      check(asked.some((a) => a.startsWith(`loader-podium-${mine}`)) && !asked.some((a) => a.startsWith(`loader-podium-${other}`) || a.startsWith('loading-') || a.startsWith('loader-card')), `${name}: asks for its own framing's films alone (${asked.join(', ')})`)
-    } else check(asked.some((a) => a.startsWith('loader-card-0')) && !asked.some((a) => a.startsWith('loader-podium') || a.startsWith('loading-')), `${name}: asks for the cards alone (${asked.join(', ')})`)
+    const mine = mobile ? 'upright' : 'wide', other = mobile ? 'wide' : 'upright'
+    check(asked.some((a) => a.startsWith(`loader-card-${mine}-0`)) && asked.every((a) => a.startsWith(`loader-card-${mine}-`)), `${name}: asks for its own framing's cards alone (${asked.join(', ')})`)
   } finally { await context.close(); site.stop() }
 }
 
-/** Checks the `'shaders'` stage, Skip button accessibility & callback, and completion across a loader variant in Chromium. */
-const shadersStage = async (name, kind, ask, view, mobile) => {
+/** Checks the `'shaders'` stage, Skip button accessibility & callback, and completion of the loader in Chromium. */
+const shadersStage = async (name, view, mobile) => {
   const memFiles = new Map()
   const loaderHtml = loaderPage({
     root: here,
@@ -591,7 +499,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
   const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
   try {
     const page = await context.newPage()
-    const mime = (p) => (p.endsWith('.mp4') ? 'video/mp4' : p.endsWith('.webp') ? 'image/webp' : 'application/octet-stream')
+    const mime = (p) => (p.endsWith('.webp') ? 'image/webp' : 'application/octet-stream')
     await page.route('**/*', async (route) => {
       const u = new URL(route.request().url())
       if (u.pathname === '/sf/index.html') {
@@ -602,19 +510,18 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       }
       return route.abort()
     })
-    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    await page.goto(`http://127.0.0.1/sf/index.html`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
 
     const init = await page.evaluate(() => {
       const l = document.getElementById('loading')
       return {
-        loader: l?.dataset.loader,
         max: l?.querySelector('.bar')?.getAttribute('aria-valuemax'),
         skipHidden: document.querySelector('#loading .skip')?.hidden,
       }
     })
-    check(init.loader === kind && init.max === '100' && init.skipHidden === true,
-      `${name}: opens ${kind} loader with aria-valuemax=100, and Skip hidden initially`)
+    check(init.max === '100' && init.skipHidden === true,
+      `${name}: opens with aria-valuemax=100, and Skip hidden initially`)
 
     // Advance through gpu -> engine -> skyline -> streets -> view, then enter shaders stage.
     const entered = await page.evaluate(() => {
@@ -646,7 +553,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       entered.insideRoot,
       `${name}: entering shaders stage shows the manifest count, and accessible Skip inside #loading`)
 
-    // Progress updates keep Skip visible and advance bar on reel loaders; keyboard activation invokes onSkipShaders and leaves keysHeard=0.
+    // Progress updates keep Skip visible and advance the bar; keyboard activation invokes onSkipShaders and leaves keysHeard=0.
     await page.evaluate(() => {
       globalThis.__skipFired = 0
       globalThis.villageLoading.shaderProgress(3, 6)
@@ -669,7 +576,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       `${name}: pressing Enter on Skip invokes onSkipShaders once, keeps keys held (keysHeard=0), hides Skip, and calls done()`)
 
     // Reload and verify normal shader completion path without clicking Skip.
-    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    await page.goto(`http://127.0.0.1/sf/index.html`)
     const completed = await page.evaluate(() => {
       const vl = globalThis.villageLoading
       vl.step('gpu'); vl.step('engine'); vl.step('skyline'); vl.step('streets')
@@ -693,9 +600,9 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     check(completed.waiting === '80%' && completed.valNow === '100' && completed.valText === 'Ready' && completed.skipHidden === true,
       `${name}: only handoff sets aria-valuenow=100, aria-valuetext="Ready", and hides Skip`)
 
-    if (kind !== 'fog') check(completed.cardOpacity === '1', `${name}: the card and reel fade as one layer without exposing a bright poster`)
+    check(completed.cardOpacity === '1', `${name}: the card and reel fade as one layer without exposing a bright picture`)
 
-    if (kind === 'podium') {
+    if (!mobile) {
       await page.reload()
       const cut = await page.evaluate(async () => {
         document.documentElement.dataset.bayRun = ''
@@ -709,13 +616,13 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       })
       check(cut, 'the opening releases input and clears its black cover on the second frame')
     }
-    if (kind === 'fog') {
+    if (!mobile) {
       // Read the presented digits during a long task, before JS can catch up.
       // Hold everything behind the clock still, including the heartbeat dot.
       await page.setViewportSize({ width: 420, height: 290 })
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.reload()
-      await page.addStyleTag({ content: '#loading canvas { display: none }' })
+      await page.addStyleTag({ content: '#loading .reel { display: none }' })
       await page.locator('#loading .reaction button').waitFor({ state: 'visible' })
       const box = await page.locator('#loading .readout').boundingBox()
       const cdp = await context.newCDPSession(page)
@@ -745,7 +652,33 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       }
       check(readings.size >= 3, `elapsed clock shows at least three distinct seconds while JS is blocked for 3.3 s (saw ${readings.size})`)
     }
-    if (kind !== 'postcards') return
+    if (!mobile) return
+    // The window turns: the same postcard of the other framing dissolves over the one on top, which stays until covered.
+    {
+      const asked = [], note = (r) => { const card = /loader-card-\w+-\d+/.exec(r.url())?.[0]; if (card) asked.push(card) }
+      const top = () => page.evaluate(() => {
+        const full = [...document.querySelectorAll('#loading .reel img')].filter((i) => Number(getComputedStyle(i).opacity) > 0.99)
+        return /loader-card-\w+-\d+/.exec(full.sort((a, b) => b.style.zIndex - a.style.zIndex)[0]?.src ?? '')?.[0] ?? null
+      })
+      const settle = async (card) => {
+        const tops = []
+        for (const until = Date.now() + 5000; Date.now() < until && tops.at(-1) !== card;) { tops.push(await top()); await page.waitForTimeout(50) }
+        return [...new Set(tops)]
+      }
+      const [mine, other] = view.height > view.width ? ['upright', 'wide'] : ['wide', 'upright']
+      page.on('request', note)
+      await page.reload()
+      await settle(`loader-card-${mine}-0`)
+      const before = [...asked]
+      await page.setViewportSize({ width: view.height, height: view.width })
+      const tops = await settle(`loader-card-${other}-0`)
+      await page.waitForTimeout(1700)
+      const kept = await page.evaluate((mine) => [...document.querySelectorAll('#loading .reel img')].filter((i) => i.src.includes(`loader-card-${mine}-`)).length, mine)
+      check(before.length > 0 && before.every((c) => c.includes(`-${mine}-`)), `${name}: before the window turns, its own framing's cards alone (${before.join(', ')})`)
+      check(tops.at(-1) === `loader-card-${other}-0` && !tops.includes(null) && kept === 0, `${name}: turned, the same card of the other framing covers it with no gap (${tops.join(' → ')}; ${kept} of the first framing left)`)
+      page.off('request', note)
+      await page.setViewportSize(view)
+    }
     // Measure the synchronous start with a real clock before controlling time.
     await page.reload()
     const play = page.locator('#loading .reaction button')
@@ -763,7 +696,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
     await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'))
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    await page.goto(`http://127.0.0.1/sf/index.html`)
     const read = () => page.evaluate(() => {
       const get = (s) => document.querySelector('#loading ' + s)
       return {
@@ -912,21 +845,12 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
 
 try {
   if (!only || only === 'shaders') {
-    await shadersStage('shaders stage, fog wide', 'fog', '?loader=fog', { width: 1280, height: 720 }, false)
-    await shadersStage('shaders stage, podium wide', 'podium', '?loader=podium', { width: 1280, height: 720 }, false)
-    await shadersStage('shaders stage, postcards upright', 'postcards', '?loader=postcards', { width: 390, height: 844 }, true)
-  }
-  if (!only || only === 'fog') {
-    await visit('fog, wide (1280 x 720)', { width: 1280, height: 720 }, false)
-    await visit('fog, upright phone (390 x 844)', { width: 390, height: 844 }, true)
-  }
-  if (!only || only === 'podium') {
-    await reel('podium, wide (1280 x 720), unchosen', 'podium', '?intro=0', { width: 1280, height: 720 }, false)
-    await reel('podium, upright phone (390 x 844)', 'podium', '?loader=podium', { width: 390, height: 844 }, true)
+    await shadersStage('shaders stage, wide', { width: 1280, height: 720 }, false)
+    await shadersStage('shaders stage, upright phone', { width: 390, height: 844 }, true)
   }
   if (!only || only === 'postcards') {
-    await reel('postcards, wide (1280 x 720)', 'postcards', '?loader=postcards', { width: 1280, height: 720 }, false)
-    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '?intro=0', { width: 390, height: 844 }, true, 'postcards')
+    await reel('postcards, wide (1280 x 720)', { width: 1280, height: 720 }, false)
+    await reel('postcards, upright phone (390 x 844)', { width: 390, height: 844 }, true)
   }
 } finally {
   await browser.close()

@@ -43,6 +43,7 @@ import type { BudgetTier, QualityFeatures } from '../../../../../engine/page/per
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
+import type { SimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import type { Passes } from '../../../../../engine/page/plugins.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
@@ -118,6 +119,7 @@ export interface ToolsApiDeps {
   readonly falling: Pieces
   readonly folk: People
   readonly folkClock: { now(): number }
+  readonly clocks: { readonly started: number; readonly sim: SimClock; readonly solving: boolean }
   readonly staff: Wand
   readonly debris: Crumbs
   readonly smoke: Puffs
@@ -472,7 +474,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
 export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiController> {
   const {
     query, canvas, core, getShadowCoreReverted,
-    budgetTier, hasCompute, folkClock,
+    budgetTier, hasCompute, folkClock, clocks,
     streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
@@ -914,7 +916,10 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)),
       /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
-      folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
+      folk, folkClock,
+      /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.mjs). */
+      clocks,
+      paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
       registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
       set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at),
       pickTool,

@@ -76,7 +76,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | `/build.json` | `Cache-Control: no-cache`: the live build and the earlier builds whose chunks are still served (below) |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |
 | `/icons/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
-| `/loading-*.webp`, `/loader-*` | `public, max-age=31536000, immutable`: the loader's pictures, posters, postcards and films are named by their content |
+| `/loading-*.webp`, `/loader-*` | `public, max-age=31536000, immutable`: the loader's postcards, and the pictures of earlier builds, are named by their content |
 | `/assets/*` | `public, max-age=31536000, immutable`: content-hashed ES module bundles, shared chunks, workers and `core-<hash>.wasm` |
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
 | `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |

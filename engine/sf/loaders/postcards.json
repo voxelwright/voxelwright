@@ -1,145 +1,259 @@
 {
-  "release": "00de7c8760d3db0c2e9b19201703bda1bb940081eee6b4e906297b59b5283c7e",
-  "cards": [
+  "release": "39d893da5941aa0dd5fa35759cd1f7750055a6726fa73f4ada5de1c16d7cfa4f",
+  "wide": [
+    {
+      "id": "hill",
+      "title": "Sideways over Divisadero, the Bay at the bottom of the hill",
+      "file": "card-hill-wide.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": [
+        [
+          0.56,
+          0.63,
+          1.02
+        ],
+        [
+          0.5,
+          0.63,
+          1.1
+        ]
+      ]
+    },
+    {
+      "id": "columbus",
+      "title": "Columbus Avenue in the rain, nitro lit, the Pyramid ahead",
+      "file": "card-columbus-wide.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": [
+        [
+          0.5,
+          0.55,
+          1.1
+        ],
+        [
+          0.5,
+          0.51,
+          1.02
+        ]
+      ]
+    },
+    {
+      "id": "boom",
+      "title": "A shopfront on Haight Street goes up behind a Valor Duelist",
+      "file": "card-boom-wide.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": [
+        [
+          0.44,
+          0.5,
+          1.02
+        ],
+        [
+          0.54,
+          0.5,
+          1.1
+        ]
+      ]
+    },
+    {
+      "id": "pursuit",
+      "title": "The Bay Highway Patrol closes on a Marconi 3, Bush Street in the rain",
+      "file": "card-pursuit-wide.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": [
+        [
+          0.46,
+          0.5,
+          1.02
+        ],
+        [
+          0.54,
+          0.5,
+          1.1
+        ]
+      ]
+    },
     {
       "id": "ladies",
-      "title": "Alamo Square with the skyline behind, at sunset",
-      "file": "card-ladies.webp",
+      "title": "The Painted Ladies at sunset, a Hoshi WRT sideways down Steiner Street",
+      "file": "card-ladies-wide.webp",
       "size": [
         2400,
         1200
       ],
-      "pan": {
-        "wide": [
-          [
-            0.58,
-            0.5,
-            1.02
-          ],
-          [
-            0.44,
-            0.5,
-            1.1
-          ]
+      "pan": [
+        [
+          0.44,
+          0.56,
+          1.02
         ],
-        "upright": [
-          [
-            0.62,
-            0.5,
-            1
-          ],
-          [
-            0.4,
-            0.5,
-            1.04
-          ]
+        [
+          0.54,
+          0.56,
+          1.1
         ]
-      }
+      ]
     },
     {
-      "id": "dusk",
-      "title": "Downtown at dusk, its windows lit under a red sky",
-      "file": "card-dusk.webp",
+      "id": "powell",
+      "title": "A cable car climbs Powell Street as the shops light up",
+      "file": "card-powell-wide.webp",
       "size": [
         2400,
         1200
       ],
-      "pan": {
-        "wide": [
-          [
-            0.5,
-            0.52,
-            1.02
-          ],
-          [
-            0.5,
-            0.5,
-            1.12
-          ]
+      "pan": [
+        [
+          0.46,
+          0.5,
+          1.02
         ],
-        "upright": [
-          [
-            0.46,
-            0.5,
-            1
-          ],
-          [
-            0.54,
-            0.5,
-            1.06
-          ]
+        [
+          0.54,
+          0.5,
+          1.1
         ]
-      }
+      ]
+    }
+  ],
+  "upright": [
+    {
+      "id": "hill",
+      "title": "Sideways over Divisadero, the Bay at the bottom of the hill",
+      "file": "card-hill-upright.webp",
+      "size": [
+        1080,
+        2160
+      ],
+      "pan": [
+        [
+          0.5,
+          0.5,
+          1.02
+        ],
+        [
+          0.5,
+          0.52,
+          1.08
+        ]
+      ]
     },
     {
-      "id": "bridge",
-      "title": "The Golden Gate from Crissy Field before sunset",
-      "file": "card-bridge.webp",
+      "id": "columbus",
+      "title": "Columbus Avenue in the rain, nitro lit, the Pyramid ahead",
+      "file": "card-columbus-upright.webp",
       "size": [
-        2400,
-        1200
+        1080,
+        2160
       ],
-      "pan": {
-        "wide": [
-          [
-            0.46,
-            0.52,
-            1.02
-          ],
-          [
-            0.56,
-            0.5,
-            1.12
-          ]
+      "pan": [
+        [
+          0.5,
+          0.52,
+          1.08
         ],
-        "upright": [
-          [
-            0.5,
-            0.5,
-            1
-          ],
-          [
-            0.6,
-            0.5,
-            1.04
-          ]
+        [
+          0.5,
+          0.48,
+          1.02
         ]
-      }
+      ]
     },
     {
-      "id": "neon",
-      "title": "Downtown by night in the Retrowave look",
-      "file": "card-neon.webp",
+      "id": "boom",
+      "title": "A shopfront on Haight Street goes up behind a Valor Duelist",
+      "file": "card-boom-upright.webp",
       "size": [
-        2400,
-        1200
+        1080,
+        2160
       ],
-      "pan": {
-        "wide": [
-          [
-            0.5,
-            0.5,
-            1.12
-          ],
-          [
-            0.5,
-            0.48,
-            1.02
-          ]
+      "pan": [
+        [
+          0.46,
+          0.5,
+          1.02
         ],
-        "upright": [
-          [
-            0.54,
-            0.5,
-            1.02
-          ],
-          [
-            0.46,
-            0.5,
-            1.02
-          ]
+        [
+          0.54,
+          0.52,
+          1.08
         ]
-      }
+      ]
+    },
+    {
+      "id": "pursuit",
+      "title": "The Bay Highway Patrol closes on a Marconi 3, Bush Street in the rain",
+      "file": "card-pursuit-upright.webp",
+      "size": [
+        1080,
+        2160
+      ],
+      "pan": [
+        [
+          0.54,
+          0.5,
+          1.02
+        ],
+        [
+          0.46,
+          0.52,
+          1.08
+        ]
+      ]
+    },
+    {
+      "id": "ladies",
+      "title": "The Painted Ladies at sunset, a Hoshi WRT sideways down Steiner Street",
+      "file": "card-ladies-upright.webp",
+      "size": [
+        1080,
+        2160
+      ],
+      "pan": [
+        [
+          0.46,
+          0.5,
+          1.02
+        ],
+        [
+          0.54,
+          0.52,
+          1.08
+        ]
+      ]
+    },
+    {
+      "id": "powell",
+      "title": "A cable car climbs Powell Street as the shops light up",
+      "file": "card-powell-upright.webp",
+      "size": [
+        1080,
+        2160
+      ],
+      "pan": [
+        [
+          0.46,
+          0.5,
+          1.02
+        ],
+        [
+          0.54,
+          0.52,
+          1.08
+        ]
+      ]
     }
   ]
 }

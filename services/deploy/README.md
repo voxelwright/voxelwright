@@ -66,19 +66,19 @@ git add deploy/data.json engine/sf/pilot/current.json
 
 CI fails before it builds the realm, so nothing deploys, if the pin and `deploy/data.json` disagree. Don't delete old `sf-data-*` releases: rolling back to an older commit needs its bundle.
 
-When the first view changes too (a new pin, the arrival, the lens, the air or the boards), take the loader's pictures again and commit `engine/sf/loading.json`. The loader (`engine/page/loading.html`) shows that picture under fog until the realm is ready, so a stale one shows a different city first.
+## The loader's postcards
+
+The loader (`engine/page/loading.html`) shows six moments staged in the city, each taken wide and upright. When a car, a street, the sky or the light changes, take them again and commit `engine/sf/loaders/`:
 
 ```sh
-cd engine && node sf/loading.mjs
+npm --prefix engine run postcards                            # all six
+npm --prefix engine run postcards -- --only hill,ladies      # some of them
+npm --prefix engine run postcards -- --only hill --peek /tmp/cards   # small takes to look at while staging one; writes no card
 ```
 
-The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Car Podium's black Richter K3 under Heat Neon, a looping film the engine renders from a Car Podium build) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU; the podium's two films take about an hour each on a handheld (every frame is drawn at twice its size), the cards a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
+The command builds the city from your checkout and takes the same shots: the same cars on the same marks, the same cars at the kerb, the same weather, clouds and instant. It prints how much of each card changed and writes `engine/dist-sf-postcards/sheet.png`, with each card before, after and the difference. Look at the sheet before you commit: what differs is what changed in the game. It needs ffmpeg with libwebp and a real GPU, and takes about four minutes on an RTX 4090 with the build. A car that handles differently from the last take needs a few more goes to land on its mark, about 20 seconds each: the command says how far off each go was. Commit `engine/sf/loaders/` whole, `marks.json` with it: it keeps where each drive began.
 
-```sh
-gh release download studio-<commit> -p podium.tar.gz -D "$HOME/podium" && tar -xzf "$HOME/podium/podium.tar.gz" -C "$HOME/podium"   # or node engine/podium/build.mjs
-cd engine && node sf/loading-podium.mjs --podium "$HOME/podium"   # sf/loaders/podium-*.mp4, its posters and stills
-cd engine && node sf/loading-postcards.mjs --no-build   # sf/loaders/card-*.webp
-```
+The recipes are the `CARDS` list in `engine/sf/loading-postcards.mjs`. A card with a `rests` line stays out of the loader until that line is removed. The Golden Gate Bridge rests until the bridge looks better. `sf/build.mjs` writes each picture beside the page under a name of its bytes (`loader-*`).
 
 ## The share card
 

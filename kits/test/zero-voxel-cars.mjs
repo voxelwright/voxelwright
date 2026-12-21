@@ -129,6 +129,37 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     globalThis.fetch = realFetch
   }
   ok('#2239: records with only an HMS1 mesh or HSK1 pack are absent; police fall back to a sculpted car')
+
+  // A picture taken again has the same cars at its kerbs (engine/sf/loading-postcards.mjs): a pinned cast holds through the
+  // hours that would turn it, and whatever joins the fleet.
+  {
+    const fleet = ['adler', 'hoshi_wrt', 'pious', 'polygon', 'rove', 'saloon', 'steiner', 'suv'], late = 'valor_duelist'
+    let now = 0
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      const name = String(url).split('/cars/')[1]
+      return new Response(JSON.stringify(name === 'index.json' ? { cars: [...fleet, late].map((id) => ({ id, kind: 'car' })) } : record({ sculpted: { base: `${name.replace(/\.json$/, '')}/` } })), { status: 200 })
+    }
+    try {
+      const street = createModelsRender({ cars: new URL('https://example.invalid/sf/cars/'), hour: () => 12, clock: () => now, alive: { things: [] } },
+        new VehicleTable(), {}, { getLivingCars: () => [], getSimTime: () => 0 })
+      street.askCars()
+      for (let i = 0; i < 20 && street.ready.size < 9; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+      const cast = () => [...street.ready.values()].filter(street.inCast).map((m) => m.id).sort()
+      const seen = new Set()
+      for (now = 0; now < 9 * 180; now += 180) { street.pinCast(null); seen.add(cast().join()) }
+      assert.equal(seen.size, 9, 'the street turns its cast by the hour')
+      for (now = 0; now < 9 * 180; now += 180) { street.pinCast(['rove', 'suv']); assert.deepEqual(cast(), ['rove', 'suv'], `pinned, at ${now} s`) }
+      const needs = new Map()
+      street.huskNeeds([0, 0, 0], needs)
+      assert.deepEqual([...needs.keys()].sort(), ['rove', 'suv'], 'a pinned cast is what is kept loaded')
+      street.pinCast(null)
+      assert.equal(cast().length, 5, 'let go, the street has its own cast again')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    ok('a pinned cast holds the kerbs to its models through the hours; let go, it turns again')
+  }
 }
 
 // #1924: the draw line holds on to a drawn car at a phone's distances too (types.ts: 1400 cells, and 1500 for traffic).

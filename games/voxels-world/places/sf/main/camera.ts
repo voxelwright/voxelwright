@@ -213,11 +213,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
   /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584: a capture pins its strobes); null follows the clock. */
   let lampPhaseOverride: number | null = null
-  // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
-  // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
+  // The arrival (#711) opens on the map, not the first view.
   const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
-  const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
-  loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: CameraPose = {
     x: at[0],
     y: at[1],
@@ -347,7 +344,6 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const eye = firstEye()
     Object.assign(pose, { yaw: eye.yaw, pitch: eye.pitch })
     fov = eye.fov
-    loading.view(pictured ? (tallNow ? 'upright' : 'wide') : null)
     way?.reframed()
   })
   if (exploredAtBoot) enter(true)

@@ -408,7 +408,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleWeather(request, event))
     return
   }
-  // Content-hashed loader images/posters/postcards, bundled JS/WASM chunks and hashed kit stylesheet: cache-first.
+  // The loader's postcards (and earlier builds' pictures), named by their content, bundled JS/WASM chunks and hashed kit stylesheet: cache-first.
   if (/^\/(?:loading|loader)-[^/]+\.webp$/.test(pathname) || pathname.startsWith('/assets/') || /^\/kit\/voxelmorphism-[0-9a-f]+\.css$/.test(pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE)
