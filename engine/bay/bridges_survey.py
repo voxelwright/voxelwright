@@ -1023,6 +1023,59 @@ def _brotli(raw, decompress=False):
     return subprocess.run(["node", "-e", js], input=raw, capture_output=True, check=True).stdout
 
 
+def reconcile_heights(spans, per_span, held):
+    """Reconcile all copies of each original (x, z, y4) and enforce grades in packed units."""
+    joint = {}
+    pinned = set()
+    edges = []
+    for idx, sp in enumerate(spans):
+        keys = [tuple(p[:3]) for p in sp["v"]]
+        if idx not in per_span or str(sp["wid"]) in held:
+            pinned.update(keys)
+            continue
+        for k, height in zip(keys, per_span[idx]):
+            joint[k] = max(joint.get(k, height), height)
+        for a, b in zip(keys, keys[1:]):
+            # Horizontal distances are cells, heights quarter-cells. Round toward a shallower grade.
+            limit = math.floor(4 * 0.11 * math.dist(a[:2], b[:2]))
+            if sp["hw"] not in MOTORWAY_HW:
+                # Surface streets can already be steeper. Never steepen those segments.
+                limit = max(limit, abs(a[2] - b[2]))
+            edges.append((a, b, limit))
+    for k in pinned:
+        joint[k] = k[2]
+
+    # Some original motorway segments already exceed 11%. Find the highest legal profile below
+    # the original, carrying each correction through every incident span until no edge changes.
+    ceiling = {k: k[2] for k in joint}
+    changed = True
+    while changed:
+        changed = False
+        for a, b, limit in edges:
+            if ceiling[a] < ceiling[b]:
+                a, b = b, a
+            if ceiling[a] > ceiling[b] + limit:
+                ceiling[a] = ceiling[b] + limit
+                changed = True
+    for k, height in ceiling.items():
+        if height < k[2] - 100 or (k in pinned and height != k[2]):
+            raise ValueError("Motorway grade conflicts with a pinned joint or the 2.5 m drop limit")
+        joint[k] = min(joint[k], height)
+
+    # Reduce proposed drops on the low side of each steep edge. This can only raise a proposal
+    # as far as the legal ceiling, so a pin stays fixed and no vertex rises above its old height.
+    changed = True
+    while changed:
+        changed = False
+        for a, b, limit in edges:
+            if joint[a] < joint[b]:
+                a, b = b, a
+            if joint[b] < joint[a] - limit:
+                joint[b] = joint[a] - limit
+                changed = True
+    return joint
+
+
 def reheight(args):
     """--reheight: re-read every deck vertex's height from the lidar with the deck height rule and write the survey back
     with only heights changed (vertex y and the tops of piers standing under a lowered stretch). Needs no street graphs."""
@@ -1049,7 +1102,6 @@ def reheight(args):
         with open(args.samples) as f:
             cache = json.load(f)
     sampler = None
-    proposals = defaultdict(list)  # "x,z,y4" -> proposed y4 from every span sharing that vertex
     per_span = {}
     for idx in order:
         sp = spans[idx]
@@ -1075,16 +1127,12 @@ def reheight(args):
             would = min((a - b[2]) / 40.0 for a, b in zip(y4, v))
             if would < 0:
                 print(f"  held span {idx:4d} way {sp['wid']} (named by a fix): the rule would lower it up to {would:+.2f} m")
-            y4 = [p[2] for p in v]
         per_span[idx] = y4
-        for i, p in enumerate(v):
-            proposals[f"{p[0]},{p[1]},{p[2]}"].append(y4[i])
     if args.samples:
         with open(args.samples, "w") as f:
             json.dump(cache, f, allow_nan=False)
 
-    # A vertex two spans share moves only as far as the span that moves it least, so the joint stays one height.
-    joint = {k: max(ys) for k, ys in proposals.items()}
+    joint = reconcile_heights(spans, per_span, held)
     changes = []
     moved_runs = []
     for idx in order:
@@ -1092,7 +1140,7 @@ def reheight(args):
         v = sp["v"]
         new_v = []
         for p in v:
-            ny = joint[f"{p[0]},{p[1]},{p[2]}"]
+            ny = joint[tuple(p[:3])]
             new_v.append([p[0], p[1], ny, *p[3:]])
         deltas = [(nv[2] - p[2]) for nv, p in zip(new_v, v)]
         if any(deltas):
