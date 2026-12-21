@@ -339,6 +339,7 @@
         "engine/kit/css/hardware-gpu.css",
         "engine/page/hw-ui/gpu.ts",
         "engine/page/hw-ui/wgsl.ts",
+        "engine/page/hw-ui/wgsl/",
         "engine/page/hw-ui/dom.ts"
       ],
       "subchecks": [
