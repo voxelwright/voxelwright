@@ -270,6 +270,13 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 
+test('sculpted car runtime modules select the same checks as the entry point', () => {
+  const base = 'engine/page/sculpted-car-runtime'
+  const { names } = covering([base + '.ts'])
+  assert.ok(names.has('sculpted-car-integration') && !names.has(EVERY))
+  assert.deepEqual(covering([base + '/poses.ts']).names, names)
+})
+
 test('lighting edits select the CPU regression and leave Phase 6 GPU available by name', () => {
   for (const file of ['restir', 'restir-lights', 'restir-wgsl', 'restir-spatial-wgsl', 'march/draw-lighting', 'phase6-gi']) {
     const { names } = covering(['engine/page/' + file + '.ts'])

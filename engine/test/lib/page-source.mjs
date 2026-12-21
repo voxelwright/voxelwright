@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const SPLIT = new Set(['play-hud.ts', 'march.ts', 'glow.ts', 'march-trace.ts', 'march-shade.ts', 'gi.ts', 'pieces.ts'])
+const SPLIT = new Set(['play-hud.ts', 'march.ts', 'glow.ts', 'march-trace.ts', 'march-shade.ts', 'gi.ts', 'pieces.ts', 'sculpted-car-runtime.ts'])
 
 /** `readFileSync(file, 'utf8')`, widened to the split page files' modules. */
 export function readSource(file, _enc = 'utf8') {

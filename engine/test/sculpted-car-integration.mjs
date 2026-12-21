@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { readSource } from './lib/page-source.mjs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -424,7 +425,7 @@ function makeMockGpu() {
   ]
   const bannedTokens = ['Valor Duelist', 'valor_duelist', 'Marconi', 'marconi_3', 'VLR', 'VD.I', 'vs_valor', 'fs_valor']
   for (const rel of checkedModules) {
-    const src = readFileSync(join(here, '../..', rel), 'utf8')
+    const src = readSource(join(here, '../..', rel), 'utf8')
     for (const tok of bannedTokens) {
       assert.equal(src.includes(tok), false, `${rel} must remain vehicle-agnostic (found "${tok}")`)
     }

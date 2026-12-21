@@ -4,6 +4,7 @@
 // and additionally validates the real W0.2a rebinned Valor GLB (`v2-rebinned/near/car.glb`) when present.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { readSource } from './lib/page-source.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
@@ -373,7 +374,7 @@ function assertPartRangesValid(decoded, label) {
 
   // Zero hardcoded legacy 16-bone pose offsets left in rig or runtime.
   const rigSrc = readFileSync(new URL('../page/sculpted-car-rig.ts', import.meta.url), 'utf8')
-  const runtimeSrc = readFileSync(new URL('../page/sculpted-car-runtime.ts', import.meta.url), 'utf8')
+  const runtimeSrc = readSource(new URL('../page/sculpted-car-runtime.ts', import.meta.url), 'utf8')
   for (const legacy of ['offset + 512', 'offset + 515', 'offset + 516', 'offset + 520', 'offset + 524', 'o + 256', 'o + 512']) {
     assert.equal(rigSrc.includes(legacy), false, `sculpted-car-rig.ts must not hardcode "${legacy}"`)
     assert.equal(runtimeSrc.includes(legacy), false, `sculpted-car-runtime.ts must not hardcode "${legacy}"`)
@@ -540,7 +541,7 @@ function assertPartRangesValid(decoded, label) {
   ]
   const banned = ['Valor Duelist', 'valor_duelist', 'globalThis.valor', 'VD.I', 'VLR', '37.46512555', 'vs_valor', 'fs_valor']
   for (const rel of genericFiles) {
-    const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    const src = readSource(new URL(rel, import.meta.url), 'utf8')
     for (const token of banned) {
       assert.equal(src.includes(token), false, `${rel} must remain vehicle-agnostic (found "${token}")`)
     }

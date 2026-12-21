@@ -1,0 +1,236 @@
+import { DEPTH } from '../../probe/gpu.ts'
+import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from '../march.ts'
+import { createRenderPipelineAsync } from '../pipeline-registry.ts'
+import type { createHuskGpu } from '../husk-view.ts'
+import { SCULPTED_VERTEX_STRIDE } from '../sculpted-car-decode.ts'
+import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../sculpted-car-shader.ts'
+import type { CarBindings } from './bindings.ts'
+import type { RuntimeState } from './model.ts'
+
+export type SculptedPipeKey =
+  | 'solid0'
+  | 'solid1'
+  | 'glass0'
+  | 'glass1'
+  | 'aux'
+  | 'solidDamaged0'
+  | 'solidDamaged1'
+  | 'glassDamaged0'
+  | 'glassDamaged1'
+  | 'auxDamaged'
+  | 'solidDither0'
+  | 'solidDither1'
+  | 'glassDither0'
+  | 'glassDither1'
+  | 'auxDither'
+  | 'solidDamagedDither0'
+  | 'solidDamagedDither1'
+  | 'glassDamagedDither0'
+  | 'glassDamagedDither1'
+  | 'auxDamagedDither'
+  | 'shadow'
+  | 'shadowDamaged'
+
+const VERTEX_LAYOUT: GPUVertexBufferLayout = {
+  arrayStride: SCULPTED_VERTEX_STRIDE,
+  attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x3' },
+    { shaderLocation: 1, offset: 12, format: 'snorm16x4' },
+    { shaderLocation: 2, offset: 20, format: 'snorm16x4' },
+    { shaderLocation: 3, offset: 28, format: 'float32x2' },
+    { shaderLocation: 4, offset: 36, format: 'unorm8x4' },
+    { shaderLocation: 5, offset: 40, format: 'uint8x4' },
+  ],
+}
+
+const SHADOW_VERTEX_LAYOUT: GPUVertexBufferLayout = {
+  arrayStride: SCULPTED_VERTEX_STRIDE,
+  attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x3' },
+    { shaderLocation: 5, offset: 40, format: 'uint8x4' },
+  ],
+}
+
+export function createCarPipelines(
+  state: RuntimeState,
+  gpu: ReturnType<typeof createHuskGpu>,
+  bindings: CarBindings,
+  hasVlodModels: boolean,
+) {
+  const { device } = state
+  const { colorLayout, shadowModelLayout } = bindings
+  const pipes: Partial<Record<SculptedPipeKey, GPURenderPipeline>> = {}
+  let warmedFormat: GPUTextureFormat | null = null
+  let colorModuleCache: GPUShaderModule | null = null
+  let warmInFlight: Promise<void> | null = null
+
+  async function compileShaderModule(code: string, label: string): Promise<GPUShaderModule> {
+    const module = device.createShaderModule({ label, code })
+    const info = await module.getCompilationInfo()
+    const errors = info.messages.filter((m) => m.type === 'error')
+    if (errors.length) {
+      throw new Error(`SculptedCar shader "${label}": ${errors.map((e) => `${e.lineNum}: ${e.message}`).join(' | ')}`)
+    }
+    return module
+  }
+
+  async function warm(format: GPUTextureFormat, warmShadows = true, warmDither = false): Promise<void> {
+    if (state.unloaded) return
+    const wantDither = warmDither || hasVlodModels
+    const baseReady =
+      warmedFormat === format &&
+      Boolean(
+        pipes.solid0 &&
+          pipes.solid1 &&
+          pipes.glass0 &&
+          pipes.glass1 &&
+          pipes.aux &&
+          pipes.solidDamaged0 &&
+          pipes.solidDamaged1 &&
+          pipes.glassDamaged0 &&
+          pipes.glassDamaged1 &&
+          pipes.auxDamaged,
+      )
+    const shadowReady = !warmShadows || Boolean(pipes.shadow && pipes.shadowDamaged)
+    const ditherReady =
+      !wantDither ||
+      Boolean(
+        pipes.solidDither0 &&
+          pipes.solidDither1 &&
+          pipes.glassDither0 &&
+          pipes.glassDither1 &&
+          pipes.auxDither &&
+          pipes.solidDamagedDither0 &&
+          pipes.solidDamagedDither1 &&
+          pipes.glassDamagedDither0 &&
+          pipes.glassDamagedDither1 &&
+          pipes.auxDamagedDither,
+      )
+    if (baseReady && shadowReady && ditherReady) return
+    if (warmInFlight) {
+      await warmInFlight
+      return warm(format, warmShadows, wantDither)
+    }
+
+    warmInFlight = (async () => {
+      const needColor = !colorModuleCache || warmedFormat !== format
+      const needShadow = warmShadows && (!pipes.shadow || !pipes.shadowDamaged)
+      const [colorModule, shadowModule]: [GPUShaderModule, GPUShaderModule | null] = await Promise.all([
+        needColor ? compileShaderModule(SCULPTED_CAR_COLOR_WGSL, 'sculpted-car-pbr') : Promise.resolve(colorModuleCache!),
+        needShadow ? compileShaderModule(SCULPTED_CAR_SHADOW_WGSL, 'sculpted-car-shadow') : Promise.resolve(null),
+      ])
+      if (state.unloaded) return
+      colorModuleCache = colorModule
+
+      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor) =>
+        createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: 'first5m' }).then((p) => {
+          if (!state.unloaded) pipes[key] = p
+        })
+
+      const makeColor = (glass: boolean, vel: boolean, dither: boolean, damaged: boolean, aux = false) => {
+        const blend: GPUBlendState = {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+        }
+        const targets: GPUColorTargetState[] = [{ format: aux ? VIS_NORMAL_FORMAT : format, ...(glass ? { blend } : {}) }]
+        if (vel) targets.push({ format: VELOCITY_FORMAT, ...(glass ? { writeMask: 0 } : {}) })
+        const suffix = dither ? '_dither' : ''
+        // Settled Early-Z entry points (`fs_sculpted*`) contain zero `discard` statements;
+        // optional cross-fade entry points (`fs_sculpted*_dither`) apply complementary IGN dither.
+        const entryPoint =
+          (aux
+            ? 'fs_sculpted_aux'
+            : glass
+              ? (vel ? 'fs_sculpted_glass_vel' : 'fs_sculpted_glass')
+              : (vel ? 'fs_sculpted_vel' : 'fs_sculpted')) + suffix
+        const key: SculptedPipeKey = aux
+          ? (damaged ? (dither ? 'auxDamagedDither' : 'auxDamaged') : (dither ? 'auxDither' : 'aux'))
+          : glass
+            ? (damaged
+              ? (dither ? (vel ? 'glassDamagedDither1' : 'glassDamagedDither0') : (vel ? 'glassDamaged1' : 'glassDamaged0'))
+              : (dither ? (vel ? 'glassDither1' : 'glassDither0') : (vel ? 'glass1' : 'glass0')))
+            : (damaged
+              ? (dither ? (vel ? 'solidDamagedDither1' : 'solidDamagedDither0') : (vel ? 'solidDamaged1' : 'solidDamaged0'))
+              : (dither ? (vel ? 'solidDither1' : 'solidDither0') : (vel ? 'solid1' : 'solid0')))
+        const deformConstants = { SCULPTED_CRASH_DEFORM: damaged ? 1 : 0 }
+        return reg(key, {
+          layout: colorLayout,
+          vertex: { module: colorModule, entryPoint: 'vs_sculpted', buffers: [VERTEX_LAYOUT], constants: deformConstants },
+          fragment: { module: colorModule, entryPoint, targets, ...(aux ? {} : { constants: deformConstants }) },
+          primitive: { cullMode: 'none' },
+          depthStencil: {
+            format: DEPTH,
+            depthWriteEnabled: !glass && !aux,
+            depthCompare: aux ? 'greater-equal' : 'greater',
+          },
+        })
+      }
+
+      const tasks: Promise<unknown>[] = []
+      if (!baseReady) {
+        // Settled opaque/glass Early-Z intact AND damaged pipelines (guaranteed zero discard, prewarmed together).
+        for (const damaged of [false, true]) {
+          tasks.push(
+            makeColor(false, false, false, damaged),
+            makeColor(false, true, false, damaged),
+            makeColor(true, false, false, damaged),
+            makeColor(true, true, false, damaged),
+            makeColor(false, false, false, damaged, true),
+          )
+        }
+      }
+      if (wantDither && (!ditherReady || warmedFormat !== format)) {
+        // Optional LOD cross-fade intact AND damaged pipelines (dedicated *_dither entry points).
+        for (const damaged of [false, true]) {
+          tasks.push(
+            makeColor(false, false, true, damaged),
+            makeColor(false, true, true, damaged),
+            makeColor(true, false, true, damaged),
+            makeColor(true, true, true, damaged),
+            makeColor(false, false, true, damaged, true),
+          )
+        }
+      }
+      if (warmShadows && shadowModule) {
+        tasks.push(
+          gpu.warmShadowPipelineFor('solid').then((standard) => {
+            const cascadeLayout = device.createPipelineLayout({
+              label: 'sculpted-car-cascade',
+              bindGroupLayouts: [standard.getBindGroupLayout(0), shadowModelLayout],
+            })
+            const makeShadow = (key: 'shadow' | 'shadowDamaged', damaged: boolean) =>
+              reg(key, {
+                layout: cascadeLayout,
+                vertex: {
+                  module: shadowModule,
+                  entryPoint: 'vs_sculpted_shadow',
+                  buffers: [SHADOW_VERTEX_LAYOUT],
+                  constants: { SCULPTED_CRASH_DEFORM: damaged ? 1 : 0 },
+                },
+                primitive: { cullMode: 'none' },
+                depthStencil: {
+                  format: 'depth32float',
+                  depthWriteEnabled: true,
+                  depthCompare: 'less',
+                  depthBias: 1,
+                  depthBiasSlopeScale: 1.5,
+                },
+              })
+            return Promise.all([makeShadow('shadow', false), makeShadow('shadowDamaged', true)])
+          }),
+        )
+      }
+
+      await Promise.all(tasks)
+      if (!state.unloaded) warmedFormat = format
+    })().finally(() => {
+      warmInFlight = null
+    })
+
+    return warmInFlight
+  }
+
+  return { pipes, warm }
+}
+
+export type CarPipelines = ReturnType<typeof createCarPipelines>['pipes']
