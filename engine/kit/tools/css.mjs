@@ -29,6 +29,7 @@ export const GAME_CSS_FILES = [
   'sheet.css',
   'skeleton.css',
   'table.css',
+  'toggle-group.css',
   'tooltip.css',
 ];
 

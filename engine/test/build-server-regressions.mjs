@@ -18,7 +18,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
-import { assembleGameCss } from '../kit/tools/css.mjs'
+import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.mjs'
 import { serve } from './kit.mjs'
 
@@ -364,6 +364,41 @@ test('assembleGameCss is much smaller than full voxelmorphism.css and keeps hard
   assert.ok(gameMin.includes('.vx-deck') && gameMin.includes('.vx-hw-key'), 'game CSS must keep hardware-v2 classes')
   assert.ok(gameMin.includes('@font-face'), 'game CSS must keep @font-face declarations')
   assert.ok(!gameMin.includes('.vx-calendar'), 'game CSS must omit unused SaaS calendar styles')
+  assert.match(
+    gameRaw,
+    /\.vx-toggle-group\s*>\s*label\s*>\s*input\s*\{[^}]*position:\s*absolute[^}]*opacity:\s*0/,
+    'game CSS must include toggle-group.css so native radio inputs stay hidden inside settings/menu banks',
+  )
+
+  // Every kit/css/<stem>.css whose primary .vx-<stem> (or .vx-<stem>-*) class is used by game UI must be in GAME_CSS_FILES.
+  const repoRoot = resolve(engineRoot, '..')
+  const gameSet = new Set(GAME_CSS_FILES)
+  const used = new Set()
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (ent.isDirectory()) {
+        if (!['node_modules', 'dist', 'test'].includes(ent.name)) walk(join(dir, ent.name))
+        continue
+      }
+      if (!/\.(ts|js|mjs|html|css)$/.test(ent.name)) continue
+      const txt = readFileSync(join(dir, ent.name), 'utf8')
+      for (const m of txt.matchAll(/\bvx-[a-z0-9_-]+\b/g)) used.add(m[0])
+    }
+  }
+  for (const dir of [join(engineRoot, 'page'), join(repoRoot, 'games', 'voxels-world')]) {
+    if (existsSync(dir)) walk(dir)
+  }
+  const missing = []
+  const cssDir = join(engineRoot, 'kit', 'css')
+  for (const file of readdirSync(cssDir).filter((n) => n.endsWith('.css')).sort()) {
+    if (gameSet.has(file)) continue
+    const stem = file.slice(0, -4)
+    const txt = readFileSync(join(cssDir, file), 'utf8')
+    const classes = [...new Set([...txt.matchAll(/\.vx-[a-z0-9_-]+/g)].map((m) => m[0].slice(1)))]
+    const hits = classes.filter((c) => used.has(c) && (c === `vx-${stem}` || c.startsWith(`vx-${stem}-`)))
+    if (hits.length) missing.push(`${file} (${hits.join(', ')})`)
+  }
+  assert.deepEqual(missing, [], `kit/css files used by game UI missing from GAME_CSS_FILES: ${missing.join('; ')}`)
 })
 
 // 10. #1494: serve.mjs streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
