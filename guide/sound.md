@@ -391,7 +391,7 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
   node engine/sound/packs/extract.mjs --verify-only
   ```
 
-Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.
+Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) for audio pipeline details.
 
 ## The opening mission's voices and score
 
@@ -448,7 +448,7 @@ flowchart LR
 - **The score** of a clip is 100 less the mean cost of its measures (a measure outside its range costs how far out it is, in range widths, up to one), less 25 for each hard fault: clipping, DC offset, or a world event buried under the music. Each fault is printed in words, such as "thin: no low end".
 - **The gate** ([test/judged.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/judged.mjs)) fails on any hard fault, on a measure newly outside its range, on a clip more than 1.5 below its accepted score, or on a mean more than half a point down. `--accept` writes the new scores to `baseline.json`; say in the pull request what moved.
 
-Commands, setup and every file are in the [ears README](https://github.com/voxelwright/voxelwright/blob/main/engine/ears/README.md). How the measures were proven, and what they cannot see, is in the [sound-judge skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/sound-judge/SKILL.md).
+Commands, setup and every file are in the [ears README](https://github.com/voxelwright/voxelwright/blob/main/engine/ears/README.md).
 
 ## Audio Workbench and MCP
 

@@ -1,6 +1,6 @@
 ---
 name: debugging
-description: How to find and remove a fault in Voxelwright's engine, and how to review code for whether its faults can be found. Covers reproducing and shrinking, bisecting history, inputs and subsystems, observing with the flight recorder, traces and replay, one hypothesis at a time, timing faults and heisenbugs, WebGPU errors and device loss, wasm panics and memory views, phone-only faults, multiplayer desync, root cause against symptom, turning every fault into a check that fails on the old output, and the ways agents debug badly. Load before chasing any bug, anomaly cluster or owner report in engine/, before writing a regression check, or before reviewing error handling, recovery paths, the recorder, replay, the studio tools or test harnesses.
+description: "Reproducing, bisecting, flight-recorder traces, WebGPU device loss, and regression checks. Load before chasing engine bugs or writing tests."
 ---
 
 # Debugging

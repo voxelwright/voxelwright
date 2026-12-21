@@ -87,8 +87,7 @@ December 20, 2026. Five cars followed, on exterior briefs that had grown with ev
 addition in the table above. The owner found their exteriors further from their
 references than Valor's, after more rounds of fixes. The exterior brief has gone back to
 the prompt he wrote for Valor. The camera, early-draft, mirror and rear lines are no
-longer in it, and hinges, names and checks moved to a fit-out session that starts once the
-shape is accepted. The workflow has [the comparison](../SKILL.md#the-shape-look).
+longer in it. See [SKILL.md](../SKILL.md) for the current barebones workflow.
 
 ## What the Marconi 3 handoff caught
 

@@ -1,6 +1,6 @@
 ---
 name: performance
-description: Making Voxelwright's engine fast on purpose, from measurement and frame budgets down to cache lines, Rust/Wasm codegen, V8/JavaScriptCore JIT and GC, the JS/Wasm boundary, Web Workers, CPU-side WebGPU uploads, and city-scale algorithms, with a concrete review rubric. Load before optimizing, writing or reviewing hot loops in engine/core or engine/page, changing worker messaging or GPU buffer uploads, or investigating frame time, stutter, memory footprint, or load time.
+description: "Frame budgets, Rust/Wasm codegen, JS/Wasm boundary, GPU uploads, city-scale loops, and 2048 MB iOS jetsam cap. Load before optimizing hot paths."
 ---
 
 # Performance

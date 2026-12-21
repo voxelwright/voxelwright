@@ -92,7 +92,7 @@ A typed wish that nothing kept answers may be drawn first. An image model draws 
 
 | Fact | Value |
 | --- | --- |
-| The drawer | fal.ai's `fal-ai/nano-banana-2` through its sync API, words only ([fal-model-api skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/fal-model-api/SKILL.md)) |
+| The drawer | fal.ai's `fal-ai/nano-banana-2` through its sync API, words only |
 | The key | `FAL_KEY`, else the macOS login Keychain's `village-fal`. Read for each call and sent only to fal. No key, nothing is drawn. |
 | What fal keeps | Asked to keep nothing (`X-Fal-Store-IO: 0`). The picture comes back in the answer. A picture is fetched only from fal's own store, with no redirect followed. |
 | What is drawn | Only words a person typed on the bar (`Ask.typed`). Not a rule's `world.make`, a picture, a link, a change, a thing for a hand or a space to fill. |

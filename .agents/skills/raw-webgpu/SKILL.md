@@ -1,6 +1,6 @@
 ---
 name: raw-webgpu
-description: "Verified facts, recipes and traps for raw WebGPU and WGSL in Voxelwright's engine pages (#140), with no scene library: opening a device, timing honestly on a busy or frame-capped device, WGSL and layout traps, serving TypeScript with Node's type stripper, driving Chrome and Safari. Load before changing engine/probe, engine/page or engine/blocks shaders or pipelines, or any timing claim."
+description: "Raw WebGPU & WGSL recipes, alignment traps, honest GPU timing, and Node TS serving. Load before editing shaders, pipelines, or timing claims."
 ---
 
 # Raw WebGPU in the engine's pages
@@ -18,7 +18,7 @@ specifications, and the probes in `engine/probe` and `engine/test`.
 - `maxTextureDimension2D` is 8192 on a device opened with no limits. A long list at 8 px a cube is taller (#430).
 - `timestamp-query` is optional: ask for it only when the adapter has it. Both browsers on
   the Mac offer it. Do not design round other optional features until a device's own report
-  lists them (`node test/read.mjs --all`).
+  lists them (check the device capability report).
 - Safari 27.2 on the Mac: 2 GB storage buffer bindings, 3D textures to 2048, storage buffers
   readable in fragment shaders. Not yet read from an iPhone.
 - Compile errors: `await module.getCompilationInfo()` and throw the messages (`shader()`).

@@ -1,6 +1,6 @@
 ---
 name: code-craft
-description: How to write Rust and TypeScript in Voxelwright so that mistakes cannot hide, beyond speed. Rust - ownership, panics (a panic in our wasm kills the instance), types that rule out illegal states, `as` casts and overflow, `unsafe` at the wasm edge, modules, tests and property tests, Clippy. TypeScript - strict flags, discriminated unions and exhaustive checks, structural-typing traps, `any` and casts, async errors and unhandled rejections, Node's type stripping, module boundaries. Both - one owner per rule, honest state names, failures that never turn into successes. Load before writing or reviewing code in engine/core, engine/page, engine/*.mjs or engine/rules, before adding a wasm export or a worker message, or before a sweep review of language craft.
+description: "Rust/Wasm panic-free types and strict TypeScript craft in Voxelwright. Load before writing or reviewing engine/core, engine/page, or rules."
 ---
 
 # Code craft in Rust and TypeScript

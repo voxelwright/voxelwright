@@ -1,6 +1,6 @@
 ---
 name: game-design
-description: What to build in Voxelwright and why, for one systemic, multiplayer world made by talking, where people's own agents live as characters. Covers systemic design (properties and verbs every system reads, not special cases), verbs and core loops, game feel and juice in our units and frame rates, pacing, goals, progression and economies, social and multiplayer play and griefing, and creation design (making by talking, the shelf, rules written by models, the guide as the API, agents as characters). Load before deciding what a mode, a tool, a verb, a rule want, a creation flow or a director should be, or before reviewing a design in engine/rules, engine/make (rules.mjs, director.mjs, maker.mjs), engine/world.mjs, engine/page (tools, wand, spells, hands, stunts, delivery) or engine/core/src/kinds.rs. For how one mechanic is specified, tuned and tested, load game-mechanics.
+description: "Systemic world design, verbs, loops, pacing, multiplayer social play, and creation by talking. Load before designing modes, tools, or rules."
 ---
 
 # Game design

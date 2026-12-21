@@ -1,6 +1,6 @@
 ---
 name: character-animation
-description: "Autonomous skeletal animation pipeline for Voxelwright characters: real-clip-only rule (never hand-code full-body procedural poses), single donor rig (style-c.chr) + runtime retargeting (character-borrow.ts), Tier 1 Mixamo mocap & Tier 2 local or Colab HY-Motion 1.0 sourcing, Just Add Z motion_check fitting, and character-pack.mjs packing. Load before changing engine/page/character-*.ts, engine/sf/character-*.mjs, tools/animation-colab/, or adding/modifying character clips."
+description: "Real-clip-only character animation, style-c.chr donor rig, retargeting, and packing. Load before editing character clips or character-*.ts."
 ---
 
 # Character animation pipeline

@@ -114,7 +114,7 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 - A part the site needs and the kit lacks goes into the kit, not into `static/site.css`.
 - There is no `/voxelmorphism/` page: the kit's showcase desk left the site (hardware customization is the game studio's). `npm --prefix services/site run check` fails if the build writes the route, its twin, its files or its share card, or links to it.
 
-The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
+The design rules live in `services/site/static/site.css` and [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md).
 
 ## The realm's first view at /
 

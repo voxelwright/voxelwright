@@ -1,6 +1,6 @@
 ---
 name: game-mechanics
-description: How one mechanic is specified, tuned and tested in Voxelwright (verbs, states, interruption paths, who is authoritative; the matrix of how systems meet, by the material table; edge cases between systems, sampled detection, event order, state that outlives its owner; numbers with units and reasons; strength and flow knobs; telling a broken mechanic from a badly tuned one; which checks cover which mechanic), with our facts and a review rubric. Load before writing, tuning or reviewing gameplay code in engine/rules/ (blows, things, hands, holding, built, bodies, sight), the wants in engine/world.mjs, engine/plugins/*/world.mjs, or the page's gameplay files (engine/page/stunts.ts, delivery*.ts, combat-tools.ts, sports-court.ts, spells.ts, wand.ts, cleave.ts, build-tools.ts, eggs*.ts, and their wiring in main.ts and link.ts).
+description: "Mechanic state machines, interruptions, material interactions, and tuning. Load before editing engine/rules/, stunts, combat, or tools."
 ---
 
 # Game mechanics

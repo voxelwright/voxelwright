@@ -1,6 +1,6 @@
 ---
 name: developer-experience
-description: "The loop whoever builds Voxelwright lives in, agents first: setup, which check command covers what, how long checks take, flaky checks and what they cost, error messages that say what to do next, gates that read what their consumer reads, docs that stay true (bindings, stamps, the coverage gate), and the APIs creators and models write against (rules, plugins, the kit). Load before changing scripts/, a check runner (scripts/check.mjs, engine/test/all.mjs, engine/test/changed.mjs), a check's list or skip reasons, an error message, a README or guide command, the game MCP server, or the rules, plugin or kit API."
+description: "Check runners (scripts/check.mjs, engine/test/all.mjs), error messages, and doc gates. Load before editing check runners or developer CLIs."
 ---
 
 # Developer experience

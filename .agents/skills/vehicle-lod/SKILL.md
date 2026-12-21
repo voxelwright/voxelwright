@@ -1,6 +1,6 @@
 ---
 name: vehicle-lod
-description: Prepare five levels of detail from a checked vehicle sculpt. Use for VLOD1 packing, streaming, transitions, glass and rig checks, and in-game fleet comparisons before sign-off.
+description: "Prepare 5-tier VLOD1 packages from an approved car master: L0-L4 budgets, glass/window protection, streaming, and fleet verification."
 ---
 
 # Prepare a sculpted vehicle for play
@@ -184,15 +184,3 @@ rainy night. The paired fleet cost averaged 0.401 ms. With 54 cars the
 five levels used 7.32 ms versus 7.78 ms for fixed L1 and 9.84 ms for fixed L0.
 These measurements describe one setup. Repeat them on the new car.
 
-On the build host, the original private study has the following scripts. Keep
-the study read-only. Copy reduction and packing scripts from it, never its
-engine copy, and adapt vehicle data to the shared loader.
-
-```text
-~/.cache/vw-astra-blender-valor-runtime/game/lod-experiment/tools/
-  build-lods.py       geometry and glass checks
-  pack-vlod.mjs       packing
-  test-lod.mjs        controller
-  test-decode.mjs     decoding
-  bench-fleet50.mjs   timings
-```

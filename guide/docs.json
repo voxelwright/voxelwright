@@ -27,7 +27,7 @@
         "pages": ["voxels-world", "gameplay", "city-pipeline", "sf-release", "making", "living", "macro-routing", "racing"]
       },
       { "group": "Services", "pages": ["multiplayer", "master", "hosting", "deploy", "site"] },
-      { "group": "Contributing", "pages": ["documentation", "checks", "check-cli"] },
+      { "group": "Contributing", "pages": ["documentation", "checks", "check-cli", "backups"] },
       { "group": "History", "pages": ["village"] }
     ]
   }

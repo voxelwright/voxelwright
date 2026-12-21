@@ -1,6 +1,6 @@
 ---
 name: dev-blog
-description: "Prepare dev blog material, find historical before/after shots and clips, capture fresh visual evidence for recent changes, and scaffold post drafts with outlines (never writing the post prose) using the private backup's `dev-blog/` folder, `scripts/devblog-media.mjs` and the nightly capture backup `scripts/devblog-harvest.mjs`. Load when the owner asks to make a post about today's updates, find material for a blog post, capture before/after shots or clips for writing, organize dev blog media, before deleting worktrees or cache folders that may hold captures, or when changing `scripts/devblog-*.mjs` or `services/site/posts/`."
+description: "Curate dev-blog media from Google Drive (dev-blog/) and scaffold post drafts via scripts/devblog-*.mjs. Never write post prose."
 ---
 
 # Dev blog media & post preparation

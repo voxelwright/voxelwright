@@ -1,6 +1,6 @@
 ---
 name: shader-language
-description: "Voxelwright's bespoke textual shader language and deterministic WGSL compiler in engine/shader/ (#1527): semantic types (color vs vec3, unit 0..1), bounded params, guarded layers, single-exit WGSL codegen, host struct packing, regression corpus, and offscreen WebGPU parity/timing. Load before editing engine/shader/, authoring .vxshader examples, adding shader language diagnostics, or running shader-gpu-parity."
+description: "Bespoke .vxshader language, deterministic WGSL compiler, host struct packing, and GPU parity. Load before editing engine/shader/ or .vxshader."
 ---
 
 # Voxelwright shader language

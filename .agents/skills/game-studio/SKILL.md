@@ -1,6 +1,6 @@
 ---
 name: game-studio
-description: How Voxelwright agents and developers use the native in-game T3 Studio IDE and `voxelwright-game` Game-Use MCP server (#98) during local development to inspect, drive, reproduce, and verify the WebGPU engine. Load before opening ad-hoc browser scripts for engine QA, adding a StudioExtension, or debugging local gameplay/rendering bugs.
+description: "In-game T3 Studio IDE and voxelwright-game MCP tools for local engine QA. Load before opening ad-hoc browser scripts or debugging rendering."
 ---
 
 # Voxelwright Studio & Game-Use MCP

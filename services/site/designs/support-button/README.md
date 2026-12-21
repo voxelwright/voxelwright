@@ -62,7 +62,7 @@ than 520 px it sits one row lower, because the top right usually holds the page'
 - **Sound.** No audio context exists until the visitor presses the button itself. The sound switch's choice is
   remembered.
 - **Cost.** No frame loop and no audio while nobody is near it. Everything animates `transform` and `opacity`, and a
-  hidden tab stops it all. The motion rules are the [site-craft skill](../../../../.agents/skills/site-craft/SKILL.md)'s.
+  hidden tab stops it all.
 
 ## Check
 

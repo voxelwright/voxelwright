@@ -1,6 +1,6 @@
 ---
 name: rigid-bodies
-description: How loose things move, touch and come apart in Voxelwright's own engine (body state and inertia, quaternion steps, damping, sleeping; voxel contacts, manifolds, tunnelling; sequential impulses, warm starting, restitution, friction, position correction, mass ratios, joints; voxel carving, fracture, structural support, debris budgets and keeping clients consistent), with the root mistakes that grow into chains of bugs and a review rubric. Load before writing, tuning or reviewing engine/core/src/bodies.rs and its bodies/ modules, solver.rs, joints.rs, broadphase.rs, support/mod.rs, ragdoll.rs, or the page's rubble, cleave and crash-opening code.
+description: "Rigid bodies, voxel contacts, sequential impulses, joints, fracture, structural support, and debris. Load before editing core/src/bodies/ or solver."
 ---
 
 # Rigid bodies, contacts and destruction

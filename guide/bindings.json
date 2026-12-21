@@ -1,14 +1,11 @@
 {
-  ".agents/skills/adversarial-review/SKILL.md": {
-    "AGENTS.md": "lines:^- Reviews are a tool"
-  },
   ".agents/skills/agentic-development/SKILL.md": {
     ".claude/hooks/dispatch-log.mjs": "lines:^function effortOf|/effort/i",
     ".claude/settings.json": [
       "hooks.PostToolUse"
     ],
     "scripts/skills.mjs": "lines:^function parseFrontmatter",
-    "AGENTS.md": "lines:^- Choose each agent's model|^- Reviews are a tool|^- Name states and metrics honestly"
+    "AGENTS.md": "lines:^## (Delivery|Quality|Pointers)"
   },
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
@@ -20,15 +17,6 @@
     ".agents/skills/blender-troubleshooting/references/surface.md": "lines:^# ",
     ".agents/skills/blender-troubleshooting/references/winding.md": "lines:^# ",
     ".agents/skills/blender-troubleshooting/references/visibility.md": "lines:^# "
-  },
-  ".agents/skills/brotli-decoder/SKILL.md": {
-    "engine/core/brotli/Cargo.toml": "lines:brotli-decompressor|^opt-level|^lto|^panic",
-    "engine/core/brotli/src/far.rs": "lines:pub extern \"C\" fn",
-    "engine/core/brotli/src/lib.rs": "lines:pub const MOST|pub extern \"C\" fn",
-    "engine/page/brotli.ts": "lines:export (const|function|async function)",
-    "engine/page/stored.ts": "lines:GIVE_UP|WIRE_HEADER|let decoder|NOT_BROTLI|EVICT_RELEASE_ASSET",
-    "engine/sf/bundle.mjs": "lines:brotli",
-    "engine/core/build.mjs": "lines:brotli"
   },
   ".agents/skills/cell-engine/SKILL.md": {
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
@@ -43,12 +31,6 @@
     "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
     "engine/sf/character-graft.mjs": "lines:^export (async )?function|--clip|--into",
     "tools/animation-colab/generate_motion.mjs": "options"
-  },
-  ".agents/skills/claude-agent-sdk/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/claude-code-headless/SKILL.md": {
-    "engine/make/model.mjs": "lines:^const args =|^if .*args.push"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
@@ -83,28 +65,6 @@
     ".github/workflows/check.yml": "lines:^- run: ",
     "engine/world.mjs": "lines:^const wrong = ",
     "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)"
-  },
-  ".agents/skills/documentation-maintenance/SKILL.md": {
-    "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
-    "scripts/json-merge.mjs": "lines:^export const DRIVER"
-  },
-  ".agents/skills/engine-sim/SKILL.md": {
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const (FOLD_SECONDS|DRIFT_MAX|SEED_TRIES|HOLD)|^export function targetDb|-b:a|measured.rpm / q.rpm",
-    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline|^//       \\[--|constexpr double (DRIVELINE_HZ|GOVERNOR_GAIN)",
-    "tools/engine-sim/include/combustion_chamber.h": "lines:static constexpr double (SPEED_SIGMA|KERNEL_DELAY|PARTIAL|MISFIRE|EFFICIENCY_SHARE|JET_)",
-    "tools/engine-sim/include/synthesizer.h": "lines:static constexpr float FlowNoise",
-    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
-    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle",
-    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|Math.min\\(1.6|last.load - 0.12",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
-  },
-  ".agents/skills/facade-evidence/SKILL.md": {
-    "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument",
-    "engine/bay/recon/detect.py": "lines:^(BOXES|PIXELS) ="
-  },
-  ".agents/skills/fal-model-api/SKILL.md": {
-    "engine/make/drawn.mjs": "lines:^export const ENDPOINT|^export async function falDrawer"
   },
   ".agents/skills/game-design/SKILL.md": {
     "engine/rules/hands.mjs": "lines:Nothing here knows what an action is for",
@@ -163,38 +123,14 @@
     "engine/page/maker.ts": "lines:^const UNDO =",
     "engine/page/index.html": "lines:^<meta name=\"viewport\""
   },
-  ".agents/skills/google-ai-audio/SKILL.md": {
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
-    "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (resolveApiKey|extractAudioFromInteraction|generateLyriaClip|importLocalAudio|generateCatalog)",
-    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (SAMPLE_RATE|MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
-    "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
-  },
-  ".agents/skills/jolt-physics/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/juice/SKILL.md": {
-    "AGENTS.md": "lines:^Before building or changing UI"
-  },
   ".agents/skills/lead-orchestration/SKILL.md": {
-    "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
+    "AGENTS.md": "lines:^## (Delivery|Pointers)"
   },
   ".agents/skills/lobby-transport/SKILL.md": {
     "engine/package.json": [
       "dependencies.node-datachannel"
     ],
     "engine/door.mjs": "lines:^//"
-  },
-  ".agents/skills/master-server/SKILL.md": {
-    "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
-    "services/master/Cargo.toml": "lines:^(edition|axum|tokio|hyper|hyper-util|tower|tower-http|http-body-util|serde|serde_json|clap) ="
-  },
-  ".agents/skills/mintlify-docs/SKILL.md": {
-    "guide/docs.json": [
-      "name",
-      "navigation.groups"
-    ],
-    "scripts/mint.mjs": "lines:^const MINT|mint validate",
-    "scripts/doc-site.mjs": "lines:errors.push\\(`"
   },
   ".agents/skills/npc-ai/SKILL.md": {
     "engine/core/src/nav/heightfield.rs": "lines:^pub const (TILE_CELLS|NAV_STEP|AGENT_TALL|STEP_MAX|VAULT_MAX|DROP_MAX|CLIMB_MAX):",
@@ -233,13 +169,6 @@
     "engine/test/bench.mjs": "lines:^const SLOWER =",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
     "engine/serve.mjs": "lines:^const HEADERS ="
-  },
-  ".agents/skills/quickjs-sandbox/SKILL.md": {
-    "engine/package.json": [
-      "dependencies.@jitl/quickjs-wasmfile-release-sync",
-      "dependencies.quickjs-emscripten-core"
-    ],
-    "engine/rules/box.mjs": "lines:^const |^export "
   },
   ".agents/skills/raw-webgpu/SKILL.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
@@ -296,21 +225,6 @@
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic|^\\[.*dependencies",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|^const built =|out = join"
   },
-  ".agents/skills/sandbox-runtime/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/sdf-sculpting/SKILL.md": {
-    "engine/page/sdf-sculpt.ts": "lines:^export "
-  },
-  ".agents/skills/seat-transport/SKILL.md": {
-    "engine/package.json": [
-      "dependencies.node-datachannel",
-      "devDependencies.playwright"
-    ]
-  },
-  ".agents/skills/sf-sky/SKILL.md": {
-    "games/voxels-world/places/sf/almanac.ts": "lines:^export const SF|^export function (weatherOf|heavens)"
-  },
   ".agents/skills/shader-language/SKILL.md": {
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
     "engine/page/workbench-shader.ts": "file",
@@ -361,28 +275,6 @@
       "arrive.at"
     ]
   },
-  ".agents/skills/site-craft/SKILL.md": {
-    "services/site/static/site.js": "lines:site-craft|use\\("
-  },
-  ".agents/skills/sound-judge/SKILL.md": {
-    "engine/test/judged.mjs": "lines:^const hard|^const was|^const fresh"
-  },
-  ".agents/skills/streaming-music/SKILL.md": {
-    "engine/page/sound/radio-providers.ts": "lines:^export (const|function|interface) (CURATED_PLAYLISTS|ENABLED_STREAMING_PROVIDERS|SPOTIFY_SCOPES|createYouTubeProvider|createSpotifyProvider|createAppleMusicProvider|MusicProvider)"
-  },
-  ".agents/skills/surface-screenshots/SKILL.md": {
-    ".agents/skills/surface-screenshots/scripts/capture-pack.mjs": "file"
-  },
-  ".agents/skills/technology-grounding/SKILL.md": {
-    "AGENTS.md": "lines:^- When work enters|^Adding a vendor"
-  },
-  ".agents/skills/tsl-stylised-post/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/ui-craft/SKILL.md": {
-    "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
-    "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
-  },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
     "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (SAG|DAMP|ROAD|STOP|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|pub fn (step|rides)\\(",
@@ -408,9 +300,6 @@
     "engine/sf/vlod-read.mjs": "lines:^export (const|function) ",
     "engine/sf/factory-car.mjs": "lines:^export function (addFactoryCar|addSculptedCar|resolveSculptedPackage|sculptedAssets)"
   },
-  ".agents/skills/village-home-stack/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
   ".agents/skills/visual-effects/SKILL.md": {
     "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
     "engine/page/puffs.ts": "lines:^const (MOST|GRID_PUFFS_MAX) =|if \\(h < 0\\.16\\) continue",
@@ -419,16 +308,6 @@
     "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
     "engine/page/march-trace/gbuffer.ts": "lines:if \\(finalD > staticD",
     "games/voxels-world/places/sf/main/frame-overlays.ts": "lines:^export const OVERLAY_STAGES = "
-  },
-  ".agents/skills/voxel-world/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/web-audio-voice/SKILL.md": {
-    "guide/village.md": "lines:^## "
-  },
-  ".agents/skills/webkit-footprint/SKILL.md": {
-    "engine/test/webkit/host.swift": "file",
-    "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
   },
   "AGENTS.md": {
     "package.json": [
@@ -1470,7 +1349,7 @@
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
-    "engine/page/realm-ui/controls.ts": "lines:Your AI…"
+    "engine/page/realm-ui/controls.ts": "lines:Your AI\u2026"
   },
   "guide/racing.md": {
     "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
@@ -1614,7 +1493,7 @@
     "services/deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
-    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|buildSculptedStageCore|setHuskDisplay|setSculptedDisplay"
   },
   "guide/village.md": {
@@ -1731,13 +1610,17 @@
     "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/sculpted-cars/README.md": {
-    "engine/factory/sculpt/render-prompts.mjs": "lines:DEFAULT_SHARED_DIR|formatSharedHelpersBlock",
+    "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir",
     "engine/factory/sculpt/drive-sync.mjs": "lines:remoteCarPath|WORKABLE_MASTER_FILES"
   },
   "tools/sculpted-cars/shared/README.md": {
-    "engine/factory/sculpt/render-prompts.mjs": "lines:DEFAULT_SHARED_DIR|formatSharedHelpersBlock"
+    "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir"
   },
   ".agents/skills/dev-blog/SKILL.md": {
     "scripts/devblog-media.mjs": "lines:^export const (REMOTE|CACHE_DIR|TOPICS|EXCLUDE_DIRS)|^export function (makeSideBySide|convertWebmToMp4|buildCatalog|isExcluded)"
+  },
+  "guide/backups.md": {
+    "engine/factory/sculpt/drive-sync.mjs": "lines:remoteCarPath|WORKABLE_MASTER_FILES",
+    "scripts/devblog-harvest.mjs": "lines:dev-blog/inbox"
   }
 }

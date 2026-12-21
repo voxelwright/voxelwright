@@ -1,6 +1,6 @@
 ---
 name: game-ux
-description: The player's UI and UX in Voxelwright beyond where controls sit over play - the first minutes, keyboard, touch and gamepad and switching between them, bindings, remapping and input glyphs, menus and focus, feedback, errors and recovery, waiting, legibility over a moving 3D picture, text size, contrast, colour vision, motion comfort, captions, and creation by talking as the player meets it - with the bug chains each rule prevents and a review rubric. Load before changing or reviewing anything the player sees or touches in engine/page (menus, panels, dialogs, prompts, the Make bar, the phone, the radio, the map, loading and failure cards, input.ts, gamepad.ts, keys.ts) or the kit's controls as players meet them.
+description: "Player UI/UX: onboarding, keyboard/touch/gamepad switching, menus, contrast, and Make bar. Load before changing player-facing panels or inputs."
 ---
 
 # Game UX and UI

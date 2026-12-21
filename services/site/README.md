@@ -84,7 +84,7 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 
 ## Rules
 
-- **The plain page is canonical.** Every page reads without script and without WebGPU, and every sign in 3D mirrors a real link. The design rules are in the [site-craft skill](../../.agents/skills/site-craft/SKILL.md).
+- **The plain page is canonical.** Every page reads without script and without WebGPU, and every sign in 3D mirrors a real link.
 - **A part the site needs and the kit lacks goes into the kit** (`engine/kit`), not into `static/site.css`. [notes/voxelmorphism-dogfood.md](notes/voxelmorphism-dogfood.md) lists what building the site found.
 - **No visitor spends the owner's model tokens.** Nothing on the site calls a model for a visitor. Model use at build time or by the owner is fine.
 - **Easter eggs are homages made from our own art and sound,** with short quoted lines at most. The two music videos are the exception: they come only from the private media in `VOXELWRIGHT_EGG_MEDIA` and are never in the repository.

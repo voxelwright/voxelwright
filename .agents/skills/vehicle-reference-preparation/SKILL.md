@@ -1,6 +1,6 @@
 ---
 name: vehicle-reference-preparation
-description: Prepare private reference packs before a vehicle sculpt. Use for measurements, source clearance, choosing the fewest useful image studies, reviewing takes and handing approved views and branding to an artist. Skip for sculpting and mesh packing.
+description: "Prepare cleared vehicle reference packs and official published dimensions (refs.mjs). Skip for Blender sculpting and mesh packing."
 ---
 
 # Prepare a vehicle reference pack

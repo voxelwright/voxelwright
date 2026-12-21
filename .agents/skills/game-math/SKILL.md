@@ -1,6 +1,6 @@
 ---
 name: game-math
-description: The math of Voxelwright's engine beyond numerics - our coordinate frame, handedness and angle conventions, linear algebra for games, transforms and quaternions (layout, composition order, interpolation, traps), geometry and intersection (rays, boxes, voxel grid traversal, closest points), curves and splines, interpolation and easing, noise and randomness for procedural generation, and sampling and filtering basics. Load before writing or reviewing code that turns, aims, moves along a path, casts a ray, walks a grid, converts between frames or units, eases, or makes noise or random numbers, in engine/core or engine/page.
+description: "Coordinate frame, handedness, quaternions, ray/voxel traversal, curves, and noise. Load before writing turns, aiming, rays, or transforms."
 ---
 
 # Game math

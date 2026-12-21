@@ -1,6 +1,6 @@
 ---
 name: lead-orchestration
-description: How Voxelwright's lead (orchestrator) agent runs many builder agents at once - taking stock, splitting work, writing briefs, landing, looking at output, and keeping the machine healthy. Use when you coordinate other agents, sweep finished threads, land lane work, or plan parallel work.
+description: "Lead only: coordinating parallel agents, model routing, wave units, review shapes, and landing work. Skip for single-slice builders or artists."
 ---
 
 # Lead orchestration
@@ -52,18 +52,9 @@ and when to break them, is in `agentic-development`.
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll
   it.
-- **`run-agent` is paused** (owner, December 9, 2026): the launcher does not
-  work. Until the owner says it is fixed, start each issue by launching its
-  thread yourself (`t3_thread_launch`, worktree off `origin/main`) and skip
-  the labels in the next bullet.
-- **GitHub milestone triggers (for multi-phase plans):** When a plan already has
-  phases/waves and the owner approves starting phase 1, set up GitHub Milestones
-  for all phases (`next-wave: <Next Milestone Title>` in the description for
-  auto-chained engineering phases; omit it for human gates), create all phase
-  issues (with optional `Model:`/`Effort:` lines at the top of the body), label
-  phase 1 issues `run-agent` and later phase issues `queued`, and settle the
-  planning thread. Ensure every PR includes `Closes #<issue>` so closing the
-  last issue in a milestone triggers `.github/workflows/wave-trigger.yml`.
+- **`run-agent` is paused** (owner, December 9, 2026): do not add `run-agent` or `queued` labels; launch threads directly (`delegate_task` or `t3_thread_launch` off `origin/main`).
+- **Dispatch log:** record dispatches in `~/.village/dispatch-log.jsonl` (Claude Code hooks log automatically via `.claude/hooks/dispatch-log.mjs`).
+- **Review shapes:** reviews are a tool, not a gate. Skip review on small test-covered fixes; run one cross-provider review on non-trivial systems/rendering/math PRs (never auto-loop a second round unless rejecting a blocker or changing ABI/architecture); run an adversarial reviewer+critic pass only on high-risk un-testable changes, shared formats, or user-data handling.
 - Split work by file, not by topic. Agents that run at once get separate files,
   and each brief says which files are off limits and who owns them. Five agents
   ran together without merge conflicts this way. Two agents that both edit
@@ -100,7 +91,7 @@ and when to break them, is in `agentic-development`.
 - A brief is the agent's only context. It contains:
   - the repo, the worktree path and the branch;
   - the current state, with numbers;
-  - for a builder, the skills for its area, from `node scripts/skills.mjs for <path>...`. A sweep reviewer
+  - for a builder, at most 2 relevant skills named explicitly (0 is fine). A sweep reviewer
     gets none and is told not to load any; the judge gets the area's facts (#304);
   - a numbered list of tasks;
   - what proves the work, as commands. Iterate with `--changed` checks, and
