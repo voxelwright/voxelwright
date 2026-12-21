@@ -1132,11 +1132,11 @@ def main():
 
     edges = load_all_edges(args.graphs)
     if not any(e["bridge"] != "no" for e in edges):
-        alt = os.path.expanduser("~/.village/engine/bay/450-city-paint/graph")
-        if alt != args.graphs and os.path.isdir(alt):
-            print(f"No bridge tags in {args.graphs}; switching to tagged street graphs at {alt}")
-            args.graphs = alt
-            edges = load_all_edges(args.graphs)
+        raise SystemExit(
+            f"bridges_survey: no bridge tags in {args.graphs} (the packs/graph and cloud-backup copies are untagged). "
+            "Pass --graphs <release>/graph from a city build (node engine/sf/build.mjs --fast writes one under "
+            "dist-sf/sf/releases/<id>/graph), or re-read the committed survey's heights with --reheight."
+        )
     print(f"Loaded {len(edges)} unique undirected road edges from {args.graphs}")
 
     # Build node adjacency across ALL roads (for grounded approach extension & shared-node locking)
