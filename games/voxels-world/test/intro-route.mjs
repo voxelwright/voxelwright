@@ -276,6 +276,7 @@ if (existsSync(wasm)) {
     // under and then 0.75 m over it (5,176 to 5,330 m), the median open onto the eastbound road 0.5 to 1.0 m below
     // (5,309 to 5,430 m), and the ramp to 101 with its branch 0.4 m under it (5,544 to 5,596 m) and 101 South 0.6 m
     // under its open right side (5,875 to 5,905 m).
+    // The survey's deck height rule (#2265) levelled two more: 7,956 to 7,982 m (0.4 m) and 11,550 to 11,610 m (0.7 m).
     // What is left is listed by way and side, so a fix takes its line out and a new one fails here.
     const STILL_OPEN = [
       '661905445 side 2', // 3,238 to 3,256 m, 7 m left: an off-ramp 1.0 m under the deck beside it
@@ -283,13 +284,11 @@ if (existsSync(wasm)) {
       '123741465 side 2', '617730081 side 2', // 5,312 to 5,430 m: the eastbound road's own side of the median (I-80 West's is shut)
       '27167756 side 2', // 5,590 m: the ramp's right-hand branch, past where it leaves
       '765856920 side 2', '26944068 side 2', '1464489028 side 2', '256787734 side 2', // 5,866 to 5,930 m: 101 South's own side (the ramp's is shut)
-      '27183366 side 2', // 7,956 to 7,982 m, 10 m left, 0.4 m
       '28326948 side 2', // 9,144 to 9,200 m: the other carriageway's deck laid 10 m into this one, up to 0.9 m off
       '48037053 side 2', '48037054 side 2', '397577935 side 2', // 9,338 to 9,622 m, 8 m left, up to 1.2 m
       '596914982 side 2', '681479541 side 2', // 10,000 m: Silver Avenue's bridge
       '48582245 side 2', // 10,542 m, 0.4 m
       '48191416 side 1', '48191416 side 2', // 11,036 to 11,084 m: the off-ramp at Paul Avenue, 0.5 m
-      '48101183 side 2', // 11,550 to 11,610 m, 8 m left, 0.7 m
     ]
     const line = Array.from({ length: Math.floor(route.metres / 2) + 1 }, (_, i) => along(route, i * 2))
     const by = new Map()
