@@ -158,7 +158,7 @@ const host: PodiumHost = {
     loader.className = 'failed'
     document.body.append(loader)
     message.textContent = /webgpu/i.test(String(error)) ? 'Open the podium in a browser with WebGPU.' : 'The podium could not finish drawing the car.'
-    loader.querySelector('a')!.hidden = false
+    loader.querySelector<HTMLAnchorElement>('a[data-reload]')!.hidden = false
   },
   attachCamera(...args) { camera = podiumCamera(...args) },
   workbench: () => import('./workbench.ts'),

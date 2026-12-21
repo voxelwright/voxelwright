@@ -7,6 +7,9 @@
   #podium-load i { display: block; position: relative; justify-self: center; width: min(220px, 66vw); height: 2px; overflow: hidden; background: #22262e; }
   #podium-load i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ff4f24, #ff7a55, transparent); animation: podium-sweep 1.6s ease-in-out infinite; }
   #podium-load a { color: inherit; }
+  #podium-load .podium-load-back { position: fixed; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); padding: 10px 14px; border-radius: 8px; background: #1a1e25; color: #e8ecf1; font: 500 14px/1 system-ui, sans-serif; text-decoration: none; }
+  #podium-load .podium-load-back:hover { background: #242933; }
+  #podium-load .podium-load-back:focus-visible { outline: 2px solid #f4f7fa; outline-offset: 2px; }
   #podium-load.failed i { display: none; }
   @keyframes podium-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
   @media (prefers-reduced-motion: reduce) { #podium-load { transition: none; } #podium-load i::after { animation: none; } }
@@ -17,5 +20,6 @@
   <strong>Car Podium</strong>
   <p>Opening the studio…</p>
   <i aria-hidden="true"></i>
-  <a hidden href="">Reload the podium</a>
+  <a hidden href="" data-reload>Reload the podium</a>
+  <a class="podium-load-back" href="/studio/" aria-label="Back to the Studio">‹ Studio</a>
 </section>
