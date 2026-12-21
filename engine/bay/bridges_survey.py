@@ -267,6 +267,118 @@ class RasterSampler:
         return float(np.median(vals)) / 1000.0 - SEA, False, m_ratio
 
 
+# ── Deck height rule (#2265) ──
+# A deck's height comes from the lidar's hard-surface top. On its own line that top can be a vehicle: a truck caught
+# in the scan reads about 4 m over the road for as long as it is, and the profile climbs to meet it. The road around
+# the vehicle is still in the scan, so the height is read across the deck as well as on its line, and the tops that
+# stand more than VEHICLE_OVER_M over (or under) the middle of them are dropped before the median is taken.
+VEHICLE_OVER_M = 1.5
+ACROSS_STEP_M = 1.25
+ACROSS_INSET_M = 0.5
+ACROSS_MAX_M = 8.0
+
+
+def across_offsets(hl, hr, step=ACROSS_STEP_M, inset=ACROSS_INSET_M, cap=ACROSS_MAX_M):
+    """Signed transverse offsets (m, + to the left) every `step` inside a deck of half-widths hl/hr, inset from its edges."""
+    out = []
+    for side, half in ((1.0, hl), (-1.0, hr)):
+        lim = min(cap, max(0.0, half - inset))
+        k = 1
+        while k * step <= lim + 1e-6:
+            out.append(side * k * step)
+            k += 1
+    return out
+
+
+def robust_deck_top(lane_top, across_tops, over=VEHICLE_OVER_M):
+    """The road surface (m) from the top on the deck's line and the tops across it: the median of those within `over` of
+    their middle, so a vehicle on (or a gap beside) the line does not set the height. None when nothing was read."""
+    vals = [t for t in [lane_top, *across_tops] if t is not None]
+    if not vals:
+        return None
+    med = float(np.median(vals))
+    keep = [t for t in vals if abs(t - med) <= over]
+    return float(np.median(keep))
+
+
+def hard_top(sampler, xm, zm):
+    """(dem, hard-surface top or None) at a point, filtered the way the survey filters its deck samples."""
+    samp = sampler.sample(xm, zm, win=2)
+    if samp is None:
+        return None, None
+    g, tv, mr, in_bldg = samp
+    return g, (tv if (tv is not None and not in_bldg and mr < 0.30) else None)
+
+
+def sample_deck_top(sampler, xm, zm, tx, tz, hl, hr):
+    """(dem, lane-line top, across tops) at a deck point with unit tangent (tx, tz); the left normal is (-tz, tx)."""
+    lnx, lnz = -tz, tx
+    g, lane = hard_top(sampler, xm, zm)
+    across = []
+    for o in across_offsets(hl, hr):
+        across.append(hard_top(sampler, xm + lnx * o, zm + lnz * o)[1])
+    return g, lane, across
+
+
+def despike_profile(s, tops, max_dev=0.5, window=25.0):
+    """Along-track: a vertex whose robust top stands more than `max_dev` off the line through its neighbours within
+    `window` m (a wide load, a gantry, a gap the across read could not reject) takes that line's height instead. The
+    worst vertex goes first and the lines are refitted after each, so one spike does not drag its neighbours."""
+    out = list(tops)
+    n = len(s)
+
+    def fit_at(i):
+        nb = [(s[j], out[j]) for j in range(n) if j != i and out[j] is not None and abs(s[j] - s[i]) <= window]
+        if len(nb) < 2 or not (min(p[0] for p in nb) < s[i] < max(p[0] for p in nb)):
+            return None
+        a, b = np.polyfit([p[0] for p in nb], [p[1] for p in nb], 1)
+        return float(a * s[i] + b)
+
+    for _ in range(n):
+        worst = None
+        for i in range(n):
+            if out[i] is None:
+                continue
+            f = fit_at(i)
+            if f is not None and abs(out[i] - f) > max_dev and (worst is None or abs(out[i] - f) > worst[0]):
+                worst = (abs(out[i] - f), i, f)
+        if worst is None:
+            break
+        out[worst[1]] = worst[2]
+    return out
+
+
+def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, seed=0.25, grow=0.05, max_drop=2.5):
+    """New deck heights (m) for one span: the robust road top along it (across, then along), written only where it is
+    LOWER than the stored height. A vehicle only ever lifts a deck, and the stored heights also carry the survey's
+    smoothing, grade limits, pins and upper-deck ceilings, which a raw read must not undo. A vertex moves when the road
+    is more than `seed` m under it, or `grow` m under it beside a vertex that moved (so a run ends without a step);
+    a drop over `max_drop` m is a gap or the ground through the deck, not a vehicle, and is left alone."""
+    n = len(s)
+    robust = despike_profile(s, [robust_deck_top(lane_tops[i], across_tops[i]) for i in range(n)])
+    drop = [None] * n
+    for i in range(n):
+        r = robust[i]
+        if r is None:
+            continue
+        if dems is not None and dems[i] is not None:
+            r = max(r, dems[i])
+        d = old_y[i] - r
+        if 0.0 < d <= max_drop:
+            drop[i] = d
+    moved = [d is not None and d > seed for d in drop]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n):
+            if moved[i] or drop[i] is None or drop[i] <= grow:
+                continue
+            if (i > 0 and moved[i - 1]) or (i + 1 < n and moved[i + 1]):
+                moved[i] = True
+                changed = True
+    return [old_y[i] - drop[i] if moved[i] else old_y[i] for i in range(n)]
+
+
 def parse_layer(val):
     try:
         return int(str(val))
@@ -887,13 +999,133 @@ def rdp_3d(verts, eps_xy=0.25, eps_y=0.06):
     return [verts[i] for i in range(n) if keep[i]]
 
 
+def _brotli(raw, decompress=False):
+    js = ("const z=require('zlib'),b=require('fs').readFileSync(0);process.stdout.write(z.brotliDecompressSync(b))" if decompress else
+          "const z=require('zlib'),b=require('fs').readFileSync(0);process.stdout.write(z.brotliCompressSync(b,{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}}))")
+    return subprocess.run(["node", "-e", js], input=raw, capture_output=True, check=True).stdout
+
+
+def reheight(args):
+    """--reheight: re-read every deck vertex's height from the lidar with the deck height rule and write the survey back
+    with only heights changed (vertex y and the tops of piers standing under a lowered stretch). Needs no street graphs."""
+    with open(args.out, "rb") as f:
+        raw = _brotli(f.read(), decompress=True)
+    survey = json.loads(raw)
+    assert json.dumps(survey, separators=(",", ":")).encode("utf-8") == raw, "survey does not round-trip"
+    spans = survey["spans"]
+    only = set(args.wids.split(",")) if args.wids else None
+
+    def tile_of(sp):
+        e, n_ = E0 + sp["v"][0][0] / 10.0, N0 - sp["v"][0][1] / 10.0
+        return (int(math.floor((e - 700.0) / 1000.0)), int(math.floor((n_ - 500.0) / 1000.0)))
+
+    order = sorted((i for i, sp in enumerate(spans) if only is None or str(sp["wid"]) in only), key=lambda i: (tile_of(spans[i]), i))
+    cache = {}
+    if args.samples and os.path.exists(args.samples):
+        with open(args.samples) as f:
+            cache = json.load(f)
+    sampler = None
+    proposals = defaultdict(list)  # "x,z,y4" -> proposed y4 from every span sharing that vertex
+    per_span = {}
+    for idx in order:
+        sp = spans[idx]
+        v = sp["v"]
+        pts = [(p[0] / 10.0, p[1] / 10.0) for p in v]
+        key = f"{idx}:{sp['wid']}"
+        if key not in cache:
+            if sampler is None:
+                sampler = RasterSampler(args.inputs, max_open=args.max_open)
+            rows = []
+            for i, (xm, zm) in enumerate(pts):
+                tx, tz = tangent_at(pts, i)
+                g, lane, across = sample_deck_top(sampler, xm, zm, tx, tz, v[i][3] / 10.0, v[i][4] / 10.0)
+                rows.append([g, lane, across])
+            cache[key] = rows
+        rows = cache[key]
+        s = polyline_arc(pts)
+        old = [p[2] / 40.0 for p in v]
+        new = reheight_profile(s, old, [r[1] for r in rows], [r[2] for r in rows], dems=[r[0] for r in rows])
+        y4 = [int(round(y * 40.0)) if y != old[i] else v[i][2] for i, y in enumerate(new)]
+        per_span[idx] = y4
+        for i, p in enumerate(v):
+            proposals[f"{p[0]},{p[1]},{p[2]}"].append(y4[i])
+    if args.samples:
+        with open(args.samples, "w") as f:
+            json.dump(cache, f)
+
+    # A vertex two spans share moves only as far as the span that moves it least, so the joint stays one height.
+    joint = {k: max(ys) for k, ys in proposals.items()}
+    changes = []
+    moved_runs = []
+    for idx in order:
+        sp = spans[idx]
+        v = sp["v"]
+        new_v = []
+        for p in v:
+            ny = joint[f"{p[0]},{p[1]},{p[2]}"]
+            new_v.append([p[0], p[1], ny, *p[3:]])
+        deltas = [(nv[2] - p[2]) for nv, p in zip(new_v, v)]
+        if any(deltas):
+            moved_runs.append((idx, v, new_v, sp["thick"]))
+            worst = min(range(len(deltas)), key=lambda i: deltas[i])
+            changes.append((deltas[worst] / 40.0, idx, sp["wid"], worst, sum(1 for d in deltas if d)))
+            sp["v"] = new_v
+    changes.sort()
+    print(f"Re-height: {len(order)} spans read, {len(changes)} lowered, {sum(c[4] for c in changes)} vertices moved")
+    for d, idx, wid, worst, cnt in changes:
+        print(f"  span {idx:4d} way {wid}: {cnt} vertices, max change {d:+.2f} m at vertex {worst}")
+
+    # Piers under a lowered stretch go down with it: a pier within the deck's width whose top stood at most the
+    # girder's depth plus 1 m under the old deck is lowered by the deck's change there.
+    piers_moved = 0
+    for p in survey["piers"]:
+        best = None
+        for idx, old_v, new_v, thick in moved_runs:
+            for i in range(1, len(old_v)):
+                a, b = old_v[i - 1], old_v[i]
+                dx, dz = b[0] - a[0], b[1] - a[1]
+                l2 = dx * dx + dz * dz
+                if l2 <= 0:
+                    continue
+                t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2
+                if t < 0.0 or t > 1.0:
+                    continue
+                off = abs((p[0] - a[0]) * dz - (p[1] - a[1]) * dx) / math.sqrt(l2)
+                if off > max(a[3], a[4], b[3], b[4]) + 10:
+                    continue
+                oy = (a[2] + (b[2] - a[2]) * t) / 4.0  # cells
+                ny = (new_v[i - 1][2] + (new_v[i][2] - new_v[i - 1][2]) * t) / 4.0
+                under = oy - p[2]
+                if 0 <= under <= thick + 10 and (best is None or off < best[0]):
+                    best = (off, ny - oy)
+        if best and round(best[1]):
+            p[2] += int(round(best[1]))
+            piers_moved += 1
+    print(f"Re-height: {piers_moved} pier tops lowered with their decks")
+
+    if args.dry_run:
+        print("Dry run: survey not written")
+        return
+    out = json.dumps(survey, separators=(",", ":")).encode("utf-8")
+    with open(args.out, "wb") as f:
+        f.write(_brotli(out))
+    print(f"Wrote {args.out}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--graphs", default=os.path.expanduser("~/.village/engine/bay/sf-450-city/packs/graph"))
     ap.add_argument("--inputs", default=os.path.expanduser("~/.village/engine/bay/sf-450-city/inputs"))
     ap.add_argument("--heroes", default=os.path.join(os.path.dirname(__file__), "../sf/heroes.json"))
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "../sf/bridges-survey.json.br"))
+    ap.add_argument("--reheight", action="store_true", help="re-read deck heights of the existing --out survey from the lidar (no street graphs)")
+    ap.add_argument("--wids", default="", help="--reheight: only these OSM way ids (comma-separated)")
+    ap.add_argument("--max-open", type=int, default=4, help="lidar squares held in memory at once (~280 MB each)")
+    ap.add_argument("--samples", default="", help="--reheight: cache of the lidar reads (JSON), reused when present")
+    ap.add_argument("--dry-run", action="store_true", help="--reheight: print the changes without writing the survey")
     args = ap.parse_args()
+    if args.reheight:
+        return reheight(args)
 
     hero_boxes = load_hero_bridge_exclusions(args.heroes)
     print(f"Loaded {len(hero_boxes)} hero bridge exclusions: {[b[0] for b in hero_boxes]}")
@@ -976,7 +1208,7 @@ def main():
     for a, d in extra_shared.items():
         chain_shared[a].update(d)
 
-    sampler = RasterSampler(args.inputs)
+    sampler = RasterSampler(args.inputs, max_open=args.max_open)
     ribbon_grid = SpatialSegments(25.0)
     spans = []
     consumed_edges = set()
@@ -1068,6 +1300,7 @@ def main():
             any_sampled = False
             my_shared = chain_shared.get(c["cid"], {})
 
+            nom_hw = nominal_half_width(c["hw"], c["lanes"], c["two_way"])
             for i, (xm, zm) in enumerate(pts):
                 samp = sampler.sample(xm, zm, win=2)
                 if samp is None:
@@ -1079,6 +1312,12 @@ def main():
                 any_sampled = True
                 g, tv, mr, in_bldg = samp
                 dems.append(g)
+                # The deck height rule (#2265): the line's top and the tops across the deck, vehicles dropped.
+                tx, tz = tangent_at(pts, i)
+                _, lane_tv, across_tv = sample_deck_top(sampler, xm, zm, tx, tz, nom_hw, nom_hw)
+                road_tv = robust_deck_top(lane_tv, across_tv)
+                if road_tv is not None:
+                    tv, mr, in_bldg = road_tv, 0.0, False
 
                 # Check if an UNCONNECTED higher-layer bridge occludes this column:
                 #   1. Connected continuations at a shared OSM node stay flush instead of plunging 4.8 m (#249).
