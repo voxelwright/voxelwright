@@ -8,8 +8,51 @@ import {
 import { sculptedCarFit, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
+import { createSlicedUpload, type SlicedUploadOptions } from '../sliced-upload.ts'
 
-export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof createHuskGpu>) {
+/** A white 1x1 texture every tier carries last, for batches without an image. */
+const WHITE_FALLBACK = {
+  name: 'white-fallback',
+  levels: [new Uint8Array([255, 255, 255, 255])],
+  width: 1,
+  height: 1,
+  srgb: false,
+  nearest: true,
+  kind: 'linear' as const,
+  clamp: true,
+}
+
+/**
+ * Uploads a tier's buffers and textures. Every byte goes through one sliced writer (`sliced-upload.ts`, #2269): a
+ * high tier is 14-55 MB of RGBA8 textures plus its geometry, and written in one task it held the page and the GPU
+ * queue for 170-380 ms each time a car came within 24 m. `slicing` is for checks (a counting `nextFrame`, a budget).
+ */
+export function createTierStorage(
+  device: GPUDevice,
+  gpu: ReturnType<typeof createHuskGpu>,
+  slicing: Pick<SlicedUploadOptions, 'budgetBytes' | 'nextFrame'> = {},
+) {
+  const uploadImages = async (
+    writer: ReturnType<typeof createSlicedUpload>,
+    prefix: string,
+    images: readonly SculptedCarDecoded['images'][number][],
+  ): Promise<{ textures: GPUTexture[]; textureBytes: number; allImages: { clamp: boolean }[] }> => {
+    const allImages = [...images, WHITE_FALLBACK]
+    let textureBytes = 0
+    const textures: GPUTexture[] = []
+    for (const im of allImages) {
+      textures.push(await writer.texture({
+        label: `${prefix}${im.name}`,
+        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
+        size: [im.width, im.height],
+        mipLevelCount: im.levels.length,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      }, im))
+      for (const level of im.levels) textureBytes += level.byteLength
+    }
+    return { textures, textureBytes, allImages }
+  }
+
   const destroyTier = (tier: SculptedTierMesh): void => {
     if (tier.ownsShared) {
       gpu.destroy(tier.model)
@@ -33,60 +76,24 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     slot.baseRig = null
   }
 
-  function uploadTier(
+  async function uploadTier(
     slot: SculptedModelSlot,
     decoded: SculptedCarDecoded,
     fetchMs: number,
     decodeMs: number,
     url: string,
     tierIdx: number,
-  ): SculptedTierMesh {
+  ): Promise<SculptedTierMesh> {
     const stageStart = performance.now()
     const { info, images, geo, indices, mats, rig, batches, shadowCount } = decoded
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
-    const alloc = (name: string, src: ArrayBuffer, usage: GPUBufferUsageFlags): GPUBuffer => {
-      const alignedSize = Math.max(4, (src.byteLength + 3) & ~3)
-      const buf = device.createBuffer({ label: prefix + name, usage, size: alignedSize, mappedAtCreation: true })
-      new Uint8Array(buf.getMappedRange(), 0, src.byteLength).set(new Uint8Array(src))
-      buf.unmap()
-      return buf
-    }
-    const vbo = alloc('vertex', geo, GPUBufferUsage.VERTEX)
-    const ibo = alloc('index', indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
-    const matBuf = alloc('materials', mats.buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
-
-    let textureBytes = 0
-    const allImages = [
-      ...images,
-      {
-        name: 'white-fallback',
-        levels: [new Uint8Array([255, 255, 255, 255])],
-        width: 1,
-        height: 1,
-        srgb: false,
-        nearest: true,
-        kind: 'linear' as const,
-        clamp: true,
-      },
-    ]
-    const textures = allImages.map((im) => {
-      const tex = device.createTexture({
-        label: `${prefix}${im.name}`,
-        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
-        size: [im.width, im.height],
-        mipLevelCount: im.levels.length,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      for (let k = 0; k < im.levels.length; k++) {
-        const level = im.levels[k]
-        const w = Math.max(1, im.width >> k)
-        const h = Math.max(1, im.height >> k)
-        device.queue.writeTexture({ texture: tex, mipLevel: k }, level as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, h])
-        textureBytes += level.byteLength
-      }
-      return tex
-    })
+    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
+    const vbo = await writer.buffer(prefix + 'vertex', geo, GPUBufferUsage.VERTEX)
+    const ibo = await writer.buffer(prefix + 'index', indices, GPUBufferUsage.INDEX)
+    const matBuf = await writer.buffer(prefix + 'materials', mats, GPUBufferUsage.STORAGE)
+    const { textures, textureBytes, allImages } = await uploadImages(writer, prefix, images)
+    writer.finish()
 
     const { fineCellsPerMeter } = sculptedCarFit(slot.manifest)
     const mirrorPair = (p: Vec3): [number, number, number][] => [
@@ -148,55 +155,18 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     }
   }
 
-  function uploadVlodBase(
+  async function uploadVlodBase(
     slot: SculptedModelSlot,
     decoded: SculptedVlodDecoded,
     fetchMs: number,
     decodeMs: number,
     url: string,
-  ): { primary: SculptedTierMesh; allTiers: HuskLoaded[] } {
+  ): Promise<{ primary: SculptedTierMesh; allTiers: HuskLoaded[] }> {
     const stageStart = performance.now()
     const prefix = `sculpted-${slot.id}-vlod-`
-    const alloc = (name: string, src: ArrayBuffer, usage: GPUBufferUsageFlags): GPUBuffer => {
-      const alignedSize = Math.max(4, (src.byteLength + 3) & ~3)
-      const buf = device.createBuffer({ label: prefix + name, usage, size: alignedSize, mappedAtCreation: true })
-      new Uint8Array(buf.getMappedRange(), 0, src.byteLength).set(new Uint8Array(src))
-      buf.unmap()
-      return buf
-    }
-    const matBuf = alloc('materials', decoded.mats.buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
-
-    let textureBytes = 0
-    const allImages = [
-      ...decoded.images,
-      {
-        name: 'white-fallback',
-        levels: [new Uint8Array([255, 255, 255, 255])],
-        width: 1,
-        height: 1,
-        srgb: false,
-        nearest: true,
-        kind: 'linear' as const,
-        clamp: true,
-      },
-    ]
-    const sharedTextures = allImages.map((im) => {
-      const tex = device.createTexture({
-        label: `${prefix}${im.name}`,
-        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
-        size: [im.width, im.height],
-        mipLevelCount: im.levels.length,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      for (let k = 0; k < im.levels.length; k++) {
-        const level = im.levels[k]
-        const w = Math.max(1, im.width >> k)
-        const h = Math.max(1, im.height >> k)
-        device.queue.writeTexture({ texture: tex, mipLevel: k }, level as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, h])
-        textureBytes += level.byteLength
-      }
-      return tex
-    })
+    const writer = createSlicedUpload(device, { ...slicing, name: `sculpted ${slot.id} base tiers` })
+    const matBuf = await writer.buffer(prefix + 'materials', decoded.mats, GPUBufferUsage.STORAGE)
+    const { textures: sharedTextures, textureBytes, allImages } = await uploadImages(writer, prefix, decoded.images)
     const views = sharedTextures.map((t) => t.createView())
     const clamp = allImages.map((im) => im.clamp)
 
@@ -228,8 +198,8 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
 
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
-      const vbo = alloc(`l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
-      const ibo = alloc(`l${td.level}-index`, td.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
+      const vbo = await writer.buffer(`${prefix}l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
+      const ibo = await writer.buffer(`${prefix}l${td.level}-index`, td.indices, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {
         vertex: vbo,
@@ -294,6 +264,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
       if (td.level === 1) primary = mesh
     }
 
+    writer.finish()
     if (!primary) throw new Error(`SculptedCar "${slot.id}": VLOD1 base missing required L1 tier`)
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
