@@ -105,7 +105,6 @@ The servers and tools at the top level:
 | `inbox.mjs` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
 | `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
 | `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
-| `playtest.mjs` | Automated & AI-scriptable (`--script actions.json`) open-world GTA-style playtester (destroying buildings, stealing/driving/crashing cars, rubble parkour) that flushes telemetry to the inbox |
 | `live.mjs` | Serves main from a checkout of its own after each merge |
 
 ## Checks and tools
@@ -156,7 +155,6 @@ node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with 
 node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
 node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # Style C pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
 node test/read.mjs                # the device reports the server kept
-node playtest.mjs --scenarios all # automated GTA-style playtest into the local inbox
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
 node replay.mjs <bundle.json>     # deterministically replay a saved feedback or session bundle
 ```

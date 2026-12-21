@@ -102,7 +102,8 @@ const runUnitChecks = async () => {
       createRenderPipeline: (d) => ({ __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) }),
       createRenderPipelineAsync: async (d) => { if (stepGate) await stepGate(); return { __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) } },
       createCommandEncoder: () => ({
-        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {}, end() {} }),
+        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndirect() {}, drawIndexed() {}, drawIndexedIndirect() {}, end() {} }),
+        clearBuffer() {},
         copyBufferToBuffer() {},
         copyTextureToTexture() {},
         beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
@@ -147,6 +148,7 @@ const runUnitChecks = async () => {
       fail() {},
     }
     globalThis.document = {
+      documentElement: { dataset: {} },
       getElementById: (id) => (id === 'realm' ? { textContent: JSON.stringify({ id: 'sf', name: 'San Francisco', rules: { models: false }, street: { life: 'life/', cars: 'cars/' } }) } : null),
     }
     globalThis.location = new URL(`http://127.0.0.1/sf/index.html${search}`)

@@ -543,7 +543,7 @@ export async function replayUncleanExit(page, unclean, options = {}) {
 
 /**
  * Replays a saved feedback or session bundle against the live engine in headless Chrome.
- * Can be called programmatically (e.g. from test/telemetry.mjs or playtest.mjs) or via CLI.
+ * Can be called programmatically (e.g. from games/voxels-world/test/telemetry.mjs) or via CLI.
  */
 export async function replayBundle(bundlePath, options = {}) {
   const absBundle = resolve(bundlePath)

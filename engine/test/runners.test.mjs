@@ -238,34 +238,60 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
   }
 })
 
-test('every engine/test/*.mjs file is in a runner or listed in OUTSIDE_RUNNERS with a reason', () => {
+test('every engine/test/ script and kit or game test, including nested units, has a runner or a reason', () => {
   const testDir = join(here, 'test')
   const workflow = readFileSync(join(here, '../.github/workflows/check.yml'), 'utf8')
-  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w.-]+\.mjs)\b/g)) {
+  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)\b/g)) {
     assert.ok(existsSync(join(here, path)), `CI runs missing engine check ${path}`)
   }
-  const files = [...readdirSync(testDir), ...readdirSync(join(here, '../kits/test')), ...readdirSync(join(here, '../games/voxels-world/test'))].filter((f) => f.endsWith('.mjs')).sort()
-  const allSrc = readFileSync(join(testDir, 'all.mjs'), 'utf8')
-  const sfSrc = readFileSync(join(testDir, 'sf-suite.mjs'), 'utf8')
-  const lobbySrc = readFileSync(join(testDir, 'lobby-suite.mjs'), 'utf8')
-
-  const referenced = new Set([
-    ...[...allSrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...sfSrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...lobbySrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-  ])
+  const files = ['test', '../kits/test', '../games/voxels-world/test'].flatMap((dir) =>
+    readdirSync(join(here, dir), { recursive: true })
+      // Nested libraries, fixtures and bench inputs are not standalone checks.
+      .filter((f) => f.endsWith('.mjs') && (!f.includes('/') || f.startsWith('unit/') || f.endsWith('.test.mjs')))
+      .map((f) => [f, dir + '/' + f]))
+  const referenced = new Set()
+  for (const runner of ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']) {
+    const src = readFileSync(join(testDir, runner), 'utf8')
+    for (const [, path] of src.matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)['"]/g)) {
+      referenced.add(path)
+    }
+  }
 
   const validKinds = new Set(['runner', 'helper', 'sf-closer', 'gpu-standalone', 'tool'])
   const missing = []
-  for (const f of files) {
-    if (referenced.has(f)) continue
+  for (const [f, path] of files) {
+    if (referenced.has(path)) continue
     const entry = OUTSIDE_RUNNERS[f]
-    if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(f)
+    if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(path)
   }
-  assert.deepEqual(missing, [], `orphan scripts in engine/test/ not in any runner or OUTSIDE_RUNNERS: ${missing.join(', ')}`)
+  assert.deepEqual(missing, [], `orphan scripts not in any runner or OUTSIDE_RUNNERS: ${missing.join(', ')}`)
 
-  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.includes(f) || referenced.has(f))
+  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => name === f && !referenced.has(path)))
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
+})
+
+test('lighting edits select the CPU regression and leave Phase 6 GPU available by name', () => {
+  for (const file of ['restir', 'restir-lights', 'restir-wgsl', 'restir-spatial-wgsl', 'march/draw-lighting', 'phase6-gi']) {
+    const { names } = covering(['engine/page/' + file + '.ts'])
+    assert.ok(names.has('phase6-restir-march'), file)
+    assert.ok(!names.has('phase6-gi-rays-gpu') && !names.has(EVERY), file)
+    assert.ok(names.has('restir-reprojection') && names.has('wgsl-dawn-check'), file)
+  }
+  const gpu = runNode('test/all.mjs', ['--only', 'phase6-gi-rays-gpu', '--list'])
+  assert.equal(gpu.status, 0, gpu.stderr)
+  assert.equal(gpu.stdout.trim(), 'all 1: phase6-gi-rays-gpu')
+})
+
+test('nested test edits select just their registered check', () => {
+  for (const [file, check] of [
+    ['unit/1875-phase6-restir-march.test.mjs', 'phase6-restir-march'],
+    ['unit/play-gate-crash.mjs', 'play-gate-crash'],
+    ['feature-cuts/compatibility.test.mjs', 'feature-cuts-compatibility'],
+  ]) {
+    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'games/voxels-world/test/' + file })
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(r.stdout.trim().split('\n').at(-1), check, file)
+  }
 })
 
 test('shader selections and recorded replies trigger both offline and GPU replay', () => {
@@ -361,7 +387,7 @@ test('all.mjs --no-draw and --ci select the GPU-free / pure-Node CI set and reje
   const ci = runNode('test/all.mjs', ['--no-draw', '--ci', '--list'])
   assert.equal(ci.status, 0, ci.stdout + ci.stderr)
   const ciNames = ci.stdout.trim().replace(/^all \d+:\s*/, '').split(',').map((s) => s.trim())
-  for (const want of ['runners', 'almanac', 'pwa', 'city-glass', 'social-ui', 'traffic-dead-end', 'server-security']) {
+  for (const want of ['runners', 'phase6-restir-march', 'play-gate-crash', 'almanac', 'pwa', 'city-glass', 'social-ui', 'traffic-dead-end', 'server-security']) {
     assert.ok(ciNames.includes(want), `--no-draw --ci should include ${want}`)
   }
   for (const skip of ['core', 'types', 'doorsmash-ui', 'hud-ui', 'judged', 'drivable', 'rulewrite']) {

@@ -68,8 +68,6 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |
 | `coverage.mjs` | Squares wanted, archived, baked and packed |
 | `check.mjs` | Shots from four eyes with faces drawn, bytes held and fetched, and GPU ms with and without the far model |
-| `first.mjs` | The park as first shown on a throttled link, and what crossed the wire until then |
-| `peek.mjs` | A quick picture of the static realm after a while |
 | `measure.py` | The park's skyline against the photograph |
 | `sheet.py` | Contact sheets of `check.mjs` runs |
 | `strike.mjs` | Where a ray meets the far faces, without a GPU (used to seat signs on towers) |
