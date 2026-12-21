@@ -11,8 +11,9 @@
 // * `engine/page/deform.ts` is deleted, `setCrashMode('legacy')` throws `RangeError`, no mesh/voxel renderer references
 //   legacy 6-dent functions, and when no grid is shown CPU readers return rest `p` unchanged (matching the shaders).
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { test } from 'node:test'
+import { readSource } from './lib/page-source.mjs'
 import {
   buildCrashField, CRASH_MAX_IMPACTS, CRASH_RIG_IN_FLOATS, crashCpuCounts, crashFieldStatus, crashGridShown, crashPointCpu,
   hideCrashGrid, pushCrashImpact, setCrashMode, showCrashGrid, VehicleDeformation,
@@ -203,7 +204,7 @@ test('no mesh-car or CPU path falls back to legacy 6-dent deform.ts, and burned 
     'living.ts', 'living/types.ts', 'living/cabin.ts', 'living/readout.ts', 'living/car-preset.ts', '../../kits/vehicles/living/state.ts', '../../kits/vehicles/living/controller.ts', '../../kits/vehicles/living/skin.ts', '../../kits/vehicles/living/damage.ts', '../../kits/vehicles/living/heard.ts', '../../kits/vehicles/living/frame.ts',
     'crash-field.ts',
   ]) {
-    const src = readFileSync(new URL(file, pageDir), 'utf8')
+    const src = readSource(new URL(file, pageDir), 'utf8')
     const hit = forbidden.exec(src)
     assert.equal(hit, null, `${file} must not reference retired 6-dent evaluator (found ${hit?.[0]})`)
   }

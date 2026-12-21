@@ -21,7 +21,6 @@ import { join } from 'node:path'
 const page = new URL('../page/', import.meta.url).pathname
 /** `file:name` reads left as they are, and why. */
 const EXEMPT = new Map([
-  ['pieces.ts:ctx', 'only when copyExternalImageToTexture throws (a fallback); its common path uploads the canvas, which a GPU canvas does faster'],
   ['workbench.ts:ctx', 'the asset workbench saving a picture, never in a frame of play'],
 ])
 
