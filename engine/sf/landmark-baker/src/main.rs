@@ -21,6 +21,7 @@ mod heroes;
 mod hq;
 mod letters;
 mod pier;
+mod seat;
 mod spark;
 
 use std::collections::{HashMap, HashSet};
@@ -77,6 +78,7 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: google_campus::GEMINI_MONUMENT, name: "Gemini Neon Monument", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::ANTHROPIC_HQ, name: "Anthropic HQ", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
     LandmarkJob { id: heroes::THE_SPARK, name: "The Spark", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
+    LandmarkJob { id: heroes::THE_SAVED_SEAT, name: "The Saved Seat", steps: &[], night_only: false, owns_step_dm: 0, surface_step_dm: 2 },
 ];
 
 #[inline]
@@ -318,6 +320,7 @@ fn bake_tread_grid(id: u32) -> Option<Grid2D<i16>> {
         heroes::CONSERVATORY => ([-80, 410, 100, 510], 2, heroes::conservatory_stairs),
         heroes::ANTHROPIC_HQ => (over(hq::REACH), 5, pier::deck),
         heroes::THE_SPARK => (over(spark::REACH), 5, spark::deck_top),
+        heroes::THE_SAVED_SEAT => (over(seat::REACH), 2, seat::lay),
         _ => return None,
     };
     let (nu, nw) = (((u1_dm - u0_dm) / step_dm) as u32, ((w1_dm - w0_dm) / step_dm) as u32);
@@ -525,6 +528,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
     match job.id {
         heroes::ANTHROPIC_HQ => volumes.extend(hq::green()),
         heroes::THE_SPARK => volumes.extend(spark::green()),
+        heroes::THE_SAVED_SEAT => volumes.extend(seat::green()),
         _ => {}
     }
     let owns_grid = if job.owns_step_dm > 0 {
@@ -556,6 +560,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             heroes::GOLDEN_GATE => Some(bridge::golden_gate().clone()),
             heroes::ANTHROPIC_HQ => Some(hq::shapes().clone()),
             heroes::THE_SPARK => Some(spark::shapes().clone()),
+            heroes::THE_SAVED_SEAT => Some(seat::shapes().clone()),
             _ => None,
         },
     }

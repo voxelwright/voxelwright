@@ -98,6 +98,27 @@ await check('one played through is over', async () => {
   assert.equal(who.frame().moveName, undefined)
   assert.equal(who.me.emoting, null)
 })
+await check('one sat down on a seat is drawn on it, the body where it was, and is back over its feet after getting up', async () => {
+  const who = standing(), stood = [...who.frame().at], seat = [stood[0] + 2, stood[1], stood[2] + 6], near = who.me.back
+  assert.equal(who.me.sit(seat, 1), true)
+  who.frame()
+  assert.ok(Math.abs(who.frame().at[2] - stood[2]) < 1, 'not at one stroke')
+  for (let i = 0; i < 12; i++) { await wait(50); who.frame() }
+  const on = who.frame()
+  assert.equal(on.moveName, 'sit')
+  assert.deepEqual(on.at.map((v) => Math.round(v * 10) / 10), seat.map((v) => Math.round(v * 10) / 10))
+  assert.ok(Math.abs(on.yaw - 1) < 1e-3, `it faces ${on.yaw}`)
+  assert.deepEqual(who.me.feet.at.map(Math.round), stood.map(Math.round), 'the body stays')
+  for (let i = 0; i < 240; i++) who.frame()
+  assert.ok(who.me.back - near > 20, `the eye behind has drawn back to have the seat in the picture (from ${near} to ${who.me.back})`)
+  who.me.emote(null)
+  for (let i = 0; i < 12; i++) { await wait(50); who.frame() }
+  for (let i = 0; i < 240; i++) who.frame()
+  assert.ok(Math.abs(who.me.back - near) < 0.5, 'and comes in again')
+  assert.deepEqual(who.frame().at, stood)
+  who.held.add('KeyW')
+  assert.equal(who.me.sit(seat, 1), false, 'nobody is sat down walking')
+})
 // An emote starts only when standing: asked while the player is walking, it is refused at once, not started and dropped.
 await check('nobody starts one while asking to walk, run off a thumb stick or crouch', () => {
   for (const [what, does] of Object.entries({ 'walking': (w) => w.held.add('KeyW'), 'sidestepping': (w) => w.held.add('KeyA'), 'a thumb stick': (w) => { w.stick[1] = -1 }, 'crouching': (w) => w.held.add('KeyC') })) {

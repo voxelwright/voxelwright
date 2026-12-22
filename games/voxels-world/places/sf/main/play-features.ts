@@ -358,7 +358,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
     soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
     heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]) : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, heistMods]) => {
+    BAY_ON && !stageWorkbench ? import('../features/saved-seat.ts').then(async m => ({ feature: m.savedSeatFeature, at: await m.savedSeatAt() })) : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, heistMods, savedSeat]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -926,6 +927,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       resetting.add(() => p.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
     }
+    if (savedSeat?.at) features.registerAndStart(savedSeat.feature, { at: savedSeat.at, me, busy: () => Boolean(alive.riding || me.carEntryPose || phoneOs?.open || inIntro()), holster: () => deps.getPlayedHud()?.holster() })
     if (pursuitBreakersMod && !far && BAY_ON && lively && !stageWorkbench && deps.registerRegion && deps.registerBreakaway) {
       const registerRegion = deps.registerRegion
       const registerBreakaway = deps.registerBreakaway

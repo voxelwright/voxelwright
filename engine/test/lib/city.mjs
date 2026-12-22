@@ -1,5 +1,5 @@
 // The city of a built realm in node, as its page makes it: the release's own tiles and the baked landmarks in one core, and
-// a walk through its cells. For the checks that judge a landmark where it stands (anthropic-hq.mjs).
+// a walk through its cells. For the checks that judge a landmark where it stands (anthropic-hq.mjs, games/voxels-world/test/sf-saved-seat.mjs).
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
