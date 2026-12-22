@@ -151,5 +151,14 @@
     "foot": 2.5,
     "step": 2,
     "from": "Front, ends and depth from DataSF Building Footprints 201006.0003757 in square 552.7_4183.5; heights from the USGS 3DEP lidar of that square (a 0.25 m grid sampled along the front: wings 10.9 m, pediment apex 16.6 m). Portal, pediment, “PIER·3” lettering and flagpole after street photographs at the start grid, Mapillary 167390519632939 and 1305366240189603 (CC BY-SA 4.0). The rule is engine/core/src/heroes.rs `bulkhead`."
+  },
+  {
+    "name": "OpenAI HQ",
+    "sort": 19,
+    "at": [37.76993, -122.395058],
+    "toward": [37.769924, -122.393923],
+    "foot": 5.4,
+    "step": 4, "far": "own",
+    "from": "Original Voxelwright design for Mission Bay. The Nelson Rising Lane curb and vacant lot grades come from the city's 213_278 and 212_278 tiles. The circular sky court, offices and Astra monument are fictional."
   }
 ]

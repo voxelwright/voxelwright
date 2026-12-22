@@ -37,6 +37,7 @@ const HERO_FOOTPRINTS = {
   14: [-50, -22, 61, 96],      // Conservatory of Flowers
   15: [-28.5, -11.5, 27, 13],  // Painted Ladies
   16: [-80, -40, 78, 44],      // de Young Museum
+  19: [-38, -34, 38, 44],      // OpenAI HQ and Astra plaza
 }
 
 /** Loads oriented horizontal exclusion boxes for authored ground-level landmarks from `heroes.json` (#60 x #93). */
