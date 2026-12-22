@@ -353,7 +353,9 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   /** Spawns a car's data high in open sky, then places it rotated at wheel-rest equilibrium over `spot` (`spot.y` is top solid cell, floor top is `spot.y + 1`). */
   const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }, stopped?: () => SummonFailure | null) => {
     const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), Math.round(spot.y) + SKY, Math.round(spot.z - data.size[2] / 2)]
-    const thing = await opts.alive.spawn({ ...data, low })
+    // The player's car of a model is one car however often it is sent for, so it keeps its license plate; a car only
+    // shown to them (`plate: undefined`) goes by its own id.
+    const thing = await opts.alive.spawn({ plate: `own:${data.husk?.id ?? data.modelId ?? data.name}`, ...data, low })
     if (!thing.alive) return null
     if (stopped?.()) { opts.alive.vanish(thing); return null }
     const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
@@ -414,7 +416,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!data) return null
       const spot = frontSpot(front, data.size) ?? await findStreetSpot(front.x + front.nx * 50, front.z + front.nz * 50, data.size, undefined, null)
       if (!spot) return null
-      const thing = await deliver(data, spot)
+      const thing = await deliver({ ...data, plate: undefined }, spot)
       return thing ? { thing, at: { x: spot.x, y: spot.y, z: spot.z, yaw: spot.heading + Math.PI / 2 } } : null
     },
     adopt(thing) {
@@ -437,10 +439,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!keep) active = null
       // A story car can have bare plate mounts. Clone the appearance
       // before the asynchronous mesh load, never changing the fleet cache.
-      const look = car.bareMounts && data.hero ? { ...data, hero: { ...data.hero, livery: {
+      const look = !car.bareMounts ? (keep ? { ...data, plate: undefined } : data) : { ...data, plate: null, ...(data.hero ? { hero: { ...data.hero, livery: {
         ...data.hero.livery ?? { variant: 'unregistered', primary: [1, 1, 1] as const, secondaryParts: 0, grille: 'own' as const, equipmentParts: 0 },
         blankPlates: true, bareMounts: true,
-      } } } : data
+      } } } : {}) }
       const thing = await deliver(look, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
       if (!thing) {
         if (suppressedDismount && !opts.alive.riding) opts.alive.mount(null)

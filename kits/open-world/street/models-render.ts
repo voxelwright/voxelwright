@@ -1029,7 +1029,7 @@ export function createModelsRender(
       const doorFL = t.doorFL ?? c.doorFL ?? 0
       const doorFR = t.doorFR ?? c.doorFR ?? 0
       out.push({
-        key: t.id, cabinSeed: c.seed, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
+        key: t.id, cabinSeed: c.seed, plate: -1 - c.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         ...coatOf(c),
         ...strobeOf(c),
         off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],

@@ -585,7 +585,7 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
   assert.equal(ws4.crackWebCount, 4, 'laminated Windshield crackWebCount reaches 4')
   assert.ok(ws4.crack > ws2.crack && ws4.crack < glassDmg.VEHICLE_GLASS_SHATTER_THRESHOLD, `laminated crack web stays below shatter threshold (${ws4.crack.toFixed(2)} < 0.72)`)
 
-  // Verify SculptedPose.dash.yzw packs laminated bullet hub + hitCount while preserving dash.x (gear) & 936-float ABI.
+  // Verify SculptedPose.dash.yzw packs laminated bullet hub + hitCount while preserving dash.x (gear) & the pose's length.
   const poseBuf = new Float32Array(SCULPTED_POSE_WORDS)
   const mockCar = {
     key: CAR_ID,

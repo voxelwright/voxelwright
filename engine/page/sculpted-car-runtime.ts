@@ -43,6 +43,7 @@ import { createDamageEffects } from './sculpted-car-runtime/effects.ts'
 import { createPoseStaging } from './sculpted-car-runtime/poses.ts'
 import { createColorPass } from './sculpted-car-runtime/draw.ts'
 import { createShadowPass } from './sculpted-car-runtime/shadows.ts'
+import { plates } from './vehicle-plates.ts'
 
 export { SCULPTED_MAX_INSTANCES } from './sculpted-car-runtime/types.ts'
 export type {
@@ -147,6 +148,7 @@ export function createSculptedCarRuntime(
     if (!frameAdvancedSincePrepare) damageBridge.beginFrame()
     frameAdvancedSincePrepare = false
     frame.number++
+    plates.beginFrame()
     effects.reset()
     frame.worldGroup = worldGroup
     frame.wheels = input.wheels

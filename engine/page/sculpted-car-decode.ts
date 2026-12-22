@@ -7,11 +7,13 @@ import {
   SCULPTED_OPTICAL_ROLE_CODES,
   type SculptedCarDisplaySpec,
   type SculptedCarMaterialRules,
+  type SculptedCarPlateSpec,
   type SculptedCarRigSpec,
   type SculptedOpticalRole,
   type SculptedPatternRule,
   type Vec3,
 } from './sculpted-car-manifest.ts'
+import { appendPlateGeometry, appendPlateMaterials } from './vehicle-plate-mesh.ts'
 
 /** Interleaved vertex stride in bytes: pos(12) + normal(8) + tangent(8) + uv(8) + color(4) + ids(4). */
 export const SCULPTED_VERTEX_STRIDE = 44
@@ -318,6 +320,8 @@ export interface SculptedCarDecodeOptions {
   readonly expectedWheelbaseMeters?: number
   /** When true, decodes a mechanical under-structure GLB (`extras.revealZone`, `deformWithCrashGrid: true`, and radiator/engine anchors). */
   readonly understructure?: boolean
+  /** License plate mounts to add to the mesh as its last batch (#2326). */
+  readonly plates?: SculptedCarPlateSpec
 }
 
 export interface SculptedRigBone {
@@ -374,6 +378,8 @@ export interface SculptedDecodedBatch {
   readonly glass: boolean
   readonly cabin: boolean
   readonly tex: readonly number[]
+  /** The license plates: this batch reads the shared lettering atlas in place of a base colour texture. */
+  readonly plate?: boolean
   readonly first: number
   readonly count: number
   /** Contiguous per-(partId, paneId) index sub-ranges partitioning `[first, first + count)` cleanly. */
@@ -437,6 +443,8 @@ export interface SculptedVlodDecodeOptions {
   readonly expectedSha256?: string | null
   /** Default door swing angle in degrees when a rig bone omits `openRadians`. */
   readonly defaultDoorOpenDegrees?: number
+  /** License plate mounts to add to tiers L1..L3 (#2326). */
+  readonly plates?: SculptedCarPlateSpec
 }
 
 export interface SculptedVlodTierDecoded {
@@ -607,7 +615,7 @@ function compilePatterns(rules: readonly SculptedPatternRule[] | undefined): Reg
 }
 
 function parseOpticalRoleExtra(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 7) return raw
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 8) return raw
   if (typeof raw === 'string' && raw in SCULPTED_OPTICAL_ROLE_CODES) {
     return SCULPTED_OPTICAL_ROLE_CODES[raw as SculptedOpticalRole]
   }
@@ -1703,6 +1711,10 @@ export async function decodeSculptedGlb(
   })
 
   need(ii === nidx && vi === nverts, 'incomplete vertex/index packing')
+  const rows = Float32Array.from(records)
+  const plated = options.plates && !isUnderstructure
+    ? withPlates({ geo, indices, batches }, rows, materials, options.plates, tierKind === 'coarse' ? 1 : 2)
+    : { geo, indices, batches, mats: rows, materials }
   const geometryMs = performance.now() - start
   const images = await decodeImagesPromise
 
@@ -1712,14 +1724,14 @@ export async function decodeSculptedGlb(
       sceneName: scene.name ?? '',
       tierKind,
       bytes: buffer.byteLength,
-      vertices: nverts,
-      triangles: nidx / 3,
+      vertices: plated.geo.byteLength / SCULPTED_VERTEX_STRIDE,
+      triangles: plated.indices.length / 3,
       counts,
       shadowTriangles: shadowCount / 3,
-      batches: batches.length,
+      batches: plated.batches.length,
       primitives: parts.length,
       nodes: nodeNames.length,
-      materials: materials.length,
+      materials: plated.materials.length,
       textures: images.length,
       rigPresentMask,
       missingBones,
@@ -1731,13 +1743,9 @@ export async function decodeSculptedGlb(
       geometryMs,
       decodeMs: performance.now() - start,
     },
-    geo,
-    indices,
-    mats: Float32Array.from(records),
-    materials,
+    ...plated,
     rig,
     parts,
-    batches,
     images,
     shadowCount,
     ...(isUnderstructure ? {
@@ -1747,6 +1755,19 @@ export async function decodeSculptedGlb(
       },
     } : {}),
   }
+}
+
+/** Adds the license plates of one tier: its rows go behind the material table, its triangles behind the index buffer. */
+function withPlates<T extends Pick<SculptedCarDecoded, 'geo' | 'indices' | 'batches'>>(
+  tier: T,
+  mats: Float32Array,
+  materials: readonly SculptedDecodedMaterial[],
+  spec: SculptedCarPlateSpec,
+  detail: 1 | 2,
+): T & Pick<SculptedCarDecoded, 'mats' | 'materials'> {
+  const table = appendPlateMaterials(mats, materials)
+  need(table.materials.length <= 256, 'the license plates do not fit in the uint8 material table')
+  return { ...appendPlateGeometry(tier, spec, table.first, detail), mats: table.mats, materials: table.materials }
 }
 
 interface VlodHeaderJson {
@@ -2042,6 +2063,15 @@ export async function decodeSculptedVlod(
     needVlod(seenLevels.has(req), `missing required tier L${req}`)
   }
   tiers.sort((a, b) => a.level - b.level)
+  const table = options.plates ? appendPlateMaterials(mats, materials) : { mats, materials, first: 0 }
+  needVlod(table.materials.length <= 256, 'the license plates do not fit in the uint8 material table')
+  // Beside L0 in traffic a plate is legible; past L3 (450 m) it is under a pixel.
+  const plated = options.plates
+    ? tiers.map((t) => {
+        const out = appendPlateGeometry(t, options.plates!, table.first, t.level === 1 ? 2 : t.level < 4 ? 1 : 0)
+        return { ...out, vertices: out.geo.byteLength / SCULPTED_VERTEX_STRIDE, triangles: out.indices.length / 3 }
+      })
+    : tiers
 
   const geometryMs = performance.now() - start
   const images = await pngJobs
@@ -2051,12 +2081,12 @@ export async function decodeSculptedVlod(
       sha256,
       name: typeof header.name === 'string' ? header.name : '',
       bytes: buffer.byteLength,
-      materials: materialCount,
+      materials: table.materials.length,
       textures: images.length,
       rigBones: header.rig.length,
       geometryMs,
       decodeMs: performance.now() - start,
-      tiers: tiers.map((t) => ({
+      tiers: plated.map((t) => ({
         level: t.level,
         vertices: t.vertices,
         triangles: t.triangles,
@@ -2066,10 +2096,10 @@ export async function decodeSculptedVlod(
       })),
     },
     rig,
-    mats,
-    materials,
+    mats: table.mats,
+    materials: table.materials,
     images,
-    tiers,
+    tiers: plated,
   }
 }
 

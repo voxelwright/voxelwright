@@ -32,6 +32,12 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 - Where: `tools/engine-sim/` (the simulator, kept and changed by us), and the engine loops it renders for every combustion car (`engine/page/sound/ai/engines/`, played by `engine/page/sound/sim-engine.ts`).
 - Changes: a headless Linux build and offline renderer, fixes, and engines of our own for the cars; listed in `tools/engine-sim/README.md`.
 
+## California license plates
+
+- Source: *2009 Californian license plate.jpg*, Wikimedia Commons, https://commons.wikimedia.org/wiki/File:2009_Californian_license_plate.jpg
+- Licence: public domain.
+- Where: the outline of the word "California" in `engine/factory/plates/california-script.json`, traced from the photograph and baked into `engine/page/plate-atlas-data.ts`. The small print and the stickers on the plates use Overpass (OFL-1.1, listed below); the serial's letters are our own drawing.
+
 ## Fonts, samples and other assets
 
 | Path | Material | Source | Licence | Full text beside file |

@@ -721,6 +721,8 @@ try {
     eye: specA.eye,
     husk: { id: MODEL_ID, pack: MODEL_ID },
   })
+  assert.equal(controlsOf({ scheme: 'drive', motor: specA.motor, plate: null }).plate, null, 'bare plate mounts reach a shared world')
+  assert.ok(!('plate' in controlsOf({ scheme: 'drive', motor: specA.motor, plate: 'own:suv' })), 'one player\'s plate name does not')
   const ctrlB = controlsOf({
     scheme: 'drive',
     motor: specB.motor,

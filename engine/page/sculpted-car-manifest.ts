@@ -15,6 +15,7 @@ export type SculptedOpticalRole =
   | 'light_pipe'
   | 'mirror'
   | 'ceramic_frit'
+  | 'license_plate'
 
 /** Numeric optical-role codes packed into `SculptedMaterial.flags.w` for WGSL shading. */
 export const SCULPTED_OPTICAL_ROLE_CODES: Readonly<Record<SculptedOpticalRole, number>> = Object.freeze({
@@ -26,6 +27,7 @@ export const SCULPTED_OPTICAL_ROLE_CODES: Readonly<Record<SculptedOpticalRole, n
   light_pipe: 5,
   mirror: 6,
   ceramic_frit: 7,
+  license_plate: 8,
 })
 
 /** Serializable regex rule safe to structured-clone into the decode worker. */
@@ -185,6 +187,32 @@ export interface SculptedCarLampsSpec {
   readonly exhaustTipsMeters: readonly Vec3[]
 }
 
+/** The body part a licence plate is screwed to: it swings, bends and falls off with that part. */
+export type SculptedPlatePanel = 'body' | 'front_bumper' | 'rear_bumper' | 'tailgate'
+
+/** Where one 12 x 6 inch licence plate sits, measured off the car's own opening for it (#2326). */
+export interface SculptedPlateMount {
+  /** The middle of the plate's back in authored meters. */
+  readonly atMeters: Vec3
+  /** Degrees the plate's top leans outwards, so its face looks down; negative faces up. */
+  readonly leanDegrees?: number
+  readonly panel?: SculptedPlatePanel
+  /** Shrinks the plate for an opening that was sculpted too small for a real one. */
+  readonly scale?: number
+  /** Depth of the black holder that fills the gap between the plate and the body (default 12). */
+  readonly holderMm?: number
+  /** How far the holder shows past the plate, `[sides, top and bottom]`; hidden behind it by default. */
+  readonly holderMarginMm?: readonly [number, number]
+}
+
+export interface SculptedCarPlateSpec {
+  /** `exempt` is the plate of a city, county or state vehicle: seven digits, no yearly stickers. */
+  readonly kind?: 'standard' | 'exempt'
+  readonly rear: SculptedPlateMount
+  /** Only where the sculpt has a recess, bracket or pad made for a front plate; never over a plain bumper or a grille. */
+  readonly front?: SculptedPlateMount
+}
+
 export interface SculptedCarManifest {
   readonly id: string
   readonly displayName: string
@@ -220,6 +248,8 @@ export interface SculptedCarManifest {
   readonly cabin: SculptedCarCabinSpec
   readonly display?: SculptedCarDisplaySpec
   readonly lamps: SculptedCarLampsSpec
+  /** License plate mounts. Omitted on vehicles that carry none (rail cars, the scooter). */
+  readonly plates?: SculptedCarPlateSpec
 }
 
 export interface SculptedCarFit {
@@ -410,6 +440,21 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
   if (!manifest.lamps || !isFiniteV3(manifest.lamps.headMeters) || !isFiniteV3(manifest.lamps.tailMeters) ||
     !Array.isArray(manifest.lamps.exhaustTipsMeters) || !manifest.lamps.exhaustTipsMeters.every(isFiniteV3)) {
     errors.push('lamps: headMeters, tailMeters, and exhaustTipsMeters must be finite Vec3s')
+  }
+  if (manifest.plates) {
+    const { kind, rear, front } = manifest.plates
+    if (kind !== undefined && kind !== 'standard' && kind !== 'exempt') errors.push('plates.kind: must be "standard" or "exempt"')
+    if (!rear) errors.push('plates.rear: every plated vehicle carries one at the back')
+    for (const [end, mount, side] of [['rear', rear, -1], ['front', front, 1]] as const) {
+      if (!mount) continue
+      const { atMeters: at, leanDegrees = 0, panel = 'body', scale = 1, holderMm = 12, holderMarginMm: margin = [0, 0] } = mount
+      if (!isFiniteV3(at) || !(at[0] * side > 0) || !(at[1] > 0)) errors.push(`plates.${end}.atMeters: must sit at the ${end} of the car, above the ground`)
+      if (!(Math.abs(leanDegrees) <= 30)) errors.push(`plates.${end}.leanDegrees: must be within 30`)
+      if (!['body', 'front_bumper', 'rear_bumper', 'tailgate'].includes(panel)) errors.push(`plates.${end}.panel: unknown panel "${String(panel)}"`)
+      if (!(scale >= 0.85 && scale <= 1)) errors.push(`plates.${end}.scale: must be in [0.85, 1]`)
+      if (!(holderMm >= 0 && holderMm <= 120)) errors.push(`plates.${end}.holderMm: must be in [0, 120]`)
+      if (!Array.isArray(margin) || margin.length !== 2 || !margin.every((mm) => mm >= -40 && mm <= 40)) errors.push(`plates.${end}.holderMarginMm: must be two numbers within 40`)
+    }
   }
   return errors
 }
@@ -700,6 +745,9 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
     ],
   },
   vlodStreetReady: true,
+  plates: {
+    rear: { atMeters: [-2.47, 0.5115, 0], leanDegrees: 12, panel: 'rear_bumper', scale: 0.92, holderMm: 55 },
+  },
 })
 
 const PIOUS_DRIVER: Vec3 = [0.14, 0.535, -0.359]
@@ -782,6 +830,9 @@ export const KENSHO_PIOUS_MANIFEST: SculptedCarManifest = Object.freeze<Sculpted
     },
   },
   lamps: { headMeters: [2.195, 0.669, 0.614], tailMeters: [-2.061, 0.927, 0.666], exhaustTipsMeters: [] },
+  plates: {
+    rear: { atMeters: [-2.22, 0.3815, 0], leanDegrees: 7.3, scale: 0.92, holderMm: 35 },
+  },
 })
 
 const registry = new Map<string, SculptedCarManifest>()
@@ -914,6 +965,9 @@ export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar
     },
   },
   lamps: { headMeters: [2.713, 0.942, 0.516], tailMeters: [-2.772, 1.18, 0.288], exhaustTipsMeters: [] },
+  plates: {
+    rear: { atMeters: [-2.737, 0.588, 0], holderMm: 68 },
+  },
 })
 registerSculptedCar(KENSHO_PIOUS_MANIFEST)
 
@@ -996,6 +1050,10 @@ export const CALIBER_HAWK_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
   },
   vlodStreetReady: true,
+  plates: {
+    // The sculpt has a blank plate with raised bolts here, 347 x 173 mm; the holder covers it.
+    rear: { atMeters: [-2.3378, 0.508, 0], panel: 'rear_bumper', holderMm: 14, holderMarginMm: [23, 12] },
+  },
 })
 
 export const CALIBER_HAWK_PATROL_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1019,6 +1077,11 @@ export const CALIBER_HAWK_PATROL_MANIFEST: SculptedCarManifest = registerSculpte
       { pattern: '^Patrol[.]Signal[.]Red[.]', role: 'marker', emissiveRgb: [2.1, 0.013, 0.009] },
       { pattern: '^Patrol[.]Signal[.]Blue[.]', role: 'marker', emissiveRgb: [0.016, 0.12, 2.35] },
     ],
+  },
+  plates: {
+    kind: 'exempt',
+    // This sculpt keeps the blank on its body, so the plate stays there with it when the bumper goes.
+    rear: { ...CALIBER_HAWK_MANIFEST.plates!.rear, panel: 'body' },
   },
 })
 
@@ -1104,6 +1167,9 @@ export const MARCONI_3_MANIFEST: SculptedCarManifest = registerSculptedCar({
     exhaustTipsMeters: [],
   },
   vlodStreetReady: true,
+  plates: {
+    rear: { atMeters: [-2.291, 0.5, 0], leanDegrees: 10.4, holderMm: 18 },
+  },
 })
 
 export const HOSHI_WRT_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1188,6 +1254,9 @@ export const HOSHI_WRT_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
   },
   vlodStreetReady: true,
+  plates: {
+    rear: { atMeters: [-2.1283, 0.803, 0], leanDegrees: -2.9, panel: 'tailgate' },
+  },
 })
 
 export const JAGER_T_POSE_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1273,6 +1342,9 @@ export const JAGER_T_POSE_MANIFEST: SculptedCarManifest = registerSculptedCar({
     exhaustTipsMeters: [],
   },
   vlodStreetReady: true,
+  plates: {
+    rear: { atMeters: [-2.2881, 0.55, 0], leanDegrees: 7.4, panel: 'rear_bumper', holderMm: 22 },
+  },
 })
 
 export const PAYMO_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1288,6 +1360,9 @@ export const PAYMO_MANIFEST: SculptedCarManifest = registerSculptedCar({
     },
   },
   materials: { paintPatterns: [] },
+  plates: {
+    rear: { atMeters: [-2.3472, 0.55, 0], leanDegrees: 0.2, panel: 'rear_bumper' },
+  },
 })
 
 export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1391,6 +1466,9 @@ export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
   },
   vlodStreetReady: true,
+  plates: {
+    rear: { atMeters: [-2.3047, 0.9225, 0], leanDegrees: 7.2, panel: 'tailgate' },
+  },
 })
 
 export const SCOOTER_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1530,7 +1608,10 @@ export const STEINER_MANIFEST: SculptedCarManifest = registerSculptedCar({
         sha256: '5d9e3256c6bcd04fc9e8bc9c9bb9e830c87c9ed1222b4f56af34d72862c06be4'
       }
     ]
-  }
+  },
+  plates: {
+    rear: { atMeters: [-2.2287, 0.5, 0], leanDegrees: 2.7, panel: 'rear_bumper' },
+  },
 })
 
 export const CABLE_CAR_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1653,6 +1734,10 @@ export const BUS_MANIFEST: SculptedCarManifest = registerSculptedCar({
       { urls: ['sculpted/bus_L4.glb?v=601ae1d68642'], sha256: '601ae1d68642c0c3092b33090911f752d2b5d1d3091438da55731d2082f0f9e7' },
     ],
   },
+  plates: {
+    kind: 'exempt',
+    rear: { atMeters: [-6, 0.82, 0] },
+  },
 })
 
 export const TORO_FURIA_60_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1736,6 +1821,9 @@ export const TORO_FURIA_60_MANIFEST: SculptedCarManifest = registerSculptedCar({
       { urls: ['sculpted/toro_furia_60_L4.glb?v=2dd599083ae6'], sha256: '2dd599083ae6a45aab5993b34aa03cfac5594958869ba8d46f0141d8ca4501a3' },
     ],
   },
+  plates: {
+    rear: { atMeters: [-2.185, 0.362, 0], leanDegrees: 12, panel: 'rear_bumper', scale: 0.92, holderMm: 60 },
+  },
 })
 
 export const TROLLEY_MANIFEST: SculptedCarManifest = registerSculptedCar({
@@ -1801,6 +1889,10 @@ export const TROLLEY_MANIFEST: SculptedCarManifest = registerSculptedCar({
       { urls: ['sculpted/trolley_L3.glb?v=4d8af4fd4b3a'], sha256: '4d8af4fd4b3a6989ffb6a4cffb22d96bd5b5e93e5920ee880099a47c08c29a15' },
       { urls: ['sculpted/trolley_L4.glb?v=ef307312b128'], sha256: 'ef307312b1283ec3836784c3853f0976a3bd567f0600e361fc102aea304d2f91' },
     ],
+  },
+  plates: {
+    kind: 'exempt',
+    rear: { atMeters: [-6, 0.82, 0] },
   },
 })
 

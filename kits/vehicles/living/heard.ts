@@ -72,6 +72,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           hide,
           lamps: body.lamps,
           ...(t.husk?.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.plate !== undefined ? { plate: t.plate } : {}),
           ...(partMask !== undefined ? { partMask } : {}),
           // By the clock and seed that frame.ts throws its light with.
           ...(id === MARKED_PATROL ? { strobe: t.strobes ? emergencyPulse('police', ls.lampClock, t.id) : [0, 0] as [number, number] } : {}),

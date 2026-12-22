@@ -733,6 +733,7 @@ export function living(o: LivingOptions): Living {
         ...(hero ? { hero, ...(hero.wheels ? { ownWheels: hero.wheels } : {}) } : {}),
         ...(controls.husk ? { husk: controls.husk } : {}),
         ...(controls.powertrain ? { powertrain: controls.powertrain } : {}),
+        ...(controls.plate === null ? { plate: null } : {}),
         ...(controls.damage ? { durableDamage: controls.damage } : {}),
         facts: factsLine(record.facts) || undefined,
         seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined,
@@ -1143,6 +1144,7 @@ export function living(o: LivingOptions): Living {
             ...(hero ? { hero } : {}),
             ...(husk ? { husk } : {}),
             ...(making.powertrain ? { powertrain: making.powertrain } : {}),
+            ...(making.plate === null ? { plate: null } : {}),
           }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
         }, () => none())

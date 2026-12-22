@@ -1,7 +1,7 @@
 // Modular vehicle-agnostic WGSL composer for sculpted cars (#2163).
 // Assembles deterministic COLOR & SHADOW WGSL from the frozen 28-bone `SculptedPose` layout,
 // 32-float `SculptedMaterial` record, guaranteed zero-`discard` settled Early-Z entry points
-// alongside separate `*_dither` cross-fade entry points, and the 6 subsystem hook modules
+// alongside separate `*_dither` cross-fade entry points, and the 7 subsystem hook modules
 // (including `vehiclePbrWeatherSurface` for wet-clearcoat surface coupling) in uniform control flow.
 // All fragment hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`).
 // Zero vehicle-specific constants or runtime interpolations live here.
@@ -12,6 +12,8 @@ import { VEHICLE_PBR_GLASS_WGSL } from './vehicle-pbr-glass.ts'
 import { VEHICLE_PBR_INTERIOR_WGSL } from './vehicle-pbr-interior.ts'
 import { VEHICLE_PBR_LIGHTS_WGSL } from './vehicle-pbr-lights.ts'
 import { VEHICLE_PBR_PAINT_WGSL } from './vehicle-pbr-paint.ts'
+import { VEHICLE_PBR_PLATE_WGSL } from './vehicle-pbr-plate.ts'
+import { PLATE_VERTEX_ROLE } from './vehicle-plate-mesh.ts'
 import { VEHICLE_PBR_WHEELS_WGSL } from './vehicle-pbr-wheels.ts'
 
 /**
@@ -48,7 +50,7 @@ export const SCULPTED_BINDINGS = Object.freeze({
   SHADOW_CRASH_META_STORAGE: 5,
 })
 
-/** Shared frozen 28-bone `SculptedPose` struct (936 floats = 3744 bytes, 16-byte aligned). */
+/** Shared frozen 28-bone `SculptedPose` struct (940 floats = 3760 bytes, 16-byte aligned). */
 export const SCULPTED_POSE_WGSL = /* wgsl */ `
 const SCULPTED_BONE_COUNT_U: u32 = 28u;
 const SCULPTED_MAX_BONE_U: u32 = 27u;
@@ -66,6 +68,7 @@ struct SculptedPose {
   lampDamage: vec4f,
   tireDamage: vec4f,
   lodDither: vec4f,
+  plate: vec4f,
 }
 `
 
@@ -277,7 +280,12 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
       restPoint += shift;
       prevPoint += shift;
     }
-    if (ids.z >= 8u && modelParams.glyphUv.w > 0.5) {
+    if (ids.z == ${PLATE_VERTEX_ROLE}u && sculptedPose[car].plate.w < 0.5) {
+      point = vec3f(0.0);
+      restPoint = vec3f(0.0);
+      prevPoint = vec3f(0.0);
+    }
+    if (ids.z >= 8u && ids.z <= 11u && modelParams.glyphUv.w > 0.5) {
       let activeGlyph = f32(ids.z - 8u) == gear;
       st = vec2f(modelParams.glyphUv.x, select(modelParams.glyphUv.y, modelParams.glyphUv.z, activeGlyph));
     }
@@ -348,7 +356,9 @@ fn sculptedNormal(
 }
 
 fn sculptedBase(in: SculptedV, m: SculptedMaterial) -> vec4f {
-  return textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias) * m.albedo * in.color;
+  let tex = textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias);
+  // A license plate and its holder bind the one-channel lettering atlas here; only vehiclePbrPlateSurface reads it.
+  return select(tex, vec4f(1.0), in.ids.z == ${PLATE_VERTEX_ROLE}u) * m.albedo * in.color;
 }
 
 // Single-exit PBR lighting composer for predictable Metal AGX compile times.
@@ -412,6 +422,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 
   let cabin = m.flags.y > 0.5;
   surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
+  surf = vehiclePbrPlateSurface(in, m, surf, bulbs);
   surf = vehiclePbrInteriorSurface(in, m, surf, fw);
   surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
   if (!glass && SCULPTED_CRASH_DEFORM) {
@@ -638,6 +649,7 @@ export interface SculptedShaderModules {
   readonly damage: string
   readonly damagePrevVertex?: string
   readonly paint: string
+  readonly plate: string
   readonly interior: string
   readonly wheels: string
   readonly lights: string
@@ -667,7 +679,7 @@ function stripWgslFn(wgsl: string, fnName: string): string {
 }
 
 /**
- * Composes deterministic COLOR & SHADOW WGSL modules from the 6 Wave 1–3 PBR/damage hook files.
+ * Composes deterministic COLOR & SHADOW WGSL modules from the 7 PBR/damage hook files.
  * Optional `overrides` support unit-testing modular composition without mutating production WGSL.
  */
 export function composeSculptedCarShaders(
@@ -686,6 +698,7 @@ export function composeSculptedCarShaders(
         : SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL
   const damageTangent = HAS_TANGENT_FN_RE.test(damage) ? '' : SCULPTED_DAMAGE_TANGENT_FALLBACK_WGSL
   const paint = overrides.paint ?? VEHICLE_PBR_PAINT_WGSL
+  const plate = overrides.plate ?? VEHICLE_PBR_PLATE_WGSL
   const interior = overrides.interior ?? VEHICLE_PBR_INTERIOR_WGSL
   const wheels = overrides.wheels ?? VEHICLE_PBR_WHEELS_WGSL
   const lights = overrides.lights ?? VEHICLE_PBR_LIGHTS_WGSL
@@ -708,6 +721,7 @@ export function composeSculptedCarShaders(
     damagePrevVertex +
     damageTangent +
     paint +
+    plate +
     interior +
     wheels +
     lights +

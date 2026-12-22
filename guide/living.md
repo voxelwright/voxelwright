@@ -40,6 +40,7 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `bare` | Where riders sit and the eye is when it is drawn as its own cells, cut, if its look is taller than its body (the hand-written car's are 3 cells lower) |
 | `fine` | Its look in finer cells (below) |
 | `hero`, `husk`, `powertrain` | Portable same-origin HMS1 mesh descriptor, HSK1 pack reference, and powertrain class (`combustion`, `electric`, `scooter`) preserved across shared/replayed spawns (`engine/page/vehicle-damage.ts`) |
+| `plate` | Only ever null: a car with its plate mounts bare, as a story car may be. Any other car's plate goes by its body, so no name is written here ([License plates](/engine-page#license-plates)) |
 | `damage` | Written by the world: compact durable vehicle damage revision (`rev`, pose-independent `impacts`, `partMask`, `wheel_health`, `charred`, `glassCrack`, coarse `planes`, structural `cuts`, and physical `wear`/`detached_panels`/`hull_crush`) so snapshot restore and slow/late recovery match live play (#1151) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |
 

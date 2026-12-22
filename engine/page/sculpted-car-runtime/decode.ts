@@ -93,6 +93,7 @@ export async function fetchAndDecodeVlod(
   const decoded = await decodeVlodOffThread(bytes, {
     expectedSha256: asset.sha256,
     defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+    plates: manifest.plates,
   })
   return { decoded, fetchMs, decodeMs: performance.now() - decodeStart, url: chosenUrl }
 }
@@ -138,7 +139,7 @@ export async function fetchAndDecodeTier(
     defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
     tierKind,
     expectedWheelbaseMeters: understructure ? undefined : manifest.wheelbaseMeters,
-    ...(understructure ? { understructure: true, strictRig: false } : {}),
+    ...(understructure ? { understructure: true, strictRig: false } : { plates: manifest.plates }),
   }
   let decoded: SculptedCarDecoded
   try {

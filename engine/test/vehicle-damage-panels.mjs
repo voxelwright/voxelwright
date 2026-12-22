@@ -607,7 +607,7 @@ function boneMat(pose, boneIdx) {
       springState: bounceSt,
     },
   )
-  assert.equal(badPose.every(Number.isFinite), true, 'all 936 pose floats stay finite under NaN/Inf inputs')
+  assert.equal(badPose.every(Number.isFinite), true, 'all 940 pose floats stay finite under NaN/Inf inputs')
 
   // composePivotTransformMatrix zero-angle identity fast-path.
   const idOut = new Float32Array(16)

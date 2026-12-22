@@ -348,7 +348,7 @@ function assertPartRangesValid(decoded, label) {
   assert.equal(SCULPTED_MAX_INSTANCES, 256)
   assert.equal(SCULPTED_POSE_WORDS, SCULPTED_POSE_LAYOUT.TOTAL_WORDS)
   assert.equal(SCULPTED_POSE_LAYOUT.BONE_FLOATS, 28 * 16)
-  assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, 936)
+  assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, 940)
   assert.equal((SCULPTED_POSE_LAYOUT.TOTAL_WORDS * 4) % 16, 0, 'SculptedPose stride must be 16-byte aligned')
 
   for (const [label, wgsl] of [['COLOR', SCULPTED_CAR_COLOR_WGSL], ['SHADOW', SCULPTED_CAR_SHADOW_WGSL]]) {
@@ -869,7 +869,7 @@ function assertPartRangesValid(decoded, label) {
     const runtime = createSculptedCarRuntime(device, fakeGpu, uniformBuf, ['valor_duelist'])
     assert.ok(runtime)
 
-    // Pose & shadow buffers pre-sized to 256 instances * 936 floats * 4 bytes = 958,464 bytes.
+    // Pose & shadow buffers pre-sized to 256 instances * 940 floats * 4 bytes = 962,560 bytes.
     const expectedPoseBytes = SCULPTED_MAX_INSTANCES * SCULPTED_POSE_WORDS * 4
     const poseBuf = buffersCreated.find((b) => b.label === 'sculpted-poses-valor_duelist')
     const shadowPoseBuf = buffersCreated.find((b) => b.label === 'sculpted-shadow-poses-valor_duelist')
