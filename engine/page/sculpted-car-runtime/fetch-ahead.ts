@@ -58,10 +58,12 @@ export async function fetchCarsAhead(ids: readonly string[], opts: StreetCarAsse
 export async function fetchAsset(asset: ResolvedSculptedTierAsset): Promise<{ bytes: ArrayBuffer; url: string } | { error: string }> {
   let last: unknown = null
   for (const url of asset.urls) {
-    const early = asset.sha256 ? ahead.get(url) : undefined
+    const early = asset.sha256 ? ahead.get(url)?.started : undefined
     ahead.delete(url)
-    const held = await early?.started
-    if (held) return { bytes: held, url }
+    if (early) {
+      const held = await early
+      if (held) return { bytes: held, url }
+    }
     try {
       return { bytes: await bytesOf(url, { cache: cacheFor(asset) }), url }
     } catch (err) {
