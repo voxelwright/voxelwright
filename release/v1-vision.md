@@ -281,13 +281,13 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 - **Arrival heading (#1219):** Every recovery (hospital, PD, shore, Unstuck) arrives facing open ground — at least 8 m of clear street ahead, never a wall — and a car pulled from the Bay faces away from the water. Gated by `games/voxels-world/test/sf-recovery.mjs`.
 
 ### Scope Pruning
-- Hide or disable half-finished prototypes, dev-only controls, and cut modes (street races, multiplayer) in public production builds.
+- Hide or disable half-finished prototypes, dev-only controls, and cut modes (street races) in public production builds.
 
 ---
 
 ## Pillar 11 — Public Launch Readiness & Infrastructure (`v1:public`)
 
-- **Single-player launch:** Multiplayer is explicitly out of scope and hidden/disabled for v1.
+- **Playing with friends (owner, December 22, 2026, #2386):** The game has a server list and links of three words, `voxels.world/<phrase>`: a friend opens one, gives the password where there is one, and is in. The list holds the project's own server, which only invited people can enter. The city on your own stays what a plain visit opens, and works with no server up.
 - **Browser & WebGPU compatibility:**
   - Warm, clear fallback card for unsupported browsers and in-app webviews (X, Reddit, Discord, Instagram) explaining how to open in a WebGPU-capable browser.
   - Graceful handling of WebGPU device loss, tab backgrounding/resume, private browsing / blocked `localStorage`.
@@ -310,7 +310,7 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 
 ## Next — A shared city with friends (owner, December 21)
 
-Owner vision, not scheduled. The Release 1 cutline below stands until the owner changes it.
+Owner vision. Playing on the project's own server with friends came first (#2386, December 22). The rest is not scheduled.
 
 - **The game.** Free, online, nothing to install, and anyone can host their own server with a world that persists. Players get an environment and tools, and tell their own stories. It is made for friends playing together and for streamers. The written story is not the draw.
 - **The director.** Something runs the city like a dungeon master and lets situations unfold. It may or may not be a real AI.
@@ -327,7 +327,7 @@ Owner vision, not scheduled. The Release 1 cutline below stands until the owner 
 ## Explicitly Deferred to Post-Launch (v1 Cutline)
 
 Keep these **out** of Milestone `Public Release 1`:
-- **Multiplayer** (shared worlds, lobbies, `master/`, WebRTC sync, griefing controls).
+- **Servers hosted by others** on the public list, and open servers for strangers (moderation, griefing controls).
 - **Street Races** (needs dedicated polish pass; cut/hidden for v1).
 - **Places Content Expansion (Parked / Not Currently Planned):** Baking real non-SF maps (Odesa, Paris, Big Sur / Highway 1, Marin Headlands, Stelvio Pass, Carmel), global corridor geo-bake, and multi-biome pack libraries (`#1507`). *(Architectural readiness — 3-layer boundaries, `PlaceManifest` contract, `VoxelWorldSource`, `createEngine()`, and lightweight CI canaries `#1505`, `#1506`, `#1508`, `#1509` — stays on the active engine architecture track so adding a second place or game later is plug-and-play.)*
 - **Native desktop frontier application (#1759):** Out of scope for current WebGPU delivery; documented as a future expansion path in [`guide/engine-architecture.md`](../guide/engine-architecture.md#future-expansion-path-native-desktop-frontier-application-out-of-scope) (Vulkan/DX12/Metal HAL, hardware RT, bindless + 64-bit atomics, mesh shaders / GPU work graphs, native multi-threaded Rust physics).
@@ -344,6 +344,7 @@ Keep these **out** of Milestone `Public Release 1`:
 ## Decision Log
 
 - **2026-12-22 (Owner, #2407 — Weapon wheel):** The wheel must look as refined as its mocks, the good weapons must not hide behind half-finished ones, and on a phone none of them may take several taps or a second opening. Built as one weapon per bay: AK47, AWP, Deagle .50, 6.7 Pistol, Fists, Laser, Mac-10, Rocket. The Lightsaber, Cleave, Fireball and both charges join the Torch and Wand on the Experimental page.
+- **2026-12-22 (Owner, #2386):** Friends can play together on voxels.world: a master server on the owner's VPS, a server list in the game with name, password and latency, and links of three words. This lifts multiplayer out of the Release 1 cutline for the project's own server. Listing servers that others host stays closed until the owner opens it.
 - **2026-12-21 (Owner, #2359):** Start on the CEO heists with the Marconi one, played alone first: its boss asks the player to steal a gold car out of the Van Ness showroom window and bring it to Mack. The boss has no name yet.
 - **2026-12-21 (Owner):** Recorded the shared city with friends, its director, CEO heists that work alone or in a lobby, headquarters as places to play, and a Marconi store on Van Ness (see *Next — A shared city with friends*). No release is set for them, and the single-player cutline is unchanged.
 - **2026-12-21 (Owner, #2356):** The models that help build the game each get a headquarters and a monument in the city, of their own design. Anthropic HQ and the Spark stand on a new pier off Marina Green; Piers 30–32 are Google's.
