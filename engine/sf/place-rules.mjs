@@ -2,6 +2,8 @@
 // Moved out of `engine/core/src/bay/` so `core.wasm` carries zero hardcoded SF
 // palette overrides or building coordinates. Loaded at runtime via `world_rules_load`.
 
+import { readFileSync } from 'node:fs'
+
 const MAGIC_WRL1 = 0x314c5257 // 'WRL1'
 const WRL1_VERSION = 1
 
@@ -69,6 +71,12 @@ export function reviewedLots(tiles) {
   return lots
 }
 
+/** Buildings whose baked shop fronts have no evidence (#2319), written by `engine/bay/shop_evidence.py`. Each is keyed
+ * by its exact outline, so a tile whose survey changes keeps what its own bake decided. */
+export function noShops() {
+  return readFileSync(new URL('no-shops.bin', import.meta.url))
+}
+
 // Only the digest comes from a release pointer, never a relative path.
 export function rulesFile(pointer) {
   if (pointer.rulesSha256 == null) return 'rules.bin'
@@ -82,9 +90,12 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
   const ovN = rules.wallOverrides.length
   const lots = rules.clearedLots ?? []
   if (lots.length > 255) throw new RangeError('too many reviewed lots for WRL1')
+  const shops = rules.noShops ?? new Uint8Array(0)
+  const shopN = shops.length / 16
+  if (!Number.isInteger(shopN) || shopN > 65535) throw new RangeError('WRL1 takes up to 65535 whole no-shop records')
   const roofBytes = roofN * 2
   const paddedRoofBytes = (roofBytes + 3) & ~3
-  const totalBytes = 32 + 24 + paddedRoofBytes + ovN * 44 + lots.length * 16
+  const totalBytes = 32 + 24 + paddedRoofBytes + ovN * 44 + lots.length * 16 + shops.length
   const buf = new ArrayBuffer(totalBytes)
   const u8 = new Uint8Array(buf)
   const dv = new DataView(buf)
@@ -100,7 +111,7 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
     true,
   )
   dv.setUint32(24, ((rules.splitTarget & 0xff) | ((roofN & 0xffff) << 8) | (lots.length << 24)) >>> 0, true)
-  dv.setUint32(28, ovN >>> 0, true)
+  dv.setUint32(28, (ovN | (shopN << 16)) >>> 0, true)
 
   for (let i = 0; i < 24; i++) u8[32 + i] = rules.hueRemap[i] & 0xff
   let off = 56
@@ -129,12 +140,15 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
       off += 4
     }
   }
+  u8.set(shops, off)
   return u8
 }
 
-/** SF place rules. Unlisted tiles keep the ordinary survey checks. */
+/** SF place rules. Unlisted tiles keep the ordinary survey checks. Without tiles this is the original pack, which
+ * cores from before the reviewed lots and the no-shop list can still read. */
 export function placeRulesBin(tiles) {
-  return encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles) })
+  if (!tiles) return encodePlaceRules()
+  return encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles), noShops: noShops() })
 }
 
 /** Stages and loads SF's streamed `WRL1` rules into a Wasm core instance. */

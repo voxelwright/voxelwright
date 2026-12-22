@@ -19,7 +19,7 @@ import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
 import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
 import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
-import { placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
+import { noShops, placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
 
 const styleC = process.argv.includes('--style-c')
 const dist = resolve(here, arg('dist', 'dist-sf'))
@@ -688,12 +688,13 @@ if (styleC) {
 if (styleC) {
   const heroes = json(resolve(here, 'sf/heroes.json')), boxes = loadHeroExclusions()
   const landmarks = readFileSync(join(dist, 'bay/landmarks.bin'))
-  const trimAt = (x, z, reach, inside, hero) => {
+  const trimAt = (x, z, reach, inside, hero, form) => {
     const core = new WebAssembly.Instance(module, {}).exports
     core.bay_begin()
     core.bay_style(1)
     const load = (method, bytes) => {
-      new Uint8Array(core.memory.buffer, core.bay_room(bytes.length), bytes.length).set(bytes)
+      const ptr = core.bay_room(bytes.length)
+      new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
       assert.ok(core[method]() >= 0, method)
     }
     load('world_rules_load', rules)
@@ -709,6 +710,7 @@ if (styleC) {
       const ptr = core.bay_street_faces_local(x + ex, z + ez), n = core.bay_street_face_count()
       const rows = new Float32Array(core.memory.buffer, ptr, n * RUN_FLOATS)
       for (let i = 0; i < rows.length; i += RUN_FLOATS) {
+        if (form !== undefined && rows[i + RUN.form] !== form) continue
         if (inside((x + ex + rows[i + RUN.x]) / 10, (z + ez + rows[i + RUN.z]) / 10)) count++
       }
     }
@@ -727,6 +729,22 @@ if (styleC) {
   assert.ok(clear >= 10, 'only ' + clear + ' landmarks checked')
   assert.ok(trimAt(521300, 663620, 500, () => true) > 100, 'Columbus Avenue lost its trim')
   console.log(clear + ' landmarks free of building trim')
+
+  // A holiday rental on Prospect Avenue wore a shop front for its registration alone (#2319). Every outline on the list
+  // loses its shops, sampled here across the city, and the listed shops of Valencia Street stay.
+  const listed = noShops(), records = new DataView(listed.buffer, listed.byteOffset, listed.length)
+  let bare = 0
+  for (let i = 0; i < listed.length; i += 16 * 97) {
+    const [x0, z0] = [records.getInt32(i, true), records.getInt32(i + 4, true)]
+    const [w, d] = [records.getUint16(i + 8, true), records.getUint16(i + 10, true)]
+    const x = x0 + (w >> 1), z = z0 + (d >> 1)
+    // A neighbour's shop can stand inside the bounds of a turned building, so look only at its middle half.
+    const own = (a, b) => Math.abs(a * 10 - x) < w / 4 && Math.abs(b * 10 - z) < d / 4
+    assert.equal(trimAt(x, z, 0, own, undefined, 0), 0, `a shop front with no evidence at ${x}, ${z}`)
+    bare++
+  }
+  assert.equal(trimAt(524110, 719740, 0, (a, b) => Math.hypot(a - 52411, b - 71974) < 8, undefined, 0), 0, 'the rental kept its shop front')
+  console.log(bare + ' unproven shop fronts sampled, none drawn')
 }
 
 if (process.argv.includes('--fixtures-only')) process.exit(0)

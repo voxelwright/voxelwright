@@ -644,6 +644,40 @@ fn retail(detail: u8, len: i32) -> Vec<u8> {
     raw
 }
 
+/// A shop front nothing supports comes off when the tile loads, raw or cooked, and the home behind it gets the door the
+/// bake would have given it (#2319). A neighbour one cell wider keeps its shops.
+#[test]
+fn an_outline_without_a_shop_loses_its_front_and_gains_a_door() {
+    use crate::place_rules::{NoShop, PlaceRules};
+    let looks = || STATE.with(|s| state_with_ref(&s.packs, |p| {
+        let b = &p[0].buildings[0];
+        (b.ground_floor, p[0].verts[b.first..b.first + b.count].iter().map(|v| v[2] >> 24 & 31).collect::<Vec<_>>())
+    }));
+    let shops = |faces: &[street_faces::StreetFace]| faces.iter().filter(|f| f.form == 0.).count();
+    let wooden = || opening(200, 400).into_iter().filter(|&k| material(k) == WOOD).count();
+    for cooked in [false, true] {
+        let mut seen = Vec::new();
+        for (width, ground_floor, garage) in [(200, 0, false), (200, 0, true), (200, 3, false), (201, 0, false)] {
+            reset();
+            let rules = PlaceRules {
+                no_shops: vec![NoShop { low: [200, 200], size: [width, 200], ground_floor, garage }],
+                ..PlaceRules::default()
+            };
+            STATE.with(|s| *s.room.borrow_mut() = rules.encode_wrl1());
+            assert!(load_rules() >= 0);
+            let mut home = retail(16, 200);
+            style_bytes(&mut home)[2] |= 1;
+            let faces = install(home, cooked);
+            seen.push((shops(&faces), looks(), wooden() > 0));
+        }
+        assert_eq!(seen[0], (0, (0, vec![8, 0, 0, 0]), true), "a door on the street, no canopy");
+        assert_eq!(seen[1].1, (0, vec![12, 0, 0, 0]), "a garage beside the door");
+        assert_eq!((seen[2].0, &seen[2].1), (0, &(3, vec![0, 0, 0, 0])), "a loading bay needs no front door");
+        assert_eq!((seen[3].0, &seen[3].1), (4, &(1, vec![16, 0, 0, 0])), "another outline");
+    }
+    reset();
+}
+
 #[test]
 fn a_failed_neighbour_keeps_a_short_commercial_display() {
     let mut shop = CAFE;

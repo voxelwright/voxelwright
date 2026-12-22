@@ -938,7 +938,11 @@ pub fn load() -> i32 {
         }));
     }
     let Some(mut pack) = pack else { return -1 };
-    STATE.with(|st| pack.apply_cleared_lots(&st.rules.borrow().cleared_lots));
+    STATE.with(|st| {
+        let rules = st.rules.borrow();
+        pack.apply_cleared_lots(&rules.cleared_lots);
+        pack.apply_no_shops(&rules);
+    });
     // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
     // Keep its row in the spatial index for kerb projections, but suppress its
     // generated facade, props and rooms on every tile that carries the row.
@@ -1023,6 +1027,41 @@ impl Pack {
             *end = kept as u32;
         }
         data.truncate(kept);
+    }
+
+    /// Takes the shop fronts off buildings that no evidence supports (#2319), as the next bake will. Works after either
+    /// decoder, so a cached tile agrees. A home gets the door the bake would have given it, and no canopy stays behind.
+    fn apply_no_shops(&mut self, rules: &PlaceRules) {
+        if rules.no_shops.is_empty() {
+            return;
+        }
+        for b in &mut self.buildings {
+            if b.ground_floor != 1 || b.special != 0 {
+                continue;
+            }
+            let Some(n) = rules.no_shop(b.low, b.high) else { continue };
+            b.ground_floor = u32::from(n.ground_floor);
+            let own = b.first..b.first + b.count;
+            let (walls, lengths) = (&mut self.verts[own.clone()], &self.edge_len[own]);
+            for v in walls.iter_mut() {
+                v[2] &= !(16 << 24);
+            }
+            // street_detail.facade_features: the door goes on the longest wall that meets a street.
+            let mut main = None;
+            for (i, v) in walls.iter().enumerate() {
+                if v[2] & 2 != 0 && main.is_none_or(|m: usize| lengths[i] > lengths[m]) {
+                    main = Some(i);
+                }
+            }
+            if let Some(i) = main.filter(|_| b.home && matches!(b.ground_floor, 0 | 2 | 4)) {
+                if lengths[i] >= 25. {
+                    walls[i][2] |= 8 << 24;
+                }
+                if lengths[i] >= 45. && (b.ground_floor == 2 || (b.ground_floor == 0 && n.garage)) {
+                    walls[i][2] |= 4 << 24;
+                }
+            }
+        }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
