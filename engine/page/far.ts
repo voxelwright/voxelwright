@@ -1213,12 +1213,12 @@ interface Head { sections: Section[]; styles: { storey: number; bay: number; wid
 export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
 export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
 export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number }
-export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
+export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; own?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
 /** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
-export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; changedTurn?: number; tileSize?: number; landmarkReach?: number; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
 
@@ -1244,6 +1244,16 @@ export function flattenBand(sections: readonly FarDrawSection[], L: number): Far
   }
   f.runFrom[secs] = r
   return f
+}
+
+/** How far cells fine enough to show a landmark (1.6 m) reach on every side of the eye (world.ts), 10 cm cells: past it nothing but the far model has one. */
+const LANDMARK_CELLS = DEVICE === 'phone' ? 3000 : 7000
+/** Whether a box on the ground reaches a tile that is the cells' whole (`changed`). A landmark's own tile (far-own.ts) spans
+ *  several and is in none of them: its sections there are left to the cells one by one, as far as cells show a landmark. */
+export const touchesChanged = (changed: ReadonlySet<string>, size: number, x0: number, z0: number, x1: number, z1: number): boolean => {
+  if (!(size > 0)) return false
+  for (let z = Math.floor(z0 / size); z * size < z1; z++) for (let x = Math.floor(x0 / size); x * size < x1; x++) if (changed.has(`${x}_${z}`)) return true
+  return false
 }
 
 /** The far model's draws, kept from frame to frame (one per far model: `issue` each frame). */
@@ -1272,7 +1282,7 @@ export class FarDraws {
   private nCount = new Int32Array(16)
   /** What the list was made from. */
   private made = false
-  private key = new Float64Array(21)
+  private key = new Float64Array(22)
   private keyNeon = new Float64Array(0)
   private keyEdits = new Float64Array(0)
   private bands: (FarDrawHeld | null)[] = []
@@ -1363,6 +1373,7 @@ export class FarDraws {
     const key = this.key
     const minFace = v.minFaceMetres ?? 0
     if (key[20] !== minFace) { same = false; key[20] = minFace }
+    if (key[21] !== (v.changedTurn ?? 0)) { same = false; key[21] = v.changedTurn ?? 0 }
     if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells || key[19] !== opaqueReach) {
       same = false
       key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells; key[19] = opaqueReach
@@ -1376,7 +1387,7 @@ export class FarDraws {
     if (editLen > 0 && v.editBoxes) {
       for (let i = 0; i < editLen; i++) if (this.keyEdits[i] !== v.editBoxes[i]) { same = false; this.keyEdits[i] = v.editBoxes[i] }
     }
-    if (!same) this.choose(v)
+    if (!same) this.choose(v, tiles)
   }
   /** Number of boundary/discard draws queued for `issueBoundary`. */
   get boundaryDraws(): number { return this.n }
@@ -1422,7 +1433,7 @@ export class FarDraws {
   }
 
   /** The tests, as `pass` ran them before #974, on the flat sections, into the list. */
-  private choose(v: FarDrawView) {
+  private choose(v: FarDrawView, tiles: readonly FarDrawTile[]) {
     this.rebuilds++
     this.made = true
     const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
@@ -1439,6 +1450,7 @@ export class FarDraws {
       }
       const f = h.flat ??= flattenBand(h.sections, L)
       const box = f.box, axes = f.axes, buf = h.buffer
+      const own = tiles[ti].own === true && v.changed.size > 0
       for (let si = 0; si < f.secs; si++) {
         tests++
         const o = si * 6
@@ -1446,7 +1458,9 @@ export class FarDraws {
         const sfx = Math.max(Math.abs(lo0 - ex), Math.abs(hi0 - ex))
         const sfy = Math.max(Math.abs(lo1 - ey), Math.abs(hi1 - ey))
         const sfz = Math.max(Math.abs(lo2 - ez), Math.abs(hi2 - ez))
-        if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
+        const furthest = Math.hypot(sfx, sfy, sfz)
+        if (furthest < cutReach) continue
+        if (own && furthest < (v.landmarkReach ?? 0) && touchesChanged(v.changed, v.tileSize ?? 0, lo0, lo2, hi0, hi2)) continue
         // In view (`inView`).
         const l0 = lo0 - ex, l1 = lo1 - ey, l2 = lo2 - ez, h0 = hi0 - ex, h1 = hi1 - ey, h2 = hi2 - ez
         let seen = true
@@ -1809,7 +1823,7 @@ export async function far(
   /** The tiles whose ground the far model draws: the march hands only these over (`grounded`). */
   const owned = grounded(listing)
   // A tile's slots: its bands, then (last) the landing's cut of it.
-  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; evictedUntil: number[]; horizonUntil: number; fails: number[]; full: boolean; owned: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
+  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; evictedUntil: number[]; horizonUntil: number; fails: number[]; full: boolean; owned: boolean; own?: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
   const C = bands.length
   const tiles: Tile[] = Object.entries(listing.tiles).map(([key, listed]) => {
     const [x, z] = key.split('_').map(Number)
@@ -1822,7 +1836,9 @@ export async function far(
   const ours = ownFar(LOCAL?.bay?.far), ourIds = new Set(ours.map((r) => r.id))
   for (const r of ours) {
     const [x, z] = r.tile, recs = Array.from({ length: C + 1 }, (_, k): Rec | null => (k ? null : { path: new URL(bayFile(r.file), location.href).href, bytes: r.bytes, sha256: r.sha256 }))
-    tiles.push({ key: `own-${r.id}`, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: false, lastD: 0, lastSeen: 0, anyHeld: false })
+    // (It is as long as its landmark, so it is looked for by what it fills from the start: by the tile its middle is in, a
+    // bridge was not fetched by whoever saw only an end of it.)
+    tiles.push({ key: `own-${r.id}`, own: true, x, z, lo: [...r.lo], hi: [...r.hi], bounded: true, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: false, lastD: 0, lastSeen: 0, anyHeld: false })
   }
   const keys = tiles.map((t) => [t.x, t.z])
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
@@ -1844,7 +1860,7 @@ export async function far(
     : null
   const releaseBaseUrl = new URL(base, location.href)
   const packUrlOf = (t: Tile, band: number, rec: Rec): { packUrl: string; relPath: string } | null => {
-    if (!PACKS_ENABLED || t.key.startsWith('own-')) return null
+    if (!PACKS_ENABLED || t.own) return null
     const relPath = band === C ? landing?.tiles[t.key]?.path : rec.path
     if (!relPath) return null
     let packUrl: string | null = null
@@ -1957,7 +1973,7 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          const sections = (band < C && !t.key.startsWith('own-') ? withoutOwn(head.sections, faces, ourIds) : head.sections).map((s) => {
+          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds) : head.sections).map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
@@ -2039,6 +2055,8 @@ export async function far(
   const edits: number[][] = []
   /** Tiles the world was changed in past EDITS boxes: the cells' whole (edited). */
   const changed = new Set<string>()
+  /** Goes up with every change of `changed`. */
+  let changedTurn = 0
   let kept: readonly number[] | null = null
 
   const self: Far = {
@@ -2055,10 +2073,11 @@ export async function far(
       if (tiles) for (const [x, z] of tiles) {
         const k = `${x}_${z}`, fresh = !changed.has(k)
         changed.add(k)
+        changedTurn++
         if (fresh && owned.has(k)) self.onFallback?.(x * size, z * size, (x + 1) * size, (z + 1) * size)
       }
     },
-    forget() { edits.length = 0; changed.clear() },
+    forget() { edits.length = 0; changed.clear(); changedTurn++ },
     snapshotExclusions() {
       return { edits: edits.map((b) => [...b]), changed: [...changed] }
     },
@@ -2067,6 +2086,7 @@ export async function far(
       for (const b of snap.edits) edits.push([...b])
       changed.clear()
       for (const k of snap.changed) changed.add(k)
+      changedTurn++
     },
     keep(box) { kept = box },
     handover(x, z) {
@@ -2192,7 +2212,7 @@ export async function far(
   // The draws, kept from frame to frame (#974); the neon pipeline's (sections near a neon light) are issued after the
   // rest, so the pass switches pipeline at most once a frame (#429).
   const draws = new FarDraws(lods, C)
-  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
+  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, changedTurn: 0, tileSize: size, landmarkReach: LANDMARK_CELLS, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
   const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null, opaquePipeline: GPURenderPipeline | null = null, depthSeedPipe: GPURenderPipeline | null = null, boundaryDepthPipe: GPURenderPipeline | null = null) => {
     const activeMarch = getMarch()
     frame++
@@ -2573,7 +2593,7 @@ export async function far(
       editBoxes[o + 3] = e[3]; editBoxes[o + 4] = e[4]; editBoxes[o + 5] = e[5]
     }
     const dv = drawView
-    dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
+    dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount; dv.changedTurn = changedTurn
     // A 500 m section can contain the eye. Its near corner would opt the entire section into
     // full detail even though ours() rejects faces closer than 90% of the inner handover.
     // On Min apply that bound up to the base band's threshold. Keep every landmark, the

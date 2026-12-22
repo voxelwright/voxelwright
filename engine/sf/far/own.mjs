@@ -19,8 +19,10 @@ import { landmarkBlocks, landmarkId, stand } from './landmark-faces.mjs'
 const folder = join(here, 'sf', 'landmarks')
 /** A far tile's side in 10 cm cells, and how many sizes of detail a run counts its faces down to (pack.mjs). */
 const SIZE = 5000, LODS = 7
+/** A section's longest side, metres: one is drawn or left to the cells whole (page/far.ts `touchesChanged`). */
+const SIDE = 204.8
 /** Raised when this bakes the same landmark differently. */
-const BAKED = 1
+const BAKED = 2
 const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash('sha256')).digest('hex')
 
 /** One landmark's own record in the streamed pack. */
@@ -59,11 +61,11 @@ async function bake() {
   loadLandmarksInto(core, bundle)
   const listed = []
   for (const hero of owners()) {
-    const blocks = landmarkBlocks(core, hero, { under: false })
+    const blocks = landmarkBlocks(core, hero, { under: false, side: SIDE })
     if (!blocks?.length) throw new Error(`the core has no faces for ${hero.name}`)
     const sections = [], chunks = []
     let start = 0
-    for (const { words, faces, pos, cell, size, c0, c2 } of blocks) {
+    for (const { words, faces, pos, cell, c0, c2 } of blocks) {
       // By which way a face looks, so that a run the eye is behind is not drawn (pack.mjs).
       const way = (f) => { const w = words[f * 5 + 2], axis = (w >>> 10) & 3; return axis === 0 ? 1 : 2 + (axis - 1) * 2 + ((w >>> 12) & 1) }
       const order = Array.from({ length: faces }, (_, f) => f).sort((p, q) => way(p) - way(q) || p - q)
@@ -74,10 +76,15 @@ async function bake() {
         runs.at(-1).count++
       }
       for (const run of runs) run.lods = Array(LODS).fill(run.count)
-      let [y0, y1] = [Infinity, -Infinity]
-      for (let f = 0; f < faces; f++) { y0 = Math.min(y0, words[f * 5 + 1] & 0xffff); y1 = Math.max(y1, words[f * 5 + 1] >>> 16) }
+      // What its faces fill, in its own cells: a bridge is a narrow thing in a wide block.
+      let [y0, y1] = [Infinity, -Infinity], [u0, u1, w0, w1] = [Infinity, -Infinity, Infinity, -Infinity]
+      for (let f = 0; f < faces; f++) {
+        const at = words[f * 5], u = at & 2047, w = (at >>> 11) & 2047
+        y0 = Math.min(y0, words[f * 5 + 1] & 0xffff); y1 = Math.max(y1, words[f * 5 + 1] >>> 16)
+        u0 = Math.min(u0, u); u1 = Math.max(u1, u + (at >>> 22)); w0 = Math.min(w0, w); w1 = Math.max(w1, w + (words[f * 5 + 2] & 1023))
+      }
       const xs = [], zs = []
-      for (const u of [0, size[0]]) for (const w of [0, size[2]]) { xs.push(pos[0] + (c0[0] * u + c2[0] * w) * cell); zs.push(pos[2] + (c0[2] * u + c2[2] * w) * cell) }
+      for (const u of [u0, u1]) for (const w of [w0, w1]) { xs.push(pos[0] + (c0[0] * u + c2[0] * w) * cell); zs.push(pos[2] + (c0[2] * u + c2[2] * w) * cell) }
       sections.push({ layer: 'hero', pos, cell, c0, c2, uw: [0, 0], start, count: faces, runs,
         lo: [Math.min(...xs), pos[1] + y0, Math.min(...zs)].map(Math.floor), hi: [Math.max(...xs), pos[1] + y1, Math.max(...zs)].map(Math.ceil) })
       chunks.push(sorted)
@@ -90,7 +97,8 @@ async function bake() {
     const packed = brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 24, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } })
     writeFileSync(join(folder, `far-${hero.sort}.far.br`), packed)
     const { at } = stand(hero)
-    listed.push({ sort: hero.sort, id: landmarkId(hero.sort), tile: [Math.floor(at.x / SIZE), Math.floor(at.z / SIZE)], bytes: body.length, sha256: sha(body), from: madeFrom(bundle, hero) })
+    const [lo, hi] = [['lo', Math.min], ['hi', Math.max]].map(([k, of]) => [0, 1, 2].map((a) => of(...sections.map((s) => s[k][a]))))
+    listed.push({ sort: hero.sort, id: landmarkId(hero.sort), tile: [Math.floor(at.x / SIZE), Math.floor(at.z / SIZE)], lo, hi, bytes: body.length, sha256: sha(body), from: madeFrom(bundle, hero) })
     console.log(`${hero.name}: ${start} faces in cells of ${hero.step / 10} m, ${sections.length} sections, ${body.length} bytes, ${packed.length} as shipped`)
   }
   writeFileSync(join(folder, 'far.json'), JSON.stringify(listed, null, 1) + '\n')

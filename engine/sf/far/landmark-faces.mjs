@@ -27,16 +27,17 @@ export function stand(hero) {
 
 /**
  * The blocks of a landmark's faces in cells of `step` (10 cm), five words a face (page/far.ts), or null where the core has
- * no rule for it. `under: false` leaves out what looks down: the far model draws every level face from above.
+ * no rule for it. `under: false` leaves out what looks down: the far model draws every level face from above. `side` is
+ * how long a block may be, whole cells of `step`.
  */
-export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true } = {}) {
+export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true, side = BLOCK } = {}) {
   const s = step / 10
   const box = [0, 1, 2, 3, 4, 5].map((i) => core.hero_reach(hero.sort, i))
   if (box.some(Number.isNaN)) return null
   const { at, cos, sin } = stand(hero), id = landmarkId(hero.sort), blocks = []
   const low = [0, 1, 2].map((a) => Math.floor(box[a] / s) * s)
-  for (let w = low[2]; w < box[5]; w += BLOCK) for (let u = low[0]; u < box[3]; u += BLOCK) {
-    const size = [Math.min(BLOCK, box[3] - u), box[4] - low[1], Math.min(BLOCK, box[5] - w)]
+  for (let w = low[2]; w < box[5]; w += side) for (let u = low[0]; u < box[3]; u += side) {
+    const size = [Math.min(side, box[3] - u), box[4] - low[1], Math.min(side, box[5] - w)]
     const from = [u, low[1], w].map((v) => Math.round(v / s)), cells = size.map((v) => Math.min(1023, Math.ceil(v / s - 1e-6)))
     const words = core.hero_faces(hero.sort, step, ...from, ...cells)
     const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), words).slice()
