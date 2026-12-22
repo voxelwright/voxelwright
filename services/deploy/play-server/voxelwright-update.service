@@ -20,7 +20,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
-RestrictSUIDSGID=true
+# (No RestrictSUIDSGID here: it takes openat2() away, and Ubuntu 26.04's tar unpacks nothing without it.)
 CapabilityBoundingSet=
 CPUQuota=100%
 MemoryMax=512M

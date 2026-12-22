@@ -21,7 +21,7 @@ The server's WebRTC library (node-datachannel 0.33.7's prebuilt build) carries O
 
 ## Get the archives
 
-The Linux server is on the [latest release](https://github.com/voxelwright/voxelwright/releases/latest) for each deploy of voxels.world, with its SHA-256 sum in `voxelwright-server-linux-x64.json`. The rest you build: from a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
+The Linux server is on the [latest release](https://github.com/voxelwright/voxelwright/releases/latest) for each deploy of voxels.world, with its SHA-256 sum in the small JSON file beside it. The rest you build: from a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
 
 Check an archive against its sum before you unpack it:
 
@@ -160,7 +160,7 @@ The server archive holds:
 
 - `bin/voxelwright-server`, a short script that runs `engine/server.mjs` with the Node in this folder. A symbolic link to it from a folder on your `PATH` works.
 - `node/`, Node.js 24.22.3 exactly as nodejs.org builds it, with its licence.
-- `engine/`, the 402 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
+- `engine/`, the 405 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
 - `engine/node_modules/`, its three dependencies and what they need: node-datachannel (WebRTC, with the prebuilt library for this platform) and quickjs, which runs a world's rules in a box.
 - `THIRD-PARTY.md` and `licenses/`, the licences of everything above, including the libraries inside node-datachannel's prebuilt library: libdatachannel, libjuice, usrsctp, libsrtp, plog and OpenSSL.
 

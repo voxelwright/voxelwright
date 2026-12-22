@@ -39,6 +39,11 @@ test('nothing here may take the whole machine, which does other things too', () 
   for (const unit of ['master', 'play', 'update']) for (const limit of ['MemoryMax', 'CPUQuota', 'TasksMax']) assert.match(read(`voxelwright-${unit}.service`), new RegExp(`^${limit}=\\d`, 'm'), `${unit}: ${limit}`)
 })
 
+test('the updater can unpack what it gets', () => {
+  // Under it systemd answers openat2() with "not implemented", and the tar of Ubuntu 26.04 opens every file that way.
+  assert.doesNotMatch(read('voxelwright-update.service'), /^RestrictSUIDSGID=/m)
+})
+
 test('the units, the installer and the updater mean the same folders', () => {
   const unit = read('voxelwright-play.service'), update = read('voxelwright-update.service'), install = read('install.sh')
   assert.ok(unit.includes(`ExecStart=${HERE.root}/server/bin/voxelwright-server `))
