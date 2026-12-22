@@ -3,7 +3,7 @@ title: Playing together
 description: How strangers share one world. A dedicated server holds it, a master introduces pages to it, and WebRTC data channels carry the game.
 ---
 
-The public release is single-player. This guide covers running and joining a world with the development build. The project's own password-protected server, and the page friends join it from, is [the play server](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/play-server/README.md).
+The public game finds servers through one master, which its deploy names ([deploy README](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md)); with none named it is single-player. A page of the development build may join through any master its address names, which is what this guide shows. The project's own password-protected server is [the shared server](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/play-server/README.md).
 
 A world that several people share lives on one machine, in a **dedicated server** that someone runs ([engine/server.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/server.mjs)). Other people's pages find it through a **master server** and then talk to it directly over WebRTC data channels. The site itself runs no game servers, and the master never carries the game.
 
@@ -11,7 +11,7 @@ A world that several people share lives on one machine, in a **dedicated server*
 
 ```mermaid
 flowchart LR
-  P["A visitor's page<br/>(development build)"]
+  P["A visitor's page"]
   M["Master<br/>village-master"]
   subgraph H["The host's machine: one process"]
     D["The door<br/>door.mjs"]

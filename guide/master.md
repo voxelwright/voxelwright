@@ -120,6 +120,7 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | Flag | Default | What |
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:8790` | Address and port for plain HTTP |
+| `--hosts-listen` | none | A second address and port. With it, `GET /host` answers there and nowhere else, so who can reach that address decides who may list a server. A forwarding header is not read there: the caller is the socket's. |
 | `--trusted-proxy` | loopback | TCP peer IP or CIDR trusted to supply the configured forwarding header (repeatable) |
 | `--behind-proxy` | none | Header that names the caller, such as `x-forwarded-for` or `cf-connecting-ip` |
 | `--stun` | none | A STUN URL for `GET /ice`. Repeatable. |
@@ -167,7 +168,7 @@ cargo build --release
 
 It prints `village-master 0.1.0 on http://127.0.0.1:8790`, then a line for each lobby that comes and goes. Its logs never name an address. `docker build -t village-master master` makes an image holding only the static binary, which listens on `0.0.0.0:8790`; pass more flags after the image name. [Host a server](/hosting) covers the prebuilt archive.
 
-The master speaks plain HTTP. Pages are served over HTTPS, so for anyone on another machine to use it, it needs an `https://` address from a proxy that ends TLS. Whether a master is reachable from the internet is its operator's decision.
+The master speaks plain HTTP. Pages are served over HTTPS, so for anyone on another machine to use it, it needs an `https://` address from a proxy that ends TLS. Whether a master is reachable from the internet is its operator's decision, and so is who may list a server on it: with `--hosts-listen` on a private address, only the operator's own.
 
 Neither recipe below has been set up or run. Both come from the master's README and match what the code expects of a proxy.
 

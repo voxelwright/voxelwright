@@ -7,7 +7,7 @@
 //                   [--ice-address <ip>[,<ip>]] [--ping-port <n>]
 //                   [--asks 30] [--up-mb 24] [--columns 65536] [--backlog-mb 32]
 //                   [--things-minute 6] [--changes-minute 30] [--things 40] [--cells 4000000] [--reach 1200]
-//                   [--waiting-per-address 2]
+//                   [--waiting-per-address 2] [--leave-wait 300]
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
 //
 // --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
@@ -16,14 +16,16 @@
 // shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes
 // to things a minute, things standing and their cells all told, and how far from where their page says they are (cells
 // of 10 cm); admins are held to none of it. Passwords are read from their files, never from the command line.
+// SIGHUP ends the server once nobody plays, and SIGUSR2 after --leave-wait seconds at most: a newer one is in its place.
 // --most, and the last five, go to serve.mjs as they are (a value that starts with "-" is given with "=").
 // What the server keeps lies beside the world's file unless a flag says otherwise (the release's objects in
 // <world>.releases/, named as serve.mjs names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
 // names one folder and nothing is written outside it (#526: the package a host runs).
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { parseArgs } from 'node:util'
 import { door } from './door.mjs'
+import { onlyRelease } from './ground.mjs'
 import { answerPings } from './ping.mjs'
 
 const string = { type: 'string' }
@@ -31,9 +33,10 @@ const { values: a } = parseArgs({ options: {
   world: string, port: { type: 'string', default: '5747' }, release: string, 'release-cache': string, arrive: string, reports: string,
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
   'ice-ports': string, 'ice-address': string, 'ping-port': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
-  'things-minute': string, 'changes-minute': string, things: string, cells: string, reach: string, 'waiting-per-address': string,
+  'leave-wait': string, 'things-minute': string, 'changes-minute': string, things: string, cells: string, reach: string, 'waiting-per-address': string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
+const ownCache = a['release-cache'] === undefined
 a['release-cache'] ??= `${a.world.replace(/\.log$/, '')}.releases`
 a.reports ??= `${a.world}.reports.jsonl`
 const secret = (name) => { const f = a[name]; if (!f) return null; const v = readFileSync(f, 'utf8').replace(/\r?\n$/, ''); if (!v) { console.error(`--${name} names an empty file`); process.exit(1) } return v }
@@ -45,6 +48,7 @@ if (a['waiting-per-address'] !== undefined && !(Number.isInteger(Number(a['waiti
 
 const pingPort = a['ping-port'] === undefined ? null : Number(a['ping-port'])
 if (pingPort !== null && !(Number.isInteger(pingPort) && pingPort >= 1024 && pingPort <= 65535)) { console.error('--ping-port is a UDP port, 1024 to 65535'); process.exit(1) }
+if (a['leave-wait'] !== undefined && !(Number(a['leave-wait']) >= 0)) { console.error('--leave-wait is a number of seconds'); process.exit(1) }
 if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch (e) { console.error(`cannot answer pings on UDP port ${pingPort}: ${e.message}`); process.exit(1) }
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
@@ -60,6 +64,7 @@ for (let i = 0; !ground; i++) {
   if (!ground) { if (i > 600) { console.error('the world did not start'); process.exit(1) } await new Promise((r) => setTimeout(r, 100)) }
 }
 const pin = ground.release ?? 'town'
+if (ownCache && ground.release && existsSync(a['release-cache'])) { const gone = onlyRelease(a['release-cache'], ground.release); if (gone) console.log(`${gone} older ${gone === 1 ? 'release' : 'releases'} let go from ${a['release-cache']}`) }
 const master = a.master?.replace(/\/$/, '') || null
 let opened
 try {
@@ -81,6 +86,30 @@ try {
 console.log(`a dedicated server on ${pin === 'town' ? 'the generated town' : `San Francisco release ${pin.slice(0, 12)}`}`)
 if (!master) console.log('no --master: nobody can find this server. A page joins a lobby the master lists; give the address of one (node server.mjs ... --master https://<a master>).')
 else void opened.lobby.then(({ id, code, phrase }) => console.log(`lobby ${id}, code ${code}${phrase ? `, phrase ${phrase}` : ''}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
-const stop = () => { opened.close(); setTimeout(() => process.exit(0), 500) }
-process.on('SIGINT', stop)
-process.on('SIGTERM', stop)
+const stop = (why) => { opened.close(why); setTimeout(() => process.exit(0), 500) }
+process.on('SIGINT', () => stop())
+process.on('SIGTERM', () => stop())
+
+// ── A newer version waits (#2386) ──
+// Whoever keeps this server up to date puts the new one in place and says so; this one ends by itself and whatever runs
+// it starts it again. SIGHUP: once nobody is playing. SIGUSR2: then too, and after LEAVE seconds at most, for a version
+// that pages of today can no longer join; those here are told, and what they built is in the world's file.
+const LEAVE = Number(a['leave-wait'] ?? 300)
+let leaving = 0
+const leave = () => {
+  const left = leaving - Date.now()
+  if (opened.people() && left > 0) return
+  clearInterval(watch)
+  stop('it is starting again with a new version. Join again in a minute: what you built is kept')
+}
+const inAWhile = (s) => (s >= 90 ? `${Math.round(s / 60)} minutes` : `${s} seconds`)
+const lastCall = (s) => { if (opened.people()) opened.say(`A new version of the game is out. This server starts again in ${inAWhile(s)}. What you built is kept.`) }
+let watch = null
+const newer = (most) => {
+  watch ??= setInterval(leave, 1000)
+  // Said again, the time already given holds.
+  if (most === Infinity) leaving ||= Infinity
+  else if (!leaving || leaving === Infinity) { leaving = Date.now() + most * 1000; lastCall(most); if (most > 90) setTimeout(() => lastCall(60), (most - 60) * 1000) }
+}
+process.on('SIGHUP', () => newer(Infinity))
+process.on('SIGUSR2', () => newer(LEAVE))

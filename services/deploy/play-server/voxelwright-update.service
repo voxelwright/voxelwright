@@ -1,0 +1,27 @@
+[Unit]
+Description=Voxelwright: put the server version voxels.world is on in place
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# As root, for the folder it writes and the signal it sends, and with nothing else root may do.
+ExecStart=/opt/voxelwright-play/server/node/bin/node /opt/voxelwright-play/ops/update.mjs
+StateDirectory=voxelwright-update
+ReadWritePaths=/opt/voxelwright-play
+TimeoutStartSec=15min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+CPUQuota=100%
+MemoryMax=512M
+TasksMax=64

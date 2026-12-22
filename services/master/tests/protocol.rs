@@ -776,6 +776,46 @@ async fn a_flooding_host_is_closed_and_long_reasons_are_cut() {
     assert!(why.len() <= 123 && why.starts_with("not a message of proto 1"));
 }
 
+/// Behind a public address, only what can reach the hosts' own listener lists a server.
+#[tokio::test]
+async fn hosts_have_a_listener_of_their_own() {
+    let hosts = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = hosts.local_addr().unwrap();
+    let mut m = start(Config {
+        hosts_listen: Some(at),
+        behind_proxy: Some("x-real-ip".into()),
+        ..cfg()
+    })
+    .await;
+    tokio::spawn(village_master::serve_hosts(hosts, m.st.clone()));
+    let refused = connect_async(&m.ws).await.expect_err("no /host here");
+    assert!(refused.to_string().contains("404"), "{refused}");
+    // No header names a caller there, and one that does is not believed.
+    m.ws = format!("ws://{at}/host");
+    let (_ws, id, _) = m.host(hello("Local")).await;
+    assert_eq!(
+        m.st.lock().lobbies[&id].addr,
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+    );
+    let r = m
+        .http
+        .get(format!("{}/lobbies/{id}", m.base))
+        .header("x-real-ip", "192.0.2.7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["name"], "Local");
+    // And that listener answers what a server asks beside it, without the header.
+    let r = m
+        .http
+        .get(format!("http://{at}/ice"))
+        .header("x-real-ip", "not an address")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
 #[tokio::test]
 async fn proxy_headers_count_only_with_the_flag() {
     // Without --behind-proxy a forged header changes nothing.

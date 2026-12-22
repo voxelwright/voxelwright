@@ -32,8 +32,8 @@ async function openMaster() {
   stops.push(() => p.kill('SIGKILL'))
   for (let i = 0; ; i++) { try { await fetch(MASTER); return p } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
 }
-async function openServer(password) {
-  const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--password-file', file('password', password), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3))], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+async function openServer(password, more = []) {
+  const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--password-file', file('password', password), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   stops.push(() => p.kill('SIGKILL'))
   const said = []
   p.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  server: ${t}`) })
@@ -41,7 +41,8 @@ async function openServer(password) {
     p.stdout.on('data', (d) => { said.push(String(d)); const m = /phrase ([a-z]+-[a-z]+-[a-z]+):/.exec(said.join('')); if (m) done(m[1]) })
     p.on('exit', (code) => no(new Error(`the server ended (${code}): ${said.join('').slice(-400)}`)))
   })
-  return { phrase, stop: () => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') }) }
+  const over = new Promise((done) => p.on('exit', done))
+  return { phrase, over, ask: (signal) => p.kill(signal), stop: () => { p.kill('SIGINT'); return over } }
 }
 const ended = (p) => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') })
 
@@ -100,6 +101,23 @@ warden.close()
 await server.stop()
 server = await openServer('fern-gate-7')
 check((await join1('Bram', bram)).why === 'this server asks for a password', 'and so is one from the file that is not the last one')
+
+await server.stop()
+
+// ── A newer version is in place: the server ends by itself, so that whatever runs it starts the new one ──
+const still = (s) => Promise.race([s.over.then((code) => `ended ${code}`), wait(2500).then(() => 'up')])
+server = await openServer('fern-gate-7', ['--leave-wait', '4'])
+one = await join1('Ada', ada, 'fern-gate-7')
+server.ask('SIGHUP')
+check(await still(server) === 'up' && (await one.ctl({ people: true })).ok, 'one that can wait stays while Ada plays')
+one.close()
+check(await still(server) === 'ended 0', 'and ends once she has left')
+server = await openServer('fern-gate-7', ['--leave-wait', '4'])
+one = await join1('Ada', ada, 'fern-gate-7')
+server.ask('SIGUSR2')
+check(await still(server) === 'up' && one.told().some((t) => /new version.*starts again in 4 seconds/.test(t)), `one that cannot tells her (${one.told().join(' | ')})`)
+server.ask('SIGUSR2')
+check(await still(server) === 'ended 0' && /new version/.test(await one.gone), `and ends when it said it would, whoever plays ("${await one.gone}")`)
 
 console.log(failures.length ? `\nphrase: ${failures.length} failed` : '\nphrase: all passed')
 finish(failures.length ? 1 : 0)

@@ -1,14 +1,20 @@
 [Unit]
-Description=Voxelwright master (introduces players to the game server)
+Description=Voxelwright master (introduces players to game servers)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 DynamicUser=true
-ExecStart=/opt/voxelwright-play/current/master/village-master --listen 127.0.0.1:8790 --behind-proxy x-real-ip --max-lobbies 4 --max-connections 512
+LoadCredential=phrase-key:/etc/voxelwright-play/phrase-key
+# Players' pages come through the public Caddy to 8790, which names each caller. A server says hello on 8791, which only
+# this machine reaches, so no stranger can list one beside this and be given its password. The limits are for one small
+# server on a machine that does other things too: what a flood can take is written here and not found out.
+ExecStart=/opt/voxelwright-play/master/village-master --listen 127.0.0.1:8790 --hosts-listen 127.0.0.1:8791 \
+  --behind-proxy x-real-ip --phrase-key-file ${CREDENTIALS_DIRECTORY}/phrase-key \
+  --max-lobbies 4 --max-connections 128 --max-tracked-addrs 10000
 Restart=always
 RestartSec=2
-LimitNOFILE=4096
+LimitNOFILE=1024
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
@@ -21,6 +27,7 @@ RestrictAddressFamilies=AF_INET AF_INET6
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
 MemoryMax=128M
+CPUQuota=50%
 TasksMax=32
 
 [Install]

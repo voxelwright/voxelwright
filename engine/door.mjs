@@ -886,10 +886,13 @@ export function door(o) {
 
   return {
     lobby,
-    close() {
+    /** How many are playing, and a word to all of them, for who runs the server (server.mjs). */
+    people: () => welcomed().length,
+    say(words) { for (const w of welcomed()) tell(w, { told: { text: words } }) },
+    close(why = 'the server is stopping') {
       stopped = true
       serve()
-      for (const c of [...conns]) close(c, 'the server is stopping')
+      for (const c of [...conns]) close(c, why)
       try { master?.close(1000, 'stopping') } catch { /* already */ }
     },
   }

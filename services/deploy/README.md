@@ -112,9 +112,9 @@ gh release create "$tag" "$work/egg-media.tar" --repo "${PRIVATE_OVERLAY_REPO:?s
 
 Then set `EGG_OVERLAY_TAG` to the new tag.
 
-## The play server
+## The shared server
 
-`play-server/` is the owner's always-on multiplayer world on the VPS: a password-protected dedicated server, its master, and a copy of the page that may join it. voxels.world itself stays single-player. How it is built, shipped and looked after is in [its README](play-server/README.md).
+`play-server/` is the owner's always-on multiplayer world on the VPS: a password-protected dedicated server, and the master voxels.world finds it through. A production deploy packs the server of its commit and puts it on the GitHub Release (`server` and `server-release` in `deploy.yml`); the VPS fetches it from there and follows the site by itself. How that works, how it is installed and how it is looked after is in [its README](play-server/README.md).
 
 ## Friends' links and the master
 
