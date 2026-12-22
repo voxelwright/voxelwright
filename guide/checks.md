@@ -26,3 +26,4 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `sf-steps` | local | `engine/dist-sf/sf/current.json` |
 | `sf-streets` | local | `engine/dist-sf/sf/current.json` |
 | `skills` | ci |  |
+| `trailer-rig` | ci |  |

@@ -273,6 +273,14 @@
       "arrive.at"
     ]
   },
+  ".agents/skills/trailer/SKILL.md": {
+    ".agents/skills/trailer/rig/film.mjs": "lines:^(new|start|shoot|lib|frames|keep|cut|overlay|finish|check) |^const flag",
+    ".agents/skills/trailer/rig/desk.py": "lines:^def (at|hit|bed|engine|duck|hush|trim|master)\\(",
+    ".agents/skills/trailer/rig/edit.mjs": "lines:^export (async )?(function|const)",
+    ".agents/skills/trailer/references/staging.md": "lines:^#",
+    ".agents/skills/trailer/references/lessons.md": "lines:^#",
+    "games/voxels-world/places/sf/main/film.ts": "lines:^export (interface|function|const)"
+  },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
     "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (SAG|DAMP|ROAD|STOP|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|pub fn (step|rides)\\(",

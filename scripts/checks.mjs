@@ -22,6 +22,7 @@ export const CHECKS = [
   { name: 'hygiene', cwd: '.', run: ['node', '--test', 'scripts/hygiene.test.mjs'], profiles: ['fast'], seconds: 5 },
   { name: 'arch-lint', cwd: '.', run: ['node', '--test', 'scripts/arch-lint.test.mjs'], profiles: ['fast'], seconds: 4 },
   { name: 'pipeline-registry-lint', cwd: '.', run: ['node', '--test', 'scripts/pipeline-registry-lint.test.mjs'], profiles: ['fast'], seconds: 1 },
+  { name: 'trailer-rig', cwd: '.', run: ['node', '--test', '.agents/skills/trailer/rig/edit.test.mjs'], profiles: ['fast'], seconds: 1 },
   { name: 'antigravity-mcp', cwd: '.', run: ['node', '--test', 'scripts/antigravity-mcp.test.mjs'], profiles: ['fast'], seconds: 1 },
 
   // Built SF release checks (local only, require engine/dist-sf)
