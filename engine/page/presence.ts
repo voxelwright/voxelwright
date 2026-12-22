@@ -11,13 +11,17 @@ import { SF_PLAYER_SKIN } from './sf-resident-roster.ts'
 import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
+import { personTrack, type PersonTrack } from './person-track.ts'
 import { moveOf, NAMED, type Move } from './moves.ts'
 import { save } from './save.ts'
 
-interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; shown: [number, number, number]; yaw: number; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
+interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; /** Where they are drawn, from the places told (person-track.ts). */ track: PersonTrack; /** What people.ts is given of them: one object for as long as they are here, filled in anew each frame. */ person: Person; now: Doing; then: Doing; struck: NonNullable<Person['struck']>; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
 /** A number of its own for a name, so that a name always looks the same person. */
 export const seedOf = (name: string) => { let h = 2166136261; for (const ch of name) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h | 0 }
+
+/** Asked to think, someone shows dots that come and go. */
+const DOTS = ['.', '..', '...']
 
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
@@ -35,8 +39,10 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
     if (who.gone) { const was = others.get(who.by)?.who.was; if (was !== undefined) taken.delete(was); others.delete(who.by); return }
     if (typeof who.was === 'number') taken.add(who.was)
     const o = others.get(who.by)
-    if (o) { o.who = who; o.heard = performance.now() }
-    else others.set(who.by, { glance: 0, who, shown: [...who.at], yaw: who.yaw, stride: who.stride ?? 0, walking: 0, down: 0, flinch: 0, heard: performance.now(), says: '', until: 0, pace: 0, doing: null, before: null })
+    const track = o?.track ?? personTrack(), seed = who.was ?? seedOf(who.name || who.by)
+    track.hear(who, far.clock() * 1000)
+    if (o) { o.who = who; o.person.seed = seed; o.heard = performance.now() }
+    else others.set(who.by, { glance: 0, who, track, person: { at: track.at, yaw: 0, seed }, now: { move: REST, t: 0 }, then: { move: REST, t: 0 }, struck: { t: 0, way: [0, 0, 0] }, stride: who.stride ?? 0, walking: 0, down: 0, flinch: 0, heard: performance.now(), says: '', until: 0, pace: 0, doing: null, before: null })
   }
   /** A body's move as it was last told: a new setting takes over from the one before; told of none, it comes to rest from whatever it was in. */
   const moved_ = (o: Other) => {
@@ -70,41 +76,52 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   const shown: Person[] = []
   let last = performance.now()
   folk.from.push((_view, seconds) => {
-    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000), ease = 1 - Math.exp(-dt * 12)
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000), clock = far.clock()
     last = now
     shown.length = 0
     for (const [by, o] of others) {
       // A page says where it is ten times a second and a seat at least once: unheard of for five, they have gone.
       if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by); continue }
-      // Between one telling and the next the figure goes smoothly to where it was last said to be.
-      let moved = 0
-      for (let a = 0; a < 3; a++) { const step = (o.who.at[a] - o.shown[a]) * ease; o.shown[a] += step; if (a !== 1) moved = Math.hypot(moved, step) }
-      let turn = o.who.yaw - o.yaw
-      turn -= Math.round(turn / (Math.PI * 2)) * Math.PI * 2
-      o.yaw += turn * ease
-      const pace = dt > 0 ? moved / dt : 0
+      // Where they were a little ago on the world's clock, between two of the places told, however unevenly those came.
+      const { track, person } = o
+      track.draw(clock * 1000, dt)
+      // The walk goes by how fast they went from place to place, not by how the drawing gets there.
+      const pace = track.speed
       o.pace += (pace - o.pace) * Math.min(1, dt * 6)
       // A runner's stride is longer than a walker's: the feet stay where they are put at any pace.
-      o.stride += moved / strideAt(o.pace)
-      // It walks when it is moving along the ground at about a walk, whoever moves it. A body the world moves may run (a rule's actor, to 40 m/s) and is not walking while it is in the air; a page faster than a walk is flying.
-      o.walking += ((pace > 3 && pace < (o.who.seat ? 420 : 60) && !o.who.aloft ? 1 : 0) - o.walking) * Math.min(1, dt * 8)
+      if (!track.riding) o.stride += pace * dt / strideAt(o.pace)
+      // It walks when it is moving along the ground at about a walk, whoever moves it. A body the world moves may run (a rule's actor, to 40 m/s) and is not walking while it is in the air, nor is anyone carried; a page faster than a walk is flying.
+      o.walking += ((pace > 3 && pace < (o.who.seat ? 420 : 60) && !track.aloft && !track.riding ? 1 : 0) - o.walking) * Math.min(1, dt * 8)
       o.down += ((o.who.down ? 1 : 0) - o.down) * Math.min(1, dt * (o.who.down ? 7 : 2.2))
       o.flinch += ((o.who.flinch ? 1 : 0) - o.flinch) * Math.min(1, dt * (o.who.flinch ? 14 : 3))
       moved_(o)
       // The head turns to whoever spoke last within eight metres, as far as a head turns; the speaker's own stays.
       let look = 0
       if (spoke && now < spoke.until && spoke.by !== by && !o.who.down) {
-        const dx = spoke.at[0] - o.shown[0], dz = spoke.at[2] - o.shown[2]
-        if (Math.hypot(dx, dz) < 80) { look = Math.atan2(dx, -dz) - o.yaw; look -= Math.round(look / (Math.PI * 2)) * Math.PI * 2; look = Math.abs(look) > 2.2 ? 0 : Math.max(-1.1, Math.min(1.1, look)) }
+        const dx = spoke.at[0] - track.at[0], dz = spoke.at[2] - track.at[2]
+        if (Math.hypot(dx, dz) < 80) { look = Math.atan2(dx, -dz) - track.yaw; look -= Math.round(look / (Math.PI * 2)) * Math.PI * 2; look = Math.abs(look) > 2.2 ? 0 : Math.max(-1.1, Math.min(1.1, look)) }
       }
       o.glance += (look - o.glance) * Math.min(1, dt * 6)
-      const clock = far.clock(), doing: Doing | undefined = o.doing ? { move: o.doing.move, t: clock - o.doing.since, aim: o.doing.aim } : undefined
+      let doing: Doing | undefined, was: Doing | undefined, struck: Person['struck']
+      if (o.doing) {
+        doing = o.now; doing.move = o.doing.move; doing.t = clock - o.doing.since; doing.aim = o.doing.aim
+        if (o.before) { was = o.then; was.move = o.before.move; was.t = clock - o.before.since; was.aim = o.before.aim }
+      }
+      if (o.who.struck) { struck = o.struck; struck.t = clock - o.who.struck.t / 1000; struck.way = o.who.struck.way; struck.force = o.who.struck.force }
+      person.yaw = track.yaw; person.frame = track.frame
+      person.sfResident = Boolean(WORLD?.release && o.who.was !== undefined)
+      person.avatar = WORLD?.release && o.who.was === undefined ? SF_PLAYER_SKIN : undefined
+      person.stride = o.stride; person.walking = o.walking; person.running = runningAt(o.pace); person.pace = o.pace
+      person.down = o.down; person.flinch = o.flinch; person.glance = o.glance; person.struck = struck
+      person.time = seconds; person.name = o.who.name; person.look = o.who.look
       // Asked to think (#264), it shows that it has heard and is about to speak: dots that come and go, until its words do.
-      const pause = o.who.thinking ? '.'.repeat(1 + (Math.floor(now / 350) % 3)) : ''
-      shown.push({ at: o.shown, yaw: o.yaw, frame: o.who.frame, seed: o.who.was ?? seedOf(o.who.name || o.who.by), sfResident: Boolean(WORLD?.release && o.who.was !== undefined), avatar: WORLD?.release && o.who.was === undefined ? SF_PLAYER_SKIN : undefined, stride: o.stride, walking: o.walking, down: o.down, flinch: o.flinch, glance: o.glance, struck: o.who.struck ? { t: clock - o.who.struck.t / 1000, way: o.who.struck.way, ...(o.who.struck.force !== undefined ? { force: o.who.struck.force } : {}) } : undefined, time: seconds, name: o.who.name, says: o.who.thinking ? pause : now < o.until ? o.says : '', look: o.who.look, running: runningAt(o.pace), pace: o.pace, move: doing, moveName: o.who.move?.name, was: o.before && doing ? { move: o.before.move, t: clock - o.before.since, aim: o.before.aim } : undefined, inCar: doing?.move === NAMED.drive })
+      person.says = o.who.thinking ? DOTS[Math.floor(now / 350) % 3] : now < o.until ? o.says : ''
+      person.move = doing; person.moveName = o.who.move?.name; person.was = was
+      person.inCar = doing?.move === NAMED.drive
+      shown.push(person)
     }
     return shown
   })
   const stood: [number, number, number][] = []
-  return { get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.shown); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by) => others.get(by)?.shown ?? null }
+  return { get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by) => others.get(by)?.track.at ?? null }
 }

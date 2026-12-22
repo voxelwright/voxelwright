@@ -42,6 +42,7 @@ import {
 } from './page/vehicle-damage.ts'
 import { things as livingThings } from './rules/things.mjs'
 import { sight } from './rules/sight.mjs'
+import { mark, markHeard } from './rules/sampled.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
 import { learnEmotes } from './page/emotes.ts'
@@ -926,7 +927,9 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+/** When the bodies were last stepped, ms on this machine's clock: whoever the world moves is where they are as of then. */
+let steppedAt = Date.now()
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = p.seat && !p.riding ? mark(p, steppedAt) : p.sampled ?? mark(p, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
@@ -1513,8 +1516,11 @@ setInterval(() => {
     if (p.back && goingBack(p, now, sim)) continue
     // Elapsed time since the last step: straight, or round what is in its way, or after whoever it follows (about.mjs).
     const aimed = turned(p, sim)
-    if (getting.step(p, now, ticks, stepDt) || aimed) { tell(p); p.told = now
-    } else if (now - p.told > 1000) { if (p.stopped.startsWith('knocked') && p.down <= sim) p.stopped = ''; tell(p); p.told = now }
+    // (Told once more when they have stopped, or a page would carry them on for a moment as they were going.)
+    const went = getting.step(p, now, ticks, stepDt) || aimed, halted = p.went && !went
+    p.went = went
+    if (went) { tell(p); p.told = now
+    } else if (halted || now - p.told > 1000) { if (p.stopped.startsWith('knocked') && p.down <= sim) p.stopped = ''; tell(p); p.told = now }
   }
   // Who has come near whom, and into what: the rules that asked are told.
   getting.nearness()
@@ -1601,7 +1607,7 @@ function keepFine(f) {
 /** Pending async `world.thing` brings (released worlds wait for `groundFor` before `handle` spawns the body). */
 const bringing = new Map()
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
-const driven = livingThings({ alive, folk, clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+const driven = livingThings({ alive, folk, sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
   // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
   bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
@@ -2164,6 +2170,7 @@ function handle(said) {
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw, frame: here.frame, last: Date.now() })
+    if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq)
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
     // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
     const e = numbered ? here.emote : undefined
@@ -2616,7 +2623,7 @@ if (zones) {
 let last = performance.now()
 const tickTimer = setInterval(() => {
   const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
-  last = now
+  last = now; steppedAt = Date.now()
   // Not while the core is being swapped or shutting down: the old one must say nothing more, and the new one is not whole yet.
   if (swapping || stopped) { last = performance.now(); return }
   const askDt = wallDt * body.rate

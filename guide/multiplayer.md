@@ -37,6 +37,7 @@ flowchart LR
 | [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** panel: the list, joining, who is here, and an admin's controls. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
 | [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
+| [engine/page/person-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/person-track.ts) | Draws everyone else a little in the past, between the places the server told. |
 
 A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. [Host a server](/hosting) covers running one from an archive.
 
@@ -193,6 +194,24 @@ The page treats everything from the host as data. A reply's type is read as JSON
 Everyone in a world goes by the server's clock: when a move began, where the trams and the lights are. The page pings as it is let in and every 2 s after. Each `{pong, at}` says the server's time as it answered, which the page takes for the middle of the round trip. It keeps the last 15 answers and goes by the quickest, because an answer that waited behind the world's history can be wrong by half the wait. Each ping has a number, and the page keeps when it sent it, so only an answer to a ping that is out counts, and once. A time over ten years from the machine's own is not heard. The page counts on `performance.now()`, so setting the machine's own clock moves nothing.
 
 A correction is brought in at 100 ms a second. It is set at once when it is the first or over a second, and then the clock can step back. If two answers differ by more than their round trips allow, one of the clocks was set or the machine slept, and the page starts again from the newer. A server from before `at` leaves the page with the stamp on the stream's `now` frame, which is as late as the history took to arrive. So does a world with no door.
+
+### Where people are drawn
+
+A page says where its person is ten times a second, and the line brings that unevenly. So the server gives each place a time on its own clock (`t`, ms) and a number that only goes up (`n`), [engine/rules/sampled.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/sampled.mjs). The time is when the page's telling was heard, less how much later it came than the quickest of the last few seconds. How far apart two tellings were made comes from the page's numbering. The page can move the time by at most half a second, never past the moment it was heard and never back. Someone in a car or on a board has the time of the world's step and the thing's id (`riding`). A telling of something else about them, such as a blow or an emote, repeats the last place under its old number.
+
+The other pages keep the last 16 places of each person and draw them in the past, between two places, by the server's clock:
+
+| | |
+| --- | --- |
+| How far in the past | One gap (100 ms) and a frame more than the latest any place lately came, from 150 to 300 ms. It grows by 6% of the time that passes and shrinks by 2%, so it is not seen as a change of pace. |
+| Past the newest place | On at the last speed for at most 150 ms, then standing. On foot they slow towards 15 cm, because they may have stopped. |
+| Somewhere else | A new seat, leaving one, or more than 3 m in a gap from standing (or three times as far as they were going) puts them there in one frame. |
+| Carried by something | Drawn where the thing is, on from its last place, and not in the past. |
+| The walk | Its speed is the speed between the places, not of the drawing. |
+
+A server from before `t` and `n` is still understood: each place then counts from when it was heard. Name tags, voices, the ground others stand on when a page arrives, and the residents who step round people all go by where a person is drawn. Whether a shot hits is decided by the server, from its own newest place of them (`engine/rules/blows.mjs`), so someone who runs is hit a little ahead of where they are seen. A world with nobody else in it has none of this.
+
+`engine/test/timed-people.mjs` plays a walk, a run, a stop and a corner over seeded lines with delay, jitter and loss, beside the old rule.
 
 ### Pages and servers of different builds
 
