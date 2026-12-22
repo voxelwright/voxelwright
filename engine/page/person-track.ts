@@ -86,9 +86,9 @@ export function personTrack(): PersonTrack {
   let behind = LEAST, at = 0, drawnAt = 0
   /** Where they are by the places alone, and what is still to be made up to that: x, y, z, yaw. */
   const place = new Float64Array(4), owed = new Float64Array(4), was = new Float64Array(4)
-  /** Where they sit in what carries them, in its own frame, by which place told, and whether that is known. */
-  const seat: [number, number, number] = [0, 0, 0], spot: [number, number, number] = [0, 0, 0]
-  let seatOf = NaN, sits = false
+  /** Where they sit in what carries them and which way they face there, in its own frame, and how well that is known (body-track.ts `seat`). */
+  const seat = new Float64Array(6), other = new Float64Array(6)
+  let sure = 0
   let speed = 0, near = 0, cut = true, gotOut = false
 
   /** Works out `place` at a time. */
@@ -156,11 +156,11 @@ export function personTrack(): PersonTrack {
       let r = (count - 1) * WIDE
       if (count) yaw -= Math.round((yaw - rows[r + YAW]) / TURN) * TURN
       const n = told ? who.n! : Number.isFinite(number) ? number + 1 : 0
-      const on = told ? who.riding : who.move?.name === 'drive' || who.move?.name === 'sit' ? 'something' : undefined, other = on !== riding
+      const on = told ? who.riding : who.move?.name === 'drive' || who.move?.name === 'sit' ? 'something' : undefined, changed = on !== riding
       if (n <= number) return
-      if (!told && count && !other && t - rows[r] < 1.5 * GAP && x === rows[r + 1] && y === rows[r + 2] && z === rows[r + 3] && Math.abs(yaw - rows[r + YAW]) < 1e-9) return
+      if (!told && count && !changed && t - rows[r] < 1.5 * GAP && x === rows[r + 1] && y === rows[r + 2] && z === rows[r + 3] && Math.abs(yaw - rows[r + YAW]) < 1e-9) return
       const next = n === number + 1
-      let fresh = !heard || other, set = false
+      let fresh = !heard || changed, set = false
       number = n
       if (count) {
         const gap = t - rows[r]
@@ -178,15 +178,15 @@ export function personTrack(): PersonTrack {
         }
       }
       // (Where someone who got out was last carried may be said once more before their own feet are heard of.)
-      gotOut = other && heard && on === undefined
+      gotOut = changed && heard && on === undefined
       riding = on
       line.note(clock - t, clock)
       if (fresh) {
         while (count) pop()
         push(t, x, y, z, yaw, !!who.aloft, who.frame)
         owed.fill(0)
-        if (other) { sits = false; seatOf = NaN }
-        if (!heard || other) behind = wanted()
+        if (changed) sure = 0
+        if (!heard || changed) behind = wanted()
         heard = cut = true; at = drawnAt = clock
         self.riding = riding !== undefined
         self.draw(clock, 0)
@@ -209,13 +209,12 @@ export function personTrack(): PersonTrack {
       drawnAt = clock - behind
       find(drawnAt)
       if (aboard) {
-        // Told ten times a second, they would be thrown on where the car, told thirty times, has stopped: where in it they sit is what is kept.
-        const r = (count - 1) * WIDE, t = rows[r]
-        if (t !== seatOf) {
-          spot[0] = rows[r + 1]; spot[1] = rows[r + 2]; spot[2] = rows[r + 3]
-          if (thing.seat(t, spot, seat, sits)) { seatOf = t; sits = true }
-        }
-        if (sits) { thing.seated(seat, spot); place[0] = spot[0]; place[1] = spot[1]; place[2] = spot[2]; owed[0] = owed[1] = owed[2] = 0 }
+        // Told ten times a second, they would be thrown on where the car, told thirty times, has stopped: where in it they
+        // sit is what is kept. It is looked at each time, for more may be known by now of where the car was then; what is
+        // known is not given up for a guess.
+        const r = (count - 1) * WIDE, known = thing.seat(rows[r], rows[r + 1], rows[r + 2], rows[r + 3], rows[r + YAW], other)
+        if (known && known >= sure) { seat.set(other); sure = known }
+        if (sure) { thing.seated(seat, place); owed.fill(0) }
       }
       const left = Math.exp(-dt * MEND)
       for (let k = 0; k < 4; k++) owed[k] *= left

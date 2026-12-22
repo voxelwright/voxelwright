@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import { asOf, bodyLine, bumper, type BodyTrack } from '../../../../../engine/page/body-track.ts'
+import { asOf, bodyLine, type BodyTrack } from '../../../../../engine/page/body-track.ts'
 import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
@@ -597,8 +597,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   if (FURNITURE_ON) furniture.among(cars)
   // In a shared world the steps are the server's, and each place comes with when it was so (#2387): what moves is drawn
   // between two of them, and the car driven here on from the last (body-track.ts). Places without a time are drawn as they come.
-  let line = bodyLine()
-  const tracks = new WeakMap<Piece, BodyTrack>(), nose = bumper((x, y, z) => core.world_kind(x, y, z) !== 0)
+  const solid = (x: number, y: number, z: number) => core.world_kind(x, y, z) !== 0, tracks = new WeakMap<Piece, BodyTrack>()
+  let line = bodyLine(solid)
   if (far) far.carrier = (ref) => {
     for (const thing of getAlive().things) if (thing.ref === ref) { const piece = moving.get(thing.id); return piece && tracks.get(piece) }
     return undefined
@@ -607,8 +607,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     line.draw(asOf(world.clock() * 1000, performance.now(), now))
     const ride = getAlive().riding, mine = ride ? moving.get(ride.id) : undefined
     for (const piece of moving.values()) {
-      const track = tracks.get(piece), w = went.get(piece), own = piece === mine
-      if (!track || !w || !track.draw(own, own ? nose.of(piece.born.size, piece.born.com, piece.cell) : undefined)) continue
+      const track = tracks.get(piece), w = went.get(piece)
+      if (!track || !w || !track.draw(piece === mine, piece.born)) continue
       const { pos, rot } = track
       writePiecePose(piece, w, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3])
     }
@@ -1133,7 +1133,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
           dropMovingPiece(was)
           if (furniture.gone(born.id)) piece.unlit = true
-        } else { if (far && !moving.size) line = bodyLine(); fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
+        } else { if (far && !moving.size) line = bodyLine(solid); fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
         moving.set(born.id, piece)
       }
       if (newLooseBorn && answer.spawned === undefined && answer.figure === undefined) {

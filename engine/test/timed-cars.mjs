@@ -8,7 +8,7 @@
 //   node --test test/timed-cars.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { AHEAD, asOf, bodyLine, bumper, MOST } from '../page/body-track.ts'
+import { AHEAD, asOf, bodyLine, MOST } from '../page/body-track.ts'
 import { personTrack } from '../page/person-track.ts'
 import { leftOver, SOLVED } from '../rules/sampled.mjs'
 
@@ -32,7 +32,7 @@ const SEEDS = [1, 2, 3, 4, 5], V = 30 * M
 const share = (list, q) => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * q))]
 const facing = (yaw) => [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], yawOf = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI
 /** A car of 4.2 by 1 by 1.8 m, its nose to +x. */
-const SIZE = [42, 10, 18], COM = [21, 4, 9]
+const SIZE = [42, 10, 18], COM = [21, 4, 9], CAR = { size: SIZE, com: COM }
 
 /**
  * Plays `s` seconds of a car: `where(ms)` is { at: [x, y, z], yaw }, or null where it is told of no more. Answers with each
@@ -54,9 +54,9 @@ function play(line, where, s, { seed = 1, wall = Infinity, seen = wall, seat, wh
     if (now - sent < EVERY && !carried) continue
     const at = down(now)
     if (now - sent >= EVERY) { sent = now; due.push({ at, t, p }) }
-    if (carried) due.push({ at, t, who: { by: 'ada', name: 'Ada', at: seat(p), yaw: p.yaw, seat: false, t: START + t, n: i + 1, riding: 'car' } })
+    if (carried) due.push({ at, t, who: { by: 'ada', name: 'Ada', at: seat(p), yaw: -p.yaw, seat: false, t: START + t, n: i + 1, riding: 'car' } })
   }
-  const world = bodyLine(), theirs = world.track(), mine = world.track(), look = bumper((x) => x >= seen).of(SIZE, COM, 1)
+  const world = bodyLine((x) => x >= seen), theirs = world.track(), mine = world.track()
   const riders = seat ? [personTrack(), personTrack(), personTrack()] : [], out = { was: [], theirs: [], mine: [] }
   let i = 0, was = null
   for (let t = 0; t < s * 1000; t += FRAME) {
@@ -70,11 +70,11 @@ function play(line, where, s, { seed = 1, wall = Infinity, seen = wall, seat, wh
     }
     if (!was) continue
     const late = ran(), clock = by(START + t + late + WRONG, t + late, t)
-    world.draw(clock); theirs.draw(false); mine.draw(drives(t), look)
+    world.draw(clock); theirs.draw(false, CAR); mine.draw(drives(t), CAR)
     const note = (list, { pos, rot }, r, at) => {
       r?.draw(clock, FRAME / 1000, at)
       const seated = r && seat({ at: pos, yaw: yawOf(rot) })
-      list.push({ t, at: [...pos], yaw: yawOf(rot), ...(r ? { off: Math.hypot(r.at[0] - seated[0], r.at[2] - seated[2]) } : {}) })
+      list.push({ t, at: [...pos], yaw: yawOf(rot), ...(r ? { off: Math.hypot(r.at[0] - seated[0], r.at[2] - seated[2]), faces: Math.abs(wrap(r.yaw + yawOf(rot))) } : {}) })
     }
     note(out.was, was, riders[0]); note(out.theirs, theirs, riders[1], theirs); note(out.mine, mine, riders[2], mine)
   }
@@ -154,14 +154,15 @@ test('put somewhere else, or on its wheels again, it is there in one frame', (t)
 
 for (const [name, line] of Object.entries(LINES)) test(`whoever rides is on their seat: ${name}`, (t) => {
   const seat = ({ at, yaw }) => [at[0] - 3 * Math.cos(yaw) + 4 * Math.sin(yaw), at[1], at[2] + 3 * Math.sin(yaw) + 4 * Math.cos(yaw)]
-  const off = each(() => []), hit = each(() => [])
+  const off = each(() => []), hit = each(() => []), faces = each(() => [])
   for (const seed of SEEDS) {
     const r = play(line, turning(15 * M, 1, 3000), 20, { seed, seat }), w = play(line, (ms) => ({ at: [Math.min(1000, V * ms / 1000), 0, 0], yaw: 0 }), 5, { seed, seat, wall: 1021 })
-    for (const k of WAYS) { off[k].push(...r[k].filter((f) => f.t > 2000).map((f) => f.off)); hit[k].push(...w[k].filter((f) => f.t > 2000).map((f) => f.off)) }
+    for (const k of WAYS) { off[k].push(...r[k].filter((f) => f.t > 2000).map((f) => f.off)); hit[k].push(...w[k].filter((f) => f.t > 2000).map((f) => f.off)); faces[k].push(...r[k].filter((f) => f.t > 2000).map((f) => f.faces)) }
   }
   for (const k of WAYS) t.diagnostic(`${NAMES[k]} ${(share(off[k], 0.5) * 10).toFixed(1)} cm from the seat, ${(share(off[k], 0.95) * 10).toFixed(1)} at p95, ${(Math.max(...off[k]) * 10).toFixed(1)} at most; ${(Math.max(...hit[k]) * 10).toFixed(1)} at most as it hits a wall`)
   assert.ok(share(off.was, 0.5) > 1, 'the old rule passes too: this check says nothing')
   for (const k of ['theirs', 'mine']) assert.ok(Math.max(...off[k], ...hit[k]) < 0.1, `${k}: they are off their seat`)
+  for (const k of ['theirs', 'mine']) assert.ok(Math.max(...faces[k]) < 0.01, `${k}: they look another way`)
 })
 
 test('getting in and out goes over without a jump', (t) => {
@@ -229,4 +230,98 @@ test('told as of the solver\'s last whole step, and not as of now', (t) => {
   assert.ok(is[0] > 0.95 && is[1] < 1.05)
   assert.equal(leftOver(0.004, 0, 0), 0)
   assert.ok(leftOver(1, 0.016, 0) <= SOLVED)
+})
+
+// Told by hand: `say(t, took, at, yaw)` is one frame of places, as of `t` and heard `took` ms later (no place: the car is not in it), and `show(ms, own)` a frame drawn.
+function hand(solid) {
+  const world = bodyLine(solid), car = world.track()
+  return {
+    world, car,
+    say(t, took, at, yaw = 0) { world.told((START + t) >>> 0, START + t + took); if (at) car.hear(at, facing(yaw)) },
+    // What the page draws the body by is its `born`. (Its `cell` is 0 while the fine mesh of a car is drawn for it, and a wall was looked for from its middle.)
+    show(ms, own, piece = { cell: 0, born: CAR }) { world.draw(START + ms); car.draw(own, piece.born); return [...car.pos] },
+  }
+}
+
+test('nothing newer comes and a wall is near: it stops there, driven or just got out of', () => {
+  for (const out of [Infinity, 32]) {
+    const nose = SIZE[0] - COM[0], last = 990, wall = V * last / 1000 + nose + 1, h = hand((x) => x >= wall)
+    for (let t = 0; t <= last; t += 33) { h.say(t, 0, [V * t / 1000, 0, 0]); h.show(t, true) }
+    let most = -Infinity
+    for (let ms = 8; ms < 400; ms += 8) most = Math.max(most, h.show(last + ms, ms < out)[0] + nose - wall)
+    assert.ok(most <= 1e-6, `${out < 400 ? 'got out: ' : ''}${most.toFixed(2)} cells into it`)
+  }
+})
+
+test('one packet held up is no clock that was set, and all of them for a while is', () => {
+  const h = hand()
+  let was = 0, t = 0
+  const next = (ms) => { const x = h.show(ms, true)[0], by = x - was; was = x; return by }
+  for (; t <= 2000; t += 32) { h.say(t, 60, [V * t / 1000, 0, 0]); next(t + 60); next(t + 76) }
+  // The next comes 480 ms late, and the one from 480 ms after it 16 ms behind it.
+  const steps = []
+  for (let ms = t + 60; ms < t + 480; ms += 16) steps.push(next(ms))
+  h.say(t, 480, [V * t / 1000, 0, 0]); steps.push(next(t + 480))
+  h.say(t + 480, 16, [V * (t + 480) / 1000, 0, 0]); steps.push(next(t + 496))
+  assert.ok(h.world.own < 62, `its delay went to ${h.world.own}`)
+  assert.ok(Math.min(...steps) > -0.5 && Math.max(...steps) < 30, `from ${Math.min(...steps).toFixed(1)} to ${Math.max(...steps).toFixed(1)} cells in a frame`)
+  for (t += 512; t < 5000; t += 32) { h.say(t, 700, [V * t / 1000, 0, 0]); next(t + 700); next(t + 716) }
+  assert.ok(Math.abs(h.world.own - 700) < 1, `it waits ${h.world.own} ms on a clock that is 640 out`)
+})
+
+test('the server\'s clock is set forward: it is drawn no later for it', () => {
+  const h = hand(), lag = (ms) => ms - h.show(ms, true)[0] / V * 1000
+  let was = 0
+  for (let t = 0; t <= 4000; t += 32) { const set = t > 2000 ? 300 : 0; h.say(t + set, 60 - set, [V * t / 1000, 0, 0]); const l = lag(t + 60); lag(t + 76); if (t < 2000) was = l; else if (t > 2100) assert.ok(l < was + 20, `${Math.round(l - was)} ms more, ${t - 2000} ms after`) }
+})
+
+test('one that comes down lands on the ground, and goes on along it', () => {
+  const h = hand((_, y) => y < 0), last = 990, at = (t) => [V * t / 1000, COM[1] + 1 + 100 * (last - t) / 1000, 0]
+  for (let t = 0; t <= last; t += 33) { h.say(t, 0, at(t)); h.show(t, true) }
+  let low = Infinity, on = 0
+  for (let ms = 8; ms <= 80; ms += 8) { const p = h.show(last + ms, true); low = Math.min(low, p[1] - COM[1]); on = p[0] - at(last)[0] }
+  assert.ok(low >= -1e-6, `${(-low).toFixed(2)} cells into the ground`)
+  assert.ok(on > V * 0.07, 'it stops where it lands')
+})
+
+test('the car driven here is cut: its new middle is where the old one says', () => {
+  const h = hand(), yaw = Math.PI / 2, steps = []
+  let middle = 0, was = 0
+  for (let t = 0, i = 0; t < 2000; t += 33, i++) {
+    if (i === 30) { h.car.shift(5, 0, 0); middle = -5 }
+    h.say(t, 30, [V * t / 1000, 0, middle], yaw)
+    for (const ms of [30, 46.5]) { const p = h.show(t + ms, true); if (i > 5) { steps.push(p[0] - was); assert.ok(Math.abs(p[2] - middle) < 1e-3, `its middle is ${(p[2] - middle).toFixed(2)} cells off`) } was = p[0] }
+  }
+  assert.ok(Math.min(...steps) > 0.8 * V * 0.0165 && Math.max(...steps) < 1.2 * V * 0.0165)
+})
+
+const SEAT = [-3, 0, 4]
+const rides = (n, t, at, yaw = 0) => { const q = facing(yaw), c = 1 - 2 * q[1] ** 2, s = 2 * q[1] * q[3]; return { by: 'ada', name: 'Ada', at: [at[0] + SEAT[0] * c + SEAT[2] * s, at[1], at[2] - SEAT[0] * s + SEAT[2] * c], yaw: -yaw, seat: false, t: START + t, n, riding: 'car' } }
+const offSeat = (car, who) => { const yaw = yawOf(car.rot), at = rides(0, 0, car.pos, yaw).at; return [Math.hypot(who.at[0] - at[0], who.at[2] - at[2]), Math.abs(wrap(who.yaw + yaw))] }
+
+test('first told between two places of a car that stopped, a rider is on their seat once it is known', () => {
+  for (const more of [true, false]) {
+    const h = hand(), who = personTrack(), stop = 1100, at = (t) => [V * Math.min(t, stop) / 1000, 0, 0]
+    let n = 1, off = 0
+    for (let t = 0; t <= 990; t += 33) h.say(t, 30, at(t))
+    h.say(1290, 30, at(1290)); who.hear(rides(n++, 1190, at(1190)), START + 1320)
+    for (let ms = 1320; ms < 4000; ms += 16) {
+      // The car is told of no more; whoever sits in it is, or is not.
+      if (more && (ms - 1320) % 96 === 80) who.hear(rides(n++, ms - 30, at(ms)), START + ms)
+      h.show(ms, false); who.draw(START + ms, 0.016, h.car); off = offSeat(h.car, who)[0]
+      if (more && ms > 1320 + 400) assert.ok(off < 0.01, `${off.toFixed(1)} cells off it, ${ms - 1320} ms after`)
+    }
+    assert.ok(off < 0.01, `${off.toFixed(1)} cells off it at the end`)
+  }
+})
+
+test('the car is put the other way round, and whoever rides looks its way at once', () => {
+  const h = hand(), who = personTrack()
+  let n = 1
+  for (let t = 0; t < 2000; t += 32) {
+    const yaw = t < 1000 ? 0 : Math.PI, at = [500, 0, 0]
+    h.say(t, 30, at, yaw)
+    if (t % 96 === 64) who.hear(rides(n++, t, at, yaw), START + t + 30)
+    for (const ms of [30, 46]) { h.show(t + ms, false); who.draw(START + t + ms, 0.016, h.car); if (t > 200) { const [off, faces] = offSeat(h.car, who); assert.ok(off < 0.01 && faces < 0.01, `${off.toFixed(1)} cells off, ${faces.toFixed(2)} radians round, ${t - 1000} ms after`) } }
+  }
 })

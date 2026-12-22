@@ -216,7 +216,7 @@ The other pages keep the last 16 places of each person and draw them in the past
 | How far in the past | One gap (100 ms) and a frame more than seven in eight of the last 40 hold-ups or places were late, from 150 to 300 ms. One lost packet now and then is not waited for. A line slower than that one way (184 ms) is followed further. It changes by 2 to 10% of the time that passes, so it is not seen as a change of pace. |
 | Past the newest place | On foot, on by at most about 15 cm in 150 ms, then standing: they may have stopped. A faster person who is not carried goes on by at most a metre. Nobody goes on up or down unless carried, or they would fall through floors. |
 | Somewhere else | A new seat, leaving one, or more than 3 m in a gap from standing (or three times as far as they were going) puts them there in one frame. |
-| Carried by something | Drawn on their seat: where they were told to be in the thing, put on the thing where it is drawn. If the thing has no times, on from their last place for at most 150 ms. The server tells one more place when it stops. |
+| Carried by something | Drawn on their seat: where they were told to be in the thing and which way they faced there, put on the thing where it is drawn. If the thing has no times, on from their last place for at most 150 ms. The server tells one more place when it stops. |
 | The walk | Its speed is the speed between the places. The feet step over the ground they are drawn over. |
 
 A server from before `t` and `n` is still understood: each place then counts from when it was heard, and whoever sits as in a car is taken for carried. Name tags, voices, who may be spoken to, the ground others stand on when a page arrives, and the residents who step round people all go by where a person is drawn. Whether a shot hits is decided by the server, from its own newest place of them (`engine/rules/blows.mjs`), so someone who runs is hit ahead of where they are seen: by 0.7 to 0.95 m at 4.5 m/s. The check holds that to at most 10 cm more than easing to each place as it came would cost. A world with nobody else in it has none of this.
@@ -230,10 +230,11 @@ Cars and every other loose body come about 30 times a second, all in the same fr
 | | |
 | --- | --- |
 | What you do not drive | In the past, between two places, by as long as the next one nearly always takes to come: about 45 ms more than the line itself on a clean one, 55 ms with ±15 ms, and never over 300 ms unless the line alone is slower. |
-| The car you drive | As if every place had come as quickly as the quickest, on from its last two for at most 80 ms. One that brakes is taken to go on braking. It stops at solid ground or a wall in front of it. Another car is not looked for, so a head-on hit at 30 m/s shows it 0.6 to 1 m too far for a moment, at worst 1.7 m. |
+| The car you drive | As if every place had come as quickly as the quickest, on from its last two for at most 80 ms. One that brakes is taken to go on braking. It stops at a wall in front of it, and one that comes down lands on the ground. Another car is not looked for, so a head-on hit at 30 m/s shows it 0.6 to 1 m too far for a moment, at worst 1.7 m. |
 | Getting in or out | Its time runs up to half as fast again, or half as slow, until it is where it should be. It stays on its path. |
 | At rest | It is told of once. A newer frame without it says it is still there. |
 | Put somewhere else | There in one frame. |
+| A clock was set | Told by a frame 100 ms sooner than the quickest, or by every frame for half a second being over 400 ms later. The places kept are dropped and the delays found anew at once. One packet held up says nothing of a clock. |
 
 A server that sends no time is drawn as it comes, and so is everything with `?ahead=0`. A world of the page's own has none of this. Sounds and sparks of a hit are not held back, so they come a little before another's car is seen to hit. `engine/test/timed-cars.mjs` drives a straight, a hard turn, a wall and a stop over seeded lines, beside the old rule.
 
