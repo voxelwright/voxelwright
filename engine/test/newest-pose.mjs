@@ -30,7 +30,7 @@ const born = (id) => record(2, id, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0), gone = (id) =>
 const pose = (id, tick) => [id, f32(tick), 0, 0, 0, 0, 0, f32(1)]
 const struck = (tick) => record(10, tick, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
-const BODIES = 400, TICKS = 240
+const BODIES = 1200, TICKS = 240
 /** A world's day: bodies that move, one after another come to rest or are taken out, people about, things done and blows. */
 function* day() {
   let log = 1

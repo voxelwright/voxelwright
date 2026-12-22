@@ -13,6 +13,7 @@ import { headway } from './behind-loader.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
   getPipelineRegistrySnapshot,
+  isWebKit,
   type HiddenWarmupResult,
 } from '../../../../../engine/page/pipeline-registry.ts'
 import type { PipelinesController, PipelinesDeps, ShaderWarmupStatus } from './pipelines.ts'
@@ -30,8 +31,7 @@ export interface PacedWarmupOptions {
 
 /** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
 export function secondarySliceDelayMs(phone: boolean, ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): number {
-  const isWebKit = phone || (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
-  return isWebKit ? 50 : 32
+  return phone || isWebKit(ua) ? 50 : 32
 }
 
 /**

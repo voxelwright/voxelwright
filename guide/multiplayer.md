@@ -36,6 +36,7 @@ flowchart LR
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
 | [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** panel: the list, joining, who is here, and an admin's controls. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
+| [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
 
 A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. [Host a server](/hosting) covers running one from an archive.
 
@@ -112,7 +113,7 @@ The door groups addresses for saved bans and limits: IPv4 as it is, IPv4-mapped 
 
 ### The hello
 
-In order: the protocol is 1; the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
+In order: the protocol is the server's own (`PROTO` in `wire.ts`); the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
 
 Each try at a password (the server's or the admin's) is counted before it is checked, for that connection and that address. The next try waits 2 s, doubling to 30 s, and tries from one address are checked one after another, so friends who join together from one home are not taken for guesses. A wrong admin password is answered a second late. Passwords are kept as scrypt hashes, compared in constant time, never logged and never sent to the master.
 
@@ -173,7 +174,7 @@ Three reliable data channels, opened by the page:
 
 | Channel | Carries |
 | --- | --- |
-| `ctl` | JSON. The hello first. Then `{ping}` and `{pong}`, `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
+| `ctl` | JSON. The hello first, answered `{welcome}` or `{refuse: {why, proto?}}`. Then `{ping}` and `{pong, at}` (`at` is the server's time in ms), `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
 | `up` | Requests and their replies. A request is a JSON head `{n, m, p, k}` (number, method, path and query, parts) followed by `k` binary parts. A reply is `{n, s, t, k}` (status, type, parts) and its parts, or `{n, s: 200, stream: true}` for a stream. |
 | `down` | A stream's bytes. Each message is the request's `n` (4 bytes, little-endian) and a piece of the stream. |
 
@@ -187,6 +188,18 @@ A page joins a whole world or none. It checks the frames' own numbers, from a do
 
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
 
+### The clock
+
+Everyone in a world goes by the server's clock: when a move began, where the trams and the lights are. The page pings as it is let in and every 2 s after. Each `{pong, at}` says the server's time as it answered, which the page takes for the middle of the round trip. It keeps the last 15 answers and goes by the quickest, because an answer that waited behind the world's history can be wrong by half the wait. Each ping has a number, and the page keeps when it sent it, so only an answer to a ping that is out counts, and once. A time over ten years from the machine's own is not heard. The page counts on `performance.now()`, so setting the machine's own clock moves nothing.
+
+A correction is brought in at 100 ms a second. It is set at once when it is the first or over a second, and then the clock can step back. If two answers differ by more than their round trips allow, one of the clocks was set or the machine slept, and the page starts again from the newer. A server from before `at` leaves the page with the stamp on the stream's `now` frame, which is as late as the history took to arrive. So does a world with no door.
+
+### Pages and servers of different builds
+
+A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with what to do, and its own number (`proto`) beside it: an older page is told to reload, and a newer one that the server is about to update.
+
+`node engine/test/wire-compat.mjs` asks the question. It holds a hash of each part of what crosses, in `engine/test/wire-compat.json`: how the page reads each solver record, how it reads a frame's head and a stream's number, the frame kinds, what the page asks, what the door says and the JSON in frames. When one changes the check fails and names it. Decide whether to raise `PROTO`, then run it with `--stamp`. Comments and code that reads the same don't count. What the check can't see, such as a value whose meaning changes and not its shape, is listed at the top of the file. The master's protocol has a number of its own (`MASTER_PROTO` in `door.mjs`), so raising `PROTO` leaves the list alone.
+
 ## Lobbies
 
 A lobby is one dedicated server as the master lists it. The master gives each one three keys:
@@ -199,7 +212,9 @@ A lobby is one dedicated server as the master lists it. The master gives each on
 
 The id and the code are Crockford base32 from the operating system's randomness, read case-insensitively, and new each time a server says hello. `--private` keeps a server off the list, so it is joined by its phrase or its code alone. The server prints both when the master welcomes it.
 
-A visitor finds servers in the realm's settings under **Servers…**, where the realm's rule allows lobbies. `lobbies` in a realm's rules ([engine/page/local.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/local.ts)) is off, `"preview"` (only with `?lobbies=1&master=<address>`), or `{master}` (that master and no other). San Francisco's is `"preview"` ([engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json)).
+A visitor finds servers in the realm's settings under **Servers…**, where the realm's rule allows lobbies. `lobbies` in a realm's rules ([engine/page/local.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/local.ts)) is off, `"preview"` (only with `?lobbies=1&master=<address>`), or `{master}` (that master and no other). San Francisco's is `"preview"` ([engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json)). The public site writes its own over it as it is assembled: `{master}` with the address in `WORLD_MASTER` ([services/deploy/public-routes.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/public-routes.mjs)), or no servers while that is null. Nothing in a link can name another master there.
+
+A server's phrase is also a link: `https://voxels.world/foggy-pelican-trolley` is the game itself at that address, and the page reads the three words from it (`JOIN` in `local.ts`). A page served somewhere else takes them as `?join=<phrase>`.
 
 The list shows the master's lobbies on this page's release, refreshed by hand and every 30 s while it is open. A private server is joined with **Have a private server's code?** A join reloads the page: the chosen lobby waits in a session-storage ticket for at most a minute, never in the address, and a password is asked for once the page is up again and never kept. A link with `&lobby=<id or code>` also joins, but only after the browser asks the visitor whether to trust a master the link named.
 

@@ -301,6 +301,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
           ? (frame.velocityFlag ? 'glassDamagedDither1' : 'glassDamagedDither0')
           : (frame.velocityFlag ? 'solidDamagedDither1' : 'solidDamagedDither0')
 
+    // A damaged or cross-fading pipeline still compiling (`later`, pipelines.ts) is stood in for by the settled intact one.
     // 1. Settled intact opaque/glass Early-Z pass (zero discard, zero crash-grid sampling).
     const settledPipe = pipes[settledKey]
     if (settledPipe) {
@@ -316,7 +317,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 2. Settled damaged per-car Early-Z pass (binds each car's 3D crashGrid & prevCrashGrid).
-    const damagedSettledPipe = pipes[damagedSettledKey]
+    const damagedSettledPipe = pipes[damagedSettledKey] ?? settledPipe
     if (damagedSettledPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {
@@ -330,7 +331,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 3. Active LOD cross-fade intact dither pass (separate pipeline using dedicated *_dither entry points).
-    const ditherPipe = pipes[ditherKey]
+    const ditherPipe = pipes[ditherKey] ?? settledPipe
     if (ditherPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {
@@ -344,7 +345,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 4. Active LOD cross-fade damaged per-car dither pass.
-    const damagedDitherPipe = pipes[damagedDitherKey]
+    const damagedDitherPipe = pipes[damagedDitherKey] ?? pipes[ditherKey] ?? settledPipe
     if (damagedDitherPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {

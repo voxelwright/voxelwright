@@ -128,7 +128,7 @@ The kit must be at plant-a-seed 37c271f or later (`ownsCanvas`).
 - **Safari takes 0.2 to 1.3 s to make a pipeline from shader text it has not seen**, and 10 to 25 ms when it has
   (it keeps them between visits). Chrome: 7 to 60 ms. Because WebKit keys its on-disk Metal pipeline cache on
   exact WGSL text, all pipelines across `engine/` and `games/` MUST go through `engine/page/pipeline-registry.ts`
-  with an explicit `warmPhase` (`boot` | `first5m` | `idle` | `lazy` | `studio`) and deterministic WGSL using
+  with an explicit `warmPhase` (`boot` | `first5m` | `upgrade` | `idle` | `lazy` | `studio`) and deterministic WGSL using
   `override` constants instead of runtime-interpolated numbers (enforced in `<1 s` by
   `scripts/pipeline-registry-lint.mjs`, #1610).
 - **What is cleared and resolved is the whole attachment**, however little is drawn (there is no scissor on a

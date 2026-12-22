@@ -1,6 +1,8 @@
 // The first plugin (#1506): the GPU, the world and what the boot features ask to be drawn, with device-loss wiring.
+import { LOCAL } from '../../../../../engine/page/local.ts'
 import { FLAT, HEAT, MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import type { EnginePlugin } from '../../../../../engine/runtime/create-engine.ts'
+import { highwayTest } from '../intro/opening.ts'
 import { bootEngineShell } from './boot.ts'
 import { attachDeviceLoss } from './fail-card.ts'
 import type { GameServices } from './services.ts'
@@ -25,6 +27,13 @@ export function buildCoreGpuShellPlugin(): EnginePlugin<GameServices> {
         report: env.report,
         place: ctx.place,
         isLost: () => gpuSvc.deviceLoss?.isLost() ?? false,
+        // The earliest the page knows which of a car's files this machine draws.
+        onBudgetTier: (budgetTier) => {
+          if (!LOCAL || env.query.get('intro') !== '1' || highwayTest(env.query) || env.stageWorkbench || env.podiumActive) return
+          void import('./opening-cars.ts').then(({ fetchOpeningCars }) => fetchOpeningCars(
+            { query: env.query, phone: env.phone, budgetTier, shipped: LOCAL?.sculpted }, ctx.signal,
+          )).catch(() => { /* the street asks for them itself */ })
+        },
         onGpuReady: (g) => {
           gpuSvc.deviceLoss = attachDeviceLoss({
             gpu: g,

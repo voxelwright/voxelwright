@@ -8,7 +8,7 @@ import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELO
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline, isLoaderDismissed } from '../pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline, isLoaderDismissed, opensOnStandIns, takesUpgrades } from '../pipeline-registry.ts'
 import type { WorldVoxelizer } from '../gi-world.ts'
 import { lightsNow } from './globals.ts'
 import { mark, SHADER_COMPILE } from '../pace-probe.ts'
@@ -205,6 +205,15 @@ interface ShadeRequest {
   useStudioPodium?: boolean
 }
 
+/**
+ * Whether every night variant is made with the lamps' occlusion. A lit night at this quality draws with it anyway, and
+ * its own switch (`localLights.info.z`) turns it off, so the ones without served only a night with no lamp near, at
+ * twice the compile: 14.1 to 15.2 s against 7.4 to 7.6 s alone on an RTX 4090 with an empty driver cache (#2385).
+ */
+export function occludesEveryNight(st: MarchState): boolean {
+  return !st.isPhone && !st.fastShadeOn && !!st.giOn && st.localLights?.stats.quality === 'high' && opensOnStandIns(st.device)
+}
+
 export function shadeVariant(st: MarchState, r: ShadeRequest) {
   const isUnder = r.isUnder ?? false
   const readback = r.readback ?? false
@@ -216,7 +225,7 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
   return {
     format: r.format ?? st.format, readback, isUnder, mirrors, night,
     foggy: surface && !!r.foggy,
-    occ: surface && !!r.occ,
+    occ: surface && (!!r.occ || (night && occludesEveryNight(st))),
     useGtao: surface && !!r.useGtao,
     useCluster,
     useClusterGobo: useCluster && !st.fastShadeOn && !!r.useClusterGobo,
@@ -308,8 +317,8 @@ function shadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): GPURe
   }
 }
 
-async function shadingAs(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): Promise<CompiledShade> {
-  const pipeline = await createRenderPipelineAsync(st.device, shadeDesc(st, mod, s), { warmPhase: 'boot', heavy: true })
+async function shadingAs(st: MarchState, mod: GPUShaderModule, s: ShadeVariant, upgrade = false): Promise<CompiledShade> {
+  const pipeline = await createRenderPipelineAsync(st.device, shadeDesc(st, mod, s), { warmPhase: upgrade ? 'upgrade' : 'boot', heavy: true })
   return { ...s, key: shadeKeyOf(s), pipeline }
 }
 
@@ -516,19 +525,33 @@ export function expectLocalOcc(st: MarchState): boolean {
 
 // Immediate and paced startup share one list. Each slice reads the active
 // settings when it runs, even if the player changed tiers since scheduling.
+const litByNight = (st: MarchState) => lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+
+/**
+ * Whether the loader may go before this variant is made (`takesUpgrades`). By day the boot march stands in for all of
+ * them. By night one variant must be there: the lamps, without bounce or ReSTIR, which `cachedFallback` draws for the
+ * rest. Its occlusion is compiled in where every night's is (`occludesEveryNight`).
+ */
+export function shadeCanWait(st: MarchState, s: ShadeVariant): boolean {
+  const boot = s.mirrors ? st.initMirrors : st.initPlain
+  if (!takesUpgrades(st.device) || !boot || s.isUnder || s.readback || s.useStudioPodium || s.format !== st.format) return false
+  const night = litByNight(st)
+  return s.night !== night || !night || s.occ !== occludesEveryNight(st) || s.useGi || s.useRestir
+}
+
 export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current' | 'lighting' | 'alternate' = 'all') {
   if (st.marchDestroyed || st.behind || st.podiumBoot) return
   const base = { mirrors: st.warmMirrors, useGtao: st.gtaoWanted && st.hasCompute }
   const wantGi = !st.fastShadeOn && (st.giOn || Boolean(st.extGi && st.voxelizer))
   const wantRestir = !st.fastShadeOn && Boolean(st.extRestir || st.restirExpected)
-  const nightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+  const nightNow = litByNight(st)
   const warm = (night: boolean) => {
     const active = { ...base, night, useCluster: night && preferClusteredLights(st) }
     const occ = night && expectLocalOcc(st)
     if (slice !== 'lighting') warmShade(st, { ...active, occ })
+    // Night with zero local lights skips local occlusion and ReSTIR (#1796). It also stands in for the rest (`shadeCanWait`).
+    if (occ && slice !== 'lighting' && (slice !== 'current' || takesUpgrades(st.device))) warmShade(st, active)
     if (slice === 'current') return
-    // Night with zero local lights skips local occlusion and ReSTIR (#1796).
-    if (occ && slice !== 'lighting') warmShade(st, active)
     if (wantGi && (slice !== 'alternate' || night)) {
       warmShade(st, { ...active, useGi: true })
       if (occ && slice !== 'lighting') warmShade(st, { ...active, occ, useGi: true })
@@ -547,13 +570,13 @@ export function transientNightWarmup(st: MarchState, cluster: boolean, occ: bool
   return (!cluster && preferClusteredLights(st)) || (occ && !restir && (st.restirExpected || !!st.extRestir))
 }
 
-export function warmVariant(st: MarchState, s: ShadeVariant) {
-  if (st.marchDestroyed || (s.night && !s.isUnder && !s.readback && transientNightWarmup(st, s.useCluster, s.occ, s.useRestir))) return
-  queueShade(st, s)
+export function warmVariant(st: MarchState, s: ShadeVariant, upgrade = false) {
+  if (st.marchDestroyed || (s.night && !s.isUnder && !s.readback && transientNightWarmup(st, s.useCluster, s.occ && !occludesEveryNight(st), s.useRestir))) return
+  queueShade(st, s, upgrade)
 }
 
-function queueShade(st: MarchState, s: ShadeVariant) {
-  st.shadePipelines.warm(shadeKeyOf(s), 'march-shade', () => shadingAs(st, st.shadeModNow, s))
+function queueShade(st: MarchState, s: ShadeVariant, upgrade: boolean) {
+  st.shadePipelines.warm(shadeKeyOf(s), 'march-shade', () => shadingAs(st, st.shadeModNow, s, upgrade), upgrade)
 }
 
 // High-quality local lights still occlude when ReSTIR has no active clusters.
@@ -562,19 +585,21 @@ function queueShade(st: MarchState, s: ShadeVariant) {
 export function warmNightClusterFallback(st: MarchState, useGi: boolean) {
   if (st.marchDestroyed || st.under || st.podiumBoot || st.fastShadeOn || !st.giOn
       || !defaultSplitRefl(st, st.warmMirrors) || !preferClusteredLights(st)) return
-  queueShade(st, shadeVariant(st, {
+  const s = shadeVariant(st, {
     mirrors: true, night: true, occ: true, useCluster: true, useSplitRefl: true,
     useGtao: defaultUseGtao(st), useGi,
-  }))
+  })
+  queueShade(st, s, shadeCanWait(st, s))
 }
 
 export function warmShade(st: MarchState, r: ShadeRequest) {
-  warmVariant(st, shadeVariant(st, {
+  const s = shadeVariant(st, {
     isUnder: st.under,
     useGtao: defaultUseGtao(st),
     useSplitRefl: defaultSplitRefl(st, r.mirrors),
     ...r,
-  }))
+  })
+  warmVariant(st, s, shadeCanWait(st, s))
 }
 
 export function requireShade(st: MarchState, s: ShadeVariant): CompiledShade {

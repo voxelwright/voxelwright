@@ -117,7 +117,7 @@ export const RULES = [
   [/^engine\/plugins(\.mjs|\/)/, 'plugin loader and bundled plugins', ['plugins', 'plugged', 'workshop', 'server-security']],
   [/^engine\/world\.mjs$/, 'world process and protocol', ['emotes', 'world-pillars', 'pillars-live', 'whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'realms', 'arrival', 'about', 'host-env', 'blows-swap', 'host-timing', 'plugins', 'plugged', 'able', 'mind', 'portal', 'said', 'taken', 'moves', 'step', 'shared', 'server-security', 'build-server-regressions', 'sf-residents', 'world-living-city', 'vehicle-damage-snapshot']],
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'build-server-regressions', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'portal', 'blocks', 'vehicle-damage-snapshot']],
-  [/^engine\/(door|ping|server)\.mjs$/, "a dedicated server's door, its pings and its command line (#526, #2386)", ['arrival', 'door-address', 'ping', 'server-security', 'door-silent', 'phrase', 'lobby-suite']],
+  [/^engine\/(door|ping|server)\.mjs$/, "a dedicated server's door, its pings and its command line (#526, #2386)", ['arrival', 'door-address', 'ping', 'server-security', 'wire-compat', 'newest-pose', 'door-silent', 'phrase', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
   [/^engine\/bay\/entrance_check\.mjs$/, 'entrance preservation across two near-tile bakes', ['entrance-check']],
@@ -173,6 +173,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
+  'cold-boot.mjs': { kind: 'runner', reason: 'first-visit timer run by hand on a built or deployed city (#2385); cold-boot.test.mjs checks its arithmetic' },
   // Helpers imported by checks
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
