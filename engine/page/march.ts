@@ -459,6 +459,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const i = GLOBALS_LIGHT_SUN_F32 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]
     },
+    get overlayHorizonSun(): readonly [number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32 + 16
+      return [st.f[i], st.f[i + 1], st.f[i + 2]]
+    },
     get overlayFogTint(): readonly [number, number, number] {
       const i = (144 + MAX_LEVELS * 128 + 128) / 4 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]

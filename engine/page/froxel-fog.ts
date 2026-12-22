@@ -851,12 +851,16 @@ struct FroxelCompositeView {
   viewport: vec4f,
   // x: forward.y, y: right.y * tanHalf * aspect, z: up.y * tanHalf, w: eyeAboveSea (cells; > 0 clamps distant ocean rays to sea plane)
   seaRay: vec4f,
+  // xy: how much of \`veil\` the picture takes, z: whether there is one
+  veil: vec4f,
 }
 
 @group(0) @binding(0) var froxelFogVolume: texture_3d<f32>;
 @group(0) @binding(1) var froxelFogSampler: sampler;
 @group(0) @binding(2) var<uniform> froxelFogParams: FroxelFogParams;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
+// What hangs in the air before all that wrote no depth (span-fog.ts); alpha: how much is seen through it.
+@group(0) @binding(4) var veil: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> compView: FroxelCompositeView;
 
 ${FROXEL_FOG_WGSL}
@@ -999,7 +1003,9 @@ fn evalCompositeFog(pos: vec4f) -> vec4f {
     if (weight > 0.00001) { fog = sum / weight; }
   }
   if (isSky) {
-    let sw = clamp(compView.viewport.w, 0.0, 1.0);
+    var sw = clamp(compView.viewport.w, 0.0, 1.0);
+    // The haze lies before a fog bank as it does before the land beside it, whatever the sky behind it takes (#2325).
+    if (compView.veil.z > 0.5) { sw = mix(1.0, sw, clamp(textureSampleLevel(veil, froxelFogSampler, uv * compView.veil.xy, 0.0).a, 0.0, 1.0)); }
     if (sw <= 0.001) {
       return vec4f(0.0, 0.0, 0.0, 1.0);
     }
@@ -1317,6 +1323,11 @@ export interface FroxelFogPass {
   clearWakes(): void
   /** Runs `cs_inject` + `cs_integrate` and returns the integrated 3D volume view. */
   update(encoder: GPUCommandEncoder, params: FroxelFogUpdateParams): GPUTextureView
+  /**
+   * What hangs in the air before the sky (span-fog.ts), from now on: alpha is how much is seen through it, and `x` and `y` how much of the
+   * texture the picture takes. Open sky takes `skyWeight` of the haze; where this covers it, it takes all, as land does. `null`: nothing.
+   */
+  veil(view: GPUTextureView | null, x?: number, y?: number): void
   /** Prepares froxel composite uniforms + edge-detect compute pass; returns true if `recordApply(pass)` is ready for a shared colour-only pass (#1182). */
   prepareApply(encoder: GPUCommandEncoder, params: FroxelFogApplyParams | Omit<FroxelFogApplyParams, 'depth'>): boolean
   /** Records the fullscreen froxel composite draw into an already-open colour-only render pass (no depth attachment). */
@@ -1438,6 +1449,7 @@ export async function createFroxelFog(
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ],
@@ -1587,10 +1599,11 @@ export async function createFroxelFog(
 
   const compViewUniforms = device.createBuffer({
     label: 'froxel-composite-view-u',
-    size: 32,
+    size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
-  const compViewF32 = new Float32Array(new ArrayBuffer(32))
+  const compViewF32 = new Float32Array(new ArrayBuffer(48))
+  let veilView: GPUTextureView | null = null, veilX = 1, veilY = 1
   let lastBankBreakup = 0, lastHeightBase = 0
   let lastSeaFwdY = 0, lastSeaRightY = 0, lastSeaUpY = 0, lastEyeAboveSea = 0
 
@@ -1759,7 +1772,7 @@ export async function createFroxelFog(
   let updateDepth: GPUTextureView | undefined
   let edgeBind: GPUBindGroup
   let edgeDepth: GPUTextureView | undefined
-  const fullViewport = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM })
+  const fullViewport = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM })
   let edgeViewport: GPUBuffer | undefined
   const detectEdges = (encoder: GPUCommandEncoder, depth: GPUTextureView, viewport = compViewUniforms) => {
     if (edgeDepth !== depth || edgeViewport !== viewport) {
@@ -2368,6 +2381,12 @@ export async function createFroxelFog(
       return integratedView
     },
 
+    veil(view, x = 1, y = 1) {
+      if (view !== veilView) cachedCompositeBind = null
+      veilView = view
+      veilX = view ? x : 1; veilY = view ? y : 1
+    },
+
     prepareApply(encoder, params) {
       if (destroyed) throw new Error('froxel-fog: cannot apply after destroy()')
       const depth = depthView(params.depthTex) ?? ('depth' in params ? params.depth : updateDepth)
@@ -2405,6 +2424,7 @@ export async function createFroxelFog(
       if (
         vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]
         || seaFwdY !== compViewF32[4] || seaRightY !== compViewF32[5] || seaUpY !== compViewF32[6] || eyeAboveSea !== compViewF32[7]
+        || veilX !== compViewF32[8] || veilY !== compViewF32[9] || (veilView ? 1 : 0) !== compViewF32[10]
       ) {
         compViewF32[0] = vw
         compViewF32[1] = vh
@@ -2414,6 +2434,9 @@ export async function createFroxelFog(
         compViewF32[5] = seaRightY
         compViewF32[6] = seaUpY
         compViewF32[7] = eyeAboveSea
+        compViewF32[8] = veilX
+        compViewF32[9] = veilY
+        compViewF32[10] = veilView ? 1 : 0
         device.queue.writeBuffer(compViewUniforms, 0, compViewF32)
       }
       detectEdges(encoder, depth)
@@ -2427,6 +2450,7 @@ export async function createFroxelFog(
             { binding: 1, resource: sampler },
             { binding: 2, resource: { buffer: samplingUniforms } },
             { binding: 3, resource: depth },
+            { binding: 4, resource: veilView ?? dummyCloudShadowView },
             { binding: 5, resource: { buffer: compViewUniforms } },
             { binding: 6, resource: { buffer: edgeMask } },
           ],

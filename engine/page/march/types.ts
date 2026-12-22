@@ -442,6 +442,8 @@ export interface Marcher {
   readonly overlaySun: readonly [number, number, number, number]
   readonly overlayAmbient: readonly [number, number, number, number]
   readonly overlayHorizon: readonly [number, number, number]
+  /** The horizon under the sun, which a low one sets alight; by day and by night the same as `overlayHorizon`. */
+  readonly overlayHorizonSun: readonly [number, number, number]
   readonly overlayFogTint: readonly [number, number, number]
   light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number

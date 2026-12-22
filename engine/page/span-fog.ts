@@ -22,7 +22,7 @@ export function gateBank(amount: number): { top: number; reach: number; most: nu
 /** How far the bank is told: along the bridge to either side, and out over the ocean (m). */
 const SOUTH = -9000, NORTH = 5000, OCEAN = -10000
 /** Floats of its uniform, and bytes. */
-const FLOATS = 60
+const FLOATS = 64
 export const BANK_BYTES = FLOATS * 4
 /** A side of its noise. */
 const NOISE_SIZE = 64
@@ -57,6 +57,7 @@ struct Bank {
   leg: vec4f, // half a leg across and along; the frame's turn of the dither; a stride's least, m
   size: vec4f, // the picture's size and the half picture's, pixels
   jitter: vec4f, // the picture's own shift this frame (NDC); how many strides
+  horizonSun: vec4f, // the horizon under the sun
 }
 `
 
@@ -166,11 +167,11 @@ fn lampsAt(q: vec3f) -> vec3f {
     amber += row(d, q.x - f.lamp[k], f.lamp.z) * exp(-d / 46.0);
   }
   let under = smoothstep(4.0, -10.0, q.y - road) * (1.0 - smoothstep(f.road.z, f.road.z + 40.0, abs(q.z)));
-  var light = vec3f(1.0, 0.44, 0.09) * (amber * ends * mix(1.0, 0.12, under) * 95.0);
+  var light = vec3f(1.0, 0.44, 0.09) * (amber * ends * mix(1.0, 0.12, under) * 240.0);
   for (var k = 0; k < 2; k++) {
     let off = length(vec2f(max(abs(q.x - select(-f.tower.x, f.tower.x, k == 1)) - f.leg.y, 0.0), max(abs(q.z) - f.tower.w - f.leg.x, 0.0)));
     let climb = select(0.55 * exp(-max(q.y - f.tower.y, 0.0) / 40.0), exp(-(q.y - road) / 55.0), q.y > road);
-    light += vec3f(1.0, 0.40, 0.13) * (climb * exp(-off / 42.0) * 110.0 / (off + 9.0));
+    light += vec3f(1.0, 0.40, 0.13) * (climb * exp(-off / 42.0) * 300.0 / (off + 9.0));
   }
   return light;
 }
@@ -202,6 +203,9 @@ fn lampsAt(q: vec3f) -> vec3f {
   // Light goes through fog mostly straight on: looked at against the sun its edges shine. Deep in, it has forgotten which way it came.
   let straight = min(mix(1.0, lobe(towards, 0.62), 0.62), 3.4);
   let turned = mix(1.0, lobe(towards, 0.28), 0.6);
+  // The horizon it stands before, as the sky has it: ablaze under a low sun.
+  let sunward = max(dot(normalize(way.xz), normalize(f.sun.xz)), 0.0);
+  let horizon = mix(f.horizon, f.horizonSun.rgb, sunward * sunward);
   var clear = 1.0;
   var got = vec3f(0.0);
   var reached = 0.0;
@@ -226,9 +230,12 @@ fn lampsAt(q: vec3f) -> vec3f {
       let s3 = bankRough(q + f.sun * 135.0);
       let deep = BANK_THICK * (s1 * 28.0 + s2 * 44.0 + s3 * 130.0);
       let open = pastBridge(q);
-      let sun = open * (0.50 * exp(-deep) * straight + 0.34 * exp(-0.32 * deep) * turned) + mix(0.5, 1.0, open) * 0.16 * exp(-0.07 * deep);
-      let sky = f.sky * mix(0.42, 1.0, exp(-max(-over, 0.0) / 34.0)) + f.horizon * 0.12;
-      var light = f.sunLight * sun + sky;
+      let sun = open * (0.50 * exp(-deep) * straight + 0.52 * exp(-0.22 * deep) * turned) + mix(0.5, 1.0, open) * 0.16 * exp(-0.05 * deep);
+      let crest = exp(-max(-over, 0.0) / 30.0);
+      // (A trough between heaps sees less of the sky than a heap does.)
+      let risen = mix(0.62, 1.12, smoothstep(-0.45, 0.5, (top - f.top) / (0.45 * f.top + 30.0)));
+      let sky = (f.sky * mix(0.3, 0.72, crest) + horizon * mix(0.04, 0.24, crest)) * risen;
+      var light = f.sunLight * sun * mix(0.8, 1.0, risen) + sky;
       if (f.lamps > 0.0) { light += lampsAt(q) * f.lamps; }
       let took = 1.0 - exp(-thick * BANK_THICK * stride);
       got += light * (clear * took);
@@ -241,7 +248,7 @@ fn lampsAt(q: vec3f) -> vec3f {
   if (laid < 0.002) { return out; }
   // Far off the air between takes it into the horizon, as it does the land.
   let air = 1.0 - exp(-max(reached / laid - 600.0, 0.0) / 11000.0);
-  out.light = vec4f(mix(got, f.horizon * laid, air), clear);
+  out.light = vec4f(mix(got, horizon * laid, air), clear);
   return out;
 }
 `
@@ -287,6 +294,8 @@ export interface BankLight {
   readonly sunLight: readonly number[]
   readonly sky: readonly number[]
   readonly horizon: readonly number[]
+  /** The horizon under the sun. */
+  readonly horizonSun: readonly number[]
   /** How much of the bridge's lamps is lit. */
   readonly lamps: number
 }
@@ -296,6 +305,8 @@ export interface SpanFog {
   readonly field: { readonly bank: GPUBuffer; readonly noise: GPUTextureView; readonly wrapped: GPUSampler }
   /** Sends this frame's view and light, and how much of it there is (weather.ts `gateFog`). True when any of the bank may be in the picture. */
   prepare(size: readonly [number, number], view: View, span: Span | null, amount: number, light: BankLight, timeS: number, frame: number, strides: number, ndcJitter?: readonly number[]): boolean
+  /** The half picture this frame's `draw` fills, its alpha how much is seen through the bank, and how much of it the picture takes (froxel-fog.ts `veil`). */
+  readonly half: { readonly view: GPUTextureView | null; readonly x: number; readonly y: number }
   /** Walks the bank, at half `to`'s size, against its depth, and lays it over its colour. No pass may be open. */
   draw(encoder: GPUCommandEncoder, to: Target, writes?: GPURenderPassTimestampWrites): void
   destroy(): void
@@ -327,15 +338,18 @@ export function packBank(f: Float32Array, size: readonly [number, number], view:
   const middle = roadAt(span, 0)[1], end = roadAt(span, 640)[1], list = span.lights?.list
   // (The sun's way is never quite along an axis, or a shadow would be divided by nothing.)
   const sun = turn(light.sun).map((v) => (Math.abs(v) < 1e-4 ? 1e-4 : v)), long = Math.hypot(...sun)
+  // Under a low sun the realm's own light is dim and its clouds glow in a far stronger one: the bank takes a light between the two.
+  const low = 1 + 1.4 * Math.min(1, Math.max(0, (0.42 - sun[1] / long) / 0.3)), sunLight = light.sunLight.slice(0, 3).map((v) => v * low)
   f.set([
     ...eye, view.tanHalf, ...right, aspect, ...up, timeS % 86400, ...forward, amount,
-    ...sun.map((v) => v / long), top, ...light.sunLight.slice(0, 3), reach, ...light.sky.slice(0, 3), most, ...light.horizon.slice(0, 3), list ? light.lamps : 0,
+    ...sun.map((v) => v / long), top, ...sunLight, reach, ...light.sky.slice(0, 3), most, ...light.horizon.slice(0, 3), list ? light.lamps : 0,
     ...(list ? [list[0], list[1], list[2], list[3], list[4], list[5], list[6], list[7]] : [0, 0, 1, 0, 0, 0, span.from, span.to]),
     middle, (middle - end) / 640 ** 2, 13.7, 7.6,
     640, 13, 227, 13.7,
     4, 6.4, frame % 64, 5,
     size[0], size[1], Math.ceil(size[0] / 2), Math.ceil(size[1] / 2),
-    ndcJitter[0] ?? 0, ndcJitter[1] ?? 0, strides,
+    ndcJitter[0] ?? 0, ndcJitter[1] ?? 0, strides, 0,
+    ...light.horizonSun.slice(0, 3), 0,
   ])
   return true
 }
@@ -362,7 +376,8 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
   /** The half picture, as large as any asked for yet, and what it is bound with. */
   let room: { w: number; h: number; light: GPUTexture; far: GPUTexture; lightView: GPUTextureView; farView: GPUTextureView } | null = null
   let bound: { depth: GPUTextureView; room: object; trace: GPUBindGroup; lay: GPUBindGroup } | null = null
-  let size: readonly [number, number] = [1, 1], shown = false
+  let size: readonly [number, number] = [1, 1], w = 1, h = 1, shown = false
+  const laid: { view: GPUTextureView | null; x: number; y: number } = { view: null, x: 1, y: 1 }
   const forget = () => { room?.light.destroy(); room?.far.destroy(); room = null; bound = null }
   return {
     field,
@@ -371,17 +386,21 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
       size = asked
       shown = span !== null && packBank(f, asked, view, span, amount, light, timeS, frame, strides, ndcJitter)
       if (shown || was) device.queue.writeBuffer(bank, 0, f)
-      return shown
-    },
-    draw(encoder, to, writes) {
-      const w = Math.ceil(size[0] / 2), h = Math.ceil(size[1] / 2)
-      if (!room || room.w < w || room.h < h) {
+      w = Math.ceil(size[0] / 2)
+      h = Math.ceil(size[1] / 2)
+      if (shown && (!room || room.w < w || room.h < h)) {
         const [rw, rh] = [Math.max(w, room?.w ?? 0), Math.max(h, room?.h ?? 0)]
         forget()
         const made = (label: string, f: GPUTextureFormat) => device.createTexture({ label, size: [rw, rh], format: f, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
         const light = made('span-fog-light', half), far = made('span-fog-far', 'r32float')
         room = { w: rw, h: rh, light, far, lightView: light.createView(), farView: far.createView() }
       }
+      if (room) { laid.view = room.lightView; laid.x = w / room.w; laid.y = h / room.h }
+      return shown
+    },
+    half: laid,
+    draw(encoder, to, writes) {
+      if (!room) return
       if (!bound || bound.depth !== to.depth || bound.room !== room) {
         bound = {
           depth: to.depth, room,
