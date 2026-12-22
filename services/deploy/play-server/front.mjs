@@ -2,7 +2,7 @@
 // `caddy adapt`'s JSON, on stdin:
 //
 //   front.mjs sites   every address it answers for, one a line: <http or https> <host> <port>
-//   front.mjs wild    whether anything listens on every address at once (exit 0), and not on named ones
+//   front.mjs wild    "wild" where anything listens on every address at once, "named" where all are on addresses of theirs
 import { readFileSync } from 'node:fs'
 
 const servers = (config) => Object.values(config?.apps?.http?.servers ?? {})
@@ -23,6 +23,6 @@ export const wild = (config) => servers(config).some((s) => (s.listen ?? []).som
 
 if (import.meta.main) {
   const config = JSON.parse(readFileSync(0, 'utf8'))
-  if (process.argv[2] === 'wild') process.exit(wild(config) ? 0 : 1)
-  for (const s of sites(config)) console.log(s)
+  if (process.argv[2] === 'wild') console.log(wild(config) ? 'wild' : 'named')
+  else for (const s of sites(config)) console.log(s)
 }

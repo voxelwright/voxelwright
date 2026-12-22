@@ -14,8 +14,9 @@
 // run.mjs, which holds the server's process, reads that word and passes it on.
 //
 // A version has to come up well (`UP`) soon after it first starts (`TRIAL`), or the last one that did is put back, and
-// it is left alone for an hour, then two, then four. All of it is counted in looks and not by the clock, which jumps;
-// and a look at which the site or the master does not answer says nothing about a version, which needs both to start.
+// it is left alone for an hour, then two, then four. Where none has yet (just installed), the one in place has that time
+// before another takes its place. All of it is counted in looks and not by the clock, which jumps; and a look at which
+// the site or the master does not answer says nothing about a version, which needs both to start.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -81,7 +82,18 @@ export const HERE = {
   world: 'http://127.0.0.1:5747', master: 'http://127.0.0.1:8791',
 }
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
-const askJson = (url) => fetch(url, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null), () => null)
+/** What an address says, or null where that is not JSON of a sane size: a broken server may say anything. */
+const askJson = async (url, timeout = 5000) => {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }), parts = []
+    if (!r.ok) { await r.body?.cancel(); return null }
+    let size = 0
+    for await (const b of r.body) { size += b.length; if (size > 1 << 20) return null; parts.push(b) }
+    return JSON.parse(Buffer.concat(parts).toString('utf8'))
+  } catch { return null }
+}
+/** The city release the server stands on, or null: then it does not answer, whatever it said. */
+export const ground = async (at, timeout) => { const said = await askJson(`${at.world}/world/ground`, timeout); return DIGEST.test(said?.release ?? '') ? said.release : null }
 /** Written beside and moved into place: nobody reads half of it. */
 export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
 
@@ -89,10 +101,10 @@ export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameS
 async function machine(at) {
   const about = (commit) => (COMMIT.test(commit) && existsSync(join(at.servers, commit)) ? { commit, proto: readJson(join(at.servers, commit, 'server.json'))?.proto ?? null } : null)
   const starts = () => { try { const [commit, id] = readFileSync(at.running, 'utf8').trim().split(' '); return { commit, id } } catch { return null } }
-  const [ground, list] = await Promise.all([askJson(`${at.world}/world/ground`), askJson(`${at.master}/lobbies`)])
-  const started = starts(), running = ground && started && about(started.commit) ? { ...about(started.commit), id: started.id, release: ground.release } : null
+  const [release, list] = await Promise.all([ground(at), askJson(`${at.master}/lobbies`)])
+  const started = starts(), running = release && started && about(started.commit) ? { ...about(started.commit), id: started.id, release } : null
   const lobbies = Array.isArray(list?.lobbies) ? list.lobbies : null
-  const lobby = running && lobbies?.length === 1 && lobbies[0].locked === true && lobbies[0].pin === ground.release ? lobbies[0] : null
+  const lobby = running && lobbies?.length === 1 && lobbies[0].locked === true && lobbies[0].pin === release ? lobbies[0] : null
   let installed = null
   try { installed = about(readlinkSync(at.live)) } catch { /* none yet */ }
   return { about, starts, started, running, lobby, installed, masterAnswers: !!lobbies }
@@ -134,8 +146,10 @@ export async function look(at = HERE, log = console.log) {
 
   // ── The site's version, where it is not in place: one still here, or the one its deploy put out a few minutes after it. ──
   const { site } = state
+  // With none to go back to yet, the one in place has its time first: it may be the one to go back to.
+  const first = !state.good && (state.trial ?? 0) < TRIAL
   if (site && state.bad?.commit === site.commit && state.bad.rest > 0) state.bad.rest--
-  else if (site && installed.commit !== site.commit) {
+  else if (site && installed.commit !== site.commit && !first) {
     try {
       const offer = here.about(site.commit) ? null : await fetch(`${at.offers}/${nameOf(site.commit)}.json`, { signal: AbortSignal.timeout(20_000) }).then(async (r) => {
         if (r.ok) return readOffer(await r.json(), site.commit)
@@ -156,10 +170,22 @@ export async function look(at = HERE, log = console.log) {
 
   // ── What the one that runs should do about it ──
   let next = { do: 'nothing', why: 'the site has not said yet what is live' }
-  if (site) {
+  // A server reads its city from the site as it starts: while that does not answer, one that runs is left to run.
+  if (site && !siteAnswers) next = { do: 'wait', why: 'a server cannot start without the site' }
+  else if (site) {
     const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit })
     state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
     next = judged(state.behind)
+    if (next.do !== 'soon') { if (running) delete state.sent }
+    // And it stands on the city the site points at then, which for a moment, or by a mistake, is not the one its build names.
+    else if (running.release !== site.release && (await askJson(`${at.site}/current.json`))?.release !== site.release) next = { do: 'wait', why: 'the site points at another city than its build names' }
+    else {
+      // One that has started again for this, and needs it as much as before, is left alone for a while, and longer each time.
+      const what = `${installed.commit} ${site.commit} ${site.release}`
+      if (state.sent?.what !== what) state.sent = { what, id: running.id, tries: 0, rest: 0 }
+      else if (state.sent.id !== running.id) { const { tries } = state.sent; state.sent = { what, id: running.id, tries: tries + 1, rest: Math.min(REST * 2 ** tries, 24 * REST) } }
+      if (state.sent.rest > 0) { state.sent.rest--; next = { do: 'wait', why: `${next.why}, and starting again did not help` } }
+    }
   }
   const word = next.do === 'soon' || next.do === 'when empty' ? `${running.id} ${next.do}\n` : null
   if (!word) rmSync(at.ask, { force: true })
@@ -167,9 +193,11 @@ export async function look(at = HERE, log = console.log) {
   tell(`${next.do}: ${next.why}`)
   state.said = said
   keep()
-  // Versions nobody needs any more. (What runs is read again: it may have started anew while an archive came.)
-  if (running) {
-    const kept = new Set(['live', 'ask', installed.commit, here.starts()?.commit, state.good])
+  // Versions nobody needs any more. (What runs is read again: it may have started anew while an archive came. Where that
+  // cannot be read, any of them may be the one.)
+  const runs = here.starts()?.commit
+  if (running && here.about(runs ?? '')) {
+    const kept = new Set(['live', 'ask', installed.commit, runs, state.good])
     for (const old of readdirSync(at.servers)) if (!kept.has(old)) rmSync(join(at.servers, old), { recursive: true, force: true })
   }
   return next.do

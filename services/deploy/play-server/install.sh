@@ -8,8 +8,9 @@
 # later runs keep what is there. --host is an older address of the server: it goes to the server's link from now on.
 # --front is the Caddyfile of the Caddy that holds the public ports, and --front-service its unit: one import line goes
 # in, once. The passwords are never arguments: put them in /etc/voxelwright-play/password and admin-password (root,
-# 0600) first. The world in /var/lib/voxelwright-play is never touched. It is all or nothing: if the server does not come
-# up, or that Caddy or a site it already had does not answer afterwards, everything is put back and started as it was.
+# 0600) first, and point the master's name here. The world in /var/lib/voxelwright-play is never touched. It is all or
+# nothing: if the server does not come up, the master is not to be had at its public address, or a site that Caddy
+# already had does not answer as it did, everything is put back and started as it was.
 # From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.mjs).
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -65,7 +66,7 @@ for f in env front.caddy walls.nft; do if [[ -f $etc/$f ]]; then cp -p "$etc/$f"
 for d in ops master; do if [[ -d $opt/$d ]]; then cp -a "$opt/$d" "$kept/$d"; fi; done
 live=$(readlink "$servers/live" 2>/dev/null || true)
 cp -p "$PLAY_FRONT" "$kept/Caddyfile"
-front_changed=''
+front_changed='' finished='' opened=()
 alone=$(dirname "$PLAY_FRONT")/.voxelwright-$$
 # (The folder of versions is the updater's: root writes nothing there itself, where a name could be a link elsewhere.)
 as() { runuser -u vwupdate -- "$@"; }
@@ -73,7 +74,7 @@ undo() {
   local code=$?
   trap - EXIT
   rm -f "${alone:?}"
-  if [[ $code != 0 ]]; then
+  if [[ $code != 0 && -z $finished ]]; then
     set +e
     echo "not installed: putting back what was here" >&2
     systemctl stop "${ours[@]}" 2>/dev/null
@@ -85,6 +86,7 @@ undo() {
     for d in ops master; do rm -rf "${opt:?}/${d:?}"; if [[ -d $kept/$d ]]; then cp -a "$kept/$d" "$opt/$d"; fi; done
     if [[ -d $servers/$version.old ]]; then as rm -rf "${servers:?}/${version:?}"; as mv "$servers/$version.old" "$servers/$version"; fi
     if [[ -n $live ]]; then as ln -sfn "$live" "$servers/live"; else rm -f "${servers:?}/live"; fi
+    for p in "${opened[@]}"; do ufw delete allow proto udp to "$PLAY_ADDRESS" port "$p" >/dev/null; done
     systemctl daemon-reload
     if ((${#on[@]})); then systemctl enable --quiet "${on[@]}"; fi
     if ((${#up[@]})); then systemctl start "${up[@]}"; fi
@@ -106,10 +108,13 @@ as mkdir "$servers/$version.new"
 tar -C "$here/server" -cf - . | as tar -C "$servers/$version.new" -xf - --no-same-owner --no-same-permissions
 if [[ -e $servers/$version ]]; then as mv "$servers/$version" "$servers/$version.old"; fi
 as mv "$servers/$version.new" "$servers/$version"
-as ln -sfn "$version" "$servers/live.new" && as mv -T "$servers/live.new" "$servers/live"
+as ln -sfn "$version" "$servers/live.new"
+as mv -T "$servers/live.new" "$servers/live"
 # The master, and what looks after the server, with a Node of its own.
-install -m 0755 "$here/master/village-master" "$opt/master/village-master.new" && mv "$opt/master/village-master.new" "$opt/master/village-master"
-install -m 0755 "$here/server/node/bin/node" "$opt/ops/node.new" && mv "$opt/ops/node.new" "$opt/ops/node"
+install -m 0755 "$here/master/village-master" "$opt/master/village-master.new"
+mv "$opt/master/village-master.new" "$opt/master/village-master"
+install -m 0755 "$here/server/node/bin/node" "$opt/ops/node.new"
+mv "$opt/ops/node.new" "$opt/ops/node"
 install -m 0644 "$here"/ops/* "$opt/ops/"
 sed "s/__FRONT_USER__/$front_user/g" "$here/walls.nft" > "$etc/walls.nft"
 
@@ -121,11 +126,13 @@ systemctl enable --quiet voxelwright-walls voxelwright-master voxelwright-play v
 systemctl restart voxelwright-walls
 systemctl restart voxelwright-master voxelwright-play
 
+# (Asked as the updater: what it reads is the server's and the updater's to write.)
 phrase=''
 for _ in $(seq 120); do
-  if phrase=$("$opt/ops/node" "$opt/ops/update.mjs" --phrase 2> "$kept/said"); then break; fi
+  if phrase=$(as "$opt/ops/node" "$opt/ops/update.mjs" --phrase 2> "$kept/said"); then break; fi
   phrase=''; sleep 1
 done
+[[ $(readlink "$servers/live") == "$version" ]] || { echo "$servers/live is not $version" >&2; exit 1; }
 if [[ -z $phrase ]]; then
   journalctl -u voxelwright-play -n 30 --no-pager >&2; cat "$kept/said" >&2
   echo "the server was not listed, with its password and a phrase, in 120 s" >&2; exit 1
@@ -135,8 +142,8 @@ fi
 # That Caddy may serve other things, so it is touched only when the address changed, and checked first.
 adapted() { XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy adapt --config "$1" --adapter caddyfile 2>> "$kept/caddy.said"; }
 front() { "$opt/ops/node" "$here/front.mjs" "$1"; }
-# Which of these addresses gives any answer at all: <http or https> <host> <port>, one a line.
-answering() { local scheme host port code; while read -r scheme host port; do code=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:$port:$PLAY_ADDRESS" "$scheme://$host:$port/" < /dev/null || true); if [[ $code != 000 ]]; then echo "$scheme $host $port"; fi; done; }
+# What each of these addresses answers, <http or https> <host> <port> a line, with its status code; those that work alone.
+answering() { local scheme host port code; while read -r scheme host port _; do code=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:$port:$PLAY_ADDRESS" "$scheme://$host:$port/" < /dev/null || true); if [[ $code != 000 && $code != 5* ]]; then echo "$scheme $host $port $code"; fi; done; }
 route=$etc/front.caddy
 sed "s/__MASTER_HOST__/$PLAY_MASTER_HOST/g; s/__OLD_HOST__/$PLAY_HOST/g; s/__ADDRESS__/$PLAY_ADDRESS/g; s/__PHRASE__/$phrase/g" "$here/front.caddy" > "$kept/route"
 if [[ -z $PLAY_HOST ]]; then sed -i '/^#__OLD_HOST_BEGIN__/,/^#__OLD_HOST_END__/d' "$kept/route"; else sed -i '/^#__OLD_HOST_/d' "$kept/route"; fi
@@ -144,7 +151,8 @@ grep -vxF "import $route" "$PLAY_FRONT" > "$alone" || true
 adapted "$alone" > "$kept/others" || { tail -n 20 "$kept/caddy.said" >&2; echo "$PLAY_FRONT is not a Caddyfile that Caddy reads" >&2; exit 1; }
 rm -f "${alone:?}"
 # Beside a site that listens on every address, one bound to a single address does not open: then ours listens as it does.
-if front wild < "$kept/others"; then sed -i '/^\tbind /d' "$kept/route"; fi
+listens=$(front wild < "$kept/others")
+if [[ $listens == wild ]]; then sed -i '/^\tbind /d' "$kept/route"; fi
 if ! cmp -s "$kept/route" "$route" || ! grep -qxF "import $route" "$PLAY_FRONT"; then
   front sites < "$kept/others" | answering > "$kept/before"
   front_changed=1
@@ -157,27 +165,31 @@ if ! cmp -s "$kept/route" "$route" || ! grep -qxF "import $route" "$PLAY_FRONT";
     sleep 2
     answering < "$kept/before" > "$kept/after"
     if cmp -s "$kept/before" "$kept/after" && systemctl is-active --quiet "$PLAY_FRONT_SERVICE"; then break; fi
-    if ((i == 10)); then echo "with the new address, $PLAY_FRONT_SERVICE no longer answers for: $(comm -23 "$kept/before" "$kept/after" | cut -d' ' -f2 | tr '\n' ' ')" >&2; exit 1; fi
+    if ((i == 10)); then echo "with the new address, $PLAY_FRONT_SERVICE no longer answers as it did for: $(comm -23 "$kept/before" "$kept/after" | cut -d' ' -f2 | tr '\n' ' ')" >&2; exit 1; fi
   done
 fi
 # What a stranger gets there: the list, and nothing of the rest. (The certificate is asked for now, the first time, and
 # needs the name to lead here. Until it comes there is no answer at all, 000.)
 asked() { curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$PLAY_MASTER_HOST:443:$PLAY_ADDRESS" "https://$PLAY_MASTER_HOST$1" || true; }
-for _ in $(seq 45); do list=$(asked /lobbies); [[ $list == 200 ]] && break; sleep 2; done
-if [[ $list != 000 ]]; then
-  for want in "/lobbies 200" "/host 404" "/bans 404" "/ 404"; do
-    code=$(asked "${want% *}"); [[ $code == "${want#* }" ]] || { echo "https://$PLAY_MASTER_HOST${want% *} answers a stranger $code, not ${want#* }" >&2; exit 1; }
-  done
-fi
+for _ in $(seq 90); do list=$(asked /lobbies); if [[ $list == 200 ]]; then break; fi; sleep 2; done
+if [[ $list == 000 ]]; then echo "https://$PLAY_MASTER_HOST does not answer: does the name lead to $PLAY_ADDRESS, for $PLAY_FRONT_SERVICE to get its certificate?" >&2; exit 1; fi
+for want in "/lobbies 200" "/host 404" "/bans 404" "/ 404"; do
+  code=$(asked "${want% *}")
+  if [[ $code != "${want#* }" ]]; then echo "https://$PLAY_MASTER_HOST${want% *} answers a stranger $code, not ${want#* }" >&2; exit 1; fi
+done
 
 # Players' WebRTC and pings arrive on these UDP ports. Only where ufw is what guards the machine: nothing is turned on here.
+open_udp() {
+  ufw allow proto udp to "$PLAY_ADDRESS" port "$1" comment "$2" > "$kept/ufw"
+  if grep -q '^Rule added' "$kept/ufw"; then opened+=("$1"); fi
+}
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-  ufw allow proto udp to "$PLAY_ADDRESS" port "${PLAY_PORTS/-/:}" comment 'voxelwright play' >/dev/null
-  ufw allow proto udp to "$PLAY_ADDRESS" port "$PLAY_PING_PORT" comment 'voxelwright ping' >/dev/null
+  open_udp "${PLAY_PORTS/-/:}" 'voxelwright play'
+  open_udp "$PLAY_PING_PORT" 'voxelwright ping'
 fi
-as rm -rf "${servers:?}/${version:?}.old"
 # (What the updater held against or for earlier versions: this one is where it starts from.)
-rm -f /var/lib/voxelwright-update/state.json
+as rm -f /var/lib/voxelwright-update/state.json
 systemctl start voxelwright-update.timer
+finished=1
+as rm -rf "${servers:?}/${version:?}.old"
 echo "up: https://voxels.world/$phrase, found through https://$PLAY_MASTER_HOST ($version)"
-[[ $list != 000 ]] || echo "but https://$PLAY_MASTER_HOST does not answer yet. Does the name lead to $PLAY_ADDRESS? Caddy goes on asking for its certificate." >&2

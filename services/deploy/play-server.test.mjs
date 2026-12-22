@@ -62,6 +62,16 @@ test('nothing that came over the net runs as root, or looks after itself', () =>
   for (const line of install.split('\n')) if (/(^|[\s;&])(mv|cp|ln|mkdir|tar|chown|chmod|rm)\s[^|]*\$(\{servers|servers)/.test(line) && !line.trim().startsWith('#')) assert.match(line, /\bas (rm|mv|mkdir|ln|tar)\b|else rm -f "\$\{servers:\?\}\/live"|readlink/, line)
 })
 
+test('the installer ends well only where all of it worked', () => {
+  const install = read('install.sh')
+  // `a && b` alone on a line goes on when `a` fails, whatever `set -e` says.
+  for (const line of install.split('\n')) if (/^\s*(as |install |mv |ln |cp |systemctl )[^#]* && /.test(line)) assert.fail(line)
+  assert.match(install, /if \[\[ \$list == 000 \]\]; then .*exit 1; fi/, 'a master nobody can reach is not installed')
+  assert.match(install, /if \[\[ \$code != 000 && \$code != 5\* \]\]; then echo "\$scheme \$host \$port \$code"/, 'a site beside it is held to what it answered before')
+  assert.match(install, /phrase=\$\(as "\$opt\/ops\/node"/, 'what others write is not read as root')
+  assert.ok(install.indexOf('systemctl start voxelwright-update.timer') < install.indexOf('\nfinished=1\n') && install.indexOf('\nfinished=1\n') < install.lastIndexOf('.old"'), 'the way back stays until the end')
+})
+
 test('the walls stand before anything strangers reach, and let through what is needed', () => {
   for (const unit of ['master', 'play', 'update']) { assert.match(read(`voxelwright-${unit}.service`), /^Requires=voxelwright-walls\.service$/m, unit); assert.match(read(`voxelwright-${unit}.service`), /^After=.*voxelwright-walls\.service/m, unit) }
   const walls = read('walls.nft')
@@ -81,7 +91,7 @@ test('the units, the installer and the updater mean the same folders', () => {
   assert.ok(HERE.running.startsWith(`/run/${/^RuntimeDirectory=(.+)$/m.exec(unit)[1]}/`))
   assert.match(unit, /^RuntimeDirectoryPreserve=restart$/m)
   assert.ok(HERE.state.startsWith(`/var/lib/${/^StateDirectory=(.+)$/m.exec(update)[1]}/`))
-  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(`rm -f ${HERE.state}\n`))
+  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(`as rm -f ${HERE.state}\n`))
   assert.equal(HERE.live, `${HERE.servers}/live`)
   assert.match(install, /as mv -T "\$servers\/live\.new" "\$servers\/live"/)
 })

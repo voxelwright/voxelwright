@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { COMMIT, HERE, put } from './update.mjs'
+import { COMMIT, ground, HERE, put } from './update.mjs'
 
 /** In ms: how often to look; how long a server may go without answering (it reads the city's index first when it starts, ten seconds today); how long one told to go soon has, a minute over its own five; how long an ending may take. */
 export const TIMES = { every: 5000, silent: 180_000, soon: 360_000, end: 20_000 }
@@ -44,7 +44,7 @@ export function run(argv, { at = HERE, times = TIMES, log = console.log } = {}) 
   const eye = setInterval(async () => {
     if (looking || ending) return
     looking = true
-    const answers = await fetch(`${at.world}/world/ground`, { signal: AbortSignal.timeout(Math.max(1000, times.every)) }).then((r) => r.ok, () => false)
+    const answers = await ground(at, Math.max(1000, times.every))
     looking = false
     if (answers) answered = performance.now()
     else if (performance.now() - answered > times.silent) return end(`has not answered for ${Math.round(times.silent / 1000)} s`)
