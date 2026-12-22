@@ -64,7 +64,7 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 
 [world-launch.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/world-launch.mjs) adds the inline browser check. A supported browser preloads the engine and loader assets in the document head; if a transient module fetch error (`TypeError`) hits while online, it automatically reloads once (guarded via `sessionStorage` for 30 s) before showing the retry fallback card. Visitors in a recognized social app browser or a browser without WebGPU get instructions and a copyable link. The fallback and metadata are part of the static HTML.
 
-To regenerate the wordmark, favicon, app icons and social card from the approved globe, run `node services/deploy/make-icons.mjs` with ImageMagick and FreeType installed. The generator uses `deploy/icons/icon-512.png`, Vox Zakon Text and the engine's Ina Coolbrith Park skyline still.
+To regenerate the wordmark, favicon, app icons and social card from the approved globe, run `node services/deploy/make-icons.mjs` with ImageMagick and FreeType installed. The generator uses `deploy/icons/icon-512.png`, Vox Zakon Text and the rainy-night Columbus Ave postcard (`engine/sf/loaders/card-columbus-wide.webp`), and `assemble.mjs` stamps `og:image` and `twitter:image` with `/og.png?v=<8-char sha256>` for cache busting.
 
 ### Headers on voxels.world
 

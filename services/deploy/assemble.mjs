@@ -213,7 +213,8 @@ const worldOrigin = dev ? DEV_WORLD_ORIGIN : WORLD_ORIGIN
 const FAVICON = '<link rel="icon" href="/icons/favicon.png" sizes="32x32" type="image/png">'
 const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'voxels.world — San Francisco'
 const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10 cm voxels. Play in your browser at voxels.world.'
-const CARD_ALT = 'The voxels.world wordmark and voxel globe above the words San Francisco, over the city skyline.'
+const CARD_ALT = 'The voxels.world wordmark and voxel globe above the words San Francisco, under three sports cars on a rain-slicked North Beach street facing the lit Transamerica Pyramid.'
+const OG_IMAGE_HASH = sha256(readFileSync(join(here, 'og-world.png'))).slice(0, 8)
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 function worldPage(html) {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
@@ -237,7 +238,7 @@ function worldPage(html) {
 <meta property="og:title" content="${attr(TITLE)}">
 <meta property="og:description" content="${attr(DESCRIPTION)}">
 <meta property="og:url" content="${worldOrigin}/">
-<meta property="og:image" content="${worldOrigin}/og.png">
+<meta property="og:image" content="${worldOrigin}/og.png?v=${OG_IMAGE_HASH}">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -245,7 +246,7 @@ function worldPage(html) {
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${attr(TITLE)}">
 <meta name="twitter:description" content="${attr(DESCRIPTION)}">
-<meta name="twitter:image" content="${worldOrigin}/og.png">
+<meta name="twitter:image" content="${worldOrigin}/og.png?v=${OG_IMAGE_HASH}">
 <meta name="twitter:image:alt" content="${attr(CARD_ALT)}">
 </head>`))
 }
