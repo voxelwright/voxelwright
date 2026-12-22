@@ -11,6 +11,7 @@ import { PLAYER_MAX_HEALTH, type PlayerHealth } from '../../../../../engine/page
 import type { PhoneApp } from '../../../../../engine/page/phone.ts'
 import {
   CELLS_PER_M,
+  OFFICER_WARDROBE,
   PoliceSystem,
   isPoliceSeed,
   type CrimeKind,
@@ -95,6 +96,8 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   reset(): void
   /** Foot officers for `people.ts` (`folk.from`). */
   folk(): readonly Person[]
+  /** Officers' skins, looks, guns and moves, for casting them by hand (the `trailer` skill). */
+  readonly wardrobe: typeof OFFICER_WARDROBE
   /** Minimap overlay layer (cruisers, officers, vision cones, search ring). */
   mapLayer(ctx: RaceMapContext, map: RaceMapTransform): void
   /** Apply damage flash / Busted postFX wash. */
@@ -375,6 +378,8 @@ export const policeFeature: PoliceFeature = {
     o?.onSiren?.(null)
     if (hud && sys) hud.update(sys.snapshot())
   },
+
+  wardrobe: OFFICER_WARDROBE,
 
   folk() {
     if (!sys || !o || o.suspended()) return []

@@ -17,6 +17,7 @@ import { podiumInsets, podiumFrame } from '../../../../../engine/page/podium-fra
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
+import { film, lensFrame } from './film.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -370,7 +371,15 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
     FINE === 1 ? at : [at[0] * FINE, at[1] * FINE, at[2] * FINE]
 
+  /** Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land). */
+  const underSea = (x: number, y: number, z: number): boolean => y < 0 && core.ground_at(Math.round(x * M), Math.round(z * M)) < -1
+
   const view = (): View => {
+    if (film.lens) {
+      const [x, y, z] = film.lens.p, eye = [x * M, y * M, z * M] as const
+      ;(deps.getMarch?.() ?? march).under = underSea(x, y, z)
+      return { eye, eyeFine: eyeFine(eye), ...lensFrame(film.lens) }
+    }
     let pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
     // One cap for every lens (on foot, driving boosts, the intro): a window wider than 16:9 shows no more than the cap's horizontal angle (#1739).
     const curFov = scopeZoomFovDeg(cappedVerticalFovDeg(baseFov(), laid.w / Math.max(1, laid.h)), shooterZoomBlend)
@@ -393,8 +402,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
       const q = pose.tilt
       return { eye, eyeFine: eyeFine(eye), forward: rotateQuat(q, forward), right: rotateQuat(q, right), up: rotateQuat(q, up), tanHalf }
     }
-    // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
-    ;(deps.getMarch?.() ?? march).under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
+    ;(deps.getMarch?.() ?? march).under = underSea(pose.x, pose.y, pose.z)
     return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
 
