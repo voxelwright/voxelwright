@@ -1396,7 +1396,8 @@ export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
     ],
     lampNodes: [
       { pattern: '^Light_head_', role: 'head', emissiveRgb: [3.2, 3.7, 4] },
-      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [2.8, 0.012, 0.004] },
+      { pattern: '^Light_tail_High stop', role: 'tail', opticalRole: 'tail_continuous', emissiveRgb: [0.48, 0.003, 0.002] },
+      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [1.05, 0.008, 0.004] },
       { pattern: '^Light_marker_', role: 'marker', emissiveRgb: [1, 0.21, 0.008] },
     ],
   },
@@ -1459,15 +1460,15 @@ export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
   },
   lamps: {
     headMeters: [2.102, 0.85, 0.687],
-    tailMeters: [-2.354, 1.012, 0.674],
+    tailMeters: [-2.357, 1.031, 0.659],
     exhaustTipsMeters: [
-      [-2.41, 0.338, -0.64],
-      [-2.41, 0.338, 0.64],
+      [-2.409, 0.41, -0.57],
+      [-2.409, 0.41, 0.57],
     ],
   },
   vlodStreetReady: true,
   plates: {
-    rear: { atMeters: [-2.3047, 0.9225, 0], leanDegrees: 7.2, panel: 'tailgate' },
+    rear: { atMeters: [-2.3325, 0.962, 0], leanDegrees: 7.2, panel: 'tailgate' },
   },
 })
 
