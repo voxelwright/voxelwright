@@ -283,17 +283,28 @@ async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
   }
 }
 
-// The car-sized light arches cross the scooter's rear wheel. Keep the same camera
-// and use overhead tubes with a soft fill so the frame reads against a dark floor.
-function lightScooter() {
+// A soft overhead key clears the scooter's rear wheel and lets the Marconi's
+// headlamp and rolled arches read without a white light bar across them.
+function lightStudio(id) {
   const light = (patch) => wb('light', JSON.stringify(patch))
-  light({ clearLights: true, floorGloss: 0, darkBackdrop: 1, envDim: 0.9, sunElevationDeg: -22, overcast: 0, fog: 0, rain: 0 })
-  const tube = (id, a, b, intensity) => light({ addTube: {
-    id, label: id, group: 'overhead', a, b, intensity, radius: 0.53, enabled: true, color: [1, 1, 1],
+  const saloon = id === 'saloon'
+  light({ clearLights: true, floorGloss: 0, darkBackdrop: 1, envDim: saloon ? 0.55 : 0.9,
+    sunElevationDeg: saloon ? -18 : -22, overcast: 0, fog: 0, rain: 0 })
+  const tube = (id, a, b, intensity, radius = 0.53, color = [1, 1, 1]) => light({ addTube: {
+    id, label: id, group: 'overhead', a, b, intensity, radius, enabled: true, color,
   } })
   const fill = (id, pos, intensity) => light({ addPoint: {
-    id, label: id, pos, intensity, range: 45, enabled: true, color: [0.96, 0.98, 1],
+    id, label: id, pos, intensity, range: saloon ? 75 : 45, enabled: true, color: [0.96, 0.98, 1],
   } })
+  if (saloon) {
+    tube('key', [-19, 31, 16], [24, 31, 16], 3.7, 1.3)
+    tube('rim', [-24, 28, -12], [17, 28, -12], 3.1, 0.85, [0.8, 0.91, 1])
+    tube('face', [28, 28, -12], [28, 28, 11], 2.7, 0.91, [1, 0.94, 0.90])
+    fill('side', [0, 15, 42], 3.6)
+    fill('high', [18, 26, -16], 3.8)
+    fill('edge', [-31, 12, 16], 2.8)
+    return
+  }
   tube('key', [-12, 19, 14], [15, 19, 14], 3.5)
   tube('rim', [-10, 20, -16], [13, 20, -16], 3.8)
   tube('face', [15, 22, -8], [15, 22, 12], 4.2)
@@ -334,7 +345,8 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.
   wb('light', 'nfs-white', '--gloss', '0')
   const scooter = id === 'scooter'
-  if (scooter) lightScooter()
+  const saloon = id === 'saloon'
+  if (scooter || saloon) lightStudio(id)
   const overhead = id === 'trolley' || id === 'streetcar'
   if (overhead) lightCollectors()
   const view = id === 'trolley' ? trolleyView(JSON.parse(loaded).asset.origin) : podiumView
@@ -342,15 +354,16 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
   wb('shot', rolePng, ...view, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))
   if (scooter) crop.y += Math.round(crop.h * 0.03)
-  const lighting = scooter ? ['--lamps', '1.4,0'] : ['--light', 'nfs-white', '--lamps', '1,0']
   // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
   const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
   cut(encoder, rolePng, crop, done[0][0], { nearest: true })
   // The night preset puts a white reflection over the Steiner's hood badge.
   // Keep the studio tubes in the pristine daytime shot and light the small projectors.
   const steiner = id === 'steiner'
-  const shotLighting = steiner || overhead ? ['--lamps', '2,0'] : lighting
+  const lamps = steiner || overhead ? '2,0' : scooter ? '1.4,0' : saloon ? '0.5,0' : null
+  const shotLighting = lamps ? ['--lamps', lamps] : ['--light', 'nfs-white', '--lamps', '1,0']
   try {
+    if (saloon) wb('light', JSON.stringify({ floorGloss: 0.49 }))
     if (overhead) {
       wb('light', JSON.stringify({ floorGloss: 0.6 }))
       wb('knobs', JSON.stringify(id === 'trolley' ? { lampGlowGain: 3, exposure: 1.5, drlGain: 2 } : { exposure: 1.2 }))

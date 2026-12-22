@@ -7,6 +7,22 @@ Per-car Blender Python build scripts live here so future fixups, variants, and r
 - `tools/sculpted-cars/<car_id>/` — bespoke build scripts for one vehicle (clean of private reference paths and real-world brand names; point brand artwork at `engine/page/brands/`).
 - `tools/sculpted-cars/shared/` — strictly curated, lean Blender helpers shared across multiple vehicles.
 
+## Rebuild Marconi 3
+
+Use Blender 4.2 LTS and Node from this folder. Set `SOURCE` to the original Marconi 3 master folder, `TIERS` to the matching five unmodified `L0.glb` through `L4.glb` files and `OUT` to a fresh scratch directory outside the checkout. Keep the original inputs. Both scripts apply the panel changes once and reject an already revised car.
+
+```sh
+for part in exterior wheels interior car; do
+  blender -b -t 2 --disable-autoexec "${SOURCE:?Set SOURCE}/$part.blend" --python-exit-code 1 \
+    -P marconi_3/master.py -- "${OUT:?Set OUT}/masters" || exit 1
+done
+node marconi_3/tiers.mjs "${TIERS:?Set TIERS}" "$OUT/tiers"
+```
+
+The editable and game meshes use the same wheel centres and panel sections. The game pass rebuilds the wheel lips from the surviving edge of each fender, cuts support rows across long triangles and seats the emblems on each level's paint. Inspect the arches with a long strip light from both sides. A second crease above the rolled edge means the panel has turned back out.
+
+Keep the `saloon` slot when packing the [five levels](../../.agents/skills/vehicle-lod/SKILL.md). Use the 28-bone rig, preserve the four hub locations and limit the wheel profile's visible bump travel to 0.50 cells. Each level has its own wheels, so remove the retired `motor.wheels.wheelId` from the core. After packing, run `node ../../engine/test/marconi-3.mjs "$OUT/delivery"` against the parent of the `saloon` folder. It checks the decoded geometry, emblem dimensions, lights, moving door trim and skinned driver against the finished package. With no argument it uses the locally staged release.
+
 ## Rebuild the Richter K3
 
 Use Blender 4.2 LTS with OptiX. Run from this folder with `OUT` set to a new scratch directory outside the checkout. The wheel uses the in-game Richter badge. The body and cabin share the cross sections and normal transform in `body.py`. No reference photographs are required.
