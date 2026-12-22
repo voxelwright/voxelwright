@@ -233,7 +233,7 @@ async function proxyToOrigin(request, env, pathAndQuery, owner, { fetchImpl = fe
 
   const targetUrl = `${originBase}${pathAndQuery}`
   const headers = new Headers()
-  for (const name of ['accept', 'content-type', 'range', 'if-none-match', 'if-modified-since']) {
+  for (const name of ['accept', 'content-type', 'content-length', 'range', 'if-none-match', 'if-modified-since']) {
     const v = request.headers.get(name)
     if (v) headers.set(name, v)
   }

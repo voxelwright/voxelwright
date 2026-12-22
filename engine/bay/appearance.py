@@ -11,11 +11,11 @@ from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageDraw
-from shapely.geometry import Point, shape
-from shapely.strtree import STRtree
+from shapely.geometry import shape
 
 from bake import CONCRETE, PYRAMID_CITY_ID, palette, grow
 from frontage import rotation
+from shop_evidence import Parcels, Places
 from street_graph import cells, check_transport, ground_way, MOTORWAY_HW
 
 
@@ -165,23 +165,8 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
         stats["paintCells"] = int(np.count_nonzero(cls & 32))
         stats["railCells"] = int(np.count_nonzero(cls & 64))
 
-        lots = json.loads(src.read("landuse.geojson"))["features"]
-        geoms = [shape(f["geometry"]) for f in lots]
-        tree = STRtree(geoms)
-        uses = {}
-        for business in json.load(gzip.open(observations))["businesses"]:
-            point = Point(business["location"]["coordinates"])
-            for i in tree.query(point, predicate="intersects"):
-                code = business.get("self_reported_naics_code", "")[:2]
-                uses.setdefault(i, set()).add(
-                    "garage" if business.get("parking_tax") else code
-                )
-        addresses = set()
-        for f in json.loads(src.read("addresses.geojson"))["features"]:
-            if f["geometry"]:
-                addresses.update(
-                    tree.query(shape(f["geometry"]), predicate="intersects")
-                )
+        parcels = Parcels(src, json.load(gzip.open(observations))["businesses"])
+        places = Places.read()
         footprints = json.loads(src.read("footprints.geojson"))["features"]
         centers = []
         footprint_ids = []
@@ -226,20 +211,10 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
         cx = np.array([c[0] for c in cams])
         cz = np.array([c[1] for c in cams])
         for building, row in enumerate(rows):
-            lot = tree.query(centers[building], predicate="intersects")
-            if len(lot):
-                i = lot[0]
-                p = lots[i]["properties"]
-                business = uses.get(i, set())
-                kind = 0
-                if p.get("garage") is True or "garage" in business:
-                    kind = 2
-                elif float(p.get("retail") or 0) > 0 or business & {"44", "45", "72"}:
-                    kind = 1
-                elif float(p.get("pdr") or 0) > 0:
-                    kind = 3
-                elif float(p.get("mips") or 0) > 0 and i in addresses:
-                    kind = 4
+            lot = parcels.at(centers[building])
+            if lot is not None:
+                own = verts[row[0] : row[0] + row[1]].tolist()
+                kind = parcels.use(lot, places.on(own))
                 if kind:
                     row[4] = (int(row[4]) & ~(7 << 20)) | kind << 20
                     stats[["", "shopfront", "garage", "loading", "lobby"][kind]] += 1
