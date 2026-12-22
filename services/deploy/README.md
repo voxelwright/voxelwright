@@ -112,6 +112,10 @@ gh release create "$tag" "$work/egg-media.tar" --repo "${PRIVATE_OVERLAY_REPO:?s
 
 Then set `EGG_OVERLAY_TAG` to the new tag.
 
+## The play server
+
+`play-server/` is the owner's always-on multiplayer world on the VPS: a password-protected dedicated server, its master, and a copy of the page that may join it. voxels.world itself stays single-player. How it is built, shipped and looked after is in [its README](play-server/README.md).
+
 ## On-demand YouTube skyline transcoder
 
 `deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxels.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
