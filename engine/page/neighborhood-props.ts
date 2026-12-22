@@ -154,6 +154,23 @@ export interface PropKit {
   bladeBracket: PropAsset
 }
 
+/** Height of every seat's top (metres). */
+const SEAT_TOP = 0.45
+
+/**
+ * Where a sitter's root goes, in world cells from the middle of the furniture towards the sitter's back (#2364). The
+ * seated clip holds the hips 9 cm in front of the root, and a clothed back reaches up to 9 cm behind it. So the root
+ * stands 10 cm before the face of a chair back, and 9 cm behind the middle of a seat that has none.
+ */
+export const SITTER_OUT = {
+  /** Chair back's face 15 cm behind the chair's middle, itself 70 cm from the table's. */
+  cafe: 7.5,
+  /** The slats' face is 12.5 cm behind the bench's middle. */
+  bench: 0.25,
+  /** The plank's middle is 57.5 cm from the table's. */
+  picnic: 6.6,
+} as const
+
 let cachedKit: PropKit | null = null
 
 export function neighborhoodPropKit(): PropKit {
@@ -171,9 +188,9 @@ export function neighborhoodPropKit(): PropKit {
       // Backrest iron uprights
       g.box(x, x + 0.08, 0.44, 0.82, 0.08, 0.14, IRON)
     }
-    // Cedar seat slats
+    // Cedar seat slats, 45 cm up as every seat here is: the one height the seated clip fits.
     for (const z of [0.18, 0.30, 0.42, 0.52]) {
-      g.box(0.06, 1.74, 0.42, 0.48, z, z + 0.08, CEDAR)
+      g.box(0.06, 1.74, 0.35, SEAT_TOP, z, z + 0.08, CEDAR)
     }
     // Cedar backrest slats
     for (const y of [0.56, 0.68, 0.78]) {
@@ -339,8 +356,8 @@ export function neighborhoodPropKit(): PropKit {
     // Tabletop slats
     g.box(0.05, 1.75, 0.72, 0.78, 0.40, 1.10, CEDAR)
     // Two attached side benches
-    g.box(0.08, 1.72, 0.42, 0.48, 0.04, 0.30, CEDAR_DARK)
-    g.box(0.08, 1.72, 0.42, 0.48, 1.20, 1.46, CEDAR_DARK)
+    g.box(0.08, 1.72, 0.35, SEAT_TOP, 0.04, 0.30, CEDAR_DARK)
+    g.box(0.08, 1.72, 0.35, SEAT_TOP, 1.20, 1.46, CEDAR_DARK)
     // Steel cross legs & frame
     for (const lx of [0.28, 1.44]) {
       g.box(lx, lx + 0.08, 0.0, 0.72, 0.46, 0.54, IRON)
@@ -422,13 +439,13 @@ export function neighborhoodPropKit(): PropKit {
     for (const side of [-1, 1]) {
       const cx = centerX + side * seatOffset
       const backX = cx + side * (seatHalfWidth - 0.04)
-      g.box(cx - seatHalfWidth, cx + seatHalfWidth, 0.40, 0.45, centerZ - seatHalfDepth, centerZ + seatHalfDepth, CEDAR)
+      g.box(cx - seatHalfWidth, cx + seatHalfWidth, 0.40, SEAT_TOP, centerZ - seatHalfDepth, centerZ + seatHalfDepth, CEDAR)
       for (const dx of [-0.17, 0.17]) {
         for (const dz of [-0.16, 0.16]) {
           g.box(cx + dx - 0.03, cx + dx + 0.03, 0, 0.42, centerZ + dz - 0.03, centerZ + dz + 0.03, IRON)
         }
       }
-      g.box(backX - 0.03, backX + 0.03, 0.45, backTop, centerZ - 0.19, centerZ + 0.19, IRON)
+      g.box(backX - 0.03, backX + 0.03, SEAT_TOP, backTop, centerZ - 0.19, centerZ + 0.19, IRON)
     }
     const poleRadius = 0.045, poleTop = 2.45
     g.cylY(centerX, centerZ, tableTop, poleTop, poleRadius, CEDAR_DARK)

@@ -10,11 +10,11 @@ import { STYLE_C } from '../../../engine/page/style.ts'
 import { shopJoinery } from '../../../engine/page/shop-joinery.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
-import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
+import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
 import type { Person } from '../../../engine/page/people.ts'
 import type { Me } from '../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../engine/page/pieces.ts'
-import type { Shock } from '../../../engine/page/residents.ts'
+import { chance, type Shock } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page/sf-resident-roster.ts'
 import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
@@ -153,6 +153,21 @@ function distToPolyEdge(x: number, z: number, ring: readonly [number, number][])
     if (d < best) best = d
   }
   return best
+}
+
+/**
+ * Residents whose bag or bulky coat reaches further back than a chair's back (#2364), by their number on the roster:
+ * the engineer, the messenger, the sneakerhead, the student and the commuter. The gear is part of their one mesh, so
+ * they stand and walk but do not sit.
+ */
+const NO_SEAT: ReadonlySet<number> = new Set([2, 9, 12, 14, 15])
+const RESIDENTS = 15
+
+/** A number for someone seated: the one given, or the next whose outfit (drawn by the same `chance` as characters.ts) fits a chair. */
+function seatedSeed(seed: number): number {
+  let n = seed >>> 0
+  while (NO_SEAT.has(1 + Math.floor(chance(n, 1037) * RESIDENTS))) n = (n + 7919) >>> 0
+  return n
 }
 
 interface CrowdSpot {
@@ -500,6 +515,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const sw = s.sw, propType = s.p
     const propBaseOut = Math.min(0.65, outOffsetM)
     const occupied: Footprint[] = []
+    // Catalogued fronts of neighbours run into each other, so what they have set out already keeps its place (#2364).
+    const theirs: Footprint[] = []
+    for (const b of activeShops.values()) {
+      if (b.shop === shop) continue
+      for (const p of b.propFootprints) if (Math.hypot(p.x - s.x, p.z - s.z) < s.w + 12) theirs.push(p)
+    }
+    const taken = (area: Footprint) => occupied.some(p => footprintsMeet(area, p)) || theirs.some(p => footprintsMeet(area, p))
     if (doors.length) {
       const corridors = [
         ...doors.map(d => entranceCorridor(d.x, d.z, d.nx, d.nz, d.sw)),
@@ -510,7 +532,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         const yaw = faceYaw + turn, cos = Math.cos(yaw), sin = Math.sin(yaw)
         const halfWidth = asset.born.size[0] * asset.cell / (2 * M), halfDepth = asset.born.size[2] * asset.cell / (2 * M)
         const area = { x, z, cos, sin, halfWidth, halfDepth }
-        if (corridors.some(c => footprintsMeet(area, c)) || occupied.some(p => footprintsMeet(area, p))) return null
+        if (corridors.some(c => footprintsMeet(area, c)) || taken(area)) return null
         for (const u of [-halfWidth, 0, halfWidth]) {
           for (const v of [-halfDepth, 0, halfDepth]) {
             if (isRoadOrBlocked(x + u * cos + v * sin, z - u * sin + v * cos, true)) return null
@@ -552,11 +574,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           for (const across of patio.seats) {
             const dir = Math.sign(across)
             crowd.push({
-              x: piece.pos[0] + rx * across,
+              x: piece.pos[0] + rx * dir * SITTER_OUT.cafe,
               y: piece.pos[1],
-              z: piece.pos[2] + rz * across,
+              z: piece.pos[2] + rz * dir * SITTER_OUT.cafe,
               yaw: Math.atan2(-rx * dir, rz * dir),
-              seed: (seed + tables * 97 + (dir > 0 ? 13 : 41)) >>> 0,
+              seed: seatedSeed(seed + tables * 97 + (dir > 0 ? 13 : 41)),
               role: 'sit',
               threshold: 0.25 + tables * 0.2,
               vacant: hash01(seed, 20 + tables * 3 + (dir > 0 ? 1 : 0)) > 0.78,
@@ -617,7 +639,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const span = solid.halfWidth / M
           const lane = { x: px + s.nx * path, z: pz + s.nz * path,
             cos: s.nz, sin: s.nx, halfWidth: span + 0.25, halfDepth: 0.8 }
-          if (occupied.some(area => footprintsMeet(area, lane))) continue
+          if (taken(lane)) continue
           if ([-0.65, 0, 0.65].some(v => isRoadOrBlocked(lane.x + s.nx * v, lane.z + s.nz * v, true, true))) continue
           if ([-1.5, 0, 1.5].some(a => (surface(offset, a) & 0xff1f) !== 0x0607 || (surface(edge + 0.4, a) & 15) !== 6)) continue
           if ([-span, span].some(a => Math.abs((groundCells(px + s.nx * offset + rx * a, pz + s.nz * offset + rz * a) ?? -100) - y) > 1)) continue
@@ -896,14 +918,14 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         const benchFwdX = Math.sin(bYaw), benchFwdZ = Math.cos(bYaw)
         const seats = hash01(seed, 100 + benchIdx) < 0.65 ? [-0.42, 0.42] : [0]
         seats.forEach((so, si) => {
-          const sx = bx + benchRightX * so + benchFwdX * 0.10
-          const sz = bz + benchRightZ * so + benchFwdZ * 0.10
+          const sx = bx + benchRightX * so - benchFwdX * SITTER_OUT.bench / M
+          const sz = bz + benchRightZ * so - benchFwdZ * SITTER_OUT.bench / M
           crowd.push({
             x: sx * M,
             y: gB + deckElev * 0.4 * M,
             z: sz * M,
             yaw: Math.atan2(benchFwdX, -benchFwdZ),
-            seed: (seed + benchIdx * 131 + si * 37) >>> 0,
+            seed: seatedSeed(seed + benchIdx * 131 + si * 37),
             role: 'sit',
             threshold: 0.12 + (benchIdx % 5) * 0.15,
           })
@@ -1009,14 +1031,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (gT !== null) {
         // Seated diners on both sides of the picnic table facing each other!
         for (const rowSide of [-1, 1]) {
-          const px = tx + vx * rowSide * 0.58 + ux * (rowSide * 0.3)
-          const pz = tz + vz * rowSide * 0.58 + uz * (rowSide * 0.3)
+          const out = rowSide * SITTER_OUT.picnic / M
+          const px = tx + vx * out + ux * (rowSide * 0.3)
+          const pz = tz + vz * out + uz * (rowSide * 0.3)
           crowd.push({
             x: px * M,
             y: gT + deckElev * 0.4 * M,
             z: pz * M,
             yaw: Math.atan2(-vx * rowSide, -(-vz * rowSide)),
-            seed: (seed + 820 + i * 59 + (rowSide > 0 ? 7 : 19)) >>> 0,
+            seed: seatedSeed(seed + 820 + i * 59 + (rowSide > 0 ? 7 : 19)),
             role: 'sit',
             threshold: 0.22 + i * 0.14,
           })
