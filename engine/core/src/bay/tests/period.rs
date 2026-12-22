@@ -1116,7 +1116,7 @@ fn a_landmark_takes_the_trim_off_the_walls_it_stands_on() {
         id: 9005, flags: 0, reach: [-5., -5., -5., 10., 40., 25.], night: [0.; 12],
         volumes: vec![],
         owns_grid: Some(Grid2D { u0_dm: -50, w0_dm: -50, step_dm: 10, nu: 15, nw: 30, data: vec![owns; 450] }),
-        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
     };
     let street = |f: &&street_faces::StreetFace| f.nz < -0.99;
     // Rows are relative to the query at x = 300, where the landmark ends.
@@ -1162,7 +1162,7 @@ fn a_landmark_replaces_the_building_it_covers_and_no_other() {
             u0_dm: 3, w0_dm: 3, step_dm: 1, nu: wide, nw: 194,
             data: vec![OwnsCell { mode, a_dm, b_dm: 0 }.pack(); wide as usize * 194],
         }),
-        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
     };
     for cooked in [false, true] {
         for (pack, stands) in [

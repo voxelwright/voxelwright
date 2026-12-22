@@ -38,6 +38,7 @@ import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from '
 import { cityGraphs, kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
+import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
 import { said as wiresSaid, wiresForRelease } from './wires.mjs'
@@ -464,6 +465,10 @@ writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
 const landmarksPack = landmarksBin()
 writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
+// The landmarks whose far model ships with the page and not in the release (#2325, page/far-own.ts).
+const own = ownFar(landmarksPack)
+for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), bytes)
+realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 const rulesPack = placeRulesBin(manifest.levels[0].tiles)
@@ -813,7 +818,7 @@ function writeOfflinePointer({ manifest, ...pin }) {
     const dir = join(out, folder)
     if (!existsSync(dir)) continue
     for (const file of files(dir).sort()) {
-      if (!/\.(bin|json|chr|hms|png|vlod|glb)$/.test(file)) continue
+      if (!/\.(bin|far|json|chr|hms|png|vlod|glb)$/.test(file)) continue
       const path = relative(out, file).split(sep).join('/').replace(/^sf\//, '')
       const data = readFileSync(file)
       const wire = folder === 'bay' && existsSync(file + '.br') ? statSync(file + '.br').size : data.length

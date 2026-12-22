@@ -7,7 +7,7 @@
 //
 //   node test/far-draws.mjs            the check
 //   node test/far-draws.mjs --bench    the old loop and the kept list, ms a frame, standing and moving
-import { FarDraws, farCutReach } from '../page/far.ts'
+import { FarDraws, farCutReach, touchesChanged } from '../page/far.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -280,6 +280,28 @@ view.changed.add(t.key)
 check(compare(start, 'a tile changed').same && draws.rebuilds > before2, 'a tile the world was changed in: left to the cells the next frame')
 view.changed.clear()
 check(compare(start, 'after').same, 'and drawn again once forgotten')
+
+// A landmark's own tile (#2325) spans several and is none of them. Past eight boxes of edits a tile is the cells' whole, and
+// what was blown off a bridge there came back in its far faces. Its sections that reach the tile are the cells' now, as far
+// as cells show a landmark; further off nothing else has them, and they stay.
+{
+  const ownDraws = new FarDraws(LODS, C)
+  const section = (z, slot) => ({ s: { layer: 'hero', c0: [1, 0, 0], c2: [0, 0, 1], runs: [{ way: 1, start: slot * 10, count: 10, lods: [10, 10, 10] }], lo: [100, 0, z], hi: [200, 20, z + 1900] }, slot })
+  // A bridge 6 tiles long ahead of the eye, a section in each.
+  const bridge = { key: 'own-1', own: true, lo: [100, 0, -12_000], hi: [200, 20, -100], anyHeld: true, lastSeen: 1, lastD: 0, full: true, owned: false, listed: [true, false, false], held: [{ buffer: buffer('own'), sections: [1, 2, 3, 4, 5, 6].map((k) => section(-k * SIZE + 50, k)) }, null, null] }
+  setFrame({ x: 150, y: 400, z: 2000, yaw: 0, reach: 1000 })
+  const ownView = { ...view, changed: new Set(), changedTurn: 0, tileSize: SIZE, landmarkReach: 9000 }
+  const drawn = () => { const r = recorder(); ownDraws.issue(r, BIND, STRIDE, [bridge], ownView); return r.calls.filter((c) => c[0] === 'draw').flatMap((c) => Array.from({ length: c[2] / 10 }, (_, i) => c[4] / 10 + i)).join() }
+  const whole = drawn()
+  for (const k of [2, 6]) ownView.changed.add(`0_${-k}`)
+  ownView.changedTurn++
+  const holed = drawn(), rebuilt = ownDraws.rebuilds
+  drawn()
+  check(whole === '1,2,3,4,5,6' && holed === '1,3,4,5,6' && ownDraws.rebuilds === rebuilt, `a landmark's own faces in a tile that was changed are the cells' near by (${whole} -> ${holed}), and past the last cells that show one they stay`)
+  ownView.changed.clear(); ownView.changedTurn++
+  check(drawn() === whole, 'and drawn again once forgotten')
+  check(touchesChanged(new Set(['-1_0']), SIZE, -1, 0, 5, 5) && !touchesChanged(new Set(['-1_0', '0_1', '1_0']), SIZE, 0, 0, SIZE, SIZE), 'a box that ends at a tile is not in it')
+}
 
 // Early-Z opaque split (#1181): distant full-tile non-dissolving sections outside edits route to issueOpaque,
 // while boundary, dissolving, non-full, and edited sections stay on issue (and total faces remain identical).

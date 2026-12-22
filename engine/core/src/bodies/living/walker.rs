@@ -334,17 +334,17 @@ fn step_walker_inner(
                 foot.surf_cell = cell;
                 foot.surf_gen = surf_gen;
                 foot.rubble = rubble(kind);
-                foot.asphalt = mat == ASPHALT && !foot.rubble;
+                foot.laid = (!foot.rubble).then_some(mat);
                 foot.sheltered = None;
             }
             if refine
-                && foot.asphalt
+                && let Some(laid) = foot.laid
                 && far > 0.0
                 && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2])
             {
                 let q = sub(add(start, scale(down, far)), o.corner(cell));
                 (fx, fz) = (q[0], q[2]);
-                surface = crate::bay::road::profile(cell, fx, fz);
+                surface = crate::bay::road::profile_on(laid, cell, fx, fz);
                 if let Some((y, _)) = surface {
                     far = ((start[1] - y) / -down[1]).max(0.0);
                 }
