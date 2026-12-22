@@ -1,4 +1,4 @@
-// The picture viewer (static/viewer.js) and the two posts that use it: the sums behind zoom and the
+// The picture viewer (static/viewer.js) and the posts that use it: the sums behind zoom and the
 // divider, every picture a reader can choose, and the words the posts tell them to press.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -35,7 +35,8 @@ const before = await run("keeping-the-button", { querySelector: () => image("kee
 const pictures = [...read("posts/five-duelists/index.md").matchAll(/^!\[[^\]]*\]\(([^)]+)\)$/gm)].map((m) => image("five-duelists", m[1]));
 const row = { cells: ["Low", "10m 13s", "1,350,573", "20,062", "$1.80–$1.92"].map((textContent) => ({ textContent })) };
 const five = await run("five-duelists", { querySelectorAll: (selector) => (selector.includes("tbody") ? Array(5).fill(row) : pictures) });
-const viewers = [...before, ...five].filter((call) => call.look);
+const monuments = await run("three-monuments", { querySelector: () => image("three-monuments", "hero.jpg", {}) });
+const viewers = [...before, ...five, ...monuments].filter((call) => call.look);
 
 /** Every state a reader can reach, pressing whatever is not off. */
 function* reached({ state, banks, settle = (next) => next, canCompare }) {
@@ -64,8 +65,8 @@ test("every state a reader can reach shows pictures that are there, and lights o
     let states = 0;
     for (const state of reached(viewer)) {
       states++;
-      const { left, right } = viewer.look(state);
-      for (const side of [left, right].filter(Boolean)) {
+      const { left, right, slices = [] } = viewer.look(state);
+      for (const side of [left, right, ...slices].filter(Boolean)) {
         assert.ok(fs.existsSync(new URL(side.src)), `${viewer.label}: ${JSON.stringify(state)} wants ${side.src}`);
         assert.ok(side.alt && side.name, `${viewer.label}: ${side.src} has no words`);
       }
@@ -77,6 +78,39 @@ test("every state a reader can reach shows pictures that are there, and lights o
       }
     }
     assert.ok(states > 10, viewer.label);
+  }
+});
+
+test("three builds share a frame, and each slice and key opens the build it names", () => {
+  const [{ banks, look, slices, state }] = monuments;
+  assert.equal(monuments.length, 1);
+  const values = banks.find((bank) => bank.id === slices).items(state).map((item) => item.value);
+  const shown = look(state).slices;
+  assert.deepEqual(shown.map((slice) => slice.value), values.slice(1));
+  assert.ok(!shown.some((slice) => slice.value === state[slices]), "it starts with all three");
+  assert.match(read("posts/three-monuments/index.md"), /^!\[[^\]]+\]\(hero\.jpg\)$/m, "and there is a plain picture for a page without script");
+});
+
+test("no slice shows past the edge of its picture, wide or on a phone", () => {
+  // the cuts are viewer.css's own; a slice's picture is moved and scaled about them (.viewer-shift)
+  const [wide, phone] = read("static/viewer.css").split("@media (max-width: 45rem)");
+  const shape = (css) => ({
+    cuts: Object.fromEntries([...css.matchAll(/--cut-(\d[ab]): ([\d.]+)%/g)].map(([, name, n]) => [name, n / 100])),
+    tall: Number(/--cut-2b[^}]*--tall: ([\d.]+)/.exec(css)[1]),
+    mids: [0, 1, 2].map((i) => new RegExp(`\\[data-side="${i}"\\] \\{ --mid-x: ([\\d.]+); --mid-y: ([\\d.]+)`).exec(css).slice(1).map(Number)),
+  });
+  const [{ banks, look, state }] = monuments;
+  for (const [css, kind] of [[wide, "focus"], [phone, "band"]]) {
+    const { cuts, tall, mids } = shape(css);
+    const edges = [[0, 0], [cuts["1a"], cuts["1b"]], [cuts["2a"], cuts["2b"]], [1, 1]];
+    for (const { value: view } of banks.find((bank) => bank.id === "view").items(state)) look({ ...state, view }).slices.forEach((slice, i) => {
+      const { x, y, scale } = slice[kind];
+      const from = Math.min(...edges[i]), to = Math.max(...edges[i + 1]);
+      const across = kind === "focus" ? [from, to] : [0, 1], down = (kind === "focus" ? [0, 1] : [from, to]).map((n) => n * tall);
+      const name = `${slice.value}, ${view}, ${kind}`, [midX, midY] = mids[i];
+      assert.ok(midX - x * scale <= across[0] && midX + (1 - x) * scale >= across[1], `${name}: short across`);
+      assert.ok(midY * tall - y * scale * 56.25 <= down[0] && midY * tall + (1 - y) * scale * 56.25 >= down[1], `${name}: short up or down`);
+    });
   }
 });
 

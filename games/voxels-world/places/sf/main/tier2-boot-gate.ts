@@ -3,6 +3,7 @@ import { STREAM, warm } from '../../../../../engine/page/bay.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import { isWebKit } from '../../../../../engine/page/pipeline-registry.ts'
 import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { highwayTest } from '../intro/opening.ts'
@@ -136,8 +137,10 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
     stageTimeoutMs: phone ? 45_000 : 30_000,
     // A cold 25 Mbps load can transfer 170 MB alongside the initial survey and required tiles.
     worldTimeoutMs: STREAM ? 90_000 : undefined,
-    // Cold night variants compile serially on some desktop drivers. Only shader preparation can borrow this time.
-    shaderTimeoutMs: !phone && (graphics.activeTier === 'ultra' || graphics.activeTier === 'high') ? 360_000 : undefined,
+    // The boot march is made before this gate starts, so the city can be drawn: a slow driver finishes behind play.
+    canDrawWithoutShaders: () => true,
+    // Safari compiles a pipeline at its first draw and freezes for it, so a Mac waits longer for its variants behind the loader.
+    shaderTimeoutMs: isWebKit() && !phone ? 90_000 : undefined,
   })
   gpuSvc.bootGate = bootGate
   if (honestBoot && !phone) {

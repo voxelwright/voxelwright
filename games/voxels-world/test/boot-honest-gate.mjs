@@ -576,6 +576,42 @@ async function runUnitChecks() {
       )
     }
 
+    // A driver too slow for the deadline: the city can be drawn, so the player gets in and the rest compiles behind play.
+    for (const [name, change] of [
+      ['ran out of time', { warmBootAndFirst5mShaders: async () => {} }],
+      ['threw', { warmBootAndFirst5mShaders: async () => { throw new Error('one variant did not compile') } }],
+      ['never answered', { warmBootAndFirst5mShaders: () => new Promise(() => {}), shaderTimeoutMs: 60 }],
+    ]) {
+      let provided = 0, frames = 0
+      const { deps, state } = baseDeps({
+        ...change,
+        canDrawWithoutShaders: () => true,
+        getShaderStatus: () => ({ ready: false, skipped: false, compiled: 1, total: 4, latePipelineCompiles: 0 }),
+        runHiddenWarmupFrames: async (n) => { frames += n; return n },
+      })
+      const gate = createBootGate(deps)
+      gate.registerShaderProvider({ id: 'slow', phases: ['first5m'], warm: () => { provided++; return new Promise(() => {}) } })
+      const at = performance.now(), snap = await gate.run()
+      gate.markDismissed()
+      check(
+        snap.ready && !snap.failed && snap.requiredFailed.length === 0 && snap.degraded.some((d) => d.startsWith('shaders-'))
+          && gate.snapshot().dismissed && !state.loaderFailed && state.markedFinal && provided === 1 && frames === 0 && performance.now() - at < 1500,
+        `shader warmup that ${name} opens the game instead of failing it, and waits for nothing more`,
+      )
+    }
+
+    // One provider that hangs costs the others nothing, and the wait is one deadline and not one each.
+    {
+      const { deps } = baseDeps({ stageTimeoutMs: 2000 })
+      const gate = createBootGate(deps), ran = []
+      for (const id of ['a', 'b', 'c']) gate.registerShaderProvider({ id, phases: ['first5m'], warm: () => { ran.push(id); return id === 'c' ? Promise.resolve() : new Promise(() => {}) } })
+      const warn = console.warn
+      console.warn = () => {}
+      const at = performance.now()
+      const snap = await gate.run().finally(() => { console.warn = warn })
+      check(ran.length === 3 && snap.ready && snap.degraded.length === 2 && performance.now() - at < 3500, 'shader providers warm together, under one deadline')
+    }
+
     // The streamed survey may settle more than one stall interval before the first sector upload.
     {
       const start = performance.now()
@@ -1412,7 +1448,34 @@ async function runWebKitChecks() {
   }
 }
 
+/** #2385: the opening waits for two cars, so their files are asked for as soon as the machine's budget is known. */
+async function runOpeningCarChecks() {
+  const { fetchOpeningCars, OPENING_CARS } = await import('../places/sf/main/opening-cars.ts')
+  const file = (id, part) => ({ url: `sculpted/${id}_${part}`, sha256: 'a'.repeat(64), bytes: 1 })
+  const car = (id) => ({ id, format: 'vlod1', base: file(id, 'base.vlod'), hi: file(id, 'hi.glb'), lods: ['traffic', 'L2', 'L3', 'L4'].map((p) => file(id, `${p}.glb`)) })
+  const shipped = [...OPENING_CARS, 'bus'].map(car)
+  const asked = [], realFetch = globalThis.fetch, realLocation = globalThis.location
+  globalThis.fetch = async (url, init) => { asked.push([new URL(url).pathname.split('/').pop(), init?.priority]); return new Response(new Uint8Array(4)) }
+  globalThis.location = { href: 'https://example.test/sf/index.html' }
+  try {
+    await fetchOpeningCars({ query: new URLSearchParams('intro=1'), phone: false, budgetTier: 'igpu', shipped }, new AbortController().signal)
+    const want = OPENING_CARS.flatMap((id) => ['hi.glb', 'traffic.glb', 'L2.glb', 'L3.glb', 'L4.glb'].map((p) => `${id}_${p}`))
+    check(asked.map(([f]) => f).join() === want.join() && asked.every(([, p]) => p === 'low'), 'a desktop fetches both opening cars early, in order, at low priority, and no other car')
+    asked.length = 0
+    await fetchOpeningCars({ query: new URLSearchParams('intro=1'), phone: false, budgetTier: 'phone', shipped }, new AbortController().signal)
+    check(asked.every(([f]) => f.endsWith('_base.vlod')), `a phone-sized budget fetches no desktop files early (${asked.length} asked for)`)
+  } finally {
+    globalThis.fetch = realFetch
+    globalThis.location = realLocation
+  }
+  const plugin = readFileSync(join(here, '../games/voxels-world/places/sf/main/gpu-shell-plugin.ts'), 'utf8')
+  const boot = readFileSync(join(here, '../games/voxels-world/places/sf/main/boot.ts'), 'utf8')
+  const told = boot.indexOf('deps.onBudgetTier?.(budgetTier)')
+  check(/onBudgetTier:[\s\S]{0,500}fetchOpeningCars/.test(plugin) && told > 0 && told < boot.indexOf('new World(', told), 'the page asks for them when it learns its budget, before it builds the world')
+}
+
 await runUnitChecks()
+await runOpeningCarChecks()
 if (has('gpu')) {
   await runGpuChecks()
 }

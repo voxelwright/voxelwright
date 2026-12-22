@@ -8,6 +8,7 @@ import {
   type SculptedVlodDecoded,
 } from '../sculpted-car-decode.ts'
 import type { ResolvedSculptedTierAsset, SculptedCarManifest } from '../sculpted-car-manifest.ts'
+import { fetchAsset } from './fetch-ahead.ts'
 
 /** Decodes a sculpted GLB off the main thread in `sculpted-car-decode.ts` (falls back to sync in Node). */
 export async function decodeSculptedGlbOffThread(
@@ -65,37 +66,17 @@ export async function fetchAndDecodeVlod(
   asset: ResolvedSculptedTierAsset,
   manifest: SculptedCarManifest,
 ): Promise<{ decoded: SculptedVlodDecoded; fetchMs: number; decodeMs: number; url: string }> {
-  let bytes: ArrayBuffer | null = null
-  let chosenUrl = ''
-  let lastError: unknown = null
   const fetchStart = performance.now()
-  const fetchInit: RequestInit = asset.sha256 ? { cache: 'force-cache' } : { cache: 'no-store' }
-  for (const url of asset.urls) {
-    try {
-      const response = await fetch(url, fetchInit)
-      if (!response.ok) {
-        lastError = new Error(`HTTP ${response.status} fetching ${url}`)
-        continue
-      }
-      bytes = await response.arrayBuffer()
-      chosenUrl = url
-      break
-    } catch (err) {
-      lastError = err
-    }
-  }
-  if (!bytes) {
-    const detail = lastError instanceof Error ? lastError.message : String(lastError ?? 'no asset URLs')
-    throw new Error(`SculptedCar "${manifest.id}": failed to fetch VLOD1 base (${detail})`)
-  }
+  const got = await fetchAsset(asset)
+  if ('error' in got) throw new Error(`SculptedCar "${manifest.id}": failed to fetch VLOD1 base (${got.error})`)
   const fetchMs = performance.now() - fetchStart
   const decodeStart = performance.now()
-  const decoded = await decodeVlodOffThread(bytes, {
+  const decoded = await decodeVlodOffThread(got.bytes, {
     expectedSha256: asset.sha256,
     defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
     plates: manifest.plates,
   })
-  return { decoded, fetchMs, decodeMs: performance.now() - decodeStart, url: chosenUrl }
+  return { decoded, fetchMs, decodeMs: performance.now() - decodeStart, url: got.url }
 }
 
 export async function fetchAndDecodeTier(
@@ -105,29 +86,11 @@ export async function fetchAndDecodeTier(
   optional: boolean,
   understructure = false,
 ): Promise<{ decoded: SculptedCarDecoded; fetchMs: number; decodeMs: number; url: string } | null> {
-  let bytes: ArrayBuffer | null = null
-  let chosenUrl = ''
-  let lastError: unknown = null
   const fetchStart = performance.now()
-  const fetchInit: RequestInit = tier.sha256 ? { cache: 'force-cache' } : { cache: 'no-store' }
-  for (const url of tier.urls) {
-    try {
-      const response = await fetch(url, fetchInit)
-      if (!response.ok) {
-        lastError = new Error(`HTTP ${response.status} fetching ${url}`)
-        continue
-      }
-      bytes = await response.arrayBuffer()
-      chosenUrl = url
-      break
-    } catch (err) {
-      lastError = err
-    }
-  }
-  if (!bytes) {
+  const got = await fetchAsset(tier)
+  if ('error' in got) {
     if (optional) return null
-    const detail = lastError instanceof Error ? lastError.message : String(lastError ?? 'no asset URLs')
-    throw new Error(`SculptedCar "${manifest.id}": failed to fetch GLB (${detail})`)
+    throw new Error(`SculptedCar "${manifest.id}": failed to fetch GLB (${got.error})`)
   }
   const fetchMs = performance.now() - fetchStart
   const decodeStart = performance.now()
@@ -143,7 +106,7 @@ export async function fetchAndDecodeTier(
   }
   let decoded: SculptedCarDecoded
   try {
-    decoded = await decodeBytesOffThread(bytes, decodeOptions)
+    decoded = await decodeBytesOffThread(got.bytes, decodeOptions)
   } catch (err) {
     if (optional) {
       const detail = err instanceof Error ? err.message : String(err)
@@ -153,5 +116,5 @@ export async function fetchAndDecodeTier(
     throw err
   }
   const decodeMs = performance.now() - decodeStart
-  return { decoded, fetchMs, decodeMs, url: chosenUrl }
+  return { decoded, fetchMs, decodeMs, url: got.url }
 }

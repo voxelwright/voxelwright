@@ -69,6 +69,7 @@ import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
+  isWebKit,
   markLoaderDismissed,
   type HiddenWarmupEffect,
   type HiddenWarmupResult,
@@ -694,9 +695,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetVolumetrics()
   }
 
-  const isWebKitUa = typeof navigator !== 'undefined'
-    && /AppleWebKit/i.test(navigator.userAgent ?? '')
-    && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent ?? '')
+  const isWebKitUa = isWebKit()
 
   const passes = createLazyPasses({
     deps, march, ctrl: () => ctrl, destroyed: () => destroyed,

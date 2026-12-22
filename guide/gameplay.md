@@ -117,7 +117,7 @@ Riding something other than a car (a flying or hovering thing, or one that jumps
 
 ## Opening the city
 
-From its first byte until it is ready, the realm's page shows a loader (`engine/page/loading.html`) over a card with the city's name, a progress bar and the current task. On playable San Francisco sessions, the honest boot gate (`games/voxels-world/places/sf/main/boot-gate.ts`) holds the cover until surrounding blocks and collision within ~280 m of spawn, preloaded LOD2 car fleet meshes, UI/audio, and `'boot'`+`'first5m'` shaders plus 2 hidden warmup frames are complete before camera handoff. Behind the card are postcards: seven moments the engine plays out and stops at their best (`engine/sf/loading-postcards.mjs`).
+From its first byte until it is ready, the realm's page shows a loader (`engine/page/loading.html`) over a card with the city's name, a progress bar and the current task. On playable San Francisco sessions, the honest boot gate (`games/voxels-world/places/sf/main/boot-gate.ts`) holds the cover until surrounding blocks and collision within ~280 m of spawn, preloaded LOD2 car fleet meshes, UI/audio, and `'boot'`+`'first5m'` shaders plus 2 hidden warmup frames are complete before camera handoff. Shaders with something to stand in for them carry on behind play, and if the rest run out of time the city opens without them instead of failing ([what a first visit waits for](/engine-page)). Behind the card are postcards: seven moments the engine plays out and stops at their best (`engine/sf/loading-postcards.mjs`).
 
 1. A Caliber Hawk slides down Divisadero, with the Bay at the bottom of the hill.
 2. A Steiner on nitro leads four cars up a wet Columbus Avenue at night.

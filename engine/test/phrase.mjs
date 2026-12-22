@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, here } from './kit.mjs'
 import { wire } from './lobby.mjs'
+import { comesBack } from '../page/door.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -89,7 +90,7 @@ await wait(300)
 const warden = await join1('Warden', bram, 'fern-gate-7')
 await warden.ctl({ admin: 'amber-lantern-42' })
 await warden.ctl({ lobby: { op: 'kick', you: one.you } })
-await one.gone
+check(!comesBack(await one.gone), `a page that was kicked does not come back by itself ("${await one.gone}")`)
 check((await join1('Ada', ada)).why === 'this server asks for a password', 'someone kicked gives the password again')
 await wait(2100)
 one = await join1('Ada', ada, 'fern-gate-7')
@@ -97,8 +98,8 @@ check(!!one.you, 'and is let in with it')
 await warden.ctl({ lobby: { op: 'password', password: 'new-gate-8' } })
 one.close(); await wait(300)
 check((await join1('Ada', ada)).why === 'this server asks for a password', 'a new password is asked of everyone')
-warden.close()
 await server.stop()
+check(comesBack(await warden.gone), `a page told the server stops comes back by itself ("${await warden.gone}")`)
 server = await openServer('fern-gate-7')
 check((await join1('Bram', bram)).why === 'this server asks for a password', 'and so is one from the file that is not the last one')
 
@@ -118,7 +119,7 @@ one = await join1('Ada', ada, 'fern-gate-7')
 server.ask('SIGUSR2')
 check(await still(server) === 'up' && one.told().some((t) => /new version.*starts again in 4 seconds/.test(t)), `one that cannot tells her (${one.told().join(' | ')})`)
 server.ask('SIGUSR2')
-check(await still(server) === 'ended 0' && /new version/.test(await one.gone), `and ends when it said it would, whoever plays ("${await one.gone}")`)
+check(await still(server) === 'ended 0' && /new version/.test(await one.gone) && comesBack(await one.gone), `and ends when it said it would, whoever plays, in words her page comes back from ("${await one.gone}")`)
 
 console.log(failures.length ? `\nphrase: ${failures.length} failed` : '\nphrase: all passed')
 finish(failures.length ? 1 : 0)

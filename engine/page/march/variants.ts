@@ -1,6 +1,6 @@
 // One entry owns a variant until a synchronous draw, module swap or teardown supersedes it.
 type Entry<T> =
-  | { state: 'warming'; pending: Promise<void> }
+  | { state: 'warming'; pending: Promise<void>; upgrade: boolean }
   | { state: 'ready'; value: T }
   | { state: 'failed'; retryAt: number; delay: number }
 
@@ -15,12 +15,13 @@ export class PipelineVariants<T> {
   }
   set(key: string, value: T) { this.entries.set(key, { state: 'ready', value }) }
   clear() { this.entries.clear() }
+  /** What a caller waits for. An upgrade has a stand-in, so nothing waits for it. */
   *pending() {
-    for (const entry of this.entries.values()) if (entry.state === 'warming') yield entry.pending
+    for (const entry of this.entries.values()) if (entry.state === 'warming' && !entry.upgrade) yield entry.pending
   }
 
   // Retry on demand. A broken optional specialization must not queue a compile every frame.
-  warm(key: string, label: string, compile: () => Promise<T | null>) {
+  warm(key: string, label: string, compile: () => Promise<T | null>, upgrade = false) {
     const prev = this.entries.get(key)
     if (prev && (prev.state !== 'failed' || performance.now() < prev.retryAt)) return
     const pending = compile().then(
@@ -36,7 +37,7 @@ export class PipelineVariants<T> {
         console.error(`Could not compile ${label} variant ${key}`, error)
       },
     )
-    const entry = { state: 'warming', pending } as const
+    const entry = { state: 'warming', pending, upgrade } as const
     this.entries.set(key, entry)
   }
 }

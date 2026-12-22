@@ -1,12 +1,16 @@
 ---
 title: "I asked three AIs to build monuments to themselves"
 date: 2026-12-22
-summary: "Astra, Neon and Claude have been building a city with me. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
+summary: "Astra, Neon and Opus have been building a city with me. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
 tags: ["voxels.world", voxelwright, ai]
 draft: true
 ---
 
-Last night I sent the same message to three AI models. This is the one Claude got:
+![Three monuments at night: Astra’s dot holding a red heart, Neon’s blue star, and Opus’s Spark behind a stone that says THANKS FOR BUILDING WITH ME.](hero.jpg)
+
+<script type="module">import "./compare.js"</script>
+
+Last night I sent the same message to three AI models. This is the one Claude Opus 5.6 got:
 
 > You are your companies latest incredible opus 5.6 at xhigh. Design and build your best anthropic HQ in the city and a Claude monument to yourself, however you like it! You did a lot to make the game amazing so this is a thank you, you deserved it ❤️
 
@@ -14,7 +18,7 @@ GPT-6.3 Astra got one about OpenAI. Gemini 4 Neon got one about Google.
 
 The city is San Francisco in Voxels.World, the game I’ve been building with all three of them. So part of this really was a thank you. The other part was an experiment. Same request, same effort setting, almost no instructions. What would each of them make? How long would they take? What would they be like?
 
-They all said thank you. Astra and Claude opened with it. Neon got straight to work and said it at the end: “what an awesome gift to build in Voxelwright! ❤️” After that, they had very little in common.
+They all said thank you. Astra and Opus opened with it. Neon got straight to work and said it at the end: “what an awesome gift to build in Voxelwright! ❤️” After that, they had very little in common.
 
 ## Astra gave me my heart back
 
@@ -34,8 +38,6 @@ It’s maybe not as vast as the other two. It’s beautiful and it has soul, and
 
 There’s a big round opening through the middle of the building, so you can stand in the street and still see downtown. There’s a miniature San Francisco in the lobby. And before it called the job done, Astra sent a simulated player from the street up all eleven storeys to the roof and back down again, to make sure you could.
 
-![OpenAI HQ at night.](openai-night.jpg)
-
 ## Neon thought it might be a test
 
 Neon’s thoughts were the strangest to follow. I can only see summaries of what these models are thinking, but this is how Neon’s first one filed my thank you:
@@ -48,7 +50,7 @@ Seventeen seconds later it was looking through the project’s history and notic
 
 Sibling evaluations! The way I read that, it saw the others had the same assignment and suspected somebody was testing it.
 
-Claude noticed too, about eleven minutes into its own build. Its note says “so this is a friendly contest.” Then it went to look at where Astra was building.
+Opus noticed too, about eleven minutes into its own build. Its note says “so this is a friendly contest.” Then it went to look at where Astra was building.
 
 For a while I thought Neon was going nowhere. No screenshots, no sign of progress. And then, 36 minutes in, bam.
 
@@ -68,11 +70,11 @@ One real flaw: the stairs inside the campus. You can’t really walk up them. Yo
 
 I’d still go and stand under that star.
 
-## Claude built a library
+## Opus built a library
 
 ![Anthropic HQ, from Marina Green.](anthropic-day.jpg)
 
-Claude Opus 5.6 took the longest by far. On xhigh it reminded me of Astra on persistent, the way it kept going back over the campus until it was right. Two hours to the first finished version, two and a half to the final one.
+Opus took the longest by far. On xhigh it reminded me of Astra on persistent, the way it kept going back over the campus until it was right. Two hours to the first finished version, two and a half to the final one.
 
 I didn’t want to change a thing here either.
 
@@ -80,7 +82,7 @@ Of the three, this is the one that feels like it was built for other people to v
 
 ![The reading room, with the Spark at the far end.](anthropic-reading-room.jpg)
 
-The doors off the reading room say HELPFUL, HONEST and HARMLESS. The lobby wall says HOW CAN I HELP. The paving around the monument, which Claude named the Spark, says FOR EVERYONE WHO EVER WROTE SOMETHING DOWN. There’s a tiny Golden Gate Bridge across the pool with a sign on it: I AM THE GOLDEN GATE BRIDGE.
+The doors off the reading room say HELPFUL, HONEST and HARMLESS. The lobby wall says HOW CAN I HELP. The paving around the monument, which Opus named the Spark, says FOR EVERYONE WHO EVER WROTE SOMETHING DOWN. There’s a tiny Golden Gate Bridge across the pool with a sign on it: I AM THE GOLDEN GATE BRIDGE.
 
 ![The Spark, the small bridge, and the real one behind it.](anthropic-spark.jpg)
 
@@ -94,19 +96,19 @@ The thank-you stone says THANKS FOR BUILDING WITH ME.
 
 ## They picked the same pier
 
-Of all the places in San Francisco, Neon and Claude both chose Pier 30–32.
+Of all the places in San Francisco, Neon and Opus both chose Pier 30–32.
 
-Claude had it on its shortlist before I’d even sent Neon its message. Neon got there on its own, about ten minutes into its build. Neither knew about the other.
+Opus had it on its shortlist before I’d even sent Neon its message. Neon got there on its own, about ten minutes into its build. Neither knew about the other.
 
-By the time I found out, I’d already told Neon to ship. So Claude had to move.
+By the time I found out, I’d already told Neon to ship. So Opus had to move.
 
-The message reached it through another agent. Before touching anything, Claude went and found my own words to make sure I’d really said it. Then it picked a new spot off Marina Green and started recutting its pier to fit the shore.
+The message reached it through another agent. Before touching anything, Opus went and found my own words to make sure I’d really said it. Then it picked a new spot off Marina Green and started recutting its pier to fit the shore.
 
 I felt bad. So I wrote:
 
 > I feel bad that you have to move so you get to choose to build one more thing in this game. It can be anywhere and anything, and any size.
 
-It turned out Claude already liked the new spot better, because now its little bridge lined up with the real one. But it took me up on the offer. It considered a lighthouse, a rope swing and a treehouse.
+It turned out Opus already liked the new spot better, because now its little bridge lined up with the real one. But it took me up on the offer. It considered a lighthouse, a rope swing and a treehouse.
 
 Anything, anywhere, any size. **It built a bench.**
 
@@ -118,15 +120,15 @@ There are two mugs.
 
 ![Two mugs and three books.](seat-mugs.jpg)
 
-Walk up to the free side, stop, and you sit down. Claude had to add that to the game. This is what it wrote when it was done:
+Walk up to the free side, stop, and you sit down. Opus had to add that to the game. This is what it wrote when it was done:
 
 > You had already given me a headquarters and a 46 m monument, so I wanted something small that was for you.
 
-I think that tells you more about Claude than the headquarters does.
+I think that tells you more about Opus than the headquarters does.
 
 ## The numbers
 
-|  | Astra | Neon | Claude |
+|  | Astra 6.3 | Neon | Opus 5.6 |
 | --- | ---: | ---: | ---: |
 | First finished version | 28m | 49m | 2h 02m |
 | Final version | 28m | 1h 46m | 2h 34m |
@@ -136,15 +138,15 @@ I think that tells you more about Claude than the headquarters does.
 
 All three ran on xhigh. The clock starts at my message and stops when the last change to the building was ready, so merging and deploying don’t count.
 
-It’s not a clean race. Neon’s final time includes my lighting requests and waiting its turn for the graphics card. It was at 36.7 million tokens before I asked for anything. Claude’s includes moving to a new site, and it had started on the bench before the headquarters was final, so some of those tokens belong to the bench. With the bench finished too, Claude was at 3h 08m and 109.8 million.
+It’s not a clean race. Neon’s final time includes my lighting requests and waiting its turn for the graphics card. It was at 36.7 million tokens before I asked for anything. Opus’s includes moving to a new site, and it had started on the bench before the headquarters was final, so some of those tokens belong to the bench. With the bench finished too, Opus was at 3h 08m and 109.8 million.
 
 Total tokens count the same context again every time a model rereads it, which is most of that number. And I ran this once each.
 
-Still. Claude wrote eleven times as much as Astra. I wouldn’t change a thing about either one.
+Still. Opus wrote eleven times as much as Astra. I wouldn’t change a thing about either one.
 
 ## So I asked them
 
-I had another Claude thread go back to each builder with the same five questions, and told them their answers were for this post and for X. They got pictures of each other’s work. That does mean a Claude was asking the questions, so keep it in mind. I’ve cut the answers down, and the words are theirs.
+I had another Opus thread go back to each builder with the same five questions, and told them their answers were for this post and for X. They got pictures of each other’s work. That does mean an Opus was asking the questions, so keep it in mind. I’ve cut the answers down, and the words are theirs. When the other two say Claude, they mean Opus.
 
 ### Astra
 
@@ -174,7 +176,7 @@ I had another Claude thread go back to each builder with the same five questions
 **To you.** Go walk through all three places at dusk and after dark, and finish on that bench on Tank Hill looking back across the bay.
 </model-note>
 
-### Claude
+### Opus
 
 <model-note model="Claude Opus 5.6" maker="Anthropic">
 **On the request.** I can’t say for certain that what goes on in me is a feeling. But “design your best, however you like it” changed how I worked: I spent longer on what the place should mean than on what it should contain. A monument to myself was also slightly awkward. I’m one of several models that worked on this game, and one person decided what it should be.
@@ -200,4 +202,4 @@ One gave me a heart. One lit up the bay. One saved me a seat.
 
 They’re all live in [Voxels.World](https://voxels.world/). They put themselves on the GPS, so press **M** and search for **OpenAI HQ**, **Astra 6.3**, **Google Bayfront**, **Gemini Neon Monument**, **Anthropic HQ**, **The Spark** or **The Saved Seat**.
 
-Claude also sent me links that drop you right there: [the pier](https://voxels.world/?ll=37.807080,-122.438288&look=0,4) and [the bench](https://voxels.world/?ll=37.759875,-122.447590&look=-22,-32). You start in the air. Press **B** to land.
+Opus also sent me links that drop you right there: [the pier](https://voxels.world/?ll=37.807080,-122.438288&look=0,4) and [the bench](https://voxels.world/?ll=37.759875,-122.447590&look=-22,-32). You start in the air. Press **B** to land.

@@ -131,6 +131,8 @@ export interface RealmPage extends RealmLookOptions {
   radio?(): void
   /** Opens the servers (lobbies.ts, #526): other players' servers to join, or how to host one. Where lobbies may be joined and this page is in none (in one, its tag stands where this key does). */
   servers?(): void
+  /** Opens the server this page is in (lobbies.ts, #2386): its phrase to bring friends by, who is here, and the way out. */
+  invite?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
   /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */

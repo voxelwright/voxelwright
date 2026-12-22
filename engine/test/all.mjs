@@ -108,6 +108,7 @@ let checks = [
   ['first-use-warmup', 'node', ['--test', '../games/voxels-world/test/first-use-warmup.mjs'], false, here, { noCore: true }],
   ['stall-blame', 'node', ['--test', 'test/stall-blame.mjs'], false, here, { noCore: true }],
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
+  ['cold-boot', 'node', ['--test', 'test/cold-boot.test.mjs'], false, here, { noCore: true }],
   ['scenario-setup-stall', 'node', ['--test', 'test/scenario-setup-stall.mjs'], false, here, { noCore: true }],
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
@@ -470,6 +471,8 @@ let checks = [
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
+  // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
+  ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],

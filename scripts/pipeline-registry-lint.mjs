@@ -5,7 +5,7 @@
 //   1. `no-raw-pipeline-create`: Bans raw `device.createRenderPipeline*` / `device.createComputePipeline*`
 //      outside `engine/page/pipeline-registry.ts`.
 //   2. `require-warm-phase`: Requires every registry pipeline creation call (including Shader Studio shaders)
-//      to declare `warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'`.
+//      to declare `warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio'`.
 //   3. `deterministic-wgsl`: Verifies deterministic WGSL strings (zero runtime-interpolated numbers,
 //      randomness, timestamps, or URL/viewport reads that bust Safari/WebKit's on-disk Metal pipeline cache).
 //
@@ -27,7 +27,7 @@ const PIPELINE_FNS = new Set([
   'createComputePipeline',
   'createComputePipelineAsync',
 ])
-export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'idle', 'lazy', 'studio'])
+export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'upgrade', 'idle', 'lazy', 'studio'])
 
 const PREFILTER_RE = /create(?:Render|Compute)Pipeline|pipeline-registry|\/\*\s*wgsl\s*\*\/|@(?:vertex|fragment|compute|workgroup_size)|var<(?:uniform|storage)/
 const PIPELINE_CALL_RE = /create(?:Render|Compute)Pipeline/
@@ -389,7 +389,7 @@ export function lintSource(relFile, sourceText, opts = {}) {
           node,
           'no-raw-pipeline-create',
           `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
-          `Import ${node.expression.name.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio' }.`,
+          `Import ${node.expression.name.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
         )
       } else if (
         !isRegistry &&
@@ -402,7 +402,7 @@ export function lintSource(relFile, sourceText, opts = {}) {
           node,
           'no-raw-pipeline-create',
           `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
-          `Import ${node.expression.argumentExpression.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio' }.`,
+          `Import ${node.expression.argumentExpression.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
         )
       } else if (
         !isRegistry &&
@@ -415,7 +415,7 @@ export function lintSource(relFile, sourceText, opts = {}) {
             node,
             'require-warm-phase',
             `${fnName}(...) is missing its 3rd argument with warmPhase`,
-            `Pass { warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio' } as the 3rd argument.`,
+            `Pass { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' } as the 3rd argument.`,
           )
         } else {
           const { found, values } = extractWarmPhaseFromMetaArg(node.arguments[2], constInits)
@@ -424,14 +424,14 @@ export function lintSource(relFile, sourceText, opts = {}) {
               node.arguments[2],
               'require-warm-phase',
               `${fnName}(...) metadata argument does not declare warmPhase`,
-              `Declare warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio' on the 3rd argument.`,
+              `Declare warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' on the 3rd argument.`,
             )
           } else if (!values || values.length === 0 || values.some((v) => !VALID_WARM_PHASES.has(v))) {
             record(
               node.arguments[2],
               'require-warm-phase',
               `${fnName}(...) has non-literal or invalid warmPhase (${values ? values.join('|') : 'dynamic'})`,
-              `Use one of the literal warmPhase values: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'.`,
+              `Use one of the literal warmPhase values: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio'.`,
             )
           }
         }

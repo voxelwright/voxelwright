@@ -13,6 +13,11 @@
 //     steps: id,                   the bank that ← and → step through
 //     canCompare,                  a Compare key, for a viewer that can show one picture or two; the
 //                                  banks `left` and `right` choose them, and `left` is dark for one
+//     slices: id,                  three pictures in one frame, cut on the slant: `look` gives
+//                                  { slices: [{ value, focus, band, ...a side }] }. A press on a slice
+//                                  chooses its `value` in this bank and opens it to the whole frame; any
+//                                  other choice shows all three. `focus` is what stands in the middle of
+//                                  the slice, { x, y, scale } of the picture, and `band` the same on a phone
 //     slides,                      a press on the picture moves the divider there (else it zooms)
 //     screen,                      the wide view is the whole screen where the browser allows it
 //   })
@@ -110,8 +115,9 @@ async function picture({ src, alt }) {
 /**
  * Works the pictures in `frame`. `tap` is what a press that did not move does and `drag` what one
  * that did does while nothing is zoomed; with neither a press zooms in and there is nothing to drag.
+ * `pick` is asked first, and takes a press for itself by answering true.
  */
-function zoomable(target, frame, { pictures, painted, tap, drag, ready = () => true }) {
+function zoomable(target, frame, { pictures, painted, tap, drag, pick, ready = () => true }) {
   let view = { scale: 1, x: 0, y: 0 }, held = null, moved = false, pinch = null;
   function paint() {
     const [first] = pictures();
@@ -133,6 +139,7 @@ function zoomable(target, frame, { pictures, painted, tap, drag, ready = () => t
   }
   target.addEventListener("click", (e) => {
     if (e.target.closest("button, input") || (moved && e.detail)) return;
+    if (pick?.(e)) return;
     if (tap) tap(e);
     else zoom(levelUp(view.scale), e.detail ? fromMiddle(e.clientX, e.clientY) : undefined);
   });
@@ -182,7 +189,7 @@ function zoomable(target, frame, { pictures, painted, tap, drag, ready = () => t
   for (const end of ["touchend", "touchcancel"]) target.addEventListener(end, () => { pinch = null; });
 
   new ResizeObserver(paint).observe(frame);
-  return { paint, in: () => zoom(levelUp(view.scale)), out: () => zoom(levelDown(view.scale)), reset: () => zoom(1) };
+  return { paint, in: () => zoom(levelUp(view.scale)), out: () => zoom(levelDown(view.scale)), reset: () => { view = { scale: 1, x: 0, y: 0 }; paint(); } };
 }
 /** Sets the three zoom keys to the view: what it stands at, and which of them can do anything. */
 function showZoom(home, { scale }) {
@@ -244,7 +251,7 @@ export function comparison(after, name, id = "") {
   return host;
 }
 
-export async function viewer(host, { label, state, banks, look, settle = (next) => next, keepsZoom = [], steps, canCompare = false, slides = false, screen = false }) {
+export async function viewer(host, { label, state, banks, look, settle = (next) => next, keepsZoom = [], steps, slices, canCompare = false, slides = false, screen = false }) {
   const rack = await standing(host);
   const words = screen ? ["Full screen", "Exit full screen"] : ["Expand", "Close"];
   const canSplit = canCompare || Boolean(look(state).left);
@@ -254,7 +261,7 @@ ${banks.map((bank) => `<div class="viewer-bank" data-bank="${bank.id}">${bank.la
 <div class="viewer-wide">${key("wide", words[0], { corner: "F" })}</div>
 ${canCompare ? `<div class="viewer-compare">${key("compare", "Compare", { corner: "C", led: true })}</div>` : ""}
 <div class="viewer-stage"><div class="vx-craft-well viewer-bezel"><div class="viewer-ring"><div class="viewer-glass">
-<div class="viewer-side" data-side="right"></div>${canSplit ? '<div class="viewer-side" data-side="left"></div>' : ""}
+${slices ? [0, 1, 2].map((side) => `<div class="viewer-side" data-side="${side}"><div class="viewer-shift"></div></div>`).join("") + '<div class="viewer-cuts" aria-hidden="true"><i></i><i></i></div>' : '<div class="viewer-side" data-side="right"></div>'}${canSplit ? '<div class="viewer-side" data-side="left"></div>' : ""}
 <span class="vx-craft-tag viewer-word" role="status"></span></div>
 ${canSplit ? `<div class="viewer-divider"><i class="vx-craft-led viewer-line" aria-hidden="true"></i><i class="vx-craft-fader-thumb viewer-grip" aria-hidden="true"></i><input type="range" min="0" max="100" value="50"></div>` : ""}
 </div></div></div>
@@ -269,7 +276,8 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
   modal.setAttribute("aria-label", label);
   plate.style.setProperty("--banks", banks.length);
   if (steps) plate.dataset.steps = "";
-  if (canSplit) plate.dataset.pair = "";
+  if (canSplit || slices) plate.dataset.pair = "";
+  if (slices) plate.dataset.slices = "";
 
   // ---- the divider
   let split = 50, two = canSplit && state.compare !== false, names = {};
@@ -306,14 +314,26 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
   }
 
   // ---- zoom
-  let standingPictures = [];
+  let standingPictures = [], cut = [];
+  const opened = () => cut.find((slice) => slice.value === state[slices]);
   const zoom = zoomable(glass, glass, {
     pictures: () => standingPictures,
     painted: (view, zoomed) => {
       showZoom(plate, view);
-      if (!slides) glass.title = view.scale === MAX ? "Reset zoom" : `Click to zoom${zoomed ? " · Drag to pan" : ""}`;
+      if (slices && !opened()) {
+        $('[data-does="in"]').disabled = true; // three pictures: one is opened first
+        glass.style.cursor = "pointer";
+        glass.title = "Open this one";
+      } else if (!slides) glass.title = view.scale === MAX ? "Reset zoom" : `Click to zoom${zoomed ? " · Drag to pan" : ""}`;
     },
     ready: () => standingPictures.length > 0,
+    ...(slices && {
+      pick(e) {
+        const slice = !opened() && cut[e.target.closest(".viewer-side")?.dataset.side];
+        if (slice) choose(slices, slice.value);
+        return !opened() || Boolean(slice);
+      },
+    }),
     ...(slides && { tap: slide }),
     ...(canSplit && { drag: (e) => { if (names.left) slide(e); } }),
   });
@@ -379,7 +399,7 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
     });
     const warm = (e) => {
       const seg = e.target.closest("button:enabled");
-      if (seg) for (const side of Object.values(look(after(bank.id, valueOf(seg))))) if (side) fetchPicture(side.src).catch(() => {});
+      if (seg) for (const side of Object.values(look(after(bank.id, valueOf(seg)))).flat()) if (side) fetchPicture(side.src).catch(() => {});
     };
     for (const sign of ["pointerover", "focusin", "pointerdown"]) run.addEventListener(sign, warm, { passive: true });
     run.addEventListener("keydown", (e) => {
@@ -399,7 +419,8 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
   async function refresh(sameView = true) {
     const id = ++request;
     paintBanks();
-    const sides = Object.entries(look(state)).filter(([, side]) => side);
+    const looked = look(state);
+    const sides = Object.entries(looked.slices ?? looked).filter(([, side]) => side);
     clearTimeout(late); // a choice overtaken by this one has no more to say
     late = setTimeout(() => { word.textContent = "Loading…"; plate.dataset.wait = "loading"; }, standingPictures.length ? 140 : 0);
     let images = [];
@@ -408,14 +429,23 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
     } catch {}
     if (id !== request) return;
     clearTimeout(late);
-    standingPictures = images;
-    two = sides.length === 2;
+    cut = images.length && slices ? looked.slices : [];
+    standingPictures = slices ? images.filter((_, i) => cut[i] === opened()) : images;
+    two = canSplit && sides.length === 2;
     names = images.length ? Object.fromEntries(sides.map(([side, { name }]) => [side, name])) : {};
     for (const slot of glass.querySelectorAll(".viewer-side")) {
       const i = sides.findIndex(([side]) => side === slot.dataset.side);
-      if (!images[i]) slot.replaceChildren();
+      const shift = slot.querySelector(".viewer-shift"); // stays, so that it can move from slice to frame
+      if (!images[i]) shift ? shift.replaceChildren() : slot.replaceChildren();
       else {
-        slot.replaceChildren(images[i]);
+        if (shift) {
+          shift.replaceChildren(images[i]);
+          slot.replaceChildren(shift);
+          const { focus, band = focus } = sides[i][1];
+          for (const [kind, at] of Object.entries({ focus, band })) for (const [name, n] of Object.entries(at)) slot.style.setProperty(`--${kind}-${name}`, n);
+          slot.toggleAttribute("data-open", sides[i][1] === opened());
+          slot.inert = Boolean(opened()) && sides[i][1] !== opened();
+        } else slot.replaceChildren(images[i]);
         if (!sides[i][1].badge) continue;
         const badge = Object.assign(document.createElement("span"), { className: "vx-craft-tag viewer-badge", textContent: sides[i][1].badge });
         badge.setAttribute("aria-hidden", "true"); // the picture's own words say it
@@ -425,8 +455,9 @@ ${steps ? `<div class="viewer-steps">${key("previous", "Prev", { corner: "←" }
     if (images.length) delete plate.dataset.wait;
     else plate.dataset.wait = "failed";
     word.textContent = images.length ? "" : "Picture unavailable. Choose a view to try again.";
-    const order = { left: 0, right: 1 };
-    readout.replaceChildren(...sides.toSorted(([a], [b]) => order[a] - order[b]).map(([side, { name, notes = [] }]) => {
+    plate.toggleAttribute("data-open", Boolean(opened()));
+    const order = { left: 0, right: 1, 0: 0, 1: 1, 2: 2 };
+    readout.replaceChildren(...sides.filter(([, side]) => !opened() || side === opened()).toSorted(([a], [b]) => order[a] - order[b]).map(([side, { name, notes = [] }]) => {
       const line = document.createElement("div");
       line.dataset.side = side;
       line.append(Object.assign(document.createElement("b"), { textContent: name }), ...notes.map((note) => Object.assign(document.createElement("span"), { textContent: note })));

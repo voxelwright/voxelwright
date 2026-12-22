@@ -224,8 +224,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     worker.acknowledgePacks()
   }
 
+  /** Asks now for everything `prepare` will wait for, so a page fetches it beside `core.wasm` and not after compiling it. */
+  const prefetch = () => {
+    for (const ask of [heroes, markedSquares, streamedRules, streamedTunnels, streamedLandmarks, surveyedKerbs, surveyedBridges]) void ask().catch(() => {})
+  }
   return {
-    heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
+    prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, streamedTunnels, streamedRules, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get contactMarks() { return contactMarks },

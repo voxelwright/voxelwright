@@ -146,11 +146,11 @@ curl http://127.0.0.1:8790/lobbies
 {"lobbies":[{"id":"h6wkz2xfky3e","name":"Fern Hollow","about":"bricks and talk","pin":"94869d520e5f…","players":0,"most":8,"locked":false,"since":1795726982}],"next":null}
 ```
 
-A page joins at the game's address, `https://voxels.world/`, with `?lobbies=1&master=<the master's address>&lobby=<the id>`. It asks the visitor before it goes to a master that a link names. A private server is joined with its code in place of the id. With `?lobbies=1&master=<the master's address>` in the address, **Servers…** in the game's settings lists every server that master lists on the page's release.
+A page joins at the game's address, `https://voxels.world/`, with `?lobbies=1&master=<the master's address>&join=<the phrase>`. It asks the visitor before it goes to a master that a link names. A private server is joined the same way, or with `&lobby=<its code>`. With `?lobbies=1&master=<the master's address>` in the address, **Servers…** in the game's settings lists every server that master lists. One on another release says `Updating`.
 
 The game's page is served over HTTPS, so for anyone else to join, the master must have an `https://` address: put it behind a proxy that ends TLS (step 1), and give that address to the server's `--master` and to the link. A master on plain `http://127.0.0.1` can be reached only from a browser on the same machine, and only where the browser lets an HTTPS page ask this machine: Chrome asks for permission first, and Safari refuses.
 
-Once in, an admin opens the server's panel, chooses **I am an admin…** and gives the admin password. The panel then lists the players with Kick and Ban, the bans with Lift, and controls for the password, the most players, who may build, a message to everyone, and the server's name.
+Once in, an admin opens the server's console (**F7**, or its name in the corner), chooses **Admin** and gives the admin password. The panel then lists the players with Kick and Ban, the bans with Lift, and controls for the password, the most players, who may build, a message to everyone, and the server's name.
 
 ## What is inside
 

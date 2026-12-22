@@ -43,6 +43,7 @@ import {
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
+import { fetchCarsAhead } from '../page/sculpted-car-runtime/fetch-ahead.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 
@@ -876,6 +877,26 @@ function buildSyntheticCarGlb({
     })
     await assert.rejects(tamperedUnder.loadModel(shipped.id, []), /checksum mismatch/)
     tamperedUnder.unload()
+    // #2385: files fetched before the street could use them are the ones it loads, each asked for once. One that failed early
+    // is asked for again, and a second load of the car does not find bytes the decoder has already taken.
+    const asks = new Map(), failFirst = assets[2].url
+    globalThis.fetch = async (url, init) => {
+      asks.set(url, [...(asks.get(url) ?? []), init?.priority ?? 'street'])
+      if (url === failFirst && asks.get(url).length === 1) throw new Error('connection dropped')
+      return String(url) === underAsset.url ? { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) } : syntheticFetch(url)
+    }
+    const everyUrl = [...assets.map(a => a.url), underAsset.url]
+    await fetchCarsAhead([shipped.id, 'not_shipped'], { query: null, variant: 'desktop', shipped: [shippedWithUnder] })
+    assert.deepEqual([...asks.keys()].sort(), [...everyUrl].sort(), 'every file the street loads is fetched ahead, and no other')
+    const early = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+    await early.loadModel(shipped.id, [])
+    for (const url of everyUrl) assert.deepEqual(asks.get(url), url === failFirst ? ['low', 'street'] : ['low'], `${url} is asked for once, unless it failed`)
+    await early.loadModel(shipped.id, [])
+    for (const url of everyUrl) assert.equal(asks.get(url).at(-1), 'street', 'a second load fetches for itself')
+    early.unload()
+    await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
+    await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
+    assert.ok(everyUrl.every(url => asks.get(url).length <= 3), 'a page that draws no such car fetches nothing for it')
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()

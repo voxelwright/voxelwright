@@ -137,7 +137,7 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   const u32 = (...v) => Buffer.from(Uint32Array.from(v).buffer), made = (kind, n, body) => Buffer.concat([u32(kind, n, body.length), body]), text = (v) => Buffer.from(JSON.stringify(v))
   const heard = async (release, stamp, bytes) => {
     const ch = { ctl: new Channel(), down: new Channel(), up: new Channel() }, pc = Object.assign(new EventTarget(), { sctp: { maxMessageSize: CHUNK }, close() {} })
-    const door = admitted(pc, ch, { you: 'ada', name: 'Ada', spot: 3, server: { name: 'Fern', about: 'a', most: 4, build: 'admins', admins: true } }, release)
+    const door = admitted(pc, ch, { you: 'ada', name: 'Ada', spot: 3, server: { name: 'Fern', about: 'a', most: 4, build: 'admins', admins: true, phrase: 'foggy-pelican-trolley' } }, release)
     // (One asked before, so the stream's number is not 0, which reads the same either way round.)
     void door.fetch('/world/about').catch(() => {}); await settle()
     const l = link('/world', door), told = []
