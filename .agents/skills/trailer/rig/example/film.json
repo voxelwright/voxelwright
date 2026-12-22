@@ -1,0 +1,13 @@
+{
+  "title": "The rig's own test film",
+  "frames": 540,
+  "shots": [
+    { "take": "hill", "at": 0, "from": 0 },
+    { "take": "cafe", "at": 200, "from": 0 },
+    { "take": "quay", "at": 380, "from": 0 }
+  ],
+  "overlays": [
+    { "id": "order", "from": 200, "to": 380, "show": 215, "title": "New Order · $7.25", "body": "Mama's on Washington → Pier 27" },
+    { "id": "end", "from": 380, "to": 540, "back": 470 }
+  ]
+}
