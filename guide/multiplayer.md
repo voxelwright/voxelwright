@@ -41,7 +41,7 @@ flowchart LR
 | [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
 | [engine/page/person-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/person-track.ts) | Draws everyone else a little in the past, between the places the server told. |
 
-A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. [Host a server](/hosting) covers running one from an archive.
+A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. The game offers it only where the master takes servers from players. [Host a server](/hosting) covers running one from an archive.
 
 There is a second, trusted way to share: `serve.mjs --world <file>` alone keeps one shared world that any page it serves joins with `?shared=1`. Those pages come from the same machine (or the owner's tailnet) and talk to the world server directly, with no door. Everything below is about strangers.
 

@@ -186,7 +186,7 @@ async fn a_private_lobby_is_found_only_by_its_code() {
     let (mut ws, id, code) = m.host(h).await;
     assert_eq!(
         m.get("/lobbies").await.1,
-        json!({ "lobbies": [], "next": null })
+        json!({ "lobbies": [], "next": null, "hosting": true })
     );
     let (s, v) = m.get(&format!("/lobbies/{id}")).await;
     let (s0, v0) = m.get("/lobbies/zzzzzzzzzzzz").await;
@@ -790,6 +790,15 @@ async fn hosts_have_a_listener_of_their_own() {
     tokio::spawn(village_master::serve_hosts(hosts, m.st.clone()));
     let refused = connect_async(&m.ws).await.expect_err("no /host here");
     assert!(refused.to_string().contains("404"), "{refused}");
+    // And a page is told so, for the game to offer no way to host.
+    let r = m
+        .http
+        .get(format!("{}/lobbies", m.base))
+        .header("x-real-ip", "192.0.2.7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["hosting"], false);
     // No header names a caller there, and one that does is not believed.
     m.ws = format!("ws://{at}/host");
     let (_ws, id, _) = m.host(hello("Local")).await;

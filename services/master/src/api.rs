@@ -193,6 +193,8 @@ pub async fn lobbies(
     struct Page<'a> {
         lobbies: Vec<&'a Record>,
         next: Option<&'a str>,
+        /// Whether whoever can ask for this list may put a server on it (--hosts-listen says no).
+        hosting: bool,
     }
     let g = st.lock();
     let from = match &after {
@@ -211,7 +213,12 @@ pub async fn lobbies(
     } else {
         None
     };
-    let bytes = serde_json::to_vec(&Page { lobbies, next }).expect("a page serializes");
+    let bytes = serde_json::to_vec(&Page {
+        lobbies,
+        next,
+        hosting: st.cfg.hosts_listen.is_none(),
+    })
+    .expect("a page serializes");
     drop(g);
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
