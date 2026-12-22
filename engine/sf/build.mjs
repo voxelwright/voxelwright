@@ -600,11 +600,10 @@ console.log(`  neighborhoods: ${placesMade.summary}`)
 const mapMade = buildMap({ releaseDir: join(out, 'sf', dirname(pointer.manifest)), graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
 writeFileSync(join(out, 'bay/map.bin'), mapMade.bytes)
 console.log(`  3D map & GPS: ${mapMade.summary}`)
-// The loader (page/loading.html, sf/loading-page.mjs): the realm's name and what each way of loading shows (the first
-// view under fog, the podium's film, the postcards), there from the first byte (just after the engine's canvas, which
-// main.ts takes as the page's first), each of its files written beside the page under a name of its bytes. The page's
-// script is asked for from the head (modulepreload), so that the loader's bytes before its tag do not hold its
-// request back on a slow link.
+// The loader (page/loading.html, sf/loading-page.mjs): the realm's name and its postcards, there from the first byte
+// (just after the engine's canvas, which main.ts takes as the page's first), each card written beside the page under a
+// name of its bytes. The page's script is asked for from the head (modulepreload), so that the loader's bytes before
+// its tag do not hold its request back on a slow link.
 const loader = loaderPage({ root, name: realm.name, release: pointer.release, put })
 // Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)

@@ -19,6 +19,7 @@ npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loa
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
 npm run character -- --latest  # import & optimize newest Just Add Z .glb into ~/.village/characters/<slug>.chr (or pass <file.glb>)
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
+npm run postcards  # take the loading screen's postcards again after a car, the light or the city changed (services/deploy/README.md)
 npm run pre-push:shaders  # fast GPU pre-push check: 3-camera GPU pass diff vs perf-baseline.json + First-5-Min zero-late-compile burst
 ```
 

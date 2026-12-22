@@ -783,6 +783,8 @@ export interface Street {
    */
   restage(line: ArrayLike<number> | null, layers?: ArrayLike<number>): number
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
+  /** Holds the kerbs and the traffic to these mesh models, whatever the hour or the fleet; null lets the cast turn again. */
+  pinCast(ids: readonly string[] | null): void
   pace(carId: number, cellsPerSecond: number | null): boolean
   setSiren(carId: number, active: boolean): boolean
   hasModel(id: string): boolean

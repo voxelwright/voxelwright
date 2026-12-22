@@ -15,8 +15,6 @@ export interface Loader {
   compiling?(label: string): ((success: boolean) => void) | undefined
   shaderProgress?(done: number, total: number): void
   onSkipShaders?(cb: () => void): void
-  /** Which of its pictures is the eye the page opens with, or none where it opens elsewhere: said once chosen, and as it is reframed. */
-  view(picture: 'wide' | 'upright' | null): void
   done(): void
   fail(): void
 }
@@ -31,7 +29,6 @@ export const loading: Loader = {
   compiling: shown?.compiling,
   shaderProgress: (done, total) => shown?.shaderProgress?.(done, total),
   onSkipShaders: (cb) => shown?.onSkipShaders?.(cb),
-  view: (picture) => shown?.view(picture),
   done: () => shown?.done(),
   fail: () => shown?.fail(),
 }

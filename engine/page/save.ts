@@ -26,9 +26,9 @@
 // each setting the save has no record of, and never written again. They are left in place, so an older build still
 // finds them.
 //
-// A page that cannot import this module (the loading page, before the bundle runs) reads a record directly:
+// A page that cannot import this module (one that runs before the bundle) reads a record directly:
 //
-//   JSON.parse(localStorage.getItem('voxelwright.save') || 'null')?.records?.loader?.value?.id
+//   JSON.parse(localStorage.getItem('voxelwright.save') || 'null')?.records?.driver?.value
 //
 // Secrets (provider keys, sign-in tokens, the helper's secret) are not kept here and must never be: they stay in their
 // own keys with their own lifetimes (models.ts, connect.ts, ask.ts, sound/radio-providers.ts, studio/).
@@ -105,7 +105,7 @@ export interface MoneyRecord {
   spent: number
 }
 
-/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710); money — money.ts (#1087). */
+/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — the loading screen once chosen in the settings (#710), read by nothing now that there is one, and kept so old saves stay sound; money — money.ts (#1087). */
 /** An owned car, its original coat (none for the factory colour) and when it was acquired. */
 export interface OwnedCarRecord { model: string; respray?: Respray; bought: number }
 /** The player's bought cars (owner: auto-stores.ts); the Valet marks them. */

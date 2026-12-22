@@ -189,14 +189,12 @@ try {
     const gfxLay = await p.evaluate(() => {
       const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
       const heads = [...sky.querySelectorAll('.part.gfx .gfx-setup h3, .part.gfx .gfx-level h3')].filter(shown).map((el) => el.textContent.trim())
-      const looks = sky.querySelector('.realm-looks'), custom = sky.querySelector('.custom'), part = sky.querySelector('.part.gfx')
       const groups = [...sky.querySelectorAll('.part.gfx .gfx-setup, .part.gfx .gfx-level')].filter(shown).map((el) => el.getBoundingClientRect())
       const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
       const keys = [...sky.querySelectorAll('.setups > label')].map((el) => { const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect(); return { value: el.querySelector('input')?.value, w: Math.round(r.width * 10) / 10, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5 } })
-      return { heads, looksLast: !!looks && part.lastElementChild !== null && custom.compareDocumentPosition(looks) === Node.DOCUMENT_POSITION_FOLLOWING, gaps, keys }
+      return { heads, gaps, keys }
     })
     check(gfxLay.heads.join('|') === 'Preset|Graphics features|Car reflections', `${size}: Graphics Custom groups ordered cleanly (${gfxLay.heads.join(', ')})`)
-    check(gfxLay.looksLast, `${size}: Look theme and Loading screen are after Custom groups`)
     check(gfxLay.gaps.every((g) => g >= 8), `${size}: Graphics groups stand >= 8 px apart (${gfxLay.gaps.join(', ')})`)
     check(gfxLay.keys.length === 5 && gfxLay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(gfxLay.keys)})`)
 

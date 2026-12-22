@@ -362,7 +362,7 @@ check('all six panes are built, each a tabpanel labelled by its tab, with their 
   assert.match(pane('screen'), /gfx\.limit/)
   assert.match(pane('controls'), /sens-range[\s\S]*bind-list/)
   assert.match(pane('comfort'), /finishTilesMarkup\(currentFinish, FINISH_LABELS\)[\s\S]*class="ui-scale"[\s\S]*acc-captions[\s\S]*acc-motion[\s\S]*acc-solid[\s\S]*acc-sfx/)
-  assert.match(pane('system'), /audio-master[\s\S]*sys-loader-slot/)
+  assert.match(pane('system'), /audio-master/)
   assert.doesNotMatch(pane('system'), /class="foot/, '#1372: "Back to the view" moved to the footer')
   assert.equal((rui.match(/class="[^"]*\bvx-hold(?!-)[^"]*"/g) ?? []).length, 1, 'one hold-to-reset key, in the footer')
   assert.match(rui, /bindDrivingHudPrefs\(\{\s*units: \[\.\.\.root\.querySelectorAll<HTMLInputElement>\('input\[name=realm-speed-unit\]'\)\]/)

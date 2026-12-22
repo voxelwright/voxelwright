@@ -1,45 +1,24 @@
 <!-- The loader (#450, #710): what a realm's page shows from its first byte until the visitor can use it. sf/build.mjs
-     puts it in the realm's page, with the realm's name and what each way of loading shows (sf/loading-page.mjs). It
-     owes the page's code nothing, so it is there while that code comes. There are three, chosen in the realm's
-     settings (page/loaders/choice.ts, kept in the game's save, page/save.ts `loader`) or by the address (`?loader=podium|postcards|fog`);
-     the podium unless chosen otherwise, and the fog where the build carries nothing for the one chosen.
+     puts it in the realm's page, with the realm's name and its postcards (sf/loading-page.mjs). It owes the page's code
+     nothing, so it is there while that code comes.
 
-     The podium: the Car Podium's black Richter K3 under its Heat Neon rig, filmed by the engine itself gliding between
-     the podium's camera presets, cut into one loop (sf/loading-podium.mjs). A film, so that it plays on however busy the page's own
-     thread is: the browser draws it off that thread. Its first frame is its poster, there before the film. Without
-     motion wanted, or on a link that asks to save data, the stills of its moves cross-fade in turn.
+     Postcards: the game at its best, moments staged and taken in the engine (a slide over the Bay, a wet night on
+     Columbus, a shopfront going up), each panned slowly and dissolved boldly into the next (sf/loading-postcards.mjs),
+     wide and upright each with its own. The pans are the compositor's own, so they go on while the page is busy; each
+     card is asked for once the one before it has come, and only the first on a link that asks to save data. Without
+     motion wanted they stand still and cross-fade. A build with no postcards shows its card on the dark alone.
 
-     Postcards: the city at its best angles, painted by the engine in its looks (golden hour, fog, night), each panned
-     slowly and dissolved boldly into the next (sf/loading-postcards.mjs). The pans are the compositor's own, so they
-     too go on while the page is busy; each card is asked for once the one before it has come. Without motion they
-     stand still and cross-fade.
-
-     Karl the Fog: the city's own fog lies over the first view. At first only the tallest spires and the sky stand over
-     it; as each stage the page passes ends, it sinks and burns off, the towers first, then the hills, then the
-     streets. When the place is shown and its boards are up (main.ts says `done`, where it tells its host `ready`), the
-     last of it clears over the live picture, taken from the same eye with the same lens, and the picture goes with it.
-     The fog is a small field, drawn each frame and scaled up: two banks of it, drifting each its own way, lit from
-     above, thicker low down.
-
-     main.ts tells it through page/loading.ts: step(stage) as each ends, progress(share) during the last, done(),
-     fail() (the page's own words are then shown over it, and it dims). The podium and the postcards dissolve into the
-     live picture at `done`. Without motion wanted, the fog stands still and steps down at each stage, each step a
-     cross-fade. -->
+     main.ts tells it through page/loading.ts: step(stage) as each ends, stageProgress(share) during one, done(), when
+     the reel dissolves into the live picture, and fail() (the page's own words are then shown over it, and it dims). -->
 <link rel="preload" href="../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
   @font-face { font-family: "Vox Zakon Loader"; src: url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2") format("woff2"); font-display: swap; }
   /* Over everything of the page's own (its controls are 2 to 40), under the site's notice (50). */
-  #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: pan-y; background: linear-gradient(var(--sky0, #72aee8), var(--sky1, #839db4) 40%, var(--sky2, #848583)); }
-  #loading canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  /* The podium and the postcards: a reel of layers under the card, on the dark of a studio or of a dusk. */
-  #loading[data-loader=podium] { background: #050507; }
-  #loading[data-loader=postcards] { background: #120f12; }
-  #loading:not([data-loader=fog]) canvas { display: none; }
+  #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: pan-y; background: #120f12; }
+  /* A reel of layers under the card, on the dark of a dusk. */
   /* (A layer of its own, under the card: each picture in it stands on its own layer, and would otherwise cover it.) */
   #loading .reel { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
   #loading .reel > * { position: absolute; left: 0; top: 0; opacity: 0; transform-origin: 0 0; will-change: transform, opacity; user-select: none; -webkit-user-select: none; pointer-events: none; }
-  #loading .reel > video, #loading .reel > img.fill { width: 100%; height: 100%; object-fit: cover; }
-  #loading .reel > .on { opacity: 1; }
   #loading.failed .reel { filter: brightness(0.38) saturate(0.6); transition: filter 0.4s ease-out; }
   #loading .bar { height: 5px; background: #090b10; box-shadow: inset 0 1px 2px #000, 0 1px #ffffff30; overflow: hidden; }
   #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
@@ -53,19 +32,13 @@
   #loading .compile { color: #cfd6df; font-size: 13px; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
   #loading .card { position: absolute; grid-template-columns: minmax(0, 1fr); left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; width: 360px; max-height: calc(100dvh - 2 * max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom))); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 12px 14px 13px; border-radius: 6px; border: 1px solid #ffffff35; background: rgba(12, 16, 22, 0.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
-  #loading .car-feature { margin-bottom: -4px; display: flex; align-items: center; gap: 8px; font: 600 13px/1.25 system-ui, sans-serif; }
-  #loading .car-feature[hidden] { display: none; }
   #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
   #loading p { margin: 0; font-variant-numeric: tabular-nums; }
   #loading .timer::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
-  #loading.bare { background: none; }
   /* A reel and its card dissolve as one. Fading the card sooner exposes the bright picture underneath. */
-  #loading[data-loader=fog].done .card { opacity: 0; translate: 0 6px; }
-  #loading.faded { opacity: 0; transition: opacity 0.3s ease-out; }
   /* The page's own words (z-index 20) say what went wrong: over the picture, darkened for them. */
   #loading.failed { z-index: 19; cursor: default; }
-  #loading.failed canvas { filter: brightness(0.38) saturate(0.6); transition: filter 0.4s ease-out; }
   #loading.failed .card { display: none; }
   /* Why the realm is not shown and what to do (#81, main.ts `failCard`): a card in the middle, over the dimmed view. */
   .vw-fail { position: fixed; inset: 0; z-index: 46; box-sizing: border-box; margin: auto; height: fit-content; width: min(26rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; display: grid; gap: 10px; padding: 22px 22px 18px; border-radius: 14px; background: rgba(12, 16, 22, 0.82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 12px 40px rgba(8, 12, 18, 0.45), 0 0 0 200vmax rgba(6, 9, 13, 0.4); font: 400 16px/1.45 -apple-system, system-ui, sans-serif; text-align: left; animation: loading-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
@@ -95,20 +68,19 @@
   #loading .reaction [data-light=wait]::before { background: #ff4f24; box-shadow: 0 0 6px #ff4f24; }
   #loading .reaction [data-light=go]::before { background: #2ee578; box-shadow: 0 0 6px #2ee578; }
   @keyframes loading-breathe { from { opacity: 0.45; } to { opacity: 1; } }
-  @media (max-height: 440px) { #loading .card { gap: 5px; padding-block: 12px 8px; } #loading .car-feature img { width: 26px; height: 26px; } }
+  @media (max-height: 440px) { #loading .card { gap: 5px; padding-block: 12px 8px; } }
   @media (max-height: 440px) and (min-width: 640px) {
     #loading .card { width: 512px; max-inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right))); grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
     #loading .card > * { grid-column: 1; }
     #loading .card > .reaction { grid-area: 1 / 2 / 6 / 3; align-self: end; }
     #loading .card > .skip { grid-column: 1 / -1; }
   }
-  @media (prefers-reduced-motion: reduce) { #loading .timer::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (prefers-reduced-motion: reduce) { #loading .timer::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
-<div id="loading" data-loader="fog" tabindex="-1">
-  <canvas aria-hidden="true"></canvas>
+<div id="loading" tabindex="-1">
+  <div class="reel" aria-hidden="true"></div>
   <div class="card">
     <h1>{{name}}</h1>
-    <div class="car-feature" hidden><img class="car-brand-mark" alt="" width="36" height="36" fetchpriority="low"><span></span></div>
     <div class="job"><p></p><div class="compile"></div></div>
     <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
     <div class="readout"><b class="percent"></b><span class="eta"></span><span class="timer"><span class="elapsed"></span></span></div>
@@ -121,49 +93,28 @@
   const html = document.documentElement
   const launch = html.getAttribute('data-launch')
   if (launch && launch !== 'ready') return
-  /** Each picture's file (beside the page), size, sky (three colours, top to bottom, for the moment before it comes) and skyline (where the city meets the sky in each hundredth of its width, from the top). */
-  const PICTURES = /*pictures*/null
-  /** The podium's film, its poster and the stills of its moves, for each framing (sf/loading-podium.mjs). */
-  const PODIUM = /*podium*/null
-  /** The postcards: each card's file and size, and its pan for each framing, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
+  /** The postcards, for each framing its own: each card's file, size and pan, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
   const POSTCARDS = /*postcards*/null
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
   const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.28], ['fleet', 'Fleet meshes', 0.08], ['shaders', 'Shaders & warmup', 0.22], ['handoff', 'Opening the city', 0.20]]
   const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
-  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
+  const root = document.getElementById('loading'), reel = root.querySelector('.reel'), card = root.querySelector('p'), meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-  // Which picture is the eye the page opens with: main.ts says (`view`) once it has chosen, and again as it reframes. Until
-  // then a guess by the same rule: upright where taller than wide, and none where the address puts the eye elsewhere.
   const asked = new URLSearchParams(location.search)
-  let told
-  // Which way it loads: the address's, else the one chosen in the settings (page/loaders/choice.ts), else the podium;
-  // the fog where the build carries nothing for it.
-  const KINDS = { podium: PODIUM, postcards: POSTCARDS, fog: true }
-  // (The game's save, page/save.ts: its `loader` record, or the key it was kept under before the save.)
-  const chosen = (() => { try { const r = JSON.parse(localStorage.getItem('voxelwright.save') || 'null')?.records?.loader; return r ? r.value?.id ?? null : localStorage.getItem('voxelwright.loader') } catch { return null } })()
-  let kind = [asked.get('loader'), chosen, 'podium'].find((k) => k && Object.hasOwn(KINDS, k))
-  if (!KINDS[kind]) kind = PODIUM ? 'podium' : POSTCARDS ? 'postcards' : 'fog'
-  if (kind === 'podium' && PODIUM.feature) {
-    const feature = root.querySelector('.car-feature')
-    feature.querySelector('span').textContent = PODIUM.feature.name
-    feature.querySelector('img').src = PODIUM.feature.badge
-    feature.hidden = false
-  }
-  const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
   const started = performance.now()
   let hiddenAt = document.hidden ? started : null
   let reached = 0, share = 0, since = started, finishing = 0, over = false, failed = false, shadersSkipped = false
   const skipCallbacks = []
-  /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order. */
-  let ticking = 0, film = null, slides = null, onTop = -1, layer = 0
+  /** The reel's next turn, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and the postcard of the other framing left on top by a window that turned, until one of this framing covers it. */
+  let ticking = 0, slides = null, onTop = -1, layer = 0, leaving = null
   const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(skipCallbacks.length && reached === SHADERS_STAGE && share < 0.9 && !finishing && !shadersSkipped && !over && !failed) }
   const say = (detail) => {
     card.textContent = detail || STAGES[reached]?.[1] || 'Opening the city'
     syncSkip()
   }
   say()
-  // Until the place is ready, keys and the wheel are not the page's: the eye stays where the picture shows it. (Held at
+  // Until the place is ready, keys and the wheel are not the page's: the eye stays where it opens. (Held at
   // the window before any of the page's own listeners, which come later; what the browser does with a key is left alone.)
   const hold = (e) => {
     e.stopImmediatePropagation()
@@ -171,264 +122,29 @@
   }
   for (const type of ['keydown', 'wheel']) addEventListener(type, hold, { capture: true })
   // Nor can the keyboard reach what is under it: focus that lands on anything not itself on top at its middle (under the
-  // fog, or under something over it) comes back to it. (What is shown over it, such as the site's notice, is reached as
+  // loader, or under something over it) comes back to it. (What is shown over it, such as the site's notice, is reached as
   // ever.)
   const covered = (el) => { const r = el.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !at || !el.contains(at) }
   const keep = (e) => { if (e.target instanceof Element && !root.contains(e.target) && covered(e.target)) root.focus({ preventScroll: true }) }
   document.addEventListener('focusin', keep, true)
   const free = () => { for (const type of ['keydown', 'wheel']) removeEventListener(type, hold, { capture: true }); document.removeEventListener('focusin', keep, true) }
-  // Gone, with nothing of it kept: its canvases and pictures are given back, whatever still holds the adapter.
+  // Gone, with nothing of it kept: its pictures are given back, whatever still holds the adapter.
   const remove = () => {
-    over = true; free(); root.remove(); removeEventListener('resize', resize)
-    if (film) { film.pause(); film.removeAttribute('src'); film.load(); film = null }
-    slides = null
-    if (low) low.width = low.height = 0
-    shown.width = shown.height = 0
-    picture = field = null
-    for (const k in decoded) delete decoded[k]
-  }
-  let fading = false
-  const fade = () => { if (fading) return; fading = true; root.classList.add('done', 'faded'); setTimeout(remove, 320) }
-
-  // ── The fog's stuff: smooth value noise in tiles that repeat each way, the broad octaves in one and the fine in another (the fine fade with distance, where they would flicker) ──
-  const T = 128
-  const bake = (octaves, seed) => {
-    const tile = new Float32Array(T * T), rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647
-    for (const [cells, amp] of octaves) {
-      const grid = Float32Array.from({ length: cells * cells }, rand), step = T / cells
-      for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
-        const fx = x / step, fy = y / step, x0 = fx | 0, y0 = fy | 0, x1 = (x0 + 1) % cells, y1 = (y0 + 1) % cells
-        const tx = fx - x0, ty = fy - y0, sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty)
-        const top = grid[y0 * cells + x0] + (grid[y0 * cells + x1] - grid[y0 * cells + x0]) * sx, bottom = grid[y1 * cells + x0] + (grid[y1 * cells + x1] - grid[y1 * cells + x0]) * sx
-        tile[y * T + x] += amp * (top + (bottom - top) * sy - 0.5)
-      }
-    }
-    return tile
-  }
-  const broad = kind === 'fog' ? bake([[4, 0.62], [8, 0.32]], 20261123) : null, fine = kind === 'fog' ? bake([[16, 0.2], [32, 0.11]], 450) : null
-  /** A tile's noise at (u, v), in tiles: smooth between its texels, about 0 on the whole. */
-  const at = (tile, u, v) => {
-    const x = u * T, y = v * T, xf = Math.floor(x), yf = Math.floor(y), tx = x - xf, ty = y - yf
-    const x0 = xf & (T - 1), y0 = (yf & (T - 1)) * T, x1 = (x0 + 1) & (T - 1), y1 = ((yf + 1) & (T - 1)) * T
-    const a = tile[y0 + x0], b = tile[y0 + x1], c = tile[y1 + x0], d = tile[y1 + x1]
-    return a + (b - a) * tx + (c - a + (a - b + d - c) * tx) * ty
-  }
-  const clamp = (x) => (x < 0 ? 0 : x > 1 ? 1 : x)
-  const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x) }
-
-  // ── Drawing ──
-  const g = kind === 'fog' ? shown.getContext('2d') : null, low = kind === 'fog' ? document.createElement('canvas') : null, l = low ? low.getContext('2d') : null
-  /** The field: about 14,000 cells over the frame whatever its shape, each one fog's colour and how thick. */
-  let field = null, FW = 0, FH = 0, dpr = 1, W = 0, H = 0
-  /** The picture for how the page is framed now, once it has come and is decoded (`decoded` keeps each), which framing it is, and when it came. */
-  let picture = null, framed = null, seenAt = 0
-  const decoded = {}
-  /** Where the fog starts, as a share of the frame's height from its top: just under the highest towers in the window, a little way down to the middle of its skyline. */
-  let start = 0.2, pictured = false
-  const size = () => {
-    if (over) return
-    dpr = Math.min(2, devicePixelRatio || 1)
-    // (A canvas given a size is cleared, even its own: only when it changes, and then drawn again at once, below.)
-    const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr), changed = !field || w !== W || h !== H
-    if (changed) {
-      W = shown.width = w; H = shown.height = h
-      FW = Math.max(8, Math.round(Math.sqrt((14000 * W) / Math.max(1, H))))
-      FH = Math.max(8, Math.round((FW * H) / Math.max(1, W)))
-      low.width = FW; low.height = FH
-      for (const b of banks) { b.n = new Float32Array(FW * FH); b.top = new Float32Array(FW) }
-      field = l.createImageData(FW, FH)
-      shownData = null
-    }
-    const now = which()
-    if (now) PICTURES[now].sky.forEach((c, i) => root.style.setProperty(`--sky${i}`, c))
-    // (Once the place is ready no other picture is asked for: the one going into the live view stays while it is the
-    // live view's framing, and goes at once if the window turns from it.)
-    const before = picture
-    if (!finishing || now !== framed) picture = (!finishing && now ? decoded[now] : null) ?? null
-    framed = picture ? now : null
-    // (A picture other than the one shown comes in as the first did.)
-    if (picture !== before) seenAt = 0
-    if (now && !finishing && !(now in decoded)) decode(now)
-    // The picture is as tall as the window, and centred: the part of it the window shows, and the skyline there.
-    // (With none, or one that could not be had, the fog stays as it began until the end: there is nothing under it to show.)
-    const shows = now ? Math.min(1, W / Math.max(1, H) / (PICTURES[now].size[0] / PICTURES[now].size[1])) : 0
-    pictured = !!now && decoded[now] !== null
-    const line = now ? PICTURES[now].skyline.slice(Math.floor(((1 - shows) / 2) * 100), Math.ceil(((1 + shows) / 2) * 100)).sort((a, b) => a - b) : []
-    start = line.length ? line[0] + 0.45 * (line[line.length >> 1] - line[0]) : 0.2
-    drawn = -1
-    // (Without motion, a step's cross-fade goes on from the fog as it was shown, laid again for the new size.)
-    if (changed && was) { was = new Uint8ClampedArray(field.data.length); fog(shownV, 0, 1, was); wasV = shownV; stepAt = performance.now() }
-    // Failed: the view, clear, under the page's words (again as the window changes, and when the picture comes).
-    if (failed) { field.data.fill(0); paint(1, 1, 1) }
-    else render(performance.now(), false)
-  }
-
-  /** The two banks: how far off each begins, how fast and which way it drifts, where in the noise; its billows and its top, as last made. */
-  const banks = [{ near: 0.07, drift: 0.018, seed: 0.13 }, { near: 0.1, drift: -0.03, seed: 0.61 }]
-  /**
-   * The fog at a moment: `v` how far it has gone (0 to 1), `t` seconds for its drift, `k` how much of it is left (1
-   * until the end). It is a sea seen from above its top: each row of the field is further off the higher it is, so its
-   * billows are broad near the eye and flat and fine far off, and drift faster near. Two banks of it, the far one a
-   * little higher and drifting one way, the near one lower and the other way. Each is thickest under its broken top,
-   * thin in its troughs, lit from the sun's side: white where it billows up, a cool grey in its hollows, paler far
-   * off. Wisps and a veil lie just over the near bank, so that what rises out of it rises out of haze.
-   */
-  const fog = (v, t, k, into = field.data) => {
-    // Its top: from just under the highest towers to near the frame's foot, and below it as it clears at the end.
-    const top = start + (0.92 - start) * v + 0.5 * (1 - k), aspect = W / Math.max(1, H), mid = aspect / 2, thick = clamp((1 - v) * 3)
-    banks[0].s = top - 0.05; banks[1].s = top + 0.05
-    // First each bank's billows, cell by cell, and its broken top, column by column: a long swell across the frame and billows along it.
-    banks.forEach((b, i) => {
-      for (let x = 0; x < FW; x++) { const fx = ((x + 0.5) / FW) * aspect; b.top[x] = b.s + 0.07 * at(broad, fx * 0.2 + t * b.drift * 0.2 + b.seed, 0.5 + i * 0.25) + 0.035 * at(fine, fx * 0.45 + t * b.drift * 0.5, 0.3 + b.seed) }
-      for (let y = 0; y < FH; y++) {
-        // How far off this row lies (its depth), from just over the bank's top: the fine billows fade far off, where they would flicker.
-        const fy = (y + 0.5) / FH, z = 0.3 / Math.max(b.near, fy - b.s + b.near), detail = clamp(1.6 - z * 0.35), gz = z * 0.5 + b.seed, step = (aspect / FW) * z * 0.5
-        let gx = (0.5 / FW * aspect - mid) * z * 0.5 + t * b.drift + b.seed
-        for (let x = 0; x < FW; x++, gx += step) {
-          // Warped a little by itself, so that the billows are not the noise's grid.
-          const d = at(broad, gx * 0.7 + 0.3, gz * 0.7), wx = gx + 0.12 * d, wz = gz - 0.09 * d
-          b.n[y * FW + x] = at(broad, wx, wz) + detail * at(fine, wx * 1.3, wz * 1.3)
-        }
-      }
-    })
-    for (let y = 0; y < FH; y++) {
-      const fy = (y + 0.5) / FH
-      for (let x = 0; x < FW; x++) {
-        let a = 0, lit = 0
-        for (let i = 1; i >= 0; i--) {
-          const b = banks[i], c = y * FW + x, n = b.n[c], into_ = fy - b.top[x]
-          let ab = clamp((into_ + n * 0.3) / 0.16) * clamp(0.8 + 0.9 * n)
-          ab = clamp(ab + 0.55 * clamp(into_ / 0.4))
-          // Wisps and a veil over the near bank: long and thin, fading upward.
-          if (i === 1 && into_ < 0 && into_ > -0.3) { const fx = ((x + 0.5) / FW) * aspect; ab = Math.max(ab, clamp((at(fine, fx * 0.5 - t * 0.02, fy * 2.4 + 0.6) + 0.5 * at(broad, fx * 0.6 - t * 0.012, fy * 1.4) - 0.04) / 0.1) * Math.exp(into_ / 0.05) * 0.5, 0.22 * clamp(1 + into_ / 0.14) * thick) }
-          // White where it rises toward the sun (up and to the left), grey where it falls away, paler far off.
-          const toSun = b.n[c - (y > 0 ? FW : 0) - (x > 0 ? 1 : 0)], z = 0.3 / Math.max(b.near, fy - b.s + b.near)
-          let l = clamp(0.8 + 0.7 * n + 3 * (n - toSun) - 0.3 * clamp(into_ / 0.5))
-          l += (0.86 - l) * clamp((z - 1.2) / 3)
-          // The near bank over the far one.
-          lit = l * ab + lit * (1 - ab); a = ab + a * (1 - ab)
-        }
-        lit = a > 0 ? lit / a : 1
-        a *= k
-        // Sunlit warm white, a cool grey-blue in shade.
-        const o = (y * FW + x) * 4
-        into[o] = 168 + 87 * lit; into[o + 1] = 180 + 73 * lit; into[o + 2] = 198 + 50 * lit; into[o + 3] = 255 * a
-      }
-    }
-  }
-  /** Softened once each way across a cell's neighbours, so that the field, scaled up, has no edges of its cells. */
-  let copy = null
-  const soften = (d) => {
-    if (copy?.length !== d.length) copy = new Uint8ClampedArray(d.length)
-    copy.set(d)
-    for (let pass = 0; pass < 2; pass++) {
-      const from = pass ? d : copy, to = pass ? copy : d, dx = pass ? FW * 4 : 4, n = pass ? FH : FW
-      for (let i = 0; i < FW * FH; i++) {
-        const p = pass ? (i / FW) | 0 : i % FW, o = i * 4, a = p > 0 ? o - dx : o, b = p < n - 1 ? o + dx : o
-        for (let c = 0; c < 4; c++) to[o + c] = (from[a + c] + 2 * from[o + c] + from[b + c]) >> 2
-      }
-    }
-    d.set(copy)
+    over = true; free(); root.remove()
+    slides = leaving = null
   }
 
   // ── How far it has gone ──
-  // Only accepted milestones move the meter. The fog eases toward that same target.
+  // Only accepted milestones move the meter.
   const goal = () => {
     if (finishing) return 1
     let completed = 0
     for (let i = 0; i < reached; i++) completed += STAGES[i][2]
     return Math.min(0.99, completed + (STAGES[reached]?.[2] ?? 0) * share)
   }
-  let aim = 0, v = 0, lift = null, last = 0, drawn = -1
-  /**
-   * Without motion: the fog a step fades from and how far it had gone, how far the one it steps to has, since when;
-   * and what was last shown (the fog's field before it is softened, and how far it had gone), where the next step
-   * fades from if it comes during this one.
-   */
-  let was = null, wasV = 0, stillV = 0, stepAt = 0, shownData = null, shownV = 0
-  const frame = (now) => { if (!over && !failed && render(now, true)) requestAnimationFrame(frame) }
-  /** One frame drawn: `advance` for the frame loop, which moves it on in time; false for one drawn again where it is (the canvas laid out anew). Whether to go on. */
-  const render = (now, advance) => {
-    const dt = advance ? Math.min(0.1, (now - (last || now)) / 1000) : 0, t = now / 1000
-    if (advance) last = now
-    aim = still ? Math.floor(goal() * 18) / 18 : goal()
-    // At the end the last of the fog goes in a second and a half, and the picture into the live one under it in most of that.
-    const left = finishing ? 1 - ease((now - finishing) / 1500) : 1, through = finishing ? 1 - ease((now - finishing) / 1200) : 1
-    if (finishing && !left) { remove(); return false }
-    if (!field || W < 1 || H < 1) { if (finishing) { fade(); return false } return true }
-    if (still) {
-      // A step: from the fog as it was shown to the next, faded across in 0.6 s; between steps nothing is drawn again.
-      // Once the place is ready, it fades as it is (drawn again first if the canvas was just laid out anew).
-      const to = finishing ? stillV : pictured ? aim : 0
-      if (to !== stillV) {
-        was = new Uint8ClampedArray(field.data.length)
-        if (shownData?.length === was.length) was.set(shownData); else fog(shownV, 0, 1, was)
-        wasV = shownV; stillV = to; stepAt = now
-      }
-      const k = was ? clamp((now - stepAt) / 600) : 1
-      if (was || drawn < 0 || picture && seenAt === 0) {
-        fog(stillV, 0, 1)
-        const d = field.data
-        if (was) for (let i = 0; i < d.length; i++) d[i] = was[i] + (d[i] - was[i]) * k
-        if (shownData?.length !== d.length) shownData = new Uint8ClampedArray(d.length)
-        shownData.set(d)
-        if (picture && !seenAt) seenAt = now - 1e4
-        // (The picture's nearness and the haze step with it.)
-        shownV = was ? wasV + (stillV - wasV) * k : stillV
-        paint(1, 1, shownV)
-        if (k >= 1) was = null
-        drawn = now
-      }
-      if (finishing) { fade(); return false }
-      return true
-    }
-    v += (aim - v) * (1 - Math.exp(-dt / (finishing ? 0.25 : 0.45)))
-    lift ??= pictured ? 1 : 0
-    lift += ((pictured ? 1 : 0) - lift) * (1 - Math.exp(-dt / 0.45))
-    fog(v * lift, t, left)
-    if (picture && !seenAt) seenAt = now
-    // The picture comes in under the fog as its bytes are decoded, rather than appear.
-    paint(through * ease((now - seenAt) / 500), left, v * lift)
-    drawn = now
-    return true
-  }
-  /** The frame: the picture (`shownAs` how much of it), a haze as light as the fog is far gone, the fog. */
-  const paint = (shownAs, left, v) => {
-    soften(field.data)
-    l.putImageData(field, 0, 0)
-    g.clearRect(0, 0, W, H)
-    if (picture && shownAs > 0) {
-      // As the live picture lays it: as tall as the frame, centred; a breath nearer while the fog is thick, at rest when it has gone.
-      const s = (H / picture.height) * (1 + 0.025 * (1 - ease(v))), w = picture.width * s, h = picture.height * s
-      const x = (W - w) / 2, y = (H - h) / 2
-      g.globalAlpha = shownAs
-      g.drawImage(picture, x, y, w, h)
-      // A window wider than the picture has it mirrored at its sides, a sliver of city where the live one will be.
-      if (x > 0) { g.save(); g.scale(-1, 1); g.drawImage(picture, -x, y, w, h); g.drawImage(picture, -(x + 2 * w), y, w, h); g.restore() }
-      g.globalAlpha = 1
-    }
-    const haze = 0.12 * (1 - v) * left
-    if (haze > 0.004) { g.fillStyle = `rgba(236,240,245,${haze.toFixed(3)})`; g.fillRect(0, 0, W, H) }
-    g.imageSmoothingEnabled = true
-    g.imageSmoothingQuality = 'high'
-    g.drawImage(low, 0, 0, W, H)
-  }
 
-  /** A picture, asked for (before the page's own bytes, which are many) and decoded once; laid if it is the one the page frames now. */
-  const decode = (key) => {
-    decoded[key] = undefined
-    const image = new Image()
-    image.fetchPriority = 'high'
-    image.src = PICTURES[key].file
-    image.decode().then(() => { if (over) return; decoded[key] = image; if (key === which()) size() }, () => { if (over) return; decoded[key] = null; if (key === which()) size() })
-  }
-  let resized = 0
-  const resize = () => { cancelAnimationFrame(resized); resized = requestAnimationFrame(size) }
-
-  // ── The podium and the postcards: a reel of layers, moved and dissolved by the compositor, so that they go on while the page's thread is busy ──
-  root.dataset.loader = kind
-  const reel = kind === 'fog' ? null : root.insertBefore(document.createElement('div'), root.querySelector('.card'))
-  /** How the window is framed now; whether the link asks to save its data (the podium's stills, then, and not its film). */
+  // ── The postcards: a reel of layers, moved and dissolved by the compositor, so that they go on while the page's thread is busy ──
+  /** How the window is framed now; whether the link asks to save its data (the first card alone, then). */
   const framing = () => (innerHeight > innerWidth ? 'upright' : 'wide')
   const thrifty = !!navigator.connection && (navigator.connection.saveData || /(^|-)2g$/.test(navigator.connection.effectiveType || ''))
   /** Each card's time on top, and how long the next takes to dissolve over it. */
@@ -441,18 +157,18 @@
   }
   /** A card asked for and decoded. Each asks for the one after it once it is on top, so the cards never take the link from the page's own bytes more than one at a time. */
   const fetchCard = (i) => {
-    const c = slides?.[i]
+    const list = slides, c = list?.[i]
     if (failed || !c || c.img) return
     c.img = new Image()
     c.img.alt = ''
     c.img.fetchPriority = i ? 'low' : 'high'
     c.img.style.width = `${c.size[0]}px`; c.img.style.height = `${c.size[1]}px`
     c.img.src = c.file
-    c.img.decode().then(() => { if (over || !slides) return; c.ready = true; reel.append(c.img); if (onTop < 0) next() }, () => { if (!over && slides) fetchCard(i + 1) })
+    c.img.decode().then(() => { if (over || slides !== list) return; c.ready = true; reel.append(c.img); if (onTop < 0) next() }, () => { if (!over && slides === list) fetchCard(i + 1) })
   }
   /** Its pan, laid for the window as it is framed now and run by the compositor; standing at its start without motion. (It runs past its turn, so that a late turn, the page's thread busy, does not stop it.) */
   const pan = (c) => {
-    const [a, b] = c.pan[framing()] ?? c.pan.wide
+    const [a, b] = c.pan
     for (const x of c.img.getAnimations()) if (x.id === 'pan') x.cancel()
     if (still) { c.img.style.transform = lay(c.size, a); return }
     c.img.animate([{ transform: lay(c.size, a) }, { transform: lay(c.size, b) }], { id: 'pan', duration: SLOT + CROSS + 4000, easing: 'linear', fill: 'forwards' })
@@ -464,76 +180,39 @@
     let i = -1
     for (let k = 1; k <= slides.length && i < 0; k++) { const j = (onTop + k + slides.length) % slides.length; if (j !== onTop && slides[j].ready) i = j }
     if (i < 0) { ticking = setTimeout(next, 500); return }
-    const c = slides[i], under = slides[onTop]
+    const c = slides[i], under = slides[onTop] ?? leaving, gone = under === leaving
     c.img.style.zIndex = String(++layer)
     pan(c)
     c.img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: onTop < 0 ? 900 : CROSS, easing: 'ease-in-out', fill: 'forwards' })
     onTop = i
-    fetchCard(i + 1)
-    if (under) setTimeout(() => { if (!finishing && !failed && slides && slides[onTop] !== under) for (const x of under.img.getAnimations()) x.cancel() }, CROSS + 100)
+    if (!thrifty) fetchCard((i + 1) % slides.length)
+    if (under) setTimeout(() => {
+      if (finishing || failed || !slides) return
+      if (gone) { under.img.remove(); if (leaving === under) leaving = null }
+      else if (slides[onTop] !== under) for (const x of under.img.getAnimations()) x.cancel()
+    }, CROSS + 100)
     ticking = setTimeout(next, SLOT)
   }
-  /** The reel as cards: the postcards, or the podium's stills over its poster. */
-  const cards = (list) => { slides = list.map((c) => ({ ...c, img: null, ready: false })); onTop = -1; fetchCard(0) }
-  /** The podium's stills, each a slow push in. */
-  const stills = () => {
-    if (over || failed) return
-    if (film) { film.pause(); film.remove(); film = null }
-    const set = PODIUM[framing()] ?? PODIUM.wide
-    cards(set.stills.map((file) => ({ file, size: set.size, pan: { wide: [[0.5, 0.5, 1], [0.5, 0.5, 1.07]] } })))
+  /** The reel as this framing's cards, from the one at `at` on. */
+  const cards = (at = 0) => {
+    turned = framing()
+    slides = (POSTCARDS[turned] ?? POSTCARDS.wide).map((c) => ({ ...c, img: null, ready: false }))
+    onTop = -1
+    fetchCard(at)
   }
-  /** The podium's film over its poster (its first frame), started once GPU init clears so boot downloads claim the pipe and video playback skips initial Wasm compile stalls (#840). */
-  let poster = null, filmDelay = 0, filmPending = null
-  const startFilm = () => {
-    clearTimeout(filmDelay); filmDelay = 0
-    if (over || failed || !film || !filmPending || slides) return
-    const src = filmPending
-    filmPending = null
-    film.src = src
-    // (Refused, as on a phone saving its battery: the stills. A play cut short by a new source is no refusal.)
-    film.play()?.catch((e) => { if (film && e?.name !== 'AbortError') stills() })
-  }
-  const podium = () => {
-    const set = PODIUM[framing()] ?? PODIUM.wide
-    if (poster) poster.src = set.poster
-    else {
-      poster = reel.appendChild(Object.assign(new Image(), { alt: '', className: 'fill', fetchPriority: 'high', src: set.poster }))
-      poster.decode().then(() => { if (!over && !failed) poster.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still ? 0 : 600, easing: 'ease-out', fill: 'forwards' }) }, () => {})
-    }
-    if (still || thrifty || slides) { if (!slides) stills(); return }
-    if (!film) {
-      film = Object.assign(document.createElement('video'), { muted: true, defaultMuted: true, playsInline: true, loop: true, autoplay: true, preload: 'auto', disablePictureInPicture: true, disableRemotePlayback: true })
-      for (const a of ['muted', 'playsinline', 'autoplay', 'loop']) film.setAttribute(a, '')
-      film.addEventListener('error', () => { if (!over && film) stills() })
-      // (Shown once it has a frame: until then the poster, which is that frame.)
-      film.addEventListener('playing', () => film?.classList.add('on'), { once: true })
-      reel.append(film)
-    }
-    // Defer the ~380-450 KB podium video briefly (`reached >= 1`, or 800 ms fallback) so main.js, core.wasm and manifest.json claim the initial pipe (#840).
-    filmPending = set.film
-    if (reached >= 1) startFilm()
-    else if (!filmDelay) filmDelay = setTimeout(startFilm, 800)
-  }
-  /** Laid again for a window that turns: the podium's other film or stills, the card on top's pan. */
+  /** A window of another size has the pan laid for it; one that turns has the same postcard of the other framing dissolve over the one on top. */
   let turned = framing()
   const reframe = () => {
-    if (over || failed) return
-    const now = framing()
-    if (kind === 'podium' && !slides && now !== turned) podium()
-    else if (slides?.[onTop]) pan(slides[onTop])
-    turned = now
+    if (over || failed || !slides) return
+    const top = slides[onTop] ?? leaving
+    if (top) pan(top)
+    if (framing() === turned || !POSTCARDS.upright) return
+    clearTimeout(ticking)
+    for (const c of [...slides, leaving]) if (c?.img && c !== top) c.img.remove()
+    leaving = top
+    cards(Math.max(0, onTop))
   }
-  if (kind === 'fog') {
-    size()
-    addEventListener('resize', resize)
-    requestAnimationFrame(frame)
-  } else {
-    reel.className = 'reel'
-    reel.setAttribute('aria-hidden', 'true')
-    if (kind === 'podium') podium()
-    else cards(POSTCARDS.cards)
-    addEventListener('resize', reframe)
-  }
+  if (POSTCARDS) { cards(); addEventListener('resize', reframe) }
 
   const percent = root.querySelector('.percent'), eta = root.querySelector('.eta'), elapsed = root.querySelector('.elapsed')
   const compile = root.querySelector('.compile'), jobs = new Set()
@@ -720,12 +399,10 @@
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(lightTimer)
-    // Hold the reel on its last frame. A cut through black or white in the
-    // podium film would otherwise flash through the dissolve into the map.
-    clearTimeout(filmDelay); filmPending = null
-    clearTimeout(ticking); film?.pause()
+    // Hold the reel on its last frame for the dissolve into the map.
+    clearTimeout(ticking)
     removeEventListener('resize', reframe)
-    for (const animation of reel?.getAnimations({ subtree: true }) ?? []) animation.pause()
+    for (const animation of reel.getAnimations({ subtree: true })) animation.pause()
     jobs.clear()
     skipCallbacks.length = 0
     root.inert = true
@@ -746,7 +423,6 @@
     else if (detail) write(card, detail)
     if (index === SHADERS_STAGE) syncSkip()
     mark()
-    if (filmPending && reached >= 1) startFilm()
   }
   const triggerSkip = () => {
     if (shadersSkipped || finishing || over || failed) return
@@ -792,8 +468,7 @@
       advance(SHADERS_STAGE, 0.9 * (done / total), `Warming graphics · ${done}/${total}`)
     },
     onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb); syncSkip() },
-    view(eye) { if (over || failed) return; told = eye; if (kind === 'fog') size() },
-    // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
+    // The place is ready: from now every touch and key is the page's, while the reel dissolves over it.
     done() {
       if (finishing || over || failed) return
       finishing = performance.now() || 1
@@ -806,13 +481,10 @@
         return
       }
       // A reel dissolves into the live picture under it, and goes.
-      if (kind !== 'fog') { root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
-      // The live picture is under its own; with none (or none come yet), the sky goes with the fog.
-      if (picture) root.classList.add('bare')
-      else if (!still) { root.style.transition = 'opacity 1.5s ease-in'; root.style.opacity = '0' }
-      if (document.hidden) remove()
+      root.classList.add('out')
+      if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950)
     },
-    // The view it would have opened on, clear and dimmed, under the page's own words.
+    // The card on top, dimmed, under the page's own words.
     fail() {
       if (over || failed) return
       failed = true
@@ -820,7 +492,6 @@
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
       root.classList.add('failed'); meter.removeAttribute('aria-valuenow'); meter.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
-      if (kind === 'fog') size()
     },
   }
 })()
