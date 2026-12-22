@@ -446,7 +446,7 @@ const device = (() => {
 }
 
 // Flat ground, with every piece kept: where the furniture stands and who sits on it (#2364).
-const furnish = async (shops, plazas, at) => {
+const furnish = async (shops, plazas, at, keepClear) => {
   const live = new Set()
   const scene = await createNeighborhood({
     device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks: [],
@@ -455,7 +455,7 @@ const furnish = async (shops, plazas, at) => {
       live.add(piece)
       return piece
     } },
-    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 },
+    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 }, keepClear,
     loadPayload: async () => ({ shops, plazas }),
   })
   const view = { eye: [at.x * 10, 197, at.z * 10] }
@@ -484,7 +484,10 @@ for (const gap of [5, 6.8, 9, 12]) {
 }
 {
   const betty = built.data.shops.find(s => s.n === "Betty Lou's")
-  const { live } = await furnish(built.data.shops.filter(s => Math.hypot(s.x - betty.x, s.z - betty.z) < 60), [], betty)
+  // Its other side runs out at the street corner, so both its tables go towards the pizza place, as in the city.
+  const corner = (x, z) => (x - betty.x) * betty.nz - (z - betty.z) * betty.nx < -1
+    && Math.abs((x - betty.x) * betty.nx + (z - betty.z) * betty.nz) < 8 && Math.hypot(x - betty.x, z - betty.z) < 9
+  const { live } = await furnish(built.data.shops.filter(s => Math.hypot(s.x - betty.x, s.z - betty.z) < 60), [], betty, corner)
   const sets = [...live].filter(isPatio)
   assert.ok(sets.length >= 4, `the block round Betty Lou's keeps its patios, got ${sets.length}`)
   assert.equal(clashes(sets).length, 0, `${clashes(sets).length} pairs of patio sets overlap round Betty Lou's`)
