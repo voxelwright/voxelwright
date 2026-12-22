@@ -611,6 +611,20 @@ pub extern "C" fn hero_night(sort: u32, which: usize) -> f32 {
     landmarks::night(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
 }
 
+/// Where the middle of a landmark's roadway is at `u`: 0 how far across it (`landmarks::line`), 1 how high, metres. 2 and
+/// 3: from where to where along it that is told, whatever `u`. NaN where it has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_line(sort: u32, u: f32, which: usize) -> f32 {
+    let two = if which < 2 { landmarks::line(sort, u) } else { landmarks::line_ends(sort) };
+    two.and_then(|l| l.get(which % 2).copied()).filter(|_| which < 4).unwrap_or(f32::NAN)
+}
+
+/// Value `which` of the `i`th line painted on a landmark's roadway (`landmark_shapes::LandmarkShapes::mark`), NaN past the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mark(sort: u32, i: usize, which: usize) -> f32 {
+    landmarks::mark(sort, i).and_then(|m| m.get(which).copied()).unwrap_or(f32::NAN)
+}
+
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]

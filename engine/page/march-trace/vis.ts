@@ -6,6 +6,7 @@ import { marchTraceCoreWgsl, SASH_GAP_WGSL } from './core.ts'
 import { STYLE_C } from '../style.ts'
 import { ROAD_SURFACE } from '../road-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
+import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 
 /**
  * Generates Pass 0 — 1/4-Res Conservative Cone Beam Pre-Pass WGSL.
@@ -392,7 +393,10 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + `
+${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
+// The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
+// they are met (and a step is no wall to smooth).
+var<private> deckAsMet: bool = false;
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -401,13 +405,17 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
   let stuff = kind & 15u;
   var hit = vec3f(t, 0.0, 0.0);
   var side = face;
+  var ofCell = cell;
+  var ofKind = kind;
   var bits = 0u;
   var visY = -1.0;
   var visZ = 0.0;
   if (stuff == 13u) {
     visZ = select(0.0, foliageMeta, foliageMeta > 0.0);
   } else {
-    ${world.options.surveyedWalls ? `if (level == 0u) {
+    ${world.options.surveyedWalls ? `let deck = deckHit(rd, t, cell, level, kind, face);
+    if (deck.y > 0.0 && !deckAsMet) { hit = vec3f(deck, 0.0); side = 3u; ofCell = deckCell; ofKind = deckKind; }
+    if (level == 0u && deck.y == 0.0) {
       if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
@@ -428,7 +436,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
       visZ = hit.y;
     }
   }
-  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
+  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(ofCell), packVis0W(ofKind, level, side, true, false, 0u) | bits));
   // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
   textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
 }
@@ -622,6 +630,7 @@ fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
 fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
   let px = tp.onlyRect.xy + gid.xy * 2u;
   if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  ${world.options.surveyedWalls ? 'deckAsMet = true;' : ''}
   tracePixel(px, vec2i(gid.xy));
 }
 
@@ -657,8 +666,20 @@ fn cs_vis_flat(
     let ly = lid.y >> 1u;
     let idx00 = ly * 5u + lx;
     if ((lpx.x & 1u) == 0u && (lpx.y & 1u) == 0u) {
-      textureStore(vis0Out, vec2i(px), shVis0[idx00]);
-      textureStore(vis1Out, vec2i(px), shVis1[idx00]);
+      var v0 = shVis0[idx00];
+      var v1 = shVis1[idx00];
+      ${world.options.surveyedWalls ? `// (A hit, and none that is a pane, a smooth wall or a street already laid smooth.)
+      if ((v0.w & 0x21800000u) == 0x00800000u && v1.z == 0.0) {
+        let rd = visRay(px);
+        let level = (v0.w >> 16u) & 15u;
+        let deck = deckHit(rd, v1.x, bitcast<vec3i>(v0.xyz), level, v0.w & 0xffffu, (v0.w >> 20u) & 7u);
+        if (deck.y > 0.0) {
+          v0 = vec4u(bitcast<vec3u>(deckCell), packVis0W(deckKind, level, 3u, true, false, 0u));
+          v1 = vec4f(deck.x, -1.0, deck.y, select(visWVal(deck.x, rd), v1.w, (g.flags & 12u) != 0u));
+        }
+      }` : ''}
+      textureStore(vis0Out, vec2i(px), v0);
+      textureStore(vis1Out, vec2i(px), v1);
     } else {
       let cx = lpx.x >> 1u;
       let cy = lpx.y >> 1u;

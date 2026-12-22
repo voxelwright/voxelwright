@@ -838,9 +838,7 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
     let (k, size) = (s.lod, 1i32 << s.lod);
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
-    // A landmark's deck is as smooth two levels on: a 40 cm stair across the road ahead is three pixels tall.
-    let decks = s.finer && s.fine_detail && size <= 4;
-    if !fine_l0 && !graded_lod && !decks {
+    if !fine_l0 && !graded_lod {
         return;
     }
     let side = SIDE as i32;
@@ -964,41 +962,6 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
                             let below = boundary.and_then(|b| b.below_kind(ucx, ucz));
                             let above = boundary.is_some_and(|b| b.above_filled(ucx, ucz));
                             bridges::grade_slabs_live(&oc.bridges, oc.g, ucx, ucz, low_y, &s.cells, edited, below, above, &mut slabs);
-                        }
-                    }
-                    if decks {
-                        for (h, u, w) in oc.heroes[..oc.hero_n as usize].iter().flatten() {
-                            let Some(top) = landmarks::deck_top_m(h.sort, *u, *w) else { continue };
-                            // The deck's surface in quarter cells, over the ground the column stands on: where the ground
-                            // carries the road its own grading has said.
-                            let top4 = ((h.at[1] as f32 + top * 10.0) * 4.0 / size as f32).round() as i32;
-                            let (y, fill) = (top4.div_euclid(4), top4.rem_euclid(4));
-                            if fill == 0 || y * size <= oc.g + oc.kerb + size || y < low_y || y >= low_y + side {
-                                continue;
-                            }
-                            let ly = (y - low_y) as usize;
-                            let cell_idx = at(ucx, ly, ucz);
-                            let live = s.cells[cell_idx];
-                            // The deck's own cell under a surface, unless a cut has it.
-                            let own = |y: i32| {
-                                let (mid, half) = (y * size, size as f32 * 0.05);
-                                let made = landmarks::kind_at_world(h.sort, *u, (mid - h.at[1]) as f32 * 0.1 + half, (mid - oc.g) as f32 * 0.1 + half, *w, size as f32 * 0.1, h.along);
-                                (made != 0).then_some(made)
-                            };
-                            let under = if ly > 0 {
-                                Some(s.cells[at(ucx, ly - 1, ucz)])
-                            } else {
-                                boundary.and_then(|b| b.below_kind(ucx, ucz)).or_else(|| own(y - 1))
-                            };
-                            let covered = if ly + 1 < SIDE {
-                                s.cells[at(ucx, ly + 1, ucz)] != 0
-                            } else {
-                                boundary.is_some_and(|b| b.above_filled(ucx, ucz)) || own(y + 1).is_some()
-                            };
-                            let kind = if live != 0 { Some(live).filter(|&k| own(y) == Some(k) && under != Some(0)) } else { under.filter(|&k| own(y - 1) == Some(k) && own(y).is_none()) };
-                            if let Some(kind) = kind.filter(|_| !covered) {
-                                slabs.push(crate::scratch::FineSlab { cell: cell_idx as u32, fill: fill as u8, kind });
-                            }
                         }
                     }
                     if graded_lod {

@@ -4115,8 +4115,8 @@ mod tests {
         }
         assert_eq!(material(golden_gate(0.05, 77.95, 2.05, 0.1)), ASPHALT);
         assert_eq!(golden_gate(0.05, 78.25, 2.05, 0.1), 0);
-        // Movable concrete/yellow median barrier runs down the centre line of the 6-lane deck (#60).
-        assert_eq!(material(golden_gate(0.05, 78.25, 0.05, 0.1)), CONCRETE);
+        // The movable median barrier, clad in steel under its yellow top, runs down the centre line of the 6-lane deck (#60).
+        assert_eq!(material(golden_gate(0.05, 78.25, 0.05, 0.1)), STEEL);
         assert_eq!(material(golden_gate(600.05, 75.3, 3.05, 0.1)), ASPHALT);
         assert!((1..600).all(|j| golden_gate(300.05, j as f32 * 0.1 + 0.05, 0.05, 0.1) == 0));
         // Past a quarter of the way along the span, between two hangers, a cable is 119 m up: in every size of cell one cell of it or two

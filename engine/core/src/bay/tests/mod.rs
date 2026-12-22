@@ -3484,6 +3484,52 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     clear();
 }
 
+/// A bridge told by its shapes is cells a step high at a time (#2325). A wheel rolls on the roadway they stand for: a plane
+/// here, on a bridge turned 30 degrees, and never off it into what is no roadway.
+#[test]
+fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
+    use crate::landmark_shapes::{Frame, LandmarkShapes, Shape, BOX, TOP};
+    clear();
+    begin();
+    landmarks(true);
+    let slab = Shape { kind: kind(ASPHALT, OWN), form: BOX, frame: 0, flags: TOP, cells: [1, 16], count: 1, every: 0.0, at: [0.0, 4.0, 0.0], p: [60.0, 10.0, 60.0, 10.0, 1.0, 0.0, 0.0, 0.0] };
+    let made = landmarks::LandmarkPack {
+        id: 9004, flags: 0, reach: [-60.0, 0.0, -20.0, 60.0, 20.0, 20.0], night: [0.0; 12], volumes: vec![],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None,
+        // 3 in 100 along it, a little across.
+        decks: vec![landmarks::DeckStrip {
+            layer: 1, layer0_u_max: f32::NEG_INFINITY, u0: -60.0, du: 60.0,
+            knots: [3.2, 5.0, 6.8].map(|y_m| landmarks::DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
+        }],
+        shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![slab]),
+    };
+    assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
+    assert_eq!(hero(9004, 5000, 5000, 40, 523_599), 1);
+    let (c, s) = (0.523_599f32.cos(), 0.523_599f32.sin());
+    let truth = |x: f32, z: f32| {
+        let (dx, dz) = (x - 5000.0, z - 5000.0);
+        40.0 + 50.0 + (dx * c + dz * s) * 0.03 + (dz * c - dx * s) * 0.01
+    };
+    let mut met = 0;
+    for i in 0..400 {
+        let (x, z) = (5000.0 - 180.0 + i as f32 * 0.93, 5000.0 - 90.0 + i as f32 * 0.41);
+        let top = truth(x, z);
+        // The cell under it, and the one a rounding of the other way would have made.
+        for y in [top.floor() as i32 - 1, top.round() as i32 - 1] {
+            let (h, runoff) = road::profile([x.floor() as i32, y, z.floor() as i32], x - x.floor(), z - z.floor()).expect("the deck");
+            assert!((h - top).abs() < 0.02, "at {x}, {z}: {h} is no {top}");
+            assert!((-0.06..-0.03).contains(&runoff), "a grade of 3 in 100 sheds some water: {runoff}");
+            met += 1;
+        }
+        assert!(road::profile([x as i32, top as i32 - 4, z as i32], 0.5, 0.5).is_none(), "a hole in it is a hole");
+    }
+    assert_eq!(met, 800);
+    assert!(road::profile([5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9004);
+    clear();
+}
+
 #[test]
 fn non_zero_place_origin_translates_once_across_all_bay_queries() {
     use crate::world_source::{StreamedPackSource, VoxelWorldSource};

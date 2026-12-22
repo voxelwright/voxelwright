@@ -487,7 +487,7 @@ pub struct LandmarkPack {
     pub mask_grid: Option<Grid2D<u8>>,
     pub decks: Vec<DeckStrip>,
     /// What it is made of, asked before its volumes. A pack with shapes has its roadway's surface exactly on its deck, so
-    /// `deck_top_m` may smooth the cells under a wheel.
+    /// `deck_top_m` may smooth their steps under a wheel.
     pub shapes: Option<LandmarkShapes>,
 }
 
@@ -1295,10 +1295,25 @@ pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
 }
 
 /// How high the roadway a landmark carries is at a place, over its foot, where its cells are the roadway's own to the
-/// nearest cell: what the wheel meets may then be laid to a quarter cell (`bay::boundary`). None where it has none, or
-/// was baked in cells of its own.
+/// nearest cell: a wheel then rolls on this and not on their steps (`bay::road`), as the page draws it
+/// (`page/march/span.ts`). None where it has none, or was baked in cells of its own.
 pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).filter(|p| p.shapes.is_some()).and_then(|p| p.decks.iter().find_map(|d| d.height(u, w))))
+}
+
+/// `LandmarkShapes::line` of a loaded pack: where the middle of its roadway is across it at `u`, and how high.
+pub fn line(id: u32, u: f32) -> Option<[f32; 2]> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.line(u)))
+}
+
+/// `LandmarkShapes::line_ends` of a loaded pack.
+pub fn line_ends(id: u32) -> Option<[f32; 2]> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(LandmarkShapes::line_ends))
+}
+
+/// `LandmarkShapes::mark` of a loaded pack: the `i`th line painted on its roadway.
+pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
 }
 
 /// `LandmarkShapes::quartered_within` of a loaded pack: which of its shapes `quarters` has to be asked about within `reach`

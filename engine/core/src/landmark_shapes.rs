@@ -29,7 +29,10 @@ pub const QUARTERED: u16 = 1 << 6;
 /// A `THIN` member that is never under two quarter cells where it is told in those: half a far cell is about a pixel, and a
 /// rope of less breaks up in the picture.
 pub const BOLD: u16 = 1 << 7;
-const FLAGS: u16 = (1 << 8) - 1;
+/// A line painted on the roadway, on both sides of its middle: the page draws it where it is and not where its cells are
+/// (`LandmarkShapes::mark`).
+pub const PAINT: u16 = 1 << 8;
+const FLAGS: u16 = (1 << 9) - 1;
 
 /// The cells, metres, from which every shape is told in quarter cells and not only what is `QUARTERED`. In cells of 40 cm one
 /// sector of a bridge's truss, floor beams and deck would come to more than a sector may hold (`scratch::FINE_BLOCKS`).
@@ -501,6 +504,28 @@ impl LandmarkShapes {
         Some(Self { guides, frames, shapes, bounds, from: low, starts, held })
     }
 
+    /// The line its first guide draws, at `u`: how far across its middle is, and how high.
+    pub fn line(&self, u: f32) -> Option<[f32; 2]> {
+        self.guides.first()?.at(u).map(|k| [k.centre, k.y])
+    }
+
+    /// From where to where that line runs.
+    pub fn line_ends(&self) -> Option<[f32; 2]> {
+        let guide = self.guides.first()?;
+        Some([guide.u0, guide.u0 + guide.du * guide.knots.len().checked_sub(1)? as f32])
+    }
+
+    /// The `i`th line painted on the roadway the first guide draws: how far from its middle, half its width, its middle
+    /// along, half its length, metres; then how far on the next one like it is, how many there are, and its kind.
+    pub fn mark(&self, i: usize) -> Option<[f32; 7]> {
+        let on_road = |s: &&Shape| {
+            let frame = self.frames.get(s.frame as usize);
+            s.flags & (PAINT | MIRROR_O) == PAINT | MIRROR_O && s.form == BOX && frame.is_some_and(|f| f.follows && f.guide == 0)
+        };
+        let s = self.shapes.iter().filter(on_road).nth(i)?;
+        Some([s.at[2], s.p[1], s.at[0], s.p[0], s.every, s.count as f32, s.kind as f32])
+    }
+
     pub fn heap_bytes(&self) -> usize {
         self.guides.iter().map(|g| g.knots.capacity() * size_of::<GuideKnot>()).sum::<usize>()
             + self.frames.capacity() * size_of::<Frame>()
@@ -835,6 +860,8 @@ mod tests {
         all.encode(&mut bytes);
         let mut cursor = 0;
         let read = LandmarkShapes::decode(&bytes, &mut cursor).expect("reads its own bytes");
+        assert_eq!((all.line_ends(), read.line(0.0), all.line(1e6)), (read.line_ends(), all.line(0.0), None));
+        assert!(all.line(all.line_ends().expect("a line")[1]).is_some(), "the line is told to its very end");
         assert_eq!((cursor, &read.shapes, &read.held), (bytes.len(), &all.shapes, &all.held));
         for s in [0.1f32, 0.2, 0.4, 0.8, 1.6] {
             for k in 0..900 {

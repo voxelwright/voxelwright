@@ -328,7 +328,7 @@ They react to you:
 
 ### The Golden Gate
 
-The bridge is driven end to end: from the San Francisco Toll Plaza up the curved south approach, over the span and down the north approach to Marin. The Marin side past the landing is not built yet, so the road ends in a turning bay: drive round its island (the sign on it says ROAD CLOSED) and come back on the other carriageway. The towers, cables, hangers and truss keep their shape from the roadway, from a boat under the span and from across the bay. You can walk out round the tower legs on their balconies. Jersey barriers wall the bay, and barricades and cones stand past it. At the Toll Plaza the two old carriageways beside the deck that led down into the Presidio are closed by barriers and a construction fence.
+The bridge is driven end to end: from the San Francisco Toll Plaza up the curved south approach, over the span and down the north approach to Marin. The deck is smooth under the wheels and its lane lines run straight to the far tower. The Marin side past the landing is not built yet, so the road ends in a turning bay: drive round its island (the sign on it says ROAD CLOSED) and come back on the other carriageway. The towers, cables, hangers and truss keep their shape from the roadway, from a boat under the span and from across the bay. You can walk out round the tower legs on their balconies. Jersey barriers wall the bay, and barricades and cones stand past it. At the Toll Plaza the two old carriageways beside the deck that led down into the Presidio are closed by barriers and a construction fence.
 
 ### Stunts
 

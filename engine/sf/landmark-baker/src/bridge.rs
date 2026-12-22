@@ -88,10 +88,12 @@ impl Made {
     }
 
     /// What was made from shape `first` on is told in quarter cells however near, but for what cuts, the great blocks and
-    /// the roadway's slabs (their top is the deck's, `landmarks::deck_top_m`).
+    /// the roadway with all that is painted on it: the page lays that on the deck itself (`page/march/span.ts`), and a
+    /// line rounded to a quarter cell would stand proud of the blacktop, which is rounded to a whole one.
     fn fine(&mut self, first: usize) {
         for shape in &mut self.0[first..] {
-            if shape.kind != 0 && !(shape.form == BOX && (shape.p[4] > 9.0 || shape.p[0].min(shape.p[1]) > 3.0)) {
+            let roadway = shape.flags & TOP != 0 && shape.at[1] == -0.3 && shape.at[2] < GG_PLANE;
+            if shape.kind != 0 && !roadway && !(shape.form == BOX && (shape.p[4] > 9.0 || shape.p[0].min(shape.p[1]) > 3.0)) {
                 shape.flags |= QUARTERED;
             }
         }
@@ -343,17 +345,17 @@ fn roadway(m: &mut Made) {
     m.run(ROAD, ORANGE, all, [-1.15, 0.12], EDGE, 0.16).with(MIRROR_O | THIN);
     m.run(ROAD, kind(ASPHALT, OWN), all, [-0.3, 0.0], 0.0, KERB - 0.15).with(THIN | TOP);
     let line = |m: &mut Made, kind: Kind, o: f32, half: f32| {
-        m.run(ROAD, kind, all, [-0.3, 0.0], o, half).with(MIRROR_O | THIN | TOP).cells(1, 4);
+        m.run(ROAD, kind, all, [-0.3, 0.0], o, half).with(MIRROR_O | THIN | TOP | PAINT).cells(1, 4);
     };
     line(m, YELLOW, 0.55, 0.12);
     line(m, WHITE_LINE, 10.0, 0.12);
     for o in [3.45, 6.75] {
-        m.block(ROAD, WHITE_LINE, [GG_SOUTH + 4.0, -0.3, o], [1.8, 0.11], 0.3).with(MIRROR_O | THIN | TOP).each(10.0, 274).cells(1, 4);
+        m.block(ROAD, WHITE_LINE, [GG_SOUTH + 4.0, -0.3, o], [1.8, 0.11], 0.3).with(MIRROR_O | THIN | TOP | PAINT).each(10.0, 274).cells(1, 4);
     }
     // The joints where the suspended spans meet the towers.
     m.block(ROAD, kind(CONCRETE, grey(10)), [GG_TOWER - 8.6, -0.3, 0.0], [0.22, KERB - 0.2], 0.3).with(MIRROR_A | THIN | TOP).each(17.2, 2).cells(1, 2);
-    // The movable median barrier, its yellow top.
-    m.run(ROAD, kind(CONCRETE, grey(3)), all, [0.0, 0.78], 0.0, 0.3).with(THIN).cells(1, 8);
+    // The movable median barrier: narrow units clad in steel, their top yellow.
+    m.run(ROAD, kind(STEEL, grey(3)), all, [0.0, 0.78], 0.0, 0.3).with(THIN).cells(1, 8);
     m.run(ROAD, YELLOW, all, [0.55, 0.78], 0.0, 0.3).with(THIN).cells(1, 4);
     // The rail between the road and the sidewalk: a kerb, posts and a beam near; farther off, one piece.
     m.run(ROAD, ORANGE, all, [0.0, 0.3], KERB, 0.22).with(MIRROR_O).cells(1, 1);
@@ -729,6 +731,41 @@ mod tests {
                 }
             }
             u += 0.7;
+        }
+    }
+
+    #[test]
+    fn the_roadway_and_its_paint_are_told_in_whole_cells() {
+        // #2325: steps of a quarter cell in the blacktop, and a line rounded to one, made nearly every pixel of the roadway one
+        // that is walked cell by cell: the bridge took three times as long to find as before, and its lines stood proud of it.
+        use village_core::landmark_shapes::Plan;
+        let shapes = golden_gate();
+        let (mut some, mut near, mut fine) = (Vec::new(), Vec::new(), Box::new([[0; 256]; 16]));
+        let mut u = GG_SOUTH + 1.0;
+        while u < GG_NORTH - 1.0 {
+            let (centre, turn) = gg_line(u);
+            // (Between the median and the kerb rail: past the yellow line, over both lanes' dashes, on the edge line.)
+            for o in [0.62f32, 1.9, 3.45, 5.1, 6.75, 8.4, 9.95] {
+                for side in [-1.0, 1.0] {
+                    let w = centre + side * o * (1.0 + turn * turn).sqrt();
+                    let (plan, foot) = (Plan { u, w, axis: [1.0, 0.0], ground: None }, crate::heroes::gg_road_at(u, side * o) - 0.8);
+                    shapes.quartered_within(&plan, 0.1, [foot, foot + 1.0], 0.1, &mut some);
+                    let rows = shapes.quarters(&some, &plan, foot, 0.1, &mut near, &mut fine);
+                    assert!(rows.is_empty() || rows.start as f32 * 0.025 > 0.9, "quarter cells {rows:?} in the roadway at u {u} o {o}");
+                }
+            }
+            u += 1.3;
+        }
+        let marks: Vec<[f32; 7]> = (0..).map_while(|i| shapes.mark(i)).collect();
+        assert_eq!(marks.iter().map(|m| (m[0] * 100.0).round() as i32).collect::<Vec<_>>(), [55, 1000, 345, 675], "its lines, as the page is told of them");
+        // Each is where its cells are.
+        for m in marks {
+            for k in 0..(m[5] as i32).min(200) {
+                let u = m[2] + k as f32 * m[4];
+                let (centre, turn) = gg_line(u);
+                let road = crate::heroes::gg_road_at(u, m[0]);
+                assert_eq!(kind_at(u, ((road * 10.0).round() - 1.0) * 0.1 + 0.05, centre + m[0] * (1.0 + turn * turn).sqrt(), 0.1, None), m[6] as Kind, "at u {u} o {}", m[0]);
+            }
         }
     }
 
