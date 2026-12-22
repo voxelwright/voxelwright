@@ -519,6 +519,8 @@ export interface BootWorldDeps {
   readonly podiumHost?: PodiumHost | undefined
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
+  /** Told as soon as the machine's budget is known, before the world is built. */
+  readonly onBudgetTier?: ((tier: BudgetTier) => void) | undefined
   readonly place?: PlaceManifest | null
 }
 
@@ -739,6 +741,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
           ? 'igpu'
           : bootAuto.budgetTier
   setBudgetTier(budgetTier)
+  deps.onBudgetTier?.(budgetTier)
   const autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
@@ -1191,6 +1194,7 @@ export interface BootEngineShellDeps {
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
   readonly onGpuReady?: (gpu: Gpu) => void
+  readonly onBudgetTier?: BootWorldDeps['onBudgetTier']
   readonly place?: PlaceManifest | null
 }
 
@@ -1240,6 +1244,7 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
       podiumHost: deps.podiumHost,
       report: deps.report,
       isLost: isBootLost,
+      onBudgetTier: deps.onBudgetTier,
       place: deps.place,
     })
     if (isBootLost()) {

@@ -1448,7 +1448,34 @@ async function runWebKitChecks() {
   }
 }
 
+/** #2385: the opening waits for two cars, so their files are asked for as soon as the machine's budget is known. */
+async function runOpeningCarChecks() {
+  const { fetchOpeningCars, OPENING_CARS } = await import('../places/sf/main/opening-cars.ts')
+  const file = (id, part) => ({ url: `sculpted/${id}_${part}`, sha256: 'a'.repeat(64), bytes: 1 })
+  const car = (id) => ({ id, format: 'vlod1', base: file(id, 'base.vlod'), hi: file(id, 'hi.glb'), lods: ['traffic', 'L2', 'L3', 'L4'].map((p) => file(id, `${p}.glb`)) })
+  const shipped = [...OPENING_CARS, 'bus'].map(car)
+  const asked = [], realFetch = globalThis.fetch, realLocation = globalThis.location
+  globalThis.fetch = async (url, init) => { asked.push([new URL(url).pathname.split('/').pop(), init?.priority]); return new Response(new Uint8Array(4)) }
+  globalThis.location = { href: 'https://example.test/sf/index.html' }
+  try {
+    await fetchOpeningCars({ query: new URLSearchParams('intro=1'), phone: false, budgetTier: 'igpu', shipped }, new AbortController().signal)
+    const want = OPENING_CARS.flatMap((id) => ['hi.glb', 'traffic.glb', 'L2.glb', 'L3.glb', 'L4.glb'].map((p) => `${id}_${p}`))
+    check(asked.map(([f]) => f).join() === want.join() && asked.every(([, p]) => p === 'low'), 'a desktop fetches both opening cars early, in order, at low priority, and no other car')
+    asked.length = 0
+    await fetchOpeningCars({ query: new URLSearchParams('intro=1'), phone: false, budgetTier: 'phone', shipped }, new AbortController().signal)
+    check(asked.every(([f]) => f.endsWith('_base.vlod')), `a phone-sized budget fetches no desktop files early (${asked.length} asked for)`)
+  } finally {
+    globalThis.fetch = realFetch
+    globalThis.location = realLocation
+  }
+  const plugin = readFileSync(join(here, '../games/voxels-world/places/sf/main/gpu-shell-plugin.ts'), 'utf8')
+  const boot = readFileSync(join(here, '../games/voxels-world/places/sf/main/boot.ts'), 'utf8')
+  const told = boot.indexOf('deps.onBudgetTier?.(budgetTier)')
+  check(/onBudgetTier:[\s\S]{0,500}fetchOpeningCars/.test(plugin) && told > 0 && told < boot.indexOf('new World(', told), 'the page asks for them when it learns its budget, before it builds the world')
+}
+
 await runUnitChecks()
+await runOpeningCarChecks()
 if (has('gpu')) {
   await runGpuChecks()
 }
