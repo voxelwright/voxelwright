@@ -369,7 +369,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       const qRise = Math.round(axes.rise * 1000)
       const qBoost = boostAsk ? 1 : 0
       ls.since += dt
-      if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || once || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
+      // A world on a server is told at a pace it takes (drive-pace.ts, #2387); one of the page's own, every frame.
+      if (ls.o.world) ls.tellPaced(ls.riding, axes.go, axes.turn, axes.rise, once, isDrive ? boostAsk : undefined)
+      else if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || once || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
         ls.tell(ls.riding, axes.go, axes.turn, axes.rise, once, isDrive ? boostAsk : undefined)
         ls.saidGo = qGo; ls.saidTurn = qTurn; ls.saidRise = qRise; ls.saidBoost = qBoost
         ls.since = 0

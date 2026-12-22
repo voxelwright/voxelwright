@@ -298,6 +298,7 @@ let checks = [
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
+  ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['drive-lab', 'node', ['test/drive-lab.mjs'], false],

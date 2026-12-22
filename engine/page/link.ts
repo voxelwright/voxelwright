@@ -113,8 +113,8 @@ export interface Link {
   pick(rule: string, id: string, pick: string): void
   /** Does something a rule offers: which, whether it goes down or comes up, where the eyes are and which way they look. */
   act(rule: string, id: string, phase: 'down' | 'up', from: readonly [number, number, number], to: readonly [number, number, number]): void
-  /** Says what a living thing is to do (go, turn and rise from -1 to 1), held by the world for a second. */
-  drive(id: string, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean, wetness?: number): void
+  /** Says what a living thing is to do (go, turn and rise from -1 to 1), held by the world for a second. Resolves to the answer's HTTP status, 0 when the world was not reached: a server refuses what comes too fast (429). */
+  drive(id: string, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean, wetness?: number): Promise<number>
   /** This page's person has got on a living thing, or off it. Resolves to what the world said (#410): `ok`; `full`, no
    * seat is left on it (someone else rides it); `gone`, nothing of that id lives; `down`, the world has stopped; or
    * `unheard`, the world could not be reached (what was done stands until it says otherwise). */
@@ -240,7 +240,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       const why = await r.text().catch(() => '')
       return /seat/.test(why) ? 'full' as const : r.status === 409 ? 'gone' as const : 'unheard' as const
     }, () => 'unheard' as const),
-    drive(id, go, turn, rise, once, boost, wetness) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).catch(() => {}) },
+    drive: (id, go, turn, rise, once, boost, wetness) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).then((r) => r.status, () => 0),
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
     here(at, yaw, name, frame, emote) {
       // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
