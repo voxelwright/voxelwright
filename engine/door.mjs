@@ -25,14 +25,31 @@ import { lookup } from 'node:dns/promises'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { promisify } from 'node:util'
+import { setSctpSettings } from 'node-datachannel'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed } from './page/wire.ts'
-import { BEHIND, BODIES, ECHO, SKIPPED } from './page/frames.ts'
+import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
+import { Drain, Newest } from './serve/newest.mjs'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
 const HIGH = 1 << 20, LOW = 256 << 10
+/**
+ * What SCTP takes from a channel before the channel says anything waits (libdatachannel's `bufferedAmount` is 0 until
+ * it is full: with its own 1 MiB, a poor line was 13 s behind and looked idle). 256 KiB is the least it takes, and with
+ * pieces this small carries as much as 1 MiB did with 64 KiB ones (measured on clean lines of 60 and 150 ms).
+ */
+const UNSEEN = 256 << 10, PIECE = 16 << 10
+setSctpSettings({ sendBufferSize: UNSEEN })
+/**
+ * The least time between two frames of where things are, ms: every other step of the world's (16 ms), some 30 a second.
+ * A line that loses packets carries less the longer it is (at 1% lost and 150 ms, about half a megabit), and it shows
+ * nothing until UNSEEN is full, seconds behind: one longer than FAR, ms there and back, is sent every third, some 20.
+ */
+const PLACES_EVERY = 30, PLACES_FAR = 46, FAR = 100
+/** The longest what is held waits for the line to be looked at again, ms. */
+const WATCHED = 100
 /**
  * A join that has not said hello (its channels not open yet, open and silent, or its hello still being checked) holds a
  * place at the door for JOIN_WAIT from its offer at most. PENDING_MOST of them wait at once, as many as the master lets
@@ -512,7 +529,7 @@ export function door(o) {
         }
       }
       if (stopped) { try { pc.close() } catch { /* already */ } pc = null; unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
-      c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null,
+      c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Drain(UNSEEN), placed: 0, places: PLACES_EVERY, again: null,
         pools: { ctl: pool(20), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), drive: pool(limits.drive), look: pool(limits.look) } }
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
@@ -572,7 +589,8 @@ export function door(o) {
     c.riding = c.boarding = c.seat = null
     clearTimeout(c.joinBy)
     for (const a of c.aborts) a.abort()
-    c.queue = []; c.queued = 0
+    clearTimeout(c.again)
+    c.queue = []; c.queued = 0; c.newest = null
     c.drained?.(false)
     // Let a player's last word go out before the line is cut; anyone else's is cut now. Its port is counted as held
     // until then, and is free a moment after (`answer`).
@@ -583,6 +601,9 @@ export function door(o) {
   }
   // A page says something at least every few seconds (its pings): one silent for long is gone, and its place is free.
   setInterval(() => { for (const c of conns) if (c.you && Date.now() - c.last > SILENT) close(c, 'nothing heard from this page for a while') }, 2000).unref()
+
+  // How long each line is. (The polyfill's round trip is in ms, and under 0 while it has none.)
+  setInterval(() => { for (const c of conns) if (c.newest) c.pc.getStats().then((all) => { for (const s of all.values()) if (s.type === 'candidate-pair') c.places = s.currentRoundTripTime > FAR ? PLACES_FAR : PLACES_EVERY }, () => { /* closing */ }) }, 2000).unref()
 
   // ── ctl ──
   async function ctl(c, data) {
@@ -822,6 +843,10 @@ export function door(o) {
     c.streams.set(n, abort)
     c.aborts.add(abort)
     let why = 'the world hung up'
+    // Where things are waits here, outside the queue, for room on the line: the newest alone (serve/newest.mjs).
+    const newest = new Newest()
+    const put = (f) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
+    c.newest = { of: newest, put }
     try {
       const r = await fetch(`${o.world}${path}`, { signal: abort.signal })
       if (!r.ok || !r.body) { reply(c, n, r.status, await r.text()); return }
@@ -840,14 +865,15 @@ export function door(o) {
           let frame = room.subarray(at, at + 12 + size)
           at += 12 + size
           if (kind === BODIES) { try { c.seat = JSON.parse(frame.subarray(12).toString('utf8')).seat?.[c.you] ?? null } catch { /* not ours to read */ } }
-          // Where things are, for a reader far behind: by the time it read that, they would be elsewhere.
-          if (SKIPPED.has(kind) && c.queued + (c.ch.down?.bufferedAmount ?? 0) > BEHIND) continue
+          // (One of a person is kept past this turn, so it is a copy: the room is written over.)
+          if (REPLACED.has(kind)) { const once = newest.hold(kind, kind === STATE ? frame : Buffer.from(frame)); if (once) put(once); continue }
+          const first = newest.ahead(kind, frame)
+          if (first) put(first)
           // A rule's source is the admins' (ROUTES): the stream carries a rule without it.
           if (kind === ECHO && frame.includes('"rule":{', 12)) {
             try { const ask = JSON.parse(frame.subarray(12).toString('utf8')); if (ask.rule?.source !== undefined) { delete ask.rule.source; const body = Buffer.from(JSON.stringify(ask)), head = Buffer.from(frame.subarray(0, 12)); head.writeUInt32LE(body.length, 8); frame = Buffer.concat([head, body]) } } catch { /* not an ask */ }
           }
-          c.queue.push(Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), frame]))
-          c.queued += frame.length + 4
+          put(frame)
         }
         room.copyWithin(0, at, length)
         length -= at
@@ -861,15 +887,27 @@ export function door(o) {
           if (!moved) return close(c, 'this page fell too far behind the world')
         }
       }
-    } catch { if (abort.signal.aborted) why = '' } finally {
+    } catch {
+      if (abort.signal.aborted) why = ''
+      // The world's server let go of a stream this page was not reading (newest.mjs `Reader`).
+      else if (c.queued > LOW) close(c, 'this page fell too far behind the world')
+    } finally {
+      if (c.newest?.of === newest) c.newest = null
       c.streams.delete(n); c.aborts.delete(abort)
       if (why && !c.closed) tell(c, { end: { n, why } })
     }
   }
-  /** Sends what is queued for a page while its down channel has room, in pieces under a message's size. */
+  /**
+   * Sends what is queued for a page while its down channel has room, in pieces under a message's size; then, once
+   * nothing is queued and the line owes little, where things are now.
+   */
   function flush(c) {
     const down = c.ch.down
     if (!down || down.readyState !== 'open') return
+    const now = performance.now(), { line } = c
+    line.look(now, down.bufferedAmount)
+    // In one message, bodies and people: a poor line loses so many packets in a hundred, however small they are.
+    if (c.newest?.of.any && !c.queue.length && !line.behind && now - c.placed >= c.places) { c.newest.put(Buffer.concat(c.newest.of.take())); c.placed = now }
     let sent = false
     while (c.queue.length && down.bufferedAmount < HIGH) {
       const f = c.queue.shift()
@@ -877,11 +915,14 @@ export function door(o) {
       sent = true
       try {
         // A frame longer than a piece goes in pieces, each with the stream's number in front.
-        if (f.length <= c.chunk) down.send(f)
-        else { const head = f.subarray(0, 4); for (let i = 4; i < f.length; i += c.chunk - 4) down.send(Buffer.concat([head, f.subarray(i, i + c.chunk - 4)])) }
+        if (f.length <= PIECE) down.send(f)
+        else { const head = f.subarray(0, 4); for (let i = 4; i < f.length; i += PIECE - 4) down.send(Buffer.concat([head, f.subarray(i, i + PIECE - 4)])) }
+        line.sent(f.length)
       } catch { return }
     }
     if (sent && c.drained) c.drained(true)
+    // What is still held goes when it may, though the world says nothing more: a body at rest is told of once.
+    if (c.newest?.of.any && !c.again) c.again = setTimeout(() => { c.again = null; flush(c) }, Math.min(WATCHED, Math.max(1, line.wait, c.places - (now - c.placed))))
   }
 
   return {
