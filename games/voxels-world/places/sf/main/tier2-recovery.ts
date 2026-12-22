@@ -161,6 +161,7 @@ export function wireTier2Recovery(deps: {
   readonly getPlayFeat: () => PlayFeaturesController | null
   readonly jumpEye: (to: Partial<NonNullable<GameServices['camera']['controller']>['pose']>) => void
   readonly jumped: () => void
+  readonly waterEntry: ReturnType<typeof createLivingWiring>['waterEntry']
 }): {
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
   readonly recovery: ReturnType<typeof createRecovery> | null
@@ -168,7 +169,7 @@ export function wireTier2Recovery(deps: {
   const {
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
     mapNav, localUi, combatSpells, playerHealth, began, getPodiumActive, racingNow,
-    policeOutcome, getStreetKept, getPlayFeat, jumpEye, jumped,
+    policeOutcome, getStreetKept, getPlayFeat, jumpEye, jumped, waterEntry,
   } = deps
   const shell = gpuSvc.shell!
   const pipelines = gpuSvc.pipelines!
@@ -229,6 +230,7 @@ export function wireTier2Recovery(deps: {
         world.noteTeleport()
         worldUi.telemetry?.noteTeleport({ reason: 'teleport' })
       },
+      onWaterEntry: waterEntry,
       onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery

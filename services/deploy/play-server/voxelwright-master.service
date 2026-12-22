@@ -1,0 +1,27 @@
+[Unit]
+Description=Voxelwright master (introduces players to the game server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=true
+ExecStart=/opt/voxelwright-play/current/master/village-master --listen 127.0.0.1:8790 --behind-proxy x-real-ip --max-lobbies 4 --max-connections 512
+Restart=always
+RestartSec=2
+LimitNOFILE=4096
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+MemoryMax=128M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

@@ -264,6 +264,20 @@ console.log('1. Natural Vallejo St flow in night rain (rain=0.85, visible from N
   })
 }
 
+// ── 1b. A car startled by something coming down beside it (#2363) stands a moment and drives on ──
+await runVallejoStreet({ square: buildVallejoLoopSquare(), rain: 0 }, async ({ st, step }) => {
+  st.rng = 7
+  const of = (id) => st.snapshot(517400, 664180, 9000).find((c) => c.id === id)
+  let car
+  for (let tick = 0; tick < 600 && !car; tick++) { step(0.05); car = st.snapshot(517400, 664180, 9000).find((c) => c.kind === 'traffic' && c.v > 40 && !c.wait) }
+  const took = car && st.startle(car.id)
+  let least = Infinity, after = 0
+  for (let tick = 0; tick < 50; tick++) { step(0.05); least = Math.min(least, of(car.id)?.v ?? Infinity) }
+  for (let tick = 0; tick < 200; tick++) { step(0.05); after = Math.max(after, of(car.id)?.v ?? 0) }
+  check(took && least < 3 && after > 30, `a startled car brakes and drives on (from ${car?.v} to ${least} and back to ${after} cells/s)`)
+  check(st.startle(-1) === false, 'nothing to startle is told as such')
+})
+
 // ── 2. Direct road-end recovery on Vallejo St (`1381807756/13457884159/13830747310`) in rain & dry ──
 console.log('2. Direct dead-end recovery on Vallejo St (rain=0.85 and rain=0, reverse road open)')
 for (const rain of [0.85, 0]) {

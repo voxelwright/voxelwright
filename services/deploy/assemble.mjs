@@ -54,8 +54,8 @@ if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-onl
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
-if (!existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
-if (!existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
+if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
+if (!worldOnly && !existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
 
 const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith('bay/')
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
@@ -187,6 +187,7 @@ if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warni
 
 const siteFiles = new Map()
 let siteHeaders = ''
+if (!worldOnly) { // dist/ is not written: the site is not read
 for (const file of files(site)) {
   const path = relative(site, file).split(sep).join('/')
   if (path === '_headers') { siteHeaders = readFileSync(file, 'utf8'); continue }
@@ -207,6 +208,7 @@ if (existsSync(join(landingAt, 'index.html'))) {
 
 ${LANDING_HEADERS}`
 } else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
+}
 
 const personal = 'https://zahynailo.dev'
 const worldOrigin = dev ? DEV_WORLD_ORIGIN : WORLD_ORIGIN

@@ -637,6 +637,8 @@ At zero health, you return on foot with full health at a clear spot by the hospi
 
 ## Getting back to dry ground
 
+A car that goes into the Bay throws up spray with a splash you can hear, and on desktop graphics tiers with moving water a ring spreads from it. The faster it goes in, the bigger all three are. It happens once per entry, so a car bobbing at the surface, a ford or a road tunnel makes none.
+
 In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. A car comes back facing away from the water, so holding the throttle does not drive you straight back in. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 
 If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. It prefers ground with a way out to a street, so one press gets you out of a walled yard. If no nearby spot fits, you stay where you are and see a notice. Wading through a hedge or a bush never counts as being wedged.

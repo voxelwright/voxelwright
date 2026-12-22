@@ -117,7 +117,7 @@ export class SpatialHashGrid {
 
   /**
    * Queries all unique item IDs in cells overlapping `[x - radius, x + radius] x [z - radius, z + radius]`.
-   * Writes into `out` (clearing it first) and returns `out.length`. Zero allocations.
+   * Writes over what `out` held and returns `out.length`. Zero allocations.
    */
   queryRadius(x: number, z: number, radius: number, out: number[]): number {
     const r = radius > 0 && Number.isFinite(radius) ? radius : 0
@@ -126,17 +126,17 @@ export class SpatialHashGrid {
 
   /**
    * Queries all unique item IDs in cells overlapping `[minX, maxX] x [minZ, maxZ]`.
-   * Writes into `out` (clearing it first) and returns `out.length`. Zero allocations.
+   * Writes over what `out` held and returns `out.length`. Zero allocations.
    */
   queryAabb(minX: number, minZ: number, maxX: number, maxZ: number, out: number[]): number {
-    out.length = 0
-    if (this.nodeCount === 0 && this.oversizedItems.length === 0) return 0
-    if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) return 0
+    if (this.nodeCount === 0 && this.oversizedItems.length === 0) return (out.length = 0)
+    if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) return (out.length = 0)
     const gx0 = Math.floor(minX * this.invCellSize)
     const gx1 = Math.floor(maxX * this.invCellSize)
     const gz0 = Math.floor(minZ * this.invCellSize)
     const gz1 = Math.floor(maxZ * this.invCellSize)
-    if (gx1 < gx0 || gz1 < gz0) return 0
+    if (gx1 < gx0 || gz1 < gz0) return (out.length = 0)
+    let found = 0
 
     let qStamp = (this.queryStamp + 1) >>> 0
     if (qStamp === 0) {
@@ -164,7 +164,7 @@ export class SpatialHashGrid {
             const id = nItem[node]
             if (iStamp[id] !== qStamp) {
               iStamp[id] = qStamp
-              out.push(id)
+              out[found++] = id
             }
             node = nNext[node]
           }
@@ -177,10 +177,12 @@ export class SpatialHashGrid {
       if (ov.maxX < minX || ov.minX > maxX || ov.maxZ < minZ || ov.minZ > maxZ) continue
       if (iStamp[ov.id] !== qStamp) {
         iStamp[ov.id] = qStamp
-        out.push(ov.id)
+        out[found++] = ov.id
       }
     }
-    return out.length
+    // (Cut to length at the end: an array set to no length gives its store back, and every query would fill a new one.)
+    if (out.length !== found) out.length = found
+    return found
   }
 
   private pushNode(gx: number, gz: number, itemId: number): void {

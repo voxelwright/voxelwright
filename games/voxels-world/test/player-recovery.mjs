@@ -15,7 +15,9 @@ const { createRecovery, RECOVERY_EDGES, recoveryMove } = await import('../places
 const { actions } = await import('../../../engine/page/actions.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
 const { jumpSpeedOf } = await import('../../../engine/page/person.ts')
-const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear, stuckDetector, tipped } = await import('../../../engine/page/player-recovery.ts')
+const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear, stuckDetector, tipped, waterEntry } = await import('../../../engine/page/player-recovery.ts')
+const { splash } = await import('../places/sf/main/water-splash.ts')
+const { environmentSound, ENVIRONMENT_SFX } = await import('../../../engine/page/sound/environment.ts')
 delete globalThis.location
 
 const flat = {
@@ -1392,4 +1394,107 @@ test('a recovery move is told to the flight recorder as recovery_move, in metres
   // The game sends each one on, as it is, to the recorder.
   const wiring = readFileSync(new URL('../places/sf/main/tier2-recovery.ts', import.meta.url), 'utf8')
   ok(/onMoved: \(move\) => worldUi\.telemetry\?\.event\('recovery_move', \{ \.\.\.move \}\)/.test(wiring), 'tier2-recovery tells recovery_move')
+})
+
+// ── A car going into the Bay (#2362) ──
+/** Runs a path through the crossing test at 60 frames a second and returns the strength of every splash. */
+function splashes(path, seconds, place = (y) => y < 5 ? 'bay' : 'above', dt = 1 / 60) {
+  const entry = waterEntry(), told = []
+  for (let t = 0; t < seconds; t += dt) {
+    const [x, y, z] = path(t), strength = entry.tick(dt, 1, x, y, z, place(y, x))
+    if (strength) told.push(strength)
+  }
+  return told
+}
+/** Off a 3 m quay after a second of road, at `along` cells a second, then slowed by the water. */
+const offQuay = (along) => (t) => {
+  const fall = Math.max(0, t - 1), y = 37 - 49 * fall ** 2
+  return [along * t, y > 5 ? y : 5 - Math.min(20, (fall - 0.8) * 25), 0]
+}
+
+test('a car going into the Bay splashes once, harder the faster it goes in', () => {
+  const fast = splashes(offQuay(250), 4), slow = splashes(offQuay(10), 4)
+  const ramp = splashes((t) => [25 * t, 30 - 6 * t, 0], 6)
+  deepEqual([fast.length, slow.length, ramp.length], [1, 1, 1])
+  ok(fast[0] > slow[0] + 0.2 && slow[0] > ramp[0], `${fast[0]} > ${slow[0]} > ${ramp[0]}`)
+  ok(fast[0] <= 1 && ramp[0] > 0)
+  for (const dt of [1 / 30, 1 / 120]) {
+    const other = splashes(offQuay(250), 4, undefined, dt)
+    equal(other.length, 1)
+    ok(Math.abs(other[0] - fast[0]) < 0.1, `the frame rate changes the strength from ${fast[0]} to ${other[0]}`)
+  }
+})
+
+test('bobbing, a spawn in water, a ford, a tunnel and a relocation do not splash', () => {
+  const bob = (t) => [0, 5 + 4 * Math.sin(t * 5), 0]
+  deepEqual(splashes(bob, 6), [], 'a spawn at the waterline')
+  equal(splashes((t) => t < 2 ? offQuay(100)(t) : [200, bob(t)[1], 0], 8).length, 1, 'bobbing after an entry adds nothing')
+  deepEqual(splashes(() => [0, -10, 0], 2), [], 'a spawn under water')
+  const dip = (t) => [200 * t, 30 - 15 * t, 0]
+  deepEqual(splashes(dip, 3, (y) => y < 5 ? 'shallow' : 'above'), [], 'a ford or puddle')
+  deepEqual(splashes(dip, 3, (y) => y < 5 ? 'covered' : 'above'), [], 'a road tunnel below sea level')
+  deepEqual(splashes(dip, 3, (y, x) => y >= 5 ? 'above' : x > 450 ? 'bay' : 'covered'), [], 'the tunnel floor gives way to a column beside it')
+  deepEqual(splashes((t) => t < 1 ? [0, 30, 0] : [9000, -10, 0], 2), [], 'a car put down in the water')
+})
+
+test('the game tells one splash as the car goes in, and the fade waits for it', { timeout: 4000 }, async () => {
+  const elements = recoveryDocument()
+  const vehicle = { id: 4, alive: true, controls: 'drive', size: [20, 15, 45], motor: { front: 0, feet: [] } }
+  const told = []
+  let t = 0, racing = false
+  const controller = createRecovery({
+    core: { ground_at: () => -60, feet_at: () => -59, world_kind: () => 0 }, inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} }, me: { on: false, feet: null },
+    alive: { riding: vehicle, where: () => ({ at: offQuay(150)(t), rot: [0, 0, 0, 1], front: [0, 0, -1] }) },
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, home: { x: 0, z: 0 }, hud: { notice() {} },
+    map: () => null, ensureMap: async () => false, available: () => true, racing: () => racing, promptAllowed: () => false,
+    outcomePending: () => false, occupied: () => false, prepare: async () => null, jumpEye() {}, onRelocate() {},
+    onWaterEntry: (at, strength) => told.push([t, at[1], strength]),
+  }, { holds: () => true, need: async () => true })
+  try {
+    const covered = () => elements.get('recovery-fade').classList.has('covered')
+    let coveredAt = 0
+    for (; t < 3 && !coveredAt; t += 1 / 60) { controller.frame(1 / 60); if (covered()) coveredAt = t }
+    equal(told.length, 1)
+    ok(told[0][1] < 5 && told[0][2] > 0.4)
+    ok(coveredAt - told[0][0] >= 0.55 && coveredAt - told[0][0] < 0.8, `the fade began ${coveredAt - told[0][0]} s after the splash`)
+    // A race has no shore recovery, and its cars splash all the same.
+    controller.reset()
+    racing = true
+    for (t = 0; t < 3; t += 1 / 60) controller.frame(1 / 60)
+    equal(told.length, 2)
+    equal(covered(), false)
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('a splash makes spray, a ring where there is one, and a recorded sound, all by its strength', () => {
+  const run = (strength, ring = true) => {
+    const got = { drops: 0, mist: 0, ring: 0, sound: 0 }
+    splash({
+      debris: { burst: (_at, _radius, count) => { got.drops += count } },
+      smoke: { steam: (_at, amount) => { got.mist += amount } },
+      wakes: ring ? { addBlastRing: (_x, _y, _z, radius) => { got.ring = radius } } : null,
+      environment: { carSplash: (_at, force) => { got.sound = force } },
+    }, [10, 3, 20], strength)
+    return got
+  }
+  const hard = run(1), soft = run(0.2), phone = run(1, false)
+  for (const part of ['drops', 'mist', 'ring', 'sound']) ok(hard[part] > soft[part] && soft[part] > 0, part)
+  ok(phone.drops > 0 && phone.sound > 0 && phone.ring === 0)
+  ok(hard.drops <= 200 && hard.mist <= 32, 'the spray stays cheap')
+
+  // The recording of a splash, or the shorter one that is always warm. Never the synth.
+  for (const missing of [false, true]) {
+    const played = []
+    const env = environmentSound({ play: (patch, how) => { played.push([patch, how]); return !(missing && patch === ENVIRONMENT_SFX.splash) } }, { riding: () => true })
+    env.carSplash([10, 0, 20], 0.8)
+    equal(played.length, missing ? 2 : 1)
+    equal(played[0][0], ENVIRONMENT_SFX.splash)
+    ok(played.every(([, how]) => how.sampleOnly && how.force > 0.5))
+  }
+  const ai = readFileSync(new URL('../../../engine/page/sound/ai.ts', import.meta.url), 'utf8')
+  ok(/CORE_WARMUP[^\]]*'world_splash'/.test(ai), 'the splash is loaded before the first one is due')
 })

@@ -4,6 +4,7 @@
 //
 //   node server.mjs --world file --release <folder or address> --master <address> --name "..." --about "..."
 //                   --most 8 [--private] [--password-file f] [--admin-password-file f] [--port 5747] [--ice-ports a-b]
+//                   [--ice-address <ip>[,<ip>]]
 //                   [--asks 30] [--up-mb 24] [--columns 65536] [--backlog-mb 32]
 //                   [--things-minute 6] [--changes-minute 30] [--things 40] [--cells 4000000] [--reach 1200]
 //                   [--waiting-per-address 2]
@@ -19,6 +20,7 @@
 // <world>.releases/, named as serve.mjs names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
 // names one folder and nothing is written outside it (#526: the package a host runs).
 import { readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { parseArgs } from 'node:util'
 import { door } from './door.mjs'
 
@@ -26,7 +28,7 @@ const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {
   world: string, port: { type: 'string', default: '5747' }, release: string, 'release-cache': string, arrive: string, reports: string,
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
-  'ice-ports': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
+  'ice-ports': string, 'ice-address': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
   'things-minute': string, 'changes-minute': string, things: string, cells: string, reach: string, 'waiting-per-address': string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
@@ -35,6 +37,8 @@ a.reports ??= `${a.world}.reports.jsonl`
 const secret = (name) => { const f = a[name]; if (!f) return null; const v = readFileSync(f, 'utf8').replace(/\r?\n$/, ''); if (!v) { console.error(`--${name} names an empty file`); process.exit(1) } return v }
 const password = secret('password-file'), admin = secret('admin-password-file')
 const ports = a['ice-ports']?.split('-').map(Number)
+const addresses = a['ice-address']?.split(',').map((v) => v.trim()) ?? null
+if (addresses && !addresses.every((v) => isIP(v))) { console.error('--ice-address is an IP address of this machine, or several with commas between them'); process.exit(1) }
 if (a['waiting-per-address'] !== undefined && !(Number.isInteger(Number(a['waiting-per-address'])) && Number(a['waiting-per-address']) >= 1)) { console.error('--waiting-per-address is a whole number, 1 or more'); process.exit(1) }
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
@@ -57,6 +61,7 @@ try {
   world: at, master, pin, keep: `${a.world}.door.json`, password, admin,
   name: a.name, about: a.about, most: Number(a.most) || 0, listed: !a.private,
   ports: ports?.length === 2 && ports.every(Number.isInteger) ? ports : null,
+  addresses,
   limits: {
     ...(a.asks ? { asks: Number(a.asks) } : {}),
     ...(a['up-mb'] ? { upMinute: Number(a['up-mb']) << 20 } : {}),
