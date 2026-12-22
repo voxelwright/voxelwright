@@ -67,7 +67,7 @@ export async function wire(name, { master, lobby, pin, stops = [], keys = genera
   })
   const ctl = (m) => new Promise((done) => { const k = 1e6 + n++; const on = (e) => { const r = JSON.parse(e.data); if (r.n === k) { ch.ctl.removeEventListener('message', on); done(r) } }; ch.ctl.addEventListener('message', on); ch.ctl.send(JSON.stringify({ n: k, ...m })) })
   const beat = setInterval(() => { try { ch.ctl.send(JSON.stringify({ ping: 1 })) } catch { clearInterval(beat) } }, 2000)
-  const w = { ...first.welcome, pc, fetch: request, ctl, gone, frames: () => framesOf(down), close: () => { clearInterval(beat); pc.close() } }
+  const w = { ...first.welcome, pc, fetch: request, ctl, gone, told: () => said.filter((m) => m.told).map((m) => m.told.text), frames: () => framesOf(down), close: () => { clearInterval(beat); pc.close() } }
   stops.push(w.close)
   return w
 }

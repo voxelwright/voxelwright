@@ -88,20 +88,22 @@ async function ask(master: string, path: string, signal: AbortSignal): Promise<R
 const refused = (v: object): v is No => 'why' in v && 'wait' in v
 
 /** Every server the master lists, whatever release it is on: every page of it to ROWS_MOST rows. */
-async function listed(master: string, signal: AbortSignal): Promise<Row[] | No> {
+async function listed(master: string, signal: AbortSignal): Promise<{ rows: Row[]; hosting: boolean } | No> {
   const rows = new Map<string, Row>(), cursors = new Set<string>()
+  let hosting = false
   // Never a cursor twice, and no more pages than the rows could fill at the master's own size of one (guide/master.md:
   // 200): a master that says there is more for ever is asked no further.
   for (let after = '', pages = 0; pages <= Math.ceil(ROWS_MOST / 200) + 1; pages++) {
     const v = await ask(master, `/lobbies${after ? `?after=${encodeURIComponent(after)}` : ''}`, signal)
     if (refused(v)) return v
     if (!Array.isArray(v.lobbies)) return no('master')
+    hosting = v.hosting === true
     for (const l of v.lobbies) { const row = rowOf(l); if (row && rows.size < ROWS_MOST) rows.set(row.id, row) }
     after = typeof v.next === 'string' ? v.next.slice(0, 64) : ''
     if (!after || cursors.has(after) || rows.size >= ROWS_MOST) break
     cursors.add(after)
   }
-  return [...rows.values()]
+  return { rows: [...rows.values()], hosting }
 }
 /** One server, by its phrase, id or code. */
 async function lookup(master: string, server: string, signal: AbortSignal): Promise<Row | No> {
@@ -155,7 +157,7 @@ function build() {
         <section data-view="list" class="cut">
           <form class="rows-form" id="lobbies-rows"><div class="vx-craft-aperture"><div class="rows" role="radiogroup" aria-label="Servers"></div><div class="rail" aria-hidden="true"><i></i></div></div></form>
           <p class="line list-line" role="status"></p>
-          <form class="find cut"><input class="vx-craft-display" id="lobbies-phrase" aria-label="Enter a phrase or link" placeholder="Enter a phrase or link" maxlength="300" autocomplete="off" ${field} enterkeyhint="go">${key('Go', 'by-code', { submit: true })}<button class="plain k-host" type="button">Host a server</button></form>
+          <form class="find cut"><input class="vx-craft-display" id="lobbies-phrase" aria-label="Enter a phrase or link" placeholder="Enter a phrase or link" maxlength="300" autocomplete="off" ${field} enterkeyhint="go">${key('Go', 'by-code', { submit: true })}<button class="plain k-host" type="button" hidden>Host a server</button></form>
           <div class="join-foot cut">${key('Join', 'k-join', { corner: 'Enter', main: true })}</div>
         </section>
         <section data-view="card"><form class="card-form">
@@ -278,7 +280,7 @@ function into(master: string, t: Parameters<typeof leaveTicket>[1]): boolean {
 function list(p: Panel, s: () => Seam) {
   const { $ } = p
   const box = $('.rows'), say = $('.list-line'), phrase = $<HTMLInputElement>('#lobbies-phrase')
-  const refresh = $<HTMLButtonElement>('.refresh'), join = $<HTMLButtonElement>('.k-join'), go = $<HTMLButtonElement>('.by-code')
+  const refresh = $<HTMLButtonElement>('.refresh'), join = $<HTMLButtonElement>('.k-join'), go = $<HTMLButtonElement>('.by-code'), host = $('.k-host')
   const bar = bindApertureScrollbar({ scroller: box, track: $<HTMLElement>('.rail'), thumb: $<HTMLElement>('.rail > i'), zoom: () => (box.getBoundingClientRect().height / box.clientHeight) || 1 })
   new ResizeObserver(() => bar.sync()).observe(box)
   const far_ = new Map<string, number | null>(), collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
@@ -353,7 +355,9 @@ function list(p: Panel, s: () => Seam) {
       if (got.why === 'slow') notBefore = Date.now() + got.wait * 1000
       if (rows.length) line(say, 'Could not reach the server list', true)
     } else {
-      rows = got; heard = true
+      rows = got.rows; heard = true
+      // Only where the master takes a player's own server: the command would end at a closed door.
+      host.hidden = !got.hosting
       if (byHand || say.textContent === 'Could not reach the server list') line(say, '')
     }
     draw()

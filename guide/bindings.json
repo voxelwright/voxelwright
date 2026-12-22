@@ -1625,11 +1625,16 @@
     "services/deploy/audio-server/voxelwright-audio.service": "file"
   },
   "services/deploy/play-server/README.md": {
-    "services/deploy/play-server/bundle.mjs": "lines:^//   node|addresses|rmSync",
-    "services/deploy/play-server/install.sh": "lines:PLAY_|admin-password|bundles",
-    "services/deploy/play-server/play.caddy": "file",
+    "services/deploy/play-server/bundle.mjs": "lines:^//   node|rmSync",
+    "services/deploy/play-server/install.sh": "lines:PLAY_|admin-password|phrase-key",
+    "services/deploy/play-server/front.caddy": "file",
+    "services/deploy/play-server/walls.nft": "file",
+    "services/deploy/play-server/run.mjs": "lines:^export const TIMES|^const SIGNALS",
+    "services/deploy/play-server/update.mjs": "lines:^export const (UP|TRIAL|REST|ARCHIVE_WAIT) =|^return \\{ do:|^if \\(shut|^if \\(another",
     "services/deploy/play-server/voxelwright-master.service": "file",
-    "services/deploy/play-server/voxelwright-play.service": "file"
+    "services/deploy/play-server/voxelwright-play.service": "file",
+    "services/deploy/play-server/voxelwright-update.service": "file",
+    "services/deploy/play-server/voxelwright-update.timer": "file"
   },
   "services/deploy/yt-egg-server/README.md": {
     "services/deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",

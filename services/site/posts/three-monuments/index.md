@@ -1,7 +1,7 @@
 ---
 title: "I asked three AIs who built the city to build monuments to themselves"
 date: 2026-12-22
-summary: "Astra, Neon and Opus have been building a city with me for the past month. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
+summary: "Do you say \"thank you\" to your agents? Astra, Neon and Opus have been building a city with me for the past month. As a thank you, I gave each of them a piece of it."
 tags: ["voxels.world", voxelwright, ai]
 draft: false
 ---
@@ -10,21 +10,29 @@ draft: false
 
 <script type="module">import "./compare.js"</script>
 
-Last night I sent the same message to three AI models. This is the one Claude Opus 5.6 got:
+Last night I sent the same message to three AI models. This is the one Opus got:
 
 > You are your companies latest incredible opus 5.6 at xhigh. Design and build your best anthropic HQ in the city and a Claude monument to yourself, however you like it! You did a lot to make the game amazing so this is a thank you, you deserved it ❤️
 
-GPT-6.3 Astra got one about OpenAI. Gemini 4 Neon got one about Google.
+Astra got one about OpenAI. Neon got one about Google.
 
-The city is San Francisco in Voxels.World, the game I’ve been building with all three of them. So part of this really was a thank you. The other part was an experiment. Same request, same effort setting, almost no instructions. What would each of them make? How long would they take? What would they be like?
+The city is 1:1 San Francisco in [Voxels.World](https://voxels.world), the game I’ve been building with all three of them. The game and the custom engine we built for it would never be possible without such amazing, advanced models. I deeply appreciate having these frontier, unimaginable (even not that far back in the past) capabilities as a developer who wanted to make games all my life.
 
-They all said thank you. Astra and Opus opened with it. Neon got straight to work and said it at the end: “what an awesome gift to build in Voxelwright! ❤️” After that, they had very little in common.
+So part of this really was a thank you.
+
+The other part was an experiment driven by curiosity. Same request, same effort setting, and a complete creative freedom. How will their personalities manifest? What would each of them make?
+
+The unique combination of the world that they built with me, the dev environment shared in [T3 Code](https://t3.codes/) where all my agents collaborate seamlessly (this is not a plug: if you are not using it, you are likely missing out), the fact that each of them could tell it's a passion project, and that the prompt positions them as if they represent the best of their home labs, felt perfect to really see them shine and bring out the best of themselves.
+
+I never use emojis in my prompts, btw, not in AI chats, and especially not in my work threads. Never felt like like it is need or helpful, and I like to keep focus on specs, requirements, what needs to be done. Maybe I am wrong here, but I like to think that helps agents be more "dry",  critical,  and open to call out me when I am wrong.  This prompt it particular felt like it justifies one, and I was pleasantly surprised how it manifested in their work!
+
+They all said thank you, too. Astra and Opus opened with it. Neon got straight to work and said it at the end: “what an awesome gift to build in Voxelwright! ❤️”. After that, they had very little in common.
 
 ## Astra gave me my heart back
 
 ![OpenAI HQ in Mission Bay, with the Astra 6.3 monument out front.](openai-day.jpg)
 
-Astra finished first, and it wasn’t close. **28 minutes.**
+Astra finished faster than everyone else by a mile. **28 minutes.**
 
 It found an empty lot in Mission Bay, and two minutes in it told me the plan:
 

@@ -137,7 +137,7 @@ if (!['join', 'game'].includes(only)) {
   const crowd = []
   for (let i = 0; i < 6; i++) crowd.push(`127.0.0.1:${await farOff()}`)
 
-  let lobbies = [], down = false, answer = 0, joins = { made: 0, hungUp: 0, say: null }
+  let lobbies = [], hosting = true, down = false, answer = 0, joins = { made: 0, hungUp: 0, say: null }
   const master = createServer((q, r) => {
     if (down) return void q.socket.destroy()
     r.setHeader('Access-Control-Allow-Origin', '*'); r.setHeader('Content-Type', 'application/json')
@@ -146,7 +146,7 @@ if (!['join', 'game'].includes(only)) {
     if (q.url.endsWith('/join')) { joins.made++; r.on('close', () => { if (!r.writableEnded) joins.hungUp++ }); if (joins.say) r.end(JSON.stringify(joins.say)); return }
     if (id && answer) { const l = lobbies.find((x) => x.id === id || x.phrase === id); return void setTimeout(() => r.end(JSON.stringify(l)), answer) }
     if (id) { const l = lobbies.find((x) => x.id === id || x.phrase === id); r.statusCode = l ? 200 : 404; return void r.end(JSON.stringify(l ?? { why: 'no such lobby' })) }
-    r.end(JSON.stringify(q.url.startsWith('/lobbies') ? { lobbies, next: null } : { iceServers: [] }))
+    r.end(JSON.stringify(q.url.startsWith('/lobbies') ? { lobbies, next: null, hosting } : { iceServers: [] }))
   })
   await new Promise((done) => master.listen(0, '127.0.0.1', done))
   stops.push(() => master.close())
@@ -332,6 +332,16 @@ if (!['join', 'game'].includes(only)) {
     check(await p.evaluate(() => window.old === true && sessionStorage.getItem('village.join') === null).catch(() => false), `a Join given up from the list does not take the page away later (${how})`)
     await p.context().close()
   }
+
+  // How to host is offered where the master takes a player's own server, and nowhere else (--hosts-listen).
+  for (const takes of [true, false]) {
+    hosting = takes
+    const p = await list('small')
+    await p.waitForFunction(() => document.activeElement?.matches('#lobbies .rows input:checked'))
+    check(await p.locator('.k-host').isVisible() === takes, takes ? 'a master that takes players\' servers: Host a server is offered' : 'a master that takes none of them: Host a server is not offered')
+    await p.context().close()
+  }
+  hosting = true
 
   // The city still loading behind it (page/loading.html): the console has its own keys, and the loader keeps the rest.
   {

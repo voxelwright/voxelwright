@@ -244,3 +244,79 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_BEFORE_SHA: ${{ github.event.before }}
           RELEASE_NOTES: ${{ inputs.notes }}
+
+  # The dedicated server of the commit that has just gone live, for the shared server to follow
+  # (play-server/update.mjs). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
+  server:
+    needs: deploy
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target || 'production') == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      # The very core the site was deployed with: the deploy job has just used it, or built and kept it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            engine/page/core.wasm
+            engine/page/core.browser.wasm
+            engine/page/brotli.wasm
+          key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
+          fail-on-cache-miss: true
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools # bsdtar
+      - run: node scripts/packages.mjs --only server --platforms linux-x64 --built-core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: |
+            dist-packages/voxelwright-server-*.tar.gz
+            dist-packages/voxelwright-server-*.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # Puts it with the servers of the last deploys, all on one release of their own (tag `servers`), by commit: the site can
+  # go back to an earlier build, and then its server has to be there too. Only this job can write, and it runs nothing but gh.
+  server-publish:
+    needs: server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
+          path: server
+      - name: publish the server
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view servers --json tagName >/dev/null 2>&1 ||
+            gh release create servers --prerelease --latest=false --target "$GITHUB_SHA" --title 'Dedicated servers of the last deploys' \
+              --notes 'The dedicated server of each of the last builds of voxels.world, by commit. The shared server fetches its next version here. To host one yourself, see guide/hosting.md.'
+          # The archive first: the .json is what a server looks for, and it must never name a file that is not there yet.
+          gh release upload servers server/*.tar.gz --clobber
+          gh release upload servers server/*.json --clobber
+      - name: let the oldest go
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The twelve newest stay, and the one that is live now whatever its age. Its .json goes before its archive.
+          live="$(curl -fsS --retry 3 https://voxels.world/build.json | jq -r .commit)"
+          [[ "$live" =~ ^[0-9a-f]{12}$ ]]
+          id="$(gh api "repos/$GH_REPO/releases/tags/servers" --jq .id)"
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | {id, name, created_at}' | jq -rs --arg live "$live" '
+            map(select(.name | startswith("voxelwright-server-")) | . + {commit: (.name | split("-")[2])})
+            | group_by(.commit) | sort_by(map(.created_at) | max) | reverse | .[12:][]
+            | select(.[0].commit != $live) | sort_by(.name | endswith(".json") | not)[] | .id' |
+            while read -r asset; do gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset"; done
