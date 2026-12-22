@@ -454,9 +454,13 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         if (!p.move?.seat) p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: enclosedCar ? 'drive' : 'sit', long: 0.5, stays: true, seat: true }
         else if (!moved) {
           // Still there: their page goes on saying they are here, and what is told then is as of now (rules/sampled.mjs).
-          if (!p.seat) sampled(p, s.thing)
+          const n = p.sampled?.n
+          if (!p.seat || p.carried) sampled(p, s.thing)
+          // Said once, or a page would carry them on past a thing that has stopped.
+          if (p.carried && p.sampled?.n !== n) { p.carried = false; tell(p) }
           continue
         }
+        p.carried = true
         p.at = at; p.yaw = yaw; p.goal = null
         sampled(p, s.thing)
         tell(p)

@@ -85,11 +85,11 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       // Where they were a little ago on the world's clock, between two of the places told, however unevenly those came.
       const { track, person } = o
       track.draw(clock * 1000, dt)
-      // The walk goes by how fast they went from place to place, not by how the drawing gets there.
+      // How it walks goes by how fast they went from place to place, not by how the drawing gets there; how far it has stepped, by the ground it was drawn over.
       const pace = track.speed
       o.pace += (pace - o.pace) * Math.min(1, dt * 6)
       // A runner's stride is longer than a walker's: the feet stay where they are put at any pace.
-      if (!track.riding) o.stride += pace * dt / strideAt(o.pace)
+      if (!track.riding) o.stride += track.moved / strideAt(o.pace)
       // It walks when it is moving along the ground at about a walk, whoever moves it. A body the world moves may run (a rule's actor, to 40 m/s) and is not walking while it is in the air, nor is anyone carried; a page faster than a walk is flying.
       o.walking += ((pace > 3 && pace < (o.who.seat ? 420 : 60) && !track.aloft && !track.riding ? 1 : 0) - o.walking) * Math.min(1, dt * 8)
       o.down += ((o.who.down ? 1 : 0) - o.down) * Math.min(1, dt * (o.who.down ? 7 : 2.2))

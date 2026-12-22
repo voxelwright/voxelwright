@@ -140,7 +140,8 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       prevHere?.(who)
       if (who.gone) { remoteActors.delete(who.by); return }
       if (who.by.includes('/')) {
-        remoteActors.set(who.by, { id: who.by, name: who.name || who.by.split('/').pop() || 'Resident', at: who.at, remote: true, seed: who.was ?? seedOf(who.name || who.by) })
+        // (Where they are drawn, which moves with them: the prompt stands on who is seen.)
+        remoteActors.set(who.by, { id: who.by, name: who.name || who.by.split('/').pop() || 'Resident', at: others?.where(who.by) ?? who.at, remote: true, seed: who.was ?? seedOf(who.name || who.by) })
       }
     }
   }
