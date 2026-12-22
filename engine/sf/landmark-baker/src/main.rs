@@ -14,6 +14,7 @@ pub(crate) use village_core::{arch, bay, hash, kinds, tree};
 
 mod astra;
 mod bridge;
+mod google_campus;
 #[allow(dead_code, clippy::all)]
 mod heroes;
 
@@ -67,6 +68,8 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::PIER_1_HALF, name: "Pier 1 1/2 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_3, name: "Pier 3 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::OPENAI_HQ, name: "OpenAI HQ", steps: &[4, 2], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
+    LandmarkJob { id: google_campus::GOOGLE_BAYFRONT, name: "Google Bayfront", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: google_campus::GEMINI_MONUMENT, name: "Gemini Neon Monument", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
 ];
 
 #[inline]
@@ -366,6 +369,29 @@ fn bake_mask_grid(id: u32, reach: [f32; 6]) -> Option<Grid2D<u8>> {
             }
             Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
         }
+        google_campus::GOOGLE_BAYFRONT | google_campus::GEMINI_MONUMENT => {
+            let step_dm = 10;
+            let u0_dm = (reach[0] * 10.0).floor() as i32;
+            let u1_dm = (reach[3] * 10.0).ceil() as i32;
+            let w0_dm = (reach[2] * 10.0).floor() as i32;
+            let w1_dm = (reach[5] * 10.0).ceil() as i32;
+            let nu = ((u1_dm - u0_dm + step_dm - 1) / step_dm).max(1) as u32;
+            let nw = ((w1_dm - w0_dm + step_dm - 1) / step_dm).max(1) as u32;
+            let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
+            for iw in 0..nw {
+                let w = (w0_dm as f32 + (iw as f32 + 0.5) * step_dm as f32) * 0.1;
+                for iu in 0..nu {
+                    let u = (u0_dm as f32 + (iu as f32 + 0.5) * step_dm as f32) * 0.1;
+                    let erase = if id == google_campus::GOOGLE_BAYFRONT {
+                        google_campus::google_bayfront_erase_poles(u, w)
+                    } else {
+                        google_campus::gemini_monument_erase_poles(u, w)
+                    };
+                    data.push(if erase { MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN } else { 0 });
+                }
+            }
+            Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
+        }
         _ => None,
     }
 }
@@ -458,6 +484,8 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             | heroes::PAINTED_LADIES
             | heroes::FORT_POINT
             | heroes::CONSERVATORY
+            | google_campus::GOOGLE_BAYFRONT
+            | google_campus::GEMINI_MONUMENT
     ) {
         flags |= FLAG_OWNS_OVER_GROUND;
     }
