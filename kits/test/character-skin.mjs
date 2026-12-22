@@ -32,7 +32,7 @@ import {
   createAnimInstance,
   stepCharacterAnim,
 } from '../characters/character-anim.ts'
-import { avatarParam, characterSurface, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../characters/characters.ts'
+import { avatarParam, characterSurface, resolveCharacterUrl, shadowCascadeMask } from '../characters/characters.ts'
 import { mulMat4Into } from '../characters/character-ik.ts'
 import { ragdollRigFor } from '../characters/character-ragdoll.ts'
 import { borrowClips, handsInSkin } from '../characters/character-borrow.ts'
@@ -399,9 +399,6 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.equal(clips[seated.base.clip].name, 'Sitting Idle')
   assert.equal(clips[chooseClipPlanForPerson(asset, reading).base.clip].name, 'Texting While Standing')
   assert.ok(seated.base.loop && seated.upper === null)
-  // #1059: a phone no longer turns anyone to voxels; a pack with no phone clip borrows one (character-borrow.ts).
-  assert.equal(canClaimSkinnedPerson(reading), true)
-  assert.equal(canClaimSkinnedPerson({ ...reading, filming: .92 }), true)
   ok('seated and phone poses use their fitted full-body loops')
 }
 
@@ -642,18 +639,8 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('WeaponAnimTracker re-equip draw preservation (Bug 1) and voxel vs skinned holster gating (Regression 5)')
 }
 
-// ── 8. Regression 6 (claim guards), URL query security, non-Mixamo hand basis, parser bounds & concurrent manifest ──
+// ── 8. URL query security, non-Mixamo hand basis, parser bounds & concurrent manifest ──
 {
-  // Regression 6, narrowed by #1059: only an open parachute canopy is left to the voxel figure. A ragdoll drives the
-  // skeleton, phones play a (borrowed) phone clip, an umbrella is not drawn.
-  const basePerson = { at: [0, 0, 0], yaw: 0, seed: 1 }
-  assert.equal(canClaimSkinnedPerson(basePerson), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, umbrella: true }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, canopy: 0.4 }), false)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, reading: 0.9 }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, filming: 0.8 }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, ragdollPose: { feetPos: [0, 0, 0], yaw: 0, limbs: [{}] } }), true, "a ragdoll drives the skinned skeleton (#1059)")
-
   // Security: ?avatar= / ?npcAvatar= reject arbitrary URLs, schemes, protocol-relative hosts, data URIs, path traversal
   assert.equal(avatarParam(new URLSearchParams('avatar=https://evil.example/huge.glb')), null)
   assert.equal(avatarParam(new URLSearchParams('avatar=//evil.example/huge.glb')), null)

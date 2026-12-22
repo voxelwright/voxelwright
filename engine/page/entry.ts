@@ -403,7 +403,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       }
       o.watch(() => {
         const afoot = o.me.on
-        const chuteReady = afoot && o.me.aloft && !o.me.canopy
+        const chuteReady = o.me.canOpenCanopy
         legend(up, 'up', afoot ? (chuteReady ? 'Chute' : 'Jump') : 'Up')
         legend(walks, 'walks', afoot ? 'Fly' : 'Walk')
         if (up && up.classList.contains('chute') !== chuteReady) {
