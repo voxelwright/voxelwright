@@ -314,7 +314,7 @@ export interface Surface {
 
 `instrument.ts` draws it as SVG from those numbers and names (a colour is a name from `COLOURS`, a label is at most six plain characters), never from markup a model wrote. Walk within 4 m of one and press E or the button to play it by keys or touch; Escape or E puts it away. `instruments.ts` keeps three: a guitar, an ocarina and a piano.
 
-What people say has no voice unless the address asks for one. In a shared world, `?voices=babble` sounds speech as wordless syllables in the synthesiser, placed where the speaker stands, and `?voices=speech` uses the browser's own speech synthesis, which is not placed and bypasses the synthesiser.
+What people say has no voice unless the address asks for one. In a shared world, `?voices=babble` sounds speech as wordless syllables in the synthesiser, placed where the speaker is drawn, and `?voices=speech` uses the browser's own speech synthesis, which is not placed and bypasses the synthesiser.
 
 ## Switches
 
