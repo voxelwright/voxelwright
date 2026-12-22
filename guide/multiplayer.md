@@ -34,7 +34,9 @@ flowchart LR
 | [engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
 | [master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
-| [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** panel: the list, joining, who is here, and an admin's controls. |
+| [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** screens: the list, the card a friend's link opens, the invite, and coming back after a dropped line. An admin's controls are in `lobbies-admin.ts`. |
+| [engine/page/latency.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/latency.ts) | Times a server from the page, with no join. |
+| [engine/page/join-link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/join-link.ts) | Reads a phrase, a link or a code, and keeps what a join needs over a page load. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
 
 A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. [Host a server](/hosting) covers running one from an archive.
@@ -195,15 +197,25 @@ The id and the code are Crockford base32 from the operating system's randomness,
 
 A visitor finds servers in the realm's settings under **Servers…**, where the realm's rule allows lobbies. `lobbies` in a realm's rules ([engine/page/local.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/local.ts)) is off, `"preview"` (only with `?lobbies=1&master=<address>`), or `{master}` (that master and no other). San Francisco's is `"preview"` ([engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json)). The public site writes its own over it as it is assembled: `{master}` with the address in `WORLD_MASTER` ([services/deploy/public-routes.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/public-routes.mjs)), or no servers while that is null. Nothing in a link can name another master there.
 
-A server's phrase is also a link: `https://voxels.world/foggy-pelican-trolley` is the game itself at that address, and the page reads the three words from it (`JOIN` in `local.ts`). A page served somewhere else takes them as `?join=<phrase>`.
+A server's phrase is also a link: `https://voxels.world/foggy-pelican-trolley` is the game itself at that address, and the page reads the three words from it (`JOIN` in `local.ts`). A page served somewhere else takes them as `?join=<phrase>`. Opening one joins at once. A card asks for a name the first time, and for the password if the server has one. The built page loads the card before the game ([join.ts](https://github.com/voxelwright/voxelwright/blob/main/games/voxels-world/places/sf/join.ts)), so it is up while the city still loads. A server that is full, updating or not found is tried again every few seconds for a few minutes.
 
-The list shows the master's lobbies on this page's release, refreshed by hand and every 30 s while it is open. A private server is joined with **Have a private server's code?** A join reloads the page: the chosen lobby waits in a session-storage ticket for at most a minute, never in the address, and a password is asked for once the page is up again and never kept. A link with `&lobby=<id or code>` also joins, but only after the browser asks the visitor whether to trust a master the link named.
+The list shows every server the master lists, with its password, how many are in it and its round trip. Those one can join come first, then the fullest, then the nearest. A server on another release says `Updating` and can't be picked. The list is refreshed by hand and every 30 s while it is open. **Enter a phrase or link** takes a phrase, a link to this site, or a private server's code.
+
+The round trip is a STUN request the browser sends to the address in the lobby's `ping`, four servers at a time, and it gives up after 2 s ([latency.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/latency.ts)). It joins nothing. The server sees the visitor's address, as it would in a join.
+
+A join from the list reloads the page. The chosen server waits in a session-storage ticket for at most a minute, never in the address. The name is kept in this browser. The password is never kept: the server remembers whom it let in, so it is asked for once.
+
+In a server, the tag in the corner or **F7** opens its console: the phrase, **Copy link** (on a phone **Share link** first), who is here, and **Leave server**. Leaving goes to `/`, so the next load doesn't join again.
+
+When the line drops or the server restarts, the page says `Reconnecting…` and goes back in by itself once the server is there. It stops after about four minutes, or on the fourth drop in three minutes, and then offers **Reconnect** and **Leave server**. Someone kicked, banned, or replaced by another tab of theirs is told so and is not taken back in.
+
+Where the master is the realm's own, nothing asks first. Where a link names the master (a preview), the browser still asks the visitor before anything is sent to it.
 
 Where a visitor stands on arrival is dealt by `spot`, the lowest number nobody here holds ([engine/page/arrival.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/arrival.ts)).
 
 ## Admins
 
-`--admin-password-file` gives a server admins. A connection that gives that password (**I am an admin…** in the server's panel, or `engine.lobby.admin('…')` in the console) is an admin until it closes. The panel's controls and `engine.lobby` are the same operations:
+`--admin-password-file` gives a server admins. A connection that gives that password (**Admin** in the server's console, or `engine.lobby.admin('…')` in the console) is an admin until it closes. The panel's controls and `engine.lobby` are the same operations:
 
 | `op` | Does |
 | --- | --- |
@@ -228,7 +240,7 @@ These hold for every change to the door, the page's door or the master:
 - Who someone is comes from their connection: `you` is derived on the server, and the door overwrites `by` on every request.
 - The door passes only `ROUTES`, rebuilds each upstream address from the table, and never forwards a path or query as it came.
 - Passwords live in files and in the hello, nowhere else: not on the command line, in an address, in storage or in a log, and never at the master.
-- A page joins only with the visitor's choice: from the list, or after the browser asks about a master that a link named.
+- A page joins only through the realm's own master, by the visitor's choice: from the list, or by opening a friend's link. A master that a link named is asked about first.
 - A page never asks a model for the host, and the host can't spend a visitor's model.
 </Warning>
 
@@ -240,4 +252,4 @@ Run every check of playing in someone else's server from `engine/`:
 cd engine && npm run lobby
 ```
 
-It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 60 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/server-screens.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 71 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).

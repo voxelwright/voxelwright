@@ -217,7 +217,7 @@ if (only !== 'join') {
       check(await p.evaluate(() => [...document.querySelectorAll('#lobbies .vx-craft-key')].filter((k) => k.checkVisibility()).every((k) => k.getBoundingClientRect().height >= 48)), 'every key is 48 px or more')
     }
     await shot(p, `join-${size}`)
-    for (const [state, rows, words] of [['full', [{ ...GOLDEN, players: 8 }], 'This server is full.'], ['updating', [{ ...GOLDEN, pin: 'e'.repeat(64) }], 'This server is updating. Try again in a moment.'], ['gone', [], 'Could not connect. Check the link or try again.']]) {
+    for (const [state, rows, words] of [['full', [{ ...GOLDEN, players: 8 }], 'This server is full.'], ['updating', [{ ...GOLDEN, pin: 'e'.repeat(64) }], 'This server is updating. Try again in a few minutes.'], ['gone', [], 'Could not connect. Check the link or try again.']]) {
       lobbies = rows
       const q = await open(at, `/${PHRASE}`, size, () => { localStorage.setItem('vw.save.test', '1') })
       await q.waitForFunction((w) => document.querySelector('#lobbies .card-line')?.textContent === w, words)

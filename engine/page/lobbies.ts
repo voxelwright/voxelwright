@@ -360,7 +360,7 @@ function list(p: Panel, s: () => Seam) {
     joining = true; keys(); line(say, '')
     const r = await lookup(s().master, server, new AbortController().signal)
     const why = refused(r) ? (r.why === 'gone' && !name ? 'Could not connect. Check the link or try again.' : `Could not connect to ${name || 'that server'}. Try again.`)
-      : r.pin !== await release() ? 'This server is updating. Try again in a moment.' : fullOf(r) ? 'This server is full.' : null
+      : r.pin !== await release() ? 'This server is updating. Try again in a few minutes.' : fullOf(r) ? 'This server is full.' : null
     if (!p.d.open) { joining = false; return }
     if (!why && !refused(r) && into(s().master, { lobby: r.phrase ?? server, name: keptName(), label: r.name, requestedSeat: seatRole(s().requestedSeat) ?? 'player' })) return
     joining = false; keys()
@@ -490,7 +490,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
       }
       if (refused(got)) { await hold('Could not connect. Check the link or try again.', Math.max(LOOK_EVERY, got.wait * 1000)); asked_ = null; continue }
       row = got
-      if (row.pin !== pin) { if (await renewed(row.pin)) { into(o.master, { ...o, name }); await new Promise(() => {}) } await hold('This server is updating. Try again in a moment.', LOOK_EVERY); asked_ = null; continue }
+      if (row.pin !== pin) { if (await renewed(row.pin)) { into(o.master, { ...o, name }); await new Promise(() => {}) } await hold('This server is updating. Try again in a few minutes.', LOOK_EVERY); asked_ = null; continue }
       measure(row)
       if (fullOf(row)) { await hold('This server is full.', LOOK_EVERY); asked_ = null; continue }
       const as = row.phrase ?? o.lobby
@@ -525,10 +525,20 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
         })
       } catch (e) {
         const r = e instanceof Refused ? e : new Refused(String(e), 'other')
+        // (`older` and `newer` are the door's words for a page and a server that speak different protocols.)
+        const why: string = r.why, updating = why === 'pin' || why === 'newer'
+        if (why === 'older') {
+          clearTimeout(slow)
+          card({ main: 'Reload', line: 'This page is older than the server.', quiet: true })
+          p.focus(() => goKey)
+          await pressed()
+          if (!into(o.master, { ...o, name })) location.reload()
+          await new Promise(() => {})
+        }
         if (r.why === 'banned') { card({ main: null, line: said(r) }); await new Promise(() => {}) }
         // (No line to the host will not mend by itself: another try is the player's to ask for, unless it is coming back.)
-        if (!o.again && !['full', 'pin', 'gone', 'busy'].includes(r.why)) until = 0
-        await hold(r.why === 'full' ? 'This server is full.' : r.why === 'pin' ? 'This server is updating. Try again in a moment.' : said(r), Math.max(LOOK_EVERY, r.wait * 1000))
+        if (!o.again && !updating && !['full', 'gone', 'busy'].includes(why)) until = 0
+        await hold(r.why === 'full' ? 'This server is full.' : updating ? 'This server is updating. Try again in a few minutes.' : said(r), Math.max(LOOK_EVERY, r.wait * 1000))
       }
     }
   }
@@ -701,7 +711,7 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
       while (document.visibilityState !== 'visible') await new Promise((done) => document.addEventListener('visibilitychange', done, { once: true }))
       const r = await lookup(s.master, server, never)
       if (refused(r)) { if (r.wait) await wait(r.wait * 1000); continue }
-      if (r.pin !== here && !(await renewed(r.pin))) { out.line = 'This server is updating. Try again in a moment.'; if (p.view === 'out') line($('.out-line'), out.line); continue }
+      if (r.pin !== here && !(await renewed(r.pin))) { out.line = 'This server is updating. Try again in a few minutes.'; if (p.view === 'out') line($('.out-line'), out.line); continue }
       if (into(s.master, { lobby: server, name: joinedAs?.name ?? door.name, label: srv.name, again: true })) return
       break
     }
