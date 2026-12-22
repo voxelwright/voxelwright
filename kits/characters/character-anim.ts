@@ -2504,6 +2504,28 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   forwardKinematics(asset, localT, localR, localS, wm)
 }
 
+/** Which way an arm goes up to a canopy's riser, in the body's own frame (outward, up, back), and how much of its reach it takes: the elbow stays a little bent. */
+const RISER = { out: 0.24, up: 0.95, back: -0.2, reach: 0.95 }
+
+/** Under a canopy (#2405) the hands go up to its risers as it fills, each arm as far as it reaches; the rest hangs as the clip has it. */
+function hangByHands(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
+  const { asset, model: m, worldMats: wm } = inst, rig = limbRigFor(asset), palm = asset.rightHandPalmOffset
+  const held = p.risers ??= new Float64Array(6)
+  for (let i = 0; i < 2; i++) {
+    const arm = i ? rig.armR : rig.armL
+    if (!arm) continue
+    const a = arm[0] * 16 + 12, b = arm[1] * 16 + 12, c = arm[2] * 16 + 12
+    const span = RISER.reach * (Math.hypot(wm[b] - wm[a], wm[b + 1] - wm[a + 1], wm[b + 2] - wm[a + 2]) + Math.hypot(wm[c] - wm[b], wm[c + 1] - wm[b + 1], wm[c + 2] - wm[b + 2]) + palm)
+    const x = wm[a] + (i ? RISER.out : -RISER.out) * span, y = wm[a + 1] + RISER.up * span, z = wm[a + 2] + RISER.back * span
+    reachForGrip(inst, i > 0, m[0] * x + m[4] * y + m[8] * z, m[1] * x + m[5] * y + m[9] * z, m[2] * x + m[6] * y + m[10] * z, smoothstep01(p.canopy!), false, undefined, true)
+    // The palm as drawn: on the riser, or on its way up there from where the wrist has got to.
+    const dx = x - wm[c], dy = y - wm[c + 1], dz = z - wm[c + 2], k = Math.min(1, palm / Math.max(1e-5, Math.hypot(dx, dy, dz)))
+    const hx = wm[c] + dx * k, hy = wm[c + 1] + dy * k, hz = wm[c + 2] + dz * k
+    for (let e = 0; e < 3; e++) held[i * 3 + e] = m[e] * hx + m[4 + e] * hy + m[8 + e] * hz + m[12 + e] + anchor[e] - p.at[e]
+  }
+}
+
+
 function armed(p: Person): boolean {
   return Boolean(p.weaponAnim?.tool)
 }
@@ -3570,6 +3592,7 @@ export function stepCharacterAnim(
       reachForGrip(inst, true, right[0] - x, right[1] - y, right[2] - z, weight, false, undefined, seatedGrip)
       reachForGrip(inst, false, left[0] - x, left[1] - y, left[2] - z, weight, false, undefined, seatedGrip)
     }
+    if ((p.canopy ?? 0) > 0) hangByHands(inst, p, anchor)
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt

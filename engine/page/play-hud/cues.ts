@@ -154,7 +154,8 @@ export function actionCues(
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
-    const cueChute = falling && did.chute < 3
+    // (The parachute is offered only where it would open, on a drop of a storey or more; a leap between two roofs is over first. #2405)
+    const cueChute = off && now - offSince > 250 && did.chute < 3 && o.me.canOpenCanopy
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
     if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)

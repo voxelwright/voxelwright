@@ -526,22 +526,6 @@ export function avatarParam(query: URLSearchParams, paramName = 'avatar'): strin
   return raw
 }
 
-/**
- * Why a `Person` cannot be drawn skinned, or `null` when it can (#1059). The ragdoll drives the skeleton
- * (`character-ragdoll.ts`); reading or filming plays the pack's phone clip (lent by `character-borrow.ts` where the pack
- * has none); an umbrella is not drawn on a skinned body, which is better than a crowd that turns to voxels in the rain.
- * Only an open parachute canopy is left to `figure()`: a body falling with no canopy drawn would read as a fall.
- */
-export function skinnedDeclineReason(p: Person): string | null {
-  if ((p.canopy ?? 0) > 0.05) return 'canopy'
-  return null
-}
-
-/** Returns true when a `Person` is eligible for skinned rendering (`skinnedDeclineReason` is `null`). */
-export function canClaimSkinnedPerson(p: Person): boolean {
-  return skinnedDeclineReason(p) === null
-}
-
 interface CharBase {
   readonly bgl0: GPUBindGroupLayout
   readonly bgl1: GPUBindGroupLayout
@@ -2069,12 +2053,6 @@ export function createCharacterRenderer(
         if (!wears) return 'figure'
         declining[why] = (declining[why] ?? 0) + 1
         return 'hidden'
-      }
-      const why = skinnedDeclineReason(p)
-      // An open canopy is drawn by `figure()` with its body: a falling body with no canopy drawn would read as a fall.
-      if (why) {
-        decline(why)
-        return 'figure'
       }
       if (!p.own) {
         // Only someone with a skin that is loaded or may still load asks for a place in the budget, chosen as `avatarFor`
