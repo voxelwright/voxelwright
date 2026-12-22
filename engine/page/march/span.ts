@@ -5,9 +5,10 @@
 
 /**
  * At how many places along the roadway its middle, its height and how they change are told. A bridge is straight and bends
- * where it comes ashore, so there are three stretches of them: a cubic through them is within 2 cm of it in height and 3 across (test/span-deck.mjs).
+ * where it comes ashore, so there are three stretches of them: a cubic through them is within 6 mm of it in height and 3 cm
+ * across (test/span-deck.mjs). (In height it has to be that near: by it is told which cell of a column is the deck's top.)
  */
-const BEND = 36, STRAIGHT = 32
+const BEND = 36, STRAIGHT = 128
 /** How far into its straight the close knots go on, metres. */
 const INTO = 100
 const KNOTS = BEND + STRAIGHT + BEND
@@ -35,6 +36,8 @@ export interface Span {
   readonly road: Float32Array
   /** The lines painted on it, on both sides of its middle: how far out, half how wide, its middle along and half how long (m), how far on the next, how many, its kind. */
   readonly marks: readonly (readonly number[])[]
+  /** From where to where every one of them is told: past that its cells' own paint is right (the Marin end's turnaround). */
+  readonly painted: readonly [number, number]
 }
 
 /** Its knots, stretch by stretch: where each starts, how far apart they are, the first of them and how many. */
@@ -65,7 +68,8 @@ export function spanOf(core: SpanCore, sort: number, at: readonly [number, numbe
   }
   const marks: number[][] = []
   while (marks.length < MARKS && core.hero_mark(sort, marks.length, 0) >= 0) marks.push(Array.from({ length: MARK_VALUES }, (_, which) => core.hero_mark(sort, marks.length, which)))
-  return road.every(Number.isFinite) ? { at, along: [Math.cos(turn), Math.sin(turn)], from, to, straight, road, marks } : null
+  const painted: [number, number] = [Math.max(from, ...marks.map(([, , middle, long]) => middle - long)), Math.min(to, ...marks.map(([, , middle, long, every, count]) => middle + every * (count - 1) + long))]
+  return road.every(Number.isFinite) ? { at, along: [Math.cos(turn), Math.sin(turn)], from, to, straight, road, marks, painted } : null
 }
 
 /** Writes `Globals.span` at `to`: nothing where there is no bridge. */
@@ -73,7 +77,7 @@ export function packSpan(f: Float32Array, to: number, span: Span | null, anchor:
   f.fill(0, to, to + SPAN_F32)
   if (!span) return
   const { at, along } = span
-  f.set([at[0] - anchor[0], at[1] - anchor[1], at[2] - anchor[2], 1, along[0], along[1], span.from, span.to, ...span.straight], to)
+  f.set([at[0] - anchor[0], at[1] - anchor[1], at[2] - anchor[2], 1, along[0], along[1], span.from, span.to, ...span.straight, ...span.painted], to)
   f.set(span.road, to + 12)
   span.marks.forEach(([out, half, middle, long, every, count, kind], i) => f.set([out, half, kind, every, middle, long, count, 0], to + 12 + KNOTS * 4 + i * 8))
 }
@@ -96,7 +100,7 @@ export const SPAN_STRUCT = /* wgsl */ `
 struct Span {
   at: vec4f, // its foot's middle (as the eye is measured), w: 1 where there is one
   axis: vec4f, // its way along (x, z); from where to where the roadway is told, m
-  straight: vec4f, // between which two places it is straight
+  straight: vec4f, // between which two places it is straight; between which two all its lines are told
   road: array<vec4f, ${KNOTS}>, // where the roadway's middle is across it, how high, and how much those change in a metre
   marks: array<vec4f, ${MARKS * 2}>, // a painted line: how far out, half its width, its kind, how far on the next; its middle along, half its length, how many
 }
@@ -129,9 +133,9 @@ fn spanTurn(d: vec3f) -> vec3f { return vec3f(d.x * g.span.axis.x + d.z * g.span
 
 /**
  * What a ray meets of the deck's steps, laid onto the deck: how far along the ray, and the grade as `roadHit` packs it
- * (road-surface.ts), 0 where it met something else. Its cells round the deck to the nearest, so only what lies within half
- * a cell of it can be its top or a riser: a rail, a post and the barrier stand on it and are of other stuff or in the
- * middle, a hole goes deeper, and the plaza's cross-fall is the ground's own to grade.
+ * (road-surface.ts), 0 where it met something else. Its cells round the deck to the nearest, so only the one cell of a column
+ * whose middle is the last under the deck can be its top or a riser: a rail, a post and the barrier stand on it and are of
+ * other stuff or in the middle, a hole of a single cell shows the next one, and the plaza's cross-fall is the ground's own to grade.
  *
  * Seen from low down the deck is a good half metre nearer or farther than the step, so what is painted there is another
  * column's to say: `deckCell` and `deckKind` are of the column stood on, out of the live tree (needs `kindExactAt`). Where
@@ -144,6 +148,7 @@ var<private> deckKind: u32;
 fn deckStuff(kind: u32) -> bool { let stuff = kind & 15u; return stuff == 6u || stuff == 7u || stuff == 9u; }
 // What is painted \`off\` the roadway's middle at \`u\`, or its blacktop, where a cell of it is \`made\`.
 fn deckPaint(u: f32, off: f32, made: u32) -> u32 {
+  if (u < g.span.straight.z || u > g.span.straight.w) { return made; }
   var paint = 6u;
   var ours = (made & 15u) == 6u;
   for (var i = 0u; i < ${MARKS}u; i++) {
@@ -157,6 +162,17 @@ fn deckPaint(u: f32, off: f32, made: u32) -> u32 {
   }
   return select(made, paint, ours);
 }
+// How far the deck is over the middle of a cell of a level's box, \`road\` its line at \`u\`, a few metres away at most.
+fn deckOver(cell: vec3f, level: u32, u: f32, road: vec4f) -> f32 {
+  let mid = spanTurn(g.level[level].boxMin + (cell + 0.5) / g.level[level].scale - g.span.at.xyz) * (0.1 / ROAD_UNIT);
+  return road.y + road.z * (mid.x - u) - mid.y;
+}
+// Whether a cell may be a deck's at all, before a ray to it is made: nearly none in a city is.
+fn deckMayBe(cell: vec3i, level: u32, kind: u32) -> bool {
+  if (g.span.at.w <= 0.0 || level > 4u || !deckStuff(kind)) { return false; }
+  let at = spanTurn(g.level[level].boxMin + vec3f(cell - g.level[level].cells) / g.level[level].scale - g.span.at.xyz) * (0.1 / ROAD_UNIT);
+  return at.x > g.span.axis.z - 3.0 && at.x < g.span.axis.w + 3.0 && abs(at.z) < 113.0;
+}
 fn deckHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
   deckCell = cell;
@@ -167,20 +183,25 @@ fn deckHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> 
   let road = spanRoad(q.x);
   let off = abs(q.z - road.x);
   let size = 0.1 * f32(1u << level);
-  let over = q.y - road.y;
-  if (abs(over) > 0.5 * size + 0.03 || off > 14.0 || ((kind & 15u) != 6u && off < 0.3 + size)) { return none; }
+  let lv = g.level[level];
+  if (off > 14.0 || ((kind & 15u) != 6u && off < 0.3 + size)) { return none; }
+  // Its top cell, whose middle is under the deck and the next one's is not: the layer under it, laid bare, is a hole.
+  let slack = 0.006 / size;
+  let deep = deckOver(vec3f(cell - lv.cells), level, q.x, road) / size;
+  if (deep < -slack || deep > 1.0 + slack) { return none; }
   let d = spanTurn(rd);
   // (Along the deck there is no telling how far: what is met stays where it was met.)
   let toward = road.z * d.x - d.y;
-  let shift = select(0.0, over / toward, toward > 0.002);
-  let on = max(t + clamp(shift, -30.0, 30.0) * 10.0 * ROAD_UNIT, 0.05);
-  let lv = g.level[level];
-  let at = (g.eye + rd * on - lv.boxMin) * lv.scale;
-  // (Its top cell, whose middle is under the deck: looked for from a little higher, since paint is one cell deep.)
-  var column = vec3i(floor(vec3f(at.x, at.y - 0.3, at.z)));
-  if (any(column.xz + lv.cells.xz != cell.xz) && all(column > vec3i(0)) && all(column < vec3i(lv.boxSize))) {
+  let shift = clamp(select(0.0, (q.y - road.y) / toward, toward > 0.002), -30.0, 30.0);
+  let on = max(t + shift * 10.0 * ROAD_UNIT, 0.05);
+  var column = vec3i(floor((g.eye + rd * on - lv.boxMin) * lv.scale));
+  if (any(column.xz + lv.cells.xz != cell.xz) && all(column.xz > vec2i(0)) && all(column.xz < vec2i(lv.boxSize.xz))) {
+    let tall = deckOver(vec3f(vec2f(column.xz), 0.0).xzy, level, q.x, road) / size;
+    column.y = i32(ceil(tall)) - 1;
+    if (column.y < 1 || column.y >= i32(lv.boxSize.y)) { return none; }
     var stands = kindExactAt(column, level);
-    if (stands == 0u) { column.y -= 1; stands = kindExactAt(column, level); }
+    // (Where the deck is at the very middle of a cell the core may have rounded the other way; and it bends a little on the way there.)
+    if (stands == 0u && tall - f32(column.y) < slack + 0.0003 * shift * shift / size) { column.y -= 1; stands = kindExactAt(column, level); }
     if (stands == 0u) { return none; }
     if (deckStuff(stands)) { deckCell = column + lv.cells; deckKind = stands & 0xffbfu; }
   }

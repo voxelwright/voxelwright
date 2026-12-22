@@ -669,9 +669,9 @@ fn cs_vis_flat(
       var v0 = shVis0[idx00];
       var v1 = shVis1[idx00];
       ${world.options.surveyedWalls ? `// (A hit, and none that is a pane, a smooth wall or a street already laid smooth.)
-      if ((v0.w & 0x21800000u) == 0x00800000u && v1.z == 0.0) {
+      let level = (v0.w >> 16u) & 15u;
+      if ((v0.w & 0x21800000u) == 0x00800000u && v1.z == 0.0 && deckMayBe(bitcast<vec3i>(v0.xyz), level, v0.w)) {
         let rd = visRay(px);
-        let level = (v0.w >> 16u) & 15u;
         let deck = deckHit(rd, v1.x, bitcast<vec3i>(v0.xyz), level, v0.w & 0xffffu, (v0.w >> 20u) & 7u);
         if (deck.y > 0.0) {
           v0 = vec4u(bitcast<vec3u>(deckCell), packVis0W(deckKind, level, 3u, true, false, 0u));
