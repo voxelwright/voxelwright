@@ -79,10 +79,10 @@ const SHOULDER: f32 = 2.6;
 /// The four struts over the roadway: foot, head, half how deep along the bridge, and how large its haunches are.
 const STRUTS: [(f32, f32, f32, f32); 4] = [(109.5, 122.0, 3.9, 1.0), (150.5, 162.0, 3.5, 0.8), (184.0, 194.0, 3.1, 0.66), (214.0, 223.5, 2.8, 0.55)];
 
-struct Made(Vec<Shape>);
+pub(crate) struct Made(pub(crate) Vec<Shape>);
 
 impl Made {
-    fn add(&mut self, frame: u8, kind: Kind, form: u8, at: [f32; 3], p: &[f32]) -> &mut Shape {
+    pub(crate) fn add(&mut self, frame: u8, kind: Kind, form: u8, at: [f32; 3], p: &[f32]) -> &mut Shape {
         let mut all = [0.0; 8];
         all[..p.len()].copy_from_slice(p);
         self.0.push(Shape { kind, form, frame, flags: 0, cells: [1, 16], count: 1, every: 0.0, at, p: all });
@@ -102,22 +102,22 @@ impl Made {
     }
 
     /// A plain box: its middle along and across, where it stands and how high, half its size along and across.
-    fn block(&mut self, frame: u8, kind: Kind, at: [f32; 3], half: [f32; 2], high: f32) -> &mut Shape {
+    pub(crate) fn block(&mut self, frame: u8, kind: Kind, at: [f32; 3], half: [f32; 2], high: f32) -> &mut Shape {
         self.add(frame, kind, BOX, at, &[half[0], half[1], half[0], half[1], high])
     }
 
     /// A box from `a0` to `a1` along, `o` across its middle, from `y0` to `y1`.
-    fn run(&mut self, frame: u8, kind: Kind, [a0, a1]: [f32; 2], [y0, y1]: [f32; 2], o: f32, half_o: f32) -> &mut Shape {
+    pub(crate) fn run(&mut self, frame: u8, kind: Kind, [a0, a1]: [f32; 2], [y0, y1]: [f32; 2], o: f32, half_o: f32) -> &mut Shape {
         self.block(frame, kind, [(a0 + a1) * 0.5, y0, o], [(a1 - a0) * 0.5, half_o], y1 - y0)
     }
 
     /// A member from one place to another, its section's half width and half depth.
-    fn bar(&mut self, frame: u8, kind: Kind, from: [f32; 3], to: [f32; 3], half: [f32; 2]) -> &mut Shape {
+    pub(crate) fn bar(&mut self, frame: u8, kind: Kind, from: [f32; 3], to: [f32; 3], half: [f32; 2]) -> &mut Shape {
         self.add(frame, kind, BAR, from, &[to[0] - from[0], to[1] - from[1], to[2] - from[2], half[0], half[1]]).with(THIN)
     }
 }
 
-trait Told {
+pub(crate) trait Told {
     fn with(&mut self, flags: u16) -> &mut Self;
     fn cells(&mut self, from: u16, to: u16) -> &mut Self;
     fn each(&mut self, every: f32, count: u32) -> &mut Self;

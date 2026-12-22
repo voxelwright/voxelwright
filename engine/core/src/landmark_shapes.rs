@@ -32,7 +32,10 @@ pub const BOLD: u16 = 1 << 7;
 /// A line painted on the roadway, on both sides of its middle: the page draws it where it is and not where its cells are
 /// (`LandmarkShapes::mark`).
 pub const PAINT: u16 = 1 << 8;
-const FLAGS: u16 = (1 << 9) - 1;
+/// A lamp that lights what is round it by night, and does not only glow (`LandmarkShapes::lamp`): a `BOX` or a `TUBE` over
+/// its landmark's foot.
+pub const LIGHTS: u16 = 1 << 9;
+const FLAGS: u16 = (1 << 10) - 1;
 
 /// The cells, metres, from which every shape is told in quarter cells and not only what is `QUARTERED`. In cells of 40 cm one
 /// sector of a bridge's truss, floor beams and deck would come to more than a sector may hold (`scratch::FINE_BLOCKS`).
@@ -253,6 +256,7 @@ impl Shape {
         self.form <= TUBE
             && (self.frame as usize) < frames
             && self.flags & !FLAGS == 0
+            && (self.flags & LIGHTS == 0 || matches!(self.form, BOX | TUBE))
             && self.cells[0] <= self.cells[1]
             && self.count >= 1
             && self.every.is_finite()
@@ -464,7 +468,13 @@ impl LandmarkShapes {
                 && f.origin.iter().chain(&f.turn).all(|v| v.is_finite())
                 && (f.turn[0].hypot(f.turn[1]) - 1.0).abs() < 1e-3
         });
-        if !sized || !guided || !framed || !shapes.iter().all(|s| s.valid(frames.len())) {
+        let on_foot = |s: &Shape| frames.get(s.frame as usize).is_some_and(|f| !f.follows && f.height == OVER_FOOT);
+        // A lamp in the middle of what mirrors it would be told twice.
+        let one_place = |s: &Shape| {
+            let b = s.bounds();
+            on_foot(s) && (s.flags & MIRROR_A == 0 || b.a[0] > 0.0) && (s.flags & MIRROR_O == 0 || b.o[0] > 0.0)
+        };
+        if !sized || !guided || !framed || !shapes.iter().all(|s| s.valid(frames.len()) && (s.flags & LIGHTS == 0 || one_place(s))) {
             return None;
         }
         let bounds: Vec<Bounds> = shapes.iter().map(Shape::bounds).collect();
@@ -564,6 +574,35 @@ impl LandmarkShapes {
         };
         let s = self.shapes.iter().filter(on_road).nth(i)?;
         Some([s.at[2], s.p[1], s.at[0], s.p[0], s.every, s.count as f32, s.kind as f32])
+    }
+
+    /// The middle of the `i`th lamp that lights what is round it (`LIGHTS`), in the landmark's own metres (u, y, w), and
+    /// whether the landmark has a roof over it: 1, or 0. Each of a row and each mirror image is a lamp of its own. None past
+    /// the last.
+    pub fn lamp(&self, i: usize) -> Option<[f32; 4]> {
+        let mut left = i;
+        for s in self.shapes.iter().filter(|s| s.flags & LIGHTS != 0) {
+            let images = |mirror: u16| if s.flags & mirror != 0 { 2 } else { 1 };
+            let (along, across) = (images(MIRROR_A), images(MIRROR_O));
+            let all = (s.count as usize).saturating_mul(along * across);
+            if left >= all {
+                left -= all;
+                continue;
+            }
+            let (which, image) = (left / (along * across), left % (along * across));
+            let side = |second: bool| if second { -1.0 } else { 1.0 };
+            // Half way up a box whose top is moved, its middle is moved half as far.
+            let (high, moved) = if s.form == BOX { (s.p[4], [s.p[6] * 0.5, s.p[7] * 0.5]) } else { (s.p[3], [0.0; 2]) };
+            let a = (s.at[0] + moved[0] + which as f32 * s.every) * side(image % along == 1);
+            let o = (s.at[2] + moved[1]) * side(image / along == 1);
+            let Frame { origin, turn: [cos, sin], .. } = *self.frames.get(s.frame as usize)?;
+            let (u, y, w) = (origin[0] + a * cos - o * sin, s.at[1] + high * 0.5, origin[1] + a * sin + o * cos);
+            // (A cord it hangs by is no roof: thinner than a cell of 40 cm.)
+            let plan = Plan { u, w, axis: [1.0, 0.0], ground: None };
+            let roofed = (2..75).any(|k| self.kind_at(&plan, y + k as f32 * 0.4, 0.4) != 0);
+            return Some([u, y, w, f32::from(u8::from(roofed))]);
+        }
+        None
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -952,6 +991,36 @@ mod tests {
             }
         }
         assert!(held > 10_000, "{held} cells held");
+    }
+
+    #[test]
+    fn a_lamp_that_lights_is_told_where_its_cells_are() {
+        let turned = Frame { origin: [3.0, -2.0], turn: [0.8, -0.6], ..Frame::FOOT };
+        let mut row = shape(BOX, LIGHTS | MIRROR_O, [1.0, 4.0, 6.0], &[0.3, 0.3, 0.3, 0.3, 0.6]);
+        (row.frame, row.count, row.every) = (1, 3, 5.0);
+        let dark = shape(BOX, 0, [0.0, 0.0, 0.0], &[0.3, 0.3, 0.3, 0.3, 0.6]);
+        let ring = shape(TUBE, LIGHTS | MIRROR_A, [30.0, 8.0, 1.0], &[0.4, 0.4, 0.0, 0.5, 1.0]);
+        let roof = shape(BOX, 0, [-30.0, 12.0, 1.0], &[2.0, 2.0, 2.0, 2.0, 0.5]);
+        let all = LandmarkShapes::new(vec![], vec![Frame::FOOT, turned], vec![row, dark, ring, roof]).expect("valid shapes");
+        let lamps: Vec<_> = (0..).map_while(|i| all.lamp(i)).collect();
+        assert_eq!(lamps.len(), 3 * 2 + 2, "each of a row and each mirror image, and none that only glows");
+        for (i, &[u, y, w, _]) in lamps.iter().enumerate() {
+            assert_eq!(at(&all, u, y, w, 0.1), 7, "lamp {i} hangs at ({u}, {y}, {w})");
+            assert!(lamps[..i].iter().all(|l| (l[0] - u).hypot(l[2] - w) > 1.0), "lamp {i} is told once");
+        }
+        assert_eq!(lamps.iter().filter(|l| l[3] != 0.0).map(|l| l[0]).collect::<Vec<_>>(), [-30.0], "one hangs under a roof");
+        let deck = Guide { u0: -40.0, du: 40.0, knots: vec![GuideKnot::default(); 3] };
+        let on_deck = Frame { height: OVER_GUIDE, guide: 0, follows: true, ..Frame::FOOT };
+        assert!(LandmarkShapes::new(vec![deck], vec![on_deck], vec![Shape { frame: 0, ..row }]).is_none(), "a lamp on a guide has no one place");
+        assert!(LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![shape(BAR, LIGHTS, [0.0; 3], &[1.0, 0.0, 0.0, 0.1, 0.1])]).is_none());
+        let alone = |lamp: Shape| LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![lamp]);
+        let leaning = alone(shape(BOX, LIGHTS | MIRROR_A, [5.0, 0.0, 2.0], &[0.3, 0.3, 0.3, 0.3, 2.0, 0.0, 4.0, 1.0])).expect("a valid shape");
+        for i in 0..2 {
+            let [u, y, w, _] = leaning.lamp(i).expect("two of them");
+            assert_eq!((u.abs(), y, w, at(&leaning, u, y, w, 0.1)), (7.0, 1.0, 2.5, 7));
+        }
+        assert!(alone(shape(BOX, LIGHTS | MIRROR_O, [5.0, 0.0, 0.0], &[0.3, 0.3, 0.3, 0.3, 0.6])).is_none(), "one in its own mirror is one lamp, not two");
+        assert!(alone(shape(TUBE, LIGHTS | MIRROR_A, [0.2, 0.0, 9.0], &[0.4, 0.4, 0.0, 0.5, 1.0])).is_none());
     }
 
     /// A sector asks for a column from its floor up, a shot or a wheel for one cell alone: both by the world's own sums.
