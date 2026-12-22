@@ -383,7 +383,8 @@ function writePrevViewProj(
 
 // ── Init Compute Shaders (Tileable 3D Shape, 3D Detail, 2D Weather LUTs) ────
 
-const NOISE_COMMON_WGSL = /* wgsl */ `
+/** Tileable noises of a point in a unit cube, for whatever bakes some of its own (span-fog.ts). */
+export const NOISE_COMMON_WGSL = /* wgsl */ `
 fn remapVal(v: f32, lo: f32, hi: f32, outLo: f32, outHi: f32) -> f32 {
   return outLo + ((v - lo) / max(hi - lo, 1e-5)) * (outHi - outLo);
 }

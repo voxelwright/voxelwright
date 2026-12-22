@@ -6,6 +6,7 @@ import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Span } from './march/span.ts'
 import { lampsOf } from './march/span-light.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import { BANK_BYTES, SPAN_FOG_FIELD, type SpanFog } from './span-fog.ts'
 
 /** Floats a light: x, y, z (cells from the bridge's foot), how wide its glow is (cells), r, g, b, how much it beats. */
 export const GLOW_FLOATS = 8
@@ -28,8 +29,29 @@ export function glowPoints(span: Span): Float32Array<ArrayBuffer> {
 }
 
 export const SPAN_GLOW_CODE = /* wgsl */ `
-struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, time: f32, foot: vec3f, power: f32, ndcJitter: vec2f, haze: f32, pad: f32 }
+struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, time: f32, foot: vec3f, power: f32, ndcJitter: vec2f, haze: f32, pad: f32, along: vec4f }
 @group(0) @binding(0) var<uniform> u: U;
+${SPAN_FOG_FIELD}
+@group(0) @binding(1) var<uniform> f: Bank;
+@group(0) @binding(2) var noise: texture_3d<f32>;
+@group(0) @binding(3) var wrapped: sampler;
+// How much of the bank in the Gate lies between the eye and a light: what a metre of it takes, all the way there.
+fn between(at: vec3f) -> f32 {
+  if (f.amount <= 0.0) { return 0.0; }
+  let way = vec3f(at.x * u.along.x + at.z * u.along.y, at.y, at.z * u.along.x - at.x * u.along.y) * 0.1;
+  let long = length(way);
+  var deep = 0.0;
+  var last = 0.0;
+  for (var i = 1; i <= 12; i++) {
+    // (Shorter and shorter steps towards the light, which stands at the bank's top or in it.)
+    let back = 1.0 - f32(i) / 12.0;
+    let t = 1.0 - back * back;
+    let q = f.eye + way * ((t + last) * 0.5);
+    deep += bankRough(q) * bankNear(long * t) * (t - last);
+    last = t;
+  }
+  return deep * long * BANK_THICK;
+}
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) col: vec3f }
 const NEAR = 1.0;
 // The narrowest a glow is drawn, as a share of half the picture's height.
@@ -39,11 +61,13 @@ const LEAST = 0.017;
   let at = u.foot + light.xyz;
   let away = max(length(at), 1.0);
   let d = dot(at, u.forward);
-  let wide = light.w * (1.0 + 1.6 * u.haze);
+  // In the bank a lamp is a wide soft ball of light, and then nothing.
+  let deep = between(at);
+  let wide = light.w * (1.0 + 1.6 * u.haze + 1.3 * (1.0 - exp(-deep)));
   let own = wide / (away * u.tanHalf);
   let half = max(own, LEAST);
   // Where it is drawn wider than it is, there is that much less of it; and the air takes its share.
-  let dim = pow(min(own / half, 1.0), 0.4) * exp(-away * (0.000008 + 0.00016 * u.haze)) * smoothstep(12.0, 50.0, away);
+  let dim = pow(min(own / half, 1.0), 0.4) * exp(-away * (0.000008 + 0.00016 * u.haze)) * smoothstep(12.0, 50.0, away) * exp(-0.6 * deep);
   let beat = mix(1.0, 0.35 + 1.3 * pow(0.5 + 0.5 * sin(u.time * 2.1), 3.0), col.a);
   var out: Out;
   // A little nearer than the lamp stands: what holds it does not cut its glow, and what stands well before it does.
@@ -70,7 +94,7 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
 export interface SpanGlow {
   /** Sends this frame's view; true when there is something to draw. `dark` is 0 by day, 1 by night; `haze` 0 to 1. */
-  prepare(to: Target, view: View, span: Span | null, dark: number, haze: number, timeS: number, temporal?: OverlayTemporal): boolean
+  prepare(to: Target, view: View, span: Span | null, dark: number, haze: number, timeS: number, temporal?: OverlayTemporal, bank?: SpanFog['field'] | null): boolean
   /** Records the prepared glow into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   destroy(): void
@@ -78,7 +102,10 @@ export interface SpanGlow {
 
 export async function spanGlow(device: GPUDevice, format: GPUTextureFormat): Promise<SpanGlow> {
   const module = await shader(device, 'span-glow', SPAN_GLOW_CODE)
-  const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const bgl = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }, { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: {} },
+    { binding: 2, visibility: GPUShaderStage.VERTEX, texture: { viewDimension: '3d' } }, { binding: 3, visibility: GPUShaderStage.VERTEX, sampler: {} },
+  ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
   const vertex: GPUVertexState = {
     module, entryPoint: 'vs',
@@ -92,13 +119,19 @@ export async function spanGlow(device: GPUDevice, format: GPUTextureFormat): Pro
     createRenderPipelineAsync(device, { label: 'span-glow', layout, vertex, fragment: { module, entryPoint: 'fs', targets: [colour] }, primitive, depthStencil }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, { label: 'span-glow-vel', layout, vertex, fragment: { module, entryPoint: 'fs_vel', targets: [colour, { format: VELOCITY_FORMAT, writeMask: 0 }] }, primitive, depthStencil }, { warmPhase: 'first5m' }),
   ])
-  const uniforms = device.createBuffer({ label: 'span-glow-u', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const bind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
-  const f = new Float32Array(20)
+  const uniforms = device.createBuffer({ label: 'span-glow-u', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  // What it is bound with where there is no bank: one of nothing.
+  const noneBank = device.createBuffer({ label: 'span-glow-no-bank', size: BANK_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const noneNoise = device.createTexture({ label: 'span-glow-no-noise', size: [1, 1, 1], dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const none: SpanFog['field'] = { bank: noneBank, noise: noneNoise.createView(), wrapped: device.createSampler() }
+  const boundTo = (field: SpanFog['field']) => device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: field.bank } }, { binding: 2, resource: field.noise }, { binding: 3, resource: field.wrapped }] })
+  let through = none, bind = boundTo(none)
+  const f = new Float32Array(24)
   let of: Span | null = null, lights: GPUBuffer | null = null, count = 0, writeVel = false
   return {
-    prepare(to, view, span, dark, haze, timeS, temporal) {
+    prepare(to, view, span, dark, haze, timeS, temporal, bank) {
       if (!span?.lights || dark <= 0.02) return false
+      if (through !== (bank ?? none)) { through = bank ?? none; bind = boundTo(through) }
       if (of !== span) {
         const points = glowPoints(span)
         lights?.destroy()
@@ -114,6 +147,7 @@ export async function spanGlow(device: GPUDevice, format: GPUTextureFormat): Pro
       for (let i = 0; i < 3; i++) f[12 + i] = span.at[i] - view.eye[i]
       f[15] = Math.min(1, dark * 1.25)
       f[16] = temporal?.ndcJitter[0] ?? 0; f[17] = temporal?.ndcJitter[1] ?? 0; f[18] = Math.max(0, Math.min(1, haze)); f[19] = 0
+      f[20] = span.along[0]; f[21] = span.along[1]
       device.queue.writeBuffer(uniforms, 0, f)
       return true
     },
@@ -126,6 +160,8 @@ export async function spanGlow(device: GPUDevice, format: GPUTextureFormat): Pro
     },
     destroy() {
       uniforms.destroy()
+      noneBank.destroy()
+      noneNoise.destroy()
       lights?.destroy()
       lights = null
     },
