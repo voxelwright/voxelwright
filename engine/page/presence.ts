@@ -84,7 +84,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by); continue }
       // Where they were a little ago on the world's clock, between two of the places told, however unevenly those came.
       const { track, person } = o
-      track.draw(clock * 1000, dt)
+      track.draw(clock * 1000, dt, o.who.riding === undefined ? undefined : far.carrier?.(o.who.riding))
       // How it walks goes by how fast they went from place to place, not by how the drawing gets there; how far it has stepped, by the ground it was drawn over.
       const pace = track.speed
       o.pace += (pace - o.pace) * Math.min(1, dt * 6)

@@ -197,7 +197,7 @@ test('someone put somewhere else is there in one frame', (t) => {
 })
 
 test('someone in a car is drawn where the car is, and beside it when they get out', (t) => {
-  // The car is drawn where the last word of it puts it (physics-bridge.ts), told over the same line: at 20 m/s, turning.
+  // A car without times is drawn where the last word of it puts it (physics-bridge.ts; with them: timed-cars.mjs), told over the same line: at 20 m/s, turning.
   const speed = 200, turn = 0.3, r = speed / turn, out = 9000
   const car = (ms) => [r * Math.sin(turn * ms / 1000), 0, r * (1 - Math.cos(turn * ms / 1000))]
   const beside = car(out).map((v, k) => v + (k === 0 ? 15 : 0))
