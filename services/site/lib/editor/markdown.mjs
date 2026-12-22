@@ -2,10 +2,11 @@
 // Zero node: or npm imports so the same module runs in Cloudflare Workers, Node, and tests.
 
 import { modelNoteHtml } from "../model-note.mjs";
+import { rambleHtml } from "../ramble.mjs";
 
 const ALLOWED_FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
 export const RESERVED_SLUGS = new Set(["drafts", "edit", "api", "tags", "og", "vendor", "fonts", "landing", "lost", "support", "front"]);
-const EMBED_NAMES = ["engine-scene", "model-compare", "model-note", "ai-session"];
+const EMBED_NAMES = ["engine-scene", "model-compare", "model-note", "ramble", "ai-session"];
 const EMBED_OPEN = new RegExp(`^<(${EMBED_NAMES.join("|")})(?=[\\s>/]|$)`);
 const SCRIPT_LINE = /^<script\b[^>]*>[\s\S]*?<\/script>\s*$/i;
 const MAX_MARKDOWN_BYTES = 256 * 1024;
@@ -331,20 +332,35 @@ function parseScriptModuleSrc(line) {
   return m ? m[1] : null;
 }
 
-/**
- * A `<model-note>` as the reader will see it: a quote in its maker's colours. It is changed in the Markdown view,
- * and saved from `data-raw` as it was written. Null when the tag is unfinished, so that its source shows instead.
- */
-function renderModelNote(raw, assetBase) {
-  const parts = /^<model-note\b([^>]*)>([\s\S]*)<\/model-note>\s*$/.exec(raw.trim());
-  if (!parts) return null;
-  const attrs = Object.fromEntries(Array.from(parts[1].matchAll(/([a-z]+)="([^"]*)"/g), (m) => [m[1], m[2]]));
-  if (!attrs.model || !attrs.maker || !parts[2].trim()) return null;
-  // The words inside are shown, not edited: drop what makes a block editable.
-  const body = renderEditorBody(parts[2], { assetBase }).html
+/** Paragraphs, headings and lists, which quotes and rambles hold and the editor can change in place. */
+const isFlow = (html) => !/<(?!\/?(?:p|h2|h3|ul|ol|li|strong|em|code|a|br)\b)/.test(html);
+
+/** Markdown inside a quote or a ramble as HTML, with none of it a block of its own. */
+function renderInside(markdown, assetBase) {
+  return renderEditorBody(markdown, { assetBase }).html
     .replace(/<div class="ed-prose"[^>]*>([\s\S]*?)<\/div>/g, "$1")
-    .replace(/ (?:data-(?:block|edit|raw)|contenteditable)="[^"]*"/g, "");
-  return modelNoteHtml(attrs, body, { attributes: `data-block="raw" data-raw="${escapeHtml(raw)}" contenteditable="false"` });
+    .replace(/ (?:class="ed-list"|(?:data-(?:block|edit|raw)|contenteditable)="[^"]*")/g, "");
+}
+
+/**
+ * A `<model-note>` or `<ramble>` as the reader will see it. Its words are changed in place, unless it holds more than
+ * text (code, a picture): then only in the Markdown view. Until it is changed it is saved from `data-raw`, as it was
+ * written. Null when the tag is unfinished, so that its source shows instead.
+ */
+function renderNote(name, raw, assetBase) {
+  const parts = new RegExp(`^<${name}\\b([^>]*)>([\\s\\S]*)</${name}>\\s*$`).exec(raw.trim());
+  if (!parts || !parts[2].trim()) return null;
+  const { model, maker } = Object.fromEntries(Array.from(parts[1].matchAll(/([a-z]+)="([^"]*)"/g), (m) => [m[1], m[2]]));
+  if (name === "model-note" && (!model || !maker)) return null;
+  const body = renderInside(parts[2], assetBase);
+  const flow = isFlow(body);
+  const kind = flow ? (name === "ramble" ? "ramble" : "note") : "raw";
+  const who = name === "ramble" ? "" : ` data-model="${escapeHtml(model)}" data-by="${escapeHtml(maker)}"`;
+  const options = {
+    attributes: `data-block="${kind}"${who} data-raw="${escapeHtml(raw)}" contenteditable="false"`,
+    bodyAttributes: flow ? `data-edit="rich"` : "",
+  };
+  return name === "ramble" ? rambleHtml(body, options) : modelNoteHtml({ model, maker }, body, options);
 }
 
 /**
@@ -399,13 +415,13 @@ export function renderEditorBody(body, { assetBase = "./" } = {}) {
       continue;
     }
 
-    // 3. Site custom embeds (<ai-session>, <model-note>, <engine-scene>, <model-compare>)
+    // 3. Site custom embeds (<ai-session>, <model-note>, <ramble>, <engine-scene>, <model-compare>)
     const embedMatch = EMBED_OPEN.exec(trimmed);
     if (embedMatch) {
       const name = embedMatch[1];
       const closing = `</${name}>`;
       const embedLines = [line];
-      const bodiless = name !== "model-note";
+      const bodiless = name !== "model-note" && name !== "ramble";
       // Read multi-line opening tags until the closing '>' appears.
       while (!embedLines.join("\n").includes(">") && i + 1 < lines.length) {
         i++;
@@ -423,7 +439,7 @@ export function renderEditorBody(body, { assetBase = "./" } = {}) {
       }
       i++;
       const raw = embedLines.join("\n");
-      const note = name === "model-note" && renderModelNote(raw, assetBase);
+      const note = !bodiless && renderNote(name, raw, assetBase);
       if (note) {
         blocks.push({ type: "raw", html: note });
         continue;
@@ -489,18 +505,17 @@ export function renderEditorBody(body, { assetBase = "./" } = {}) {
     // 7. Blockquote
     if (/^>\s?/.test(trimmed)) {
       const qLines = [];
+      const start = i;
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
         qLines.push(lines[i].trim().replace(/^>\s?/, ""));
         i++;
       }
-      const paras = qLines
-        .join("\n")
-        .split(/\n{2,}/)
-        .map((p) => `<p>${renderInlineMarkdown(p.replace(/\n/g, " "), assetBase)}</p>`)
-        .join("");
+      const quoted = renderInside(qLines.join("\n"), assetBase);
       blocks.push({
         type: "quote",
-        html: `<blockquote class="ed-quote" data-block="quote" data-edit="rich">${paras}</blockquote>`,
+        html: isFlow(quoted)
+          ? `<blockquote class="ed-quote" data-block="quote" data-edit="rich">${quoted}</blockquote>`
+          : `<blockquote class="ed-quote" data-block="raw" data-raw="${escapeHtml(lines.slice(start, i).join("\n"))}" contenteditable="false">${quoted}</blockquote>`,
       });
       continue;
     }

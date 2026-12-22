@@ -17,6 +17,12 @@ pub struct Config {
     #[arg(long, default_value = "127.0.0.1:8790")]
     pub listen: SocketAddr,
 
+    /// Take servers here and nowhere else: GET /host answers on this address and is 404 on
+    /// --listen, so who may list a server is who can reach this one. A caller here is its
+    /// socket's peer, whatever --behind-proxy says.
+    #[arg(long, value_name = "ADDRESS")]
+    pub hosts_listen: Option<SocketAddr>,
+
     /// Take the caller's address from this header (for example x-forwarded-for or
     /// cf-connecting-ip), rightmost value of its last instance. Without it the header
     /// is ignored and the socket's peer is the caller.

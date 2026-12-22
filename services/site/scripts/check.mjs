@@ -9,6 +9,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { build, ContentError } from "../generator/build.mjs";
 import { personalHomeOn } from "../generator/front.mjs";
 import { loadPosts } from "../generator/posts.mjs";
+import { pictureSize } from "../lib/picture.mjs";
 import { markdownTwin, postPath, sitePath, blogPath, isMounted, HOME, LITE, frontTwin } from "../lib/paths.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -110,7 +111,7 @@ function checkOutput(label, out, { posts, site }) {
     // may mention a tag; only bare tags count as raw embeds.
     const prose = text.replace(/^((?:> ?)*)(```|~~~)[\s\S]*?^\1\2/gm, "").replace(/`[^`\n]*`/g, "");
     for (const m of prose.matchAll(/\]\(([^)\s]+)\)/g)) checkLink(from, m[1]);
-    if (/<(engine-scene|model-compare|model-note|ai-session)\b/.test(prose)) fail(label, `${from}: raw embed tag in Markdown output`);
+    if (/<(engine-scene|model-compare|model-note|ramble|ai-session)\b/.test(prose)) fail(label, `${from}: raw embed tag in Markdown output`);
   }
 
   // llms.txt lists every post.
@@ -191,8 +192,8 @@ export function shareProblems(route, html, site, out) {
     problems.push(`${route}: its share card ${card} does not exist. Run \`npm run cards\` (with PLAYWRIGHT=<path to playwright>) and commit static/og/.`);
     return problems;
   }
-  const png = fs.readFileSync(file);
-  const size = png.length > 24 ? `${png.readUInt32BE(16)}×${png.readUInt32BE(20)}` : "not a PNG";
+  const real = pictureSize(fs.readFileSync(file));
+  const size = real ? `${real.width}×${real.height}` : "not a PNG or JPEG";
   const stated = `${meta.get("og:image:width")}×${meta.get("og:image:height")}`;
   if (size !== stated) problems.push(`${route}: ${card} is ${size}, but the page says ${stated}. Run \`npm run cards\`.`);
   return problems;

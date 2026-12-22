@@ -32,6 +32,7 @@ npm run edit            # Node dev server + local WYSIWYG drafts editor at /blog
 npm run build           # the production build into dist/, drafts left out
 npm test                # the unit tests in test/
 npm run check           # builds production and a drafts-included copy, checks both, runs the tests
+npm run check-editor    # the drafts editor's quote, agent quote and ramble buttons in a browser, on a post of its own
 npm run check-home      # the front page at / in a browser: links, no-script, reduced motion, focus, 390 px
 npm run check-legends   # every page in every finish: words too faint for the pixels under them, and code under its Copy key
 npm run session -- find "words from the first prompt"   # also import, review and cut (below)
@@ -73,14 +74,19 @@ With `base: "/"` the site owns its whole origin instead. Then `/` is the standal
 
 A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts never appear in the public static build; edit them locally at `http://localhost:4321/blog/drafts/` (`npm --prefix services/site run edit`) or live at `https://zahynailo.dev/blog/drafts/` behind Cloudflare Zero Trust Access, then click **Post** to flip `draft: false` and deploy `zahynailo.dev`.
 
-Posts may use four custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
+A link to a post shows a picture on X, LinkedIn, iMessage, Slack and Discord. If the post opens with a picture of its own (a PNG or JPEG alone in the first block, wider than tall, at least 600 pixels wide), it is that one, and nothing has to be painted. X cuts it to about 1.91:1, so keep words off the top and bottom edges. Any other published post needs a card from `npm --prefix services/site run cards`.
+
+Posts may use five custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
 
 | Element | Required | Renders as |
 | --- | --- | --- |
 | `engine-scene` | `src`, and `alt` or `poster` | The poster or the alt text with a caption. The twin links the scene data. |
 | `model-compare` | `before`, `after`, and `alt` or `poster` | The same, linking both models. |
-| `model-note` | `model`, `maker`, a body | A quote headed by the model's name, marked "Not the author's words", under the logo and in the colour of its maker (OpenAI's own, Gemini's for Google and Claude's for Anthropic; any other is grey). A long one is open, and its heading folds it; one of a line or two (320 characters) has a small heading and no fold. The drafts editor shows the same quote; its words are changed in the Markdown view. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `model-note` | `model`, `maker`, a body | A quote headed by the model's name, marked "Not the author's words", under the logo and in the colour of its maker (OpenAI's own, Gemini's for Google and Claude's for Anthropic; any other is grey). A long one is open, and its heading folds it; one of a line or two (320 characters) has a small heading and no fold. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `ramble` | a body | The author off track, for the curious: an aside between "Pasha's ramble starts" and "Ramble ends", joined by a dashed line. It is open, and its first label folds it. The twin makes it a quote headed `**Pasha's ramble:**`. |
 | `ai-session` | `src`, a file name in the post folder | A session block (below). |
+
+The drafts editor's **Quote**, **Agent quote** and **Ramble** buttons turn the selected paragraphs, or the one with the caret, into a `>` quote, a `model-note` or a `ramble`. Agent quote asks which model. Pressing the button again makes plain paragraphs of it (Agent quote asks first), pressing another changes the kind, and Undo takes back the change until something is typed. Enter on an empty last line goes on after the block. Its words are changed in place; one that holds code, a picture or a table only in the Markdown view. A `model-note` or `ramble` nobody changed is saved exactly as it was written, and an empty one is not saved.
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.
 
@@ -150,7 +156,7 @@ The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE
 
 The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
 
-It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
+It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and its sign painter draws the park sign on the share cards, over a photograph of the game's city at night (`services/site/scripts/cards/city.webp`).
 
 It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/scripts/landing/README.md).
 

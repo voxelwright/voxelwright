@@ -1,0 +1,31 @@
+[Unit]
+Description=Voxelwright: put the server version voxels.world is on in place
+After=network-online.target voxelwright-walls.service
+Wants=network-online.target
+Requires=voxelwright-walls.service
+
+[Service]
+Type=oneshot
+# A user of its own, who owns the folder of versions and nothing else: it can start, stop and signal nothing. The Node
+# and the script are the operator's (install.sh), never ones it has fetched.
+User=vwupdate
+Group=vwupdate
+ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs
+StateDirectory=voxelwright-update
+ReadWritePaths=/opt/voxelwright-play/servers
+TimeoutStartSec=15min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# (No RestrictSUIDSGID here: it takes openat2() away, and Ubuntu 26.04's tar unpacks nothing without it.)
+CapabilityBoundingSet=
+CPUQuota=100%
+MemoryMax=512M
+TasksMax=64

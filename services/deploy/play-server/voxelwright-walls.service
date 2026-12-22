@@ -1,0 +1,14 @@
+[Unit]
+Description=Voxelwright: which programs of this machine may talk to which
+After=nftables.service ufw.service
+Before=voxelwright-master.service voxelwright-play.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/voxelwright-play/walls.nft
+ExecReload=/usr/sbin/nft -f /etc/voxelwright-play/walls.nft
+ExecStop=/usr/sbin/nft delete table inet voxelwright
+
+[Install]
+WantedBy=multi-user.target

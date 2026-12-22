@@ -21,7 +21,7 @@ The server's WebRTC library (node-datachannel 0.33.7's prebuilt build) carries O
 
 ## Get the archives
 
-Nothing is published yet. From a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
+The Linux servers of the last deploys of voxels.world are on [one release](https://github.com/voxelwright/voxelwright/releases/tag/servers), each named by its commit, with its SHA-256 sum in the small JSON file beside it. The rest you build: from a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
 
 Check an archive against its sum before you unpack it:
 
@@ -76,9 +76,9 @@ listed with the master as lobby h6wkz2xfky3e; its phrase is foggy-pelican-trolle
 lobby h6wkz2xfky3e, code 03570hdxpbevgdrhvws7, phrase foggy-pelican-trolley: a page joins with ?lobbies=1&master=http%3A%2F%2F127.0.0.1%3A8790&lobby=h6wkz2xfky3e
 ```
 
-When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go. Press Ctrl-C to stop it. Everything done to the world is kept, so starting it again with the same `--world` brings the world back.
+When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go. Press Ctrl-C to stop it, which tells whoever is in it. Everything done to the world is kept, so starting it again with the same `--world` brings the world back.
 
-**The release.** `--release` is the address of the game's `current.json`, or a folder holding a built release. The server reads the release named there once, at start, and pins it by its SHA-256 digest. It fetches each piece of the city the first time someone needs it, checks it against the release's manifest, and keeps it. A page joins only a server on its own release, so when the game moves to a new release, restart the server to follow it. Without `--release`, the world is the generated town, which the game's page does not join.
+**The release.** `--release` is the address of the game's `current.json`, or a folder holding a built release. The server reads the release named there once, at start, and pins it by its SHA-256 digest. It fetches each piece of the city the first time someone needs it, checks it against the release's manifest, and keeps it. A page joins only a server on its own release, so when the game moves to a new release, restart the server to follow it. A restart also lets go of the pieces of an older release. Without `--release`, the world is the generated town, which the game's page does not join.
 
 **What it keeps.** Everything lives beside the world's file and is named after it:
 
@@ -96,6 +96,8 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 `--password-file` makes a password every player must give. Someone who has given it is let in again without it, from the same browser, until the password changes or an admin kicks them. `--private` keeps the server off the master's list, so people join it by its phrase or its code.
 
 **Its phrase.** The master gives the server three words that find it. They stay the same while the server keeps its `world.log.door.json` and the master keeps its `--phrase-key-file`.
+
+**Changing its version.** Put the new version in place, then send the running server a signal, and whatever starts it again (systemd's `Restart=always`) starts the new one. `SIGHUP` ends it once nobody is playing. `SIGUSR2` tells the players and ends it after `--leave-wait` seconds, or as soon as they have left. However it is told to stop, it puts what the world holds into its files first.
 
 ### Every flag
 
@@ -127,6 +129,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--reports <file>` | `world.log.reports.jsonl` | Where pages' reports are kept |
 | `--arrive=x,y,z,yaw` | the city's meeting place | Where people arrive, in cells and radians. Give a value that starts with `-` with `=`. |
 | `--tiles-most <n>` | 16 | Tiles the world holds beyond its players' own ground |
+| `--leave-wait <s>` | 300 | How long players have, after `SIGUSR2`, before the server ends |
 | `--ground-wait <ms>` | 3000 | How long a request waits for its ground before it is refused |
 
 A flag the server does not know stops it. That includes the world server's [anchor-zone](/engine#anchor-zones) flags: a dedicated server heals nothing yet.
@@ -157,10 +160,10 @@ The server archive holds:
 
 - `bin/voxelwright-server`, a short script that runs `engine/server.mjs` with the Node in this folder. A symbolic link to it from a folder on your `PATH` works.
 - `node/`, Node.js 24.22.3 exactly as nodejs.org builds it, with its licence.
-- `engine/`, the 402 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
+- `engine/`, the 405 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
 - `engine/node_modules/`, its three dependencies and what they need: node-datachannel (WebRTC, with the prebuilt library for this platform) and quickjs, which runs a world's rules in a box.
 - `THIRD-PARTY.md` and `licenses/`, the licences of everything above, including the libraries inside node-datachannel's prebuilt library: libdatachannel, libjuice, usrsctp, libsrtp, plog and OpenSSL.
 
-The project's own always-on server, with its page, proxy routes and systemd units, is [services/deploy/play-server](https://github.com/voxelwright/voxelwright/tree/main/services/deploy/play-server).
+The project's own always-on server and master, with their proxy routes, systemd units and updater, is [services/deploy/play-server](https://github.com/voxelwright/voxelwright/tree/main/services/deploy/play-server).
 
 How strangers share a world, and what a server lets them do, is in the guide: https://github.com/voxelwright/voxelwright/blob/main/guide/multiplayer.md

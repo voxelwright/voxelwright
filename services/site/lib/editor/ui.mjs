@@ -1,6 +1,8 @@
 // Shared HTML, CSS, and client scripts for the owner-only Blog Drafts dashboard
 // (`/blog/drafts/`) and WYSIWYG Editor (`/blog/edit/<slug>/`).
 // Works identically in local dev (direct disk writes) and production (Cloudflare Worker + GitHub).
+import { BRIEF, MAKER_IDS, modelNoteHtml } from "../model-note.mjs";
+import { rambleHtml } from "../ramble.mjs";
 import { countWords, escapeHtml, parseFrontMatter, renderEditorBody } from "./markdown.mjs";
 
 export const EDITOR_CSP = [
@@ -582,6 +584,7 @@ html, body { height: 100dvh; overflow: hidden; }
 @media (hover: hover) and (pointer: fine) {
   .toolbar button:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); }
 }
+.toolbar button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
 .toolbar-sep {
   width: 1px;
   height: 1.25rem;
@@ -618,7 +621,7 @@ article.ed-article {
   max-width: 68rem;
   margin: 0 auto;
 }
-.ed-meta, #ed-title, #ed-deck, .ed-prose, .ed-list, .ed-quote, .ed-code, .ed-raw, .model-note, .ed-article hr {
+.ed-meta, #ed-title, #ed-deck, .ed-prose, .ed-list, .ed-quote, .ed-code, .ed-raw, .model-note, .ramble, .ed-article hr {
   max-width: var(--measure);
   margin-left: auto;
   margin-right: auto;
@@ -713,6 +716,23 @@ article.ed-article {
   color: var(--muted);
 }
 .ed-quote p { margin: 0.5em 0; }
+.ed-quote > :is(ul, ol), .model-note :is(ul, ol), .ramble :is(ul, ol) { padding-left: 1.4rem; }
+.ramble { font: 400 1.1rem/1.65 var(--serif); }
+.ramble :is(.ramble-start, .ramble-end) { font-family: var(--sans); }
+[data-hollow] { --_hint: attr(data-placeholder); }
+[data-hollow] > :first-child { position: relative; }
+[data-hollow] > :first-child::before { content: var(--_hint); position: absolute; color: var(--muted); opacity: 0.75; pointer-events: none; }
+.preview-mode :is([data-block]:has(> * > [data-hollow]), [data-block][data-hollow]) { display: none; }
+#agent-dialog form { display: grid; gap: 0.75rem; }
+#agent-dialog label { display: grid; gap: 0.25rem; font-size: 0.8125rem; color: var(--muted); }
+#agent-dialog input { min-width: 0; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--bg); color: var(--ink); font: inherit; font-size: 1rem; }
+.agent-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+#agent-list { display: grid; gap: 0.4rem; margin-bottom: 1.1rem; }
+#agent-list button { display: flex; align-items: center; gap: 0.65rem; padding: 0.45rem 0.6rem; text-align: left; }
+#agent-list button[aria-pressed="true"] { border-color: var(--accent); }
+#agent-list .model-note-mark { inline-size: 28px; block-size: 28px; padding: 6px; border-radius: 8px; }
+.model-name { --_mark: var(--muted); }
+#agent-list small { margin-left: auto; color: var(--muted); }
 .ed-code {
   margin: 1.5rem auto;
   border-radius: 0.6rem;
@@ -921,6 +941,7 @@ export function renderEditorPage({
 <meta name="robots" content="noindex, nofollow">
 <title>${escapeHtml(data.title || slug)} · Editor</title>
 <link rel="stylesheet" href="/blog/model-note.css">
+<link rel="stylesheet" href="/blog/ramble.css">
 <style>${EDITOR_CSS}</style>
 </head>
 <body>
@@ -951,6 +972,10 @@ export function renderEditorPage({
     <button type="button" data-cmd="h2" title="Toggle H2 heading">H2</button>
     <button type="button" data-cmd="h3" title="Toggle H3 heading">H3</button>
     <button type="button" data-cmd="removeFormat" title="Clear formatting">Clear</button>
+    <span class="toolbar-sep" aria-hidden="true"></span>
+    <button type="button" data-cmd="quote" aria-pressed="false" title="Quote a person: the selected paragraphs, or the one you are in">Quote</button>
+    <button type="button" data-cmd="note" aria-pressed="false" title="Quote a model, under its maker's logo">Agent quote</button>
+    <button type="button" data-cmd="ramble" aria-pressed="false" title="Go off track: an aside the reader can fold away">Ramble</button>
     <span class="toolbar-hint">Enter for a new paragraph · ${mode === "local" ? "Autosaves to index.md" : "Cmd/Ctrl+S saves to GitHub"}</span>
   </section>
 
@@ -1022,10 +1047,41 @@ export function renderEditorPage({
   </div>
 </dialog>
 
+<dialog id="agent-dialog" aria-labelledby="agent-title">
+  <h3 id="agent-title">Who is speaking?</h3>
+  <div id="agent-list"></div>
+  <form id="agent-form">
+    <div class="agent-fields">
+      <label>Another model <input id="agent-model" required autocomplete="off" placeholder="Name and version"></label>
+      <label>Made by <input id="agent-maker" required autocomplete="off" list="agent-makers" placeholder="Company"></label>
+      <datalist id="agent-makers"><option value="OpenAI"><option value="Google"><option value="Anthropic"></datalist>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="spacer" id="agent-plain" hidden>Back to plain text</button>
+      <button type="button" id="agent-cancel">Cancel</button>
+      <button type="submit">Use this model</button>
+    </div>
+  </form>
+</dialog>
+
+${blockTemplates()}
 <script type="application/json" id="editor-boot">${safeJsonScript(boot)}</script>
 <script type="module" src="/blog/edit/client.js"></script>
 </body>
 </html>`;
+}
+
+/** The quotes and the ramble the toolbar puts in, empty: the same markup the post's page has. */
+function blockTemplates() {
+  const bodyAttributes = `data-edit="rich"`;
+  const notes = [...MAKER_IDS, "other"].flatMap((id) =>
+    [true, false].map((brief) => {
+      const html = modelNoteHtml({ model: "", maker: id }, "", { attributes: `data-block="note" contenteditable="false"`, bodyAttributes, brief });
+      return `<template id="tpl-${id}-${brief ? "brief" : "long"}">${html}</template>`;
+    }),
+  );
+  const ramble = rambleHtml("", { attributes: `data-block="ramble" contenteditable="false"`, bodyAttributes });
+  return [...notes, `<template id="tpl-ramble">${ramble}</template>`].join("\n");
 }
 
 export const EDITOR_CLIENT_JS = `
@@ -1141,40 +1197,52 @@ function serializeBlock(el) {
     rows.splice(1, 0, sep);
     return rows.join("\\n");
   }
-  if (kind === "ul" || kind === "ol") {
-    const items = Array.from(el.querySelectorAll(":scope > li"))
-      .map((li) => inlineMd(li).replace(/\\n+/g, " ").trim())
-      .filter(Boolean);
-    return items.map((t, i) => (kind === "ol" ? (i + 1) + ". " : "- ") + t).join("\\n");
-  }
+  if (kind === "ul" || kind === "ol") return listMd(el);
   if (kind === "quote") {
-    const paras = Array.from(el.children).map((c) => inlineMd(c).trim()).filter(Boolean);
-    const lines = paras.length ? paras : [inlineMd(el).trim()].filter(Boolean);
-    return lines.map((p) => "> " + p).join("\\n>\\n");
+    const text = flowMd(el);
+    return text && text.split("\\n").map((line) => (line.trim() ? "> " + line : ">")).join("\\n");
   }
-  if (kind === "prose") {
-    const out = [];
-    let inlineBuf = "";
-    const flush = () => {
-      if (inlineBuf.trim()) out.push(inlineBuf.trim());
-      inlineBuf = "";
-    };
-    for (const node of el.childNodes) {
-      if (node.nodeType !== 1 || !node.matches("p,h2,h3,div")) {
-        inlineBuf += inlineMd(node);
-        continue;
-      }
-      flush();
-      const text = inlineMd(node).trim();
-      if (!text) continue;
-      if (node.matches("h2")) out.push("## " + text);
-      else if (node.matches("h3")) out.push("### " + text);
-      else out.push(text);
+  if (kind === "note" || kind === "ramble") {
+    // one that was not changed is saved as it was written; an empty one is not saved
+    if (el.dataset.raw !== undefined) return el.dataset.raw;
+    const text = flowMd(bodyOf(el));
+    if (!text) return "";
+    if (kind === "ramble") return "<ramble>\\n" + text + "\\n</ramble>";
+    return '<model-note model="' + el.dataset.model + '" maker="' + el.dataset.by + '">\\n' + text + "\\n</model-note>";
+  }
+  if (kind === "prose") return flowMd(el);
+  return "";
+}
+
+function listMd(el) {
+  const items = Array.from(el.querySelectorAll(":scope > li"))
+    .map((li) => inlineMd(li).replace(/\\n+/g, " ").trim())
+    .filter(Boolean);
+  return items.map((t, i) => (el.matches("ol") ? (i + 1) + ". " : "- ") + t).join("\\n");
+}
+
+/** Paragraphs, headings and lists as Markdown. */
+function flowMd(el) {
+  const out = [];
+  let inlineBuf = "";
+  const flush = () => {
+    if (inlineBuf.trim()) out.push(inlineBuf.trim());
+    inlineBuf = "";
+  };
+  for (const node of el.childNodes) {
+    if (node.nodeType !== 1 || !node.matches("p,h2,h3,div,ul,ol")) {
+      inlineBuf += inlineMd(node);
+      continue;
     }
     flush();
-    return out.join("\\n\\n");
+    const text = node.matches("ul,ol") ? listMd(node) : inlineMd(node).trim();
+    if (!text) continue;
+    if (node.matches("h2")) out.push("## " + text);
+    else if (node.matches("h3")) out.push("### " + text);
+    else out.push(text);
   }
-  return "";
+  flush();
+  return out.join("\\n\\n");
 }
 
 function serializeMarkdown(overrideDraft) {
@@ -1271,6 +1339,292 @@ function markEmpty(section, kind) {
   }
 }
 
+// ---- Quotes, agents' quotes and rambles ----
+
+const KINDS = ["quote", "note", "ramble"];
+const PLACEHOLDERS = { quote: "Their words", note: "The model’s words", ramble: "Go off track here" };
+const MAKER_IDS = ${JSON.stringify(MAKER_IDS)};
+const agentDialog = $("#agent-dialog");
+let undoBlocks = [];
+let redoBlocks = [];
+let agentTarget = null;
+let swapping = false;
+
+/** The element that holds a block's words. */
+function bodyOf(block) {
+  return block.matches(".model-note,.ramble") ? block.querySelector(".model-note-body,.ramble-body") : block;
+}
+
+function currentBlock() {
+  const node = getSelection()?.focusNode;
+  return (node?.nodeType === 1 ? node : node?.parentElement)?.closest("#story > [data-block]");
+}
+
+function markHollow(block) {
+  if (!block || !KINDS.includes(block.dataset.block)) return;
+  const body = bodyOf(block);
+  body.dataset.placeholder = PLACEHOLDERS[block.dataset.block];
+  body.toggleAttribute("data-hollow", !body.textContent.trim() && body.children.length < 2);
+}
+
+function showCurrentKind() {
+  const kind = currentBlock()?.dataset.block;
+  for (const name of KINDS) toolbar.querySelector('[data-cmd="' + name + '"]').setAttribute("aria-pressed", String(kind === name));
+}
+
+/** A copy of paragraphs, headings and lists without the editor's marks on them. */
+function plainCopies(nodes) {
+  return nodes.map((node) => {
+    let copy = node.cloneNode(true);
+    if (node.nodeType !== 1 || !node.matches("p,h2,h3,div,ul,ol")) {
+      const p = document.createElement("p");
+      p.append(copy);
+      copy = p;
+    }
+    for (const name of ["class", "contenteditable", "data-block", "data-edit"]) copy.removeAttribute(name);
+    return copy;
+  });
+}
+
+function wordsOf(block) {
+  if (block.matches("ul,ol")) return [block];
+  return Array.from(bodyOf(block).childNodes).filter((n) => n.nodeType === 1 || n.data?.trim());
+}
+
+/** Paragraphs and headings as sections of the story, and lists as its lists. */
+function storyBlocks(nodes) {
+  const out = [];
+  for (const node of nodes) {
+    let block = out.at(-1);
+    if (node.matches("ul,ol")) {
+      block = node;
+      block.className = "ed-list";
+      block.dataset.block = node.tagName.toLowerCase();
+      out.push(block);
+    } else {
+      if (!block?.matches(".ed-prose")) {
+        block = document.createElement("div");
+        block.className = "ed-prose";
+        block.dataset.block = "prose";
+        out.push(block);
+      }
+      block.append(node);
+    }
+    block.dataset.edit = "rich";
+    block.contentEditable = "true";
+  }
+  return out;
+}
+
+function fromTemplate(id) {
+  return $("#tpl-" + id).content.firstElementChild.cloneNode(true);
+}
+
+/** Whether an agent's words get the full heading that folds: the page's own rule (lib/model-note.mjs). */
+function isLong(nodes) {
+  return nodes.some((n) => !n.matches("p,div")) || nodes.map((n) => n.textContent).join("").trim().length > ${BRIEF};
+}
+
+function newBlock(kind, nodes, who) {
+  let block;
+  if (kind === "quote") {
+    block = document.createElement("blockquote");
+    block.className = "ed-quote";
+    block.dataset.block = "quote";
+    block.dataset.edit = "rich";
+  } else if (kind === "ramble") {
+    block = fromTemplate("ramble");
+  } else {
+    const maker = MAKER_IDS.find((id) => new RegExp("\\\\b" + id + "\\\\b", "i").test(who.maker)) || "other";
+    block = fromTemplate(maker + (isLong(nodes) ? "-long" : "-brief"));
+    block.dataset.model = who.model;
+    block.dataset.by = who.maker;
+    block.setAttribute("aria-label", "Note from " + who.model + " (" + who.maker + ")");
+    block.querySelector(".model-note-by strong").textContent = who.model;
+    const line = block.querySelector(".model-note-maker");
+    line.textContent = who.maker + " · " + line.textContent.split(" · ")[1];
+  }
+  const body = bodyOf(block);
+  body.replaceChildren(...nodes);
+  body.contentEditable = "true";
+  markHollow(block);
+  return block;
+}
+
+function swapBlocks(from, to) {
+  // taking out the block with the caret is a focusout, which must not save the story half changed
+  swapping = true;
+  from[0].before(...to);
+  for (const el of from) el.remove();
+  swapping = false;
+}
+
+function putCaret(el, atEnd) {
+  if (!el) return;
+  el.closest("[data-edit]").focus();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(!atEnd);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** The block the caret is in, and which of its paragraphs are selected. Null where a quote cannot go. */
+function findTarget() {
+  const block = currentBlock();
+  if (!block || !["prose", "ul", "ol", ...KINDS].includes(block.dataset.block)) return null;
+  const words = wordsOf(block);
+  if (block.dataset.block !== "prose") return { block, words, chosen: words };
+  const sel = getSelection();
+  const range = sel.getRangeAt(0);
+  // a selection often runs to the very start of the paragraph after it, which has none of it
+  let chosen = sel.isCollapsed ? [] : words.filter((node) => {
+    if (!range.intersectsNode(node)) return false;
+    const part = document.createRange();
+    part.selectNodeContents(node);
+    if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+    return part.toString().trim();
+  });
+  if (!chosen.length) chosen = words.filter((node) => node.contains(sel.focusNode));
+  return { block, words, chosen };
+}
+
+/** Makes the target a quote, an agent's quote or a ramble; with no kind, plain paragraphs again. */
+function setKind({ block, words, chosen }, kind, who) {
+  let from = [block];
+  let to;
+  let caretAt;
+  if (kind) {
+    let nodes = plainCopies(chosen);
+    if (!nodes.length) {
+      nodes = [document.createElement("p")];
+      nodes[0].append(document.createElement("br"));
+    }
+    caretAt = nodes.at(-1);
+    const first = chosen.length ? words.indexOf(chosen[0]) : words.length;
+    const last = chosen.length ? words.indexOf(chosen.at(-1)) : words.length;
+    const wrapped = newBlock(kind, nodes, who);
+    to = [...storyBlocks(plainCopies(words.slice(0, first))), wrapped, ...storyBlocks(plainCopies(words.slice(last + 1)))];
+  } else {
+    // paragraphs on either side join it again, so that text can be selected across them
+    const before = block.previousElementSibling?.matches(".ed-prose") ? block.previousElementSibling : null;
+    const after = block.nextElementSibling?.matches(".ed-prose") ? block.nextElementSibling : null;
+    const nodes = plainCopies(words);
+    caretAt = nodes.at(-1);
+    from = [before, block, after].filter(Boolean);
+    to = storyBlocks([...(before ? plainCopies(wordsOf(before)) : []), ...nodes, ...(after ? plainCopies(wordsOf(after)) : [])]);
+  }
+  if (!to.length) return;
+  swapBlocks(from, to);
+  undoBlocks.push({ from, to });
+  redoBlocks = [];
+  putCaret(caretAt, true);
+  showCurrentKind();
+  onEdit();
+}
+
+function stepBlocks(back) {
+  const step = (back ? undoBlocks : redoBlocks).pop();
+  if (!step) return false;
+  (back ? redoBlocks : undoBlocks).push(step);
+  const [from, to] = back ? [step.to, step.from] : [step.from, step.to];
+  swapBlocks(from, to);
+  putCaret(wordsOf(to.find((b) => KINDS.includes(b.dataset.block)) || to[0]).at(-1), true);
+  showCurrentKind();
+  onEdit();
+  return true;
+}
+
+function forgetBlockSteps() {
+  undoBlocks = [];
+  redoBlocks = [];
+}
+
+/** Gives an agent's quote the heading its length asks for, once the caret has left it. */
+function fitNote(note) {
+  const body = bodyOf(note);
+  if (!note.isConnected || note.dataset.raw !== undefined || agentDialog.open || note.contains(document.activeElement)) return;
+  const nodes = plainCopies(wordsOf(note));
+  if (isLong(nodes) === Boolean(note.querySelector("details"))) return;
+  forgetBlockSteps();
+  note.replaceWith(newBlock("note", nodes, { model: note.dataset.model, maker: note.dataset.by }));
+}
+
+/** Enter on an empty last paragraph goes on after the quote. */
+function leaveBlock(event) {
+  const block = currentBlock();
+  if (!block || !KINDS.includes(block.dataset.block) || event.shiftKey || event.isComposing) return;
+  const body = bodyOf(block);
+  const last = body.lastElementChild;
+  if (body.children.length < 2 || last.textContent.trim() || !last.contains(getSelection().focusNode)) return;
+  event.preventDefault();
+  last.remove();
+  delete block.dataset.raw;
+  forgetBlockSteps();
+  const p = document.createElement("p");
+  p.append(document.createElement("br"));
+  const next = block.nextElementSibling;
+  if (next?.matches(".ed-prose")) next.prepend(p);
+  else block.after(...storyBlocks([p]));
+  putCaret(p, false);
+  onEdit();
+}
+
+function pickKind(kind) {
+  const target = findTarget();
+  if (!target) {
+    setStatus("Click into a paragraph first", "warn");
+    return;
+  }
+  const current = target.block.dataset.block;
+  if (kind !== "note") {
+    setKind(target, current === kind ? null : kind);
+    return;
+  }
+  agentTarget = target;
+  const agents = [["GPT-6.3 Astra", "OpenAI"], ["Gemini 4 Neon", "Google"], ["Claude Opus 5.6", "Anthropic"]];
+  // and whoever else the post quotes already
+  for (const { dataset } of all("#story > .model-note")) {
+    if (dataset.model && !agents.some(([model]) => model === dataset.model)) agents.push([dataset.model, dataset.by]);
+  }
+  $("#agent-list").replaceChildren(...agents.map(([model, maker]) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const look = newBlock("note", [], { model, maker });
+    btn.className = "model-name";
+    btn.dataset.maker = look.dataset.maker;
+    const mark = look.querySelector(".model-note-mark");
+    const name = document.createElement("span");
+    name.textContent = model;
+    const by = document.createElement("small");
+    by.textContent = maker;
+    btn.append(mark, name, by);
+    btn.setAttribute("aria-pressed", String(current === "note" && target.block.dataset.model === model));
+    btn.addEventListener("click", () => useAgent({ model, maker }));
+    return btn;
+  }));
+  $("#agent-form").reset();
+  $("#agent-plain").hidden = current !== "note";
+  agentDialog.showModal();
+}
+
+function useAgent(who) {
+  agentDialog.close();
+  if (agentTarget) setKind(agentTarget, who ? "note" : null, who);
+  agentTarget = null;
+}
+
+$("#agent-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const clean = (s) => s.replace(/["<>&]/g, "").trim();
+  const who = { model: clean($("#agent-model").value), maker: clean($("#agent-maker").value) };
+  if (who.model && who.maker) useAgent(who);
+});
+$("#agent-plain").addEventListener("click", () => useAgent(null));
+$("#agent-cancel").addEventListener("click", () => agentDialog.close());
+
 // ---- Local backup & persistence ----
 
 function writeLocalBackup(text, dirty) {
@@ -1337,6 +1691,7 @@ async function applyMarkdownToEditor(markdownText) {
     tagsEl.value = (data.tags || []).join(", ");
     isDraft = data.draft !== false;
     story.innerHTML = data.html || "";
+    forgetBlockSteps();
     mdDirty = false;
     updateDraftUI();
     updateCounts();
@@ -1408,6 +1763,8 @@ async function saveDraft() {
     mdDirty = false;
     writeLocalBackup(text, false);
     setStatus(boot.mode === "local" ? "Saved to index.md" : "Saved to GitHub", "saved");
+    // what was typed while this was on its way
+    if (serializeMarkdown() !== text) onEdit();
     return true;
   } catch {
     setStatus("Save unconfirmed. Your edits are safe in this browser — retry when ready.", "error");
@@ -1569,6 +1926,11 @@ toolbar.addEventListener("mousedown", (e) => e.preventDefault());
 toolbar.addEventListener("click", (e) => {
   const cmd = e.target.closest("button")?.dataset.cmd;
   if (!cmd) return;
+  if (KINDS.includes(cmd)) {
+    pickKind(cmd);
+    return;
+  }
+  if ((cmd === "undo" || cmd === "redo") && stepBlocks(cmd === "undo")) return;
   if (cmd === "h2" || cmd === "h3") {
     if (activeEdit?.matches?.(".ed-prose")) {
       const cur = currentProseBlock();
@@ -1604,12 +1966,20 @@ article.addEventListener("focusin", (e) => {
   if (e.target.matches("[data-edit]")) activeEdit = e.target;
 });
 article.addEventListener("input", (e) => {
+  forgetBlockSteps();
+  const block = e.target.closest("#story > [data-block]");
+  if (block && KINDS.includes(block.dataset.block)) delete block.dataset.raw;
+  markHollow(block);
   trackCaret(e);
   markEmpty(e.target, e.inputType);
   onEdit();
 });
 article.addEventListener("focusout", (e) => {
+  if (swapping) return;
   markEmpty(e.target);
+  const note = e.target.closest(".model-note[data-block=note]");
+  // not at once: the click that took the caret away must find the page where it was
+  if (note) setTimeout(() => fitNote(note), 300);
   if (boot.mode === "local" && !writing && serializeMarkdown() !== lastSavedText) saveDraft();
 });
 article.addEventListener("paste", (e) => {
@@ -1624,10 +1994,14 @@ article.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("#ed-title,#ed-deck,th,td,.ed-caption,.ed-code-lang")) {
     e.preventDefault();
   }
+  if (e.key === "Enter") leaveBlock(e);
+  const key = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && (key === "z" || key === "y") && stepBlocks(key === "z" && !e.shiftKey)) e.preventDefault();
 });
 dateEl.addEventListener("input", onEdit);
 tagsEl.addEventListener("input", onEdit);
 document.addEventListener("selectionchange", trackCaret);
+document.addEventListener("selectionchange", showCurrentKind);
 
 mdArea.addEventListener("input", () => {
   mdDirty = true;

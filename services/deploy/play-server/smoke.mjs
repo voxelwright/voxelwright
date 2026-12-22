@@ -1,14 +1,20 @@
-// The play server as friends meet it (#2353): two browsers open the one link, type a name, wait for the game to ask for
-// the password, and end up in one world. Every step is a click or a key; the page's state is only read.
+// The shared server as friends meet it (#2353, #2386): two browsers open its link, give a name and the password, and end
+// up in one world. Every step is a click or a key; the page's state is only read.
 //
-//   node services/deploy/play-server/smoke.mjs --bundle dist-play                      # the bundle, run here on ports 6700+
-//   node services/deploy/play-server/smoke.mjs --url https://<host> --password-file f  # the one that is live
+//   # what is about to ship, all of it here on ports 6700+: a page built for this master, the bundle's master and server
+//   WORLD_MASTER=https://localhost:6701 node services/deploy/assemble.mjs --world-only --realm engine/dist-sf
+//   node services/deploy/play-server/smoke.mjs --bundle dist-play --page services/deploy/dist-world
+//   # the one that is live
+//   node services/deploy/play-server/smoke.mjs --url https://voxels.world/<phrase> --master https://<master> --password-file f
 //
-// It fails unless: /play names the server; a wrong password is refused and the right one lets both in; each page gets
-// past its loading screen and sees the other; the master's /host is closed to a stranger; and the password is in no address or request. --shots <dir> keeps pictures.
-import { spawn } from 'node:child_process'
+// It fails unless: the master lists the server, locked, with its phrase; its /host, /bans and the rest are closed to a
+// stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in,
+// one from the link and one from that list; each page gets past its loading screen and sees the other; who comes back is
+// not asked again; and the password is in no address and no request. --shots <dir> keeps pictures.
+import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
+import { createServer as createSecure } from 'node:https'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { arg, chrome, shotBuffer } from '../../../engine/test/kit.mjs'
@@ -22,77 +28,108 @@ for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, (e)
 const shots = arg('shots', '')
 if (shots) mkdirSync(shots, { recursive: true })
 
-/** Runs a bundle here with play.caddy's routes: the public ones, and the listener only this machine has. */
-async function local(bundle) {
-  const home = mkdtempSync(join(tmpdir(), 'voxelwright-play-')), page = join(bundle, 'page')
+/** The page's own headers (assemble.mjs `_headers`): its policy decides whether it may reach the master at all. */
+function pageHeaders(page) {
+  const rules = []
+  for (const raw of existsSync(join(page, '_headers')) ? readFileSync(join(page, '_headers'), 'utf8').split('\n') : []) {
+    if (!raw.trim() || raw.startsWith('#')) continue
+    if (!/^\s/.test(raw)) { rules.push({ of: raw.trim(), set: [] }); continue }
+    const at = raw.indexOf(':')
+    rules.at(-1).set.push([raw.slice(0, at).trim(), raw.slice(at + 1).trim()])
+  }
+  return (path) => Object.fromEntries(rules.filter((r) => (r.of.endsWith('*') ? path.startsWith(r.of.slice(0, -1)) : r.of === path)).flatMap((r) => r.set))
+}
+
+/** Runs a bundle here: the site as Cloudflare serves it, the master behind front.caddy's rules, and the server. */
+async function local(bundle, page) {
+  const home = mkdtempSync(join(tmpdir(), 'voxelwright-play-'))
   stops.push(() => rmSync(home, { recursive: true, force: true }))
-  const run = (cmd, argv, env = {}) => { const p = spawn(cmd, argv, { cwd: home, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] }); stops.push(() => p.kill('SIGKILL')); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => process.stdout.write(`    ${String(d).trimEnd().slice(0, 300)}\n`)); return p }
-  run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--behind-proxy', 'x-real-ip'])
-  const serve = (inside) => createServer((req, res) => {
-    const url = new URL(req.url, 'http://x')
-    if (/^\/(lobbies(\/.*)?|ice)$/.test(url.pathname)) return void req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
-    if (url.pathname === '/' && !url.search) return void res.writeHead(302, { Location: '/play' }).end()
-    const file = resolve(page, `.${url.pathname === '/play' ? '/play.html' : url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)}`)
-    const stored = /^\/(releases|bay)\//.test(url.pathname) && existsSync(`${file}.br`)
-    if (!file.startsWith(page + sep) || !(stored || (existsSync(file) && statSync(file).isFile()))) return void res.writeHead(404).end()
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream', ...(stored ? { 'Content-Encoding': 'br' } : {}) })
-    createReadStream(stored ? `${file}.br` : file).pipe(res)
-  }).on('upgrade', (req, socket) => {
-    if (!inside || req.url !== '/host') return socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
-    request({ port: 6700, path: '/host', headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }).on('upgrade', (r, up) => {
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(r.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`)
-      up.pipe(socket).pipe(up); for (const s of [up, socket]) s.on('error', () => {})
-    }).end()
-  })
-  for (const [port, inside] of [[6701, false], [6702, true]]) { const s = serve(inside); await new Promise((done) => s.listen(port, '127.0.0.1', done)); stops.push(() => s.close()) }
+  const run = (cmd, argv) => { const p = spawn(cmd, argv, { cwd: home, stdio: ['ignore', 'pipe', 'pipe'] }); stops.push(() => p.kill('SIGKILL')); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => process.stdout.write(`    ${String(d).trimEnd().slice(0, 300)}\n`)); return p }
   const secret = (name, text) => { const f = join(home, name); writeFileSync(f, `${text}\n`, { mode: 0o600 }); return f }
+  run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--hosts-listen', '127.0.0.1:6704', '--behind-proxy', 'x-real-ip', '--phrase-key-file', secret('phrase-key', 'a rehearsal has a key of its own, forty characters long')])
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(home, 'key.pem'), '-out', join(home, 'cert.pem')], { stdio: 'ignore' })
+  const front = createSecure({ key: readFileSync(join(home, 'key.pem')), cert: readFileSync(join(home, 'cert.pem')) }, (req, res) => {
+    const { pathname } = new URL(req.url, 'http://x'), get = ['GET', 'OPTIONS'].includes(req.method) && /^\/(ice|lobbies(\/.*)?)$/.test(pathname), joins = ['POST', 'OPTIONS'].includes(req.method) && /^\/lobbies\/[A-Za-z0-9-]{1,48}\/join$/.test(pathname)
+    if (!get && !joins) return void res.writeHead(404).end()
+    req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
+  })
+  const headers = pageHeaders(page)
+  const site = createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://x'), path = /^\/[a-z]+-[a-z]+-[a-z]+$/.test(pathname) || pathname === '/' ? '/index.html' : decodeURIComponent(pathname)
+    const file = resolve(page, `.${path}`), stored = /^\/(releases|bay)\//.test(path) && existsSync(`${file}.br`)
+    if (!file.startsWith(page + sep) || !(stored || (existsSync(file) && statSync(file).isFile()))) return void res.writeHead(404).end()
+    res.writeHead(200, { ...headers(pathname), 'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream', ...(stored ? { 'Content-Encoding': 'br' } : {}) })
+    createReadStream(stored ? `${file}.br` : file).pipe(res)
+  })
+  for (const [port, s] of [[6701, front], [6702, site]]) { await new Promise((done) => s.listen(port, 'localhost', done)); stops.push(() => s.close()) }
   const passwordFile = secret('password', 'kettle-moss-17')
-  run(join(bundle, 'server', 'bin', 'voxelwright-server'), ['--world', join(home, 'world.log'), '--port', '6703', '--release', 'http://127.0.0.1:6702/current.json', '--master', 'http://127.0.0.1:6702', '--name', 'Rehearsal', '--password-file', passwordFile, '--admin-password-file', secret('admin', 'amber-lantern-42'), '--ice-ports', '6710-6741'])
-  return { url: 'http://127.0.0.1:6701', passwordFile }
+  run(join(bundle, 'server', 'bin', 'voxelwright-server'), ['--world', join(home, 'world.log'), '--port', '6703', '--release', 'http://localhost:6702/current.json', '--master', 'http://127.0.0.1:6704', '--name', 'Rehearsal', '--password-file', passwordFile, '--admin-password-file', secret('admin', 'amber-lantern-42'), '--ice-ports', '6710-6741', '--ping-port', '6742'])
+  return { url: 'http://localhost:6702', master: 'https://localhost:6701', passwordFile }
 }
 
 const bundle = arg('bundle', '')
-const target = bundle ? await local(resolve(bundle)) : { url: arg('url', '').replace(/\/$/, ''), passwordFile: arg('password-file', '') }
-if (!target.url || !target.passwordFile) { console.error('give --bundle <dir>, or --url and --password-file'); finish(2) }
+const target = bundle ? await local(resolve(bundle), resolve(arg('page', 'services/deploy/dist-world'))) : { url: arg('url', '').replace(/\/$/, ''), master: arg('master', '').replace(/\/$/, ''), passwordFile: arg('password-file', '') }
+if (!target.url || !target.master || !target.passwordFile) { console.error('give --bundle <dir> and --page <dir>, or --url, --master and --password-file'); finish(2) }
 const password = readFileSync(target.passwordFile, 'utf8').replace(/\r?\n$/, '')
+// (The rehearsal's certificate is its own.)
+if (bundle) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 
-const refused = await new Promise((done) => { const ws = new WebSocket(`${target.url.replace(/^http/, 'ws')}/host`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) })
-check(refused, 'a stranger cannot register a server of their own beside this one (/host is closed)')
+const origin = new URL(target.url).origin
+let wanted = new URL(target.url).pathname.slice(1), listed = null
+for (const until = Date.now() + 90_000; Date.now() < until && !listed; await new Promise((r) => setTimeout(r, 500))) {
+  const all = await fetch(`${target.master}/lobbies`).then((r) => r.json(), () => null)
+  listed = all?.lobbies?.find((l) => (wanted ? l.phrase === wanted : l.phrase)) ?? null
+}
+if (!listed) { check(false, 'the master lists the server'); finish(1) }
+wanted = listed.phrase
+check(listed.locked === true && !!listed.ping, `the master lists "${listed.name}" as ${wanted}, locked, with a way to ask how far it is`)
+for (const [method, path] of [['GET', '/host'], ['GET', '/bans'], ['GET', '/'], ['DELETE', `/lobbies/${wanted}`]]) check((await fetch(`${target.master}${path}`, { method })).status === 404, `${method} ${path.replace(wanted, '<phrase>')} is closed to a stranger`)
+check(await new Promise((done) => { const ws = new WebSocket(`${target.master.replace(/^http/, 'ws')}/host`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) }), 'a stranger cannot register a server of their own beside this one')
 
 const browser = await chrome()
 stops.push(() => browser.close())
 const requests = []
-/** One friend, from the link to the world. `wrong`: a wrong password is tried first. */
-async function friend(name, wrong) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } }), page = await context.newPage()
+async function opened(name) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: !!bundle }), page = await context.newPage()
   page.setDefaultTimeout(180_000)
   if (shots) await mirrorPage(page)
   page.on('request', (r) => requests.push(`${r.url()} ${r.postData() ?? ''}`))
   page.on('pageerror', (e) => console.log(`    ${name}'s page: ${e.message.slice(0, 200)}`))
+  page.on('console', (m) => { if (/Content Security Policy|CORS/.test(m.text())) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
   // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.mjs.)
-  const shot = async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) }
-  const from = Date.now()
-  await page.goto(`${target.url}/`)
-  await page.waitForSelector('#join button:not([disabled])')
-  await shot('1-link')
-  check(await page.evaluate(() => location.pathname === '/play'), `${name}: the bare address is the join page, which finds "${await page.textContent('#name')}"`)
-  await page.fill('#who', name)
-  await page.click('#join button')
+  return { name, page, shot: async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
+}
+const isIn = (page) => page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { polling: 250 })
+/** One friend, from the link to the world. `wrong`: a wrong password is tried first. `list`: by way of the game's list of servers. */
+async function friend(name, { wrong = false, list = false } = {}) {
+  const p = await opened(name), { page, shot } = p, from = Date.now()
+  await page.goto(`${origin}/${wanted}`)
   await page.waitForSelector('#lobbies-pw', { state: 'visible' })
-  await shot('2-password')
+  check(true, `${name}: the link opens a card for "${(await page.textContent('#lobbies .to')).trim()}" in ${((Date.now() - from) / 1000).toFixed(1)} s`)
+  await shot('1-link')
+  if (list) {
+    await page.click('#lobbies .k-list')
+    const row = `#lobbies-rows label[data-id="${listed.id}"]`
+    const far = await page.waitForFunction((r) => /^\d+ ms$/.exec(document.querySelector(`${r} .ms`)?.textContent.trim() ?? '')?.[0], row, { timeout: 15_000, polling: 100 }).then((h) => h.jsonValue(), () => null)
+    check(!!far && (await page.textContent(row)).includes(listed.name), `${name}: the list in the game shows "${listed.name}", ${far} away`)
+    await shot('1-list')
+    await page.click(row)
+    await page.click('#lobbies .k-join')
+    await page.waitForSelector('#lobbies-pw', { state: 'visible' })
+  }
+  await page.fill('#lobbies-name', name)
   if (wrong) {
     await page.fill('#lobbies-pw', 'not the password')
-    await page.click('#lobbies .k-join')
-    await page.waitForFunction(() => /wrong|not the/i.test(document.querySelector('#lobbies .join-line')?.textContent ?? ''))
-    check(await page.evaluate(() => !globalThis.engine?.lobby?.you), `${name}: a wrong password is refused ("${await page.textContent('#lobbies .join-line')}")`)
-    await page.waitForSelector('#lobbies .k-join:not([disabled])')
-    await page.waitForTimeout(2500)
+    await page.click('#lobbies .k-go')
+    await page.waitForFunction(() => /wrong/i.test(document.querySelector('#lobbies-pw-line')?.textContent ?? ''))
+    check(await page.evaluate(() => !globalThis.engine?.lobby?.you), `${name}: a wrong password is refused ("${await page.textContent('#lobbies-pw-line')}")`)
+    await shot('2-wrong')
   }
   await page.fill('#lobbies-pw', password)
-  await page.click('#lobbies .k-join')
-  await page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { polling: 250 })
+  await page.press('#lobbies-pw', 'Enter')
+  await isIn(page)
   check(true, `${name}: the password lets them in, ${Math.round((Date.now() - from) / 1000)} s after opening the link`)
-  return { name, page, shot }
+  return p
 }
 /** In the world, not on its way there: the loading screen is gone and the ground near them is drawn. */
 async function arrives(p) {
@@ -101,14 +138,19 @@ async function arrives(p) {
   check(inside, `${p.name} is in the city, the loading screen gone, ${Math.round((Date.now() - from) / 1000)} s after the password`)
 }
 // One after the other: two new browsers building their shaders at once on one GPU measure that GPU, not the server.
-const ada = await friend('Ada', true); await arrives(ada)
-const bram = await friend('Bram', false); await arrives(bram)
+const ada = await friend('Ada', { wrong: true }); await arrives(ada)
+const bram = await friend('Bram', { list: true }); await arrives(bram)
 for (const p of [ada, bram]) {
   const sees = await p.page.waitForFunction(() => globalThis.engine.others >= 1, null, { timeout: 60_000, polling: 250 }).then(() => true, () => false)
   check(sees, `${p.name} sees the other`)
   await p.page.waitForTimeout(8000)
   await p.shot('3-world', true)
 }
+// Back through the link: this browser gave the password, so it is not asked for it again.
+await bram.page.goto(`${origin}/${wanted}`)
+const again = await Promise.race([isIn(bram.page).then(() => 'in'), bram.page.waitForSelector('#lobbies-pw', { state: 'visible' }).then(() => 'asked')])
+check(again === 'in', 'Bram opens the link again and is let straight in')
+await arrives(bram)
 check(!requests.some((r) => r.includes(password) || r.includes(encodeURIComponent(password))), 'the password is in no address and no request: it went to the server alone')
 console.log(failures.length ? `\nplay-server: ${failures.length} failed` : '\nplay-server: ok')
 finish(failures.length ? 1 : 0)

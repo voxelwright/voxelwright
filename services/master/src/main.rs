@@ -65,7 +65,23 @@ async fn main() -> ExitCode {
     if token.is_some() {
         eprintln!("operator routes on: DELETE /lobbies/<id>, POST /bans");
     }
+    let hosts = match cfg.hosts_listen {
+        None => None,
+        Some(at) => match tokio::net::TcpListener::bind(at).await {
+            Ok(l) => {
+                eprintln!("servers say hello on http://{at} and nowhere else");
+                Some(l)
+            }
+            Err(e) => {
+                eprintln!("cannot listen on {at}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     let st = State::new(cfg, token, phrase_key.as_deref());
+    if let Some(l) = hosts {
+        tokio::spawn(village_master::serve_hosts(l, st.clone()));
+    }
     if let Some(port) = st.cfg.stun_port {
         let ip = st.cfg.stun_ip.unwrap_or(st.cfg.listen.ip());
         match tokio::net::UdpSocket::bind((ip, port)).await {
