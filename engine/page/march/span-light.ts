@@ -37,6 +37,9 @@ export function spanLightsOf(core: { hero_light(sort: number, which: number): nu
   for (let v = core.hero_light(sort, 0); Number.isFinite(v); v = core.hero_light(sort, list.length)) list.push(v)
   const reds = HEAD + UPRIGHTS * UPRIGHT
   if (list.length <= reds || (list.length - reds) % 2 !== 1) return null
+  // Its lamps are gone through one by one, every frame: a list that says there are a thousand million is a broken pack.
+  const [first0, first1, step, count, , , from, to] = list
+  if (!(step >= 1 && Number.isInteger(count) && count >= 1 && Math.min(first0, first1) >= from && Math.max(first0, first1) + (count - 1) * step <= to && to - from < 1e4)) return null
   return { list, red: { across: list[reds], at: Array.from({ length: (list.length - reds - 1) / 2 }, (_, i) => [list[reds + 1 + i * 2], list[reds + 2 + i * 2]] as const) }, near: [0, 1] }
 }
 
@@ -120,7 +123,8 @@ fn spanBare(p: vec3f) -> bool {
   if (q.x < g.spanLit.glow.w - 12.0 || q.x > g.spanLit.flood.w + 12.0 || abs(q.z) > 100.0) { return false; }
   let road = spanRoad(q.x);
   let off = abs(q.z - road.x);
-  if (off < 20.0 && q.y > road.y - 14.0) { return true; }
+  // Whatever stands under the roadway or beside it: the anchorages are the widest, 21 m to either side, down to the ground.
+  if (off < 23.0) { return true; }
   for (var i = 0u; i < ${UPRIGHTS}u; i++) {
     let a = g.spanLit.up[i * 2u];
     let b = g.spanLit.up[i * 2u + 1u];
@@ -129,7 +133,11 @@ fn spanBare(p: vec3f) -> bool {
   }
   return false;
 }
-fn spanLight(p: vec3f, n: vec3f, albedo: vec3f) -> vec3f {
+// (A strong light is held back, as the local lights' is: march-shade-wgsl.ts compressLocalLightHdr.)
+fn spanHeld(lamps: f32, peak: f32) -> f32 { return lamps / (1.0 + max(lamps * peak - 0.26, 0.0) * 0.88); }
+// \`given\`: how much of the near lamps' light is given beside this, by the local lights (spanLamps): 1 where they light
+// this too, 0 where nothing does but this (a reflection, the far model).
+fn spanLight(p: vec3f, n: vec3f, albedo: vec3f, given: f32) -> vec3f {
   if (g.spanLit.lamps.z <= 0.0) { return vec3f(0.0); }
   let q = spanTurn(p - g.span.at.xyz) * 0.1;
   if (q.x < g.spanLit.glow.w - 12.0 || q.x > g.spanLit.flood.w + 12.0 || q.y < 4.0 || q.y > 240.0 || abs(q.z) > 100.0) { return vec3f(0.0); }
@@ -138,7 +146,8 @@ fn spanLight(p: vec3f, n: vec3f, albedo: vec3f) -> vec3f {
   let over = q.y - road.y;
   if (abs(off) > 34.0) { return vec3f(0.0); }
   let m = spanTurn(n);
-  var light = vec3f(0.0);
+  var lamps = 0.0; // how much of a lamp's colour all of them give here,
+  var near = 0.0; // and the local lights of that
   // The lamps: the nearest one on either side is all that reaches a place (they stand further apart than two reach).
   if (over > -0.6 && over < 32.0) {
     for (var k = 0u; k < 2u; k++) {
@@ -155,11 +164,16 @@ fn spanLight(p: vec3f, n: vec3f, albedo: vec3f) -> vec3f {
       // (Lamp by lamp, what the local lights do not give any more: spanLamps.)
       let lampAt = p + (g.span.axis.x * vec3f(to.x, 0.0, to.z) + g.span.axis.y * vec3f(-to.z, 0.0, to.x) + vec3f(0.0, to.y, 0.0)) * 10.0;
       let hand = smoothstep(g.spanLit.lamp.z, g.spanLit.lamp.w, distance(lampAt, g.eye));
-      light += g.spanLit.glow.rgb * (hand * win * win / (1.0 + d2 * ${(1 / LAMP_HALF ** 2).toExponential(6)}) * c * c * (3.0 - 2.0 * c) * pow(max(dot(m, L), 0.0), 0.72));
+      let lamp = win * win / (1.0 + d2 * ${(1 / LAMP_HALF ** 2).toExponential(6)}) * c * c * (3.0 - 2.0 * c) * pow(max(dot(m, L), 0.0), 0.72);
+      lamps += lamp;
+      near += lamp * (1.0 - hand);
     }
   }
-  // (A near lamp's light is held back where it is strong, lights.ts; so is this.)
-  light /= 1.0 + max(max(light.r * albedo.r, light.g * albedo.g) - 0.26, 0.0) * 0.88;
+  // Of the whole, held back as one light, what the local lights leave, which hold back their own part of it: held back
+  // apart, two halves of a lamp were nearly half as bright again as the lamp.
+  let paint = g.spanLit.glow.rgb * albedo;
+  let peak = max(paint.r, max(paint.g, paint.b));
+  var light = g.spanLit.glow.rgb * max(spanHeld(lamps, peak) - given * spanHeld(near, peak), 0.0);
   // What the road throws back up at the ropes and the rails, and what gets under it onto the truss.
   light += g.spanLit.glow.rgb * (0.008 * exp(-max(over, 0.0) / 9.0) * exp(min(over, 0.0) / 14.0) * (1.0 - smoothstep(20.0, 34.0, abs(off))));
   // The floodlights: at an upright's foot and again on the roadway, thrown up it. They stand out in front of it, so what
@@ -196,8 +210,8 @@ fn spanMirror(p: vec3f, rd: vec3f, n: vec3f) -> vec3f {
   let q = spanTurn(p - g.span.at.xyz) * 0.1;
   let rough = 0.4 / (1.0 + distance(p, g.eye) / 6000.0);
   let d = spanTurn(reflect(rd, normalize(vec3f(n.x * rough, 1.0, n.z * rough))));
-  // Where the look crosses the bridge's line.
-  if (d.y <= 0.0 || abs(d.z) < 1e-3) { return vec3f(0.0); }
+  // Where the look crosses the bridge's line. (The bay shows it: a pond on a hill, over the lamps even, does not.)
+  if (q.y > 6.0 || d.y <= 0.0 || abs(d.z) < 1e-3) { return vec3f(0.0); }
   let s = -q.z / d.z;
   if (s <= 0.0) { return vec3f(0.0); }
   let flatness = max(length(d.xz), 1e-3);

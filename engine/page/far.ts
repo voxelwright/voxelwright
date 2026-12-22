@@ -738,7 +738,7 @@ fn shadeFar(in: Out) -> vec4f {
         col += own * dark * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
       }
     }
-    col += landmarkLamp(at) * dark + spanLight(at, ${FAR_N}, paint) * clamp(g.weather.z * 1.25, 0.0, 1.0);
+    col += landmarkLamp(at) * dark + spanLight(at, ${FAR_N}, paint, 0.0) * clamp(g.weather.z * 1.25, 0.0, 1.0);
     // A landmark's lamp, in its own colour as its cells are (lit-primary.ts, a sign's), and brighter where it is smaller than
     // the pixel it is given: from across the bay it is a point of light and not a dab of paint.
     if (style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }

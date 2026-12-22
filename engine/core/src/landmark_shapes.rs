@@ -811,11 +811,12 @@ impl LandmarkShapes {
     }
 
     pub fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
-        let mut word = || {
+        fn next(bytes: &[u8], cursor: &mut usize) -> Option<u32> {
             let w = bytes.get(*cursor..cursor.checked_add(4)?)?;
             *cursor += 4;
             Some(u32::from_le_bytes(w.try_into().ok()?))
-        };
+        }
+        let mut word = || next(bytes, cursor);
         let (guide_n, frame_n, shape_n) = (word()? as usize, word()? as usize, word()? as usize);
         if guide_n > MAX_GUIDES || frame_n > MAX_FRAMES || shape_n > MAX_SHAPES || shape_n * SHAPE_WORDS * 4 > bytes.len() {
             return None;
@@ -864,13 +865,14 @@ impl LandmarkShapes {
                 p,
             });
         }
-        let light_n = word()? as usize;
+        // (A record written before landmarks had lights ends here: it has none.)
+        let light_n = if *cursor == bytes.len() { 0 } else { next(bytes, cursor)? as usize };
         if light_n > MAX_LIGHTS {
             return None;
         }
         let mut lights = Vec::with_capacity(light_n);
         for _ in 0..light_n {
-            lights.push(f32::from_bits(word()?));
+            lights.push(f32::from_bits(next(bytes, cursor)?));
         }
         Self::new(guides, frames, shapes)?.lit(lights)
     }
@@ -928,6 +930,14 @@ mod tests {
         assert!(all.line(all.line_ends().expect("a line")[1]).is_some(), "the line is told to its very end");
         assert_eq!((cursor, &read.shapes, &read.held, read.lights()), (bytes.len(), &all.shapes, &all.held, &[3.5, -7.0][..]));
         assert!(of(vec![shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]).lit(vec![f32::NAN]).is_none());
+        // A record from before landmarks had lights (#2325) ends with its last shape: the same landmark, unlit. One cut short
+        // in its lights, or that says there are more than there may be, is no record.
+        let (old, mut cursor) = (bytes.len() - 12, 0);
+        let unlit = LandmarkShapes::decode(&bytes[..old], &mut cursor).expect("reads a record without lights");
+        assert_eq!((cursor, &unlit.shapes, unlit.lights()), (old, &all.shapes, &[][..]));
+        assert!(LandmarkShapes::decode(&bytes[..old + 8], &mut 0).is_none());
+        let many = [&bytes[..old], &u32::MAX.to_le_bytes(), &bytes[old + 4..]].concat();
+        assert!(LandmarkShapes::decode(&many, &mut 0).is_none());
         for s in [0.1f32, 0.2, 0.4, 0.8, 1.6] {
             for k in 0..900 {
                 let (u, w) = ((k % 30) as f32 * 2.77 - 41.0, (k / 30) as f32 * 0.61 - 9.0);
@@ -1024,8 +1034,9 @@ mod tests {
         let all = of(vec![shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]);
         let mut bytes = Vec::new();
         all.encode(&mut bytes);
+        // (Its last word says how many lights it has: a record that ends before that one is an older one, and has none.)
         for cut in 0..bytes.len() {
-            assert!(LandmarkShapes::decode(&bytes[..cut], &mut 0).is_none(), "cut at {cut}");
+            assert_eq!(LandmarkShapes::decode(&bytes[..cut], &mut 0).is_some(), cut == bytes.len() - 4, "cut at {cut}");
         }
         for (word, value) in [(0, u32::MAX), (2, u32::MAX), (2, 0), (8, 9 << 16), (8, 7 << 24), (9, u32::MAX), (11, 0), (13, f32::NAN.to_bits())] {
             let mut bad = bytes.clone();

@@ -892,7 +892,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     }
     nightAdd += landmarkLamp(p) * clamp(dark * 3.0, 0.0, 1.0);
-    nightAdd += spanLight(p, n, albedo) * clamp(dark * 1.25, 0.0, 1.0);
+    nightAdd += spanLight(p, n, albedo, 1.0) * clamp(dark * 1.25, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
   }
   if (USE_STUDIO_PODIUM) {
