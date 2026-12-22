@@ -30,9 +30,9 @@ pub struct Green {
     seed: u32,
 }
 
-const BARK: Kind = kind(WOOD, colour(2, 9));
+pub const BARK: Kind = kind(WOOD, colour(2, 9));
 
-fn noise(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+pub fn noise(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (z as u32).wrapping_mul(83_492_791) ^ seed.wrapping_mul(2_654_435_761);
     h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
     h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
@@ -136,6 +136,10 @@ impl Green {
             };
             self.clump([at[0], at[1] + r * 0.3, at[2]], [r * 1.15, r, r * 1.15], kinds);
         }
+    }
+
+    pub fn bough(&mut self, from: [f32; 3], to: [f32; 3], thick: [f32; 2], kind: Kind) {
+        self.boughs.push(Bough { from, to, thick, kind });
     }
 
     /// What hangs over a slab's edge: long thin tails of leaf, some in flower.

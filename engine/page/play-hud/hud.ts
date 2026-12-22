@@ -79,6 +79,7 @@ export function playHud(o: HudOptions): PlayHud {
     emotes.choose(false)
   })
   const { current, name, take } = wheel
+  const holster = () => { if (current() >= 0) take(-1) }
   const quick = quickMenu(o, coarse, () => wheel.open)
 
   let shownTool = -2, lastHeldKey = ''
@@ -130,7 +131,7 @@ export function playHud(o: HudOptions): PlayHud {
     input: o.input,
     emotes: () => o.emotes?.() ?? [],
     ready: () => o.engaged() && o.me.canEmote && !o.vehicle?.() && !(coarse.matches && root.classList.contains('open')),
-    start(name) { if (o.me.emote(name) && current() >= 0) take(-1) },
+    start(name) { if (o.me.emote(name)) holster() },
     opening() { if (wheel.open) wheel.close(); if (quick.open) quick.set(false) },
   })
 
@@ -250,6 +251,7 @@ export function playHud(o: HudOptions): PlayHud {
     get emotesOpen() { return emotes.open },
     emotes: (on) => emotes.choose(on),
     choose: wheel.choose,
+    holster,
     get quickMenuOpen() { return quick.open },
     quickMenu: (nextOpen) => quick.set(nextOpen === undefined ? !quick.open : nextOpen),
     setQuickMenuActions: quick.setActions,

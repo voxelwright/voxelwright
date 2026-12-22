@@ -40,6 +40,8 @@ pub use crate::google_campus::{GEMINI_MONUMENT, GOOGLE_BAYFRONT};
 /// On a pier off Marina Green (#2356): `hq.rs` and `spark.rs`.
 pub const ANTHROPIC_HQ: u32 = 22;
 pub const THE_SPARK: u32 = 23;
+/// On Tank Hill (#2378): `seat.rs`.
+pub const THE_SAVED_SEAT: u32 = 24;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -75,6 +77,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
         ANTHROPIC_HQ => Some(crate::hq::REACH),
         THE_SPARK => Some(crate::spark::REACH),
+        THE_SAVED_SEAT => Some(crate::seat::REACH),
         _ => None,
     }
 }
@@ -134,6 +137,7 @@ pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Ki
         CONSERVATORY => conservatory_surface(u, w, s),
         ANTHROPIC_HQ => crate::hq::surface(u, w),
         THE_SPARK => crate::spark::surface(u, w),
+        THE_SAVED_SEAT => crate::seat::surface(u, w),
         _ => None,
     }
 }
@@ -232,7 +236,7 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
         | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
-        | PIER_1_HALF | PIER_3 | OPENAI_HQ => Some([0.0; 12]),
+        | PIER_1_HALF | PIER_3 | OPENAI_HQ | THE_SAVED_SEAT => Some([0.0; 12]),
         GOOGLE_BAYFRONT => Some(crate::google_campus::google_bayfront_night()),
         GEMINI_MONUMENT => Some(crate::google_campus::gemini_monument_night()),
         ANTHROPIC_HQ => Some(crate::hq::NIGHT),

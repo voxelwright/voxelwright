@@ -30,7 +30,7 @@ pub const CLAY_PAVING: Kind = kind(BRICK, colour(1, 3));
 pub const TIMBER: Kind = kind(WOOD, colour(2, 2));
 pub const SLATE: Kind = kind(STEEL, grey(12));
 pub const TURF: Kind = kind(GRASS, colour(6, 6));
-const EYE: Kind = kind(STEEL, grey(14));
+pub const EYE: Kind = kind(STEEL, grey(14));
 pub const WARM: Kind = kind(LAMP, colour(3, 0));
 
 /// The deck's edges: its two long sides, towards the Golden Gate and towards Fort Mason, and its end in the bay.

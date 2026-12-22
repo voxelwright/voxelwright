@@ -69,6 +69,8 @@ const SHAPE_WORDS: usize = 17;
 const BIN: f32 = 8.0;
 const MAX_BINS: usize = 4096;
 const MAX_LIGHTS: usize = 96;
+/// A bar that runs less than this along the ground for a metre of its length goes straight up.
+const UPRIGHT: f32 = 1e-3;
 /// The coarsest cells a landmark is drawn in (`landmarks::REALM_MOST`), metres.
 const COARSEST: f32 = 1.6;
 
@@ -264,6 +266,8 @@ impl Shape {
             && self.at.iter().chain(&self.p).all(|v| v.is_finite())
             && match self.form {
                 BOX => self.p[4] > 0.0,
+                // (A square one is told by the way it runs along the ground: straight up it has none, and `rows` holds nothing.)
+                BAR if self.flags & ROUND == 0 => self.p[0].hypot(self.p[2]) > UPRIGHT * self.p[0].hypot(self.p[1]).hypot(self.p[2]),
                 BAR => self.p[0] != 0.0 || self.p[1] != 0.0 || self.p[2] != 0.0,
                 CURVE => self.p[0] > 0.0,
                 _ => self.p[0] > 0.0 && self.p[1] > 0.0 && self.p[3] > 0.0,
@@ -332,7 +336,7 @@ impl Shape {
                 if self.flags & ROUND != 0 {
                     let r = if line > 0.0 { p[3].max(s * 0.5) } else { p[3] };
                     let off = da * da + across * across - m * m - r * r;
-                    if level < 1e-3 {
+                    if level < UPRIGHT {
                         if off > 0.0 {
                             return None;
                         }
@@ -345,7 +349,7 @@ impl Shape {
                         t = [t[0].max(mid - half), t[1].min(mid + half)];
                     }
                 } else {
-                    if level < 1e-3 {
+                    if level < UPRIGHT {
                         return None;
                     }
                     let (ga, go) = (d[0] / level, d[2] / level);
@@ -1021,6 +1025,13 @@ mod tests {
         }
         assert!(alone(shape(BOX, LIGHTS | MIRROR_O, [5.0, 0.0, 0.0], &[0.3, 0.3, 0.3, 0.3, 0.6])).is_none(), "one in its own mirror is one lamp, not two");
         assert!(alone(shape(TUBE, LIGHTS | MIRROR_A, [0.2, 0.0, 9.0], &[0.4, 0.4, 0.0, 0.5, 1.0])).is_none());
+    }
+
+    #[test]
+    fn a_square_bar_straight_up_is_refused_and_a_round_one_is_there() {
+        let up = |flags: u16| LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![shape(BAR, flags, [0.0; 3], &[0.0, 5.0, 0.0, 0.2, 0.2])]);
+        assert!(up(THIN).is_none(), "it would hold nothing, and nobody would be told");
+        assert_eq!(at(&up(THIN | ROUND).expect("a post"), 0.0, 2.5, 0.0, 0.1), 7);
     }
 
     /// A sector asks for a column from its floor up, a shot or a wheel for one cell alone: both by the world's own sums.
