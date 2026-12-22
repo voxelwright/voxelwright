@@ -312,6 +312,8 @@ export interface Person {
   time?: number
   /** How far a canopy over them is open, 0 (none) to 1 (`CHUTE`): it fills from folded to whole as it opens. */
   canopy?: number
+  /** Where their character's palms, left and then right, hold a canopy's risers (cells from `at`; written by character-anim.ts): its lines end there. */
+  risers?: Float64Array
   /** Their name, shown over their head, and what they are saying now, under it. Both are text someone typed: drawn as letters, nothing more. */
   name?: string
   says?: string
@@ -1565,10 +1567,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     }
   }
   if ((p.canopy ?? 0) > 0 && !rag) {
-    // A canopy: the harness on the chest, the risers from the shoulders to the hands, a line from the foot of every
-    // seam to the hand on its side, and the dome, upright over the chest whatever the chest does, filling as it opens.
-    const open = smooth(p.canopy!), wide = 0.3 + 0.7 * open, C = CHUTE
-    const rx = C.across / 2 * wide, rz = C.deep / 2 * wide, high = C.high * (0.55 + 0.45 * open)
+    // Its harness on the chest and the risers from the shoulders to the hands; over them the canopy itself.
     box(CHEST, 0, 3.1, 1.75, 3.1, 4.2, 1.5, CHUTE_WEB, CLOTH)
     box(CHEST, 0, 2.2, 0, across + 0.2, 0.4, 2.45, CHUTE_WEB, CLOTH)
     for (const side of SIDES_2) {
@@ -1576,33 +1575,66 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       box(T, 0, 0, 0, 0.4, along(T, shoulder, grip), 0.16, CHUTE_WEB, CLOTH)
     }
     CAN.set(ROOT)
-    for (let a = 0; a < 3; a++) CAN[9 + a] = CHEST[9 + a] + ROOT[3 + a] * C.skirt
-    // Its radius at a way round (radians from its right towards its back): an ellipse `across` by `deep`.
-    const reach = (way: number) => 1 / Math.hypot(Math.cos(way) / rx, Math.sin(way) / rz)
-    const end = [0, 0, 0]
-    for (let k = 0; k < C.gores; k++) {
-      const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way) * swell(0)
-      placed(CAN, Math.cos(way) * r, 0, Math.sin(way) * r, end)
-      box(T, 0, 0, 0, 0.18, along(T, end, GRIPS[Math.cos(way) < 0 ? 0 : 1]), 0.18, CHUTE_LINE, CLOTH)
-    }
-    // The courses, each a ring of the dome between two heights (round as an ellipsoid is, from skirt to crown), and
-    // over them the seams that join its panels, each a rib across the whole dome through its crown.
-    for (let c = 0; c + 1 < COURSES.length; c++) {
-      const [t0, band] = COURSES[c], t1 = COURSES[c + 1][0]
-      // (A course is drawn as wide as its wider end and narrowed to the other: a shape is never wider than its box.)
-      const r0 = swell(t0), r1 = swell(t1), wide = Math.max(r0, r1), y = high * (t0 + t1) / 2, h = high * (t1 - t0)
-      shape(CAN, 0, y, 0, 2 * rx * wide, h, 2 * rz * wide, band ? CHUTE_BAND : CHUTE_CLOTH, CLOTH, 2, r1 / wide, r0 / wide)
-      if (!fine) continue
-      for (let k = 0; k < C.gores / 2; k++) {
-        const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way)
-        child(T, CAN, 0, 0, 0)
-        turn(T, way)
-        const rim = r * wide + 0.18
-        shape(T, 0, y, 0, 2 * rim, h + 0.1, 0.3, CHUTE_SEAM, CLOTH, 0, (r * r1 + 0.18) / rim, (r * r0 + 0.18) / rim)
-      }
+    for (let a = 0; a < 3; a++) CAN[9 + a] = CHEST[9 + a] + ROOT[3 + a] * CHUTE.skirt
+    n = packCanopy(p.canopy!, out, n, anchor, seedHash, feetRel, fine)
+  }
+  return n
+}
+
+/**
+ * Writes an open canopy, its skirt's middle at `CAN` and upright by it, its lines to the two hands in `GRIPS`: a line
+ * from the foot of every seam to the hand on its side, and the dome, filling as it opens.
+ */
+function packCanopy(opened: number, out: Float32Array, at: number, anchor: V3, seedHash: number, feetRel: number, fine: boolean): number {
+  let n = at
+  const part = (f: Frame, y: number, w: number, h: number, d: number, colour: V3, e = 0, top = 1, low = 1) => {
+    if (n + EACH > out.length) return
+    for (let a = 0; a < 3; a++) { out[n + a] = f[9 + a] + f[3 + a] * y - anchor[a]; out[n + 8 + a] = f[a]; out[n + 12 + a] = f[3 + a]; out[n + 16 + a] = colour[a] }
+    out[n + 3] = seedHash
+    out[n + 4] = w * 0.5; out[n + 5] = h * 0.5; out[n + 6] = d * 0.5; out[n + 7] = CELL
+    out[n + 11] = feetRel; out[n + 15] = CLOTH
+    out[n + 19] = e; out[n + 20] = top; out[n + 21] = low; out[n + 22] = 0; out[n + 23] = 0
+    n += EACH
+  }
+  const open = smooth(opened), wide = 0.3 + 0.7 * open, C = CHUTE
+  const rx = C.across / 2 * wide, rz = C.deep / 2 * wide, high = C.high * (0.55 + 0.45 * open)
+  // Its radius at a way round (radians from its right towards its back): an ellipse `across` by `deep`.
+  const reach = (way: number) => 1 / Math.hypot(Math.cos(way) / rx, Math.sin(way) / rz)
+  const end = [0, 0, 0]
+  for (let k = 0; k < C.gores; k++) {
+    const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way) * swell(0)
+    placed(CAN, Math.cos(way) * r, 0, Math.sin(way) * r, end)
+    part(T, 0, 0.18, along(T, end, GRIPS[Math.cos(way) < 0 ? 0 : 1]), 0.18, CHUTE_LINE)
+  }
+  // The courses, each a ring of the dome between two heights (round as an ellipsoid is, from skirt to crown), and
+  // over them the seams that join its panels, each a rib across the whole dome through its crown.
+  for (let c = 0; c + 1 < COURSES.length; c++) {
+    const [t0, band] = COURSES[c], t1 = COURSES[c + 1][0]
+    // (A course is drawn as wide as its wider end and narrowed to the other: a shape is never wider than its box.)
+    const r0 = swell(t0), r1 = swell(t1), wide = Math.max(r0, r1), y = high * (t0 + t1) / 2, h = high * (t1 - t0)
+    part(CAN, y, 2 * rx * wide, h, 2 * rz * wide, band ? CHUTE_BAND : CHUTE_CLOTH, 2, r1 / wide, r0 / wide)
+    if (!fine) continue
+    for (let k = 0; k < C.gores / 2; k++) {
+      const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way)
+      child(T, CAN, 0, 0, 0)
+      turn(T, way)
+      const rim = r * wide + 0.18
+      part(T, y, 2 * rim, h + 0.1, 0.3, CHUTE_SEAM, 0, (r * r1 + 0.18) / rim, (r * r0 + 0.18) / rim)
     }
   }
   return n
+}
+
+/** The canopy over someone drawn as their own character (#2405): the same one `figure()` hangs from, and nothing of a body. */
+export function drawCanopy(p: Person, out: Float32Array, at: number, anchor: V3, far: number = 0): number {
+  if (!((p.canopy ?? 0) > 0) || p.ragdollPose) return at
+  const c = Math.cos(p.yaw), s = Math.sin(p.yaw), held = p.risers
+  for (let k = 0; k < 6; k++) GRIPS[k < 3 ? 0 : 1][k % 3] = p.at[k % 3] + (held ? held[k] : k % 3 === 1 ? 17 : 0)
+  CAN.fill(0)
+  CAN[0] = c; CAN[2] = s; CAN[4] = 1; CAN[6] = -s; CAN[8] = c
+  // (A figure's chest hangs about 10.5 cells over its feet.)
+  CAN[9] = p.at[0]; CAN[10] = p.at[1] + 10.5 + CHUTE.skirt; CAN[11] = p.at[2]
+  return packCanopy(p.canopy!, out, at, anchor, (p.seed % 9973) / 9973, p.at[1] - anchor[1], far < 2)
 }
 
 /**
@@ -2431,6 +2463,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           drawn.figures++
         } else {
           n = drawHandCarry(p, packed, n, anchor)
+          n = drawCanopy(p, packed, n, anchor, lod)
         }
         if (p.weaponMesh) prepareWeapon(p, anchor)
         const boxAfter = n / EACH

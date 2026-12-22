@@ -85,8 +85,10 @@ const motorOf = (can: Can, flying: boolean, canopy = false): Motor => {
  * A canopy (#450): opened in the air (Space, off one's feet with room under them), it carries the body as the air
  * carries one who flies, but only down: it sinks at `sink` and is steered at `glide` (cells a second), and is gone
  * when the feet are on something. A fall of 20 m is at 20 m/s in two seconds; under it the same roof is five seconds away.
+ * It opens on a drop of a `storey` or more (cells from where the feet left to what is under them: a hop, a kerb or a
+ * garden wall is none, #2405), while there is `room` for it left under the feet.
  */
-export const CANOPY = { glide: 75, sink: 40, room: 30 }
+export const CANOPY = { glide: 75, sink: 40, storey: 30, room: 10 }
 /** Hung from it by the hands; and falling free, arms and legs out to the air. */
 const HUNG: Move = { hold: true, keys: [{ t: 0.3, liftL: 2.7, liftR: 2.7, outL: 0.3, outR: 0.3, bendL: 0.45, bendR: 0.45 }] }
 const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, outL: 1.05, outR: 1.05, lean: 0.4 }] }
@@ -184,8 +186,10 @@ export interface Me {
   sit(place: readonly [number, number, number], yaw: number): boolean
   /** Whether `emote` would start one now. The wheel opens by this, so it never offers what the body would refuse. */
   readonly canEmote: boolean
-  /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only in the air, with room under the feet. */
+  /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only where `canOpenCanopy`. */
   canopy: boolean
+  /** Whether Space would open a canopy now: on a drop of a storey or more, with room left under the feet (CANOPY). What offers one goes by this. */
+  readonly canOpenCanopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
   /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
@@ -259,11 +263,20 @@ export function person(o: {
   /** Which motor the body has: told again only when it is another. */
   const motorNow = () => `${flying()}${canopy}`
   const tellCan = () => { if (id) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(can, flying(), canopy)) }, ways: { id, fall: can.fall, climb: can.climb }, down: { id, way: can.down ?? [0, 0, 0], cling: can.cling } }) } }
-  /** Opens a canopy: off its feet, one who does not fly, with CANOPY.room clear under the feet (a hop off a kerb opens none). */
-  const open = () => {
+  /** How high the feet were when they last stood on something, and the highest they have been since (cells). */
+  let leftY = 0, peakY = 0
+  /** Whether a canopy would open: off its feet, one who does not fly, on a drop of CANOPY.storey with CANOPY.room left. */
+  const canOpen = () => {
     const f = feet()
-    if (!on || !f || !off || canopy || can.fly > 0) return false
-    for (let d = 1; d <= CANOPY.room; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(f.at[1] - d), Math.floor(f.at[2]))) return false
+    if (!on || !f || !off || canopy || tumble || can.fly > 0) return false
+    // A drop is from where it stood: a jump's own height is none of it. Thrown higher than it can jump, it is from up there.
+    const from = Math.max(leftY, peakY - AS_IT_IS.jump), y = f.at[1]
+    const clear = Math.ceil(Math.max(CANOPY.room, y - from + CANOPY.storey))
+    for (let d = 1; d <= clear; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(y - d), Math.floor(f.at[2]))) return false
+    return true
+  }
+  const open = () => {
+    if (!canOpen()) return false
     canopy = true; since = 0; opened = playClock.now(); airborne = opened / 1000
     fallSpeed = 0; airSeconds = 0
     return true
@@ -485,7 +498,7 @@ export function person(o: {
     const getUpAge = gettingUpAt >= 0 ? now - gettingUpAt : -1
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
-    // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
+    // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
     Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
@@ -834,6 +847,7 @@ export function person(o: {
     set weaponSpeed(v) { weaponSpeed = typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null },
     get aloft() { return on && off },
     get canopy() { return canopy },
+    get canOpenCanopy() { return canOpen() },
     set canopy(to) { if (to) open(); else canopy = false },
     get carry() { return carry },
     set carry(c) { carry = c; if (c) emote(null) },
@@ -1005,6 +1019,8 @@ export function person(o: {
     },
     frame(dt) {
       if (!on) return false
+      const footY = feet()?.at[1]
+      if (footY !== undefined) { if (!off) leftY = peakY = footY; else if (footY > peakY) peakY = footY }
       if ((view === 'head' && !intoHead) || scoped || tilted()) { comingFrom = null; cameBy.fill(0); intoHead = false }
       // The head turns as it always did.
       const [right, up] = o.input.turn()

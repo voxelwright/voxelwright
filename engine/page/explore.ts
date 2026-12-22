@@ -556,8 +556,8 @@ export function explore(o: Needs): Explore {
     card.className = 'vx-card help'
     card.setAttribute('aria-label', 'What you can do here')
     card.innerHTML = touch
-      ? '<p class="chute">Tap <kbd class="vx-kbd">Chute</kbd> in the air to deploy a parachute.</p><p class="flies">Tap <kbd class="vx-kbd">Fly</kbd> to fly.</p>'
-      : '<p class="chute">Press <kbd class="vx-kbd">Space</kbd> in the air to deploy a parachute.</p><p class="flies">Press <kbd class="vx-kbd">B</kbd> to fly.</p>'
+      ? '<p class="flies">Tap <kbd class="vx-kbd">Fly</kbd> to fly.</p>'
+      : '<p class="flies">Press <kbd class="vx-kbd">B</kbd> to fly.</p>'
     ui.root.append(card)
     // A thumb's key for B, over the two that rise and sink (on its feet the body has no use for the one that sinks,
     // and it is put away); the key that rises is the one that jumps and opens the canopy, and says so.
@@ -580,7 +580,7 @@ export function explore(o: Needs): Explore {
     up?.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
     if (ui.kit) { ui.kit.adopt(card); ui.kit.adopt(walks); ui.kit.adopt(leave) }
     requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('on')))
-    const said = { up: '', walks: '' }, did = { chute: false, flies: false }
+    const said = { up: '', walks: '' }, did = { flies: false }
     const legend = (el: HTMLElement | null, key: 'up' | 'walks', text: string) => {
       if (!el || said[key] === text) return
       said[key] = text
@@ -593,7 +593,7 @@ export function explore(o: Needs): Explore {
     let leaving = 0
     const stop = o.watch(() => {
       const afoot = o.me.on
-      const chuteReady = afoot && o.me.aloft && !o.me.canopy
+      const chuteReady = o.me.canOpenCanopy
       legend(up, 'up', afoot ? (chuteReady ? 'Chute' : 'Jump') : 'Up')
       legend(walks, 'walks', afoot ? 'Fly' : 'Walk')
       if (up && up.classList.contains('chute') !== chuteReady) {
@@ -605,10 +605,9 @@ export function explore(o: Needs): Explore {
         ui.kit?.refresh?.(walks)
       }
       if (down) down.hidden = afoot
-      if (o.me.canopy && !did.chute) { did.chute = true; card.querySelector('.chute')?.classList.add('done') }
       if (!afoot && !did.flies) { did.flies = true; card.querySelector('.flies')?.classList.add('done') }
-      // Both done, or two minutes: it has said what it had to.
-      if (!leaving && ((did.chute && did.flies) || performance.now() - since > 120_000)) { leaving = performance.now() + 2200 }
+      // Done, or two minutes: it has said what it had to. (The parachute is offered by its own cue, on a drop: cues.ts.)
+      if (!leaving && (did.flies || performance.now() - since > 120_000)) { leaving = performance.now() + 2200 }
       if (leaving && performance.now() > leaving) { card.classList.remove('on'); setTimeout(() => card.remove(), 500); leaving = Infinity }
     })
     void stop
