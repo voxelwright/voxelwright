@@ -4,7 +4,8 @@
 //   landing, and the ones near the eye are given to the street's local lights, fading out with distance.
 //   With --gpu, the shader's own `spanLight` and `spanMirror`: what the local lights stop giving the rule gives, so no lamp
 //   goes out or doubles as one drives up to it; the road is brightest under a lamp, a tower's light thins as it climbs,
-//   and nothing off the bridge is lit.
+//   and nothing off the bridge is lit. The lamps lie on the water from the headland as photographs have them: dim, not a beam.
+//   Either way, that no tree's trunk and no street pole is taken for a wall with lit windows, as a hill of them was.
 //
 // The lamps were first told straight out from the roadway's middle, which at its bends is half a metre from their posts.
 import assert from 'node:assert/strict'
@@ -15,6 +16,8 @@ import { stand } from '../sf/far/landmark-faces.mjs'
 import { SPAN_F32, SPAN_LINE, SPAN_STRUCT, packSpan, roadAt, spanOf } from '../page/march/span.ts'
 import { SPAN_LIGHT, SPAN_LIT_F32, SPAN_LIT_STRUCT, lampsOf, packSpanLit, spanLamps, spanLightsOf } from '../page/march/span-light.ts'
 import { GLOW_FLOATS, glowPoints } from '../page/span-glow.ts'
+import { BARE_WOOD } from '../page/march/materials.ts'
+import { litPrimaryWgsl } from '../page/march-shade/lit-primary.ts'
 import { has, here, start } from './kit.mjs'
 
 const GOLDEN_GATE = 2
@@ -66,6 +69,15 @@ assert.ok(glow.flat().every(Number.isFinite) && reds.length === lights.list.leng
 assert.ok(beating.length === 4 && beating.every((l) => l[1] > 2250 && l[1] < 2400) && reds.every((l) => l[1] <= beating[0][1]), "the towers' own stand highest and beat")
 console.log(`${lamps.length} lamps, ${step.toFixed(1)} m apart, ${reds.length} red lights, ${given(driver(0)).length} lamps local lights to a driver: ok`)
 
+// Wood that is no wall: the paints are the core's and the city baker's own, and the march's rule for a coarse wall's windows leaves them out.
+const text = (path) => readFileSync(join(here, path), 'utf8'), trees = text('core/src/bay/query.rs').split('fn tree_cell(')[1].split('\nfn ')[0].split('\npub')[0]
+const barks = [...trees.matchAll(/colour\((\d+), (\d+)\)/g)].filter((m) => /kind\(WOOD,[^\n]*$/.test(trees.slice(trees.lastIndexOf('\n', m.index), m.index))).map(([, hue, tone]) => 16 + hue * 10 + Number(tone))
+const pole = Number(text('bay/street_furniture.py').match(/WOOD = .*\b10 \| (\d+) << 8/)[1])
+assert.ok(barks.length >= 3, `${barks.length} trunk paints are read from the core`)
+assert.deepEqual([...new Set([...barks, pole])].sort(), [...BARE_WOOD], 'every trunk and pole paint is known as no wall')
+const coarse = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false, false).match(/if \(faced && [^\n]*stuff == 9u[^\n]*spanBare\(p\)\) \{/)?.[0]
+assert.ok(coarse && BARE_WOOD.every((paint) => coarse.includes(`ci != ${paint}u`)), 'a coarse trunk has no lit windows')
+
 function packed(of) {
   const line = new Float32Array(SPAN_F32), lit = new Float32Array(SPAN_LIT_F32)
   packSpan(line, 0, of, [0, 0, 0])
@@ -94,6 +106,9 @@ if (has('gpu')) {
   const toTower = [0.2, 0.35, 0.5].map((f) => wave([-300 + (tu + 300) * f, 1500 * (1 - f), 0])), beside = [0.2, 0.35, 0.5].map((f) => wave([-300 + (tu - 160 + 300) * f, 1500 * (1 - f), 0])), behind = wave([-300, 2000, 0])
   const sea = []
   for (let u = -2500; u < 2500; u += 170) for (let w = -2000; w < 1500; w += 130) sea.push(ask(MIRROR, shore, [u, w, 0], up))
+
+  // From the Marin headland the look runs along the bridge: the water right round under it, half a degree at a time.
+  const headland = [980, -260, 175], rounds = [600, 800, 1000, 1300].map((away) => Array.from({ length: 100 }, (_, i) => { const turn = (150 + i * 0.5) / 180 * Math.PI; return ask(MIRROR, headland, [980 + Math.cos(turn) * away, -260 + Math.sin(turn) * away, 0], up) }))
 
   const code = /* wgsl */ `
 ${SPAN_STRUCT}
@@ -160,6 +175,10 @@ ${SPAN_LIGHT}
   toTower.forEach((t, i) => assert.ok(told[t].sum > 1.5 * told[beside[i]].sum, 'the water shows the tower where it stands'))
   assert.equal(told[behind].sum, 0, 'and nothing with the bridge behind one')
   assert.ok(Math.max(...sums(sea)) < 4, 'the water is never a sheet of white')
+  const glare = rounds.map((round) => { const lit = sums(round).filter((v) => v > 0.05); return lit.reduce((a, v) => a + v, 0) / lit.length })
+  if (has('print')) console.log({ glare })
+  // (1.06 to 1.31 before a wave too steep to mirror much was counted as one: a searchlight's beam on the bay, and no photograph's.)
+  assert.ok(glare.every((v) => v > 0.2 && v < 0.9), `from the headland the lamps lie dim on the water: ${glare.map((v) => v.toFixed(2)).join(', ')}`)
   console.log(`  a lamp's light is handed over whole, and ${sea.length} places on the water are lit no brighter than ${Math.max(...sums(sea)).toFixed(2)}: ok`)
   await finish('span-light')
 }

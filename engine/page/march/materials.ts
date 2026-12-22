@@ -178,6 +178,9 @@ fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
 }
 `
 
+/** The paints of tree trunks, palm stems and street poles (core/src/bay/query.rs `tree_cell`, bay/street_furniture.py): wood that is no wall. */
+export const BARE_WOOD = [45, 46, 55] as const
+
 /**
  * A wall's windows by night from where its panes are too small to be cells (#450): one rule for the far model's faces
  * (far.ts) and for the march's own coarse cells.

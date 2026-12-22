@@ -181,6 +181,13 @@ fn spanLight(p: vec3f, n: vec3f, albedo: vec3f) -> vec3f {
 }
 // How much of a bell of spread \`s\` about 0 lies between two places.
 fn spanShare(a: f32, b: f32, s: f32) -> f32 { return 0.5 * (tanh(b / (1.25 * s)) - tanh(a / (1.25 * s))); }
+// How well a wave mirrors that shows what rises by \`rise\` in every metre to an eye the look rises \`mine\` from, against how
+// well the flat water does there (which is what is taken of it all, finish.ts): the steeper the wave, the less.
+fn spanGraze(slope: f32) -> f32 {
+  let up = 1.0 - slope / sqrt(1.0 + slope * slope);
+  return 0.02 + 0.98 * up * up * up * up * up;
+}
+fn spanWave(mine: f32, rise: f32) -> f32 { return min(spanGraze(max(mine + rise, 0.0) * 0.5) / spanGraze(max(mine, 0.0)), 1.0); }
 // What the water at \`p\` shows of the bridge, seen along \`rd\`. The waves tilt it a little every way: by so much that a
 // light is drawn out along the look into a path many times as long as it is wide, narrower the lower the eye. (Far off the
 // waves are smaller than a pixel: there it is all in the spread and not in the normal.)
@@ -216,13 +223,15 @@ fn spanMirror(p: vec3f, rd: vec3f, n: vec3f) -> vec3f {
   }
   // Drawn wider than they stand apart, they are one band.
   let band = wide * away / (gap * slant);
-  row = mix(row / (2.5066 * wide), away / (gap * slant), smoothstep(0.8, 1.4, band));
-  // Towards the ends the lamps stand over land, and what they light there is less and less seen on the water.
-  let soft = max(650.0, 9.0 * wide * away / slant);
+  // (Seen along the bridge one lamp stands before the next, and what is before it hides most of the farther one's path.)
+  row = mix(row / (2.5066 * wide), away / (gap * max(slant, 0.55)), smoothstep(0.8, 1.4, band));
+  // Towards the ends the lamps stand over land, and what they light there is less and less seen on the water: over a
+  // stretch of the bridge, and over a good eleven degrees of the look, or the last lamp's path would end at a ruled line.
+  let soft = max(max(650.0, 9.0 * wide * away / slant), 0.2 * away / slant);
   let ends = smoothstep(0.0, soft, u - g.spanLit.glow.w) * smoothstep(0.0, soft, g.spanLit.flood.w - u);
   // (A lamp's strength for its light on the road under it, lights.ts: what falls on a face \`d\` cells off is
   // LAMP_HALF^2 / d^2 of its colour, a face throwing back light as wide as the sky.)
-  seen += g.spanLit.glow.rgb * (${(3.1416 * (LAMP_HALF / 10) ** 2 * 0.62).toFixed(1)} * ends * row * exp(-0.5 * lift * lift) / (2.0 * 2.5066 * TILT * away * away));
+  seen += g.spanLit.glow.rgb * (${(3.1416 * (LAMP_HALF / 10) ** 2 * 0.62).toFixed(1)} * ends * row * spanWave(mine, rise) * exp(-0.5 * lift * lift) / (2.0 * 2.5066 * TILT * away * away));
   // The towers and the pylons: a lit face, as much of it as lies in what the waves show here.
   for (var i = 0u; i < ${UPRIGHTS}u; i++) {
     let a = g.spanLit.up[i * 2u];
@@ -231,8 +240,12 @@ fn spanMirror(p: vec3f, rd: vec3f, n: vec3f) -> vec3f {
     let half = (b.x * abs(d.x) / flatness + b.y * slant) / away;
     let w = ACROSS * (mine + (a.z + a.y) * 0.5 / away);
     let show = spanShare(mid - half, mid + half, w) * spanShare((a.y - q.y) / away - mine, (a.z - q.y) / away - mine, 2.0 * TILT);
-    seen += g.spanLit.flood.rgb * vec3f(0.45, 0.17, 0.08) * (a.w * 1.3 * show);
+    seen += g.spanLit.flood.rgb * vec3f(0.45, 0.17, 0.08) * (a.w * 1.3 * show * spanWave(mine, (a.z + a.y) * 0.5 / away));
   }
+  // The wind roughens the bay in patches, and the light on it is mottled by them: tens of metres wide, and hundreds.
+  let gust = sin(q.x * 0.0131 + 1.9 * sin(q.z * 0.0087 + 0.6)) * sin(q.z * 0.0173 + 1.6 * sin(q.x * 0.0061));
+  let chop = sin(q.x * 0.071 + 2.1 * sin(q.z * 0.043)) * sin(q.z * 0.113 + 1.7 * sin(q.x * 0.039 + 1.1));
+  seen *= max(1.0 + 0.34 * gust + 0.36 * chop, 0.2);
   // Seen along the bridge lamp stands behind lamp: together they are bright, and never a sheet of white.
   return seen / (1.0 + 0.75 * max(seen.r, seen.g));
 }
