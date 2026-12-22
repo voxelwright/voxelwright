@@ -84,7 +84,8 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
     const editor = renderEditorBody(source).html;
     for (const html of [page, editor]) {
       assert.match(html, new RegExp(`<blockquote class="model-note" data-maker="${id}"[^>]*>.*<svg.*<strong>Model X</strong>.*${maker} · Not the author’s words`));
-      assert.match(html, /<p><strong>Lead\.<\/strong> First .*<\/p>\s*<p>Second\.<\/p>\s*<\/blockquote>/);
+      assert.match(html, /<details open><summary class="model-note-by">/, "open, and folds");
+      assert.match(html, /<p><strong>Lead\.<\/strong> First .*<\/p>\s*<p>Second\.<\/p>\s*<\/details><\/blockquote>/);
     }
     assert.ok(stylesheets.includes("/model-note.css"));
     // the editor saves the block as it was written, and nothing inside it is an editable block of its own

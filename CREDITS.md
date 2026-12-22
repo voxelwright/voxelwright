@@ -60,6 +60,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 | `tools/engine-sim`, `engine/page/sound/ai/engines/*.mp3` | Engine simulator and the engine loops rendered with it | [engine-sim, Ange Yaghi](https://github.com/ange-yaghi/engine-sim) | MIT | Yes, `tools/engine-sim/LICENSE` |
 | `site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
 | `kits/open-world/astronomy.ts`, `site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
+| `services/site/lib/model-note.mjs` | The OpenAI, Anthropic and Google Gemini logos, on quotes from their models | Traced by [Simple Icons](https://github.com/simple-icons/simple-icons); each logo is its owner's trademark, used to name the model that is quoted | CC0-1.0 (the tracings) | No notice required |
 | `deploy/worker.mjs` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
 | `engine/bay`, local bake outputs | Layer inventory including unresolved source terms | [Dataset and credit per layer](DATA-LICENSES.md) | Per source | Guide links, no bundled source licences |
 | Engine and vendored showcase desk materials | Walnut grain and contour lines | [Original NumPy/Pillow drawing](engine/kit/tools/draw-desk-materials.py), recovered from the session for commit 0125290. It reproduces both files byte for byte. | Apache-2.0 | Root licence |
