@@ -53,16 +53,27 @@ const LEAF_OLIVE: Kind = kind(LEAVES, colour(6, 5));
 const LAWN: Kind = kind(GRASS, colour(8, 5));
 const POOL_WATER: Kind = kind(WATER, OWN);
 
-// Google 4-color signature materials (polished metal + luminous HDR LAMP accents)
+// Google 4-color signature materials (polished metal + refined ~60%-dimmer HDR LAMP signage)
 const G_BLUE_METAL: Kind = kind(STEEL, colour(14, 4)) | POLISHED;
 const G_RED_METAL: Kind = kind(STEEL, colour(0, 4)) | POLISHED;
-const G_YELLOW_METAL: Kind = kind(STEEL, colour(3, 4)) | POLISHED;
+const G_YELLOW_METAL: Kind = kind(STEEL, colour(4, 4)) | POLISHED;
 const G_GREEN_METAL: Kind = kind(STEEL, colour(9, 4)) | POLISHED;
 
-const G_BLUE_LAMP: Kind = kind(LAMP, colour(14, 4));
-const G_RED_LAMP: Kind = kind(LAMP, colour(0, 4));
-const G_YELLOW_LAMP: Kind = kind(LAMP, colour(3, 4));
-const G_GREEN_LAMP: Kind = kind(LAMP, colour(9, 4));
+// Tone 5 (~63% less HDR radiance than tone 4) keeps the Google logos vividly lit without bloom blowout
+const G_BLUE_LAMP: Kind = kind(LAMP, colour(14, 5));
+const G_RED_LAMP: Kind = kind(LAMP, colour(0, 5));
+const G_YELLOW_LAMP: Kind = kind(LAMP, colour(4, 5));
+const G_GREEN_LAMP: Kind = kind(LAMP, colour(9, 5));
+
+// Tone 6 soft backlit accents for ground inlays, umbrella rims, and facade fins
+const G_BLUE_LAMP_SOFT: Kind = kind(LAMP, colour(14, 6));
+const G_RED_LAMP_SOFT: Kind = kind(LAMP, colour(0, 6));
+const G_YELLOW_LAMP_SOFT: Kind = kind(LAMP, colour(4, 6));
+const G_GREEN_LAMP_SOFT: Kind = kind(LAMP, colour(9, 6));
+
+// Restrained architectural cove lights for Google Bayfront canopies, fascia, and plinth (~70% dimmer)
+const WARM_COVE: Kind = kind(LAMP, grey(8));
+const ICE_COVE: Kind = kind(LAMP, colour(14, 9));
 
 // Authentic Gemini Neon radiant palette (emissive HDR LAMP: electric azure/sky/indigo/violet/ice-white)
 const NEON_WHITE: Kind = kind(LAMP, WHITE);
@@ -72,7 +83,6 @@ const NEON_AZURE: Kind = kind(LAMP, colour(14, 4));
 const NEON_SAPPHIRE: Kind = kind(LAMP, colour(15, 4));
 const NEON_INDIGO: Kind = kind(LAMP, colour(17, 4));
 const NEON_VIOLET: Kind = kind(LAMP, colour(18, 4));
-const NEON_WARM: Kind = kind(LAMP, colour(3, 0));
 
 // ── Geometry & Font Helpers ──────────────────────────────────────────────────
 
@@ -189,6 +199,16 @@ fn google_color_lamp(idx: u8) -> Kind {
         1 => G_RED_LAMP,
         2 => G_YELLOW_LAMP,
         _ => G_GREEN_LAMP,
+    }
+}
+
+#[inline]
+fn google_color_lamp_soft(idx: u8) -> Kind {
+    match idx & 3 {
+        0 => G_BLUE_LAMP_SOFT,
+        1 => G_RED_LAMP_SOFT,
+        2 => G_YELLOW_LAMP_SOFT,
+        _ => G_GREEN_LAMP_SOFT,
     }
 }
 
@@ -347,7 +367,7 @@ fn pier_promenade_deck(u: f32, y: f32, w: f32, s: f32, west_ramp: bool, east_bay
         };
         if at_post {
             if ry >= 0.72 && ry <= 1.12 {
-                return NEON_WARM;
+                return WARM_COVE;
             }
             return DARK_STEEL;
         }
@@ -372,16 +392,16 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
     // ── 1. Raised Waterfront Travertine Plaza, Boardwalk & Luminous Wayfinding Inlays ──
     if y < DECK_Y {
         if y >= DECK_Y - 0.30 {
-            // Inlaid Google 4-color glowing arrival mosaic strips leading from Embarcadero into Grand Atrium
+            // Inlaid Google 4-color softly backlit arrival mosaic strips leading from Embarcadero into Grand Atrium
             if (-67.5..=-40.0).contains(&u) && w.abs() <= 8.0 {
                 let band = ((w + 8.0) / 4.0).floor() as i32;
                 if (0..4).contains(&band) && ((w + 8.0).rem_euclid(4.0) - 2.0).abs() <= 0.35 {
-                    return google_color_lamp(band as u8);
+                    return google_color_lamp_soft(band as u8);
                 }
             }
-            // Luminous Gemini Sky-Blue guideway spine running straight through the Atrium to the Monument
+            // Subtle cool guideway spine running straight through the Atrium to the Monument
             if u >= -38.0 && w.abs() <= 0.42f32.max(s * 0.5) {
-                return NEON_SKY;
+                return ICE_COVE;
             }
             // Emerald turf lawn strips framing the waterfront flanks
             if (-42.0..=54.0).contains(&u) && (64.5..=74.5).contains(&w.abs()) {
@@ -406,14 +426,15 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
     // ── 2. Embarcadero Arrival Forecourt: Full-Glow 3D "Google" Wordmark, Parasols & Live Oaks ──
     if u < -42.0 {
         // Freestanding sculptural 3D "Google" Wordmark Monument at u = -57.1..-55.3, w = -13..+13
-        // Full 3D luminous LAMP letterforms so every face, bevel & side glows brightly at night!
+        // Channel-letter construction: tone-5 backlit acrylic front & back faces + polished metal returns
+        // for crisp, ~63%-dimmer night readability with zero glare bleed between letters.
         if (-58.2..=-54.2).contains(&u) && w.abs() <= 14.5 && ay <= 7.2 {
             if ay < 1.2 {
                 let d = sd_rounded_box(u + 56.2, w, 1.8, 13.8, 0.8);
                 if d <= 0.0 {
-                    // Glowing neon ice-white uplight halo rimming both base and top lip of the obsidian plinth!
-                    if (ay >= 0.15 && ay < 0.45 && d > -0.35) || (ay >= 0.92 && ay < 1.18 && d > -0.35) {
-                        return NEON_ICE;
+                    // Subtle cool uplight cove rimming the obsidian plinth lip
+                    if ay >= 0.92 && ay < 1.15 && d > -0.30 {
+                        return ICE_COVE;
                     }
                     if ay >= 1.0 {
                         return CHROME;
@@ -423,7 +444,10 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
             }
             if ay >= 1.2 && ay <= 6.2 && (-57.1..=-55.3).contains(&u) {
                 if let Some(col_idx) = google_wordmark_pixel(w, ay - 1.3, 0.62) {
-                    return google_color_lamp(col_idx);
+                    if u <= -56.55 || u >= -55.85 {
+                        return google_color_lamp(col_idx);
+                    }
+                    return google_color_metal(col_idx);
                 }
             }
         }
@@ -444,7 +468,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                 }
                 let canopy_y = 4.2 + r * 0.16 + du * 0.06;
                 if r <= 4.4 && (ay - canopy_y).abs() <= 0.26f32.max(s * 0.5) {
-                    return if r > 3.95 { google_color_lamp(col_idx) } else { google_color_metal(col_idx) };
+                    return if r > 4.15 { google_color_lamp_soft(col_idx) } else { google_color_metal(col_idx) };
                 }
                 if (1.1..=2.2).contains(&r) && ay >= 0.35 && ay <= 0.65 {
                     return WARM_TIMBER;
@@ -539,12 +563,12 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
             let scale_phase = (cu / 6.0).rem_euclid(1.0);
             if d_canopy > -0.9 {
                 if (ay - (canopy_y - 0.35)).abs() <= 0.24 {
-                    return NEON_ICE;
+                    return ICE_COVE;
                 }
                 return CHROME;
             }
             if scale_phase < 0.14 && ay >= canopy_y - 0.55 {
-                return NEON_WARM;
+                return WARM_COVE;
             }
             if line_at(w, 4.5, 0.0, 0.48, s) || scale_phase > 0.88 {
                 return CHROME;
@@ -554,10 +578,11 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
 
         if d_hub <= 0.95 && ay >= 22.0 && ay < canopy_y - 0.8 {
             // Dedicated clean architectural rooftop sign fascia band (ay = 34.0 .. 39.8 m)
-            // hosting proud 3D full-glow luminous West & East "Google" logos!
+            // hosting proud 3D backlit channel-letter West & East "Google" logos.
             if ay >= 34.0 && ay <= 39.8 {
                 if d_hub >= -1.0 && d_hub <= 0.72 {
                     // West-facing logo (facing Embarcadero & downtown SF, reader looks +u: left=-w, right=+w)
+                    // Full 0.72 m relief uses tone-5 LAMP so rooftop signage stays crisp at 0.8 m far LOD too.
                     if cu <= -25.8 && w.abs() <= 14.5 {
                         if let Some(col_idx) = google_wordmark_pixel(w, ay - 34.7, 0.62) {
                             return google_color_lamp(col_idx);
@@ -569,10 +594,10 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                             return google_color_lamp(col_idx);
                         }
                     }
-                    // Clean white curved parapet fascia rimmed with subtle glowing white-ice architectural coves
+                    // Clean white curved parapet fascia rimmed with subtle architectural coves
                     if d_hub <= 0.0 {
                         if ay >= 39.50 || ay <= 34.28 {
-                            return if d_hub > -0.28 { NEON_ICE } else { CHROME };
+                            return if d_hub > -0.28 { ICE_COVE } else { CHROME };
                         }
                         return WHITE_WALL;
                     }
@@ -608,7 +633,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                 if line_at(along, 3.6, 0.0, 0.35, s) {
                     let fin_idx = ((along / 3.6).round() as i32).rem_euclid(12);
                     if fin_idx < 4 && (ay - 22.0) >= 4.5 && (ay - 22.0) < 12.0 {
-                        return if d_hub > 0.28 { google_color_lamp(fin_idx as u8) } else { google_color_metal(fin_idx as u8) };
+                        return if d_hub > 0.28 { google_color_lamp_soft(fin_idx as u8) } else { google_color_metal(fin_idx as u8) };
                     }
                     return WHITE_WALL;
                 }
@@ -619,7 +644,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                     return WARM_TIMBER;
                 }
                 if fy >= 3.85 && fy < 4.35 {
-                    return if d_hub < -1.35 { NEON_WARM } else { GLASS_SKY };
+                    return if d_hub < -1.35 { WARM_COVE } else { GLASS_SKY };
                 }
                 return GLASS_SKY;
             }
@@ -631,7 +656,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                     return WARM_TIMBER;
                 }
                 if fy >= 4.15 {
-                    return if line_at(w, 4.5, 0.0, 0.5, s) { NEON_WARM } else { WHITE_WALL };
+                    return if line_at(w, 4.5, 0.0, 0.5, s) { WARM_COVE } else { WHITE_WALL };
                 }
                 return 0;
             }
@@ -651,12 +676,12 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
             let scale_phase = (uc / 6.0).rem_euclid(1.0);
             if d_canopy > -0.9 {
                 if (ay - (canopy_y - 0.32)).abs() <= 0.22 {
-                    return NEON_WARM;
+                    return WARM_COVE;
                 }
                 return CHROME;
             }
             if scale_phase < 0.13 && ay >= canopy_y - 0.50 {
-                return NEON_WARM;
+                return WARM_COVE;
             }
             if line_at(uc, 6.0, 0.0, 0.50, s) || line_at(wc, 10.0, 0.0, 0.40, s) {
                 return CHROME;
@@ -733,7 +758,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                 if line_at(along, 4.0, 0.0, 0.35, s) {
                     let slot = ((along / 4.0).round() as i32).rem_euclid(10);
                     if slot < 4 && floor_idx >= 1 && floor_idx <= 2 {
-                        return if d_wing > 0.35 { google_color_lamp(slot as u8) } else { google_color_metal(slot as u8) };
+                        return if d_wing > 0.35 { google_color_lamp_soft(slot as u8) } else { google_color_metal(slot as u8) };
                     }
                     return WHITE_WALL;
                 }
@@ -745,7 +770,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                     return TITANIUM;
                 }
                 if fy >= 3.85 && fy < 4.35 && d_wing < -0.95 {
-                    return NEON_WARM;
+                    return WARM_COVE;
                 }
                 return GLASS_SKY;
             }
@@ -767,7 +792,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
         let arch_y = 21.8 - (w / 16.5).powi(2) * 2.2 + (u * 0.14).cos() * 0.45;
         if ay >= arch_y - 0.55 && ay <= arch_y + 0.45 {
             if line_at(u, 6.0, 0.0, 0.6, s) || w.abs() <= 0.45 {
-                return if w.abs() <= 0.35 && ay < arch_y { NEON_WARM } else { WARM_TIMBER };
+                return if w.abs() <= 0.35 && ay < arch_y { WARM_COVE } else { WARM_TIMBER };
             }
             if line_at(u + w * 1.2, 6.0, 0.0, 0.35, s) || line_at(u - w * 1.2, 6.0, 0.0, 0.35, s) {
                 return CHROME;
@@ -778,7 +803,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
         if (u + 41.8).abs() <= 0.65 || (u - 45.8).abs() <= 0.65 {
             if w.abs() <= 9.5 && ay < 10.5 {
                 if ay >= 10.0 && ay < 10.5 {
-                    return if (u + 41.8).abs() <= 0.28 || (u - 45.8).abs() <= 0.28 { NEON_ICE } else { CHROME };
+                    return if (u + 41.8).abs() <= 0.28 || (u - 45.8).abs() <= 0.28 { ICE_COVE } else { CHROME };
                 }
                 if (w.abs() - 9.3).abs() <= 0.3 {
                     return CHROME;
@@ -818,7 +843,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if (u - bridge_u).abs() <= bridge_hw && ay >= bridge_y - 0.5 && ay <= bridge_y + 1.2 {
                 if ay < bridge_y {
                     if (u - bridge_u).abs() >= bridge_hw - 0.35 && ay >= bridge_y - 0.28 {
-                        return google_color_lamp(col_idx);
+                        return google_color_lamp_soft(col_idx);
                     }
                     return WARM_TIMBER;
                 }
@@ -845,7 +870,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
             }
             if w >= 14.4 && ay <= 3.2 {
                 if (1.4..=2.5).contains(&ay) && (3.5..=12.5).contains(&u) {
-                    return NEON_WARM;
+                    return WARM_COVE;
                 }
                 return WARM_TIMBER;
             }
@@ -862,7 +887,7 @@ pub fn google_bayfront(u: f32, y: f32, w: f32, s: f32) -> Kind {
                     return OBSIDIAN;
                 }
                 if du.hypot(dw) <= 0.45 && ay <= 3.2 {
-                    return google_color_lamp(col_idx);
+                    return google_color_lamp_soft(col_idx);
                 }
                 if du.hypot(dw) <= 0.72 && ay <= 3.4 {
                     return GLASS_CLEAR;
@@ -1347,16 +1372,19 @@ mod tests {
                 assert_eq!(google_bayfront(u, DECK_Y + dy, 0.0, 0.2), 0, "blocked atrium walkway at u={u}, dy={dy}");
             }
         }
-        // Both arrival 3D Google sign AND rooftop West/East Google logos use full-3D emissive LAMP!
-        for depth_u in [-56.9, -56.2, -55.5] {
+        // Arrival 3D Google sign uses tone-5 backlit LAMP on front & back faces with metal channel returns;
+        // rooftop West/East Google logos use tone-5 backlit LAMP on their proud front faces.
+        for depth_u in [-56.9, -55.5] {
             let left_blue = (-120..=-85).any(|iw| (15..=55).any(|iy| google_bayfront(depth_u, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_LAMP));
             let right_red = (85..=120).any(|iw| (15..=45).any(|iy| google_bayfront(depth_u, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_RED_LAMP));
-            assert!(left_blue && right_red, "Arrival 3D Google sign must glow full-3D LAMP across depth u={depth_u}");
+            assert!(left_blue && right_red, "Arrival 3D Google sign must glow tone-5 LAMP on face u={depth_u}");
         }
-        let west_roof_glow = (-120..=-85).any(|iw| (348..=392).any(|iy| google_bayfront(-17.8, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_LAMP));
-        let east_roof_glow = (85..=120).any(|iw| (348..=392).any(|iy| google_bayfront(35.8, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_LAMP));
-        assert!(west_roof_glow, "West rooftop Google logo must glow LAMP");
-        assert!(east_roof_glow, "East rooftop Google logo must glow LAMP");
+        let return_blue = (-120..=-85).any(|iw| (15..=55).any(|iy| google_bayfront(-56.2, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_METAL));
+        assert!(return_blue, "Arrival 3D Google sign must have polished metal channel returns at u=-56.2");
+        let west_roof_glow = (-120..=-85).any(|iw| (348..=392).any(|iy| google_bayfront(-17.85, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_LAMP));
+        let east_roof_glow = (85..=120).any(|iw| (348..=392).any(|iy| google_bayfront(35.85, DECK_Y + iy as f32 * 0.1, iw as f32 * 0.1, 0.2) == G_BLUE_LAMP));
+        assert!(west_roof_glow, "West rooftop Google logo must glow tone-5 LAMP on outer face");
+        assert!(east_roof_glow, "East rooftop Google logo must glow tone-5 LAMP on outer face");
 
         let mut prev_y = wing_canopy_y(0.0, 16.0);
         for iaw in 17..=62 {
