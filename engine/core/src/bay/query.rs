@@ -2478,7 +2478,7 @@ fn landmark_over(x: i32, y: i32, z: i32, ground: impl Fn() -> i32) -> bool {
     let over_g = (y - ground()) as f32 * 0.1 + 0.05;
     heroes[..n as usize].iter().flatten().any(|(h, u, w)| {
         let up = (y - h.at[1]) as f32 * 0.1 + 0.05;
-        landmarks::owns_world(h.sort, *u, up, over_g, *w) || landmarks::kind_at_world(h.sort, *u, up, over_g, *w, 0.1) != 0
+        landmarks::owns_world(h.sort, *u, up, over_g, *w) || landmarks::kind_at_world(h.sort, *u, up, over_g, *w, 0.1, h.along) != 0
     })
 }
 
