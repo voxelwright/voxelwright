@@ -12,6 +12,7 @@
 
 pub(crate) use village_core::{arch, bay, hash, kinds, tree};
 
+mod astra;
 mod bridge;
 #[allow(dead_code, clippy::all)]
 mod heroes;
@@ -65,6 +66,7 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::DE_YOUNG, name: "de Young Museum", steps: &[4], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_1_HALF, name: "Pier 1 1/2 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_3, name: "Pier 3 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::OPENAI_HQ, name: "OpenAI HQ", steps: &[4, 2], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
 ];
 
 #[inline]
@@ -442,6 +444,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             | heroes::SUTRO_TOWER
             | heroes::FORT_POINT
             | heroes::DE_YOUNG
+            | heroes::OPENAI_HQ
     ) {
         flags |= FLAG_OWNS_ALL;
     }
@@ -451,6 +454,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             | heroes::BOTANICAL_GARDEN
             | heroes::ACADEMY_SCIENCES
             | heroes::DE_YOUNG
+            | heroes::OPENAI_HQ
             | heroes::PAINTED_LADIES
             | heroes::FORT_POINT
             | heroes::CONSERVATORY
