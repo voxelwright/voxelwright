@@ -8,12 +8,14 @@
 # later runs keep what is there. --host is an older address of the server: it goes to the server's link from now on.
 # --front is the Caddyfile of the Caddy that holds the public ports, and --front-service its unit: one import line goes
 # in, once. The passwords are never arguments: put them in /etc/voxelwright-play/password and admin-password (root,
-# 0600) first. The world in /var/lib/voxelwright-play is never touched. If that Caddy refuses the new address, its files
-# are put back. From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.mjs).
+# 0600) first. The world in /var/lib/voxelwright-play is never touched. It is all or nothing: if the server does not come
+# up, or that Caddy or a site it already had does not answer afterwards, everything is put back and started as it was.
+# From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.mjs).
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo "run as root" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
-etc=/etc/voxelwright-play opt=/opt/voxelwright-play
+etc=/etc/voxelwright-play opt=/opt/voxelwright-play servers=/opt/voxelwright-play/servers
+units=/etc/systemd/system ours=(voxelwright-{walls,master,play,update,web}.service voxelwright-update.timer)
 version=$(<"$here/VERSION")
 [[ $version =~ ^[0-9a-f]{12}$ ]] || { echo "this bundle names no version" >&2; exit 1; }
 
@@ -39,74 +41,138 @@ done
 for v in "$PLAY_NAME" "$PLAY_ABOUT"; do [[ $v != *[\"\\\$\`]* && $v != *$'\n'* ]] || { echo 'a name or about holds no quotes, $, ` or \' >&2; exit 2; }; done
 ip -o -4 addr show | grep -qF " $PLAY_ADDRESS/" || { echo "$PLAY_ADDRESS is not on this machine" >&2; exit 2; }
 [[ -x /usr/bin/caddy ]] || { echo "install Caddy first" >&2; exit 2; }
+[[ -x /usr/sbin/nft ]] || { echo "install nftables first" >&2; exit 2; }
 [[ -f $PLAY_FRONT && $PLAY_FRONT != *[[:space:]\"]* ]] || { echo "--front: no Caddyfile at $PLAY_FRONT" >&2; exit 2; }
 systemctl is-active --quiet "$PLAY_FRONT_SERVICE" || { echo "--front-service: $PLAY_FRONT_SERVICE is not running" >&2; exit 2; }
-for f in password admin-password; do
-  [[ -s $etc/$f ]] || { echo "put a password in $etc/$f first" >&2; exit 2; }
-  chown root:root "$etc/$f"; chmod 0600 "$etc/$f"
-done
+front_user=$(systemctl show -p User --value "$PLAY_FRONT_SERVICE")
+id "${front_user:=root}" &>/dev/null || { echo "--front-service: $PLAY_FRONT_SERVICE runs as $front_user, which is no user of this machine" >&2; exit 2; }
+for f in password admin-password; do [[ -s $etc/$f ]] || { echo "put a password in $etc/$f first" >&2; exit 2; }; done
 # What every phrase is made with. Made once and kept: with another, every link a friend was sent stops working.
 [[ -s $etc/phrase-key ]] || (umask 077; head -c 48 /dev/urandom | base64 -w0 > "$etc/phrase-key")
+for f in password admin-password phrase-key; do chown root:root "$etc/$f"; chmod 0600 "$etc/$f"; done
+# The game server's user, and the updater's, who owns the folder of versions and nothing else.
+for u in vwplay vwupdate; do id "$u" &>/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$u"; done
 
-id vwplay &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin vwplay
+# ── From here on something changes: what there is now is kept, and put back unless this ends well ──
+kept=$(mktemp -d); mkdir "$kept/units" "$kept/etc"
+up=() on=()
+for u in "${ours[@]}"; do
+  if [[ -f $units/$u ]]; then cp -p "$units/$u" "$kept/units/"; fi
+  if systemctl is-active --quiet "$u"; then up+=("$u"); fi
+  if systemctl is-enabled --quiet "$u" 2>/dev/null; then on+=("$u"); fi
+done
+for f in env front.caddy walls.nft; do if [[ -f $etc/$f ]]; then cp -p "$etc/$f" "$kept/etc/"; fi; done
+for d in ops master; do if [[ -d $opt/$d ]]; then cp -a "$opt/$d" "$kept/$d"; fi; done
+live=$(readlink "$servers/live" 2>/dev/null || true)
+cp -p "$PLAY_FRONT" "$kept/Caddyfile"
+front_changed=''
+alone=$(dirname "$PLAY_FRONT")/.voxelwright-$$
+# (The folder of versions is the updater's: root writes nothing there itself, where a name could be a link elsewhere.)
+as() { runuser -u vwupdate -- "$@"; }
+undo() {
+  local code=$?
+  trap - EXIT
+  rm -f "${alone:?}"
+  if [[ $code != 0 ]]; then
+    set +e
+    echo "not installed: putting back what was here" >&2
+    systemctl stop "${ours[@]}" 2>/dev/null
+    systemctl disable --quiet "${ours[@]}" 2>/dev/null
+    for u in "${ours[@]}"; do rm -f "${units:?}/${u:?}"; done
+    cp -p "$kept"/units/* "$units/" 2>/dev/null
+    for f in env front.caddy walls.nft; do rm -f "${etc:?}/${f:?}"; done
+    cp -p "$kept"/etc/* "$etc/" 2>/dev/null
+    for d in ops master; do rm -rf "${opt:?}/${d:?}"; if [[ -d $kept/$d ]]; then cp -a "$kept/$d" "$opt/$d"; fi; done
+    if [[ -d $servers/$version.old ]]; then as rm -rf "${servers:?}/${version:?}"; as mv "$servers/$version.old" "$servers/$version"; fi
+    if [[ -n $live ]]; then as ln -sfn "$live" "$servers/live"; else rm -f "${servers:?}/live"; fi
+    systemctl daemon-reload
+    if ((${#on[@]})); then systemctl enable --quiet "${on[@]}"; fi
+    if ((${#up[@]})); then systemctl start "${up[@]}"; fi
+    if [[ -n $front_changed ]]; then cp -p "$kept/Caddyfile" "$PLAY_FRONT"; systemctl reload-or-restart "$PLAY_FRONT_SERVICE"; fi
+  fi
+  rm -rf "${kept:?}"
+  exit "$code"
+}
+trap undo EXIT
+
 for v in PLAY_MASTER_HOST PLAY_HOST PLAY_ADDRESS PLAY_NAME PLAY_ABOUT PLAY_MOST PLAY_PORTS PLAY_PING_PORT PLAY_FRONT PLAY_FRONT_SERVICE; do printf '%s="%s"\n' "$v" "${!v}"; done > "$etc/env"
-
 # The updater rests while this works on the same folders.
 systemctl stop voxelwright-update.timer voxelwright-update.service 2>/dev/null || true
-# The game server's folder beside those already there, then switched to in one step; the master and the updater in place.
-install -d -m 0755 "$opt" "$opt/servers" "$opt/master" "$opt/ops"
-rm -rf "$opt/servers/$version.new"
-cp -r "$here/server" "$opt/servers/$version.new"
-chown -R root:root "$opt/servers/$version.new"; chmod -R u=rwX,go=rX "$opt/servers/$version.new"
-rm -rf "$opt/servers/$version.old"
-if [[ -e $opt/servers/$version ]]; then mv "$opt/servers/$version" "$opt/servers/$version.old"; fi
-mv "$opt/servers/$version.new" "$opt/servers/$version"
-ln -sfn "servers/$version" "$opt/server.new" && mv -T "$opt/server.new" "$opt/server"
+install -d -m 0755 "$opt" "$opt/master" "$opt/ops"
+install -d -m 0755 -o vwupdate -g vwupdate "$servers"
+# The game server's folder beside those already there, then the link to it in one step.
+as rm -rf "${servers:?}/${version:?}.new" "${servers:?}/${version:?}.old"
+as mkdir "$servers/$version.new"
+tar -C "$here/server" -cf - . | as tar -C "$servers/$version.new" -xf - --no-same-owner --no-same-permissions
+if [[ -e $servers/$version ]]; then as mv "$servers/$version" "$servers/$version.old"; fi
+as mv "$servers/$version.new" "$servers/$version"
+as ln -sfn "$version" "$servers/live.new" && as mv -T "$servers/live.new" "$servers/live"
+# The master, and what looks after the server, with a Node of its own.
 install -m 0755 "$here/master/village-master" "$opt/master/village-master.new" && mv "$opt/master/village-master.new" "$opt/master/village-master"
-install -m 0644 "$here/ops/update.mjs" "$opt/ops/update.mjs"
+install -m 0755 "$here/server/node/bin/node" "$opt/ops/node.new" && mv "$opt/ops/node.new" "$opt/ops/node"
+install -m 0644 "$here"/ops/* "$opt/ops/"
+sed "s/__FRONT_USER__/$front_user/g" "$here/walls.nft" > "$etc/walls.nft"
+
+# (The page this machine served before voxels.world could join a server.)
+if [[ -f $units/voxelwright-web.service ]]; then systemctl disable --now --quiet voxelwright-web; rm -f "${units:?}/voxelwright-web.service"; fi
+install -m 0644 "$here"/units/* "$units/"
+systemctl daemon-reload
+systemctl enable --quiet voxelwright-walls voxelwright-master voxelwright-play voxelwright-update.timer
+systemctl restart voxelwright-walls
+systemctl restart voxelwright-master voxelwright-play
+
+phrase=''
+for _ in $(seq 120); do
+  if phrase=$("$opt/ops/node" "$opt/ops/update.mjs" --phrase 2> "$kept/said"); then break; fi
+  phrase=''; sleep 1
+done
+if [[ -z $phrase ]]; then
+  journalctl -u voxelwright-play -n 30 --no-pager >&2; cat "$kept/said" >&2
+  echo "the server was not listed, with its password and a phrase, in 120 s" >&2; exit 1
+fi
+
+# ── The public address, last: only a server that is up and locked is shown ──
+# That Caddy may serve other things, so it is touched only when the address changed, and checked first.
+adapted() { XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy adapt --config "$1" --adapter caddyfile 2>> "$kept/caddy"; }
+front() { "$opt/ops/node" "$here/front.mjs" "$1"; }
+# Which of these addresses gives any answer at all: <http or https> <host> <port>, one a line.
+answering() { local scheme host port code; while read -r scheme host port; do code=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:$port:$PLAY_ADDRESS" "$scheme://$host:$port/" < /dev/null || true); if [[ $code != 000 ]]; then echo "$scheme $host $port"; fi; done; }
+route=$etc/front.caddy
+sed "s/__MASTER_HOST__/$PLAY_MASTER_HOST/g; s/__OLD_HOST__/$PLAY_HOST/g; s/__ADDRESS__/$PLAY_ADDRESS/g; s/__PHRASE__/$phrase/g" "$here/front.caddy" > "$kept/route"
+if [[ -z $PLAY_HOST ]]; then sed -i '/^#__OLD_HOST_BEGIN__/,/^#__OLD_HOST_END__/d' "$kept/route"; else sed -i '/^#__OLD_HOST_/d' "$kept/route"; fi
+grep -vxF "import $route" "$PLAY_FRONT" > "$alone" || true
+adapted "$alone" > "$kept/others" || { tail -n 20 "$kept/caddy" >&2; echo "$PLAY_FRONT is not a Caddyfile that Caddy reads" >&2; exit 1; }
+rm -f "${alone:?}"
+# Beside a site that listens on every address, one bound to a single address does not open: then ours listens as it does.
+if front wild < "$kept/others"; then sed -i '/^\tbind /d' "$kept/route"; fi
+if ! cmp -s "$kept/route" "$route" || ! grep -qxF "import $route" "$PLAY_FRONT"; then
+  front sites < "$kept/others" | answering > "$kept/before"
+  front_changed=1
+  install -m 0644 "$kept/route" "$route"
+  grep -qxF "import $route" "$PLAY_FRONT" || printf '\nimport %s\n' "$route" >> "$PLAY_FRONT"
+  if ! XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy validate --config "$PLAY_FRONT" --adapter caddyfile &> "$kept/caddy" || ! systemctl reload-or-restart "$PLAY_FRONT_SERVICE"; then
+    tail -n 20 "$kept/caddy" >&2; echo "$PLAY_FRONT_SERVICE refused the new address" >&2; exit 1
+  fi
+  for i in $(seq 10); do
+    sleep 2
+    answering < "$kept/before" > "$kept/after"
+    if cmp -s "$kept/before" "$kept/after" && systemctl is-active --quiet "$PLAY_FRONT_SERVICE"; then break; fi
+    if ((i == 10)); then echo "with the new address, $PLAY_FRONT_SERVICE no longer answers for: $(comm -23 "$kept/before" "$kept/after" | cut -d' ' -f2 | tr '\n' ' ')" >&2; exit 1; fi
+  done
+fi
+# What a stranger gets there. (The certificate is asked for now, the first time, and needs the name to lead here.)
+asked() { curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$PLAY_MASTER_HOST:443:$PLAY_ADDRESS" "https://$PLAY_MASTER_HOST$1" || true; }
+for _ in $(seq 45); do list=$(asked /lobbies); [[ $list == 200 ]] && break; sleep 2; done
+for path in /host /bans /; do code=$(asked "$path"); if [[ $list == 200 && $code != 404 ]]; then echo "https://$PLAY_MASTER_HOST$path answers $code to a stranger" >&2; exit 1; fi; done
 
 # Players' WebRTC and pings arrive on these UDP ports. Only where ufw is what guards the machine: nothing is turned on here.
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
   ufw allow proto udp to "$PLAY_ADDRESS" port "${PLAY_PORTS/-/:}" comment 'voxelwright play' >/dev/null
   ufw allow proto udp to "$PLAY_ADDRESS" port "$PLAY_PING_PORT" comment 'voxelwright ping' >/dev/null
 fi
-
-# (The page this machine served before voxels.world could join a server.)
-if [[ -f /etc/systemd/system/voxelwright-web.service ]]; then systemctl disable --now --quiet voxelwright-web; rm -f /etc/systemd/system/voxelwright-web.service; fi
-install -m 0644 "$here"/units/* /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --quiet voxelwright-master voxelwright-play voxelwright-update.timer
-systemctl restart voxelwright-master voxelwright-play
-rm -rf "$opt/servers/$version.old"
-
-phrase=''
-for _ in $(seq 120); do
-  said=$(curl -fsS -m 5 http://127.0.0.1:8791/lobbies 2>/dev/null || true)
-  if grep -q '"locked":true' <<< "$said"; then phrase=$(grep -oE '"phrase":"[a-z]+-[a-z]+-[a-z]+"' <<< "$said" | head -1 | cut -d'"' -f4 || true); break; fi
-  sleep 1
-done
-if [[ -z $phrase ]]; then
-  journalctl -u voxelwright-play -n 30 --no-pager >&2
-  echo "the server was not listed, with its password and a phrase, in 120 s" >&2; exit 1
-fi
+as rm -rf "${servers:?}/${version:?}.old"
+# (What the updater held against or for earlier versions: this one is where it starts from.)
+rm -f /var/lib/voxelwright-update/state.json
 systemctl start voxelwright-update.timer
-
-# The public address, last: only a server that is up and locked is shown. That Caddy may serve other things, so it is
-# touched only when the address changed, checked first, and put back as it was if it will not run.
-front=$etc/front.caddy backup=$(mktemp -d)
-sed "s/__MASTER_HOST__/$PLAY_MASTER_HOST/g; s/__OLD_HOST__/$PLAY_HOST/g; s/__ADDRESS__/$PLAY_ADDRESS/g; s/__PHRASE__/$phrase/g" "$here/front.caddy" > "$backup/new"
-if [[ -z $PLAY_HOST ]]; then sed -i '/^#__OLD_HOST_BEGIN__/,/^#__OLD_HOST_END__/d' "$backup/new"; else sed -i '/^#__OLD_HOST_/d' "$backup/new"; fi
-if ! cmp -s "$backup/new" "$front" || ! grep -qxF "import $front" "$PLAY_FRONT"; then
-  cp -p "$PLAY_FRONT" "$backup/Caddyfile"; [[ -f $front ]] && cp -p "$front" "$backup/front"
-  install -m 0644 "$backup/new" "$front"
-  grep -qxF "import $front" "$PLAY_FRONT" || printf '\nimport %s\n' "$front" >> "$PLAY_FRONT"
-  if ! XDG_DATA_HOME=$backup XDG_CONFIG_HOME=$backup caddy validate --config "$PLAY_FRONT" --adapter caddyfile &> "$backup/said" \
-    || ! systemctl reload-or-restart "$PLAY_FRONT_SERVICE" || ! systemctl is-active --quiet "$PLAY_FRONT_SERVICE"; then
-    cp -p "$backup/Caddyfile" "$PLAY_FRONT"
-    if [[ -f $backup/front ]]; then cp -p "$backup/front" "$front"; else rm -f "$front"; fi
-    systemctl reload-or-restart "$PLAY_FRONT_SERVICE" || true
-    tail -n 20 "$backup/said" >&2; echo "$PLAY_FRONT_SERVICE refused the new address: it is back as it was" >&2; exit 1
-  fi
-fi
-rm -rf "$backup"
 echo "up: https://voxels.world/$phrase, found through https://$PLAY_MASTER_HOST ($version)"
+[[ $list == 200 ]] || echo "but https://$PLAY_MASTER_HOST does not answer yet. Does the name lead to $PLAY_ADDRESS? Caddy goes on asking for its certificate." >&2

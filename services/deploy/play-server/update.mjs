@@ -1,16 +1,21 @@
 // Keeps the shared server on the version voxels.world is on (#2386). voxelwright-update.timer runs it every minute on
-// the VPS: it asks the site which build is live, gets that build's server from the GitHub Release the deploy made, puts
-// it beside the running one, and tells the running one a newer is in place. Nobody holds a key to this machine for it:
-// it only ever reads two public addresses.
+// the VPS: it asks the site which build is live, gets that build's server from where the deploy put it, points `live` at
+// it, and leaves a word for the running one that a newer is in place. Nobody holds a key to this machine for it: it only
+// ever reads public addresses, and it runs as a user of its own who may write one folder and start or stop nothing.
 //
 //   update.mjs            one look (what the timer runs)
-//   update.mjs --status   what is live, what is installed and what is running; changes nothing
+//   update.mjs --status   what is live, what is in place and what is running; changes nothing
+//   update.mjs --phrase   the server's phrase, once the version in place runs and the master lists it (install.sh)
 //
 // How hard the running server is asked to go depends on who can still join it (`plan`):
 //   soon         pages of the live site cannot join it (another city release, another wire). It tells its players and
-//                starts again within five minutes (SIGUSR2, engine/server.mjs), at once when nobody plays.
-//   when empty   anything else: it starts again once nobody plays (SIGHUP).
-// A version that does not come up within ROLLBACK is taken back, and not tried again.
+//                starts again within five minutes, at once when nobody plays.
+//   when empty   anything else: it starts again once nobody plays.
+// run.mjs, which holds the server's process, reads that word and passes it on.
+//
+// A version has to come up well (`UP`) soon after it first starts (`TRIAL`), or the last one that did is put back, and
+// it is left alone for an hour, then two, then four. All of it is counted in looks and not by the clock, which jumps;
+// and a look at which the site or the master does not answer says nothing about a version, which needs both to start.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -21,146 +26,183 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 export const PLATFORM = 'linux-x64'
-const MINUTE = 60_000
-/** How long a deploy may take to put its server on the release page before the old server is started again on the new city anyway. */
-export const ARCHIVE_WAIT = 20 * MINUTE
-/** How long a version put in place has to come up. */
-export const ROLLBACK = 4 * MINUTE
+/** How many looks in a row one start of a version has to answer, and be listed with its password, to be a good one. */
+export const UP = 3
+/** How many looks a version gets for that. */
+export const TRIAL = 6
+/** How many looks one that failed is left alone, the first time. */
+export const REST = 60
+/** How many looks a deploy has to put its server out before the old one is started again on the site's new city anyway. */
+export const ARCHIVE_WAIT = 20
 /** The most an archive may be: about four of today's. */
 const ARCHIVE_MOST = 256 << 20
 
-const COMMIT = /^[0-9a-f]{12}$/, DIGEST = /^[0-9a-f]{64}$/
-/** The site's build.json: which commit is live, and on which city release. */
+export const COMMIT = /^[0-9a-f]{12}$/
+const DIGEST = /^[0-9a-f]{64}$/
+/** The site's build.json: which commit is live, on which city release, and which protocol its pages speak (null: a site from before it said). */
 export function readSite(json) {
-  if (!COMMIT.test(json?.commit ?? '') || !DIGEST.test(json?.release ?? '')) throw new Error('the site\'s build.json names no build this reads')
-  return { commit: json.commit, release: json.release }
+  if (!COMMIT.test(json?.commit ?? '') || !DIGEST.test(json?.release ?? '')) throw new Error('its build.json names no build this reads')
+  return { commit: json.commit, release: json.release, proto: Number.isInteger(json.proto) ? json.proto : null }
 }
 /** What a deploy says of its server (scripts/packages.mjs). The archive's name follows from the commit, so nothing it says becomes a path. */
-export function readOffer(json) {
-  if (json?.version !== 1 || !COMMIT.test(json.commit ?? '') || !DIGEST.test(json.sha256 ?? '') || !Number.isInteger(json.proto) || !Number.isInteger(json.size) || json.size <= 0 || json.size > ARCHIVE_MOST) throw new Error('the release names no server this reads')
-  if (json.file !== `voxelwright-server-${json.commit}-${PLATFORM}.tar.gz`) throw new Error(`the release names another file: ${String(json.file).slice(0, 80)}`)
-  return { commit: json.commit, proto: json.proto, size: json.size, sha256: json.sha256, file: json.file }
+export function readOffer(json, commit) {
+  if (json?.version !== 1 || !COMMIT.test(json.commit ?? '') || !DIGEST.test(json.sha256 ?? '') || !Number.isInteger(json.proto) || !Number.isInteger(json.size) || json.size <= 0 || json.size > ARCHIVE_MOST) throw new Error('what is published names no server this reads')
+  if (json.commit !== commit || json.file !== `${nameOf(commit)}.tar.gz`) throw new Error(`what is published names another server: ${String(json.file).slice(0, 80)}`)
+  return { commit, proto: json.proto, size: json.size, sha256: json.sha256, file: json.file }
 }
-
-/** Why pages of the live site cannot join the running server, or null where they can. */
-const shutTo = ({ site, installed, running }) => (running.release !== site.release ? 'the site is on another city release' : installed.commit === site.commit && running.proto !== installed.proto ? 'the site speaks another protocol' : null)
+const nameOf = (commit) => `voxelwright-server-${commit}-${PLATFORM}`
 
 /**
- * What to do, from what is live (`site`), in place (`installed`: {commit, proto}), and up (`running`: {commit, proto,
- * release}, or null). `behind` is since when the running server has been one the site's pages cannot join.
+ * What to do, from what is live (`site`: {commit, release, proto}), in place (`installed`: {commit}), and up (`running`:
+ * {commit, proto, release}, or null). `behind` is how many looks the site has been on a build whose server is not in
+ * place while its pages cannot join; `bad` is a commit that was taken back.
  */
-export function plan({ site, installed, running, behind, now }) {
-  if (!running) return { do: 'nothing', why: 'the server is not up: its unit starts it' }
-  const shut = shutTo({ site, installed, running })
-  if (shut) {
-    if (installed.commit !== site.commit && now - behind < ARCHIVE_WAIT) return { do: 'wait', why: `${shut}, and the server of ${site.commit} is not published yet` }
-    return { do: 'soon', why: shut }
-  }
-  if (running.commit !== installed.commit) return { do: 'when empty', why: `${installed.commit} is in place` }
+export function plan({ site, installed, running, behind = 0, bad = null }) {
+  if (!running) return { do: 'nothing', why: 'the server does not answer: its own unit starts it' }
+  const another = running.commit !== installed.commit
+  if (another && running.commit === bad) return { do: 'soon', why: `${installed.commit} was put back` }
+  const shut = running.release !== site.release ? 'the site is on another city release' : site.proto !== null && running.proto !== null && running.proto !== site.proto ? 'the site speaks another protocol' : null
+  if (shut && installed.commit !== site.commit && behind < ARCHIVE_WAIT) return { do: 'wait', why: `${shut}, and the server of ${site.commit} is not published yet` }
+  // (Only where a start would change something: another version, or this one on the site's city.)
+  if (shut) return another || running.release !== site.release ? { do: 'soon', why: shut } : { do: 'wait', why: `${shut}, and there is no server of ${site.commit}` }
+  if (another) return { do: 'when empty', why: `${installed.commit} is in place` }
   return { do: 'nothing', why: 'up to date' }
 }
 
-/** Whether what was put in place has failed: it has had its time, is not up, and there is one to go back to. */
-export const failed = ({ running, installed, previous, since, now }) => !running && !!previous && previous !== installed.commit && since > 0 && now - since > ROLLBACK
-
 // ── The machine ──────────────────────────────────────────────────────────
+const ROOT = '/opt/voxelwright-play'
 /** The machine's folders and addresses, all in one place, so a check can stand its own in for them. */
 export const HERE = {
-  site: 'https://voxels.world', offers: 'https://github.com/voxelwright/voxelwright/releases/latest/download',
-  root: '/opt/voxelwright-play', state: '/var/lib/voxelwright-update/state.json', running: '/run/voxelwright-play/version', world: 'http://127.0.0.1:5747',
-  signal: (s) => run('systemctl', ['kill', '--kill-whom=main', `--signal=${s}`, 'voxelwright-play.service']),
-  restart: () => run('systemctl', ['restart', 'voxelwright-play.service']),
+  site: 'https://voxels.world', offers: 'https://github.com/voxelwright/voxelwright/releases/download/servers',
+  /** <commit>/ for each version here, `live` (a link to the one to start next) and `ask` (a word for the one that runs). The updater's own. */
+  servers: `${ROOT}/servers`, live: `${ROOT}/servers/live`, ask: `${ROOT}/servers/ask`,
+  /** Which version runs, and which start of it: "<commit> <id>" (run.mjs). */
+  running: '/run/voxelwright-play/version', state: '/var/lib/voxelwright-update/state.json',
+  world: 'http://127.0.0.1:5747', master: 'http://127.0.0.1:8791',
 }
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
+const askJson = (url) => fetch(url, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null), () => null)
+/** Written beside and moved into place: nobody reads half of it. */
+export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
 
-export async function look(at = HERE, now = Date.now(), log = console.log) {
-  const servers = join(at.root, 'servers'), link = join(at.root, 'server'), state = readJson(at.state) ?? {}
-  const keep = () => { writeFileSync(`${at.state}.new`, `${JSON.stringify(state)}\n`); renameSync(`${at.state}.new`, at.state) }
-  const about = (commit) => (COMMIT.test(commit) ? { commit, proto: readJson(join(servers, commit, 'server.json'))?.proto ?? null } : null)
-  const place = (commit) => { rmSync(`${link}.new`, { force: true }); symlinkSync(join('servers', commit), `${link}.new`); renameSync(`${link}.new`, link) }
+/** What is in place, what runs, and whether the master lists what runs as the one server it has, behind its password. */
+async function machine(at) {
+  const about = (commit) => (COMMIT.test(commit) && existsSync(join(at.servers, commit)) ? { commit, proto: readJson(join(at.servers, commit, 'server.json'))?.proto ?? null } : null)
+  const starts = () => { try { const [commit, id] = readFileSync(at.running, 'utf8').trim().split(' '); return { commit, id } } catch { return null } }
+  const [ground, list] = await Promise.all([askJson(`${at.world}/world/ground`), askJson(`${at.master}/lobbies`)])
+  const started = starts(), running = ground && started && about(started.commit) ? { ...about(started.commit), id: started.id, release: ground.release } : null
+  const lobbies = Array.isArray(list?.lobbies) ? list.lobbies : null
+  const lobby = running && lobbies?.length === 1 && lobbies[0].locked === true && lobbies[0].pin === ground.release ? lobbies[0] : null
+  let installed = null
+  try { installed = about(readlinkSync(at.live)) } catch { /* none yet */ }
+  return { about, starts, started, running, lobby, installed, masterAnswers: !!lobbies }
+}
 
-  const got = await fetch(`${at.site}/build.json`, { headers: state.etag && state.site ? { 'If-None-Match': state.etag } : {}, signal: AbortSignal.timeout(20_000) })
-  if (got.status !== 304) {
-    if (!got.ok) throw new Error(`${at.site}/build.json answered ${got.status}`)
-    state.site = readSite(await got.json())
-    state.etag = got.headers.get('etag')
-  }
-  const { site } = state
-  let installed = about(readlinkSync(link).split('/').at(-1))
-  if (!installed) throw new Error(`${link} is not one of ${servers}`)
-  const started = existsSync(at.running) ? readFileSync(at.running, 'utf8').trim() : ''
-  const ground = await fetch(`${at.world}/world/ground`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null), () => null)
-  const running = ground && about(started) ? { ...about(started), release: ground.release } : null
+export async function look(at = HERE, log = console.log) {
+  const state = readJson(at.state) ?? {}, keep = () => put(at.state, `${JSON.stringify(state)}\n`)
+  // Said once, and again only after a look at which it was not so.
+  const said = [], tell = (line) => { if (!state.said?.includes(line)) log(line); said.push(line) }
+  const place = (commit) => { rmSync(`${at.live}.new`, { force: true }); symlinkSync(commit, `${at.live}.new`); renameSync(`${at.live}.new`, at.live) }
 
-  if (failed({ running, installed, previous: state.previous, since: state.since ?? 0, now }) && existsSync(join(servers, state.previous))) {
-    log(`${installed.commit} did not come up: going back to ${state.previous}`)
-    state.bad = installed.commit
-    place(state.previous)
-    delete state.previous
-    delete state.since
+  const here = await machine(at), { started, running, lobby } = here
+  let { installed } = here
+  if (!installed) throw new Error(`${at.live} names no server of ${at.servers}: run install.sh`)
+  let siteAnswers = false
+  try {
+    const got = await fetch(`${at.site}/build.json`, { headers: state.etag && state.site ? { 'If-None-Match': state.etag } : {}, signal: AbortSignal.timeout(20_000) })
+    siteAnswers = got.ok || got.status === 304
+    if (!siteAnswers) throw new Error(`it answered ${got.status}`)
+    if (got.status !== 304) { state.site = readSite(await got.json()); state.etag = got.headers.get('etag') }
+  } catch (e) { tell(`cannot read the site: ${e.message}`) }
+
+  // ── How the version in place is doing. One that waits for players to leave the last is not judged yet. ──
+  if (lobby && running.commit === installed.commit) {
+    state.up = { id: running.id, looks: state.up?.id === running.id ? state.up.looks + 1 : 1 }
+    if (state.up.looks >= UP) { state.good = installed.commit; if (state.bad?.commit === installed.commit) delete state.bad }
+  } else delete state.up
+  if (state.good === installed.commit) delete state.trial
+  else if ((!started || started.commit === installed.commit) && siteAnswers && here.masterAnswers) state.trial = (state.trial ?? 0) + 1
+  if (state.trial >= TRIAL && state.good && here.about(state.good)) {
+    const tries = state.bad?.commit === installed.commit ? state.bad.tries + 1 : 1
+    tell(`${installed.commit} did not come up well: ${state.good} is put back`)
+    state.bad = { commit: installed.commit, tries, rest: Math.min(REST * 2 ** (tries - 1), 24 * REST) }
+    delete state.trial
     keep()
-    await at.restart()
-    return 'back'
+    place(state.good)
+    installed = here.about(state.good)
   }
-  // The next version, if it is there. A deploy publishes it a few minutes after the site itself.
-  if (installed.commit !== site.commit && state.bad !== site.commit) {
-    const said = await fetch(`${at.offers}/voxelwright-server-${PLATFORM}.json`, { signal: AbortSignal.timeout(20_000) })
-    const offer = said.ok ? readOffer(await said.json()) : null
-    if (offer?.commit === site.commit) {
-      await fetched(offer, at, servers)
-      // To go back to: the one that runs, not one that was put in place and never started.
-      state.previous = running?.commit ?? state.previous ?? installed.commit
-      // (Counted from when it is asked to start, below: a server full of players may go on for hours before that.)
-      delete state.since
-      place(offer.commit)
-      installed = offer
-      log(`${offer.commit} is in place`)
-    }
+
+  // ── The site's version, where it is not in place: one still here, or the one its deploy put out a few minutes after it. ──
+  const { site } = state
+  if (site && state.bad?.commit === site.commit && state.bad.rest > 0) state.bad.rest--
+  else if (site && installed.commit !== site.commit) {
+    try {
+      const offer = here.about(site.commit) ? null : await fetch(`${at.offers}/${nameOf(site.commit)}.json`, { signal: AbortSignal.timeout(20_000) }).then(async (r) => {
+        if (r.ok) return readOffer(await r.json(), site.commit)
+        if (r.status !== 404) throw new Error(`the servers' page answered ${r.status}`)
+        return null
+      })
+      if (offer) await fetched(offer, at)
+      if (here.about(site.commit)) {
+        delete state.trial
+        delete state.up
+        keep()
+        place(site.commit)
+        installed = here.about(site.commit)
+        tell(`${site.commit} is in place`)
+      }
+    } catch (e) { tell(`no update: ${e.message}`) }
   }
-  state.behind = running && shutTo({ site, installed, running }) ? state.behind ?? now : undefined
-  const next = plan({ site, installed, running, behind: state.behind ?? now, now })
-  if (next.do === 'soon') await at.signal('SIGUSR2')
-  if (next.do === 'when empty') await at.signal('SIGHUP')
-  // Down: from now it has ROLLBACK to come up. Up on what is in place: it did.
-  if (!running) state.since ??= now
-  else if (running.commit === installed.commit) { delete state.since; delete state.previous }
-  else delete state.since
-  if (state.said !== `${next.do}: ${next.why}`) log(`${next.do}: ${next.why}`)
-  state.said = `${next.do}: ${next.why}`
+
+  // ── What the one that runs should do about it ──
+  let next = { do: 'nothing', why: 'the site has not said yet what is live' }
+  if (site) {
+    const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit })
+    state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
+    next = judged(state.behind)
+  }
+  const word = next.do === 'soon' || next.do === 'when empty' ? `${running.id} ${next.do}\n` : null
+  if (!word) rmSync(at.ask, { force: true })
+  else if (!existsSync(at.ask) || readFileSync(at.ask, 'utf8') !== word) put(at.ask, word)
+  tell(`${next.do}: ${next.why}`)
+  state.said = said
   keep()
-  // (`started` too: one that is slow to answer still reads its files.)
-  const kept = new Set([installed.commit, started, state.previous])
-  for (const old of readdirSync(servers)) if (!kept.has(old)) rmSync(join(servers, old), { recursive: true, force: true })
+  // Versions nobody needs any more. (What runs is read again: it may have started anew while an archive came.)
+  if (running) {
+    const kept = new Set(['live', 'ask', installed.commit, here.starts()?.commit, state.good])
+    for (const old of readdirSync(at.servers)) if (!kept.has(old)) rmSync(join(at.servers, old), { recursive: true, force: true })
+  }
   return next.do
 }
 
-/** Gets an offer's archive, checks it byte for byte against what the release says, and unpacks it to servers/<commit>. */
-async function fetched(offer, at, servers) {
-  const into = join(servers, `${offer.commit}.new`), file = join(into, 'server.tar.gz')
+/** Gets an offer's archive, checks it byte for byte against what its deploy says, and unpacks it to <commit>. */
+async function fetched(offer, at) {
+  const into = join(at.servers, `${offer.commit}.new`), file = join(into, 'server.tar.gz')
   rmSync(into, { recursive: true, force: true })
   mkdirSync(into, { recursive: true })
   try {
-    const got = await fetch(`${at.offers}/${offer.file}`, { signal: AbortSignal.timeout(10 * MINUTE) })
+    const got = await fetch(`${at.offers}/${offer.file}`, { signal: AbortSignal.timeout(600_000) })
     if (!got.ok) throw new Error(`${offer.file} answered ${got.status}`)
     const hash = createHash('sha256')
     let size = 0
-    await pipeline(Readable.fromWeb(got.body), new Transform({ transform(b, _, done) { size += b.length; hash.update(b); done(size > offer.size ? new Error(`${offer.file} is longer than the ${offer.size} bytes the release says`) : null, b) } }), createWriteStream(file))
-    if (size !== offer.size || hash.digest('hex') !== offer.sha256) throw new Error(`${offer.file} is not the file the release names`)
+    await pipeline(Readable.fromWeb(got.body), new Transform({ transform(b, _, done) { size += b.length; hash.update(b); done(size > offer.size ? new Error(`${offer.file} is longer than the ${offer.size} bytes it should be`) : null, b) } }), createWriteStream(file))
+    if (size !== offer.size || hash.digest('hex') !== offer.sha256) throw new Error(`${offer.file} is not the file that was published`)
     await run('tar', ['-xzf', file, '-C', into, '--no-same-owner', '--no-same-permissions'])
-    const made = join(into, `voxelwright-server-${offer.commit}-${PLATFORM}`)
+    const made = join(into, nameOf(offer.commit))
     for (const f of ['bin/voxelwright-server', 'node/bin/node', 'engine/server.mjs']) if (!existsSync(join(made, f))) throw new Error(`${offer.file} has no ${f}`)
     writeFileSync(join(made, 'server.json'), `${JSON.stringify(offer)}\n`)
-    rmSync(join(servers, offer.commit), { recursive: true, force: true })
-    renameSync(made, join(servers, offer.commit))
+    renameSync(made, join(at.servers, offer.commit))
   } finally { rmSync(into, { recursive: true, force: true }) }
 }
 
 if (import.meta.main) {
-  if (process.argv.includes('--status')) {
-    const state = readJson(HERE.state) ?? {}, commit = existsSync(HERE.running) ? readFileSync(HERE.running, 'utf8').trim() : null
-    console.log(JSON.stringify({ live: state.site ?? null, installed: readlinkSync(join(HERE.root, 'server')).split('/').at(-1), running: commit, said: state.said ?? null, notAgain: state.bad ?? null }, null, 2))
-  } else {
-    // A failure is told and tried again next minute: the server that runs is never touched by one.
-    await look().catch((e) => { console.error(`no update: ${e.message}`); process.exitCode = 1 })
-  }
+  const only = process.argv[2]
+  if (only === '--status') {
+    const state = readJson(HERE.state) ?? {}, now = await machine(HERE)
+    console.log(JSON.stringify({ site: state.site ?? null, inPlace: now.installed?.commit ?? null, running: now.running?.commit ?? null, listed: !!now.lobby, phrase: now.lobby?.phrase ?? null, lastGood: state.good ?? null, takenBack: state.bad ?? null, said: state.said ?? [] }, null, 2))
+  } else if (only === '--phrase') {
+    const now = await machine(HERE)
+    if (now.lobby && now.running.commit === now.installed?.commit && /^[a-z]+-[a-z]+-[a-z]+$/.test(now.lobby.phrase ?? '')) console.log(now.lobby.phrase)
+    else { console.error(`not yet: ${JSON.stringify({ inPlace: now.installed?.commit ?? null, started: now.started?.commit ?? null, answers: !!now.running, master: now.masterAnswers, listed: !!now.lobby })}`); process.exitCode = 1 }
+  } else await look().catch((e) => { console.error(`nothing done: ${e.message}`); process.exitCode = 1 })
 }

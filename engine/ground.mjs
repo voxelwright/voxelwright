@@ -55,7 +55,11 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   // What a site's pointer says of the files beside its release. They change with the site's code while the release stays
   // (a new landmark is one), so a server started again on its kept copies stood on yesterday's bridge.
   const listed = new Map((Array.isArray(said.offline?.objects) ? said.offline.objects : []).filter((o) => /^[0-9a-f]{64}$/.test(o?.sha256 ?? '')).map((o) => [o.path, o.sha256]))
-  /** What lies beside the release for every core (landmarks, the road's marks): a kept copy where the pointer says it is still that one. Null where it is not there. */
+  /**
+   * What lies beside the release for every core (landmarks, the road's marks): a kept copy where the pointer says it is
+   * still that one. Null where it is not there, which only one the pointer does not list may be: a world without
+   * something its pages have would be another world, so the start fails and the next one asks again.
+   */
   const beside = async (name, sha256 = listed.get(`bay/${name}`)) => {
     const url = new URL(name, bay).href
     if (!remote) { try { return readFileSync(fileURLToPath(url)) } catch { return null } }
@@ -66,12 +70,18 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       if (matches(kept)) return kept
     }
     // Within the same time as anything of a release: a host that says nothing does not hold the server's start for ever.
-    const answer = await fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) }).catch((e) => { console.error(`${url}: ${e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message}`); return null })
-    if (!answer?.ok) return null
-    const body = await answer.arrayBuffer().then((b) => Buffer.from(b), () => null)
+    let why = ''
+    const body = await fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) })
+      .then(async (r) => { if (r.ok) return Buffer.from(await r.arrayBuffer()); why = String(r.status); return null })
+      .catch((e) => { why = e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message; return null })
+    if (!body) {
+      if (listed.has(`bay/${name}`)) throw new Error(`${url} did not come (${why}), and ${pointer} lists it`)
+      if (why !== '404') console.error(`${url}: ${why}`)
+      return null
+    }
     // Not the one the pointer lists: the site is changing under us. Started again in a moment, both are of one build.
-    if (body && !matches(body)) throw new Error(`${url} is not the one ${pointer} lists: the release there is being replaced`)
-    if (body && path) keep(path, body)
+    if (!matches(body)) throw new Error(`${url} is not the one ${pointer} lists: the release there is being replaced`)
+    if (path) keep(path, body)
     return body
   }
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).

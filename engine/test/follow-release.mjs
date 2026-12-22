@@ -44,9 +44,15 @@ try {
   publish(A, all('three'))
   site.set('/bay/bridges.bin', Buffer.from('bridges.bin one, still'))
   await assert.rejects(ground(pointer, { cache }), /bridges\.bin is not the one .* lists/)
-  // A pointer that lists nothing (a plain static realm) is as it was.
+  // One it lists that does not come is no reason to stand on another world: the start fails, and says which.
+  publish(A, all('four'))
+  site.delete('/bay/tunnels.bin')
+  await assert.rejects(ground(pointer, { cache }), /tunnels\.bin did not come \(404\), and .* lists it/)
+  // A pointer that lists nothing (a plain static realm) is as it was, and so is what is not there.
   publish(B, all('four'), false)
-  assert.equal((await ground(pointer, { cache })).release, B)
+  site.delete('/bay/map.bin')
+  const plain = await ground(pointer, { cache: join(cache, 'empty') })
+  assert.deepEqual([plain.release, plain.map], [B, null])
   const under = join(cache, '127.0.0.1', 'releases')
   for (const r of [A, B]) { mkdirSync(join(under, r), { recursive: true }); writeFileSync(join(under, r, 'manifest.json'), '{}') }
   assert.equal(onlyRelease(cache, B), 1)

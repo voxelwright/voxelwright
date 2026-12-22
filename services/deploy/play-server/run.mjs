@@ -1,0 +1,68 @@
+// What voxelwright-play.service runs (#2386): the server version that `live` names (update.mjs), and an eye on it. The
+// unit starts this again whenever it ends, and each start reads the link anew, so the server changes version by ending.
+//
+//   run.mjs <the server's own arguments>
+//
+// It passes on the word the updater leaves for this start (SIGHUP: go when nobody plays, SIGUSR2: go soon, see
+// engine/server.mjs) and holds the server to it; and it ends one that has stopped answering, or never began to. A
+// version cannot be trusted with any of that itself: the one that has to go may be the one that is broken. So this file
+// is the operator's (install.sh), and no update changes it.
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, readFileSync, readlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { COMMIT, HERE, put } from './update.mjs'
+
+/** In ms: how often to look; how long a server may go without answering (it reads the city's index first when it starts, ten seconds today); how long one told to go soon has, a minute over its own five; how long an ending may take. */
+export const TIMES = { every: 5000, silent: 180_000, soon: 360_000, end: 20_000 }
+const SIGNALS = { 'when empty': 'SIGHUP', soon: 'SIGUSR2' }
+
+/** Runs it until it ends. Gives its exit code. */
+export function run(argv, { at = HERE, times = TIMES, log = console.log } = {}) {
+  const id = randomBytes(8).toString('hex')
+  let commit
+  // The updater lets go of versions that are neither in place nor running. So what runs is written down first, and the
+  // link read again: one that changed in between is the one to run.
+  do {
+    commit = readlinkSync(at.live)
+    if (!COMMIT.test(commit)) throw new Error(`${at.live} names no version`)
+    put(at.running, `${commit} ${id}\n`)
+    chmodSync(at.running, 0o644)
+  } while (readlinkSync(at.live) !== commit)
+
+  const server = spawn(join(at.servers, commit, 'bin', 'voxelwright-server'), argv, { stdio: ['ignore', 'inherit', 'inherit'] })
+  log(`${commit} starts`)
+  let ending = false
+  const end = (why) => {
+    if (ending) return
+    ending = true
+    if (why) log(`${commit} ${why}: it is ended`)
+    server.kill('SIGINT')
+    setTimeout(() => server.kill('SIGKILL'), times.end).unref()
+  }
+  let answered = performance.now(), told = null, looking = false
+  const eye = setInterval(async () => {
+    if (looking || ending) return
+    looking = true
+    const answers = await fetch(`${at.world}/world/ground`, { signal: AbortSignal.timeout(Math.max(1000, times.every)) }).then((r) => r.ok, () => false)
+    looking = false
+    if (answers) answered = performance.now()
+    else if (performance.now() - answered > times.silent) return end(`has not answered for ${Math.round(times.silent / 1000)} s`)
+    let word = null
+    try { const [to, ...rest] = readFileSync(at.ask, 'utf8').trim().split(' '); if (to === id) word = rest.join(' ') } catch { /* nothing asked */ }
+    // Said once each. "Soon" after "when empty" is more; the other way round it is no less.
+    if (!SIGNALS[word] || word === told || told === 'soon') return
+    told = word
+    log(`${commit} is told to go ${word}`)
+    server.kill(SIGNALS[word])
+    if (word === 'soon') setTimeout(() => end('was told to go and is still here'), times.soon).unref()
+  }, times.every)
+  return new Promise((done) => {
+    const over = (code) => { clearInterval(eye); done(code) }
+    server.on('error', (e) => { log(`${commit} does not start: ${e.message}`); over(1) })
+    server.on('exit', (code, signal) => { log(`${commit} ended (${signal ?? code})`); over(code ?? 1) })
+    for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => end())
+  })
+}
+
+if (import.meta.main) process.exit(await run(process.argv.slice(2)))

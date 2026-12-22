@@ -42,7 +42,7 @@ async function openServer(password, more = []) {
     p.on('exit', (code) => no(new Error(`the server ended (${code}): ${said.join('').slice(-400)}`)))
   })
   const over = new Promise((done) => p.on('exit', done))
-  return { phrase, over, ask: (signal) => p.kill(signal), stop: () => { p.kill('SIGINT'); return over } }
+  return { phrase, over, said: () => said.join(''), ask: (signal) => p.kill(signal), stop: () => { p.kill('SIGINT'); return over } }
 }
 const ended = (p) => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') })
 
@@ -112,6 +112,7 @@ server.ask('SIGHUP')
 check(await still(server) === 'up' && (await one.ctl({ people: true })).ok, 'one that can wait stays while Ada plays')
 one.close()
 check(await still(server) === 'ended 0', 'and ends once she has left')
+check(/stopped: every world is in its file/.test(server.said()), 'with every world in its file first')
 server = await openServer('fern-gate-7', ['--leave-wait', '4'])
 one = await join1('Ada', ada, 'fern-gate-7')
 server.ask('SIGUSR2')

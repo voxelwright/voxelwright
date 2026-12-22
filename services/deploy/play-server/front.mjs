@@ -1,0 +1,28 @@
+// What install.sh asks about the Caddy that holds this machine's public ports (#2386). It reads that Caddy's own words,
+// `caddy adapt`'s JSON, on stdin:
+//
+//   front.mjs sites   every address it answers for, one a line: <http or https> <host> <port>
+//   front.mjs wild    whether anything listens on every address at once (exit 0), and not on named ones
+import { readFileSync } from 'node:fs'
+
+const servers = (config) => Object.values(config?.apps?.http?.servers ?? {})
+const portOf = (listen) => Number(/:(\d+)$/.exec(listen)?.[1] ?? 0)
+/** The hosts a server's routes name, however deep. */
+const hostsOf = (routes = []) => routes.flatMap((r) => [...(r.match ?? []).flatMap((m) => m.host ?? []), ...(r.handle ?? []).flatMap((h) => (h.handler === 'subroute' ? hostsOf(h.routes) : []))])
+
+/** Every site by name: a wildcard has none to ask for. */
+export function sites(config) {
+  const all = servers(config).flatMap((s) => (s.listen ?? []).map(portOf).filter(Boolean).flatMap((port) => hostsOf(s.routes).filter((h) => !h.includes('*')).map((host) => `${port === 443 || s.tls_connection_policies ? 'https' : 'http'} ${host} ${port}`)))
+  return [...new Set(all)].sort()
+}
+/**
+ * Whether a site listens on every address at port 80 or 443. A site bound to one address beside it does not work: the
+ * two would want the same port, and Caddy opens them as two.
+ */
+export const wild = (config) => servers(config).some((s) => (s.listen ?? []).some((l) => /^(tcp\/)?(0\.0\.0\.0|\[::\]|\*)?:(80|443)$/.test(l)))
+
+if (import.meta.main) {
+  const config = JSON.parse(readFileSync(0, 'utf8'))
+  if (process.argv[2] === 'wild') process.exit(wild(config) ? 0 : 1)
+  for (const s of sites(config)) console.log(s)
+}

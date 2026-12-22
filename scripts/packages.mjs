@@ -5,10 +5,10 @@
 //
 //   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server] [--built-core]
 //
-// Beside a server's archive it writes voxelwright-server-<platform>.json, which names it: {version, commit, proto (the
-// wire's, page/wire.ts), file, size, sha256}. A deploy puts both on its GitHub Release, and the shared server's updater
-// reads them (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they
-// are, for a deploy that has just built them.
+// Beside a server's archive it writes one of the same name ending in .json, which describes it: {version, commit,
+// proto (the wire's, page/wire.ts), file, size, sha256}. A deploy publishes both, and the shared server's updater reads
+// them (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
+// for a deploy that has just built them.
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
 // rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts), and on Linux
@@ -293,7 +293,7 @@ if (args.only !== 'master') {
   for (const p of platforms) {
     const one = await server(p, version, epoch, files)
     made.push(one)
-    writeFileSync(join(OUT, `voxelwright-server-${p}.json`), `${JSON.stringify({ version: 1, commit: version, proto: PROTO, file: one.file, size: one.size, sha256: one.sha256 })}\n`)
+    writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify({ version: 1, commit: version, proto: PROTO, file: one.file, size: one.size, sha256: one.sha256 })}\n`)
   }
 }
 rmSync(join(OUT, '.stage'), { recursive: true, force: true })

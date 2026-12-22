@@ -1,7 +1,9 @@
 [Unit]
 Description=Voxelwright master (introduces players to game servers)
-After=network-online.target
+After=network-online.target voxelwright-walls.service
 Wants=network-online.target
+# Only the public Caddy may name callers to it, and only the game server may say hello (walls.nft).
+Requires=voxelwright-walls.service
 
 [Service]
 DynamicUser=true
@@ -24,6 +26,9 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6
+# It only ever answers programs of this machine, and asks nobody anything.
+IPAddressDeny=any
+IPAddressAllow=localhost
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
 MemoryMax=128M

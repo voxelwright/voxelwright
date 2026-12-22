@@ -56,7 +56,7 @@ if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch
 process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port,
   // The most players is the door's and the world's alike: the world holds the ground of that many (world.mjs `owners`).
   ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
-await import('./serve.mjs')
+const { endings, shutdown } = await import('./serve.mjs')
 const at = `http://127.0.0.1:${a.port}`
 let ground = null
 for (let i = 0; !ground; i++) {
@@ -86,9 +86,11 @@ try {
 console.log(`a dedicated server on ${pin === 'town' ? 'the generated town' : `San Francisco release ${pin.slice(0, 12)}`}`)
 if (!master) console.log('no --master: nobody can find this server. A page joins a lobby the master lists; give the address of one (node server.mjs ... --master https://<a master>).')
 else void opened.lobby.then(({ id, code, phrase }) => console.log(`lobby ${id}, code ${code}${phrase ? `, phrase ${phrase}` : ''}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
-const stop = (why) => { opened.close(why); setTimeout(() => process.exit(0), 500) }
-process.on('SIGINT', () => stop())
-process.on('SIGTERM', () => stop())
+// However it is told to stop (serve.mjs answers SIGINT and SIGTERM), those here hear why, with half a second for it to
+// reach them, while the worlds put what they hold into their files.
+let ending
+endings.push(() => { opened.close(ending); return new Promise((r) => setTimeout(r, 500)) })
+const stop = (why) => { ending = why; shutdown() }
 
 // ── A newer version waits (#2386) ──
 // Whoever keeps this server up to date puts the new one in place and says so; this one ends by itself and whatever runs

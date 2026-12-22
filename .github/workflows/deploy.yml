@@ -281,9 +281,10 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  # Puts it on that commit's release. Only this job can write, and it runs nothing but gh.
-  server-release:
-    needs: [release, server]
+  # Puts it with the servers of the last deploys, all on one release of their own (tag `servers`), by commit: the site can
+  # go back to an earlier build, and then its server has to be there too. Only this job can write, and it runs nothing but gh.
+  server-publish:
+    needs: server
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -296,22 +297,26 @@ jobs:
         with:
           name: server
           path: server
-      - name: attach the server to the release
+      - name: publish the server
         shell: bash
         run: |
           set -euo pipefail
-          tag=
-          mapfile -t tags < <(gh release list --limit 30 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName | select(startswith("v"))')
-          for t in "${tags[@]}"; do
-            if [[ "$(gh api "repos/$GH_REPO/commits/$t" --jq .sha)" == "$GITHUB_SHA" ]]; then tag=$t; break; fi
-          done
-          [[ -n "$tag" ]] || { echo "::error::no release of $GITHUB_SHA"; exit 1; }
+          gh release view servers --json tagName >/dev/null 2>&1 ||
+            gh release create servers --prerelease --latest=false --target "$GITHUB_SHA" --title 'Dedicated servers of the last deploys' \
+              --notes 'The dedicated server of each of the last builds of voxels.world, by commit. The shared server fetches its next version here. To host one yourself, see guide/hosting.md.'
           # The archive first: the .json is what a server looks for, and it must never name a file that is not there yet.
-          gh release upload "$tag" server/*.tar.gz --clobber
-          gh release upload "$tag" server/*.json --clobber
-      - name: take the servers off all but the three newest releases that have one
+          gh release upload servers server/*.tar.gz --clobber
+          gh release upload servers server/*.json --clobber
+      - name: let the oldest go
         shell: bash
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/releases?per_page=60" --jq '[.[] | select(.tag_name | test("^v[0-9.]+$")) | select(any(.assets[]; .name | startswith("voxelwright-server-")))] | sort_by(.published_at) | reverse | .[3:][] | .assets[] | select(.name | startswith("voxelwright-server-")) | .id' |
-            while read -r id; do gh api --method DELETE "repos/$GH_REPO/releases/assets/$id"; done
+          # The twelve newest stay, and the one that is live now whatever its age. Its .json goes before its archive.
+          live="$(curl -fsS --retry 3 https://voxels.world/build.json | jq -r .commit)"
+          [[ "$live" =~ ^[0-9a-f]{12}$ ]]
+          id="$(gh api "repos/$GH_REPO/releases/tags/servers" --jq .id)"
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | {id, name, created_at}' | jq -rs --arg live "$live" '
+            map(select(.name | startswith("voxelwright-server-")) | . + {commit: (.name | split("-")[2])})
+            | group_by(.commit) | sort_by(map(.created_at) | max) | reverse | .[12:][]
+            | select(.[0].commit != $live) | sort_by(.name | endswith(".json") | not)[] | .id' |
+            while read -r asset; do gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset"; done

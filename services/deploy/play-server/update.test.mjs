@@ -1,66 +1,72 @@
-// The shared server's updater (update.mjs, #2386) against a site, a release page and a machine made for it here: real
-// archives over HTTP, folders in a temporary place, and a server that is only a file and an address.
+// The shared server's updater (update.mjs, #2386) against a site, a servers' page, a master and a machine made for it
+// here: real archives over HTTP, folders in a temporary place, and a server that is only a file and an address. And
+// run.mjs, which holds the server's process, with small programs in the server's place.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { ARCHIVE_WAIT, failed, look, plan, readOffer, readSite, ROLLBACK } from './update.mjs'
+import { sites, wild } from './front.mjs'
+import { run } from './run.mjs'
+import { ARCHIVE_WAIT, look, plan, readOffer, readSite, REST, TRIAL, UP } from './update.mjs'
 
 const A = 'a'.repeat(12), B = 'b'.repeat(12), C = 'c'.repeat(12), CITY = '1'.repeat(64), NEXT = '2'.repeat(64)
 
 test('a server is asked to go only as hard as the site needs', () => {
-  const up = { commit: A, proto: 1, release: CITY }, of = (commit, proto = 1) => ({ commit, proto }), now = 10 * ARCHIVE_WAIT
-  const step = (site, installed, running = up, behind = now) => plan({ site: { commit: site[0], release: site[1] }, installed, running, behind, now }).do
-  assert.equal(step([A, CITY], of(A)), 'nothing')
-  assert.equal(step([B, CITY], of(A)), 'nothing', 'the new server is not published yet, and pages still get in')
-  assert.equal(step([B, CITY], of(B)), 'when empty')
-  assert.equal(step([B, CITY], of(B, 2)), 'soon', 'another wire')
-  assert.equal(step([B, NEXT], of(B)), 'soon', 'another city')
-  assert.equal(step([B, NEXT], of(A)), 'wait')
-  assert.equal(step([B, NEXT], of(A), up, now - ARCHIVE_WAIT), 'soon', 'a deploy that never published its server does not leave it on the old city')
-  assert.equal(step([B, NEXT], of(B), null), 'nothing', 'one that is down is started by its unit')
+  const up = { commit: A, proto: 1, release: CITY }
+  const step = ([commit, release, proto = 1], installed, { running = up, behind = 1, bad } = {}) => plan({ site: { commit, release, proto }, installed: { commit: installed }, running, behind, bad }).do
+  assert.equal(step([A, CITY], A), 'nothing')
+  assert.equal(step([B, CITY], A), 'nothing', 'the new server is not published yet, and pages still get in')
+  assert.equal(step([B, CITY], B), 'when empty')
+  assert.equal(step([B, CITY, null], B), 'when empty', 'a site from before it named its protocol')
+  assert.equal(step([B, CITY, 2], B), 'soon', 'another wire')
+  assert.equal(step([B, NEXT], B), 'soon', 'another city')
+  assert.equal(step([B, NEXT], A), 'wait')
+  assert.equal(step([B, NEXT], A, { behind: ARCHIVE_WAIT }), 'soon', 'a deploy that never published its server does not leave it on the old city')
+  assert.equal(step([B, CITY, 2], A, { behind: 99 * ARCHIVE_WAIT }), 'wait', 'but nobody is thrown out where a start would change nothing')
+  assert.equal(step([B, NEXT], B, { running: null }), 'nothing', 'one that is down is started by its unit')
+  assert.equal(step([B, CITY], A, { running: { ...up, commit: B }, bad: B }), 'soon', 'one that was taken back goes')
 })
 
-test('only one that was given its time and has one to go back to is taken back', () => {
-  const on = { running: null, installed: { commit: B }, previous: A, since: 1000, now: 1001 + ROLLBACK }
-  assert.equal(failed(on), true)
-  for (const no of [{ now: 1000 + ROLLBACK }, { previous: undefined }, { previous: B }, { since: 0 }, { running: { commit: B } }]) assert.equal(failed({ ...on, ...no }), false, JSON.stringify(no))
-})
-
-test('what the site and the release page say is read strictly', () => {
-  assert.deepEqual(readSite({ commit: A, release: CITY, builds: [] }), { commit: A, release: CITY })
-  for (const no of [null, {}, { commit: '../../etc', release: CITY }, { commit: A, release: 'x' }]) assert.throws(() => readSite(no))
+test('what the site and its deploys say is read, and nothing else', () => {
+  assert.deepEqual(readSite({ commit: A, release: CITY, proto: 3, main: 'x' }), { commit: A, release: CITY, proto: 3 })
+  assert.equal(readSite({ commit: A, release: CITY }).proto, null)
+  for (const bad of [null, {}, { commit: '../../etc', release: CITY }, { commit: A, release: 'x' }]) assert.throws(() => readSite(bad))
   const good = { version: 1, commit: A, proto: 1, file: `voxelwright-server-${A}-linux-x64.tar.gz`, size: 10, sha256: CITY }
-  assert.equal(readOffer(good).commit, A)
-  for (const no of [{ version: 2 }, { commit: `${A}-dirty` }, { file: '../../x.tar.gz' }, { file: `voxelwright-server-${B}-linux-x64.tar.gz` }, { size: 0 }, { size: 1e12 }, { sha256: 'no' }, { proto: '1' }]) assert.throws(() => readOffer({ ...good, ...no }), JSON.stringify(no))
+  assert.equal(readOffer(good, A).commit, A)
+  assert.throws(() => readOffer(good, B), /another server/)
+  for (const bad of [{ version: 2 }, { commit: 'main' }, { proto: '1' }, { file: '../x.tar.gz' }, { file: `voxelwright-server-${B}-linux-x64.tar.gz` }, { size: 0 }, { size: 1e10 }, { sha256: 'x' }]) assert.throws(() => readOffer({ ...good, ...bad }, A), JSON.stringify(bad))
 })
 
-/** A machine with server A installed, up on CITY, and a site and a release page that say what the test puts there. */
+/** A machine with server A in place, up on CITY and listed, and a site and a servers' page that say what the test puts there. */
 async function machine(t) {
-  const root = mkdtempSync(join(tmpdir(), 'play-update-')), files = new Map(), asked = []
+  const root = mkdtempSync(join(tmpdir(), 'play-update-')), files = new Map(), asked = [], logged = []
   const web = createServer((req, res) => {
     asked.push(req.url)
-    const f = files.get(req.url), tag = f && `"${createHash('sha256').update(f).digest('hex').slice(0, 8)}"`
-    if (f && req.headers['if-none-match'] === tag) return void res.writeHead(304).end()
-    res.writeHead(f ? 200 : 404, f ? { ETag: tag } : {}).end(f)
+    const f = files.get(req.url), tag = Buffer.isBuffer(f) || typeof f === 'string' ? `"${createHash('sha256').update(f).digest('hex').slice(0, 8)}"` : null
+    if (typeof f === 'number') return void res.writeHead(f).end()
+    if (tag && req.headers['if-none-match'] === tag) return void res.writeHead(304).end()
+    res.writeHead(tag ? 200 : 404, tag ? { ETag: tag } : {}).end(f)
   })
   await new Promise((r) => web.listen(0, '127.0.0.1', r))
   t.after(() => { web.closeAllConnections(); web.close(); rmSync(root, { recursive: true, force: true }) })
-  const url = `http://127.0.0.1:${web.address().port}`, signals = [], servers = join(root, 'servers')
-  for (const d of ['servers', 'state']) mkdirSync(join(root, d))
+  const url = `http://127.0.0.1:${web.address().port}`, servers = join(root, 'servers')
+  for (const d of ['servers', 'state', 'run']) mkdirSync(join(root, d))
   mkdirSync(join(servers, A)); writeFileSync(join(servers, A, 'server.json'), JSON.stringify({ commit: A, proto: 1 }))
-  symlinkSync(join('servers', A), join(root, 'server'))
+  symlinkSync(A, join(servers, 'live'))
+  let starts = 0
   const m = {
-    root, servers, files, asked, signals,
-    at: { site: url, offers: `${url}/offers`, root, state: join(root, 'state', 'state.json'), running: join(root, 'version'), world: url, signal: async (s) => { signals.push(s) }, restart: async () => { signals.push('restart') } },
-    site: (commit, release) => files.set('/build.json', JSON.stringify({ commit, release })),
-    /** What systemd does when the server ends: the one in place starts. */
-    start: (release) => { writeFileSync(join(root, 'version'), `${readlinkSync(join(root, 'server')).split('/').at(-1)}\n`); files.set('/world/ground', JSON.stringify({ release })) },
-    down: () => files.delete('/world/ground'),
+    root, servers, files, asked, logged,
+    at: { site: url, offers: `${url}/offers`, servers, live: join(servers, 'live'), ask: join(servers, 'ask'), state: join(root, 'state', 'state.json'), running: join(root, 'run', 'version'), world: url, master: url },
+    site: (commit, release, proto = 1) => files.set('/build.json', JSON.stringify({ commit, release, proto })),
+    list: (pin, more = {}) => files.set('/lobbies', JSON.stringify({ lobbies: pin ? [{ pin, locked: true, phrase: 'fern-gate-owl', ...more }] : [] })),
+    /** What systemd and run.mjs do when the server ends: the one in place starts, comes up on `release` and is listed. */
+    start: (release) => { writeFileSync(m.at.running, `${m.installed()} start${++starts}\n`); files.set('/world/ground', JSON.stringify({ release })); m.list(release) },
+    /** It starts, and ends before it answers. */
+    fail: () => { writeFileSync(m.at.running, `${m.installed()} start${++starts}\n`); files.delete('/world/ground'); m.list(null) },
     offer(commit, { proto = 1, spoil = false, without = '' } = {}) {
       const name = `voxelwright-server-${commit}-linux-x64`, made = mkdtempSync(join(root, 'made-'))
       for (const f of ['bin/voxelwright-server', 'node/bin/node', 'engine/server.mjs']) if (f !== without) { mkdirSync(join(made, name, f, '..'), { recursive: true }); writeFileSync(join(made, name, f), f) }
@@ -68,81 +74,235 @@ async function machine(t) {
       const bytes = readFileSync(join(made, 'x.tar.gz')), sha256 = createHash('sha256').update(bytes).digest('hex')
       if (spoil) bytes[bytes.length - 9] ^= 1
       files.set(`/offers/${name}.tar.gz`, bytes)
-      files.set('/offers/voxelwright-server-linux-x64.json', JSON.stringify({ version: 1, commit, proto, file: `${name}.tar.gz`, size: bytes.length, sha256 }))
+      files.set(`/offers/${name}.json`, JSON.stringify({ version: 1, commit, proto, file: `${name}.tar.gz`, size: bytes.length, sha256 }))
     },
-    look: (now) => look(m.at, now, () => {}),
-    installed: () => readlinkSync(join(root, 'server')),
+    look: () => look(m.at, (line) => logged.push(line)),
+    looks: async (n) => { let last; for (let i = 0; i < n; i++) last = await m.look(); return last },
+    installed: () => readlinkSync(m.at.live),
+    word: () => (existsSync(m.at.ask) ? readFileSync(m.at.ask, 'utf8').trim() : null),
+    here: () => readdirSync(servers).filter((f) => COMMITS.has(f)).sort(),
+    state: () => JSON.parse(readFileSync(m.at.state, 'utf8')),
   }
   m.site(A, CITY)
   m.start(CITY)
   return m
 }
+const COMMITS = new Set([A, B, C])
 
 test('a deploy on the same city reaches the server when nobody plays, and the old one is let go', async (t) => {
   const m = await machine(t)
-  assert.equal(await m.look(1), 'nothing')
+  assert.equal(await m.looks(UP), 'nothing')
   m.asked.length = 0
-  assert.equal(await m.look(2), 'nothing')
-  assert.deepEqual(m.asked, ['/build.json', '/world/ground'], 'nothing new costs two short questions, and the site\'s is answered "not changed"')
+  assert.equal(await m.look(), 'nothing')
+  assert.deepEqual(m.asked.sort(), ['/build.json', '/lobbies', '/world/ground'], 'nothing new costs one short question to the site, answered "not changed"')
   m.site(B, CITY)
-  assert.equal(await m.look(3), 'nothing', 'its server is not published yet')
+  assert.equal(await m.look(), 'nothing', 'its server is not published yet')
   m.offer(B)
-  assert.equal(await m.look(4), 'when empty')
-  assert.equal(m.installed(), `servers/${B}`)
-  assert.deepEqual(m.signals, ['SIGHUP'])
-  assert.deepEqual(readdirSync(m.servers).sort(), [A, B], 'the running one keeps its files')
+  assert.equal(await m.look(), 'when empty')
+  assert.equal(m.installed(), B)
+  assert.equal(m.word(), 'start1 when empty', 'said to the start that runs, and no later one')
+  assert.deepEqual(m.here(), [A, B], 'the running one keeps its files')
   // A third while friends are still in the first.
   m.site(C, CITY); m.offer(C)
-  assert.equal(await m.look(5), 'when empty')
-  assert.deepEqual(readdirSync(m.servers).sort(), [A, C])
+  assert.equal(await m.look(), 'when empty')
+  assert.deepEqual(m.here(), [A, C])
   m.start(CITY)
-  assert.equal(await m.look(6), 'nothing')
-  assert.deepEqual(readdirSync(m.servers), [C])
+  assert.equal(await m.look(), 'nothing')
+  assert.equal(m.word(), null)
+  assert.deepEqual(m.here(), [A, C], 'the last good one stays until this one has shown itself')
+  await m.looks(UP - 1)
+  assert.deepEqual(m.here(), [C])
+  assert.equal(m.state().good, C)
 })
 
 test('a deploy pages cannot join from is asked for at once, once its server is there', async (t) => {
   const m = await machine(t)
-  m.site(B, NEXT)
-  assert.equal(await m.look(1000), 'wait')
-  assert.deepEqual(m.signals, [])
+  m.site(B, NEXT, 2)
+  assert.equal(await m.look(), 'wait')
+  assert.equal(m.word(), null)
   m.offer(B, { proto: 2 })
-  assert.equal(await m.look(2000), 'soon')
-  assert.deepEqual(m.signals, ['SIGUSR2'])
+  assert.equal(await m.look(), 'soon')
+  assert.equal(m.word(), 'start1 soon')
   m.start(NEXT)
-  assert.equal(await m.look(3000), 'nothing')
+  assert.equal(await m.looks(UP), 'nothing')
   // And one whose server never comes.
-  m.site(C, CITY)
-  assert.equal(await m.look(4000), 'wait')
-  assert.equal(await m.look(4000 + ARCHIVE_WAIT), 'soon')
-  assert.equal(m.installed(), `servers/${B}`)
+  m.site(C, CITY, 2)
+  assert.equal(await m.looks(ARCHIVE_WAIT - 1), 'wait')
+  assert.equal(await m.look(), 'soon')
+  assert.equal(m.installed(), B)
+})
+
+test('the site going back to an earlier build takes the server with it, though it was let go here', async (t) => {
+  const m = await machine(t)
+  m.offer(A); m.offer(B)
+  m.site(B, NEXT)
+  await m.look()
+  m.start(NEXT)
+  await m.looks(UP)
+  assert.deepEqual(m.here(), [B])
+  m.site(A, CITY)
+  assert.equal(await m.look(), 'soon')
+  assert.equal(m.installed(), A)
 })
 
 test('an archive that is not the one named, or not a server, changes nothing', async (t) => {
   const m = await machine(t)
   m.site(B, CITY)
   m.offer(B, { spoil: true })
-  await assert.rejects(m.look(1), /is not the file the release names/)
+  await m.look()
+  assert.match(m.logged.join('\n'), /is not the file that was published/)
   m.offer(B, { without: 'node/bin/node' })
-  await assert.rejects(m.look(2), /has no node\/bin\/node/)
-  assert.equal(m.installed(), `servers/${A}`)
-  assert.deepEqual(readdirSync(m.servers), [A], 'and leaves nothing behind')
-  assert.deepEqual(m.signals, [])
+  await m.looks(3)
+  assert.equal(m.logged.filter((l) => /has no node\/bin\/node/.test(l)).length, 1, 'said once, not every minute')
+  assert.equal(m.installed(), A)
+  assert.deepEqual(readdirSync(m.servers).sort(), [A, 'live'], 'and leaves nothing behind')
+  assert.equal(m.word(), null)
 })
 
-test('a version that does not come up is taken back, and is not tried again', async (t) => {
+test('a version that does not come up well is taken back, and tried again later, less and less often', async (t) => {
   const m = await machine(t)
+  await m.looks(UP)
   m.site(B, NEXT); m.offer(B)
-  assert.equal(await m.look(1000), 'soon')
-  m.down()
-  assert.equal(await m.look(2000), 'nothing')
-  assert.equal(await m.look(2000 + ROLLBACK), 'nothing')
-  assert.equal(await m.look(2001 + ROLLBACK), 'back')
-  assert.equal(m.installed(), `servers/${A}`)
-  assert.deepEqual(m.signals, ['SIGUSR2', 'restart'])
+  assert.equal(await m.look(), 'soon')
+  m.fail()
+  await m.looks(TRIAL - 1)
+  assert.equal(m.installed(), B, 'it is given its time')
+  await m.look()
+  assert.equal(m.installed(), A)
   m.start(NEXT)
-  assert.equal(await m.look(3000 + ROLLBACK), 'nothing', 'the old server on the new city')
-  assert.equal(m.installed(), `servers/${A}`)
+  assert.equal(await m.look(), 'nothing', 'the old server on the new city')
+  assert.equal(m.installed(), A)
+  await m.looks(REST)
+  assert.equal(m.installed(), B, 'an hour later it is tried again: what failed may have been the city or the net')
+  m.fail()
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A)
+  assert.equal(m.state().bad.tries, 2)
+  m.start(NEXT)
+  await m.looks(REST + 5)
+  assert.equal(m.installed(), A, 'and then after two')
   m.site(C, NEXT); m.offer(C)
-  assert.equal(await m.look(4000 + ROLLBACK), 'when empty', 'the next deploy is')
-  assert.equal(existsSync(join(m.servers, B)), false)
+  assert.equal(await m.look(), 'when empty', 'the next deploy waits for none of it')
+})
+
+test('one that answers but starts over and over, or is not listed, has not come up well', async (t) => {
+  for (const how of ['over and over', 'not listed', 'listed without its password', 'one of two']) await t.test(how, async (t2) => {
+    const m = await machine(t2)
+    await m.looks(UP)
+    m.site(B, NEXT); m.offer(B)
+    await m.look()
+    for (let i = 0; i < TRIAL; i++) {
+      if (i === 0 || how === 'over and over') m.start(NEXT)
+      if (how === 'not listed') m.list(null)
+      if (how === 'listed without its password') m.list(NEXT, { locked: false })
+      if (how === 'one of two') m.files.set('/lobbies', JSON.stringify({ lobbies: [{ pin: NEXT, locked: true }, { pin: NEXT, locked: true }] }))
+      await m.look()
+    }
+    assert.equal(m.installed(), A)
+    assert.match(m.word(), / soon$/, 'and the one that still runs is told to go')
+  })
+})
+
+test('nothing is held against a version while the site or the master is away, and what is here is still looked after', async (t) => {
+  const m = await machine(t)
+  await m.looks(UP)
+  m.site(B, NEXT); m.offer(B)
+  await m.look()
+  m.fail()
+  const page = m.files.get('/build.json')
+  m.files.set('/build.json', 503)
+  await m.looks(3 * TRIAL)
+  assert.equal(m.installed(), B, 'it cannot start without the site either')
+  m.files.set('/build.json', page)
+  m.files.delete('/lobbies')
+  await m.looks(3 * TRIAL)
+  assert.equal(m.installed(), B)
+  // Both answer again, the servers' page does not: that is no reason to leave a broken one in place.
+  m.list(null)
+  for (const f of m.files.keys()) if (f.startsWith('/offers/')) m.files.set(f, 500)
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A)
+})
+
+test('stopped anywhere, the next look goes on from there', async (t) => {
+  const m = await machine(t)
+  await m.looks(UP)
+  // Stopped between writing down what it does and moving the link: the state is of before, or says no more than is so.
+  m.site(B, NEXT); m.offer(B)
+  await m.look()
+  const before = readFileSync(m.at.state, 'utf8')
+  m.fail()
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A)
+  rmSync(m.at.live); symlinkSync(B, m.at.live)
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A, 'the link not moved, the state written')
+  rmSync(m.at.live); symlinkSync(B, m.at.live); writeFileSync(m.at.state, before)
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A)
+  mkdirSync(join(m.servers, `${C}.new`))
+  m.start(NEXT)
+  await m.look()
+  assert.equal(existsSync(join(m.servers, `${C}.new`)), false, 'a half-unpacked archive goes')
+})
+
+// ── run.mjs ──
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+/** Puts `script` in the place of A's server and runs it. */
+async function held(t, script, times = {}) {
+  const m = await machine(t), bin = join(m.servers, A, 'bin'), logged = []
+  mkdirSync(bin); writeFileSync(join(bin, 'voxelwright-server'), `#!/usr/bin/env node\n${script}`); chmodSync(join(bin, 'voxelwright-server'), 0o755)
+  const over = run(['--word', 'x'], { at: m.at, times: { every: 50, silent: 60_000, soon: 60_000, end: 60_000, ...times }, log: (l) => logged.push(l) })
+  const id = () => readFileSync(m.at.running, 'utf8').trim().split(' ')[1]
+  return { m, over, logged, id, ask: (word, to = id()) => { writeFileSync(`${m.at.ask}.x`, `${to} ${word}\n`); renameSync(`${m.at.ask}.x`, m.at.ask) }, state: () => Promise.race([over.then((code) => `ended ${code}`), wait(700).then(() => 'up')]) }
+}
+const LISTENS = "const { writeFileSync } = require('node:fs'); process.on('SIGHUP', () => process.exit(11)); process.on('SIGUSR2', () => process.exit(12)); process.on('SIGINT', () => process.exit(13)); setInterval(() => {}, 1000)"
+const DEAF = "for (const s of ['SIGHUP', 'SIGUSR2', 'SIGINT']) process.on(s, () => {}); setInterval(() => {}, 1000)"
+
+test('the version in place is what runs, and it is written down which start of it', async (t) => {
+  const h = await held(t, "process.exit(process.argv.slice(2).join(' ') === '--word x' ? 21 : 1)")
+  assert.match(readFileSync(h.m.at.running, 'utf8'), new RegExp(`^${A} [0-9a-f]{16}\\n$`))
+  assert.equal(await h.over, 21)
+})
+
+test('the updater\'s word is passed on to the start it was meant for', async (t) => {
+  const h = await held(t, LISTENS)
+  await wait(300)
+  h.ask('soon', 'another-start')
+  assert.equal(await h.state(), 'up')
+  h.ask('nonsense')
+  assert.equal(await h.state(), 'up')
+  h.ask('when empty')
+  assert.equal(await h.state(), 'ended 11')
+  const s = await held(t, LISTENS)
+  await wait(300)
+  s.ask('soon')
+  assert.equal(await s.state(), 'ended 12')
+})
+
+test('one that does not go when it said it would, or stops answering, is ended', async (t) => {
+  const deaf = await held(t, DEAF, { soon: 300, end: 200 })
+  await wait(300)
+  deaf.ask('soon')
+  assert.equal(await Promise.race([deaf.over, wait(4000)]), 1)
+  assert.match(deaf.logged.join('\n'), /was told to go and is still here/)
+  const hung = await held(t, DEAF, { silent: 600, end: 200 })
+  await wait(900)
+  assert.equal(hung.logged.length, 1, 'while it answers it is left alone')
+  hung.m.files.delete('/world/ground')
+  assert.equal(await Promise.race([hung.over, wait(4000)]), 1)
+  assert.match(hung.logged.join('\n'), /has not answered/)
+})
+
+// ── front.mjs ──
+test('what the public Caddy already serves is read from its own words', () => {
+  const site = (listen, host) => ({ listen, routes: [{ match: [{ host: [host] }], handle: [{ handler: 'subroute', routes: [{ match: [{ host: ['deep.example.org'] }] }] }] }] })
+  const config = (a, b) => ({ apps: { http: { servers: { srv0: site(a, 'one.example.org'), srv1: site(b, '*.example.org') } } } })
+  const named = config(['203.0.113.9:443', '[2001:db8::1]:443'], ['203.0.113.9:80'])
+  assert.deepEqual(sites(named), ['http deep.example.org 80', 'https deep.example.org 443', 'https one.example.org 443'])
+  assert.equal(wild(named), false)
+  assert.equal(wild(config([':443'], ['203.0.113.9:80'])), true)
+  assert.equal(wild(config(['203.0.113.9:443'], ['0.0.0.0:80'])), true)
+  assert.equal(wild(config([':8443'], ['127.0.0.1:443'])), false)
+  assert.equal(wild({}), false)
 })

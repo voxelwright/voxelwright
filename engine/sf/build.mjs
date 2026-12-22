@@ -64,6 +64,7 @@ import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import { PROTO } from '../page/wire.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -123,6 +124,8 @@ if (roadMaterial) {
 // Stamp the built code commit so telemetry & F8 feedback tie each report to the exact deployed commit (not only the SF data pin).
 const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dirname(root), encoding: 'utf8' }).stdout || '').trim()
 if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()
+// And which protocol its pages speak to a shared server: /build.json passes it on to the servers that follow the site (#2386).
+realm.proto = PROTO
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 

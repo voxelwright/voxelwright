@@ -637,24 +637,28 @@ const server = createServer((req, res) => {
       : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
+/** What else ends with this process (server.mjs's door): each is started when it is told to stop, and waited for. */
+export const endings = []
+let stopping = false
+/** Ends this process once every world has put what it holds into its file. A world that does not answer is not waited for. */
+export function shutdown() {
+  if (stopping) return
+  stopping = true
+  const tasks = endings.map(async (end) => end())
+  for (const r of realms.values()) {
+    if (!r.world) continue
+    const w = r.world
+    r.world = null
+    tasks.push(w.close().catch(() => {}))
+  }
+  if (studioBridge) tasks.push(studioBridge.close().catch(() => {}))
+  server.close()
+  void Promise.race([Promise.allSettled(tasks).then(() => 'stopped: every world is in its file'), new Promise((r) => setTimeout(r, 10_000, 'stopped: a world did not answer in 10 s and was left'))])
+    .then((said) => { console.log(said); process.exit(0) })
+}
 server.listen(port, '127.0.0.1', () => {
   const pageUrl = `http://127.0.0.1:${server.address().port}`
   console.log(`engine page on ${pageUrl}/ (reports kept in ${reports})`)
-  let stopping = false
-  const shutdown = () => {
-    if (stopping) return
-    stopping = true
-    const tasks = []
-    for (const r of realms.values()) {
-      if (!r.world) continue
-      const w = r.world
-      r.world = null
-      tasks.push(w.close().catch(() => {}))
-    }
-    if (studioBridge) tasks.push(studioBridge.close().catch(() => {}))
-    server.close()
-    void Promise.allSettled(tasks).finally(() => process.exit(0))
-  }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
   if (studioOn) {

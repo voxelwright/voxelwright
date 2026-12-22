@@ -32,7 +32,7 @@ test('the limits see each player, not the proxy in front', () => {
 test('the server never starts without its password, nor names its private addresses', () => {
   const unit = read('voxelwright-play.service')
   for (const flag of ['--password-file', '--admin-password-file', '--ice-address', '--ice-ports']) assert.ok(unit.includes(`${flag} `), flag)
-  assert.match(read('install.sh'), /for f in password admin-password; do\n {2}\[\[ -s /)
+  assert.match(read('install.sh'), /for f in password admin-password; do \[\[ -s \$etc\/\$f \]\] \|\| \{ .*exit 2; \}; done/)
 })
 
 test('nothing here may take the whole machine, which does other things too', () => {
@@ -44,13 +44,52 @@ test('the updater can unpack what it gets', () => {
   assert.doesNotMatch(read('voxelwright-update.service'), /^RestrictSUIDSGID=/m)
 })
 
+test('nothing that came over the net runs as root, or looks after itself', () => {
+  const run = Object.fromEntries(['master', 'play', 'update'].map((u) => [u, read(`voxelwright-${u}.service`)]))
+  assert.match(run.master, /^DynamicUser=true$/m)
+  assert.match(run.play, /^User=vwplay$/m)
+  assert.match(run.update, /^User=vwupdate$/m)
+  assert.ok(run.update.includes(`ReadWritePaths=${HERE.servers}\n`), 'the updater writes the folder of versions alone')
+  // Whoever could write what starts, watches or replaces a version could keep a bad one in place.
+  const ops = HERE.servers.replace(/servers$/, 'ops')
+  assert.ok(run.play.includes(`\nExecStart=${ops}/node ${ops}/run.mjs `))
+  assert.ok(run.update.includes(`\nExecStart=${ops}/node ${ops}/update.mjs\n`))
+  for (const unit of Object.values(run)) assert.match(unit, /^NoNewPrivileges=true$/m)
+  const install = read('install.sh')
+  assert.match(install, /install -d -m 0755 -o vwupdate -g vwupdate "\$servers"/)
+  assert.match(install, /install -d -m 0755 "\$opt" "\$opt\/master" "\$opt\/ops"/)
+  // Root following a name in a folder another user owns could be led anywhere.
+  for (const line of install.split('\n')) if (/(^|[\s;&])(mv|cp|ln|mkdir|tar|chown|chmod|rm)\s[^|]*\$(\{servers|servers)/.test(line) && !line.trim().startsWith('#')) assert.match(line, /\bas (rm|mv|mkdir|ln|tar)\b|else rm -f "\$\{servers:\?\}\/live"|readlink/, line)
+})
+
+test('the walls stand before anything strangers reach, and let through what is needed', () => {
+  for (const unit of ['master', 'play', 'update']) { assert.match(read(`voxelwright-${unit}.service`), /^Requires=voxelwright-walls\.service$/m, unit); assert.match(read(`voxelwright-${unit}.service`), /^After=.*voxelwright-walls\.service/m, unit) }
+  const walls = read('walls.nft')
+  assert.match(walls, /dport 8790 meta skuid != \{ root, __FRONT_USER__ \} reject/, 'only the public Caddy names callers to the master')
+  for (const port of [8791, 5747]) assert.match(walls, new RegExp(`dport ${port} meta skuid != \\{ root, vwplay, vwupdate \\} reject`), `${port}`)
+  for (const net of ['10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10']) assert.ok(walls.includes(net), net)
+  assert.match(read('voxelwright-master.service'), /^IPAddressDeny=any\nIPAddressAllow=localhost$/m)
+})
+
+test('every secret is root\'s alone, whenever it was made', () => {
+  assert.match(read('install.sh'), /for f in password admin-password phrase-key; do chown root:root "\$etc\/\$f"; chmod 0600 "\$etc\/\$f"; done/)
+})
+
 test('the units, the installer and the updater mean the same folders', () => {
   const unit = read('voxelwright-play.service'), update = read('voxelwright-update.service'), install = read('install.sh')
-  assert.ok(unit.includes(`ExecStart=${HERE.root}/server/bin/voxelwright-server `))
-  assert.ok(unit.includes(`> ${HERE.running} `))
   assert.ok(unit.includes(`--release ${HERE.site}/current.json `), 'the world stands on the city of the site the updater follows')
-  assert.ok(update.includes(`ReadWritePaths=${HERE.root}\n`))
+  assert.ok(HERE.running.startsWith(`/run/${/^RuntimeDirectory=(.+)$/m.exec(unit)[1]}/`))
+  assert.match(unit, /^RuntimeDirectoryPreserve=restart$/m)
   assert.ok(HERE.state.startsWith(`/var/lib/${/^StateDirectory=(.+)$/m.exec(update)[1]}/`))
-  assert.ok(install.includes(`opt=${HERE.root}\n`))
-  assert.ok(install.includes('ln -sfn "servers/$version" "$opt/server.new"'))
+  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(`rm -f ${HERE.state}\n`))
+  assert.equal(HERE.live, `${HERE.servers}/live`)
+  assert.match(install, /as mv -T "\$servers\/live\.new" "\$servers\/live"/)
+})
+
+test('a deploy publishes its server where the updater looks for it', () => {
+  const flow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8'), packages = readFileSync(new URL('../../scripts/packages.mjs', import.meta.url), 'utf8')
+  const tag = HERE.offers.split('/').at(-1)
+  assert.ok(flow.includes(`gh release upload ${tag} server/*.json --clobber`))
+  assert.ok(flow.indexOf(`gh release upload ${tag} server/*.tar.gz`) < flow.indexOf(`gh release upload ${tag} server/*.json`), 'the archive before the file that names it')
+  assert.ok(packages.includes('join(OUT, `voxelwright-server-${version}-${p}.json`)'), 'each by its commit: the site can go back to an earlier one')
 })

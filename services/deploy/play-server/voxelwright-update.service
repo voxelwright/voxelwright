@@ -1,14 +1,18 @@
 [Unit]
 Description=Voxelwright: put the server version voxels.world is on in place
-After=network-online.target
+After=network-online.target voxelwright-walls.service
 Wants=network-online.target
+Requires=voxelwright-walls.service
 
 [Service]
 Type=oneshot
-# As root, for the folder it writes and the signal it sends, and with nothing else root may do.
-ExecStart=/opt/voxelwright-play/server/node/bin/node /opt/voxelwright-play/ops/update.mjs
+# A user of its own, who owns the folder of versions and nothing else: it can start, stop and signal nothing. The Node
+# and the script are the operator's (install.sh), never ones it has fetched.
+User=vwupdate
+Group=vwupdate
+ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs
 StateDirectory=voxelwright-update
-ReadWritePaths=/opt/voxelwright-play
+ReadWritePaths=/opt/voxelwright-play/servers
 TimeoutStartSec=15min
 Nice=10
 NoNewPrivileges=true
