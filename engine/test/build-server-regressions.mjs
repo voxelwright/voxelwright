@@ -166,6 +166,28 @@ test('SF loads all four kits after the initial client imports', async t => {
   }
 })
 
+// A friend's link has its card ahead of the game (#2386), but only where the realm's own rules let a server be joined.
+test('the entry asks for the join first at a friend\'s link, and never where the realm joins nothing', async t => {
+  const out = mkdtempSync(join(tmpdir(), 'vw-sf-join-'))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const { entryFiles, mainScriptHref } = await bundlePage({ root: engineRoot, out, esbuild: require('esbuild'), fail: assert.fail, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } })
+  const entry = readFileSync(join(out, 'assets', mainScriptHref.split('/').at(-1)), 'utf8')
+  const body = entry.replace(/^import\{openInstalledCity\}from"[^"]+";/, '').replaceAll('import(', 'load(')
+  assert.ok(body.startsWith('await openInstalledCity()'), 'the entry is read whole')
+  /** What the entry asks for at an address, in a realm of those rules, in order. */
+  const asked = async (address, realm) => {
+    const got = [], at = new URL(address, 'https://game.example')
+    await new (async () => {}).constructor('openInstalledCity', 'load', 'location', 'document', body)(async () => {}, async (file) => { got.push(file.replace('./', '')) }, at, { getElementById: () => (realm === null ? null : { textContent: realm }) })
+    return got.map((file) => Object.keys(entryFiles).find((key) => entryFiles[key] === file) ?? file)
+  }
+  const on = JSON.stringify({ rules: { lobbies: { master: 'https://master.example' } } }), off = JSON.stringify({ rules: { lobbies: false } })
+  for (const link of ['/foggy-pelican-trolley', '/Foggy-Pelican-Trolley/', '/sf/?join=foggy-pelican-trolley']) {
+    assert.deepEqual(await asked(link, on), ['join', 'main'], link)
+    for (const realm of [off, '{}', '{"rules":{}}', 'not json', null]) assert.deepEqual(await asked(link, realm), ['main'], `${link} in ${realm}`)
+  }
+  assert.deepEqual(await asked('/sf/', on), ['main'])
+})
+
 // 2. engine/serve.mjs: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
 test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-mime-'))

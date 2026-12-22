@@ -618,7 +618,7 @@ article.ed-article {
   max-width: 68rem;
   margin: 0 auto;
 }
-.ed-meta, #ed-title, #ed-deck, .ed-prose, .ed-list, .ed-quote, .ed-code, .ed-raw, .ed-article hr {
+.ed-meta, #ed-title, #ed-deck, .ed-prose, .ed-list, .ed-quote, .ed-code, .ed-raw, .model-note, .ed-article hr {
   max-width: var(--measure);
   margin-left: auto;
   margin-right: auto;
@@ -920,6 +920,7 @@ export function renderEditorPage({
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex, nofollow">
 <title>${escapeHtml(data.title || slug)} · Editor</title>
+<link rel="stylesheet" href="/blog/model-note.css">
 <style>${EDITOR_CSS}</style>
 </head>
 <body>

@@ -32,6 +32,7 @@ import type { PlaceManifest } from '../../../../engine/runtime/place-manifest.ts
 import { createSimClock, setActiveSimClock } from '../../../../engine/runtime/sim-clock.ts'
 import { createAtmosphere } from '../../../../engine/page/main/atmosphere.ts'
 import { hasSupportedIntroScript } from './main/boot.ts'
+import { startJoin } from './main/start-join.ts'
 import { createCompatHarness } from './main/compat-global.ts'
 import { handleBootFailure } from './main/fail-card.ts'
 import type { SeenTimestamps } from './main/frame-loop.ts'
@@ -81,6 +82,8 @@ const keys = createKeyGate(window, appHsm)
 blockPageZoom()
 const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom'), hsm: appHsm })
 const over = hud(controls)
+// A friend's link, or a server chosen from the list: the join starts now, so its card is up while the city loads (#2386).
+startJoin({ hud: over, input: controls })
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
 const { report, post: send } = reporter('city-4')

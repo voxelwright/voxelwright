@@ -277,7 +277,7 @@ if (esbuild) {
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
-  ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts' } }))
+  ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } }))
   if (browserCore) {
     const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
     if (coreAsset !== `core-${wantHash}.wasm`) failClean(`expected bundled core-${wantHash}.wasm, got ${coreAsset} (page/core.wasm changed mid-build)`)

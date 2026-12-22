@@ -79,7 +79,7 @@ Posts may use four custom elements, each as its own block. The build fails if a 
 | --- | --- | --- |
 | `engine-scene` | `src`, and `alt` or `poster` | The poster or the alt text with a caption. The twin links the scene data. |
 | `model-compare` | `before`, `after`, and `alt` or `poster` | The same, linking both models. |
-| `model-note` | `model`, `maker`, a body | An aside marked "Not the author's words". The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `model-note` | `model`, `maker`, a body | A quote headed by the model's name, marked "Not the author's words", under the logo and in the colour of its maker (OpenAI's own, Gemini's for Google and Claude's for Anthropic; any other is grey). It is open, and its heading folds it. The drafts editor shows the same quote; its words are changed in the Markdown view. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
 | `ai-session` | `src`, a file name in the post folder | A session block (below). |
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.
@@ -128,7 +128,7 @@ Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the k
 - **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
 - **Shortcuts** are etched on the caps they press (`corner` in `key()`), and the cap goes down when its key is pressed. They are left off phones.
 - **The hero** on the list shows the contour map until a `hero.webp` (about 3.3:1) is put in `services/site/static/rack/`, with an optional `hero-phone.webp` (3:2) beside it. The build picks them up by name.
-- **Picture viewers** in a post are one part, `static/viewer.js`. A post's own `compare.js` hands it the pictures and the choices, and it builds the banks of keys, the glass, the divider with its knurled grip, the readout, zoom and full screen. It works by drag, touch, pinch and keyboard, and answers the shortcuts etched on its caps for the viewer nearest the middle of the window. A choice with no picture stays in its bank, disabled, with the reason as its title.
+- **Picture viewers** in a post are one part, `static/viewer.js`. A post's own `compare.js` hands it the pictures and the choices, and it builds the banks of keys, the glass, the divider with its knurled grip, the readout, zoom and full screen. It works by drag, touch, pinch and keyboard, and answers the shortcuts etched on its caps for the viewer nearest the middle of the window. With `slices` it shows three pictures in one frame, cut on the slant (bands on a phone), and a press on one opens it to the whole frame. A choice with no picture stays in its bank, disabled, with the reason as its title.
 - **Without script** the page is whole. Its keys are links, and what only a script can work (lamps, finishes, search) stays hidden until `html[data-js]` is set. `static/rack.js` works the rest and opens no WebGPU device: the parts are the kit's CSS.
 - **Sound** is off until a reader turns on the Audio lamp. The keys then use the build's switch sound, which the kit synthesizes.
 
