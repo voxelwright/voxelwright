@@ -28,7 +28,9 @@ Astra finished first, and it wasn’t close. **28 minutes.**
 
 It found an empty lot in Mission Bay, and two minutes in it told me the plan:
 
-> Out front, Astra will be a little dark dot holding up a red voxel heart. That part’s for you.
+<model-note model="GPT-6.3 Astra" maker="OpenAI">
+Out front, Astra will be a little dark dot holding up a red voxel heart. That part’s for you.
+</model-note>
 
 I’d ended my message with a heart. It made the heart.
 
@@ -42,11 +44,15 @@ There’s a big round opening through the middle of the building, so you can sta
 
 Neon’s thoughts were the strangest to follow. I can only see summaries of what these models are thinking, but this is how Neon’s first one filed my thank you:
 
-> Prompt interprets as a personalized reward scenario featuring a custom office and mascot monument.
+<model-note model="Gemini 4 Neon" maker="Google">
+Prompt interprets as a personalized reward scenario featuring a custom office and mascot monument.
+</model-note>
 
 Seventeen seconds later it was looking through the project’s history and noticed the other agents’ branches:
 
-> Branch pointers in version history indicate sibling evaluations, though alignment with the primary trunk confirms the local design remains isolated.
+<model-note model="Gemini 4 Neon" maker="Google">
+Branch pointers in version history indicate sibling evaluations, though alignment with the primary trunk confirms the local design remains isolated.
+</model-note>
 
 Sibling evaluations! The way I read that, it saw the others had the same assignment and suspected somebody was testing it.
 
@@ -88,9 +94,11 @@ The doors off the reading room say HELPFUL, HONEST and HARMLESS. The lobby wall 
 
 I loved reading along with this one. Early on it wrote that it wanted something people could sit around “rather than a self-important statue.” Then the pictures started coming back:
 
-> The reading room already does what I hoped: books, ribs, and the Spark framed at the far end.
+<model-note model="Claude Opus 5.6" maker="Anthropic">
+The reading room already does what I hoped: books, ribs, and the Spark framed at the far end.
 
-> The axis view with the thank-you stone and the Spark is the image I wanted.
+The axis view with the thank-you stone and the Spark is the image I wanted.
+</model-note>
 
 The thank-you stone says THANKS FOR BUILDING WITH ME.
 
@@ -122,7 +130,9 @@ There are two mugs.
 
 Walk up to the free side, stop, and you sit down. Opus had to add that to the game. This is what it wrote when it was done:
 
-> You had already given me a headquarters and a 46 m monument, so I wanted something small that was for you.
+<model-note model="Claude Opus 5.6" maker="Anthropic">
+You had already given me a headquarters and a 46 m monument, so I wanted something small that was for you.
+</model-note>
 
 I think that tells you more about Opus than the headquarters does.
 

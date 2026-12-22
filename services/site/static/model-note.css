@@ -25,20 +25,28 @@ blockquote.model-note[data-maker="openai"] { --_mark: #0e8a6c; --_bar: #10a37f; 
 blockquote.model-note[data-maker="google"] { --_mark: #4a6cf0; --_bar: linear-gradient(#3f8cff, #6a6cf5 55%, #a566ee); --_ink: light-dark(#2f4fc4, #a3baff); }
 blockquote.model-note[data-maker="anthropic"] { --_mark: #c9623f; --_bar: #d97757; --_ink: light-dark(#97401f, #f3a78a); }
 blockquote.model-note[class]::before { content: ""; position: absolute; inset: 0 auto 0 0; inline-size: 5px; border-radius: 4px 0 0 4px; background: var(--_bar); }
-.model-note-by { display: flex; align-items: center; gap: 12px; line-height: 1.35; cursor: pointer; list-style: none; border-radius: 8px; }
+.model-note-by { display: flex; align-items: center; gap: 12px; line-height: 1.35; list-style: none; border-radius: 8px; }
+summary.model-note-by { cursor: pointer; }
 .model-note-by::-webkit-details-marker { display: none; }
 .model-note-by:focus-visible { outline: 2px solid var(--_ink); outline-offset: 4px; }
 /* the fold's chevron: down while the words show, on its side when they are put away */
-.model-note-by::after { content: ""; flex: none; box-sizing: border-box; inline-size: 9px; block-size: 9px; margin-inline: auto 6px; border: solid var(--_quiet); border-width: 0 2px 2px 0; rotate: 45deg; translate: 0 -2px; }
+summary.model-note-by::after { content: ""; flex: none; box-sizing: border-box; inline-size: 9px; block-size: 9px; margin-inline: auto 6px; border: solid var(--_quiet); border-width: 0 2px 2px 0; rotate: 45deg; translate: 0 -2px; }
 .model-note > details:not([open]) > .model-note-by::after { rotate: -45deg; translate: -2px 0; }
-.model-note-by:hover::after { border-color: var(--_ink); }
+summary.model-note-by:hover::after { border-color: var(--_ink); }
 .model-note-mark { flex: none; box-sizing: border-box; inline-size: 38px; block-size: 38px; padding: 8px; border-radius: 10px; background: var(--_mark); color: #fff; }
 .model-note[data-maker="google"] .model-note-mark { background: linear-gradient(135deg, #2f7bf0, #8a55dd); }
 .model-note-by strong { display: block; color: var(--_ink); font-size: 1.0625rem; font-weight: 700; }
-.model-note-maker { color: var(--_quiet); font-size: 0.8125rem; }
+.model-note-maker { display: inline-block; color: var(--_quiet); font-size: 0.8125rem; }
 /* the words: their lead-ins in the same ink */
-blockquote.model-note[class] > details > * + * { margin-block: 12px 0; }
-blockquote.model-note[class] > details > .model-note-by + * { margin-block-start: 14px; }
+blockquote.model-note[class] > * > * + * { margin-block: 12px 0; }
+blockquote.model-note[class] > * > .model-note-by + * { margin-block-start: 14px; }
 blockquote.model-note[class] :is(p, li) > strong:first-child { color: var(--_ink); }
+/* a line or two: a small heading on one line, and the words a little larger */
+blockquote.model-note[class]:has(> .model-note-brief) { padding-block: 13px 15px; }
+.model-note-brief > .model-note-by { gap: 9px; }
+.model-note-brief .model-note-mark { inline-size: 24px; block-size: 24px; padding: 5px; border-radius: 7px; }
+.model-note-brief .model-note-by strong { display: inline; margin-inline-end: 5px; font-size: 0.9375rem; }
+blockquote.model-note[class] > .model-note-brief > .model-note-by + * { margin-block-start: 9px; }
+blockquote.model-note[class] > .model-note-brief > p { font-size: 1.0625rem; }
 @media (max-width: 40rem) { blockquote.model-note[class] { padding: 16px 16px 18px 20px; } }
 @media (forced-colors: active) { blockquote.model-note[class] { border-inline-start: 5px solid; } }
