@@ -4,7 +4,7 @@ import type { View } from '../../../engine/page/march.ts'
 import type { Thing } from '../../../engine/page/living.ts'
 import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../engine/page/car-entry.ts'
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
-import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { enterRank, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
@@ -454,7 +454,7 @@ export function createTrafficReactive(tc: TrafficShared) {
   const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => {
     tc.outline.x = c.x; tc.outline.y = c.y; tc.outline.z = c.z; tc.outline.fx = Math.cos(c.heading); tc.outline.fz = Math.sin(c.heading)
     tc.outline.halfLong = c.model.long / 2; tc.outline.halfWide = c.model.wide / 2
-    return enterGap(feet, look[0], look[2], tc.outline)
+    return enterRank(feet, look[0], look[2], tc.outline)
   }
   const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('choosing')

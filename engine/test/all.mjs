@@ -274,6 +274,7 @@ let checks = [
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
   ['auto-stores', 'node', ['../games/voxels-world/test/auto-stores.mjs'], false, here, { noCore: true }],
   ['auto-stores-card', 'node', ['../games/voxels-world/test/auto-stores-card.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['heist', 'node', ['../games/voxels-world/test/heist.mjs'], false, here, { noCore: true }],
   ['police', 'node', ['../games/voxels-world/test/police.mjs'], false, here, { noCore: true }],
   ['combat-aim-rig', 'node', ['../games/voxels-world/test/combat-aim-rig.mjs'], false, here, { noCore: true }],
   ['combat-vehicle-hits', 'node', ['../games/voxels-world/test/combat-vehicle-hits.mjs'], false, here, { noCore: true }],

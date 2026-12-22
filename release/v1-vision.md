@@ -308,6 +308,22 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 
 ---
 
+## Next — A shared city with friends (owner, December 21)
+
+Owner vision, not scheduled. The Release 1 cutline below stands until the owner changes it.
+
+- **The game.** Free, online, nothing to install, and anyone can host their own server with a world that persists. Players get an environment and tools, and tell their own stories. It is made for friends playing together and for streamers. The written story is not the draw.
+- **The director.** Something runs the city like a dungeon master and lets situations unfold. It may or may not be a real AI.
+- **CEO heists.** Entering certain neighborhoods makes the phone ring. A tech boss has an order. Every heist can be finished alone or online with friends in a lobby. First ideas:
+  - The boss of Marconi, a parody whose name is not settled, wants a rich friend's one-off car stolen.
+  - Break into OpenAI HQ and carry out the GPUs.
+  - Break into Marconi and drive out a classified car.
+  - Break into PayMo.
+- **Headquarters are places to play.** The AI companies' headquarters, each designed by that company's own model, are sources of emergent play as well as sights. Ask Grok to design its own if the company has an office in the city.
+- **Marconi store on Van Ness**, with display cars inside.
+
+---
+
 ## Explicitly Deferred to Post-Launch (v1 Cutline)
 
 Keep these **out** of Milestone `Public Release 1`:
@@ -327,6 +343,8 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-21 (Owner, #2359):** Start on the CEO heists with the Marconi one, played alone first: its boss asks the player to steal a gold car out of the Van Ness showroom window and bring it to Mack. The boss has no name yet.
+- **2026-12-21 (Owner):** Recorded the shared city with friends, its director, CEO heists that work alone or in a lobby, headquarters as places to play, and a Marconi store on Van Ness (see *Next — A shared city with friends*). No release is set for them, and the single-player cutline is unchanged.
 - **2026-12-21 (Owner, #2318, #2319)** Generated shop fronts may not appear on landmarks or across interiors the player can walk into. Fix the landmarks first, then the evidence that decides which buildings have shops. A shop front needs recorded retail floor area or a real listed business on that building.
 - **2026-12-21 (Owner, #2326 — License plates):** Cars wear genuine California plates with their registration stickers, set in each car's own plate opening so they look natural. A player must never see the same plate on two cars at once. No front plate unless the car has a dedicated place for one; none of the launch cars has.
 - **2026-12-21 (Owner, #2305 — Blog as hardware, shared parts, one light):** The blog, Studio and the game are built from the same hardware parts, and every part follows one light and press model, so nothing made for the blog is throwaway. No invisible LEDs: what glows when active has a dark lens when it is off. One action is one keycap, with its shortcut etched in the top-left corner of the cap; a second keycap for the shortcut is retired even where a design still shows it. Judge a surface by three questions: does it look like a real device, is it pleasant to use, and would someone be happy unboxing it at $1,000? Existing parts are assumed unpolished until they hold up beside the design renders. The blog's hero picture is the owner's own and is left empty until it arrives.

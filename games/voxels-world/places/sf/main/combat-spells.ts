@@ -75,7 +75,6 @@ import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import type { CombatSound } from '../../../../../engine/page/sound/combat.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
-import type { WalkInManager } from '../../../../../engine/page/walkin-interiors.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import { wasmView } from '../../../../../engine/page/wasm.ts'
 import type { Flowing, ShallowWaterWakes } from '../../../../../engine/page/water.ts'
@@ -196,7 +195,8 @@ export interface CombatSpellsDeps {
   readonly getStreetLife: () => Street | null
   readonly getPoliceFeat: () => PoliceFeature | null
   readonly getRacing: () => RacingFeature | null
-  readonly getWalkInSys: () => WalkInManager | null
+  /** Whether a column (cells) is in a room cut into a building (a shop, a garage, the showroom). */
+  readonly inRoom: (cx: number, cz: number) => boolean
   readonly getPlayedHud: () => PlayHud | null
   readonly getGroundTrails?: () => GroundTrails | null
   readonly getWindField?: () => WindFieldPass | null
@@ -375,7 +375,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     getStreetLife,
     getPoliceFeat,
     getRacing,
-    getWalkInSys,
+    inRoom,
     getPlayedHud,
     getGroundTrails,
     getWindField,
@@ -879,7 +879,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const ix = out ? Math.floor(x) : Math.round(x)
     const iz = out ? Math.floor(z) : Math.round(z)
     const y = core.ground_at(ix, iz) + 1
-    const kind = getWalkInSys()?.containsCellXZ(ix, iz) ? 0 : core.top_at(ix, iz)
+    const kind = inRoom(ix, iz) ? 0 : core.top_at(ix, iz)
     if (out) { out.y = y; out.kind = kind; return out }
     return { y, kind }
   }

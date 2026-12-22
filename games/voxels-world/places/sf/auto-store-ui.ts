@@ -3,7 +3,7 @@
 // Drive, aligned with the v1 machined anodized-graphite + Golden Gate Vermilion chassis. A native dialog, so keys, a
 // pad (d-pad, A, B) and touch all work it; the picture beside it can be dragged to turn round the car.
 // Strictly erasable TypeScript.
-import { BUY_NOTE, STORE_CARS, dollars, type StoreView } from './auto-stores.ts'
+import { BUY_NOTE, STORE_CARS, dollars, sells, type StoreView } from './auto-stores.ts'
 import { brandForCar } from '../../../../engine/page/brands.ts'
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from '../../../../engine/page/paint.ts'
 import { getActiveAppHsm } from '../../../../engine/runtime/app-hsm.ts'
@@ -33,6 +33,7 @@ export const AUTO_STORE_STYLE = /* css */ `
 }
 #auto-store .cars label { position: relative; display: grid; gap: 1px; align-content: center; min-block-size: 44px; box-sizing: border-box; padding: 5px 8px; border-radius: 4px; cursor: pointer;
   background: var(--vx-hw-well, #0e1116); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(255 255 255 / 0.14)) inset; }
+#auto-store .cars label[hidden] { display: none; }
 #auto-store .cars input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 #auto-store .cars label:has(input:checked) { background: var(--vx-hw-cap-on, #2e1d19); box-shadow: 0 0 0 1.5px var(--vx-vermilion, #ff4f24) inset, 0 0 8px var(--vx-vermilion-bounce, rgb(255 79 36 / 0.25)); }
 #auto-store .cars label:has(input:focus-visible) { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
@@ -195,7 +196,13 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
       where.textContent = v.site.street
       money.textContent = dollars(v.balance)
       failed = v.failed
-      for (const m of models) m.checked = m.value === v.model
+      for (const m of models) {
+        const here = sells(v.site, m.value)
+        m.checked = m.value === v.model
+        // (Off as well as out of sight: arrow keys and a pad step past it.)
+        m.disabled = !here
+        if (m.parentElement) m.parentElement.hidden = !here
+      }
       const checked = models.find((m) => m.checked)
       picker.set(v.paint)
       const buyChanged = setButtonLabel(buy, v.owned ? 'Owned' : `Buy · ${dollars(v.price)}`)

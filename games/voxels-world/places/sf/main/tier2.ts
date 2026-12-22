@@ -650,7 +650,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getFlames: () => sim.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getRacing: () => racingBoot?.racing ?? null,
-    getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
+    inRoom: (cx, cz) => playFeat?.inRoom(cx, cz) ?? false, getPlayedHud: () => localUi?.playedHud ?? null,
     getGroundTrails: () => pipelines.groundTrails,
     getWindField: () => pipelines.windField,
     getCatenaryWires: () => pipelines.catenaryWires,

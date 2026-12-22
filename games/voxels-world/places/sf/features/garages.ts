@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, onFloor, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
@@ -91,10 +91,14 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
   /** The work now, and the bays cut so far. */
   readonly phase: Phase
   readonly bays: readonly Bay[]
+  /** Whether a column (cells) is in one of them. */
+  inRoom(cx: number, cz: number): boolean
   /** The pins for the map (minimap.ts `markers`). */
   markers(): readonly MapMarker[]
   /** The mechanic at work in the bay (people.ts), while a car is in one: `seconds` the people's clock. */
   folk(seconds: number): readonly Person[]
+  /** Another job's goal on the garages' own strip (features/heist.ts), or none. A delivery under way keeps it. */
+  goal(g: { title: string; sub: string } | null): void
   /** The work's controls, as the card's keys are: pick a paint, spray, drive out. */
   pick(paint: Respray | null): void
   spray(): void
@@ -413,6 +417,7 @@ export const garagesFeature: GaragesFeature = {
   get delivery() { return delivery },
   get phase() { return work?.phase ?? 'idle' },
   get bays() { return bays },
+  inRoom: (cx, cz) => bays.some((b) => onFloor(b, cx, cz)),
   init(o: GaragesInit) {
     init = o
     sites = o.open.map(site).filter((s): s is GarageSite => !!s)
@@ -477,6 +482,7 @@ export const garagesFeature: GaragesFeature = {
     }
   },
   markers: () => markers,
+  goal(g) { if (delivery !== 'going') ui?.goal(g) },
   folk(seconds) {
     const o = init, phase = work?.phase ?? 'idle', bay = work?.bay
     if (!MECHANIC_SHOWN || !o || !bay || phase === 'idle') { mechanic = null; return [] }

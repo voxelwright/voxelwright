@@ -18,6 +18,7 @@ import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { DeliveryFeature } from '../features/delivery.ts'
 import type { GaragesFeature } from '../features/garages.ts'
+import type { HeistFeature } from '../features/heist.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { SfPursuitBreakersFeature } from '../features/pursuit-breakers.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
@@ -188,6 +189,7 @@ export interface PlayFeaturesController {
   readonly autoStores: AutoStoresFeature | null
   readonly police: PoliceFeature | null
   readonly pursuitBreakers: SfPursuitBreakersFeature | null
+  readonly heist: HeistFeature | null
   readonly ready: Promise<void>
   ensurePlayFeatures(): Promise<void>
   startDelivery(): Promise<void>
@@ -195,6 +197,8 @@ export interface PlayFeaturesController {
   mapLayer: NonNullable<MapSystemOptions['layer']>
   layCells(edit: Edit): number
   laidStill(index: number): boolean
+  /** Whether a column (cells) is in a room cut into a building: a shop, a garage or the showroom. No grass grows there. */
+  inRoom(cx: number, cz: number): boolean
   isBeforeGarageDoor(xM: number, zM: number, reach?: number, width?: number): boolean
 }
 
@@ -294,6 +298,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let policeFeat: PoliceFeature | null = null
   let pursuitBreakersFeat: SfPursuitBreakersFeature | null = null
   let storesFeat: AutoStoresFeature | null = null
+  let heistFeat: HeistFeature | null = null
   let garagesOpen: string[] = []
   let beforeDoorFn: typeof beforeDoor | null = null
   let playFeaturesPromise: Promise<void> | null = null
@@ -333,6 +338,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' &&
     placeHasLoop(placeManifest, 'auto-stores')
 
+  // The Marconi heist (#2359) needs its store, Mack's bay to end in, and the police.
+  const heistAllowed = storesAllowed && garagesAllowed && policeAllowed && query.get('heist') !== '0'
+
   const soloStreet = BAY_ON && !far && !stageWorkbench
   const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
     import('../../../../../engine/page/social.ts'),
@@ -349,7 +357,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
     soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod]) => {
+    heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]) : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, heistMods]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -459,6 +468,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         if (policeFeat?.phase === 'busted' || (!continuing && policeFeat?.stars)) return 'Lose the police first.'
         const racing = deps.getRacing()
         if (racing && racing.state !== 'idle') return 'Finish the race first.'
+        if (heistFeat?.on) return 'Finish with the gold Marconi first.'
         if (garagesFeat && garagesFeat.phase !== 'idle') return 'Leave the garage first.'
         if (walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'Head back to the street first.'
         return ''
@@ -673,7 +683,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         ready: (x, z) => holds(deps.getInner(), Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
         lay: layCells,
         retained: laidStill,
-        riding: () => intro?.state === 'chase' ? null : alive.riding,
+        // (The stolen car is handed over at Mack's, not worked on: features/heist.ts.)
+        riding: () => intro?.state === 'chase' || (garagesFeat?.phase === 'idle' && heistFeat?.mine(alive.riding)) ? null : alive.riding,
         where: (t, source) => (t.alive ? alive.where(t, source) : null),
         speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
@@ -683,6 +694,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           const thing = ask ? await carSummon.remake(ask, at, t) : null
           if (!thing) return null
           carKinds.set(thing, kind.from === 'other' ? kind : { ...kind, respray: paint ?? undefined })
+          heistFeat?.swapped(t, thing, paint)
           alive.mount(thing)
           return thing
         },
@@ -762,6 +774,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (racing && racing.state !== 'idle') return 'The Auto Store opens after the race.'
           if (inIntro()) return 'Finish the garage delivery first.'
           if (deliveryCtrl.northBeach?.active) return 'Finish the pizza delivery first.'
+          if (heistFeat?.on) return 'Not while you’re in the owner’s car.'
           if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
           if (phoneOs?.open || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
           return null
@@ -973,6 +986,60 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       pursuitBreakersFeat = pb
       resetting.add(() => pb.reset())
     }
+    if (heistMods && garagesFeat && policeFeat && phoneOs) {
+      const [{ heistFeature }, { wallet }] = heistMods
+      const g = garagesFeat, police = policeFeat
+      let routed: { x: number; z: number; name: string } | null = null
+      const h = features.registerAndStart(heistFeature, {
+        land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: core.feet_at },
+        places: ensurePlacesPayload,
+        ready: startGround.ready,
+        reach,
+        lay: layCells,
+        retained: laidStill,
+        cars: carSummon,
+        alive,
+        kind: (car, kind) => { carKinds.set(car, kind) },
+        phone: phoneOs,
+        player: () => (first && !first.engaged) || inIntro() ? null : (alive.riding ? alive.rider?.at : me.feet?.at) ?? null,
+        busy: () => {
+          const why = streetWorld.busy()
+          return why || (deliveryCtrl.shift.active || deliveryCtrl.activeOrders.length || deliveryCtrl.northBeach?.active ? 'Finish your delivery first.' : storesFeat?.open ? 'Leave the store first.' : '')
+        },
+        open: () => !inIntro() && !deps.getResetInProgress(),
+        police: () => ({ stars: police.stars, busted: police.phase === 'busted', report: (at) => { police.reportCrime('carjack', at) } }),
+        dead: () => deps.playerHealth.health <= 0,
+        raced: () => { const racing = deps.getRacing(); return !!racing && racing.state !== 'idle' },
+        inWork: () => g.phase !== 'idle' && g.phase !== 'leaving',
+        bay: (id) => g.bays.find((b) => b.site.id === id) ?? null,
+        goal: (to) => g.goal(to),
+        hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+        forget: (on) => deps.remembering.hold('heist', on),
+        route: (to) => {
+          // A route the player has set since is theirs: only the job's own is taken off the map.
+          const was = routed
+          routed = to
+          if (!to) {
+            const map = deps.getMapSys(), now = map?.destination
+            if (was && now && now.x === was.x && now.z === was.z) map!.clearDestination()
+          } else void deps.ensureMap().then((ok) => {
+            if (ok && routed === to) deps.getMapSys()?.setDestination(to.x, to.z, to.name, { isGarage: to.garage, manualArrival: true })
+          })
+        },
+        credit: (dollars) => { wallet.credit(dollars) },
+        notice: (text, ms) => over.notice(text, ms),
+        smash: (from, toward) => {
+          for (const at of from) debris.burst([at[0] + toward[0] * 2, at[1], at[2] + toward[1] * 2], 5, 9, [0.72, 0.84, 0.86], 0.5, 2.4, 0.9, true)
+          const mid = from[from.length >> 1]
+          if (mid) deps.getEars()?.crackle(mid, 1.6, 'glass')
+        },
+        ring: () => deps.getEars()?.environment.ring() ?? false,
+        alarm: (at) => deps.getEars()?.environment.alarm(at),
+        told: (what) => deps.getTelemetry()?.event('heist', { what }),
+      })
+      heistFeat = h
+      resetting.add(() => h.reset())
+    }
   }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
 
   deps.compat?.define({
@@ -984,6 +1051,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
     get pursuitBreakers() { return pursuitBreakersFeat },
+    get heist() { return heistFeat },
     carSummon,
   })
 
@@ -1214,6 +1282,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
     get pursuitBreakers() { return pursuitBreakersFeat },
+    get heist() { return heistFeat },
     ready,
     ensurePlayFeatures,
     startDelivery,
@@ -1221,6 +1290,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     mapLayer(ctx, map) { intro?.mapLayer(ctx, map); delivery?.ctrl?.northBeach?.mapLayer(ctx, map); roam?.mapLayer(ctx, map) },
     layCells,
     laidStill,
+    inRoom: (cx, cz) => !!walkInSys?.containsCellXZ(cx, cz) || !!garagesFeat?.inRoom(cx, cz) || !!heistFeat?.inRoom(cx, cz),
     isBeforeGarageDoor,
   }
 }

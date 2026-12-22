@@ -255,7 +255,7 @@ async function render(row, work, downloads) {
       ? await scanWorldHits(wav, { ...recipe, swell: recipe.swell ?? cue.startsWith('world_pass') })
       : [recipe.start ?? 0]
     for (const startSec of windows) {
-      const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1) })
+      const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1), filter: recipe.filter })
       let cut = kind === 'beds' ? crossfadeWorldBed(pcm, recipe.duration) : cutShot(pcm, recipe)
       if (recipe.sustain) ({ pcm: cut, loop } = sustainWorldTone(cut, recipe.sustain))
       const filename = kind === 'beds' ? `${cue}.mp3` : `${cue}_${clips.length}.mp3`

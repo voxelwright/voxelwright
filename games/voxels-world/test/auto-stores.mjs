@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { AUTO_STORES, BUY_NOTE, DWELL_S, STORE_CARS, SWING_MOST, ZONE, autoStore, buyCar, onForecourt, ownedCars, storeAt, storeEye, storeKind, storeRemade } from '../places/sf/auto-stores.ts'
+import { AUTO_STORES, BUY_NOTE, DWELL_S, SHOWROOM_FRONT, STORE_CARS, SWING_MOST, ZONE, autoStore, beforeShowroom, buyCar, onForecourt, ownedCars, sells, storeAt, storeCar, storeEye, storeKind, storeRemade } from '../places/sf/auto-stores.ts'
 import { AUTO_STORE_STYLE, autoStoreHtml, autoStoreUi } from '../places/sf/auto-store-ui.ts'
 import { autoStoresFeature, rigYaw } from '../places/sf/features/auto-stores.ts'
 import { GARAGES, isMechanic } from '../places/sf/garages.ts'
@@ -37,7 +37,8 @@ function browser() {
   return { open: () => openSave({ storage }) }
 }
 const out = (s, metres, along = 0) => ({ x: s.x + s.nx * metres - s.nz * along, z: s.z + s.nz * metres + s.nx * along })
-const [first] = AUTO_STORES
+// (One that sells every car: the Marconi store sells only its own.)
+const first = AUTO_STORES.find((s) => !s.sells)
 
 /* ── Where they are ── */
 
@@ -81,6 +82,17 @@ await check('the stores sell cars under the names the Valet has for them, none f
     assert.equal(c.name, carModels[c.model])
     assert.ok(c.price > STARTING_MONEY, `${c.model} costs less than a new player holds`)
   }
+})
+await check('the Marconi store sells the two Marconis and nothing else; every other store sells every car (#2359)', () => {
+  const marconi = AUTO_STORES.find((s) => s.name === 'Marconi Van Ness')
+  assert.deepEqual(STORE_CARS.filter((c) => sells(marconi, c.model)).map((c) => c.model).sort(), ['polygon', 'saloon'])
+  for (const m of ['saloon', 'polygon']) assert.match(storeCar(m).name, /Marconi|Polygon/)
+  for (const s of AUTO_STORES) if (s !== marconi) assert.ok(STORE_CARS.every((c) => sells(s, c.model)), s.id)
+  assert.equal(sells(first, 'paymo'), false)
+})
+await check('street parking and shop trim keep off the way out of the Marconi showroom, and nothing past it (#2359)', () => {
+  for (const along of [-7, 0, 7]) for (const metres of [1, 6, 13]) { const p = out(SHOWROOM_FRONT, metres, along); assert.ok(onForecourt(p.x, p.z) && beforeShowroom(p.x, p.z), `${metres} m out, ${along} m along`) }
+  for (const p of [out(SHOWROOM_FRONT, 6, 12), out(SHOWROOM_FRONT, 18), out(SHOWROOM_FRONT, -4)]) assert.equal(beforeShowroom(p.x, p.z), false)
 })
 
 /* ── Buying ── */

@@ -33,7 +33,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Jump, or open the canopy in the air | Space | Jump key (Chute in the air) | A / Cross |
 | Switch between walking and flying | B | Walk key while aloft (a phone has no Fly key) | D-pad down |
 | Camera behind you or in your head | V | - | R3 |
-| Get in a car (parked or traffic) | F, within 2 m and looking at it | The steering-wheel button, bottom right | Y / Triangle |
+| Get in a car (parked or traffic) | F, within 2 m and looking at it (between two cars, the one you face) | The steering-wheel button, bottom right | Y / Triangle |
 | Use an egg's thing | E, beside it | Tap its cue | Y / Triangle (when not beside a car) |
 | Summon your selected vehicle after unlocking Valet | G (not in a shared world, when not facing an NPC) | - | - |
 | Greet, antagonize, defuse or intercept an NPC (within 6 m ahead) | G (Greet), H (Antagonize), F (Defuse after antagonism, or Intercept an active witness) | Tap the contextual prompt buttons | - |
@@ -389,7 +389,7 @@ A car drawn in cells takes the palette colour nearest the one you picked and Sat
 
 ### Auto Stores
 
-Four Auto Stores sell cars (`games/voxels-world/places/sf/auto-stores.ts`), each at the front of a real San Francisco dealership under a name of our own: **Van Ness Auto Store** (901 Van Ness Ave), **Valencia Auto Store** (412 Valencia Street), **Mission Auto Store** (3146 Mission Street) and **Bayview Auto Store** (5501 3rd St). Their shop signs say AUTO STORE (`overrides` in `engine/sf/brands.json`), and each has a teal price-tag pin on both maps. They are open in a world you play alone (`?stores=0` closes them; a shared world and the landing have none).
+Four Auto Stores sell cars (`games/voxels-world/places/sf/auto-stores.ts`), each at the front of a real San Francisco dealership under a name of our own: **Marconi Van Ness** (901 Van Ness Ave, which sells only the Marconi 3 and the Marconi Polygon), **Valencia Auto Store** (412 Valencia Street), **Mission Auto Store** (3146 Mission Street) and **Bayview Auto Store** (5501 3rd St). Their shop signs say AUTO STORE, and the Marconi store's says MARCONI (`overrides` in `engine/sf/brands.json`), and each has a teal price-tag pin on both maps. They are open in a world you play alone (`?stores=0` closes them; a shared world and the landing have none).
 
 Pull up at the kerb in front of one (under about 13 km/h, within 9 m of its front), or walk up to its door, and stay a moment. A showroom car is parked along the shop front, lit by the [Car Podium](/studio)'s **Palm Split** lights (the `nfs-cyber` preset, `engine/page/showroom-light.ts`): the city goes dark round it, with cyan from one side and magenta from the other. Rain and fog clear while you are there, and any change of weather waits until you leave. The camera watches it from the street, and a card at the side (a sheet at the foot of an upright phone) lets you choose. It has none of the Podium's developer controls. Your own car is held while the card is up, and street parking leaves each store's kerb clear for the showroom car.
 
@@ -402,6 +402,20 @@ Pull up at the kerb in front of one (under about 13 km/h, within 9 m of its fron
 A store stays shut while the police are after you, during a race, the intro or a North Beach delivery, with the phone open or inside a walk-in shop, and while a garage is working on your car. It does not open again until you have left its forecourt. You can still summon any car on the standard Valet list and test drive cars at stores for free. The two special garage builds appear in Valet when you own them.
 
 `node games/voxels-world/test/auto-stores.mjs` checks the rules without a page: the sites and their signs, buying and what survives a reload, the free test drive, every way out of a visit, the lights going up and coming down, the card's controls and the note's words, and where the car on show is parked. `node games/voxels-world/test/auto-stores-card.mjs` opens headless Chrome to check that the card's Buy and Test Drive keys fit inside it.
+
+### The Marconi heist
+
+The Marconi store has a showroom on its Van Ness side: a room cut into the building behind a glass front, with a gold Marconi 3 in the middle and a Polygon and a Marconi 3 beside it (`games/voxels-world/places/sf/showroom.ts`). You can walk in beside the middle pane. The three cars are real ones: F gets into any of them, that is theft, and a car driven at the glass goes out through it, a whole sheet at a time. The alarm sounds and a red light turns over the way in for about half a minute.
+
+Stay near the store for three seconds with nothing else going on and your phone rings. It is Marconi's CEO, who wants the gold car stolen (#2359). Open the phone to answer in Messages:
+
+1. **I'm in** routes the map to the showroom. **Not now** ends it, and the boss does not call again for four minutes. You may also just take the car.
+2. **Take the gold car** out through the glass. Police come only if somebody saw it.
+3. **Bring it to Mack** at Avenue Body Shop, 1.8 km down Van Ness. With no police after you, driving into the bay hands it over and pays $1,200, less up to $600 for damage. With police after you, Mack's garage repairs and resprays the car as it would any other, which loses them, and the boss takes $150 off for the paint.
+
+Being arrested or killed, wrecking the car, or leaving it (for a minute, or 150 m behind) loses that try. A new gold car is put in the window once you are out of sight, and the offer stays in Messages. **Call it off** is there too. The stolen car is not saved: after a reload it is back in the showroom, and only the money is yours. The boss calls again ten minutes after a paid job. No garage job, delivery, race or Auto Store visit starts meanwhile. The heist is in a world you play alone; `?heist=0` turns it and the showroom off.
+
+`node games/voxels-world/test/heist.mjs` checks the rules, the room and the page's part without a page. `node games/voxels-world/test/sf-showroom.mjs --dist <SF build>` drives the car out through the glass in the built city's physics, and `node games/voxels-world/test/sf-heist.mjs --dist <SF build>` plays the job in the page with real keys, from the call to the pay (`--seen` with people about and a chase, `--whole` with the drive down Van Ness, `--shots <folder>` for pictures).
 
 ## The HUD
 
