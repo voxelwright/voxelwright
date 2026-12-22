@@ -171,7 +171,9 @@ test('a host cannot put the clock where adding one to it does nothing', async ()
     const door = open = admitted(pc, ch, { you: 'ada', name: 'Ada' }, null), l = link('/world', door)
     return { door, ch, l, ctl: (text) => ch.ctl.dispatchEvent(Object.assign(new Event('message'), { data: text })), off: () => l.clock() * 1000 - Date.now() }
   }
-  const h = hosted(), ping = h.ch.ctl.sent.find((m) => m.ping !== undefined).ping, near = (by) => assert.ok(Math.abs(h.off() - by) < 50, `${h.off()} ms, and ${by} was due`)
+  // (Settled before it is closed: the line's request is on its way by then, and goes with the door.)
+  const h = hosted(); await settle()
+  const ping = h.ch.ctl.sent.find((m) => m.ping !== undefined).ping, near = (by) => assert.ok(Math.abs(h.off() - by) < 50, `${h.off()} ms, and ${by} was due`)
   // Answers to nothing that was asked: what they say of when is not taken for it.
   for (const said of ['{"pong":-1e309,"at":0}', '{"pong":-1e23,"at":0}', `{"pong":-1e23,"at":${Date.now()}}`, `{"pong":${ping + 1},"at":${Date.now() + 5000}}`, `{"pong":0,"at":${Date.now() + 5000}}`]) { h.ctl(said); assert.equal(h.door.time(), null, said); near(0) }
   h.ctl(`{"pong":${ping},"at":${Date.now() + 5000}}`); near(5000)
@@ -179,7 +181,8 @@ test('a host cannot put the clock where adding one to it does nothing', async ()
   h.door.lost('the next')
   // An answer to a real ping, with a time that is none.
   for (const at of ['1e300', '-1e309', '1e309', '0', '5e22', '"now"', 'null', String(Date.now() + 11 * 365.25 * 86_400_000)]) {
-    const g = hosted(), n = g.ch.ctl.sent.find((m) => m.ping !== undefined).ping
+    const g = hosted(); await settle()
+    const n = g.ch.ctl.sent.find((m) => m.ping !== undefined).ping
     g.ctl(`{"pong":${n},"at":${at}}`)
     assert.equal(g.door.time(), null, `at ${at}`)
     const clock = g.l.clock(); assert.ok(Number.isFinite(clock) && clock + 1 !== clock)
