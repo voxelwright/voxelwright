@@ -9,8 +9,8 @@ const views = { monument: "Monument", day: "Day", night: "Night", inside: "Insid
 // `at` by view: what of the picture stands in the middle of its slice, then of its band on a phone
 const builds = {
   astra: {
-    name: "Astra", maker: "OpenAI", took: ["28m", "25.5M tokens"],
-    place: { monument: "Astra 6.3", day: "OpenAI HQ", night: "OpenAI HQ", inside: "The lobby at OpenAI HQ" },
+    name: "Astra 6.3", maker: "OpenAI", took: ["28m", "25.5M tokens"],
+    place: { monument: "The monument at OpenAI HQ", day: "OpenAI HQ", night: "OpenAI HQ", inside: "The lobby at OpenAI HQ" },
     at: {
       monument: [[0.554, 0.5, 1.02], [0.5, 0.53, 1.12]],
       day: [[0.52, 0.5, 1.02], [0.54, 0.5, 1.1]],
@@ -28,8 +28,8 @@ const builds = {
       inside: [[0.55, 0.5, 1.02], [0.505, 0.5, 1.02]],
     },
   },
-  claude: {
-    name: "Claude", maker: "Anthropic", took: ["2h 34m", "88.3M tokens"],
+  opus: {
+    name: "Opus 5.6", maker: "Anthropic", took: ["2h 34m", "88.3M tokens"],
     place: { monument: "The Spark", day: "Anthropic HQ", night: "Anthropic HQ", inside: "The reading room at Anthropic HQ" },
     at: {
       monument: [[0.5, 0.515, 1.4], [0.49, 0.53, 1.4]],
