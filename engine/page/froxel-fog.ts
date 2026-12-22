@@ -859,7 +859,7 @@ struct FroxelCompositeView {
 @group(0) @binding(1) var froxelFogSampler: sampler;
 @group(0) @binding(2) var<uniform> froxelFogParams: FroxelFogParams;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
-// What hangs in the air before all that wrote no depth (span-fog.ts); alpha: how much is seen through it.
+// What hangs in the air before all that wrote no depth (span-fog.ts); red: how much is seen through it.
 @group(0) @binding(4) var veil: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> compView: FroxelCompositeView;
 
@@ -1005,7 +1005,7 @@ fn evalCompositeFog(pos: vec4f) -> vec4f {
   if (isSky) {
     var sw = clamp(compView.viewport.w, 0.0, 1.0);
     // The haze lies before a fog bank as it does before the land beside it, whatever the sky behind it takes (#2325).
-    if (compView.veil.z > 0.5) { sw = mix(1.0, sw, clamp(textureSampleLevel(veil, froxelFogSampler, uv * compView.veil.xy, 0.0).a, 0.0, 1.0)); }
+    if (compView.veil.z > 0.5) { sw = mix(1.0, sw, clamp(textureSampleLevel(veil, froxelFogSampler, uv * compView.veil.xy, 0.0).r, 0.0, 1.0)); }
     if (sw <= 0.001) {
       return vec4f(0.0, 0.0, 0.0, 1.0);
     }
@@ -1324,7 +1324,7 @@ export interface FroxelFogPass {
   /** Runs `cs_inject` + `cs_integrate` and returns the integrated 3D volume view. */
   update(encoder: GPUCommandEncoder, params: FroxelFogUpdateParams): GPUTextureView
   /**
-   * What hangs in the air before the sky (span-fog.ts), from now on: alpha is how much is seen through it, and `x` and `y` how much of the
+   * What hangs in the air before the sky (span-fog.ts), from now on: red is how much is seen through it, and `x` and `y` how much of the
    * texture the picture takes. Open sky takes `skyWeight` of the haze; where this covers it, it takes all, as land does. `null`: nothing.
    */
   veil(view: GPUTextureView | null, x?: number, y?: number): void

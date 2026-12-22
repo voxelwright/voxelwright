@@ -61,8 +61,6 @@ interface MutableCatenaryLighting {
 
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
-/** How near the Golden Gate the fog in it is drawn, cells: past that it is a line on the horizon. */
-const BANK_SEEN = 110_000
 
 /** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
@@ -242,6 +240,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const bankWeather = { fog: 0, rain: 0 }
   const bankQuery = query.get('gatefog'), bankAsked = bankQuery === null ? null : Math.max(0, Math.min(1.5, Number(bankQuery) || 0))
   let bankFrames = 0
+  // However the hour or the weather is set, the fog takes its time: from none to all of a clear night's in four seconds.
+  let bankNow = -1, bankAt = 0
+  const bankEased = (to: number, seconds: number) => {
+    const most = 0.25 * Math.max(0, Math.min(0.1, seconds - bankAt))
+    bankNow = bankNow < 0 ? to : bankNow + Math.max(-most, Math.min(most, to - bankNow))
+    bankAt = seconds
+    return bankNow
+  }
 
   const probeColorAttach: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
@@ -758,7 +764,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // The sea's fog in the Gate (#2325): over everything solid, under what shines.
       const bankSpan = !podiumActive && !phone && !isDebugOrPlain && !march.under && qualityTier !== 'min' && !off.has('spanFog') ? march.span : null
       bankWeather.fog = fogLvl; bankWeather.rain = march.rain
-      const bankAmount = bankSpan && Math.hypot(v.eye[0] - bankSpan.at[0], v.eye[2] - bankSpan.at[2]) < BANK_SEEN ? bankAsked ?? gateFog(getHour?.() ?? null, bankWeather) : 0
+      const bankAmount = bankSpan ? bankAsked ?? bankEased(gateFog(getHour?.() ?? null, bankWeather), seconds) : 0
       const bank = bankAmount > 0 ? getSpanFog?.() ?? null : null
       if (bankAmount > 0 && !bank) ensureSpanFog?.()
       let drawBank = false
@@ -766,9 +772,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         bankLight.sun = march.sun.s; bankLight.sunLight = march.overlaySun; bankLight.sky = march.overlayAmbient; bankLight.horizon = march.overlayHorizon; bankLight.horizonSun = march.overlayHorizonSun
         // (By day, in fog weather, the lamps are lit too, and daylight drowns most of what they throw.)
         bankLight.lamps = march.lights > 0.02 ? Math.min(1, march.lights * 1.25) * (1 - 0.75 * march.day) : 0
-        drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter)
+        drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter, to.allocSize)
       }
-      froxelFog?.veil(drawBank && bank ? bank.half.view : null, bank?.half.x, bank?.half.y)
+      froxelFog?.veil(drawBank && bank ? bank.cover.view : null, bank?.cover.x, bank?.cover.y)
       // The glow round a lit bridge's lamps (#2325), built the first night there is one: added light too.
       const spanLit = !podiumActive && Boolean(march.span?.lights) && march.lights > 0.02 && !off.has('spanGlow')
       const glowing = spanLit ? getSpanGlow?.() ?? null : null
@@ -833,7 +839,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const copySceneColorForGlass = Boolean(sceneColorSnap.enabled && drawHusk && (husk?.hasGlass ?? true))
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
-      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawBank || (drawCrumbs && !off.has('crumbsInline')) ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawBank ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
       // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces (#1495; sculpted street cars cull on the CPU, #2239).
       // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
       const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
@@ -862,10 +868,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawWires && catenaryWires) catenaryWires.record(pass)
         if (drawBanners && clothBanners) clothBanners.record(pass)
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
-        // (The Gate's fog is laid between the two: what is solid stands in it, what shines shines through it.)
-        let tail = drawBank && bank ? overlayPass.air(encoder, pass, to.size, () => bank.draw(encoder, to)) : drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
+        let tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)
         if (drawSparks) sparkling?.record(tail)
+        // The Gate's fog (span-fog.ts): what is solid stands in it, what shines shines through it.
+        if (drawBank && bank) tail = overlayPass.air(encoder, tail, to.size, () => bank.draw(encoder, to))
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         if (drawGlow) glowing?.record(tail)

@@ -28,6 +28,7 @@ const hours = Array.from({ length: 241 }, (_, i) => i / 10), amounts = hours.map
 assert.ok(amounts.every((a) => a > 0.2 && a <= 1), 'on a clear day there is always some of it, and never all there can be')
 amounts.slice(1).forEach((a, i) => assert.ok(Math.abs(a - amounts[i]) < 0.04, `it comes and goes slowly at ${hours[i]}`))
 assert.ok(Math.abs(gateFog(24, clear) - gateFog(0, clear)) < 1e-9 && Math.abs(gateFog(-1, clear) - gateFog(23, clear)) < 1e-9 && gateFog(49, clear) === gateFog(1, clear), 'the hours go round')
+assert.equal(gateFog(NaN, clear), gateFog(null, clear), 'an hour that is none is the own one')
 assert.equal(gateFog(null, clear), gateFog(OWN_HOUR, clear), 'the realm whose own light is a fixed one has the fog of that hour')
 const least = Math.min(...amounts)
 for (const h of [12.5, 13, 14, 15]) assert.ok(gateFog(h, clear) < least + 0.02, `noon has the least of it (${h})`)
@@ -79,6 +80,10 @@ if (has('gpu')) {
     headland: shot(eye(...HEADLAND)),
     // A wall 150 m off over the left half, before the bank.
     cut: shot(eye(...HEADLAND), { stands: [[0, 0, W / 2, H, 150]] }),
+    // A lone pixel 5 m off, which every ray of the half picture looks past (both ways a chessboard may fall), and 5 m off a whole wall.
+    lone: shot(eye(...HEADLAND), { stands: [[246, 150, 1, 1, 5], [248, 150, 1, 1, 5]] }),
+    // Along the bank's top from in it: few strides and very many.
+    few: shot(eye([-200, 82, -35], [100, 82, -35]), { amount: 1.5, strides: 40 }), some: shot(eye([-200, 82, -35], [100, 82, -35]), { amount: 1.5 }), many: shot(eye([-200, 82, -35], [100, 82, -35]), { amount: 1.5, strides: 2000 }),
     strait: shot(down(200, -500)), ocean: shot(down(-2000, -6500)),
     presidio: shot(down(-2100, 300)), city: shot(down(-3500, 4000)), downtown: shot(down(-4200, 7000)), marin: shot(down(2600, 300)), bay: shot(down(0, 1500), { amount: gateFog(13, clear) }),
     // From straight over the bridge's middle, in the sun's light alone, which comes from the ocean half way up.
@@ -100,12 +105,14 @@ if (has('gpu')) {
     const device = await (await navigator.gpu.requestAdapter()).requestDevice(), wrong = []
     device.addEventListener('uncapturederror', (e) => wrong.push(e.error.message.slice(0, 600)))
     const format = 'rgba16float', fog = await spanFog(device, format), haze = await createFroxelFog(device)
-    const U = GPUTextureUsage, color = device.createTexture({ size: [W, H], format, usage: U.RENDER_ATTACHMENT | U.COPY_SRC | U.TEXTURE_BINDING }), depth = device.createTexture({ size: [W, H], format: 'depth32float', usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING })
+    // (The picture is a corner of a larger texture, of odd size, as a window's can be.)
+    const whole = [W + 13, H + 9]
+    const U = GPUTextureUsage, color = device.createTexture({ size: whole, format, usage: U.RENDER_ATTACHMENT | U.COPY_SRC | U.TEXTURE_BINDING }), depth = device.createTexture({ size: whole, format: 'depth32float', usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING })
     const to = { color: color.createView(), depth: depth.createView(), size: [W, H], format }
     span.road = Float32Array.from(span.road)
     // (A thing that stands before the eye is its depth: NEAR over how far off, in cells.)
     const wall = device.createShaderModule({ code: 'override z: f32; @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, z, 1.0); }' })
-    const half = (v) => { const e = (v >> 10) & 31, m = v & 1023; return (v & 0x8000 ? -1 : 1) * (e ? (1 + m / 1024) * 2 ** (e - 15) : m / 1024 * 2 ** -14) }
+    const half = (v) => { const e = (v >> 10) & 31, m = v & 1023; return (v & 0x8000 ? -1 : 1) * (e === 31 ? (m ? NaN : Infinity) : e ? (1 + m / 1024) * 2 ** (e - 15) : m / 1024 * 2 ** -14) }
     const row = Math.ceil(W * 8 / 256) * 256, back = device.createBuffer({ size: row * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), pictures = {}
     for (const [name, s] of Object.entries(shots)) {
       const encoder = device.createCommandEncoder(), b = s.back
@@ -116,11 +123,11 @@ if (has('gpu')) {
         pass.draw(3)
       }
       pass.end()
-      const shown = fog.prepare([W, H], s.view, span, s.amount, s.light, s.time, 0, 64)
+      const shown = fog.prepare([W, H], s.view, span, s.amount, s.light, s.time, 0, s.strides ?? 64, [0, 0], whole)
       if (shown) fog.draw(encoder, to)
       if (s.haze) {
         haze.update(encoder, { view: s.view, aspect: W / H, time: 0, wind: [0, 0, 0], baseDensity: 0.0015, heightDensity: 0, ambientSky: [0.9, 0.2, 0.1], ambientGround: [0.9, 0.2, 0.1], sunColor: [0, 0, 0], localLights: [], reset: true, temporalJitter: false })
-        haze.veil(s.haze === 'told' ? fog.half.view : null, fog.half.x, fog.half.y)
+        haze.veil(s.haze === 'told' ? fog.cover.view : null, fog.cover.x, fog.cover.y)
         haze.apply(encoder, { target: to.color, format, depth: to.depth, viewportSize: [W, H], skyWeight: 0 })
       }
       encoder.copyTextureToBuffer({ texture: color }, { buffer: back, bytesPerRow: row }, [W, H])
@@ -172,6 +179,10 @@ if (has('gpu')) {
   const y0 = 130, y1 = H, edge = W / 2
   assert.ok(mean('cut', 0, 0, edge, H) > 0.9995 && mean('cut', edge - 1, y0, edge, y1) > 0.995, `what is before it is not in it (${mean('cut', edge - 1, y0, edge, y1)})`)
   assert.ok(mean('cut', edge, y0, edge + 1, y1) < mean('headland', edge, y0, edge + 1, y1) + 0.03, 'and round what is before it there is no hole in it')
+  for (const x of [246, 248]) assert.ok(mean('lone', x, 150, x + 1, 151) > 0.99, `a rope's lone pixel is not in the bank behind it (${mean('lone', x, 150, x + 1, 151)})`)
+  const [few, some, many] = ['few', 'some', 'many'].map((n) => mean(n, 100, 80, 220, 100))
+  say({ few, some, many })
+  assert.ok(Math.abs(few - many) < 0.12 && Math.abs(some - many) < 0.08, `few strides see the bank that many do (${few.toFixed(2)}, ${some.toFixed(2)}, ${many.toFixed(2)})`)
   // On the sea and on no land.
   say(Object.fromEntries(['strait', 'ocean', 'presidio', 'city', 'downtown', 'marin', 'bay'].map((n) => [n, [whole(n), got.pictures[n].shown]])))
   for (const n of ['strait', 'ocean']) assert.ok(whole(n) < 0.5, `the ${n} lies under it (${whole(n)})`)

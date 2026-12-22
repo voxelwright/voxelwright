@@ -209,13 +209,18 @@ fn lampsAt(q: vec3f) -> vec3f {
   var clear = 1.0;
   var got = vec3f(0.0);
   var reached = 0.0;
+  var last = 0.0;
+  var lit = vec3f(0.0);
   let strides = i32(f.jitter.z);
   for (var i = 0; i < strides; i++) {
     if (t >= t1 || clear < 0.015) { break; }
     let q = f.eye + D * t;
     let top = bankTop(q.xz);
     let over = q.y - top;
-    let near = max(least, t * 0.013);
+    last = 0.0;
+    // (Longer as the strides run out: the bank's far end counts too.)
+    let spent = f32(i) / f.jitter.z;
+    let near = max(least, t * 0.013) * (1.0 + 9.0 * spent * spent * spent);
     if (over > 0.0) {
       // Over it: as far on as it surely takes to come down to it, for its top is nowhere steeper than one in two or so.
       t += clamp(over / max(0.5 - D.y, 0.12), near, 260.0);
@@ -223,6 +228,7 @@ fn lampsAt(q: vec3f) -> vec3f {
     }
     let thick = bankAt(q, top) * bankNear(t);
     let stride = min(near * (1.0 + 1.4 * (1.0 - clear)), t1 - t + 0.5);
+    last = thick;
     if (thick > 0.004) {
       // How much fog the sun comes through to here: a short way off, farther, and farther still.
       let s1 = bankRough(q + f.sun * 14.0);
@@ -237,12 +243,20 @@ fn lampsAt(q: vec3f) -> vec3f {
       let sky = (f.sky * mix(0.3, 0.72, crest) + horizon * mix(0.04, 0.24, crest)) * risen;
       var light = f.sunLight * sun * mix(0.8, 1.0, risen) + sky;
       if (f.lamps > 0.0) { light += lampsAt(q) * f.lamps; }
+      lit = light;
       let took = 1.0 - exp(-thick * BANK_THICK * stride);
       got += light * (clear * took);
       reached += t * clear * took;
       clear *= 1.0 - took;
     }
     t += stride;
+  }
+  // What is left of the way when the strides are spent is as thick as the last of it was.
+  if (t < t1 && clear >= 0.015 && last > 0.004) {
+    let took = 1.0 - exp(-last * BANK_THICK * min(t1 - t, 600.0));
+    got += lit * (clear * took);
+    reached += t * clear * took;
+    clear *= 1.0 - took;
   }
   let laid = 1.0 - clear;
   if (laid < 0.002) { return out; }
@@ -254,15 +268,31 @@ fn lampsAt(q: vec3f) -> vec3f {
 `
 
 const LAY_CODE = /* wgsl */ `
-${BANK_STRUCT}
+${SPAN_FOG_FIELD}
 @group(0) @binding(0) var<uniform> f: Bank;
 @group(0) @binding(1) var bank: texture_2d<f32>;
 @group(0) @binding(2) var bankFar: texture_2d<f32>;
 @group(0) @binding(3) var seen: texture_depth_2d;
+@group(0) @binding(4) var noise: texture_3d<f32>;
+@group(0) @binding(5) var wrapped: sampler;
+struct Laid { @location(0) fog: vec4f, @location(1) clear: vec4f }
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
 }
-@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+// How much is seen through the bank as far as \`far\`, told roughly.
+fn through(at: vec2f, far: f32) -> f32 {
+  let ndc = vec2f(at.x * 2.0 / f.size.x - 1.0, 1.0 - at.y * 2.0 / f.size.y) + f.jitter.xy;
+  let D = f.forward + f.tanHalf * (f.right * ndc.x * f.aspect + f.up * ndc.y);
+  let long = far * length(D);
+  var deep = 0.0;
+  for (var i = 0; i < 10; i++) {
+    let t = (f32(i) + 0.5) / 10.0;
+    let q = f.eye + D * (far * t);
+    if (q.y < f.most) { deep += bankAt(q, bankTop(q.xz)) * bankNear(long * t); }
+  }
+  return exp(-deep * 0.1 * long * BANK_THICK);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> Laid {
   let z = textureLoad(seen, vec2i(at.xy), 0);
   let far = select(1e5, 0.1 / max(z, 1e-9), z > 0.0);
   let p = at.xy * 0.5 - 0.5;
@@ -271,19 +301,27 @@ ${BANK_STRUCT}
   let most = vec2i(f.size.zw) - 1;
   var sum = vec4f(0.0);
   var weight = 0.0;
+  var nearest = 1e9;
   for (var k = 0; k < 4; k++) {
     let o = vec2i(k & 1, k >> 1);
     let c = clamp(vec2i(base) + o, vec2i(0), most);
     let w = mix(1.0 - t, t, vec2f(o));
     // Those that looked as far as this pixel does count, by how near they stand to it.
-    let apart = abs(textureLoad(bankFar, c, 0).r - far) / far;
+    let looked = textureLoad(bankFar, c, 0).r;
+    nearest = min(nearest, looked);
+    let apart = abs(looked - far) / far;
     let k2 = (w.x * w.y + 0.02) / (0.004 + apart * apart * 4.0);
     sum += textureLoad(bank, c, 0) * k2;
     weight += k2;
   }
-  let fog = sum / weight;
+  var fog = sum / weight;
+  // A rope's lone pixel, which all four looked past: the bank before it is measured, in their light.
+  if (nearest > far * 1.3 && fog.a < 0.9985) {
+    let own = max(through(at.xy, far), fog.a);
+    fog = vec4f(fog.rgb * ((1.0 - own) / (1.0 - fog.a)), own);
+  }
   if (fog.a > 0.9985) { discard; }
-  return fog;
+  return Laid(fog, vec4f(fog.a));
 }
 `
 
@@ -303,10 +341,10 @@ export interface BankLight {
 export interface SpanFog {
   /** What is asked of it by the lamps' glow (span-glow.ts): the bank's uniform (`Bank`) and its noise. */
   readonly field: { readonly bank: GPUBuffer; readonly noise: GPUTextureView; readonly wrapped: GPUSampler }
-  /** Sends this frame's view and light, and how much of it there is (weather.ts `gateFog`). True when any of the bank may be in the picture. */
-  prepare(size: readonly [number, number], view: View, span: Span | null, amount: number, light: BankLight, timeS: number, frame: number, strides: number, ndcJitter?: readonly number[]): boolean
-  /** The half picture this frame's `draw` fills, its alpha how much is seen through the bank, and how much of it the picture takes (froxel-fog.ts `veil`). */
-  readonly half: { readonly view: GPUTextureView | null; readonly x: number; readonly y: number }
+  /** `size` is the picture's, `whole` that of the texture it is in (`Target.allocSize`; the same when left out). Sends this frame's view and light, and how much of it there is (weather.ts `gateFog`). True when any of the bank may be in the picture. */
+  prepare(size: readonly [number, number], view: View, span: Span | null, amount: number, light: BankLight, timeS: number, frame: number, strides: number, ndcJitter?: readonly number[], whole?: readonly [number, number]): boolean
+  /** How much is seen through the bank, pixel by pixel, as this frame's `draw` lays it, and how much of it the picture takes (froxel-fog.ts `veil`). */
+  readonly cover: { readonly view: GPUTextureView | null; readonly x: number; readonly y: number }
   /** Walks the bank, at half `to`'s size, against its depth, and lays it over its colour. No pass may be open. */
   draw(encoder: GPUCommandEncoder, to: Target, writes?: GPURenderPassTimestampWrites): void
   destroy(): void
@@ -334,7 +372,9 @@ export function packBank(f: Float32Array, size: readonly [number, number], view:
   const [ax, az] = span.along, turn = (d: readonly number[]) => [d[0] * ax + d[2] * az, d[1], d[2] * ax - d[0] * az]
   const eye = turn(view.eye.map((v, i) => (v - span.at[i]) * 0.1)), right = turn(view.right), up = turn(view.up), forward = turn(view.forward)
   const { top, reach, most } = gateBank(amount), aspect = size[0] / size[1]
-  if (!boxInView(eye, right, up, forward, view.tanHalf, aspect, [SOUTH, -2, OCEAN], [NORTH, most, reach + 200])) return false
+  // The strait and the bay before it, and the ocean, which is far wider.
+  const seen = (low: readonly number[], high: readonly number[]) => boxInView(eye, right, up, forward, view.tanHalf, aspect, low, high)
+  if (!seen([-1600, -2, -400], [1550, most, reach + 200]) && !seen([SOUTH, -2, OCEAN], [NORTH, most, -350])) return false
   const middle = roadAt(span, 0)[1], end = roadAt(span, 640)[1], list = span.lights?.list
   // (The sun's way is never quite along an axis, or a shadow would be divided by nothing.)
   const sun = turn(light.sun).map((v) => (Math.abs(v) < 1e-4 ? 1e-4 : v)), long = Math.hypot(...sun)
@@ -361,7 +401,7 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
     createComputePipelineAsync(device, { label: 'span-fog-noise', layout: 'auto', compute: { module: noiseModule, entryPoint: 'cs' } }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, { label: 'span-fog', layout: 'auto', vertex: { module: traceModule, entryPoint: 'vs' }, fragment: { module: traceModule, entryPoint: 'fs', targets: [{ format: half }, { format: 'r32float' }] }, primitive: full }, { warmPhase: 'first5m' }),
     // Over the picture; the march's glow in alpha (glow.ts) is kept as it was.
-    createRenderPipelineAsync(device, { label: 'span-fog-lay', layout: 'auto', vertex: { module: layModule, entryPoint: 'vs' }, fragment: { module: layModule, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] }, primitive: full }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, { label: 'span-fog-lay', layout: 'auto', vertex: { module: layModule, entryPoint: 'vs' }, fragment: { module: layModule, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }, { format: 'r8unorm' }] }, primitive: full }, { warmPhase: 'first5m' }),
   ])
   const noise = device.createTexture({ label: 'span-fog-noise', size: [NOISE_SIZE, NOISE_SIZE, NOISE_SIZE], dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
   const wrapped = device.createSampler({ label: 'span-fog', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', magFilter: 'linear', minFilter: 'linear' })
@@ -375,13 +415,15 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
   const f = new Float32Array(FLOATS), field = { bank, noise: noise.createView(), wrapped }
   /** The half picture, as large as any asked for yet, and what it is bound with. */
   let room: { w: number; h: number; light: GPUTexture; far: GPUTexture; lightView: GPUTextureView; farView: GPUTextureView } | null = null
+  /** How much is seen through it, exactly as large as the texture the picture is in: one pass writes both. */
+  let clear: { w: number; h: number; texture: GPUTexture; view: GPUTextureView } | null = null
   let bound: { depth: GPUTextureView; room: object; trace: GPUBindGroup; lay: GPUBindGroup } | null = null
   let size: readonly [number, number] = [1, 1], w = 1, h = 1, shown = false
   const laid: { view: GPUTextureView | null; x: number; y: number } = { view: null, x: 1, y: 1 }
   const forget = () => { room?.light.destroy(); room?.far.destroy(); room = null; bound = null }
   return {
     field,
-    prepare(asked, view, span, amount, light, timeS, frame, strides, ndcJitter) {
+    prepare(asked, view, span, amount, light, timeS, frame, strides, ndcJitter, whole = asked) {
       const was = shown
       size = asked
       shown = span !== null && packBank(f, asked, view, span, amount, light, timeS, frame, strides, ndcJitter)
@@ -395,17 +437,22 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
         const light = made('span-fog-light', half), far = made('span-fog-far', 'r32float')
         room = { w: rw, h: rh, light, far, lightView: light.createView(), farView: far.createView() }
       }
-      if (room) { laid.view = room.lightView; laid.x = w / room.w; laid.y = h / room.h }
+      if (shown && (clear?.w !== whole[0] || clear.h !== whole[1])) {
+        clear?.texture.destroy()
+        const texture = device.createTexture({ label: 'span-fog-clear', size: [whole[0], whole[1]], format: 'r8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        clear = { w: whole[0], h: whole[1], texture, view: texture.createView() }
+      }
+      if (clear) { laid.view = clear.view; laid.x = size[0] / clear.w; laid.y = size[1] / clear.h }
       return shown
     },
-    half: laid,
+    cover: laid,
     draw(encoder, to, writes) {
-      if (!room) return
+      if (!room || !clear) return
       if (!bound || bound.depth !== to.depth || bound.room !== room) {
         bound = {
           depth: to.depth, room,
           trace: device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: field.noise }, { binding: 2, resource: wrapped }, { binding: 3, resource: to.depth }] }),
-          lay: device.createBindGroup({ layout: lay.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: room.lightView }, { binding: 2, resource: room.farView }, { binding: 3, resource: to.depth }] }),
+          lay: device.createBindGroup({ layout: lay.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: room.lightView }, { binding: 2, resource: room.farView }, { binding: 3, resource: to.depth }, { binding: 4, resource: field.noise }, { binding: 5, resource: wrapped }] }),
         }
       }
       const walk = encoder.beginRenderPass({ label: 'span-fog', colorAttachments: [{ view: room.lightView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }, { view: room.farView, loadOp: 'clear', storeOp: 'store', clearValue: [1e5, 0, 0, 0] }], ...(writes ? { timestampWrites: writes } : {}) })
@@ -415,7 +462,7 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
       walk.setBindGroup(0, bound.trace)
       walk.draw(3)
       walk.end()
-      const over = encoder.beginRenderPass({ label: 'span-fog-lay', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
+      const over = encoder.beginRenderPass({ label: 'span-fog-lay', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: clear.view, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 1] }] })
       over.setViewport(0, 0, size[0], size[1], 0, 1)
       over.setScissorRect(0, 0, size[0], size[1])
       over.setPipeline(lay)
@@ -425,6 +472,8 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
     },
     destroy() {
       forget()
+      clear?.texture.destroy()
+      clear = null
       noise.destroy()
       bank.destroy()
     },
