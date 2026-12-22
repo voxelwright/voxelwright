@@ -106,7 +106,6 @@ fn vehiclePbrPlateSurface(in: SculptedV, m: SculptedMaterial, surf: SculptedSurf
     var cell = vec2f(-1.0);
     var reach = vec2f(1.0);
     var off = vec2f(0.0);
-    var turn = vec2f(1.0, 0.0);
     var k = vec2f(1.0);
     var ink = red;
     var serial = false;
@@ -219,7 +218,7 @@ fn vehiclePbrPlateSurface(in: SculptedV, m: SculptedMaterial, surf: SculptedSurf
     // The rim's bead.
     let rim = plateRim(p);
     let bead = (rim.x - ${f(L.bead)}) / ${f(L.beadW)};
-    slope += rim.yz * sin(clamp(bead, -1.0, 1.0) * PI) * -0.42 * (1.0 - smoothstep(0.08, 0.3, px));
+    slope += rim.yz * sin(clamp(bead, -1.0, 1.0) * PI) * 0.42 * (1.0 - smoothstep(0.08, 0.3, px));
 
     // Two screws hold it at the top; some cars have all four, and an empty hole shows the holder.
     let s = p - vec2f(select(${f(PLATE_WIDTH_IN - L.holeX)}, ${f(L.holeX)}, p.x < 6.0), select(${f(PLATE_HEIGHT_IN - L.holeY)}, ${f(L.holeY)}, p.y < 3.0));
@@ -238,7 +237,7 @@ fn vehiclePbrPlateSurface(in: SculptedV, m: SculptedMaterial, surf: SculptedSurf
         base = mix(base, head * (1.0 - 0.85 * cut), disc);
         metal = select(1.0, 0.0, black) * disc;
         rough = mix(rough, 0.34, disc);
-        slope = mix(slope, s * 2.6, disc);
+        slope = mix(slope, s * -2.6, disc);
       } else {
         base = mix(base, vec3f(0.015), disc);
       }
@@ -253,7 +252,10 @@ fn vehiclePbrPlateSurface(in: SculptedV, m: SculptedMaterial, surf: SculptedSurf
     rough = mix(rough, 0.78, clamp(film, 0.0, 1.0));
 
     // Lean the lit normal along the plate's own axes; 'slope' is height gained per inch right and down.
-    let t = normalize(in.tangent.xyz - surf.n * dot(surf.n, in.tangent.xyz));
+    // A crushed plate's tangent can fall onto its normal; then the sheet is lit flat.
+    let along = in.tangent.xyz - surf.n * dot(surf.n, in.tangent.xyz);
+    let alongLen = length(along);
+    let t = along / max(alongLen, 1e-4) * step(1e-4, alongLen);
     let b = cross(surf.n, t) * in.tangent.w;
     out.n = normalize(surf.n - t * slope.x - b * slope.y);
     out.base = vec4f(base, 1.0);

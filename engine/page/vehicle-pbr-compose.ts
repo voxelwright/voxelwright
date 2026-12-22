@@ -357,8 +357,8 @@ fn sculptedNormal(
 
 fn sculptedBase(in: SculptedV, m: SculptedMaterial) -> vec4f {
   let tex = textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias);
-  // A license plate binds its lettering atlas here; vehiclePbrPlateSurface reads it.
-  return select(tex, vec4f(1.0), m.flags.w == PLATE_ROLE) * m.albedo * in.color;
+  // A license plate and its holder bind the one-channel lettering atlas here; only vehiclePbrPlateSurface reads it.
+  return select(tex, vec4f(1.0), in.ids.z == ${PLATE_VERTEX_ROLE}u) * m.albedo * in.color;
 }
 
 // Single-exit PBR lighting composer for predictable Metal AGX compile times.

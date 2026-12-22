@@ -128,6 +128,7 @@ export interface Controls {
   /** Portable HMS1 hero mesh descriptor & appearance for shared/replayed parity without falling back to fine voxels (#1151). */ hero?: VehicleHero
   /** Portable HSK1 mesh reference for shared/replayed parity (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class. */ powertrain?: Powertrain
+  /** Null: no license plate, only its mounts. A plate's name is not told: every player's own car of a model would claim one plate. */ plate?: null
   /** Compact durable vehicle damage snapshot written by `world.mjs` (#1151). */ damage?: VehicleDamageSnapshot
   rest?: { at: [number, number, number]; rot: [number, number, number, number] }
   /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.mjs `asPut`). */ driven?: true
@@ -268,7 +269,7 @@ export function controlsOf(value: unknown): Controls | null {
   const powertrain = c.powertrain === 'combustion' || c.powertrain === 'electric' || c.powertrain === 'scooter' ? c.powertrain : undefined
   const damage = c.damage !== undefined ? damageOf(c.damage) : null
   // A car saved before cars were told their weight (#2017) is told it here, or it would weigh 27 of the same car made since.
-  return { scheme: c.scheme, motor: withCurb(motor, husk?.id), ...seats, ...eye, ...bare, ...fine, ...(hero ? { hero } : {}), ...(husk ? { husk } : {}), ...(powertrain ? { powertrain } : {}), ...(damage ? { damage } : {}), ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
+  return { scheme: c.scheme, motor: withCurb(motor, husk?.id), ...seats, ...eye, ...bare, ...fine, ...(hero ? { hero } : {}), ...(husk ? { husk } : {}), ...(powertrain ? { powertrain } : {}), ...(c.plate === null ? { plate: null } : {}), ...(damage ? { damage } : {}), ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
 }
 
 /**

@@ -42,11 +42,16 @@ interface Entry extends PlateRecord {
   /** The last frame it was drawn, and the body that wore it. */
   frame: number
   body: number
+  /** On a twin: the plate its body claimed, and the frame it was given this one instead. */
+  readonly claim: number | string | null
+  readonly since: number
 }
 
 /** Frames a record must go undrawn before another car may take its serial, or a car on the same spot its whole plate. */
 const FORGET_AFTER = 7200
 const VACATED_AFTER = 8
+/** With nothing old enough to forget, frames until the next look. */
+const LOOK_AGAIN = 600
 const MAX_RECORDS = 20_000
 
 const mix = (a: number, b: number): number => {
@@ -100,6 +105,9 @@ export class PlateRegister {
   readonly #today: () => Date
   readonly #cap: number
   #frame = 0
+  /** The last frame that looked for records to forget, and whether there were any. */
+  #lookedAt = -LOOK_AGAIN
+  #found = false
 
   constructor(opts: { readonly today?: () => Date; readonly maxRecords?: number } = {}) {
     this.#today = opts.today ?? (() => new Date())
@@ -117,9 +125,20 @@ export class PlateRegister {
     const owner = car.plate ?? car.key
     // Ids are used again: a car of another model is another car.
     const ofModel = (e: Entry | undefined): Entry | undefined => (e?.model === model ? e : undefined)
-    let entry = ofModel(this.#twins.get(car.key)) ?? ofModel(this.#owners.get(owner))
-      ?? this.#onSpot(car, model) ?? this.#issue(owner, car, model, kind)
-    if (entry.frame === this.#frame && entry.body !== car.key) entry = this.#issue(null, car, model, kind)
+    const claimed = ofModel(this.#owners.get(owner))
+    let twin = ofModel(this.#twins.get(car.key))
+    // The body's id was another car's before.
+    if (twin && twin.claim !== owner) twin = undefined
+    // The car made again just as the old one went: the old one is gone by the next frame, so this is it after all.
+    if (twin && claimed && twin.since === this.#frame - 1 && claimed.frame < this.#frame - 1) {
+      this.#drop(twin)
+      twin = undefined
+    }
+    let entry = twin ?? claimed ?? this.#onSpot(car, model) ?? this.#issue(owner, car, model, kind)
+    // A named plate stays with the body that wore it last frame, whichever is drawn first now. A street car's number
+    // is one car, which changes bodies as it wakes and sleeps.
+    const taken = entry.frame === this.#frame || (typeof owner === 'string' && entry.frame === this.#frame - 1)
+    if (taken && entry.body !== car.key) entry = this.#issue(null, car, model, kind)
     entry.frame = this.#frame
     entry.body = car.key
     return entry
@@ -144,7 +163,8 @@ export class PlateRegister {
 
   /** A new record. `owner` null is a body that needs a plate apart from the car it claims to be. */
   #issue(owner: number | string | null, car: PlatedCar, model: string, kind: PlateKind): Entry {
-    if (this.#serials.size >= this.#cap) this.#forget()
+    const wait = this.#found ? 0 : this.#serials.size >= this.#cap * 2 ? 1 : LOOK_AGAIN
+    if (this.#serials.size >= this.#cap && this.#frame >= this.#lookedAt + wait) this.#forget()
     const spot = owner !== null && car.cabinSeed !== undefined ? `${model}:${car.cabinSeed}` : null
     const name = owner === null ? car.key : car.cabinSeed ?? (typeof owner === 'number' ? owner : hashText(owner))
     const seed = mix(name | 0, hashText(model))
@@ -168,6 +188,8 @@ export class PlateRegister {
       owner: owner ?? car.key, model, spot, serial, kind, month, year,
       frame: -1,
       body: car.key,
+      claim: owner === null ? car.plate ?? car.key : null,
+      since: this.#frame,
       packed: [
         code[0] | code[1] << 6 | code[2] << 12 | code[3] << 18,
         code[4] | code[5] << 6 | code[6] << 12 | (kind === 'exempt' ? 1 : 0) << 18,
@@ -182,15 +204,23 @@ export class PlateRegister {
     return entry
   }
 
-  /** Frees the serials of cars long out of sight, the oldest first; nothing seen in the last two minutes goes. */
+  #drop(e: Entry): void {
+    this.#serials.delete(e.serial)
+    if (this.#owners.get(e.owner) === e) this.#owners.delete(e.owner)
+    if (this.#twins.get(e.body) === e) this.#twins.delete(e.body)
+    if (e.spot && this.#spots.get(e.spot) === e) this.#spots.delete(e.spot)
+  }
+
+  /**
+   * Frees the serials of cars long out of sight, the oldest first. Nothing seen in the last two minutes goes, unless
+   * there are twice the records there should be: then any car not in view may.
+   */
   #forget(): void {
-    const old = [...this.#serials.values()].filter((e) => e.frame < this.#frame - FORGET_AFTER).sort((a, b) => a.frame - b.frame)
-    for (const e of old.slice(0, Math.max(1, this.#cap >> 2))) {
-      this.#serials.delete(e.serial)
-      if (this.#owners.get(e.owner) === e) this.#owners.delete(e.owner)
-      if (this.#twins.get(e.body) === e) this.#twins.delete(e.body)
-      if (e.spot && this.#spots.get(e.spot) === e) this.#spots.delete(e.spot)
-    }
+    const before = this.#frame - (this.#serials.size >= this.#cap * 2 ? 1 : FORGET_AFTER)
+    const old = [...this.#serials.values()].filter((e) => e.frame < before).sort((a, b) => a.frame - b.frame)
+    for (const e of old.slice(0, Math.max(1, this.#cap >> 2))) this.#drop(e)
+    this.#lookedAt = this.#frame
+    this.#found = old.length > 0
   }
 }
 

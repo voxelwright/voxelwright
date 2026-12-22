@@ -66,6 +66,9 @@ export interface SculptedView extends SourceDisplayPass {
   unload(): void
 }
 
+/** The one body on the podium, to the plate register: no living thing or street car has this id. */
+const PODIUM_BODY = -0x7fffffff
+
 const VERTEX_LAYOUT: GPUVertexBufferLayout = {
   arrayStride: SCULPTED_VERTEX_STRIDE,
   attributes: [
@@ -602,7 +605,7 @@ export function createSculptedView(
       'hero',
     )
     const L = SCULPTED_POSE_LAYOUT
-    if (loaded.manifest.plates) plates.write(poseCpu, L.PLATE_OFFSET, { key: carPose.key, plate: 'podium' }, loaded.manifest.id, loaded.manifest.plates.kind)
+    if (loaded.manifest.plates) plates.write(poseCpu, L.PLATE_OFFSET, { key: PODIUM_BODY, plate: `podium:${loaded.manifest.id}` }, loaded.manifest.id, loaded.manifest.plates.kind)
     if (usePrev && prevOrigin) {
       const dx = prevOrigin[0] - ox
       const dy = prevOrigin[1] - oy

@@ -94,6 +94,45 @@ const step = (reg, frames) => { for (let i = 0; i < frames; i++) reg.beginFrame(
     assert.equal(reg.wear({ key: 2, plate: 'own:suv' }, 'suv'), other)
     assert.equal(reg.wear({ key: 1, plate: 'own:suv' }, 'suv'), mine)
   }
+  // The body drawn first changes as cars come into view; the car already in view keeps its plate.
+  {
+    const r = register()
+    r.beginFrame()
+    const seen = r.wear({ key: 2, plate: 'own:suv' }, 'suv')
+    for (let i = 0; i < 5; i++) {
+      r.beginFrame()
+      const came = r.wear({ key: 1, plate: 'own:suv' }, 'suv')
+      assert.equal(r.wear({ key: 2, plate: 'own:suv' }, 'suv').serial, seen.serial, 'a car in view keeps its plate')
+      assert.notEqual(came.serial, seen.serial)
+    }
+    // Body 1 is gone, and its id is now a street car's that wakes.
+    const asleep = r.wear({ key: -50, plate: -50 }, 'suv')
+    r.beginFrame()
+    assert.equal(r.wear({ key: 1, plate: -50 }, 'suv').serial, asleep.serial, 'a waking car keeps its plate on a used id')
+    // Made again with no frame between: its own plate from the second frame on.
+    r.beginFrame()
+    r.wear({ key: 7, plate: 'own:pious' }, 'pious')
+    const own = r.wear({ key: 7, plate: 'own:pious' }, 'pious').serial
+    r.beginFrame()
+    r.wear({ key: 8, plate: 'own:pious' }, 'pious')
+    r.beginFrame()
+    assert.equal(r.wear({ key: 8, plate: 'own:pious' }, 'pious').serial, own, 'a car made again at once is the same car')
+  }
+  // The podium turns from car to car and back.
+  {
+    const r = register()
+    const on = (id) => r.wear({ key: -7, plate: `podium:${id}` }, id).serial
+    const suv = on('suv')
+    on('saloon')
+    assert.equal(on('suv'), suv)
+    assert.equal(r.size, 2)
+  }
+  // However fast cars are made, the records are bounded.
+  {
+    const r = register({ maxRecords: 50 })
+    for (let i = 0; i < 4000; i++) { if (i % 5 === 0) r.beginFrame(); r.wear({ key: i }, 'suv') }
+    assert.ok(r.size <= 105, `${r.size} records for a cap of 50`)
+  }
   step(reg, 3)
   assert.equal(reg.wear({ key: 3, plate: 'own:suv' }, 'suv'), mine, 'the car sent for again is the same car')
 
@@ -263,6 +302,9 @@ const dot = (a, b) => a.reduce((s, c, i) => s + c * b[i], 0)
   assert.ok(color.includes('vehiclePbrPlateSurface(in, m, surf, bulbs)') && color.includes(`ids.z == ${PLATE_VERTEX_ROLE}u`))
   assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, SCULPTED_POSE_LAYOUT.PLATE_OFFSET + 4)
   assert.ok(PLATE_LAYOUT.serialX * 2 + PLATE_LAYOUT.serialPitch * 7 === PLATE_WIDTH_IN, 'seven characters fill the plate evenly')
+  // The holder shares the plate's draw, so the one-channel atlas is bound to it as its colour picture: it must not be read there.
+  const base = /fn sculptedBase\([\s\S]*?\n}/.exec(composeSculptedCarShaders().color)[0]
+  assert.match(base, new RegExp(`select\\(tex, vec4f\\(1\\.0\\), in\\.ids\\.z == ${PLATE_VERTEX_ROLE}u\\)`), 'neither the plate nor its holder takes its colour from the atlas')
   ok('the plate surface is in the composed colour shader')
 }
 
