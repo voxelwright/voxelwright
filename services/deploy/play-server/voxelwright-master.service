@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 DynamicUser=true
-ExecStart=/opt/voxelwright-play/current/master/village-master --listen 127.0.0.1:8790 --behind-proxy x-forwarded-for --max-lobbies 4 --max-connections 512
+ExecStart=/opt/voxelwright-play/current/master/village-master --listen 127.0.0.1:8790 --behind-proxy x-real-ip --max-lobbies 4 --max-connections 512
 Restart=always
 RestartSec=2
 LimitNOFILE=4096

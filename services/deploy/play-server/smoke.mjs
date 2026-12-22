@@ -27,10 +27,10 @@ async function local(bundle) {
   const home = mkdtempSync(join(tmpdir(), 'voxelwright-play-')), page = join(bundle, 'page')
   stops.push(() => rmSync(home, { recursive: true, force: true }))
   const run = (cmd, argv, env = {}) => { const p = spawn(cmd, argv, { cwd: home, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] }); stops.push(() => p.kill('SIGKILL')); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => process.stdout.write(`    ${String(d).trimEnd().slice(0, 300)}\n`)); return p }
-  run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--behind-proxy', 'x-forwarded-for'])
+  run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--behind-proxy', 'x-real-ip'])
   const serve = (inside) => createServer((req, res) => {
     const url = new URL(req.url, 'http://x')
-    if (/^\/(lobbies(\/.*)?|ice)$/.test(url.pathname)) return void req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-forwarded-for': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
+    if (/^\/(lobbies(\/.*)?|ice)$/.test(url.pathname)) return void req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
     if (url.pathname === '/' && !url.search) return void res.writeHead(302, { Location: '/play' }).end()
     const file = resolve(page, `.${url.pathname === '/play' ? '/play.html' : url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)}`)
     const stored = /^\/(releases|bay)\//.test(url.pathname) && existsSync(`${file}.br`)
@@ -39,7 +39,7 @@ async function local(bundle) {
     createReadStream(stored ? `${file}.br` : file).pipe(res)
   }).on('upgrade', (req, socket) => {
     if (!inside || req.url !== '/host') return socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
-    request({ port: 6700, path: '/host', headers: { ...req.headers, 'x-forwarded-for': '127.0.0.1' } }).on('upgrade', (r, up) => {
+    request({ port: 6700, path: '/host', headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }).on('upgrade', (r, up) => {
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(r.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`)
       up.pipe(socket).pipe(up); for (const s of [up, socket]) s.on('error', () => {})
     }).end()

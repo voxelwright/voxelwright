@@ -1,4 +1,10 @@
-# The play server's routes (#2353). install.sh puts this at /etc/caddy/voxelwright-play.caddy, which the Caddyfile imports.
+# The play server's page and routes (#2353), served by its own Caddy (voxelwright-web.service) to this machine alone. The
+# Caddy that holds the public ports and the certificate passes the host's requests here (front.caddy), so nothing below
+# can break what else that one serves.
+{
+	admin off
+	auto_https off
+}
 
 (voxelwright_play_routes) {
 	root * /opt/voxelwright-play/current/page
@@ -10,6 +16,7 @@
 		reverse_proxy https://voxels.world {
 			header_up Host voxels.world
 			header_up -X-Forwarded-For
+			header_up -X-Real-IP
 		}
 	}
 
@@ -52,7 +59,9 @@
 	}
 }
 
-__HOST__ {
+# What the public address shows. X-Real-IP is the player's address, set by front.caddy.
+http://:8792 {
+	bind 127.0.0.1
 	# What a player's page asks the master. Its /host, where a server registers, is not among them: a stranger's server
 	# listed here would be handed the password by whoever took it for this one.
 	@master {
@@ -65,12 +74,14 @@ __HOST__ {
 	import voxelwright_play_routes
 }
 
-# For this machine only: the game server registers with the master and reads the page's release here.
+# Never passed on: the game server registers with the master and reads the page's release here.
 http://127.0.0.1:8791 {
 	bind 127.0.0.1
 	@master path /host /ice /lobbies /lobbies/*
 	handle @master {
-		reverse_proxy 127.0.0.1:8790
+		reverse_proxy 127.0.0.1:8790 {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	import voxelwright_play_routes
 }

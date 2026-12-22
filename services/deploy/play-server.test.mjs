@@ -19,13 +19,21 @@ test('the page keeps the headers assemble.mjs wrote', () => {
 
 test('a stranger cannot register a server beside this one, and collect its password', () => {
   const caddy = read('play.caddy')
-  assert.doesNotMatch(block(caddy, '__HOST__'), /\/host\b/)
+  assert.doesNotMatch(block(caddy, 'http://:8792'), /\/host\b/)
   assert.doesNotMatch(block(caddy, '(voxelwright_play_routes)'), /8790|\/host\b/)
+  assert.match(block(caddy, 'http://:8792'), /bind 127\.0\.0\.1/)
+  const front = read('front.caddy')
+  assert.deepEqual([...front.matchAll(/reverse_proxy (\S+)/g)].map((m) => m[1]), ['127.0.0.1:8792'])
   const local = block(caddy, 'http://127.0.0.1:8791')
   assert.match(local, /bind 127\.0\.0\.1/)
   assert.match(local, /\/host\b/)
   assert.match(read('voxelwright-play.service'), /--master http:\/\/127\.0\.0\.1:8791 /)
   assert.match(read('voxelwright-master.service'), /--listen 127\.0\.0\.1:8790 /)
+})
+
+test('the limits see each player, not the proxy in front', () => {
+  assert.match(read('front.caddy'), /header_up X-Real-IP \{remote_host\}/)
+  assert.match(read('voxelwright-master.service'), /--behind-proxy x-real-ip /)
 })
 
 test('the server never starts without its password, nor names its private addresses', () => {

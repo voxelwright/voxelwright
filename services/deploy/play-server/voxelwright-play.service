@@ -1,7 +1,7 @@
 [Unit]
 Description=Voxelwright game server (one San Francisco that friends share)
-After=network-online.target voxelwright-master.service caddy.service
-Wants=network-online.target voxelwright-master.service
+After=network-online.target voxelwright-master.service voxelwright-web.service
+Wants=network-online.target voxelwright-master.service voxelwright-web.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -14,7 +14,7 @@ StateDirectory=voxelwright-play
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/voxelwright-play
 # The page and the world stand on one release because one bundle holds both: the server reads the page's own pointer.
-# Both addresses are Caddy's listener for this machine only (play.caddy): a host registers with the master there and
+# Both addresses are the listener for this machine only (play.caddy): a host registers with the master there and
 # nowhere else, so no stranger can list a server of their own beside this one and be given its password.
 ExecStart=/opt/voxelwright-play/current/server/bin/voxelwright-server \
   --world /var/lib/voxelwright-play/world.log \

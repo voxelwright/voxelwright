@@ -27,7 +27,7 @@ export function caddyHeaders(text) {
   return lines
 }
 
-/** play.caddy with the page's headers in it. The host stays `__HOST__`, which install.sh fills in. */
+/** play.caddy with the page's headers in it. */
 export function caddyFile(template, headers) {
   if (template.split('__HEADERS__').length !== 2) throw new Error('play.caddy holds __HEADERS__ exactly once')
   return template.replace(/^([ \t]*)__HEADERS__$/m, (_, indent) => caddyHeaders(headers).map((l) => indent + l).join('\n'))
@@ -54,7 +54,7 @@ function main() {
   for (const f of ['play.html', 'play.js']) cpSync(join(here, f), join(out, 'page', f))
   mkdirSync(join(out, 'units'))
   for (const f of readdirSync(here).filter((f) => f.endsWith('.service'))) cpSync(join(here, f), join(out, 'units', f))
-  cpSync(join(here, 'install.sh'), join(out, 'install.sh'))
+  for (const f of ['install.sh', 'front.caddy']) cpSync(join(here, f), join(out, f))
   writeFileSync(join(out, 'play.caddy'), caddyFile(readFileSync(join(here, 'play.caddy'), 'utf8'), readFileSync(join(page, '_headers'), 'utf8')))
   writeFileSync(join(out, 'VERSION'), `${commit}\n`)
   console.log(`${out}: the play server at ${commit}, release ${JSON.parse(readFileSync(join(page, 'current.json'), 'utf8')).release.slice(0, 12)}`)
