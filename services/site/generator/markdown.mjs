@@ -8,6 +8,7 @@ import { validateSession } from "../lib/session/format.mjs";
 import { findLeaks } from "../lib/session/redact.mjs";
 import { sessionHtml, sessionFeedHtml, sessionMarkdown } from "../lib/session/render.mjs";
 import { sitePath } from "../lib/paths.mjs";
+import { modelNoteHtml } from "../lib/model-note.mjs";
 
 const LANGS = ["ts", "tsx", "js", "jsx", "json", "bash", "shell", "html", "css", "md", "yaml", "toml", "rust", "python", "glsl", "wgsl", "diff", "sql"];
 // Code on a page is shown in the instrument's code window, which is dark by day and at night,
@@ -297,15 +298,12 @@ function renderEmbedHtml(meta, env) {
   const url = (v) => (v ? resolveUrl(v, env) : "");
   if (meta.name === "ai-session") return renderSessionHtml(meta, env, url);
   if (meta.name === "model-note") {
-    const who = `${a.model} (${a.maker})`;
     const body = md.render(meta.body, env);
-    return (
-      `<model-note model="${attr(a.model)}" maker="${attr(a.maker)}">` +
-      `<aside class="${env.absolute ? "" : "vx-callout "}model-note" aria-label="Note from ${attr(who)}">` +
-      `<p class="${env.absolute ? "" : "vx-callout-title "}model-note-by">Note from <strong>${escapeHtml(a.model)}</strong> (${escapeHtml(a.maker)}). Not the author’s words.</p>\n` +
-      body +
-      `</aside></model-note>\n`
-    );
+    // a feed reader has none of the site's styles: a plain quote that says who speaks
+    const quote = env.absolute
+      ? `<blockquote class="model-note"><p class="model-note-by">Note from <strong>${escapeHtml(a.model)}</strong> (${escapeHtml(a.maker)}). Not the author’s words.</p>\n${body}</blockquote>`
+      : modelNoteHtml(a, body);
+    return `<model-note model="${attr(a.model)}" maker="${attr(a.maker)}">${quote}</model-note>\n`;
   }
   const elementAttrs = Object.entries(a)
     .map(([k, v]) => `${k}="${attr(EMBEDS[meta.name].files.includes(k) ? url(v) : v)}"`)

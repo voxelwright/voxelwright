@@ -37,7 +37,8 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { gameLink } from '../../../../../engine/page/pwa-play.ts'
-import { LOCAL, MASTER, MASTER_NAMED, PUBLIC_RELEASE, RULES } from '../../../../../engine/page/local.ts'
+import { startJoin, type JoinTicket } from './start-join.ts'
+import { JOIN, LOCAL, MASTER, MASTER_NAMED, RULES } from '../../../../../engine/page/local.ts'
 import { nearInTurn } from '../../../../../engine/page/near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../../../../../engine/page/march.ts'
 import {
@@ -304,12 +305,6 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
 }
 
-export interface JoinTicket {
-  readonly lobby: string
-  readonly name: string | null
-  readonly label: string
-}
-
 export interface LobbyJoinDeps {
   readonly query: URLSearchParams
   readonly over: Hud
@@ -384,11 +379,12 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
       query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
     }
   }
-  if (PUBLIC_RELEASE) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
+  // No master, nothing to join: no ticket is looked for, and nothing of the servers is fetched.
+  if (!MASTER) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
   // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.
-  // Only where the realm's rule allows (local.ts `MASTER`): a link alone takes nobody into a stranger's server. The way
-  // in is the server list (lobbies.ts), which loads the page again with the lobby chosen in this tab's ticket, taken and
-  // forgotten here. A configured realm asks before joining a lobby from a link.
+  // Only where the realm's rule allows (local.ts `MASTER`): a link that names a master of its own takes nobody into
+  // a stranger's server unasked. The ways in are the server list (lobbies.ts), which loads the page again with the
+  // server chosen in this tab's ticket, and a friend's link; both are `startJoin`'s.
   /**
    * Where a request to the master would go, read as the browser reads it (against this page: `//host` and a bare path
    * are addresses too), or null where it is no address and nothing can be sent. The question shows its host only, so
@@ -434,25 +430,13 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     }
     return true
   }
-  const ticket = ((): JoinTicket | null => {
-    try {
-      const t = sessionStorage.getItem('village.join')
-      sessionStorage.removeItem('village.join')
-      const v = t ? JSON.parse(t) : null
-      return MASTER && v && v.master === MASTER && typeof v.lobby === 'string' && Math.abs(Date.now() - v.at) < 60_000
-        ? { lobby: String(v.lobby), name: typeof v.name === 'string' ? v.name : null, label: String(v.label ?? '') }
-        : null
-    } catch {
-      return null
-    }
-  })()
-  const joined = ticket
-    ? await import('../../../../../engine/page/lobbies.ts').then((l) => l.arrive({ master: MASTER!, ...ticket, hud: over, input: controls }))
-    : // (In a realm a link is not a choice: found on the live preview on November 25, a link with a master and a lobby
-      // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
-      // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
-      launch?.kind === 'lobby' && MASTER && (RULES.lobbies === 'preview' ? agreed('join')
-        : !!RULES.lobbies && !!masterAt && globalThis.confirm(`Join lobby ${launch.id} through ${masterAt.host}? The host will see your network address and what you do there.`))
+  const join = startJoin({ hud: over, input: controls }) ?? (JOIN && agreed('join') ? startJoin({ hud: over, input: controls }, true) : null)
+  const joined = join
+    ? await join.joined
+    : // (In a preview a link is not a choice: found on the live one on November 25, a link with a master and a lobby had
+      // the page ask that master and join that server with no click. It asks first now, and says whose it is; until the
+      // visitor agrees nothing is sent to either, and the door's code is not fetched.)
+      launch?.kind === 'lobby' && RULES.lobbies === 'preview' && agreed('join')
       ? await import('../../../../../engine/page/door.ts').then((d) =>
           d.enter({ master: MASTER!, lobby: launch.id, name: query.get('name') }).then(
             (door) => {
@@ -473,7 +457,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     get askedYes() {
       return askedYes
     },
-    ticket,
+    ticket: join?.ticket ?? null,
     joined,
   }
 }
@@ -1208,9 +1192,12 @@ export interface BootShell extends LobbyJoinResult, BootWorldResult {
  */
 export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
   deps.report.env = environment()
+  // While somebody types a name or a password the graphics open behind the card. (A failure is heard where it is awaited.)
+  const opening = startJoin({ hud: deps.over, input: deps.controls }) ? openGpuAndCore() : null
+  opening?.catch(() => {})
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
   loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')
-  const { gpu, innerInit } = await openGpuAndCore()
+  const { gpu, innerInit } = await (opening ?? openGpuAndCore())
   let bootLost = false
   gpu.onLost(() => { bootLost = true })
   const isBootLost = () => bootLost || deps.isLost()

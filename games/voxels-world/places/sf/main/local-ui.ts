@@ -1004,6 +1004,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             if (agreed('list')) void import('../../../../../engine/page/lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null }))
           },
         } : {}),
+        // In a server, its console takes that key's place: the phrase to bring friends by, who is here, the way out.
+        ...(MASTER && joined ? { invite: () => void import('../../../../../engine/page/lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } : {}),
       })
       realmUiRef = realmUi
       deps.onRealmControlsReady?.(realmUi)
