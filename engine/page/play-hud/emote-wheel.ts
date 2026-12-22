@@ -1,17 +1,16 @@
 // The emote wheel (#1968): the weapon wheel's hardware (radial.ts) with what the player can say with their body in its
 // bays. Hold its key, point, let go; a tap leaves it open for a click, a number or Enter. By touch its key stands in the
-// top row beside Radio: a slide onto a bay and let go picks it, a tap leaves the wheel open.
+// top row beside Radio: a flick, or a slide onto a bay, picks it, and a tap leaves the wheel open.
 //
 // What is on it is asked for each time it opens, so it is always what the loaded pack holds. With more emotes than bays
 // each bay holds several, gone through in place as the weapon wheel goes through a slot's tools.
 import { actions } from '../actions.ts'
 import type { Emote } from '../emotes.ts'
 import type { Input } from '../input.ts'
-import { radial, type Radial } from '../radial.ts'
+import { BAYS, radial, type Radial } from '../radial.ts'
 import { cue as kitCue } from '../../kit/src/core/sound.js'
-import { EMOTE_SVG, handleWheelKey, TAB_HOLD_MS } from './weapons.ts'
+import { EMOTE_SVG, FLICK, handleWheelKey, TAB_HOLD_MS } from './weapons.ts'
 
-const BAYS = 8
 /** How far the mouse goes from the middle while the picture holds it, radians of turn, and the share of it where nothing is marked. */
 const REACH = 0.12, DEAD = REACH * 0.36
 
@@ -192,9 +191,13 @@ export function emoteWheel(o: {
     show(false)
   })
   key.addEventListener('pointermove', (e) => {
-    if (!open || slide?.id !== e.pointerId || (!slide.far && Math.hypot(e.clientX - slide.x, e.clientY - slide.y) < 22)) return
+    if (!open || slide?.id !== e.pointerId) return
+    const dx = e.clientX - slide.x, dy = e.clientY - slide.y
+    if (!slide.far && Math.hypot(dx, dy) < FLICK) return
     slide.far = true
-    const i = pie!.at(e.clientX, e.clientY, true)
+    // (A flick picks by its direction, a slide by the bay under the thumb, as on the weapon wheel.)
+    const over = pie!.at(e.clientX, e.clientY, true)
+    const i = over >= 0 || pie!.inHub(e.clientX, e.clientY) ? over : pie!.towards(dx, dy, FLICK)
     if (i !== at) point(i)
   })
   key.addEventListener('pointerup', (e) => {

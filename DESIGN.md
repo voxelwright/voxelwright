@@ -188,8 +188,9 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
   phone's `env(safe-area-inset-*)` (`--vx-hud-edge-top`, `-right`, `-bottom` and `-left`).
 
-- **The radial wheel has eight slots** in four arcs (heavy primaries on top, sidearms right, close quarters
-  at the bottom, utility and toys left), numbered `1`–`8` for direct equip. While it is open the world
+- **The radial wheel has eight bays with one weapon in each**, numbered `1`–`8` for direct equip. The first
+  page is the finished arsenal, in places that never move. Anything experimental waits on a second page that
+  only a setting adds. By touch, a flick from the tool key picks by direction. While it is open the world
   behind it blurs and a single-player simulation slows to about 0.15×; every exit path (close, `Esc`,
   window blur, pause, death) restores 1×, and a shared session never slows.
 

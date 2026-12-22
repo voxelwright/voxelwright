@@ -286,6 +286,7 @@ let checks = [
   ['boot-honest-gate', 'node', ['../games/voxels-world/test/boot-honest-gate.mjs'], false, here, { noCore: true }],
   ['tach-fit', 'node', ['test/tach-fit.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['weapon-wheel', 'node', ['test/weapon-wheel.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['mobile-hud-craft', 'node', ['test/mobile-hud-craft.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-phone', 'node', ['test/feedback-phone.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-craft', 'node', ['--test', 'test/feedback-craft.mjs'], false, here, { noCore: true }],

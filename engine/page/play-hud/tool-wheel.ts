@@ -2,8 +2,9 @@ import { actions } from "../actions.ts"
 import { save } from "../save.ts"
 import { cue as kitCue } from "../../kit/src/core/sound.js"
 import { loadExperimentalTools } from "../hud-shell.ts"
-import { radial } from "../radial.ts"
-import { EXPERIMENTAL_TOOLS, NONE, TAB_HOLD_MS, TOOL_WHEEL, WEAPON_SLOTS, handleWheelKey, slotGroups, type HudMode } from "./weapons.ts"
+import { BAYS, radial } from "../radial.ts"
+import { EXPERIMENTAL_TOOLS, FISTS, NONE, WEAPON_CLASS, wheelPages } from "../weapon-roster.ts"
+import { FLICK, TAB_HOLD_MS, TOOL_WHEEL, handleWheelKey, type HudMode } from "./weapons.ts"
 import type { HudOptions } from "./context.ts"
 
 /** Inventory, radial selection and input for the tool wheel and the two cycling modes. */
@@ -33,67 +34,53 @@ export function toolWheel(
   const take = (i: number) => { if (WAND >= 0 && i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
   const name = (i: number) => choices[i] ?? ''
 
-  // ── The wheel: eight slots over the middle of the picture (radial.ts, #1330) ──
-  // Opened by Tab held (or a click on the weapon pod, or by touch the tool's key). A tap leaves it open until a slot is
-  // clicked (or Escape, or Tab again); held, letting go picks the slot pointed at, and a click while held picks too. A
+  // ── The wheel: eight bays over the middle of the picture (radial.ts, #1330) ──
+  // Opened by Tab held (or a click on the weapon pod, or by touch the tool's key). A tap leaves it open until a bay is
+  // clicked (or Escape, or Tab again); held, letting go picks the bay pointed at, and a click while held picks too. A
   // direction points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the
-  // wheel came, shown by a dot), and by touch the finger's over the disc. The slots are fixed (`WEAPON_SLOTS`): where a
-  // tool is never follows the realm's order, an empty slot stays a dark socket, and Fists holsters. Each slot shows the
-  // tool it is on (`pickIn`); Q / E, the mouse's wheel, a pad's d-pad or the hub's arrows go through its tools in place.
-  const showName = (t: number) => t === -1 ? 'Unarmed' : name(t)
-  const layout = () => {
-    const groups = slotGroups(choices, (i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
-    const pickIn = groups.map((g) => g[0] ?? NONE)
-    const pie = radial(groups.map((g) => (g.length ? showName(g[0]) : '')), 'Choose a weapon', {
-      tags: WEAPON_SLOTS,
-      // (The hub's arrows: the marked slot's tools, or with none marked the slot of the tool in hand.)
-      onCycle: (by) => { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } cycle(by) },
-    })
-    pie.el.classList.add('wheel')
-    root.append(pie.el)
-    return { pie, groups, pickIn }
-  }
-  // (The layout had carries `had`, so a check finds its slots.)
-  let L = layout(), pie = L.pie, wheel = pie.el, slots = pie.slots
-  wheel.classList.add('had')
-  const count = () => L.groups.length
-  /** The slot a tool is in (Fists for -1, holstered). */
-  const entryOf = (tool: number) => L.groups.findIndex((g) => g.includes(tool))
-  // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
-  const PINS = 'vw.toolPins.v1'
-  const pins = new Set<number>()
-  try { for (const nm of JSON.parse(save.prefs.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
+  // wheel came, shown by a dot), and by touch the finger's, over the disc or flicked from the key.
+  // One bay holds one weapon, in a place that never moves (weapon-roster.ts), and Fists holsters. The wheel always opens on
+  // the arsenal. With the Experimental switch on there is a second page: Q / E, the hub, or a pad's d-pad turns to it.
+  const PAGE_NAMES = ['Arsenal', 'Experimental', 'More']
+  const showName = (t: number) => (t === NONE ? '' : t === -1 ? FISTS : name(t))
+  const pagesNow = () => wheelPages(choices, (n) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(n))
+  let pages = pagesNow(), page = 0
+  const pie = radial(pages[0].map(showName), 'Choose a weapon', {
+    idle: 'Unarmed',
+    kindOf: (n) => WEAPON_CLASS[n] ?? '',
+    onCycle: (by) => turnPage(by),
+  })
+  const wheel = pie.el, slots = pie.slots
+  wheel.classList.add('wheel', 'had')
+  root.append(wheel)
+  const inBay = (e: number) => pages[page][e] ?? NONE
+  /** The bay a tool is in on the page shown (Fists for -1, holstered), or -1. */
+  const bayOf = (tool: number) => pages[page].indexOf(tool)
   /** The magazine of the tool in hand, as the hub shows it (`20 / ∞`), or null where the game does not know one. */
   let handAmmo: string | null = null
-  const paint = (e: number) => {
-    const g = L.groups[e], t = L.pickIn[e], k = g.indexOf(t)
-    L.pie.empty(e, g.length === 0)
-    if (!g.length) return
-    L.pie.set(e, showName(t), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
-    L.pie.pinned(e, pins.has(t))
-    L.pie.ammo(e, t === current() ? handAmmo : null)
+  const paint = () => {
+    for (let e = 0; e < BAYS; e++) {
+      const t = inBay(e)
+      pie.empty(e, t === NONE)
+      pie.set(e, showName(t))
+      pie.ammo(e, t >= 0 && t === current() ? handAmmo : null)
+    }
+    pie.page(pages.length > 1 ? PAGE_NAMES[Math.min(page, PAGE_NAMES.length - 1)] : null)
+    pie.held(bayOf(current()), showName(current()))
   }
-  L.groups.forEach((_, e) => paint(e))
+  paint()
   const wheelAmmo = (text: string | null) => {
     if (text === handAmmo) return
     handAmmo = text
-    const e = entryOf(current())
-    if (e >= 0) L.pie.ammo(e, L.pickIn[e] === current() ? handAmmo : null)
+    const e = bayOf(current())
+    if (e >= 0) pie.ammo(e, current() >= 0 ? handAmmo : null)
   }
-  const pin = (e: number) => {
-    const t = L.pickIn[e]
-    if (t < 0) return
-    if (!pins.delete(t)) pins.add(t)
-    try { save.prefs.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
-    L.groups.forEach((_, i) => paint(i))
-  }
-  /** Goes through the tools of the wedge marked, in place: what letting go then takes. */
-  const cycle = (by: number) => {
-    if (at < 0) return
-    const g = L.groups[at]
-    if (g.length < 2) return
-    L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
-    paint(at)
+  /** Turns to the next page, or with only one goes round the bays. */
+  const turnPage = (by: number) => {
+    if (pages.length < 2) { step(by); return }
+    page = (page + by + pages.length) % pages.length
+    paint()
+    kitCue('detent')
   }
   // The tools held, newest first, for restoring when unholstering.
   const recent: number[] = []
@@ -105,7 +92,7 @@ export function toolWheel(
       take(-1)
       return
     }
-    const ok = (i: number) => i >= 0 && (i === WAND || experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const ok = (i: number) => i >= 0 && (experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
     const to = ok(lastEquipped) ? lastEquipped : (recent.find(ok) ?? activeToolIndices()[0] ?? 0)
     take(to)
   }
@@ -126,20 +113,15 @@ export function toolWheel(
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
   /** The next slot round (by is 1 or -1), past empty ones. */
   const step = (by: number) => {
-    const n = count()
-    let i = at < 0 ? Math.max(0, entryOf(current())) : at
-    for (let k = 0; k < n; k++) { i = ((i + by) % n + n) % n; if (L.groups[i].length) break }
+    let i = at < 0 ? Math.max(0, bayOf(current())) : at
+    for (let k = 0; k < BAYS; k++) { i = (i + by + BAYS) % BAYS; if (inBay(i) !== NONE) break }
     point(i)
   }
-  /** Takes a slot's tool without opening the wheel (1 to 8): the one it shows, or, with one of its tools in hand already, its next. */
+  /** Takes a bay's weapon without opening the wheel (1 to 8): the arsenal's, or with that in hand already the next page's. */
   const takeSlot = (e: number) => {
-    const g = L.groups[e]
-    if (!g?.length) return
-    const now = current(), k = g.indexOf(now)
-    const t = k >= 0 && g.length > 1 ? g[(k + 1) % g.length] : k >= 0 ? now : L.pickIn[e]
-    L.pickIn[e] = t
-    paint(e)
-    if (t !== now) take(t)
+    const g = pages.map((p) => p[e]).filter((t) => t !== NONE), now = current()
+    const t = g[(g.indexOf(now) + 1) % g.length]
+    if (t !== undefined && t !== now) take(t)
   }
   const choose = (on: boolean, pick = false) => {
     if (on === open) return
@@ -147,7 +129,7 @@ export function toolWheel(
     if (on && coarse.matches && root.classList.contains('open')) return
     if (on) opening()
     if (!on) {
-      if (pick && at >= 0 && L.groups[at].length && L.pickIn[at] !== NONE) take(L.pickIn[at])
+      if (pick && at >= 0 && inBay(at) !== NONE) take(inBay(at))
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
       const focused = wheel.contains(document.activeElement)
       open = false; pie.show(false); at = -1; root.classList.remove('choosing'); html.classList.remove('choosing'); leave?.(); leave = null; held.setAttribute('aria-expanded', 'false')
@@ -157,12 +139,9 @@ export function toolWheel(
       byKeys = false
       return
     }
-    // (What is in hand shows on its slot, with its magazine in the hub.)
-    const mine = entryOf(current())
-    if (mine >= 0) L.pickIn[mine] = current()
-    L.groups.forEach((_, e) => paint(e))
+    page = 0
     open = true; aim = [0, 0]; from = null; moved = false; at = -1
-    pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    pie.mark(-1); paint(); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
     // (One crisp mechanical click as it opens, #1330: the kit's recorded switch at a light cap's mass, silent unless the
     // player's click sounds are on.)
     kitCue('detent')
@@ -174,23 +153,22 @@ export function toolWheel(
       key: (code, e) => handleWheelKey(code, e, {
         byHold,
         isPad: o.input.device === 'pad',
-        count: count(),
-        hasSlot: (slot) => Boolean(L.groups[slot]?.length),
-        ensureMarked: () => { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } },
+        count: BAYS,
+        hasSlot: (slot) => inBay(slot) !== NONE,
+        ensureMarked: () => {},
         point,
         step,
-        cycle,
+        cycle: turnPage,
         close: (pick = false) => choose(false, pick),
       }),
       // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
       use() { if (at >= 0) choose(false, true); return true },
-      // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
-      rightClick() { if (at >= 0) pin(at); return true },
+      rightClick: () => true,
       // The head is not turned while it is open: what turned it points at a wedge (the walk that reads `turn()` each frame
       // would take a pad's stick before the wheel saw it).
       move(dx, dy) { aimBy(dx, dy); return true },
-      // The mouse's wheel goes through the marked wedge's tools; with none marked, round the wedges.
-      wheel(dy) { if (at >= 0 && L.groups[at].length > 1) cycle(dy > 0 ? 1 : -1); else step(dy > 0 ? 1 : -1); return true },
+      // The mouse's wheel goes round the bays.
+      wheel(dy) { step(dy > 0 ? 1 : -1); return true },
     })
   }
   // The mouse, free (no pointer lock): its direction from the middle marks, once it has moved from where it was when the wheel came.
@@ -205,17 +183,17 @@ export function toolWheel(
   // A click or a tap on a wedge picks it where it was pressed: a tap on the tool's key opens the wheel, and the click of
   // that tap is no choice. (A click from the keys has no press, detail 0: the focused slot's own, below.)
   // By touch, handle wedge selection directly on pointerdown -> pointerup so picking works while the other thumb is running.
-  let pressed = -1
+  let pressed = -1, hubPressed = false
   let touchPick: number | null = null
   let discSkipClickUntil = 0
-  const bindLayout = (l: typeof L) => {
-    const disc = l.pie.el.querySelector<HTMLElement>('.pie')!
-    // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
-    disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
+  {
+    const disc = wheel.querySelector<HTMLElement>('.pie')!
+    disc.addEventListener('contextmenu', (e) => e.preventDefault())
     disc.addEventListener('pointerdown', (e) => {
       // (The hub's arrows are buttons of their own: their tap is theirs, not a slot's.)
       if ((e.target as Element | null)?.closest?.('.hub-arrow')) { pressed = -1; return }
       pressed = pie.at(e.clientX, e.clientY, true)
+      hubPressed = pie.inHub(e.clientX, e.clientY)
       if (e.pointerType === 'touch') {
         e.preventDefault()
         e.stopPropagation()
@@ -238,6 +216,8 @@ export function toolWheel(
       pressed = -1
       discSkipClickUntil = performance.now() + 400
       if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
+      // (The whole hub turns the page for a thumb, not only its arrows.)
+      else if (hubPressed && pages.length > 1 && pie.inHub(e.clientX, e.clientY)) turnPage(1)
     })
     for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
       disc.addEventListener(ev, (e) => {
@@ -251,9 +231,8 @@ export function toolWheel(
       pressed = -1
       if (i >= 0 && i === was) { point(i); choose(false, true) }
     })
-    l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
+    slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0) { point(i); choose(false, true) } }))
   }
-  bindLayout(L)
   const setExperimental = (enabled: boolean) => {
     const nextEnabled = Boolean(enabled)
     if (nextEnabled === experimentalEnabled) return
@@ -263,14 +242,9 @@ export function toolWheel(
       const firstSafe = activeToolIndices()[0] ?? 0
       take(firstSafe)
     }
-    L.pie.el.remove()
-    L = layout()
-    pie = L.pie
-    wheel = pie.el
-    slots = pie.slots
-    wheel.classList.add('had')
-    L.groups.forEach((_, e) => paint(e))
-    bindLayout(L)
+    pages = pagesNow()
+    page = 0
+    paint()
   }
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
@@ -339,9 +313,11 @@ export function toolWheel(
     if (e.code !== 'Enter') return
     e.preventDefault(); e.stopPropagation()
     if (e.repeat) return
-    byHold = false; byKeys = true; choose(true); point(entryOf(current())); slots[at]?.focus()
+    byHold = false; byKeys = true; choose(true); point(Math.max(0, bayOf(current()))); slots[at]?.focus()
   })
-  // By touch: down on the tool's key opens the wheel; a slide onto a wedge and let go picks it, a tap leaves it open for a tap on one.
+  // By touch: down on the tool's key opens the wheel. A flick from the key picks by its direction alone, as a flick of the
+  // mouse does, so the thumb never has to reach the disc. A thumb that does slide onto a bay picks that bay. Back on the key
+  // or on the hub is no choice, and a tap leaves the wheel open for a tap on a bay.
   let slide: { id: number; x: number; y: number; far: boolean } | null = null
   toolkey.addEventListener('pointerdown', (e) => {
     e.preventDefault()
@@ -350,11 +326,13 @@ export function toolWheel(
     try { toolkey.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
     byHold = false; slide = { id: e.pointerId, x: e.clientX, y: e.clientY, far: false }; choose(true)
   })
-  // (Over the disc only: the key is off to one side of it, and a twitch of the finger there is no direction.)
   toolkey.addEventListener('pointermove', (e) => {
-    if (!slide || slide.id !== e.pointerId || (!slide.far && Math.hypot(e.clientX - slide.x, e.clientY - slide.y) < 22)) return
+    if (!slide || slide.id !== e.pointerId) return
+    const dx = e.clientX - slide.x, dy = e.clientY - slide.y
+    if (!slide.far && Math.hypot(dx, dy) < FLICK) return
     slide.far = true
-    const i = pie.at(e.clientX, e.clientY, true)
+    const over = pie.at(e.clientX, e.clientY, true)
+    const i = over >= 0 || pie.inHub(e.clientX, e.clientY) ? over : pie.towards(dx, dy, FLICK)
     if (i !== at) point(i)
   })
   const lift = (e: PointerEvent) => { if (!slide || slide.id !== e.pointerId) return; const far = slide.far; slide = null; if (far) choose(false, at >= 0) }

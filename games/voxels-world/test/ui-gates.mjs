@@ -15,7 +15,8 @@ import { PREFS } from '../../../engine/page/save.ts'
 import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../../../engine/page/paint.ts'
 import { GARAGE_STYLE } from '../places/sf/garage-ui.ts'
 import { PODIUM_STYLE } from '../../../engine/page/podium-ui.ts'
-import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../../../engine/page/play-hud.ts'
+import { handleWheelKey } from '../../../engine/page/play-hud.ts'
+import { ARSENAL, EXPERIMENTAL, EXPERIMENTAL_TOOLS, FISTS_BAY, NONE, wheelPages } from '../../../engine/page/weapon-roster.ts'
 import { WHEEL_TIME_SCALE, wheelTimeScale } from '../../../engine/page/radial.ts'
 import { generalStreet, gpsHeaderView, nextTurn, TURN_CALL_M, turnDistance } from '../../../engine/page/hud-shell.ts'
 import { here } from '../../../engine/test/kit.mjs'
@@ -912,26 +913,24 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
 console.log('\n7. UI v1 on-foot HUD (#1329) and the eight-slot weapon wheel (#1330)')
 
 const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch']
-check('the wheel has eight slots in order from twelve o\'clock, fists fifth', () => {
-  assert.deepEqual([...WEAPON_SLOTS], ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun'])
-  assert.equal(WEAPON_SLOTS[FISTS_SLOT], 'Fists')
+const wheelNames = (pages, tools) => pages.map((p) => p.map((t) => (t === NONE ? '' : t === -1 ? 'Fists' : tools[t])))
+check('the wheel opens on the finished arsenal, one weapon to a bay, and nothing experimental on it (#2407)', () => {
+  const pages = wheelPages(ROSTER, (n) => !EXPERIMENTAL_TOOLS.has(n))
+  assert.deepEqual(wheelNames(pages, ROSTER), [['AK47', 'AWP', 'Deagle .50', '6.7 Pistol', 'Fists', 'Laser', 'Mac-10', 'Rocket']])
+  assert.equal(pages[0][FISTS_BAY], -1, 'fists are the holster, tool -1')
+  assert.equal(ARSENAL.some((n) => EXPERIMENTAL_TOOLS.has(n)), false)
 })
-check('every weapon in the roster has a slot, and the slots read as their names say', () => {
-  const at = (name) => WEAPON_SLOTS[weaponSlotOf(name)]
-  assert.equal(at('AK47'), 'Longarm I')
-  assert.equal(at('AWP'), 'Longarm II')
-  assert.equal(at('6.7 Pistol'), 'Sidearm I')
-  assert.equal(at('Deagle .50'), 'Sidearm I')
-  assert.equal(at('Mac-10'), 'Sidearm II')
-  assert.equal(at('Lightsaber'), 'Melee')
-  assert.equal(at('Charge'), 'Throw')
-  assert.equal(at('Fireball'), 'Fun')
-  assert.equal(at('Something new'), 'Fun', 'an unknown tool lands in Fun, never nowhere')
-  const groups = slotGroups(ROSTER)
-  assert.equal(groups.length, 8)
-  assert.deepEqual(groups[FISTS_SLOT], [-1], 'fists are the holster, tool -1')
-  assert.equal(groups.flat().filter((i) => i >= 0).length, ROSTER.length, 'every tool sits in exactly one slot')
-  assert.deepEqual(slotGroups(ROSTER, (i) => ROSTER[i] !== 'Torch').flat().includes(ROSTER.indexOf('Torch')), false, 'a tool not allowed is left out')
+check('with Experimental on, a second page holds the rest, every tool in one bay, and the arsenal does not move (#2407)', () => {
+  const all = [...ROSTER, 'Wand'], pages = wheelPages(all, () => true)
+  assert.deepEqual(wheelNames(pages, all), [[...ARSENAL], [...EXPERIMENTAL]])
+  assert.deepEqual(pages.flat().filter((t) => t >= 0).sort((a, b) => a - b), all.map((_, i) => i), 'every tool sits in exactly one bay')
+  assert.deepEqual([...EXPERIMENTAL_TOOLS].filter((n) => !EXPERIMENTAL.includes(n)), [])
+})
+check('a tool no page names still gets a bay, and one not allowed leaves its bay empty (#2407)', () => {
+  const pages = wheelPages([...ROSTER, 'Something new'], (n) => !EXPERIMENTAL_TOOLS.has(n))
+  assert.equal(pages.flat().includes(ROSTER.length), true, 'never nowhere')
+  assert.deepEqual(wheelNames(pages, ROSTER)[0], [...ARSENAL], 'and it moves nothing')
+  assert.equal(wheelPages(ROSTER, (n) => n !== 'Rocket')[0][ARSENAL.indexOf('Rocket')], NONE)
 })
 check('slow motion while the wheel is open: 0.15x alone, 1x shared, closed, paused or dead', () => {
   assert.equal(WHEEL_TIME_SCALE, 0.15)
@@ -959,9 +958,9 @@ check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the f
   assert.match(spells, /rewind\.record\(dt \* simClock\.unpausedRate,/)
   assert.match(spells, /const simStep = dt \* simClock\.unpausedRate/)
 })
-check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
+check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad turns the page', () => {
   const play = readPlayHud()
-  assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
+  assert.match(play, /wheelPages\(choices, \(n\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(n\)\)/)
   assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
   const cycled = []
   const stepped = []
