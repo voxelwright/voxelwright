@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-hq', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-hq', 'sf-saved-seat', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
@@ -36,6 +36,7 @@ export const RULES = [
   [/^games\/voxels-world\/places\/sf\/almanac\.ts$/, 'SF sky and time', ['types', 'almanac', 'place-boot']],
   [/^games\/voxels-world\/places\/sf\/(?:delivery|north-beach)/, 'SF delivery', ['types', 'north-beach', 'stunts-delivery-regressions', 'sf-north-beach']],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
+  [/^games\/voxels-world\/places\/sf\/features\/saved-seat\.ts$/, 'the Saved Seat on Tank Hill (#2378)', ['types', 'saved-seat', 'emotes', 'sf-saved-seat']],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages']],
   [/^games\/voxels-world\/(?:places|src)\//, 'game composition', ['types', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'lazy-passes', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],

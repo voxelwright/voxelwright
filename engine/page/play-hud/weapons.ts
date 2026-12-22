@@ -147,6 +147,8 @@ export interface PlayHud {
   /** The emote wheel (#1968): whether it is open, and opens or closes it. `choosing` is true for it as for the tools' wheel. */
   readonly emotesOpen: boolean
   emotes(open: boolean): void
+  /** Puts away what is in hand. A body does nothing else (`Me.emote`, `Me.sit`) while it holds a tool: the frame after, the emote is over. */
+  holster(): void
   /** Whether the GTA-style quick world & sandbox menu is open, and opens/closes/toggles it. */
   readonly quickMenuOpen: boolean
   quickMenu(open?: boolean): void

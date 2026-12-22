@@ -485,6 +485,8 @@ Try searching for **OpenAI HQ** in Mission Bay. From Nelson Rising Lane, walk up
 
 **Anthropic HQ** stands on a pier of its own off Marina Green, at the foot of Fillmore Street. Walk in under the arch: the ground floor is a public reading room, and its far end frames **The Spark**, a monument to Claude over a still pool. Read the ring in the paving as you go round it, cross the small bridge that thinks it is the big one, and stand underneath. A stair on the bay side climbs from the deck to the roof garden. By night the roof has a message for whoever comes in from the Golden Gate. Search the map for either name.
 
+**The Saved Seat** is a bench for two on top of Tank Hill, above Cole Valley, with the whole city in front of it. One side is taken. Stop at the other and you sit down there; walk on and you get up. Nothing else happens. Someone leaves a lantern on for whoever comes by night.
+
 **GPS** (`engine/page/gps.ts`) runs A* over the road graph. Both ends snap to a road within 700 m. Freeways and arterials cost less than side streets, and driving against a one-way costs more. When you stray more than 48 m from the route it routes again. Within 16 m of the destination it says you have arrived and clears the route. Distances are in feet and miles.
 
 The road graph, places and landmarks come from `map.bin` (format `MAP1`), which `engine/sf/map.mjs` builds from the release during `node sf/build.mjs` (in `engine/`). The page fetches it once you are in the city, and `parseMap` in `engine/page/nav-data.ts` reads it. Away from the Bay, `buildTownMap` makes a map of the generated town instead.
