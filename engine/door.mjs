@@ -158,6 +158,14 @@ async function literal(servers) {
   }
   return out
 }
+/**
+ * An answer that names only `addresses` (--ice-address): a machine's private ones (a VPN's, a container bridge's) are
+ * nobody's business who asks to join, and no player can reach them. Null when none of them is in it.
+ */
+export function onlyAddresses(sdp, addresses) {
+  const kept = String(sdp).split('\r\n').filter((l) => !l.startsWith('a=candidate:') || addresses.includes(l.split(' ')[4]))
+  return kept.some((l) => l.startsWith('a=candidate:')) ? kept.join('\r\n') : null
+}
 /** The addresses an SDP's candidates name (to refuse a banned one before any channel opens). */
 const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ/g)].map((m) => m[1]).filter((a) => !a.endsWith('.local'))
 export function seatConflict(c, { id, on }, peers) {
@@ -237,7 +245,7 @@ const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu,
 /**
  * Opens the door. `o`: {world (the world's server, http://127.0.0.1:port), master (address, or null), name, about,
  * most, listed, pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
- * from their files, or null), ports ([first, last] for ICE), limits}. Answers {lobby: Promise<{id, code}>, close()}.
+ * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code}>, close()}.
  * A file of settings that is there and cannot be read stops it: written again, its bans and key would be lost.
  */
 export function door(o) {
@@ -496,8 +504,10 @@ export function door(o) {
       await unless(pc.createAnswer().then((a) => pc.setLocalDescription(a)))
       await unless(gathered(pc, iceServers.length > 0))
       if (c.closed) return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }]
-      c.fingerprint = fingerprintOf(pc.localDescription.sdp)
-      return [{ answer: { n, sdp: pc.localDescription.sdp } }, c]
+      const mine = pc.localDescription.sdp, told = o.addresses ? onlyAddresses(mine, o.addresses) : mine
+      if (!told) { log(`none of this machine's addresses is ${o.addresses.join(' or ')} (--ice-address): nobody can join`); throw new Error('no address to answer with') }
+      c.fingerprint = fingerprintOf(mine)
+      return [{ answer: { n, sdp: told } }, c]
     } catch {
       if (c) close(c)
       else { try { pc?.close() } catch { /* already */ } unplace(); held--; serve() }

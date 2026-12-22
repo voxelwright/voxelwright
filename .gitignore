@@ -10,6 +10,7 @@ node_modules/
 __pycache__/
 /.voxelwright/
 /dist-packages/
+/dist-play/
 
 # Owner-supplied Act 0 art is a local visual reference only.
 /ref/1456-intro/
