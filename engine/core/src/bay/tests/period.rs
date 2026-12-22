@@ -1069,3 +1069,83 @@ fn a_wall_is_shaded_only_by_the_trim_its_period_has() {
     assert!(belted > 0 && bare > 0 && bracketed > 0 && plain > 0, "{belted} {bare} {bracketed} {plain}");
     clear();
 }
+
+/// City Hall wore a parade of shops and curtained sashes over its own stone
+/// (#2318). The layers built from a building's record have to ask what stands
+/// there now, wall by wall, so a neighbour the landmark only touches keeps its own.
+#[test]
+fn a_landmark_takes_the_trim_off_the_walls_it_stands_on() {
+    use crate::landmarks::{self as l, Grid2D, LandmarkPack, OWNS_ALL, OwnsCell};
+    // Owns 10 m of the 20 m street wall, from its west end.
+    let owns = OwnsCell { mode: OWNS_ALL, a_dm: 0, b_dm: 0 }.pack();
+    let landmark = LandmarkPack {
+        id: 9005, flags: 0, reach: [-5., -5., -5., 10., 40., 25.], night: [0.; 12],
+        volumes: vec![],
+        owns_grid: Some(Grid2D { u0_dm: -50, w0_dm: -50, step_dm: 10, nu: 15, nw: 30, data: vec![owns; 450] }),
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+    };
+    let street = |f: &&street_faces::StreetFace| f.nz < -0.99;
+    // Rows are relative to the query at x = 300, where the landmark ends.
+    let covered = |f: &street_faces::StreetFace| f.x - f.width * 0.5 < -1.;
+    let field = || {
+        wall_planes::bay_wall_field(300, 160);
+        wall_planes::bay_wall_field_words()
+    };
+    for cooked in [false, true] {
+        let before = install(retail(16, 200), cooked);
+        let planes = field();
+        let shops = |faces: &[street_faces::StreetFace]| faces.iter().filter(street).filter(|f| f.form == 0.).count();
+        assert_eq!(shops(&before), 4);
+        assert!(before.iter().filter(street).any(|f| f.form == 10. && covered(f)), "no sash to cover");
+
+        landmarks(true);
+        assert_eq!(l::load(&landmark.encode_lnd1()), 1);
+        assert_eq!(hero(9005, 200, 200, 140, 0), 1);
+        let ptr = street_faces::bay_street_faces_local(300, 160);
+        // SAFETY: copy the returned batch before the next face query.
+        let after = unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) }.to_vec();
+        assert!(!after.iter().filter(street).any(covered), "trim left on the landmark");
+        assert_eq!(shops(&after), 2, "the wall beside the landmark lost its shops");
+        assert_eq!(
+            after.iter().filter(street).filter(|f| f.form == 10.).count(),
+            before.iter().filter(street).filter(|f| f.form == 10. && !covered(f)).count(),
+            "the wall beside the landmark lost its windows",
+        );
+        assert!(field() < planes, "a wall plane still flattens the landmark's cells");
+        l::drop_pack(9005);
+        reset();
+    }
+}
+
+/// A landmark a few decimetres smaller than the surveyed outline replaces the whole building: no skin of its wall is
+/// left in front (#2318). One that covers half of it, or only passes over the roof, leaves it standing.
+#[test]
+fn a_landmark_replaces_the_building_it_covers_and_no_other() {
+    use crate::landmarks::{self as l, Grid2D, LandmarkPack, OWNS_ABOVE, OWNS_ALL, OwnsCell};
+    let landmark = |mode, a_dm, wide: u32| LandmarkPack {
+        id: 9006, flags: 0, reach: [0., -20., 0., 20., 60., 20.], night: [0.; 12], volumes: vec![],
+        owns_grid: Some(Grid2D {
+            u0_dm: 3, w0_dm: 3, step_dm: 1, nu: wide, nw: 194,
+            data: vec![OwnsCell { mode, a_dm, b_dm: 0 }.pack(); wide as usize * 194],
+        }),
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+    };
+    for cooked in [false, true] {
+        for (pack, stands) in [
+            (landmark(OWNS_ALL, 0, 194), false),
+            (landmark(OWNS_ALL, 0, 100), true),
+            (landmark(OWNS_ABOVE, 80, 194), true),
+        ] {
+            landmarks(true);
+            assert_eq!(l::load(&pack.encode_lnd1()), 1);
+            assert_eq!(hero(9006, 200, 200, 140, 0), 1);
+            let faces = install(retail(16, 200), cooked);
+            // The front wall, in the three cells the landmark does not reach.
+            let skin = (210..390).any(|x| (200..203).any(|z| (150..240).any(|y| kind_single(x, y, z) != 0)));
+            assert_eq!(skin, stands);
+            assert_eq!(!faces.is_empty(), stands);
+            l::drop_pack(9006);
+            reset();
+        }
+    }
+}
