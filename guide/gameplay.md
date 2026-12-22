@@ -117,14 +117,15 @@ Riding something other than a car (a flying or hovering thing, or one that jumps
 
 ## Opening the city
 
-From its first byte until it is ready, the realm's page shows a loader (`engine/page/loading.html`) over a card with the city's name, a progress bar and the current task. On playable San Francisco sessions, the honest boot gate (`games/voxels-world/places/sf/main/boot-gate.ts`) holds the cover until surrounding blocks and collision within ~280 m of spawn, preloaded LOD2 car fleet meshes, UI/audio, and `'boot'`+`'first5m'` shaders plus 2 hidden warmup frames are complete before camera handoff. Behind the card are postcards: six moments the engine plays out and stops at their best (`engine/sf/loading-postcards.mjs`).
+From its first byte until it is ready, the realm's page shows a loader (`engine/page/loading.html`) over a card with the city's name, a progress bar and the current task. On playable San Francisco sessions, the honest boot gate (`games/voxels-world/places/sf/main/boot-gate.ts`) holds the cover until surrounding blocks and collision within ~280 m of spawn, preloaded LOD2 car fleet meshes, UI/audio, and `'boot'`+`'first5m'` shaders plus 2 hidden warmup frames are complete before camera handoff. Behind the card are postcards: seven moments the engine plays out and stops at their best (`engine/sf/loading-postcards.mjs`).
 
 1. A Caliber Hawk slides down Divisadero, with the Bay at the bottom of the hill.
 2. A Steiner on nitro leads four cars up a wet Columbus Avenue at night.
 3. A shopfront on Haight Street goes up behind a Valor Duelist.
-4. Two patrol cars close on a saloon on Bush Street in the rain.
-5. A Hoshi WRT drifts past the Painted Ladies at sunset.
-6. A cable car climbs Powell Street as the shops light up.
+4. Two cars head north over the Golden Gate at golden hour, the far tower framed in the near one.
+5. Two patrol cars close on a saloon on Bush Street in the rain.
+6. A Hoshi WRT drifts past the Painted Ladies at sunset.
+7. A cable car climbs Powell Street as the shops light up.
 
 Every picture is a frame of the game, with the cars driven there by the game's own controls. Each card has one framing for a wide window and one for an upright phone. It pans slowly and dissolves into the next. To take them again after the cars, the light or the streets change, see [the loader's postcards](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md#the-loaders-postcards).
 
@@ -544,6 +545,8 @@ SF now also asks `/weather` every 10 minutes. On the public site a Worker answer
 
 `engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on.
 
+The Golden Gate has fog of its own on a clear day too (`gateFog`). It comes in with the evening, lies in the strait all night with its top about the roadway's height, and burns off to a tongue under the deck by noon. In fog weather it rises over the roadway and only the towers and cables stand out of it. Rain washes most of it away.
+
 Watch a sloping street during a shower. Rain ripples stop under cover. On desktop High and Ultra with fast shading off, water runs downhill and pools near the curb. Medium keeps the layered asphalt without simulating runoff. Min and phone presets use a simpler road surface. After the shower, shaded patches stay wet longer than sunny ones. These local puddles affect the view. Rain still sets driving grip across the world.
 
 The **World & Sky** tab also holds the hour fader and weather buttons, **Graphics** holds the Preset (`Min`, `Med`, `High`, `Ultra`, or `Custom` plus `Auto-detect`; `Custom` has five Graphics features switches), **Screen** holds Dynamic resolution, Upscaling, Sharpness, a motion blur strength fader (0 is off, 100% is the film shutter for the frame rate), and a frame rate limit, and **Audio & Sys** holds `Report bug…` (the F8 feedback dialog) alongside Reset world. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|igpu|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`). `?quality=min|med|high|ultra` forces a quality tier for the visit over saved preferences and auto-detection. `?bench=0` skips the boot-time GPU micro-probe (using cached or prior rates), `?bench=1` forces a fresh probe (including under WebDriver), and Settings' **Auto-detect** button or `engine.graphics.autoDetect.run()` re-runs the probe live with the frame loop paused (`engine/page/auto-detect-runtime.ts`). Benchmark query flags `?mode=quality|performance` and `?fps=max` remain for frame pacing (`engine/page/graphics-setup.ts`, `engine/page/features/pacing.ts`); `scripts/frame-pace.mjs --bench` sets `engine.perf.rate = 0`. `engine.perf.rate` (30, 60 or 0), `engine.perf.mode` and `engine.perf.motionBlur` (0 to 1) change pacing from the console, while `engine.graphics.preset`, `engine.graphics.autoDetect()`, `engine.graphics.autoDetect.run()`, `engine.graphics.features`, and `engine.graphics.resolution` control the live quality tier and features. Earlier `village.resolution` v1–v3 `quality`/`performance` saves migrate to `autoDetect: true` while preserving `custom` setups and manual scales. `?pace=1` turns on the frame-pace probe, which records every frame's interval, CPU buckets, the GPU passes that ran with times for some from the frame clock, and events for `scripts/frame-pace.mjs` ([the frame-pace probe](/engine-page#the-frame-pace-probe)).
@@ -864,6 +867,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `scale`, `detail`, `rest=0`, `suntiles`, `ahead=0` | Both | Fixed resolution scale (0.25 to 1.5), march detail, no resting at 30 fps when still, a fixed number of sun-map tiles a frame ([the sun's share](/engine-page#the-sun%E2%80%99s-share-of-a-frame)), bodies drawn as the mover last said them ([where a moving thing is drawn](/engine-page#where-a-moving-thing-is-drawn)) |
 | `bricks`, `finesun`, `fine`, `levels`, `pool`, `grid`, `workers` | Both | World size and finer cells, for measuring (`fine` 0 to 2, `workers` 1 to 8, `pool` 16 to 2048 MiB) |
 | `panes`, `through`, `tries`, `fog` | Both | Glass, finer-cell and sea-fog settings, for measuring |
+| `gatefog=0` to `gatefog=1.5` | SF | Holds the fog in the Golden Gate at one amount, whatever the hour and the weather: 0 is none, 1 a clear night's, 1.5 fog weather's |
 | `far`, `farreach`, `farnear`, `fardetail`, `farfaces`, `farlight`, `farcutfit`, `farthest`, `farlanding`, `farpacks`, `packs=0` | Both | The far model's source, packs and limits, for measuring. `far`, `farlanding` and `farpacks` must be paths on this site; `farfaces` is 100,000 to 20,000,000; `farthest` defaults to 16,000 m (6,000 m on `saveData` / `2g` / `3g`); `packs=0` disables reading `VXPK` release packs |
 | `portalworkers`, `portalkeeps` | Server | Workers and keep time for a portal's world |
 

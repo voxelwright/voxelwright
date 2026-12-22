@@ -8,6 +8,7 @@ import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { GpuParticles } from '../../../../../engine/page/gpu-particles.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
+import type { SpanFog } from '../../../../../engine/page/span-fog.ts'
 import type { SpanGlow } from '../../../../../engine/page/span-glow.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DynamicShadows } from '../../../../../engine/page/dynamic-shadows.ts'
@@ -244,6 +245,8 @@ export interface PipelinesController {
   racingRibbon: RacingRibbonPass | null
   /** The glow round a lit bridge's lamps (#2325), built the first night one is there. */
   spanGlow: SpanGlow | null
+  /** The sea's fog in the Golden Gate (#2325), built when the bridge is first near enough to be seen. */
+  spanFog: SpanFog | null
   roosterParticles: GpuParticles | null
   shallowWaterWakes: ShallowWaterWakes | null
   debrisParticles: GpuParticles | null
@@ -342,6 +345,7 @@ export interface PipelinesController {
   ensureDrivingVfx(): void
   ensureRacingRibbon(): void
   ensureSpanGlow(): void
+  ensureSpanFog(): void
   ensureRoosterParticles(): void
   ensureShallowWaterWakes(): void
   ensureDebrisParticles(): void
@@ -705,7 +709,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
   const {
     ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
-    ensureAmbientAir, ensureDrivingVfx, ensureRacingRibbon, ensureSpanGlow, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles,
+    ensureAmbientAir, ensureDrivingVfx, ensureRacingRibbon, ensureSpanGlow, ensureSpanFog, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles,
     ensureGpuSmokeGrid, ensureGpuSdfSculpt, ensureSkyLut, ensureClusterLights, ensureTaa, ensureDynShadows, ensureFroxelFog,
     ensureVolClouds, ensureVolCloudsSize, ensureGiPass, ensureRestirPass,
   } = passes
@@ -798,6 +802,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     drivingVfx: null,
     racingRibbon: null,
     spanGlow: null,
+    spanFog: null,
     roosterParticles: null,
     shallowWaterWakes: null,
     debrisParticles: null,
@@ -901,6 +906,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureDrivingVfx,
     ensureRacingRibbon,
     ensureSpanGlow,
+    ensureSpanFog,
     ensureRoosterParticles,
     ensureShallowWaterWakes,
     ensureDebrisParticles,
@@ -1014,6 +1020,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
       safe(() => ctrl.spanGlow?.destroy()); ctrl.spanGlow = null
+      safe(() => ctrl.spanFog?.destroy()); ctrl.spanFog = null
       safe(() => ctrl.roosterParticles?.destroy()); ctrl.roosterParticles = null
       safe(() => ctrl.shallowWaterWakes?.destroy()); ctrl.shallowWaterWakes = null
       safe(() => ctrl.debrisParticles?.destroy()); ctrl.debrisParticles = null

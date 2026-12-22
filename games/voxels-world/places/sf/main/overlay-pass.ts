@@ -26,6 +26,8 @@ export interface OverlayPass {
    * all loaded over the same viewport/scissor.
    */
   glass(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], beforeGlass: () => void): GPURenderPassEncoder
+  /** What lies in the air over all that is solid (span-fog.ts): ends `pass`, has `draw` read its depth and lay itself over its colour, and begins a pass for what shines through it. */
+  air(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], draw: () => void): GPURenderPassEncoder
 }
 
 export function createOverlayPass(): OverlayPass {
@@ -64,6 +66,11 @@ export function createOverlayPass(): OverlayPass {
       pass.end()
       beforeGlass()
       return frame(encoder.beginRenderPass(glassDesc), size)
+    },
+    air(encoder, pass, size, draw) {
+      pass.end()
+      draw()
+      return frame(encoder.beginRenderPass(tailDesc), size)
     },
   }
 }
