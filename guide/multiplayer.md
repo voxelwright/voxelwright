@@ -142,6 +142,8 @@ Each connection has its own pools, under the ones the world server keeps for eve
 | Request bodies | 8 MB |
 | Requests in flight | 8 |
 
+A page keeps itself under the `drive` limit. While a stick or trigger is moving, it sends the newest position about nine times a second and never queues the ones between. Letting go, or a jump of half an axis or more, goes out in the same frame. If the server refuses a release or doesn't answer, the page sends it again until it is taken or the driver wants something else. A roll or a jump the door refuses as too fast is asked for again; one that gets no answer is not, since it may have happened. Leaving the car drops whatever was waiting. The timing is in `kits/vehicles/living/drive-pace.ts`, and `node kits/test/drive-pace.mjs` checks it against the door's own numbers. A car in a world of the page's own is still told on every frame.
+
 The door waits for a page that reads the stream slowly. While that page is behind, the world server skips the frames of where things are now on its stream, because a newer frame replaces each one (`serve.mjs`). The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.mjs`). Pages ping every 2 s (`engine/page/door.ts`).
 
 ### Making, and whose things are whose

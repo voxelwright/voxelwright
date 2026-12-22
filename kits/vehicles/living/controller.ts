@@ -37,6 +37,7 @@ import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
 import { createLivingFrame } from "./frame.ts"
+import { createDrivePace } from "./drive-pace.ts"
 import { createLivingFlip } from "./flip.ts"
 
 export function living(o: LivingOptions): Living {
@@ -154,7 +155,7 @@ export function living(o: LivingOptions): Living {
     setLamps: () => {}, headlightLevel: () => 1, cycleLights: () => {},
     follow: () => {}, fetchKinds: async () => null, keep: async () => null,
     offered: () => false, eyeOf: () => [0, 0, 0], view: () => {}, nextView: () => {},
-    tell: () => {}, tellWrecked: () => {}, rows: () => [], offAt: () => [0, 0, 0],
+    tell: () => {}, tellPaced: () => {}, tellWrecked: () => {}, rows: () => [], offAt: () => [0, 0, 0],
     mount: () => {}, setSeat: () => {},
     huskCars: (_id, out) => out, huskNeeds: () => {}, forget: () => {}, heard: () => {}, hit: () => {},
     lights: () => {}, frame: () => false,
@@ -685,6 +686,13 @@ export function living(o: LivingOptions): Living {
     o.send({ drive: { id: thing.id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) } })
     o.wake()
   }
+  const pace = createDrivePace()
+  const tellPaced: LivingShared['tellPaced'] = (thing, go, turn, rise, once, boost) => {
+    if (!o.world || !thing.ref) return
+    const told = pace.step(performance.now(), thing.id, go, turn, rise, boost, once)
+    if (!told) return
+    void Promise.resolve(o.world.drive(thing.ref, go, turn, rise, told.once, boost)).then((status) => pace.answered(performance.now(), told.n, status))
+  }
   // In a shared world a thing lives when the world says which body it is: what it is comes from its record.
   const tellWrecked = (thing: Thing) => {
     o.hud.notice(thing.name ? `Your ${thing.name} is wrecked` : 'Vehicle wrecked', 4000)
@@ -854,6 +862,7 @@ export function living(o: LivingOptions): Living {
       ls.riding.strobes = false
     }
     ls.saidGo = NaN; ls.saidTurn = NaN; ls.saidRise = NaN; ls.saidBoost = -1
+    pace.forget()
     const fovWas = was && !ls.riding && ls.telemetryNow ? cam.fovAdd + ls.boostFovPunch : 0
     resetDriveState()
     // Thrown out of a car at speed, the view comes in from its wide lens over a fifth of a second: at once, it was a cut (#1924).
@@ -955,7 +964,7 @@ export function living(o: LivingOptions): Living {
   ls.setLamps = setLamps; ls.headlightLevel = headlightLevel; ls.cycleLights = cycleLights
   ls.follow = follow; ls.fetchKinds = fetchKinds; ls.keep = keep
   ls.offered = offered; ls.eyeOf = eyeOf; ls.view = view; ls.nextView = nextView
-  ls.tell = tell; ls.tellWrecked = tellWrecked; ls.rows = rows; ls.offAt = offAt
+  ls.tell = tell; ls.tellPaced = tellPaced; ls.tellWrecked = tellWrecked; ls.rows = rows; ls.offAt = offAt
   ls.mount = mount; ls.setSeat = setSeat
 
   const heardApi = createLivingHeard(ls)
