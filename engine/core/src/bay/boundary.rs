@@ -753,7 +753,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             }
         }));
     }));
-    if !quarter_rows.is_empty() && s.sector_fine_runs(&quarter_rows, 2) {
+    if quarter_rows.is_empty() || s.sector_fine_runs(&quarter_rows, 2) {
         for (i, kind) in quarter_whole {
             s.cells[i] = kind;
         }

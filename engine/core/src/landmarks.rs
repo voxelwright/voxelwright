@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::brick_attr::{ATTR_MODE_DIRECT, ATTR_MODE_PALETTE4, ATTR_MODE_PALETTE16, ATTR_MODE_UNIFORM};
-use crate::landmark_shapes::{LandmarkShapes, Plan};
+use crate::landmark_shapes::{LandmarkShapes, Plan, ground_under};
 use crate::tree::Kind;
 
 /// Wire magic for a single streamed landmark pack (`'LND1'`).
@@ -442,6 +442,12 @@ impl DeckStrip {
     /// The deck's height there, whichever road asks.
     #[inline]
     pub fn height(&self, u: f32, w: f32) -> Option<f32> {
+        self.height_beside(u, w, 0.0).map(|(top, _)| top)
+    }
+
+    /// The same up to `beside` metres past its edges too, and how far past one that is.
+    #[inline]
+    fn height_beside(&self, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
         if self.du <= 0.0 || self.knots.len() < 2 {
             return None;
         }
@@ -459,12 +465,13 @@ impl DeckStrip {
         }
         let cw = a.center_w + (b.center_w - a.center_w) * t;
         let hw = a.half_w + (b.half_w - a.half_w) * t;
-        if hw <= 0.0 || (w - cw).abs() > hw {
+        let off = (w - cw).abs();
+        if hw <= 0.0 || off > hw + beside {
             return None;
         }
         let y_m = a.y_m + (b.y_m - a.y_m) * t;
         let sw = a.slope_w + (b.slope_w - a.slope_w) * t;
-        Some(y_m + sw * (w - cw))
+        Some((y_m + sw * (w - cw), (off - hw).max(0.0)))
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -614,7 +621,7 @@ impl LandmarkPack {
     #[inline]
     pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
         if let Some(shapes) = &self.shapes {
-            let k = shapes.kind_at(&Plan { u, w, axis, ground: Some(up - over_g) }, up, s_m);
+            let k = shapes.kind_at(&Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m);
             if k != 0 {
                 return k;
             }
@@ -656,7 +663,7 @@ impl LandmarkPack {
         let mut shaped = [0; 64];
         if let Some(shapes) = &self.shapes {
             let (up, over_g) = at(0);
-            shapes.column(&Plan { u, w, axis, ground: Some(up - over_g) }, up, s_m, cells.clone(), &mut shaped);
+            shapes.column(&Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, cells.clone(), &mut shaped);
         }
         for i in cells {
             if made[i] != 0 {
@@ -1296,9 +1303,21 @@ pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
 
 /// How high the roadway a landmark carries is at a place, over its foot, where its cells are the roadway's own to the
 /// nearest cell: a wheel then rolls on this and not on their steps (`bay::road`), as the page draws it
-/// (`page/march/span.ts`). None where it has none, or was baked in cells of its own.
+/// (`page/march/span.ts`): off the very line those cells were made by, as wide as its strip starts out. None where it has
+/// none, or was baked in cells of its own.
 pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
-    REGISTRY.with(|r| r.borrow().packs.get(&id).filter(|p| p.shapes.is_some()).and_then(|p| p.decks.iter().find_map(|d| d.height(u, w))))
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let pack = registry.packs.get(&id)?;
+        let [top, off] = pack.shapes.as_ref()?.road_at(u, w)?;
+        (off.abs() <= pack.decks.first()?.knots.first()?.half_w).then_some(top)
+    })
+}
+
+/// How high a landmark's upper deck is over its foot at a place, or up to `beside` metres past its edges, and how far
+/// past one that is.
+pub fn deck_beside(id: u32, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.decks.iter().find_map(|d| d.height_beside(u, w, beside))))
 }
 
 /// `LandmarkShapes::line` of a loaded pack: where the middle of its roadway is across it at `u`, and how high.
@@ -1331,7 +1350,7 @@ pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32,
 /// `over_g` its lowest cell's lower side over the foot and over the ground. Empty where the pack has no shapes there.
 pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> std::ops::Range<usize> {
     REGISTRY.with(|r| {
-        r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(up - over_g) }, up, s_m, near, out))
+        r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out))
     })
 }
 
@@ -1485,9 +1504,39 @@ pub fn faces_at() -> *const u32 {
     REGISTRY.with(|r| r.borrow().faces.as_ptr())
 }
 
+/// A bridge told by its shapes, for the tests: 90 m long and 20 m wide, its roadway 5 m over its foot in the middle, up 3 in
+/// 100 along it and 1 in 100 across, with a line painted down its middle and, every 8 m, a painted line and a joint across.
+#[cfg(test)]
+pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
+    use crate::kinds::{ASPHALT, CONCRETE, OWN, PLASTER, WHITE, grey, kind};
+    use crate::landmark_shapes::{BOX, Frame, Guide, GuideKnot, OVER_GUIDE, Shape, THIN, TOP};
+    let across = |kind: Kind, at: [f32; 2], half: [f32; 2], count: u32| Shape {
+        kind, form: BOX, frame: 0, flags: THIN | TOP, cells: [1, 16], count, every: if count > 1 { 8.0 } else { 0.0 },
+        at: [at[0], -0.3, at[1]], p: [half[0], half[1], half[0], half[1], 0.3, 0.0, 0.0, 0.0],
+    };
+    let knots = |y: f32| GuideKnot { y, fall: 0.01, ..GuideKnot::default() };
+    let line = Guide { u0: -45.0, du: 45.0, knots: [3.65, 5.0, 6.35].map(knots).to_vec() };
+    let shapes = vec![
+        across(kind(ASPHALT, OWN), [0.0, 0.0], [45.0, 10.0], 1),
+        across(kind(PLASTER, WHITE), [0.0, 0.0], [45.0, 0.1], 1),
+        across(kind(PLASTER, WHITE), [-40.0, 0.0], [0.15, 10.0], 11),
+        across(kind(CONCRETE, grey(10)), [-36.0, 0.0], [0.2, 10.0], 10),
+    ];
+    LandmarkPack {
+        id, flags: 0, reach: [-45.0, 0.0, -20.0, 45.0, 20.0, 20.0], night: [0.0; 12], volumes: vec![],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None,
+        decks: vec![DeckStrip {
+            layer: 1, layer0_u_max: f32::NEG_INFINITY, u0: -45.0, du: 45.0,
+            knots: [3.65, 5.0, 6.35].map(|y_m| DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
+        }],
+        shapes: LandmarkShapes::new(vec![line], vec![Frame { height: OVER_GUIDE, follows: true, ..Frame::FOOT }], shapes),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::landmark_shapes::{Guide, GuideKnot};
     use crate::kinds::{BRICK, CONCRETE, GLASS, WATER, kind, grey};
 
     #[test]
@@ -1568,8 +1617,8 @@ mod tests {
                     ],
                 },
             ],
-            // A pole beside the bricks, and the deck it says a wheel meets.
-            shapes: crate::landmark_shapes::LandmarkShapes::new(vec![], vec![crate::landmark_shapes::Frame::FOOT], vec![crate::landmark_shapes::Shape {
+            // A pole beside the bricks, and the line of the deck a wheel meets.
+            shapes: LandmarkShapes::new(vec![Guide { u0: -100.0, du: 100.0, knots: vec![GuideKnot { y: 30.0, fall: -0.03, ..GuideKnot::default() }, GuideKnot { centre: 4.0, y: 40.0, ..GuideKnot::default() }] }], vec![crate::landmark_shapes::Frame::FOOT], vec![crate::landmark_shapes::Shape {
                 kind: kind(CONCRETE, 0), form: crate::landmark_shapes::BOX, frame: 0, flags: crate::landmark_shapes::THIN, cells: [1, 16], count: 1, every: 0.0,
                 at: [5.0, 0.0, 5.0], p: [0.1, 0.1, 0.1, 0.1, 9.0, 0.0, 0.0, 0.0],
             }]),
@@ -1598,7 +1647,7 @@ mod tests {
         for s in [0.1, 0.4, 1.6] {
             assert_eq!(kind_at_world(42, 5.0, 4.0, 4.0, 5.0, s, [1.0, 0.0]), kind(CONCRETE, 0), "the pole in cells of {s} m");
         }
-        assert_eq!(deck_top_m(42, -50.0, 2.0), Some(35.0));
+        assert_eq!([deck_top_m(42, -50.0, 2.0), deck_top_m(42, -50.0, 20.0), deck_top_m(42, 1.0, 4.0)], [Some(35.0), None, None], "on it, beside it and past its end");
         clear();
     }
 

@@ -97,7 +97,8 @@ pub struct Foot {
     pub rise: f32,
     pub surf: f32,
     pub(super) surf_cell: [i32; 3],
-    pub(super) asphalt: bool,
+    /// What the surface under it is laid with, where that may be smoother than its cells (`bay::road::profile_on`).
+    pub(super) laid: Option<u8>,
     pub(super) rubble: bool,
     pub(super) sheltered: Option<bool>,
     pub(super) relief: f32,
@@ -454,7 +455,7 @@ impl Live {
                 rise: 0.0,
                 surf: 1.0,
                 surf_cell: [i32::MIN; 3],
-                asphalt: false,
+                laid: None,
                 rubble: false,
                 sheltered: None,
                 relief: 0.0,

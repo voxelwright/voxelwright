@@ -3484,49 +3484,180 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     clear();
 }
 
-/// A bridge told by its shapes is cells a step high at a time (#2325). A wheel rolls on the roadway they stand for: a plane
-/// here, on a bridge turned 30 degrees, and never off it into what is no roadway.
+/// A bridge told by its shapes is cells a step high at a time (#2325). A wheel rolls on the roadway they stand for, here on a
+/// bridge turned 30 degrees: over its painted lines and its joints too, and by the top cell of each column only. Where that
+/// one is gone it falls into the hole, and nothing else is rounded off.
 #[test]
 fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
-    use crate::landmark_shapes::{Frame, LandmarkShapes, Shape, BOX, TOP};
     clear();
     begin();
     landmarks(true);
-    let slab = Shape { kind: kind(ASPHALT, OWN), form: BOX, frame: 0, flags: TOP, cells: [1, 16], count: 1, every: 0.0, at: [0.0, 4.0, 0.0], p: [60.0, 10.0, 60.0, 10.0, 1.0, 0.0, 0.0, 0.0] };
-    let made = landmarks::LandmarkPack {
-        id: 9004, flags: 0, reach: [-60.0, 0.0, -20.0, 60.0, 20.0, 20.0], night: [0.0; 12], volumes: vec![],
-        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None,
-        // 3 in 100 along it, a little across.
-        decks: vec![landmarks::DeckStrip {
-            layer: 1, layer0_u_max: f32::NEG_INFINITY, u0: -60.0, du: 60.0,
-            knots: [3.2, 5.0, 6.8].map(|y_m| landmarks::DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
-        }],
-        shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![slab]),
-    };
-    assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
+    assert_eq!(landmarks::load(&landmarks::a_bridge(9004).encode_lnd1()), 1);
     assert_eq!(hero(9004, 5000, 5000, 40, 523_599), 1);
     let (s, c) = std::f32::consts::FRAC_PI_6.sin_cos();
     let truth = |x: f32, z: f32| {
         let (dx, dz) = (x - 5000.0, z - 5000.0);
         40.0 + 50.0 + (dx * c + dz * s) * 0.03 + (dz * c - dx * s) * 0.01
     };
-    let mut met = 0;
-    for i in 0..400 {
-        let (x, z) = (5000.0 - 180.0 + i as f32 * 0.93, 5000.0 - 90.0 + i as f32 * 0.41);
-        let top = truth(x, z);
-        // The cell under it, and the one a rounding of the other way would have made.
-        for y in [top.floor() as i32 - 1, top.round() as i32 - 1] {
-            let (h, runoff) = road::profile([x.floor() as i32, y, z.floor() as i32], x - x.floor(), z - z.floor()).expect("the deck");
-            assert!((h - top).abs() < 0.02, "at {x}, {z}: {h} is no {top}");
-            assert!((-0.06..-0.03).contains(&runoff), "a grade of 3 in 100 sheds some water: {runoff}");
-            met += 1;
+    let mut met = [0; 3];
+    for i in 0..4000 {
+        let (x, z) = (5000.0 - 180.0 + i as f32 * 0.093, 5000.0 - 90.0 + i as f32 * 0.041);
+        let (cx, cz) = (x.floor() as i32, z.floor() as i32);
+        let Some(y) = (60..120).rev().find(|&y| kind_single(cx, y, cz) != 0) else { panic!("no deck at {x}, {z}") };
+        let laid = material(kind_single(cx, y, cz));
+        let (h, runoff) = road::profile_on(laid, [cx, y, cz], x - x.floor(), z - z.floor()).expect("the deck");
+        assert!((h - truth(x, z)).abs() < 0.02, "at {x}, {z}: {h} is no {}", truth(x, z));
+        assert!((-0.06..-0.03).contains(&runoff), "a grade of 3 in 100 sheds some water: {runoff}");
+        met[match laid { ASPHALT => 0, PLASTER => 1, CONCRETE => 2, other => panic!("a roadway of {other}") }] += 1;
+        // (Within a millimetre of a tie the next one is as near.)
+        if (truth(cx as f32 + 0.5, cz as f32 + 0.5) - (y + 1) as f32).abs() > 0.49 {
+            continue;
         }
-        assert!(road::profile([x as i32, top as i32 - 4, z as i32], 0.5, 0.5).is_none(), "a hole in it is a hole");
+        for off in [-4, -3, -2, -1, 1, 2] {
+            assert!(road::profile_on(laid, [cx, y + off, cz], x - x.floor(), z - z.floor()).is_none(), "the cell {off} from its top at {x}, {z}");
+        }
+        assert!(road::profile_on(STEEL, [cx, y, cz], 0.5, 0.5).is_none(), "a rail is no roadway");
     }
-    assert_eq!(met, 800);
-    assert!(road::profile([5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
+    assert!(met[0] > 3000 && met[1] > 50 && met[2] > 50, "{met:?} places on the blacktop, on paint and on joints");
+    assert!(road::profile_on(ASPHALT, [5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     landmarks::drop_pack(9004);
+    clear();
+}
+
+/// #2325: near by a hanger is a pair of ropes 40 cm apart, told in quarter cells, and one post in whole ones. Where the ropes
+/// both stood in the columns beside it the post's own column had no quarter cell in it, and the post stayed: a third
+/// strand, and the thickest.
+#[test]
+fn a_hanger_is_its_two_ropes_and_no_post_between_them() {
+    use crate::landmark_shapes::{BOLD, BOX, Frame, LandmarkShapes, QUARTERED, Shape, THIN};
+    clear();
+    begin();
+    landmarks(true);
+    const HANGERS: u32 = 40;
+    const EVERY: f32 = 3.07;
+    let rope = |off: f32, half: f32, cells: [u16; 2]| Shape {
+        kind: kind(STEEL, grey(4)), form: BOX, frame: 0, flags: THIN | BOLD | QUARTERED, cells, count: HANGERS, every: EVERY,
+        at: [off, -20.0, 0.0], p: [half, half, half, half, 60.0, 0.0, 0.0, 0.0],
+    };
+    let made = landmarks::LandmarkPack {
+        id: 9006, flags: 0, reach: [-5.0, -20.0, -5.0, 130.0, 40.0, 5.0], night: [0.0; 12], volumes: vec![], owns_grid: None, surface_grid: None,
+        tread_grid: None, mask_grid: None, decks: vec![],
+        shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![rope(-0.2, 0.04, [1, 1]), rope(0.2, 0.04, [1, 1]), rope(0.0, 0.1, [2, 8])]),
+    };
+    assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
+    let mut s = Scratch::new();
+    s.finer = true;
+    for degrees in [0.0f32, 14.0, 45.0, 90.0] {
+        let turn = degrees.to_radians();
+        STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+        assert_eq!(hero(9006, 2000, 2000, 200, (turn * 1e6) as i32), 1);
+        for (lod, strands) in [(1u32, 2), (2, 2), (3, 1), (4, 1)] {
+            let (size, mut seen) = (1i32 << lod, 0);
+            let side = 64 * size;
+            // Which eighths of a cell are held in the layer 24 m up, by sector.
+            let mut layers = std::collections::HashMap::new();
+            for i in 0..HANGERS {
+                let along = i as f32 * EVERY * 10.0;
+                let (x, z) = (2000.0 + along * turn.cos(), 2000.0 + along * turn.sin());
+                let (sx, sz) = ((x as i32).div_euclid(side), (z as i32).div_euclid(side));
+                let (cx, cz) = ((x - (sx * side) as f32) / size as f32 * 8.0, (z - (sz * side) as f32) / size as f32 * 8.0);
+                let round = (10.0 / size as f32 * 8.0) as i32;
+                let inside = |c: f32| c as i32 >= round && (c as i32) < 512 - round;
+                if !inside(cx) || !inside(cz) {
+                    continue;
+                }
+                let sy = 440i32.div_euclid(side);
+                let held = layers.entry((sx, sz)).or_insert_with(|| {
+                    s.start(sx, sy, sz, lod);
+                    make(&mut s);
+                    let cy = ((440 - sy * side) / size) as usize;
+                    let mut held = vec![false; 512 * 512];
+                    for (cx, cz) in (0..64).flat_map(|z| (0..64).map(move |x| (x, z))) {
+                        let n = at(cx, cy, cz);
+                        let block = s.fine_of.get(&(n as u32)).filter(|_| s.cells[n] & crate::kinds::FINE != 0);
+                        for (ex, ez) in (0..8).flat_map(|z| (0..8).map(move |x| (x, z))) {
+                            held[cx * 8 + ex + 512 * (cz * 8 + ez)] = block.map_or(s.cells[n], |&b| s.fine[b as usize][ex + 8 * ez]) != 0;
+                        }
+                    }
+                    held
+                });
+                // How many strands with no side in common stand round this hanger.
+                let (cx, cz) = (cx as i32, cz as i32);
+                let mut found = 0;
+                for (x, z) in (cz - round..cz + round).flat_map(|z| (cx - round..cx + round).map(move |x| (x, z))) {
+                    let mut edge = vec![(x, z)];
+                    let mut new = false;
+                    while let Some((x, z)) = edge.pop() {
+                        if (cx - round..cx + round).contains(&x) && (cz - round..cz + round).contains(&z) && std::mem::take(&mut held[(x + 512 * z) as usize]) {
+                            new = true;
+                            edge.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+                        }
+                    }
+                    found += i32::from(new);
+                }
+                assert_eq!(found, strands, "hanger {i} turned {degrees} in cells of {} m", size as f32 * 0.1);
+                seen += 1;
+            }
+            assert!(seen > 10, "{seen} hangers seen turned {degrees} in cells of {} m", size as f32 * 0.1);
+        }
+    }
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9006);
+    clear();
+}
+
+/// #2325: a survey from the air has a bridge over land as a block as high as its deck. Where no outline says otherwise it was
+/// one: a wall under the deck, from the ground up. What is lower stands on, and so does what is as high beside it.
+#[test]
+fn a_landmarks_deck_is_no_block_down_to_the_ground_and_what_is_under_it_stays() {
+    clear();
+    begin();
+    landmarks(true);
+    assert_eq!(landmarks::load(&landmarks::a_bridge(9007).encode_lnd1()), 1);
+    // Its deck is at 270, 25 m over the ground, from x 50 to 950 and z 400 to 600.
+    assert_eq!(hero(9007, 500, 500, 220, 0), 1);
+    let (gw, tw) = (101i32, 101i32);
+    let mut b = Vec::new();
+    for w in [0x3159_4142i32, 0, 0, 1000, 10, gw, 0, 0, 10, tw, 0, 0, 0, 0, 0, 0] {
+        b.extend(w.to_le_bytes());
+    }
+    b.extend((0..gw * gw).flat_map(|_| 20i16.to_le_bytes()));
+    let surveyed = |x: i32, z: i32| match (x, z) {
+        // The deck and a tower on it, a fort under it, a house as high as it a street away, and one far higher at its side.
+        (300..=360, 380..=620) => 480,
+        (500..=560, 380..=620) => 110,
+        (_, 380..=620) => 268,
+        (_, 740..=840) => 268,
+        (300..=360, 660..=730) => 700,
+        _ => 20,
+    };
+    let at_each = || (0..tw * tw).map(|i| surveyed(i % tw * 10, i / tw * 10));
+    b.extend(at_each().flat_map(|top: i16| top.to_le_bytes()));
+    b.extend(at_each().map(|top| if top > 20 { BUILT } else { GRASS_HERE }));
+    b.resize(b.len() + (tw * tw) as usize, 0);
+    let to = room(b.len());
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len()) };
+    assert_eq!(load(), 1);
+    let mut s = Scratch::new();
+    for lod in [3u32, 5] {
+        let size = 1i32 << lod;
+        let side = 64 * size;
+        for (x, z, solid, what) in [
+            (200, 500, false, "under the deck"), (700, 410, false, "at its edge"), (330, 500, false, "under the tower on it"), (200, 610, false, "just past its edge"),
+            (530, 500, true, "the fort under it"), (200, 790, true, "the house a street away"), (330, 700, true, "the tower beside it"), (200, 330, false, "open ground"),
+        ] {
+            s.start(x / side, 0, z / side, lod);
+            make(&mut s);
+            let (cx, cy, cz) = (x / size, 70 / size, z / size);
+            assert_eq!(s.cells[at(cx as usize % 64, cy as usize, cz as usize % 64)] != 0, solid, "{what}, in cells of {} m", size as f32 * 0.1);
+            let (x, y, z) = (cx * size + size / 2, cy * size, cz * size + size / 2);
+            let alone = STATE.with(|st| state_with_ref(&st.packs, |packs| kind_past_heroes(&column(packs, x, z, size), x, y, z, size)));
+            assert_eq!(alone != 0, solid, "{what}, asked for alone in cells of {} m", size as f32 * 0.1);
+        }
+    }
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9007);
     clear();
 }
 

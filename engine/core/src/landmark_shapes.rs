@@ -57,6 +57,8 @@ pub const OVER_GROUND: u8 = 2;
 
 const MAX_GUIDES: usize = 8;
 const MAX_KNOTS: usize = 32_768;
+/// No line starts further than this from its landmark's middle, metres.
+const FAR_OFF: f32 = 1e5;
 const MAX_FRAMES: usize = 16;
 const MAX_SHAPES: usize = 4096;
 const SHAPE_WORDS: usize = 17;
@@ -186,11 +188,25 @@ fn clip(t: &mut [f32; 2], c0: f32, c1: f32) {
     }
 }
 
-/// The first row whose middle is at `y` or over it, `mid` the middle of row 0. To a thousandth of a cell, so that a
-/// surface at a cell's very middle is on the same side of it for a column and for a single cell.
+/// Heights are counted in these to find a cell's row: 1.25 cm, and the middle of every cell there is, a quarter one's too,
+/// is a whole number of them over a foot that stands on whole cells.
+const GRAIN: f32 = 80.0;
+
+/// The first row whose middle is at `y` or over it, `mid` the middle of row 0. Counted from the foot in whole grains, so
+/// that a sector, whose row 0 is far below, and a cell asked for alone have the same answer: what a rounding of `mid` made of
+/// it once put a deck's top in the one and not in the other. To a 64th of a grain, so that a surface at a cell's very
+/// middle is on the same side of it from column to column.
 #[inline]
 fn row(y: f32, mid: f32, s: f32) -> i32 {
-    (((y - mid) / s * 1024.0).round() / 1024.0).ceil() as i32
+    let (each, first) = (((s * GRAIN).round() as i32).max(1), (mid * GRAIN).round() as i32);
+    let over = (((y * GRAIN * 64.0).round() / 64.0).ceil() as i32).saturating_sub(first);
+    over.div_euclid(each) + i32::from(over.rem_euclid(each) != 0)
+}
+
+/// The ground's height over the foot from a cell's over both: whole cells, the same whichever cell of a column it is told by.
+#[inline]
+pub fn ground_under(up: f32, over_g: f32) -> f32 {
+    ((up - over_g) * 10.0).round() * 0.1
 }
 
 /// Whether a line grown to `half` a cell either way holds what is `off` from it. One that falls on the join of two cells is
@@ -436,7 +452,7 @@ impl LandmarkShapes {
     pub fn new(guides: Vec<Guide>, frames: Vec<Frame>, shapes: Vec<Shape>) -> Option<Self> {
         let sized = guides.len() <= MAX_GUIDES && frames.len() <= MAX_FRAMES && !shapes.is_empty() && shapes.len() <= MAX_SHAPES;
         let guided = guides.iter().all(|g| {
-            g.u0.is_finite() && g.du.is_finite() && g.du > 0.0 && (2..=MAX_KNOTS).contains(&g.knots.len())
+            g.u0.abs() <= FAR_OFF && (0.01..=1000.0).contains(&g.du) && (2..=MAX_KNOTS).contains(&g.knots.len())
                 && g.knots.iter().all(|k| [k.centre, k.turn, k.y, k.fall].iter().all(|v| v.is_finite()))
         });
         let framed = frames.iter().all(|f| {
@@ -507,6 +523,13 @@ impl LandmarkShapes {
     /// The line its first guide draws, at `u`: how far across its middle is, and how high.
     pub fn line(&self, u: f32) -> Option<[f32; 2]> {
         self.guides.first()?.at(u).map(|k| [k.centre, k.y])
+    }
+
+    /// How high the roadway along that line is at (u, w), with its fall across, and how far square to the line that is.
+    pub fn road_at(&self, u: f32, w: f32) -> Option<[f32; 2]> {
+        let k = self.guides.first()?.at(u)?;
+        let off = (w - k.centre) / (1.0 + k.turn * k.turn).sqrt();
+        Some([k.y + k.fall * off, off])
     }
 
     /// From where to where that line runs.
@@ -612,14 +635,16 @@ impl LandmarkShapes {
         // (A line that bends within the round takes its shapes a little nearer than they stand from its middle.)
         let grow = reach * 1.25 + s * 2.0;
         let mut locals: [Option<(Option<Local>, [f32; 2])>; MAX_FRAMES] = [None; MAX_FRAMES];
-        let dm = ((s * 2.5).round() as u16).max(1);
+        let (dm, whole) = (((s * 2.5).round() as u16).max(1), ((s * 10.0).round() as u16).max(1));
         let mut any = false;
         let bins = [plan.u - reach, plan.u + reach].map(|u| ((u - self.from) / BIN).floor().clamp(0.0, self.starts.len().saturating_sub(2) as f32) as usize);
         for bin in bins[0]..=bins[1] {
             let (Some(&from), Some(&to)) = (self.starts.get(bin), self.starts.get(bin + 1)) else { continue };
             for &i in self.held.get(from as usize..to as usize).unwrap_or(&[]) {
                 let (Some(shape), Some(b)) = (self.shapes.get(i as usize), self.bounds.get(i as usize)) else { continue };
-                if dm < shape.cells[0] || dm > shape.cells[1] || out.contains(&i) {
+                let in_quarters = all || shape.flags & QUARTERED != 0;
+                let sizes = shape.cells[0]..=shape.cells[1];
+                if !(sizes.contains(&dm) || in_quarters && sizes.contains(&whole)) || out.contains(&i) {
                     continue;
                 }
                 let Some(slot) = locals.get_mut(shape.frame as usize) else { continue };
@@ -649,7 +674,7 @@ impl LandmarkShapes {
                         continue;
                     }
                 }
-                any |= all || shape.flags & QUARTERED != 0;
+                any |= in_quarters;
                 out.push(i);
             }
         }
@@ -662,20 +687,29 @@ impl LandmarkShapes {
 
     /// What the shapes make of a column of cells `s` metres wide in cells a quarter of that, `foot` the height of row 0's
     /// lower side: `out` has the 4 x 4 thinner columns, x first, of 256 rows. Answers which rows to take from it: where any
-    /// shape is, or in smaller cells than `ALL_QUARTERS` where one that is `QUARTERED` is.
+    /// shape is, or in smaller cells than `ALL_QUARTERS` where one that is `QUARTERED` is. In either size of cell: a hanger is
+    /// one post in whole cells and its two ropes in quarter ones, and where those are in the columns beside, the post goes.
     /// `some` is what `quartered_within` found round it.
     /// A far cell can hold finer ones (`Scratch::sector_fine_runs`), so a rope is drawn as thin there as two levels nearer.
     pub fn quarters(&self, some: &[u16], plan: &Plan, foot: f32, s: f32, near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> std::ops::Range<usize> {
         near.clear();
         let fine = s * 0.25;
         let all = s > ALL_QUARTERS * 0.9;
-        let mut any = false;
-        self.each_of(some.iter().copied(), plan, fine, s, |i, shape, _| { near.push(i); any |= all || shape.flags & QUARTERED != 0; None }, |_, _, _| {});
+        let told = |shape: &Shape| all || shape.flags & QUARTERED != 0;
+        let (mut first, mut end) = (256, 0);
+        self.each_of(some.iter().copied(), plan, s, s * 0.75, |_, shape, at| if told(shape) { shape.rows(at, s) } else { None }, |_, lo, hi| {
+            let mid = foot + s * 0.5;
+            let (from, to) = (row(lo, mid, s).max(0), row(hi, mid, s).min(64));
+            if from < to {
+                (first, end) = (first.min(from as usize * 4), end.max(to as usize * 4));
+            }
+        });
+        let mut any = end > 0;
+        self.each_of(some.iter().copied(), plan, fine, s, |i, shape, _| { near.push(i); any |= told(shape); None }, |_, _, _| {});
         if !any {
             return 0..0;
         }
         out.fill([0; 256]);
-        let (mut first, mut end) = (256, 0);
         let [c, n] = plan.axis;
         for (i, column) in out.iter_mut().enumerate() {
             let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
@@ -685,7 +719,7 @@ impl LandmarkShapes {
                 let (from, to) = (row(lo, mid, fine).max(0), row(hi, mid, fine).min(256));
                 if from < to {
                     let (from, to) = (from as usize, to as usize);
-                    if all || shape.flags & QUARTERED != 0 {
+                    if told(shape) {
                         (first, end) = (first.min(from), end.max(to));
                     }
                     column[from..to].fill(shape.kind);
@@ -879,6 +913,34 @@ mod tests {
         assert!(held > 10_000, "{held} cells held");
     }
 
+    /// A sector asks for a column from its floor up, a shot or a wheel for one cell alone: both by the world's own sums.
+    #[test]
+    fn a_cell_asked_for_alone_is_its_sectors_wherever_a_decks_top_falls() {
+        let mut held = 0;
+        for (size, foot) in [1i32, 2, 4, 8, 16].into_iter().flat_map(|size| [0i32, -3, 1007].map(|foot| (size, foot))) {
+            let s = size as f32 * 0.1;
+            let low = (750 + foot).div_euclid(64 * size) * 64 * size;
+            let mid = |y: i32| (y - foot) as f32 * 0.1 + size as f32 * 0.05;
+            let plan = Plan { u: 0.0, w: 0.0, axis: LEVEL, ground: None };
+            // Every height there is within a millimetre of a cell's middle: where one sum may say over it and another under.
+            let at_mid = mid((750 + foot).div_euclid(size) * size);
+            for top in ((at_mid - 1e-3).to_bits()..(at_mid + 1e-3).to_bits()).map(f32::from_bits) {
+                let road = of(vec![shape(BOX, 0, [0.0; 3], &[50.0, 10.0, 50.0, 10.0, top])]);
+                let mut cells = [0; 64];
+                road.column(&plan, mid(low), s, 0..64, &mut cells);
+                for (i, &made) in cells.iter().enumerate() {
+                    assert_eq!(made, road.kind_at(&plan, mid(low + i as i32 * size), s), "cell {i} of {s} m, a deck at {top} over a foot at {foot}");
+                    held += usize::from(made != 0);
+                }
+            }
+        }
+        assert!(held > 10_000, "{held} cells held");
+        // And the ground under them is as high whichever cell of the column says so.
+        for g in -40..40 {
+            assert!((-300..900).all(|y| ground_under(y as f32 * 0.1 + 0.05, (y - g) as f32 * 0.1 + 0.05) == ground_under(0.05, -g as f32 * 0.1 + 0.05)));
+        }
+    }
+
     #[test]
     fn a_post_is_one_cell_and_a_rail_one_unbroken_line_however_the_landmark_is_turned() {
         let post = of(vec![shape(BOX, THIN, [0.0, 0.0, 0.0], &[0.05, 0.05, 0.05, 0.05, 9.0])]);
@@ -941,6 +1003,12 @@ mod tests {
         }
         let far = shape(BOX, 0, [1e9, 0.0, 0.0], &[1.0, 1.0, 1.0, 1.0, 1.0]);
         assert!(LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![far, shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]).is_none());
+        // A line of no length or without an end would be asked for its height for ever.
+        let along = |u0: f32, du: f32| {
+            let line = Guide { u0, du, knots: vec![GuideKnot::default(); 2] };
+            LandmarkShapes::new(vec![line], vec![Frame::FOOT], vec![shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]).is_some()
+        };
+        assert_eq!([along(0.0, 10.0), along(1e9, 10.0), along(0.0, 1e-20), along(0.0, 1e30), along(f32::NAN, 1.0), along(0.0, f32::NAN)], [true, false, false, false, false, false]);
         let unguided = Frame { height: OVER_GUIDE, ..Frame::FOOT };
         assert!(LandmarkShapes::new(vec![], vec![unguided], vec![shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]).is_none());
     }
