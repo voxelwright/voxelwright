@@ -21,9 +21,9 @@
 	}
 
 	# The city's files are kept Brotli-compressed only (assemble.mjs): sent as they are, under their own names.
+	# Whoever asks: there is no plain copy, and the game server's own fetch, which asks for gzip over http, reads Brotli.
 	@stored {
 		path /releases/* /bay/*
-		header Accept-Encoding *br*
 		file {path}.br
 	}
 	handle @stored {

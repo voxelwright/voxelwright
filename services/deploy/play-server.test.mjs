@@ -41,3 +41,7 @@ test('the server never starts without its password, nor names its private addres
   for (const flag of ['--password-file', '--admin-password-file', '--ice-address', '--ice-ports']) assert.ok(unit.includes(`${flag} `), flag)
   assert.match(read('install.sh'), /for f in password admin-password; do\n {2}\[\[ -s /)
 })
+
+test('the city\'s files are served to the game server, whose fetch does not ask for Brotli over http', () => {
+  assert.doesNotMatch(block(read('play.caddy'), '(voxelwright_play_routes)'), /header Accept-Encoding/)
+})
