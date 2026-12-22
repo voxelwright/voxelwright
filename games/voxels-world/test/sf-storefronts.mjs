@@ -17,6 +17,8 @@ import { writeCoreEdits, writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/realms.ts'
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
+import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
+import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
 import { placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
 
 const styleC = process.argv.includes('--style-c')
@@ -681,14 +683,81 @@ if (styleC) {
   }
 }
 
+// City Hall wore a parade of shops over its own stone (#2318). No landmark keeps trim from the surveyed buildings it
+// replaced. The last block has none and must keep its shops, so an empty street cannot pass this.
+if (styleC) {
+  const heroes = json(resolve(here, 'sf/heroes.json')), boxes = loadHeroExclusions()
+  const landmarks = readFileSync(join(dist, 'bay/landmarks.bin'))
+  const trimAt = (x, z, reach, inside, hero) => {
+    const core = new WebAssembly.Instance(module, {}).exports
+    core.bay_begin()
+    core.bay_style(1)
+    const load = (method, bytes) => {
+      new Uint8Array(core.memory.buffer, core.bay_room(bytes.length), bytes.length).set(bytes)
+      assert.ok(core[method]() >= 0, method)
+    }
+    load('world_rules_load', rules)
+    loadLandmarksInto(core, landmarks)
+    if (hero) assert.equal(core.bay_hero(...hero), 1)
+    const tile = v => Math.floor(v / level.size)
+    for (let i = tile(x - reach); i <= tile(x + reach); i++) for (let j = tile(z - reach); j <= tile(z + reach); j++) {
+      const at = level.tiles[i + '_' + j]
+      if (at) load('bay_load', readFileSync(join(dirname(manifestPath), at.path)))
+    }
+    let count = 0
+    for (let ex = -reach; ex <= reach; ex += 500) for (let ez = -reach; ez <= reach; ez += 500) {
+      const ptr = core.bay_street_faces_local(x + ex, z + ez), n = core.bay_street_face_count()
+      const rows = new Float32Array(core.memory.buffer, ptr, n * RUN_FLOATS)
+      for (let i = 0; i < rows.length; i += RUN_FLOATS) {
+        if (inside((x + ex + rows[i + RUN.x]) / 10, (z + ez + rows[i + RUN.z]) / 10)) count++
+      }
+    }
+    return count
+  }
+  let clear = 0
+  for (const h of heroes) {
+    const own = boxes.filter(b => b.name === h.name)
+    if (h.only === 'night' || !own.length) continue
+    const [{ hx, hz, ax, az }] = own
+    const x = Math.round(hx * 10), z = Math.round(hz * 10)
+    const n = trimAt(x, z, 1000, (a, b) => insideHero(own, a, b), [h.sort, x, z, Math.round(h.foot * 10), Math.round(Math.atan2(az, ax) * 1e6)])
+    assert.equal(n, 0, n + ' pieces of building trim on ' + h.name)
+    clear++
+  }
+  assert.ok(clear >= 10, 'only ' + clear + ' landmarks checked')
+  assert.ok(trimAt(521300, 663620, 500, () => true) > 100, 'Columbus Avenue lost its trim')
+  console.log(clear + ' landmarks free of building trim')
+}
+
 if (process.argv.includes('--fixtures-only')) process.exit(0)
 
+// Nothing is drawn across a room the player can walk into (#2318). Put every trim panel in the room's own frame and
+// hold it against the doorway and its display glass, from the floor to under the lintel. The room's own frame is 4 cells
+// wide, and a neighbour's end return on an angled corner can lap one more.
+function acrossOpening(core, fit) {
+  const x = fit.doorX * 10, z = fit.doorZ * 10, { nx, nz } = fit
+  const panels = shopJoinery(core, Math.round(x), Math.round(z), [], [fit]), parts = []
+  const left = -fit.doorLocalX * 10, right = left + fit.widthM * 10
+  for (let i = 0; i < panels.length; i += 20) {
+    const [px, py, pz, material] = panels.subarray(i, i + 4)
+    const reach = (a, b, c) => [i+4, i+8].reduce((sum, k) => sum + Math.abs(panels[k]*a + panels[k+1]*b + panels[k+2]*c), 0)
+    const u = (pz - z) * nx - (px - x) * nz, out = (px - x) * nx + (pz - z) * nz, up = py - fit.floorYCells
+    const wide = reach(-nz, 0, nx), deep = reach(nx, 0, nz), tall = reach(0, 1, 0)
+    if (out - deep > 15 || out + deep < -(fit.recessM ?? 0) * 10 - 4 || up - tall > 22 || up + tall < 1.5) continue
+    if (u + wide > left + 6 && u - wide < right - 6) parts.push(-material)
+  }
+  return parts
+}
+
+const covered = []
 for (const [key, group] of tiles) {
   const { core, neighbors } = loadNeighborhood(key, styleC)
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
     if (!fit) { missing.push(store.id); continue }
     const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(store), fit, styleC && store.category === 'grocery' ? store : undefined)
+    const parts = styleC ? acrossOpening(core, fit) : []
+    if (parts.length) covered.push(store.id + ' by trim ' + [...new Set(parts)])
     writeCoreEdits(core, shell.words)
     for (const lateral of [-0.25, 0.25]) {
       for (let depth = -0.5 - (fit.recessM ?? 0); depth <= 1.6; depth += 0.25) {
@@ -703,6 +772,7 @@ for (const [key, group] of tiles) {
   }
 }
 assert.deepEqual(missing, [], 'storefronts without rooms')
+assert.deepEqual(covered, [], 'trim drawn across a walk-in room')
 assert.ok(walked >= approachRegressions.size, 'missing historic SF doorway fixtures')
 console.log(walked + ' on-foot round trips')
 console.log(stores.length + (styleC ? ' Style C' : '') + ' SF storefronts fitted and checked for walkable doorway clearance')

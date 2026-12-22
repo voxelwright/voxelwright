@@ -63,13 +63,13 @@ export function shopJoinery(
     const flags = runs[i + RUN.edited], edited = flags & 3
     if (form && (edited & 1)) continue
     const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
-    let walkIn = false, floor = -Infinity
+    let walkIn = false, floor = -Infinity, lintel = -Infinity
     for (const opening of openings) {
-      if (y > opening.floor + 33) continue
-      if (footprintsMeet(footprint, opening.entry) || footprintsMeet(footprint, opening.glazing)) {
-        walkIn = true
-        floor = Math.max(floor, opening.floor)
-      }
+      if (!footprintsMeet(footprint, opening.entry) && !footprintsMeet(footprint, opening.glazing)) continue
+      // An upstairs sash stays, but its apron can reach for the pavement.
+      if (y > opening.floor + 33) { lintel = Math.max(lintel, opening.floor + 24); continue }
+      walkIn = true
+      floor = Math.max(floor, opening.floor)
     }
     if (edited & 1) {
       // An open shop has only the canopy and fascia here. Damage to the
@@ -193,7 +193,9 @@ export function shopJoinery(
           if (canopy > 18) {
             // Above a high shop head the first full sash may be a storey
             // away. Break up the blind apron with recessed wood panels.
-            face(16, 0, 3.0 - canopy, -10.2, 1.05, frame)
+            // It stops over the lintel of a room the player can walk into.
+            const low = Math.max(3.0 - canopy, lintel - y)
+            if (low < -11.2) face(16, 0, low, -10.2, 1.05, frame)
           }
         }
       } else {

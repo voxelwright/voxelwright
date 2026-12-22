@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{STATE, is_style_c, street_faces};
+use super::{STATE, is_style_c, landmark_near, landmark_on_wall, street_faces};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -51,6 +51,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     || x - REACH > b.high[0] + 12 || z - REACH > b.high[1] + 12
                 { continue; }
                 let family = p.segments_for(b.first, b.count).first().map(|s| s.family).unwrap_or_default();
+                let landmark = landmark_near(b);
                 let mut start = b.first;
                 for i in b.first..b.first + b.count {
                     let a = p.verts[i];
@@ -64,6 +65,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let inside = p.point_inside(b, (mid[0] + dz * 3.0).floor() as i32, (mid[1] - dx * 3.0).floor() as i32);
                     let n = if inside { [-dz, dx] } else { [dz, -dx] };
                     let eave = street_faces::edge_eave(a[2], b.eave_med);
+                    if landmark && landmark_on_wall(p, mid, n, long, (b.base + eave) / 2) { continue; }
                     let storey = b.storey.clamp(1, 255);
                     let street = a[2] & 2 != 0 && long <= 480.0 && (39..=260).contains(&(eave - b.base))
                         && (b.home || b.ground_floor == 1) && b.storey >= 20 && b.module >= 10;
@@ -84,7 +86,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     faces.clear();
                     street_faces::joinery(p, b, [x, z], faces);
                     // The three painted faces of each projecting bay.
-                    planes.extend(faces.iter().filter(|f| f.form == 26.0).map(|f| {
+                    planes.extend(faces.iter().filter(|f| f.form == 26.0 && !(landmark && f.on_landmark(p, x, z))).map(|f| {
                         let base = f.ground as i32;
                         let floor = (base - b.base).div_euclid(b.storey.max(1)) + 1;
                         Plane {
