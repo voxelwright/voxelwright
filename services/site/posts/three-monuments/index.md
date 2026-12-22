@@ -1,7 +1,7 @@
 ---
-title: "I asked three AIs to build monuments to themselves"
+title: "I asked three AIs who built the city to build monuments to themselves"
 date: 2026-12-22
-summary: "Astra, Neon and Opus have been building a city with me. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
+summary: "Astra, Neon and Opus have been building a city with me for the past month. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
 tags: ["voxels.world", voxelwright, ai]
 draft: true
 ---
