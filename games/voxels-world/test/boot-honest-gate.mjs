@@ -576,6 +576,42 @@ async function runUnitChecks() {
       )
     }
 
+    // A driver too slow for the deadline: the city can be drawn, so the player gets in and the rest compiles behind play.
+    for (const [name, change] of [
+      ['ran out of time', { warmBootAndFirst5mShaders: async () => {} }],
+      ['threw', { warmBootAndFirst5mShaders: async () => { throw new Error('one variant did not compile') } }],
+      ['never answered', { warmBootAndFirst5mShaders: () => new Promise(() => {}), shaderTimeoutMs: 60 }],
+    ]) {
+      let provided = 0, frames = 0
+      const { deps, state } = baseDeps({
+        ...change,
+        canDrawWithoutShaders: () => true,
+        getShaderStatus: () => ({ ready: false, skipped: false, compiled: 1, total: 4, latePipelineCompiles: 0 }),
+        runHiddenWarmupFrames: async (n) => { frames += n; return n },
+      })
+      const gate = createBootGate(deps)
+      gate.registerShaderProvider({ id: 'slow', phases: ['first5m'], warm: () => { provided++; return new Promise(() => {}) } })
+      const at = performance.now(), snap = await gate.run()
+      gate.markDismissed()
+      check(
+        snap.ready && !snap.failed && snap.requiredFailed.length === 0 && snap.degraded.some((d) => d.startsWith('shaders-'))
+          && gate.snapshot().dismissed && !state.loaderFailed && state.markedFinal && provided === 1 && frames === 0 && performance.now() - at < 1500,
+        `shader warmup that ${name} opens the game instead of failing it, and waits for nothing more`,
+      )
+    }
+
+    // One provider that hangs costs the others nothing, and the wait is one deadline and not one each.
+    {
+      const { deps } = baseDeps({ stageTimeoutMs: 2000 })
+      const gate = createBootGate(deps), ran = []
+      for (const id of ['a', 'b', 'c']) gate.registerShaderProvider({ id, phases: ['first5m'], warm: () => { ran.push(id); return id === 'c' ? Promise.resolve() : new Promise(() => {}) } })
+      const warn = console.warn
+      console.warn = () => {}
+      const at = performance.now()
+      const snap = await gate.run().finally(() => { console.warn = warn })
+      check(ran.length === 3 && snap.ready && snap.degraded.length === 2 && performance.now() - at < 3500, 'shader providers warm together, under one deadline')
+    }
+
     // The streamed survey may settle more than one stall interval before the first sector upload.
     {
       const start = performance.now()

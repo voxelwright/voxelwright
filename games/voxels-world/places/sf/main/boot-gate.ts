@@ -186,6 +186,11 @@ export interface BootGateDeps {
   /** Survey and main tile fetches share the streamed world budget. */
   readonly worldTimeoutMs?: number
   readonly shaderTimeoutMs?: number
+  /**
+   * Whether the city can be drawn with the shaders made so far. Then a slow or failed warmup opens the game with the
+   * rest compiling behind play, as Skip does. Without it, unfinished shaders are a required failure.
+   */
+  readonly canDrawWithoutShaders?: () => boolean
   /** Optional poll interval for sector readiness checks (ms; default 40). */
   readonly pollMs?: number
 }
@@ -898,14 +903,14 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           const stAfterWarm = safeShaderStatus()
           if (warmRes.status !== 'ok' && !stAfterWarm.skipped) {
             bootAndFirst5mReady = false
-            recordFailure('shaders-failed', 'shaders-warmup', 'required', warmRes.status, formatSettleFailure('boot shaders', warmRes))
+            recordFailure('shaders-failed', 'shaders-warmup', deps.canDrawWithoutShaders?.() ? 'optional' : 'required', warmRes.status, formatSettleFailure('boot shaders', warmRes))
           } else {
             bootAndFirst5mReady = stAfterWarm.ready || stAfterWarm.skipped
             if (!bootAndFirst5mReady) {
               recordFailure(
                 'shaders-incomplete',
                 'shaders-warmup',
-                'required',
+                deps.canDrawWithoutShaders?.() ? 'optional' : 'required',
                 'false',
                 `boot shaders incomplete (${stAfterWarm.compiled}/${stAfterWarm.total})`,
               )
@@ -915,11 +920,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
 
         // Compile any external `'boot'` / `'first5m'` providers (hook for `#1610` `pipeline-registry.ts`).
         if (!deps.isStopped?.() && requiredFailed.length === 0 && !safeShaderStatus().skipped) {
-          for (const [i, provider] of pendingProviders.entries()) {
-            if (deps.isStopped?.() || safeShaderStatus().skipped) break
+          // Together: the registry bounds what compiles at once, and one that hangs costs the others nothing.
+          let warmed = 0
+          const all = Promise.all(pendingProviders.map(async (provider) => {
             const subId = `shader-provider:${provider.id}`
             clearNote(subId)
-            deps.loader.stageProgress('shaders', 0.90 + 0.05 * i / pendingProviders.length, `Warming scene effects · ${i + 1}/${pendingProviders.length}`)
             const provRes = await settleWithTimeout(() => provider.warm(), stageTimeoutMs)
             if (provRes.status === 'ok') {
               warmedProviders.add(provider.id)
@@ -928,13 +933,21 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
               console.warn(`boot-gate ${msg}`)
               recordFailure(subId, 'shaders-warmup', 'optional', provRes.status, msg)
             }
+            warmed++
+          }))
+          let settled = false
+          void all.finally(() => { settled = true })
+          // When the shaders above ran out of time these start all the same, and play does not wait for them.
+          while (!settled && bootAndFirst5mReady && !deps.isStopped?.() && !safeShaderStatus().skipped) {
+            deps.loader.stageProgress('shaders', 0.90 + 0.05 * warmed / pendingProviders.length, `Warming scene effects · ${warmed}/${pendingProviders.length}`)
+            await Promise.race([all, waitTick(pollMs)])
           }
         }
 
         const stAfter = safeShaderStatus()
 
         // Execute 2 hidden warmup frames behind the opaque loading cover and drain GPU queue completion.
-        if (!deps.isStopped?.() && requiredFailed.length === 0 && !stAfter.skipped && targetWarmupFrames > 0) {
+        if (!deps.isStopped?.() && requiredFailed.length === 0 && bootAndFirst5mReady && !stAfter.skipped && targetWarmupFrames > 0) {
           if (hiddenWarmupFramesDone < targetWarmupFrames) {
             clearNote('hidden-warmup-frames')
             const remain = targetWarmupFrames - hiddenWarmupFramesDone

@@ -45,6 +45,7 @@ import {
   SCULPTED_CAR_COLOR_WGSL,
   SCULPTED_CAR_SHADOW_WGSL,
 } from '../page/sculpted-car-shader.ts'
+import { initPipelineRegistry } from '../page/pipeline-registry.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
 import { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { VEHICLE_PBR_GLASS_WGSL } from '../page/vehicle-pbr-glass.ts'
@@ -897,6 +898,36 @@ function assertPartRangesValid(decoded, label) {
     }
     assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing intact shadow pipeline')
     assert.ok(pipelineDescs.has('sculpted-car-shadowDamaged'), 'missing damaged shadow pipeline')
+
+    // Behind San Francisco's loader the damaged and cross-fading sets are upgrades: `warm` returns with the intact cars, and
+    // those stand in for the rest until it comes.
+    {
+      const arrived = new Set(), held = []
+      const lateDevice = Object.create(device)
+      lateDevice.createRenderPipelineAsync = (desc) => (/Damaged|Dither/.test(desc.label) && !/shadow/.test(desc.label)
+        ? new Promise((resolve) => { held.push(() => resolve({ label: desc.label, getBindGroupLayout: () => ({}) })) })
+        : device.createRenderPipelineAsync(desc).then((p) => { arrived.add(desc.label); return p }))
+      initPipelineRegistry(lateDevice, { mode: 'play', maxConcurrentCompiles: 32, upgrades: true })
+      const late = createSculptedCarRuntime(lateDevice, fakeGpu, uniformBuf, ['valor_duelist'])
+      await late.warm('rgba16float', true, true)
+      assert.equal(arrived.size, 7, 'the loader waits for 5 intact and 2 shadow pipelines')
+      assert.equal(held.length, 15, 'the other 15 are on their way')
+      await late.warm('rgba16float', true, true)
+      assert.equal(held.length, 15, 'and are not asked for twice')
+      await late.loadModel('valor_duelist')
+      const dummy = device.createBuffer({ label: 'dummy', size: 64 })
+      const input = { tubeLights: dummy, knobs: dummy, writeVelocity: false, cameraCut: false, rain: 0 }
+      const hurt = { key: 1, pos: [0, 0, 0], rot: [0, 0, 0, 1], off: [24, 0, 10.5], size: [48, 14, 21], hide: [], lamps: [0, 0, 0, 1], partMask: (0xffffffff & ~(1 << SCULPTED_PART_ID.HOOD)) >>> 0 }
+      const planned = { car: hurt, level: 0, d2: 10, px: 500, visible: true }
+      late.resetFrame()
+      late.beginPrepare(input, {})
+      late.prepareModel('valor_duelist', [planned], input, [0, 0, 0], undefined, [{ planned: { ...planned, car: { ...hurt, key: 2, partMask: 0xffffffff } }, tier: 0, mode: 1, cut: 0.6 }])
+      boundPipes.length = drawCalls.length = 0
+      late.draw(pass, 'solid')
+      assert.ok(drawCalls.length >= 2 && boundPipes.every((label) => label === 'sculpted-car-solid0'), `hurt and cross-fading cars are drawn intact meanwhile (${boundPipes})`)
+      late.unload()
+      for (const open of held) open()
+    }
 
     // Opt-in warmDither = true adds the 10 dedicated *_dither cross-fade pipelines (5 intact + 5 damaged) cleanly.
     await runtime.warm('rgba16float', true, true)

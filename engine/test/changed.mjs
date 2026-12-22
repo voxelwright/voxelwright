@@ -173,6 +173,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
+  'cold-boot.mjs': { kind: 'runner', reason: 'first-visit timer run by hand on a built or deployed city (#2385); cold-boot.test.mjs checks its arithmetic' },
   // Helpers imported by checks
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
