@@ -36,6 +36,7 @@ flowchart LR
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
 | [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** panel: the list, joining, who is here, and an admin's controls. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
+| [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
 
 A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. [Host a server](/hosting) covers running one from an archive.
 
@@ -112,7 +113,7 @@ The door groups addresses for saved bans and limits: IPv4 as it is, IPv4-mapped 
 
 ### The hello
 
-In order: the protocol is 1; the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
+In order: the protocol is the server's own (`PROTO` in `wire.ts`); the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
 
 Each try at a password (the server's or the admin's) is counted before it is checked, for that connection and that address. The next try waits 2 s, doubling to 30 s, and tries from one address are checked one after another, so friends who join together from one home are not taken for guesses. A wrong admin password is answered a second late. Passwords are kept as scrypt hashes, compared in constant time, never logged and never sent to the master.
 
@@ -173,7 +174,7 @@ Three reliable data channels, opened by the page:
 
 | Channel | Carries |
 | --- | --- |
-| `ctl` | JSON. The hello first. Then `{ping}` and `{pong}`, `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
+| `ctl` | JSON. The hello first, answered `{welcome}` or `{refuse: {why, proto?}}`. Then `{ping}` and `{pong, at}` (`at` is the server's time in ms), `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
 | `up` | Requests and their replies. A request is a JSON head `{n, m, p, k}` (number, method, path and query, parts) followed by `k` binary parts. A reply is `{n, s, t, k}` (status, type, parts) and its parts, or `{n, s: 200, stream: true}` for a stream. |
 | `down` | A stream's bytes. Each message is the request's `n` (4 bytes, little-endian) and a piece of the stream. |
 
@@ -186,6 +187,18 @@ The stream is the world's own: frames of a 12-byte header (kind, number, length,
 A page joins a whole world or none. It checks the frames' own numbers, from a door or from its own server: `ground` first, then everything kept, counted from 0 with none missing, then one `now` with the count. If something is missing, or nothing comes for 30 s before `now`, the stream ends with the reason, and through a door the door closes and the page says it. A slow line that keeps bringing some of a long history is waited for, however long it takes.
 
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
+
+### The clock
+
+Everyone in a world goes by the server's clock: when a move began, where the trams and the lights are. The page pings as it is let in and every 2 s after. Each `{pong, at}` says the server's time as it answered, which the page takes for the middle of the round trip. It keeps the last 15 answers and goes by the quickest, because an answer that waited behind the world's history can be wrong by half the wait. It counts on `performance.now()`, so setting the machine's own clock moves nothing.
+
+A correction is brought in at 100 ms a second. It is set at once when it is the first, when it is over a second, or after 6 s with no answer. If two answers differ by more than their round trips allow, one of the clocks was set or the machine slept, and the page starts again from the newer. A server from before `at` leaves the page with the stamp on the stream's `now` frame, which is as late as the history took to arrive. So does a world with no door.
+
+### Pages and servers of different builds
+
+A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with its own number, and the page says what to do: an older page is told to reload, and a newer one that the server is about to update.
+
+`node engine/test/wire-compat.mjs` asks the question. It holds a hash of each part of what crosses, in `engine/test/wire-compat.json`: how the page reads each solver record, the frame kinds, what the page asks, what the door says and the JSON in frames. When one changes the check fails and names it. Decide whether to raise `PROTO`, then run it with `--stamp`. Comments and code that reads the same don't count. The master's protocol has a number of its own (`MASTER_PROTO` in `door.mjs`), so raising `PROTO` leaves the list alone.
 
 ## Lobbies
 
