@@ -78,6 +78,7 @@ const PLACES = [
   ['Twin Peaks', 37.7544, -122.4477, 'landmark'],
   ['Sutro Tower', 37.7552, -122.4528, 'landmark'],
   ['Oracle Park', 37.7786, -122.3893, 'landmark'],
+  ['Astra 6.3', 37.769667, -122.394924, 'landmark', false],
   ['Chase Center', 37.7680, -122.3877, 'landmark'],
   ['City Hall', 37.7793, -122.4193, 'landmark'],
   // Major San Francisco hospitals & medical centers
@@ -506,6 +507,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     'San Francisco Botanical Garden': [37.7672, -122.4670],
     'Conservatory of Flowers': [37.7719, -122.4602],
     'Painted Ladies': [37.7763, -122.4335],
+    'OpenAI HQ': [37.769533, -122.395062], // foot of the plaza steps on Nelson Rising Lane
   }
   const heroes = existsSync(heroesPath) ? JSON.parse(readFileSync(heroesPath, 'utf8')) : []
   const landmarks = []
