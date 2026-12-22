@@ -151,5 +151,14 @@
     "foot": 2.5,
     "step": 2,
     "from": "Front, ends and depth from DataSF Building Footprints 201006.0003757 in square 552.7_4183.5; heights from the USGS 3DEP lidar of that square (a 0.25 m grid sampled along the front: wings 10.9 m, pediment apex 16.6 m). Portal, pediment, “PIER·3” lettering and flagpole after street photographs at the start grid, Mapillary 167390519632939 and 1305366240189603 (CC BY-SA 4.0). The rule is engine/core/src/heroes.rs `bulkhead`."
+  },
+  {
+    "name": "Embarcadero promenade",
+    "sort": 19,
+    "at": [37.80131617, -122.39934169],
+    "toward": [37.80865975, -122.40592748],
+    "foot": 0,
+    "step": 4,
+    "from": "Slip between Piers 17 and 19. Deck and edge runs from the USGS 3DEP ground and DataSF footprints in 552.7_4183.5. Paving and fixtures are illustrative. Street references include Mapillary 206807295569379 and 129322870156765 (CC BY-SA) and Stanley Saitowitz / Natoma Architects, Embarcadero Ribbon."
   }
 ]

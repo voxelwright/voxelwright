@@ -35,6 +35,7 @@ pub const PAINTED_LADIES: u32 = 15;
 pub const DE_YOUNG: u32 = 16;
 pub const PIER_1_HALF: u32 = 17;
 pub const PIER_3: u32 = 18;
+pub const EMBARCADERO: u32 = 19;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -64,6 +65,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         CONSERVATORY => Some([-50.0, -10.0, -22.0, 61.0, 24.0, 96.0]),
         PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.5, 11.6]),
         DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
+        EMBARCADERO => Some(crate::quay::REACH),
         PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
         _ => None,
     }
@@ -113,6 +115,7 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
 /// lagoons, raked Zen gravel, garden walkways, or Conservatory Valley's floral carpet parterres (#60).
 pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Kind> {
     match sort {
+        EMBARCADERO => crate::quay::surface(u, w),
         GOLDEN_GATE => gg_surface(u, w, ground_m),
         FINE_ARTS => fine_arts_surface(u, w),
         JAPANESE_TEA_GARDEN => tea_garden_surface(u, w, s),
@@ -156,6 +159,7 @@ pub fn owns_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
 /// The kind of the cell `s` metres a side whose middle is at (u, y, w) in the landmark's frame. 0: air.
 pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
     match sort {
+        EMBARCADERO => crate::quay::structure(u, y, w),
         SALESFORCE => salesforce(u, y, w, s),
         GOLDEN_GATE => golden_gate(u, y, w, s),
         TRANSAMERICA => transamerica(u, y, w, s),
@@ -212,7 +216,7 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
         | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
-        | PIER_1_HALF | PIER_3 => Some([0.0; 12]),
+        | PIER_1_HALF | PIER_3 | EMBARCADERO => Some([0.0; 12]),
         _ => None,
     }
 }
