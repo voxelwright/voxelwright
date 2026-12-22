@@ -3505,7 +3505,7 @@ fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
     };
     assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
     assert_eq!(hero(9004, 5000, 5000, 40, 523_599), 1);
-    let (c, s) = (0.523_599f32.cos(), 0.523_599f32.sin());
+    let (s, c) = std::f32::consts::FRAC_PI_6.sin_cos();
     let truth = |x: f32, z: f32| {
         let (dx, dz) = (x - 5000.0, z - 5000.0);
         40.0 + 50.0 + (dx * c + dz * s) * 0.03 + (dz * c - dx * s) * 0.01
