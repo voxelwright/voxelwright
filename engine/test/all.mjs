@@ -465,6 +465,7 @@ let checks = [
   ['arrival', 'node', ['test/arrival.mjs'], false],
   ['door-address', 'node', ['test/door-address.mjs'], false],
   ['ping', 'node', ['test/ping.mjs'], false],
+  ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
