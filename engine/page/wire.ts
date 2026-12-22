@@ -14,6 +14,8 @@ export function unlike(page: unknown, server: unknown): { why: 'older' | 'newer'
     ? { why: 'older', words: 'This page is older than the server. Reload it.' }
     : { why: 'newer', words: 'The server is about to update to this version. Try again in a few minutes.' }
 }
+/** Text a stranger typed or a server said, as it may be shown: no control, line-breaking or direction-turning characters, at most `most` characters. */
+export const plain = (v: unknown, most: number): string => String(v ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().slice(0, most)
 /** The most one data channel message carries, a stream's four-byte number among them: what both ends take (`maxMessageSize`), and never over 64 KiB, libdatachannel's own default. */
 export const CHUNK = 64 << 10
 /** The least: a peer whose `maxMessageSize` is under this is refused, or every frame would go a few bytes at a time. */

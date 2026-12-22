@@ -116,7 +116,9 @@
   say()
   // Until the place is ready, keys and the wheel are not the page's: the eye stays where it opens. (Held at
   // the window before any of the page's own listeners, which come later; what the browser does with a key is left alone.)
+  // The servers' console (lobbies.ts) is over the loader, and what is pressed in it is its own.
   const hold = (e) => {
+    if (e.target instanceof Element && e.target.closest('#lobbies[open]')) return
     e.stopImmediatePropagation()
     if (e.repeat && e.target === play) e.preventDefault()
   }

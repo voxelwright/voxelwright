@@ -324,12 +324,13 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                 </div>
               </div>` : ''}
 
-              ${page.radio || page.ai || page.servers || page.say || page.report || page.install ? `<div class="esc-field">
+              ${page.radio || page.ai || page.servers || page.invite || page.say || page.report || page.install ? `<div class="esc-field">
                 <div class="esc-field-hdr"><h2>Connections &amp; tools</h2></div>
                 <div class="sys-grid">
                   ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; connected music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}
                   ${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}
                   ${page.servers ? '<button class="vx-button esc-servers" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers…</button>' : ''}
+                  ${page.invite ? '<button class="vx-button esc-servers" type="button" aria-haspopup="dialog" title="The server you are in (F7)">Invite friends…</button>' : ''}
                   ${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}
                   ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report bug…</button>' : ''}
                   ${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}

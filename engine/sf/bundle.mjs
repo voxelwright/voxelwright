@@ -342,7 +342,11 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   if (offline) {
     const router = resolvedTargets['__VW_ASSET_junction-maker__'].slice(2)
     chunkTexts.set(router, `import{installJunctionReader}from"${offline}";installJunctionReader();\n` + chunkTexts.get(router))
-    chunkTexts.set('main-00000000.js', `import{openInstalledCity}from"${offline}";await openInstalledCity();await import("${resolvedTargets.__VW_ASSET_main__}");`)
+    // A friend's link (#2386, page/local.ts `JOIN`) has its card first: a tenth of the game's bytes, ahead of the rest.
+    // Not where the realm's rules join nothing (local.ts `Rules.lobbies`): such an address is any other there.
+    const join = resolvedTargets.__VW_ASSET_join__
+    const first = join ? `let l;try{l=JSON.parse(document.getElementById("realm").textContent).rules.lobbies}catch{}if(l&&(/^\\/[a-z]+-[a-z]+-[a-z]+\\/?$/i.test(location.pathname)||/[?&]join=/.test(location.search)))await import("${join}").catch(()=>{});` : ''
+    chunkTexts.set('main-00000000.js', `import{openInstalledCity}from"${offline}";await openInstalledCity();${first}await import("${resolvedTargets.__VW_ASSET_main__}");`)
   }
   // Rehash chunks in reverse topological order (with SCC cycle handling) so rewritten importers always get fresh immutable hashes.
   const { renames, contents } = rehashChunks(chunkTexts)
