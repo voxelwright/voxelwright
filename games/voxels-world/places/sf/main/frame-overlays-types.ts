@@ -8,6 +8,7 @@ import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clo
 import type { ShallowWaterWakes } from '../../../../../engine/page/water.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
+import type { SpanFog } from '../../../../../engine/page/span-fog.ts'
 import type { SpanGlow } from '../../../../../engine/page/span-glow.ts'
 import type { QualitySpec, QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { CarPlay } from '../../../../../engine/page/carplay.ts'
@@ -157,6 +158,10 @@ export interface OverlayRendererDeps {
   readonly ensureRacingRibbon?: () => void
   readonly getSpanGlow?: () => SpanGlow | null
   readonly ensureSpanGlow?: () => void
+  readonly getSpanFog?: () => SpanFog | null
+  readonly ensureSpanFog?: () => void
+  /** The hour the place is lit for, or null while it has its own light. */
+  readonly getHour?: () => number | null
   readonly getRoosterParticles?: () => GpuParticles | null
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
   readonly ensureShallowWaterWakes?: () => Promise<void> | void

@@ -26,6 +26,7 @@ export const PASS_MODULES = {
   drivingVfx: () => import('../../../../../engine/page/driving-vfx.ts'),
   racingRibbon: () => import('../../../../../engine/page/racing/racing-line.ts'),
   spanGlow: () => import('../../../../../engine/page/span-glow.ts'),
+  spanFog: () => import('../../../../../engine/page/span-fog.ts'),
   particles: () => import('../../../../../engine/page/gpu-particles.ts'),
   water: () => import('../../../../../engine/page/water.ts'),
   smokeGrid: () => import('../../../../../engine/page/smoke-grid.ts'),
@@ -227,6 +228,13 @@ export function createLazyPasses(context: LazyPassesContext) {
     present: () => ctrl().spanGlow,
     create: () => modules.spanGlow().then(({ spanGlow }) => spanGlow(device, gpu.sceneFormat)),
     install: (p) => { ctrl().spanGlow = p },
+  })
+  const ensureSpanFog = once('spanFog', {
+    can: () => !stageWorkbench && hasCompute && !phone,
+    latch: true,
+    present: () => ctrl().spanFog,
+    create: () => modules.spanFog().then(({ spanFog }) => spanFog(device, gpu.sceneFormat)),
+    install: (p) => { ctrl().spanFog = p },
   })
   const particles = (capacity: number, maxSpawnsPerFrame: number, shardCapacity = 0) => () =>
     modules.particles().then(({ createGpuParticles }) => createGpuParticles(device, { capacity, maxSpawnsPerFrame, shardCapacity, colorFormat: gpu.sceneFormat, reactiveTarget: true }))
@@ -462,6 +470,7 @@ export function createLazyPasses(context: LazyPassesContext) {
     ensureDrivingVfx,
     ensureRacingRibbon,
     ensureSpanGlow,
+    ensureSpanFog,
     ensureRoosterParticles,
     ensureShallowWaterWakes,
     ensureDebrisParticles,

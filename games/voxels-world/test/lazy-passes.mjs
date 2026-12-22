@@ -37,6 +37,7 @@ function rig({ tier = 'high', phone = false, query = new URLSearchParams(), hasC
     drivingVfx: { createDrivingVfx: make('drivingVfx') },
     racingRibbon: { createRacingRibbon: make('racingRibbon') },
     spanGlow: { spanGlow: make('spanGlow') },
+    spanFog: { spanFog: make('spanFog') },
     particles: { createGpuParticles: make('particles', (_d, o) => o.capacity) },
     water: { createShallowWaterWakes: make('shallowWaterWakes') },
     smokeGrid: { createGpuSmokeGrid: make('gpuSmokeGrid') },
@@ -64,7 +65,7 @@ function rig({ tier = 'high', phone = false, query = new URLSearchParams(), hasC
     taaPass: null, taaEnabled: false, upscaleMode: 'off', pendingUpscaleMode: 'off',
     giPass: null, giOverride: null, restirPass: null, restirOverride: null,
     catenaryWires: null, catenaryEnabled: true, groundTrails: null, brickSurface: null, windField: null, clothBanners: null,
-    ambientAir: null, drivingVfx: null, racingRibbon: null, spanGlow: null, roosterParticles: null, shallowWaterWakes: null,
+    ambientAir: null, drivingVfx: null, racingRibbon: null, spanGlow: null, spanFog: null, roosterParticles: null, shallowWaterWakes: null,
     debrisParticles: null, gpuSmokeGrid: null, gpuSdfSculpt: null, planet: null, skyEggs: null,
   }
   const march = {
@@ -400,7 +401,7 @@ test('lazy-owner: a new request queued from install() is never dropped in promis
 const ALL = [
   ['planet', 'ensurePlanet'], ['skyEggs', 'ensureSkyEggs'], ['catenaryWires', 'ensureCatenaryWires'], ['groundTrails', 'ensureGroundTrails'],
   ['brickSurface', 'ensureBrickSurface'], ['windField', 'ensureWindField'], ['clothBanners', 'ensureClothBanners'], ['ambientAir', 'ensureAmbientAir'],
-  ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['spanGlow', 'ensureSpanGlow'], ['roosterParticles', 'ensureRoosterParticles', 'particles'],
+  ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['spanGlow', 'ensureSpanGlow'], ['spanFog', 'ensureSpanFog'], ['roosterParticles', 'ensureRoosterParticles', 'particles'],
   ['shallowWaterWakes', 'ensureShallowWaterWakes'], ['debrisParticles', 'ensureDebrisParticles', 'particles'], ['gpuSmokeGrid', 'ensureGpuSmokeGrid'],
   ['gpuSdfSculpt', 'ensureGpuSdfSculpt'], ['skyLut', 'ensureSkyLut'], ['taaPass', 'ensureTaa', 'taa'], ['dynShadows', 'ensureDynShadows'],
   ['froxelFog', 'ensureFroxelFog'], ['volClouds', 'ensureVolClouds'], ['giPass', 'ensureGiPass', 'gi'], ['restirPass', 'ensureRestirPass', 'restir'],
@@ -446,7 +447,7 @@ test('a failure on a lost device switches no setting off', async () => {
 
 test('one-time passes latch or retry after a failure as before', async () => {
   const r = rig()
-  const latched = [['windField', 'ensureWindField'], ['clothBanners', 'ensureClothBanners'], ['ambientAir', 'ensureAmbientAir'], ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['spanGlow', 'ensureSpanGlow'], ['particles', 'ensureRoosterParticles'], ['groundTrails', 'ensureGroundTrails'], ['brickSurface', 'ensureBrickSurface']]
+  const latched = [['windField', 'ensureWindField'], ['clothBanners', 'ensureClothBanners'], ['ambientAir', 'ensureAmbientAir'], ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['spanGlow', 'ensureSpanGlow'], ['spanFog', 'ensureSpanFog'], ['particles', 'ensureRoosterParticles'], ['groundTrails', 'ensureGroundTrails'], ['brickSurface', 'ensureBrickSurface']]
   const retried = [['planet', 'ensurePlanet'], ['skyEggs', 'ensureSkyEggs'], ['shallowWaterWakes', 'ensureShallowWaterWakes'], ['gpuSmokeGrid', 'ensureGpuSmokeGrid'], ['gpuSdfSculpt', 'ensureGpuSdfSculpt'], ['gi', 'ensureGiPass'], ['restir', 'ensureRestirPass']]
   for (const [rows, builds] of [[latched, 1], [retried, 2]]) {
     for (const [kind, ensure] of rows) {
