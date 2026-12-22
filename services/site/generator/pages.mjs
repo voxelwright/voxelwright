@@ -161,7 +161,7 @@ export function shareMeta(page, site) {
   const image = site.origin + (picture ? page.path + encodeURIComponent(picture.name).replaceAll("%2F", "/") : sitePath(site.base, own ?? HOME_CARD));
   const title = page.kind === "home" ? site.title : page.title;
   const description = page.description || site.description;
-  const alt = picture ? picture.alt || title : `A voxel model of San Francisco seen from Ina Coolbrith Park, with “${own ? title : site.title}” on the park sign`;
+  const alt = picture ? picture.alt || title : `A voxel San Francisco at night, seen from Ina Coolbrith Park, with “${own ? title : site.title}” on the park sign`;
   const tags = [
     ["og:type", page.kind === "post" ? "article" : "website"],
     ["og:site_name", site.title],
