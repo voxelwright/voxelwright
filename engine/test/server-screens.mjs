@@ -28,6 +28,7 @@ import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { answerPings } from '../ping.mjs'
 import { plain } from '../player/serve.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
 
 const failures = []
@@ -277,7 +278,9 @@ async function toCard(built, phrase) {
 async function inGame(built, server, again, password) {
   const real = await chrome()
   stops.push(() => real.close())
-  const page = await (await real.newContext({ viewport: { width: 1344, height: 756 } })).newPage(), from = Date.now()
+  const page = await (await real.newContext({ viewport: { width: 1344, height: 756 } })).newPage()
+  await mirrorPage(page)
+  const from = Date.now()
   page.setDefaultTimeout(90_000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('dialog', (d) => { dialogs.push(d.message()); void d.dismiss() })
@@ -313,7 +316,9 @@ async function inGame(built, server, again, password) {
   if (!(await page.locator('button.esc-servers').isVisible())) await page.keyboard.press('Escape')
   await page.evaluate(() => document.querySelector('button.esc-servers').click())
   await page.waitForFunction(() => document.querySelector('#lobbies[open] .rows input:checked'))
-  check(await text(page, '#lobbies .rows .nm b') === 'Fern Hollow', 'the game: Settings has the servers')
+  await wait(1500)
+  const ms = parseInt(await text(page, '#lobbies .rows .ms'))
+  check(await text(page, '#lobbies .rows .nm b') === 'Fern Hollow' && ms <= 100, `the game: Settings has the servers, and one on this machine is ${ms} ms away while the city loads (100 at most)`)
   await wait(500); await pictured('game-servers')
   check(dialogs.length === 0 && errors.length === 0, `the game: nothing asks with the browser's dialog, and no page error (${[...dialogs, ...errors].slice(0, 3).join('; ') || 'none'})`)
   return next

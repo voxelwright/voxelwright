@@ -207,7 +207,7 @@ A server's phrase is also a link: `https://voxels.world/foggy-pelican-trolley` i
 
 The list shows every server the master lists, with its password, how many are in it and its round trip. Those one can join come first, then the fullest, then the nearest. A server on another release says `Updating` and can't be picked. The list is refreshed by hand and every 30 s while it is open. **Enter a phrase or link** takes a phrase, a link to this site, or a private server's code.
 
-The round trip is a STUN request the browser sends to the address in the lobby's `ping`, four servers at a time, and it gives up after 2 s ([latency.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/latency.ts)). It joins nothing. The server sees the visitor's address, as it would in a join.
+The round trip is a STUN request the browser sends to the address in the lobby's `ping`, four servers at a time, and it gives up after 2 s. One that answers is asked twice more and the shortest counts, since a page loading a city hears answers late ([latency.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/latency.ts)). It joins nothing. The server sees the visitor's address, as it would in a join.
 
 A join from the list reloads the page. The chosen server waits in a session-storage ticket for at most a minute, never in the address. The name is kept in this browser. The password is never kept: the server remembers whom it let in, so it is asked for once.
 

@@ -34,6 +34,20 @@ export async function latency(ping: unknown, signal?: AbortSignal): Promise<numb
   try { return signal?.aborted ? null : await asked(urls, signal) } finally { running--; waiting.shift()?.() }
 }
 
+/**
+ * The same, told as it is learnt. A page that is busy (a city loading) hears an answer late and never early, so a
+ * server that answers is asked twice more, and the shortest is how far it is.
+ */
+export async function nearest(ping: unknown, say: (ms: number | null) => void, signal?: AbortSignal): Promise<void> {
+  let best = Infinity
+  for (let i = 0; i < 3; i++) {
+    const ms = await latency(ping, signal)
+    if (signal?.aborted) return
+    if (ms === null) { if (!i) say(null); return }
+    if (ms < best) say(best = ms)
+  }
+}
+
 async function asked(urls: string, signal?: AbortSignal): Promise<number | null> {
   let pc: RTCPeerConnection
   try { pc = new RTCPeerConnection({ iceServers: [{ urls }] }) } catch { return null }

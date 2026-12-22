@@ -26,7 +26,7 @@ import { asked, enter, notice, Refused, type Door, type Why } from './door.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { awayFrom, dropTicket, forget, isCode, isPhrase, joinOf, keepName, keptName, knows, leaveTicket, linkText, linkTo, remember } from './join-link.ts'
-import { latency } from './latency.ts'
+import { nearest } from './latency.ts'
 import { key, legend, line, LOBBIES_CSS, plain } from './lobbies-parts.ts'
 import { LOCAL } from './local.ts'
 import { shareGame } from './pwa-play.ts'
@@ -323,13 +323,15 @@ function list(p: Panel, s: () => Seam) {
   /** How far each is: a few at once, filled in as they come, and the rows put in order again once if nobody has touched them. */
   const measure = async (again: boolean) => {
     const signal = asking?.signal
-    await Promise.all(rows.filter((r) => r.ping && !behind(r) && (again || !far_.has(r.id))).slice(0, 60).map(async (r) => {
-      const ms = await latency(r.ping, signal)
-      if (signal?.aborted) return
-      far_.set(r.id, ms)
-      const at = box.querySelector(`label[data-id="${r.id}"] .ms`)
-      if (at) at.textContent = far(ms)
-    }))
+    await Promise.all(rows.filter((r) => r.ping && !behind(r) && (again || !far_.has(r.id))).slice(0, 60).map((r) => new Promise<void>((heard_) => {
+      // (The rows wait for one answer of each, and not for the better ones after it.)
+      void nearest(r.ping, (ms) => {
+        far_.set(r.id, ms)
+        const at = box.querySelector(`label[data-id="${r.id}"] .ms`)
+        if (at) at.textContent = far(ms)
+        heard_()
+      }, signal).then(heard_)
+    })))
     if (!touched && !signal?.aborted && p.view === 'list') { picked = null; draw() }
   }
   const load = async (byHand: boolean) => {
@@ -426,7 +428,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
   let row: Row | null = null, ms: number | null | undefined, measured = false, name = plain(o.name || keptName(), 24), press: (() => void) | null = null
 
   /** How far it is, asked once and filled in. */
-  const measure = (r: Row) => { if (r.ping && !measured) { measured = true; void latency(r.ping, stop.signal).then((v) => { ms = v; if (p.view === 'card' && row?.pin === pin) $('.readout .ms').textContent = far(v) }) } }
+  const measure = (r: Row) => { if (r.ping && !measured) { measured = true; void nearest(r.ping, (v) => { ms = v; if (p.view === 'card' && row?.pin === pin) $('.readout .ms').textContent = far(v) }, stop.signal) } }
   /** The card as it stands. `ask`: its fields are open to type in. `main`: what its main key says, or nothing where it has none to press. */
   const card = (v: { ask?: boolean; locked?: boolean; main?: string | null; line?: string; quiet?: boolean; wrong?: string }) => {
     $('.to').textContent = row?.name || plain(o.label, 48) || (isPhrase(o.lobby) ? o.lobby : 'Server')
