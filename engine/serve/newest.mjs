@@ -59,13 +59,13 @@ const float = new Float32Array(1), bits = new Uint32Array(float.buffer)
 /** How hard a car rubs: how fast it slides times how much speed that takes. */
 const rub = (w, k) => { bits[0] = w[k + 4]; const slid = float[0]; bits[0] = w[k + 5]; return slid * float[0] }
 
-/** A STATE frame of some records' words. */
-function stated(counts, parts) {
+/** A STATE frame of some records' words, as of `time`. */
+function stated(time, counts, parts) {
   const all = new Uint32Array(parts.reduce((n, p) => n + p.length, COUNTS))
   all.set(counts)
   let at = COUNTS
   for (const p of parts) { all.set(p, at); at += p.length }
-  return frame(STATE, 0, Buffer.from(all.buffer))
+  return frame(STATE, time, Buffer.from(all.buffer))
 }
 const said = (f) => { try { return JSON.parse(f.subarray(HEAD).toString('utf8')).by } catch { return undefined } }
 
@@ -76,6 +76,8 @@ export class Newest {
   wheels = new Rows(WHEELS, 14)
   scrapes = new Rows(SCRAPE, 7)
   counts = null
+  /** When the newest of the bodies' places held is of: the number in its frame's head (world-host.mjs). */
+  time = 0
   fire = null
   flow = null
   people = new Map()
@@ -111,11 +113,12 @@ export class Newest {
       i = end
     }
     this.counts = w.slice(0, COUNTS)
+    this.time = f.readUInt32LE(4)
     // (`released`, the last of the counts, answers one thing asked for: said once, with what goes now.)
     const released = this.counts[3]
     this.counts[3] = 0
     if (!released && !once.length) return null
-    return stated([...this.counts.subarray(0, 3), released], once)
+    return stated(this.time, [...this.counts.subarray(0, 3), released], once)
   }
 
   /**
@@ -149,74 +152,83 @@ export class Newest {
     if (this.fire) parts.push(this.fire)
     if (this.flow) parts.push(this.flow)
     for (const rows of [this.moves, this.live, this.wheels, this.scrapes]) if (rows.n) { const n = rows.n * rows.stride; parts.push(Uint32Array.of(rows.tag, n), rows.words.subarray(0, n)) }
-    all.unshift(stated(this.counts, parts))
+    all.unshift(stated(this.time, this.counts, parts))
     this.counts = this.fire = this.flow = null
     this.moves.clear(); this.live.clear(); this.wheels.clear(); this.scrapes.clear()
     return all
   }
 }
 
-/** The least a reader's line may owe before places are held back, bytes, and how long it may take to send it, ms. */
-const FLOOR = 8 << 10, OWED = 150
-/** How long a line is watched for one measure of its speed, and over how long what is asked of it is averaged, ms. */
-const WATCH = 500, ASKED = 4000
-/** What share of the speed it was found to have is asked of a line that fell behind. */
-const EASE = 0.85
-/** A line that pays nothing for so long, ms, has stopped: when it goes on, it is taken for what it was before. */
-const STOPPED = 2000
-/** How long that is kept to, ms: twice as long each time it falls behind again, to a most. Then how much more it is tried with, a second. */
-const KEPT = 30_000, KEPT_MOST = 480_000, TRIED = 0.04
+/** How much longer than the quickest a page's word that bytes have come may take before places are held back, ms. */
+const LATE = 150
+/** The quickest is looked at again after this long, ms: if nothing since came within LONGER of it, the line is let run empty once and measured anew. */
+const LATELY = 5000, LONGER = 40
+/** What is sent within this long of itself is one stretch, ms; and the most stretches kept: past it the last one grows. */
+const STRETCH = 10, STRETCHES = 256
 /**
- * How much a line owes, and how fast it pays. The transport takes `room` bytes that nobody can see (SCTP's own buffer:
- * `bufferedAmount` says 0 with all of it unsent), and what is over that is `buffered`. So a line is known to be behind
- * only once its room is full, and what it has paid is known then alone: its speed (`rate`, bytes a ms) is what it paid
- * since the last such moment. Between, what it owes is worked out from that. A line never seen full is never held back.
+ * How far behind a page's line is, by what the page says it has got (`got`: all the bytes of its `down` so far). The
+ * transport cannot say: it takes 256 KB that nobody sees unsent. Kept here is when each stretch of bytes went, and so
+ * how old the oldest is that the page has not got: over the quickest that any was confirmed, and LATE more, the line is
+ * behind. The next word that it has caught up makes it a good line again: no speed is guessed and nothing remembered.
+ *
+ * On a line that is always full the quickest there is would creep up with what stands in it. So where nothing for a
+ * while came near it, the line is let run empty, and the next word is the measure: of a full line, or of a longer way.
  */
-export class Drain {
-  rate = Infinity
-  owes = 0
-  constructor(room) { this.room = room; this.total = 0; this.asked = 0; this.at = 0; this.since = 0; this.full = false; this.mark = null; this.before = null; this.kept = KEPT; this.until = 0 }
-  sent(bytes) { this.total += bytes; this.owes += bytes; this.asked += bytes / ASKED }
-  look(now, buffered) {
-    const took = Math.max(0, now - this.at)
-    this.at = now
-    this.since ||= now
-    this.asked *= Math.exp(-took / ASKED)
-    if (buffered > 0) {
-      const paid = this.total - this.room - buffered, { mark } = this
-      const speed = mark && now - mark.at >= WATCH && paid > mark.paid ? EASE * (paid - mark.paid) / (now - mark.at) : null
-      // Newly full: it is slower than what was asked of it. By no more than half at a time: it may have been asked for little since.
-      if (!this.full) {
-        this.before = { rate: this.rate, stopped: false }
-        // (Averaged over less, on a line this young.)
-        const was = Math.min(this.rate, EASE * this.asked / (1 - Math.exp(-Math.max(WATCH, now - this.since) / ASKED)))
-        this.rate = speed === null ? was : Math.max(was / 2, Math.min(was, speed))
-        this.kept = Math.min(KEPT_MOST, this.kept * 2)
-      } else if (speed !== null) this.rate = Math.max(this.rate / 2, speed)
-      if (this.full && paid === mark.paid && now - mark.at >= STOPPED) this.before.stopped = true
-      if (!this.full || speed !== null) this.mark = { at: now, paid }
-      this.full = true
-      this.until = now + this.kept
-      this.owes = this.room + buffered
-      return
-    }
-    if (this.full && this.before.stopped) this.rate = this.before.rate
-    this.full = false
-    if (this.rate !== Infinity) {
-      this.owes = Math.max(0, Math.min(this.owes, this.room) - this.rate * took)
-      if (now > this.until) this.rate *= 1 + TRIED * took / 1000
-      // It was tried with four times what it is asked for, and kept up: it is not a slow line any more.
-      if (this.rate > 4 * this.asked && this.owes === 0 && now > this.until) this.rate = Infinity
-    } else this.owes = 0
+export class Line {
+  total = 0
+  got = 0
+  /** Whether this page says what it has got: one from before it did never does, and all there is to go by is what the transport says waits. */
+  says = false
+  quick = Infinity
+  lately = Infinity
+  since = 0
+  /** Places wait until this many bytes are got: the line runs empty of what was sent before, whatever is said once meanwhile. */
+  empties = 0
+  anew = false
+  /** Stretches not all got yet, oldest first: the count of bytes each ends at, and when its first went. */
+  stretches = []
+  sent(bytes, now) {
+    this.total += bytes
+    const last = this.stretches.at(-1)
+    if (last && (now - last.at < STRETCH || this.stretches.length >= STRETCHES)) last.to = this.total
+    else this.stretches.push({ to: this.total, at: now })
   }
-  get most() { return Math.max(FLOOR, this.rate * OWED) }
-  get behind() { return this.owes > this.most }
-  /** How long until it is not, ms. */
-  get wait() { return this.behind ? (this.owes - this.most) / this.rate : 0 }
+  /** The page's word. One that cannot be (fewer than before, more than were sent) is nothing. */
+  heard(got, now) {
+    if (!(got > this.got && got <= this.total)) return
+    this.says = true
+    this.got = got
+    let at = now
+    while (this.stretches.length) {
+      at = this.stretches[0].at
+      if (this.stretches[0].to > got) break
+      this.stretches.shift()
+    }
+    const took = now - at
+    this.quick = this.anew ? took : Math.min(this.quick, took)
+    this.anew = false
+    this.lately = Math.min(this.lately, took)
+    if (this.empties && got >= this.empties) { this.empties = 0; this.anew = true }
+    this.since ||= now
+    if (now - this.since < LATELY) return
+    if (this.lately > this.quick + LONGER && this.stretches.length) this.empties = this.total
+    this.lately = Infinity
+    this.since = now
+  }
+  /** Whether places wait. `buffered`: what the transport says waits. */
+  behind(now, buffered) {
+    if (!this.says) return buffered > 0
+    return this.stretches.length > 0 && (this.empties > 0 || now - this.stretches[0].at > this.quick + LATE)
+  }
 }
 
-/** What an HTTP reader may have waiting here before places are held for it, and how much may gather for one that hardly reads, over what it was given to begin with. */
-const ROOM = 128 << 10, GATHER = 8 << 20
+/**
+ * What an HTTP reader may have waiting here before places are held for it, and how much may gather for one that hardly
+ * reads, over what it was given to begin with. One ask of the 8 MB it may be is told twice, as it was asked and as what
+ * became of it, in one go and before any reader can have read a byte: this is several of those. (Each frame that waits
+ * is the same bytes for every reader, so ten that read nothing hold no more than one.)
+ */
+const ROOM = 128 << 10, GATHER = 64 << 20
 /** One reader of a world's stream over HTTP: a page of this server's own, or the door. */
 export class Reader {
   newest = new Newest()

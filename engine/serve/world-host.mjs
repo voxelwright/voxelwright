@@ -135,7 +135,7 @@ function open(of) {
   const living = new Map()
   /** Who reads the stream (newest.mjs `Reader`): told in order all that is said once, and of where things are the newest. */
   const readers = new Set()
-  const show = (kind, payload) => { const f = frame(kind, 0, payload); for (const r of readers) r.show(kind, f); return f }
+  const show = (kind, payload, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
   const tell = (kind, payload) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
   const json = (v) => Buffer.from(JSON.stringify(v))
   /** Where each person was last told to be, and when. */
@@ -220,7 +220,8 @@ function open(of) {
     if (!m.counts) return
     moving = m.counts[0] + m.counts[1] + m.counts[2] > 0
     if (m.log.length) keep(LOG, words(m.counts, m.log))
-    show(STATE, words(m.counts, m.state))
+    // Its number is when the world's step was that it is of: the server's clock in ms, the low 32 bits, and never 0.
+    show(STATE, words(m.counts, m.state), m.t >>> 0 || 1)
   })
   let closing = false
   const settleWaiting = (why = 'the world has stopped') => {
