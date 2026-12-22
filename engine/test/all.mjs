@@ -469,6 +469,7 @@ let checks = [
   ['door-address', 'node', ['test/door-address.mjs'], false],
   ['ping', 'node', ['test/ping.mjs'], false],
   ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
+  ['newest-pose', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/newest-pose.mjs'], false],
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
   ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],

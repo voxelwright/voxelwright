@@ -114,6 +114,8 @@ export type Stage = 'finding' | 'calling' | 'opening' | 'hello'
 const OPEN_WAIT = 20_000, HELLO_WAIT = 10_000, REPLY_WAIT = 30_000, SILENT = 8_000
 /** Pings whose answers are waited for: older ones are given up on. */
 const PINGS_OUT = 8
+/** The least time between two words of how much of the world's stream has come, ms. */
+const GOT_EVERY = 100
 
 /** Whether what the door said (door.mjs, server.mjs) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
 export const comesBack = (said: string): boolean => /^(the server is stopping|it is starting again|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/.test(said)
@@ -307,7 +309,7 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
   const end = (why: string, back = false) => {
     if (gone) return
     gone = true
-    clearInterval(beat)
+    clearInterval(beat); clearTimeout(later)
     for (const [, w] of waiting) { clearTimeout(w.timer); w.no(new TypeError(why)) }
     waiting.clear()
     for (const [, c] of streams) { try { c.error(new TypeError(why)) } catch { /* closed */ } }
@@ -397,9 +399,19 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     waiting.delete(k); clearTimeout(w.timer); current = null
     w.done(new Response(w.head!.s === 204 || w.head!.s === 304 ? null : new Blob(w.parts), { status: w.head!.s, headers: { 'Content-Type': w.head!.t } }))
   }
+  // How much of the world's stream has come, said to a door that asks (`got` in its welcome): by that it knows how far
+  // behind this page's line is. Said as something comes, so that a page in the background, whose timers are slow, says it too.
+  const asks = w.got === true
+  let bytes = 0, told = 0, later: ReturnType<typeof setTimeout> | undefined
+  const got = () => { clearTimeout(later); later = undefined; if (gone) return; told = performance.now(); send(ch.ctl, { got: bytes }) }
   ch.down.addEventListener('message', (e) => {
     heard = performance.now()
     const b = e.data as ArrayBuffer
+    if (asks) {
+      bytes += b.byteLength
+      if (heard - told >= GOT_EVERY) got()
+      else later ??= setTimeout(got, GOT_EVERY - (heard - told))
+    }
     if (!(b instanceof ArrayBuffer) || b.byteLength < 4) return
     const k = new DataView(b).getUint32(0, true), c = streams.get(k)
     if (c) { try { c.enqueue(new Uint8Array(b, 4)) } catch { /* closed */ } return }

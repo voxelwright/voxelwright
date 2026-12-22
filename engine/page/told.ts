@@ -96,7 +96,9 @@ export interface Struck { a: number; b: number; at: [number, number, number]; sp
 
 /** What `STRUCK` was before `took` and `way` (#2017). */
 const STRUCK_SHORT = 10
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20, WHEELS = 21, SCRAPE = 22
+const EDIT = 1, DUST = 4, BURST = 9, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20
+/** The records a server parts and joins for a reader that is behind (serve/newest.mjs). */
+export const BORN = 2, GONE = 3, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, STRUCK = 10, LIVE = 11, WHEELS = 21, SCRAPE = 22
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
