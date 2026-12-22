@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { boxGap, coordinateCablePhases } from '../open-world/street/index.ts'
+import { RAIL_HALF_BASE, boxGap, coordinateCablePhases, railPose, withoutSpurs } from '../open-world/street/index.ts'
 
 const SPEED = 42, STEP = 0.25, CYCLE = 60, EVERY = CYCLE * 2
 const HALF_L = 41.5, HALF_W = 12 // actual cable-car model: 8.3 m x 2.4 m (fleet.mjs)
@@ -22,16 +22,7 @@ function makeLine(pts, seed) {
   return { p, cum, len: cum[n - 1], seed }
 }
 
-function alongLine(l, s) {
-  const { p, cum } = l, n = cum.length
-  if (s <= 0) { const dx = p[2] - p[0], dz = p[3] - p[1], len = Math.hypot(dx, dz) || 1; return { x: p[0], z: p[1], tx: dx / len, tz: dz / len } }
-  if (s >= cum[n - 1]) { const dx = p[2 * n - 2] - p[2 * n - 4], dz = p[2 * n - 1] - p[2 * n - 3], len = Math.hypot(dx, dz) || 1; return { x: p[2 * n - 2], z: p[2 * n - 1], tx: dx / len, tz: dz / len } }
-  let lo = 0, hi = n - 1
-  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m }
-  const f = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo])
-  const dx = p[2 * hi] - p[2 * lo], dz = p[2 * hi + 1] - p[2 * lo + 1], len = Math.hypot(dx, dz) || 1
-  return { x: p[2 * lo] + dx * f, z: p[2 * lo + 1] + dz * f, tx: dx / len, tz: dz / len }
-}
+const alongLine = (l, s) => { const at = {}; railPose(l.p, l.cum, s, RAIL_HALF_BASE.cable, at); return at }
 
 /** Deterministic timetable with periodic 60 s red lights along the line. */
 function makeTimetable(lights) {
@@ -128,7 +119,7 @@ if (existsSync(relRoot)) {
     for (const r of transit.routes) {
       if (r.kind !== 'cable') continue
       for (const flat of r.lines) {
-        const l = makeLine(flat, (flat[0] | 0) ^ ((flat[1] | 0) * 31))
+        const l = makeLine(withoutSpurs(flat), (flat[0] | 0) ^ ((flat[1] | 0) * 31))
         if (l.len >= 3000) sfLines.push(l)
       }
     }

@@ -44,6 +44,7 @@ import {
   slotKey,
   streetSquaresToEvict,
   streetSquaresToLoad,
+  withoutSpurs,
 } from './geometry.ts'
 
 export type LifeSquare = {
@@ -724,7 +725,7 @@ export function createWorldGraph(
           let offset = 0
           for (const flat of route.lines) {
             if (flat.length < 4) continue
-            const l = lifeLine(flat, 0)
+            const l = lifeLine(withoutSpurs(flat) as number[], 0)
             if (l.len >= 3000) {
               if (route.kind === 'cable') lines.push({ ...l, seed: mix(Math.round(flat[0]), Math.round(flat[1])), lights: [] })
               else tramLines.push({ ...l, seed, route: routeId, offset, lights: [], admitted: new Set() })

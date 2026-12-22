@@ -509,6 +509,7 @@ let checks = [
   ['witness-dispatch', 'node', ['test/witness-dispatch.mjs'], false],
   ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
   ['cable-overlap', 'node', ['../kits/test/cable-overlap.mjs'], false],
+  ['rail-corners', 'node', ['../kits/test/rail-corners.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
   ['boards-gate', 'node', ['test/boards-gate.mjs'], false],
   ['public-launch', 'node', ['../games/voxels-world/test/public-launch.mjs'], false, here, { noCore: true }],

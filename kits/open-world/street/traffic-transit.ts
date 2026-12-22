@@ -21,7 +21,7 @@ import {
   type TramLine,
 } from './types.ts'
 import { VF_HAS_GROUND, VF_PASS_HEARD } from './vehicles.ts'
-import { along, coordinateCablePhases, stepDeepensOverlap } from './geometry.ts'
+import { RAIL_HALF_BASE, along, coordinateCablePhases, railPose, stepDeepensOverlap } from './geometry.ts'
 import {
   CABLE_BRAKE, CABLE_GATHER, RAIL_AHEAD, RAIL_STEP, STEP, TRAM_APART, TRAM_EVERY, TRAM_SPEED,
   type TrafficShared,
@@ -237,13 +237,13 @@ export function createTrafficTransit(tc: TrafficShared) {
         if (st) {
           seenKeys.add(key)
           const stepS = dt > 0 ? Math.min(schedS, st.s + Math.max(schedV, CABLE_SPEED) * dt) : Math.min(schedS, st.s)
-          along(l.p, l.cum, st.s, tc.Q)
-          along(l.p, l.cum, stepS, tc.P)
+          railPose(l.p, l.cum, st.s, RAIL_HALF_BASE.cable, tc.Q)
+          railPose(l.p, l.cum, stepS, RAIL_HALF_BASE.cable, tc.P)
           const prevBox = { x: tc.Q.x, z: tc.Q.z, heading: Math.atan2(tc.Q.tz, tc.Q.tx), halfL, halfW }
           const nextBox = { x: tc.P.x, z: tc.P.z, heading: Math.atan2(tc.P.tz, tc.P.tx), halfL, halfW }
           let blocked = false
           const probeS = Math.min(l.len, stepS + 14)
-          along(l.p, l.cum, probeS, tc.Q)
+          railPose(l.p, l.cum, probeS, RAIL_HALF_BASE.cable, tc.Q)
           const cnt = tc.liveVehicleGrid.queryRadius(tc.P.x, tc.P.z, 190, tc.lvIdxScratch)
           for (let j = 0; j < cnt; j++) {
             const ob = railObs[tc.lvIdxScratch[j]]
@@ -260,14 +260,14 @@ export function createTrafficTransit(tc: TrafficShared) {
           else { s = stepS; v = dt > 0 ? Math.min(CABLE_SPEED, (s - st.s) / dt) : schedV }
           st.s = s; st.v = v
         } else {
-          along(l.p, l.cum, schedS, tc.P)
+          railPose(l.p, l.cum, schedS, RAIL_HALF_BASE.cable, tc.P)
           if (Math.hypot(tc.P.x - view.eye[0], tc.P.z - view.eye[2]) > TRAFFIC_DRAWN || !hasLoadedGround(tc.P.x, tc.P.z)) return
           if (cableBlockedAt(tc.P.x, tc.P.z, tc.P.tx, tc.P.tz, 6)) return
           st = { s: schedS, v: schedV }
           tc.cableLive.set(key, st)
           seenKeys.add(key)
         }
-        along(l.p, l.cum, s, tc.P)
+        railPose(l.p, l.cum, s, RAIL_HALF_BASE.cable, tc.P)
         if (Math.hypot(tc.P.x - view.eye[0], tc.P.z - view.eye[2]) > TRAFFIC_DRAWN) return
         for (let k = 0; k < n; k++) {
           const prev = tc.cables[k]
@@ -303,11 +303,13 @@ export function createTrafficTransit(tc: TrafficShared) {
     tc.trams.length = 0
     for (const l of tramLines) l.admitted.clear()
   }
+  /** A streetcar's wheel sets, or a cable car's where the release has no streetcar to run. */
+  const halfBase = (m: { kind: string }) => m.kind === 'cable' ? RAIL_HALF_BASE.cable : RAIL_HALF_BASE.tram
   const railAhead = (c: Car) => {
-    const l = c.track!
+    const l = c.track!, half = halfBase(c.model)
     let n = 0
     for (let d = 0; d <= RAIL_AHEAD && c.s! + d <= l.len; d += RAIL_STEP, n++) {
-      along(l.p, l.cum, c.s! + d, tc.Q)
+      railPose(l.p, l.cum, c.s! + d, half, tc.Q)
       ;(tc.rail[n] ??= { x: 0, z: 0, tx: 1, tz: 0 })
       tc.rail[n].x = tc.Q.x; tc.rail[n].z = tc.Q.z; tc.rail[n].tx = tc.Q.tx; tc.rail[n].tz = tc.Q.tz
     }
@@ -339,7 +341,7 @@ export function createTrafficTransit(tc: TrafficShared) {
       }
       for (let trip = newest; trip >= oldest; trip--) {
         const s = (phase - trip) * TRAM_APART
-        along(l.p, l.cum, s, tc.P)
+        railPose(l.p, l.cum, s, halfBase(m), tc.P)
         if (Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2]) > TRAFFIC_DRIVEN) { l.admitted.delete(trip); continue }
         if (l.admitted.has(trip) || !hasLoadedGround(tc.P.x, tc.P.z) || (!any && !tc.unseen(tc.P.x, tc.P.z, view))) continue
         if (tc.trams.some((c) => c.track.route === l.route &&
@@ -416,7 +418,7 @@ export function createTrafficTransit(tc: TrafficShared) {
       if (gap < 5) c.v = Math.min(c.v, Math.max(0, gap) * 2)
       const prevS = c.s!, prevX = c.x, prevZ = c.z, prevHeading = c.heading
       c.s! += c.v * dt
-      along(l.p, l.cum, c.s!, tc.P)
+      railPose(l.p, l.cum, c.s!, halfBase(c.model), tc.P)
       const nextHeading = Math.atan2(tc.P.tz, tc.P.tx)
       if (c.v > 0.1) {
         const pBox = { x: prevX, z: prevZ, heading: prevHeading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
