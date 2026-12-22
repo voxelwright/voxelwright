@@ -97,7 +97,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 **Its phrase.** The master gives the server three words that find it. They stay the same while the server keeps its `world.log.door.json` and the master keeps its `--phrase-key-file`.
 
-**Changing its version.** Put the new version in place, then send the running server a signal, and whatever starts it again (systemd's `Restart=always`) starts the new one. `SIGHUP` ends it once nobody is playing. `SIGUSR2` tells the players and ends it after `--leave-wait` seconds, or as soon as they have left.
+**Changing its version.** Put the new version in place, then send the running server a signal, and whatever starts it again (systemd's `Restart=always`) starts the new one. `SIGHUP` ends it once nobody is playing. `SIGUSR2` tells the players and ends it after `--leave-wait` seconds, or as soon as they have left. However it is told to stop, it puts what the world holds into its files first.
 
 ### Every flag
 

@@ -133,7 +133,7 @@ fi
 
 # ── The public address, last: only a server that is up and locked is shown ──
 # That Caddy may serve other things, so it is touched only when the address changed, and checked first.
-adapted() { XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy adapt --config "$1" --adapter caddyfile 2>> "$kept/caddy"; }
+adapted() { XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy adapt --config "$1" --adapter caddyfile 2>> "$kept/caddy.said"; }
 front() { "$opt/ops/node" "$here/front.mjs" "$1"; }
 # Which of these addresses gives any answer at all: <http or https> <host> <port>, one a line.
 answering() { local scheme host port code; while read -r scheme host port; do code=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:$port:$PLAY_ADDRESS" "$scheme://$host:$port/" < /dev/null || true); if [[ $code != 000 ]]; then echo "$scheme $host $port"; fi; done; }
@@ -141,7 +141,7 @@ route=$etc/front.caddy
 sed "s/__MASTER_HOST__/$PLAY_MASTER_HOST/g; s/__OLD_HOST__/$PLAY_HOST/g; s/__ADDRESS__/$PLAY_ADDRESS/g; s/__PHRASE__/$phrase/g" "$here/front.caddy" > "$kept/route"
 if [[ -z $PLAY_HOST ]]; then sed -i '/^#__OLD_HOST_BEGIN__/,/^#__OLD_HOST_END__/d' "$kept/route"; else sed -i '/^#__OLD_HOST_/d' "$kept/route"; fi
 grep -vxF "import $route" "$PLAY_FRONT" > "$alone" || true
-adapted "$alone" > "$kept/others" || { tail -n 20 "$kept/caddy" >&2; echo "$PLAY_FRONT is not a Caddyfile that Caddy reads" >&2; exit 1; }
+adapted "$alone" > "$kept/others" || { tail -n 20 "$kept/caddy.said" >&2; echo "$PLAY_FRONT is not a Caddyfile that Caddy reads" >&2; exit 1; }
 rm -f "${alone:?}"
 # Beside a site that listens on every address, one bound to a single address does not open: then ours listens as it does.
 if front wild < "$kept/others"; then sed -i '/^\tbind /d' "$kept/route"; fi
@@ -150,8 +150,8 @@ if ! cmp -s "$kept/route" "$route" || ! grep -qxF "import $route" "$PLAY_FRONT";
   front_changed=1
   install -m 0644 "$kept/route" "$route"
   grep -qxF "import $route" "$PLAY_FRONT" || printf '\nimport %s\n' "$route" >> "$PLAY_FRONT"
-  if ! XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy validate --config "$PLAY_FRONT" --adapter caddyfile &> "$kept/caddy" || ! systemctl reload-or-restart "$PLAY_FRONT_SERVICE"; then
-    tail -n 20 "$kept/caddy" >&2; echo "$PLAY_FRONT_SERVICE refused the new address" >&2; exit 1
+  if ! XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy validate --config "$PLAY_FRONT" --adapter caddyfile &> "$kept/caddy.said" || ! systemctl reload-or-restart "$PLAY_FRONT_SERVICE"; then
+    tail -n 20 "$kept/caddy.said" >&2; echo "$PLAY_FRONT_SERVICE refused the new address" >&2; exit 1
   fi
   for i in $(seq 10); do
     sleep 2
@@ -160,10 +160,15 @@ if ! cmp -s "$kept/route" "$route" || ! grep -qxF "import $route" "$PLAY_FRONT";
     if ((i == 10)); then echo "with the new address, $PLAY_FRONT_SERVICE no longer answers for: $(comm -23 "$kept/before" "$kept/after" | cut -d' ' -f2 | tr '\n' ' ')" >&2; exit 1; fi
   done
 fi
-# What a stranger gets there. (The certificate is asked for now, the first time, and needs the name to lead here.)
+# What a stranger gets there: the list, and nothing of the rest. (The certificate is asked for now, the first time, and
+# needs the name to lead here. Until it comes there is no answer at all, 000.)
 asked() { curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$PLAY_MASTER_HOST:443:$PLAY_ADDRESS" "https://$PLAY_MASTER_HOST$1" || true; }
 for _ in $(seq 45); do list=$(asked /lobbies); [[ $list == 200 ]] && break; sleep 2; done
-for path in /host /bans /; do code=$(asked "$path"); if [[ $list == 200 && $code != 404 ]]; then echo "https://$PLAY_MASTER_HOST$path answers $code to a stranger" >&2; exit 1; fi; done
+if [[ $list != 000 ]]; then
+  for want in "/lobbies 200" "/host 404" "/bans 404" "/ 404"; do
+    code=$(asked "${want% *}"); [[ $code == "${want#* }" ]] || { echo "https://$PLAY_MASTER_HOST${want% *} answers a stranger $code, not ${want#* }" >&2; exit 1; }
+  done
+fi
 
 # Players' WebRTC and pings arrive on these UDP ports. Only where ufw is what guards the machine: nothing is turned on here.
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
@@ -175,4 +180,4 @@ as rm -rf "${servers:?}/${version:?}.old"
 rm -f /var/lib/voxelwright-update/state.json
 systemctl start voxelwright-update.timer
 echo "up: https://voxels.world/$phrase, found through https://$PLAY_MASTER_HOST ($version)"
-[[ $list == 200 ]] || echo "but https://$PLAY_MASTER_HOST does not answer yet. Does the name lead to $PLAY_ADDRESS? Caddy goes on asking for its certificate." >&2
+[[ $list != 000 ]] || echo "but https://$PLAY_MASTER_HOST does not answer yet. Does the name lead to $PLAY_ADDRESS? Caddy goes on asking for its certificate." >&2

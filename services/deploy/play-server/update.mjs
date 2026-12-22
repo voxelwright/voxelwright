@@ -66,7 +66,7 @@ export function plan({ site, installed, running, behind = 0, bad = null }) {
   // (Only where a start would change something: another version, or this one on the site's city.)
   if (shut) return another || running.release !== site.release ? { do: 'soon', why: shut } : { do: 'wait', why: `${shut}, and there is no server of ${site.commit}` }
   if (another) return { do: 'when empty', why: `${installed.commit} is in place` }
-  return { do: 'nothing', why: 'up to date' }
+  return { do: 'nothing', why: installed.commit === site.commit ? 'up to date' : `pages of ${site.commit} can join it, and its own server is not in place` }
 }
 
 // ── The machine ──────────────────────────────────────────────────────────

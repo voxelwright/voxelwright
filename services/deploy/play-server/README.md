@@ -4,11 +4,12 @@ One San Francisco that the owner and friends share, always on, behind a password
 
 | Piece | What it does |
 | --- | --- |
-| `voxelwright-play.service` | The [dedicated server](../../../guide/hosting.md). Stands on the city release voxels.world has now, and keeps its world in `/var/lib/voxelwright-play`. |
+| `voxelwright-play.service`, `run.mjs` | The [dedicated server](../../../guide/hosting.md). Stands on the city release voxels.world has now, and keeps its world in `/var/lib/voxelwright-play`. `run.mjs` starts the version in place, passes on what the updater asks of it, and ends one that stops answering. |
 | `voxelwright-master.service` | The master. Pages reach it on `127.0.0.1:8790` through Caddy. Servers say hello on `127.0.0.1:8791`, which only this machine reaches. |
 | `front.caddy` | The master's public address and its certificate. The Caddy that already holds the VPS's ports 80 and 443 imports it. |
 | `voxelwright-update.timer`, `update.mjs` | Keeps the game server on the version voxels.world is on. |
-| `bundle.mjs`, `install.sh` | Put it on the VPS the first time, and after a change to the master, the units or this folder. |
+| `voxelwright-walls.service`, `walls.nft` | Which programs of the VPS may talk to which: an nftables table of its own. |
+| `bundle.mjs`, `install.sh` | Put it on the VPS the first time, and after a change to the master or this folder. |
 
 ## Who can reach what
 
@@ -18,17 +19,19 @@ One San Francisco that the owner and friends share, always on, behind a password
 - **Caddy passes on** the list, one server's record, `/ice` and a join. Everything else is a 404, and the caller's address is written by Caddy, so the master's limits can't be dodged.
 - **The answer to a join** names the VPS's public address only (`--ice-address`), not its private ones. Players connect to it directly over UDP, without STUN or a relay. A network that blocks UDP altogether can't join.
 - **What a flood can take** is set in the units: half a core and 128 MB for the master, two cores and 3 GB for the world.
+- **The game server reaches the internet and the master, and nothing else.** Strangers' packets reach it and the VPS does other things, so the walls keep it from every other program there and from the private networks the VPS is on. They also keep every program but Caddy from naming callers to the master, and every program but the game server from registering with it.
+- **Nothing that is downloaded runs as root.** The game server and the updater each have a user of their own. The updater's may write `/opt/voxelwright-play/servers` and nothing else, and can start or stop nothing: it leaves a note there, and `run.mjs` reads it. `run.mjs`, `update.mjs` and the Node they run on change only with `install.sh`.
 
 ## How it stays on voxels.world's version
 
 A page joins only a server on its own city release that speaks its protocol. Production deploys several times a day, so the server follows it, and nobody needs a key to the VPS for that:
 
-1. A production deploy (`.github/workflows/deploy.yml`) packs the server of its commit and puts it on that commit's GitHub Release, with a small file that names it and its SHA-256.
+1. A production deploy (`.github/workflows/deploy.yml`) packs the server of its commit and adds it to the GitHub Release tagged `servers`, with a small file that gives its SHA-256. The last twelve stay there, so the site can go back to an earlier build and the server goes back with it.
 2. Every minute the VPS reads `https://voxels.world/build.json`. When the commit there is new, it downloads that server, checks it, and puts it beside the running one.
 3. If pages of the live site can no longer join the running server, it tells its players and starts again within five minutes, or at once when it is empty. Otherwise it waits until nobody is playing.
-4. A version that does not come up in four minutes is taken back and not tried again.
+4. A version has six looks, about six minutes, to show three in a row at which it answers and the master lists it. If it does not, the last good one is put back, and the failed one is tried again an hour later, then two, then four. While the site or the master does not answer, nothing is counted.
 
-If a deploy puts no server on its release within 20 minutes, the old version starts again on the new city.
+If a deploy puts no server out within 20 minutes, the old version starts again on the new city.
 
 What people built is kept across all of this. Someone who gave the password is let back in without it.
 
@@ -45,6 +48,8 @@ ssh <user>@<vps> "cd voxelwright-play && sudo ./install.sh --master-host <master
 
 First put two passwords in `/etc/voxelwright-play/password` and `/etc/voxelwright-play/admin-password` (root, mode 0600), and point the master's DNS name at the VPS, unproxied. Later runs keep the settings. If the public Caddy is not the stock one, name its file and unit with `--front` and `--front-service`: the installer adds one `import` line to that Caddyfile, checks it, and restarts its service, which interrupts the other sites there for a moment. Later runs leave it alone unless an address changed. `--host` names an address the server had before: it then redirects to the server's link.
 
+It is all or nothing. If the new server does not come up, if a stranger could reach more of the master than the list, or if a site that Caddy already had stops answering, the installer puts everything back as it was and says why.
+
 The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-routes.mjs).
 
 `smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. Its first lines say how to run it.
@@ -54,7 +59,7 @@ The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-r
 ```sh
 sudo journalctl -u voxelwright-play -f              # who joins and leaves
 sudo journalctl -u voxelwright-update               # what it did about each deploy
-sudo /opt/voxelwright-play/server/node/bin/node /opt/voxelwright-play/ops/update.mjs --status
+sudo /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs --status
 ```
 
 - **Change the password**: write the new one to `/etc/voxelwright-play/password` and run `sudo systemctl restart voxelwright-play`. The file wins over one set in the game.

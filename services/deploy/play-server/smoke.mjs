@@ -8,9 +8,9 @@
 //   node services/deploy/play-server/smoke.mjs --url https://voxels.world/<phrase> --master https://<master> --password-file f
 //
 // It fails unless: the master lists the server, locked, with its phrase; its /host, /bans and the rest are closed to a
-// stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in
-// from the link; each page gets past its loading screen and sees the other; who comes back is not asked again; and the
-// password is in no address and no request. --shots <dir> keeps pictures.
+// stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in,
+// one from the link and one from that list; each page gets past its loading screen and sees the other; who comes back is
+// not asked again; and the password is in no address and no request. --shots <dir> keeps pictures.
 import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
@@ -100,13 +100,23 @@ async function opened(name) {
   return { name, page, shot: async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
 }
 const isIn = (page) => page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { polling: 250 })
-/** One friend, from the link to the world. `wrong`: a wrong password is tried first. */
-async function friend(name, wrong) {
+/** One friend, from the link to the world. `wrong`: a wrong password is tried first. `list`: by way of the game's list of servers. */
+async function friend(name, { wrong = false, list = false } = {}) {
   const p = await opened(name), { page, shot } = p, from = Date.now()
   await page.goto(`${origin}/${wanted}`)
   await page.waitForSelector('#lobbies-pw', { state: 'visible' })
   check(true, `${name}: the link opens a card for "${(await page.textContent('#lobbies .to')).trim()}" in ${((Date.now() - from) / 1000).toFixed(1)} s`)
   await shot('1-link')
+  if (list) {
+    await page.click('#lobbies .k-list')
+    const row = `#lobbies-rows label[data-id="${listed.id}"]`
+    const far = await page.waitForFunction((r) => /^\d+ ms$/.exec(document.querySelector(`${r} .ms`)?.textContent.trim() ?? '')?.[0], row, { timeout: 15_000, polling: 100 }).then((h) => h.jsonValue(), () => null)
+    check(!!far && (await page.textContent(row)).includes(listed.name), `${name}: the list in the game shows "${listed.name}", ${far} away`)
+    await shot('1-list')
+    await page.click(row)
+    await page.click('#lobbies .k-join')
+    await page.waitForSelector('#lobbies-pw', { state: 'visible' })
+  }
   await page.fill('#lobbies-name', name)
   if (wrong) {
     await page.fill('#lobbies-pw', 'not the password')
@@ -128,8 +138,8 @@ async function arrives(p) {
   check(inside, `${p.name} is in the city, the loading screen gone, ${Math.round((Date.now() - from) / 1000)} s after the password`)
 }
 // One after the other: two new browsers building their shaders at once on one GPU measure that GPU, not the server.
-const ada = await friend('Ada', true); await arrives(ada)
-const bram = await friend('Bram', false); await arrives(bram)
+const ada = await friend('Ada', { wrong: true }); await arrives(ada)
+const bram = await friend('Bram', { list: true }); await arrives(bram)
 for (const p of [ada, bram]) {
   const sees = await p.page.waitForFunction(() => globalThis.engine.others >= 1, null, { timeout: 60_000, polling: 250 }).then(() => true, () => false)
   check(sees, `${p.name} sees the other`)
