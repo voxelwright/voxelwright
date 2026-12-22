@@ -17,7 +17,8 @@ publish() (
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
     pin="$(node -p "require('../../engine/sf/pilot/current.json').release")"
     manifest="/$(node -p "require('../../engine/sf/pilot/current.json').manifest")"
-    pages=(/ /build.json /current.json "$manifest")
+    # (The three words are any friend's link: the game answers at each, public-routes.mjs `phraseRedirects`.)
+    pages=(/ /foggy-pelican-trolley /build.json /current.json "$manifest")
   else
     pages=(/ /blog/ /blog/feed.xml)
   fi

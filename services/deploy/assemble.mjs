@@ -35,7 +35,7 @@ import {
   sha256,
 } from './carry.mjs'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
-import { AUDIO_PREFIX, DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
+import { AUDIO_PREFIX, DEV_WORLD_MASTER, DEV_WORLD_ORIGIN, masterOf, phraseRedirects, WORLD_MASTER, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
 import { BAY_CACHE, RELEASE_CACHE, securityHeaders } from './worker.mjs'
 
@@ -212,6 +212,7 @@ ${LANDING_HEADERS}`
 
 const personal = 'https://zahynailo.dev'
 const worldOrigin = dev ? DEV_WORLD_ORIGIN : WORLD_ORIGIN
+const master = masterOf(process.env.WORLD_MASTER ?? (dev ? DEV_WORLD_MASTER : WORLD_MASTER))
 const FAVICON = '<link rel="icon" href="/icons/favicon.png" sizes="32x32" type="image/png">'
 const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'voxels.world — San Francisco'
 const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10 cm voxels. Play in your browser at voxels.world.'
@@ -225,6 +226,13 @@ function worldPage(html) {
     .replace(/<html\b/, `<html ${dev ? '' : 'data-public-release '}data-opens="map"`)
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
     .replace('<link rel="icon" href="data:,">', '')
+    .replace(/(<script type="application\/json" id="realm">)([\s\S]*?)(<\/script>)/, (all, open, json, close) => {
+      if (!master) return all
+      // The one place a master is named for this site's visitors (engine/page/local.ts `Rules.lobbies`): never the address.
+      const realm = JSON.parse(json)
+      realm.rules = { ...realm.rules, lobbies: { master } }
+      return `${open}${JSON.stringify(realm).replace(/</g, '\\u003c')}${close}`
+    })
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
   const robotsMeta = dev ? '<meta name="robots" content="noindex, nofollow">\n' : ''
   return withPublicLaunch(page.replace('</head>', `${FAVICON}\n${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
@@ -426,6 +434,7 @@ function assemble(folder, entries, headers, world) {
     const over = worldHeaders.split('\n').find((line) => line.length >= 2000)
     if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
     writeFileSync(join(out, '_headers'), worldHeaders)
+    writeFileSync(join(out, '_redirects'), phraseRedirects(entries.keys()))
   } else if (headers) {
     const over = headers.split('\n').find((line) => line.length >= 2000)
     if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
