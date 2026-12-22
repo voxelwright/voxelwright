@@ -41,6 +41,7 @@ import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
+import { splash } from './water-splash.ts'
 import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
 export interface ShadeEntry {
@@ -144,6 +145,8 @@ export interface LivingWiringController {
   readonly wheelVehicles: () => WheelVehicle[]
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly loose: () => number
+  /** The driven car goes into the Bay at `at` (cells), `strength` 0 to 1 (#2362). */
+  readonly waterEntry: (at: readonly [number, number, number], strength: number) => void
 }
 
 /**
@@ -550,5 +553,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     wheelVehicles,
     groundUnder,
     loose,
+    waterEntry: (at, strength) => splash({ debris, smoke, wakes: getShallowWaterWakes?.(), environment: getEars()?.environment }, at, strength),
   }
 }
