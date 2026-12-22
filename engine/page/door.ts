@@ -9,6 +9,7 @@
 // it keeps and never sends: it signs the one connection it is on, so no host can be it anywhere else.
 import { where } from './bay.ts'
 import { FRAME_MOST } from './link.ts'
+import { isPhrase } from './join-link.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed } from './wire.ts'
 
 export interface Door {
@@ -21,7 +22,7 @@ export interface Door {
   /** Its place among those here, as the door numbers them (door.mjs `spot`): where it stands is dealt by it (arrival.ts). 0 where the server said none. */
   readonly spot: number
   /** What the server said of itself as it let this page in. Text someone typed: to be shown as text. */
-  readonly server: { name: string; about: string; most: number; build: string; admins: boolean }
+  readonly server: { name: string; about: string; most: number; build: string; admins: boolean; /** Its phrase (guide/multiplayer.md), where it has one. */ phrase: string | null }
   /** A request to the world, as `fetch` makes one, through the door. A stream is a Response whose body comes as the world says it. */
   fetch(path: string, init?: RequestInit): Promise<Response>
   /** Whether this page may make a thing now, as the server says (only admins build there, or too many made this minute): why not, or null. Asked before any model is. */
@@ -32,8 +33,8 @@ export interface Door {
   lost(why: string): void
   /** The lobby from the console (`engine.lobby`): an admin's password, then what an admin may do. */
   readonly lobby: Lobby
-  /** Told once when the door closes for good: the server is gone, or sent this page away. */
-  ongone: ((why: string) => void) | null
+  /** Told once when the door closes for good: the server is gone, or sent this page away. `back`: whether going in again is any use (its line dropped or it stopped; not someone kicked, banned, or here in another tab). */
+  ongone: ((why: string, back: boolean) => void) | null
   /** Told when the server says something to everyone. */
   ontold: ((text: string) => void) | null
 }
@@ -101,6 +102,9 @@ export type Stage = 'finding' | 'calling' | 'opening' | 'hello'
 
 /** How long the page waits on the host: a channel to open, a hello's answer, a reply; and silence before the door is taken for gone. */
 const OPEN_WAIT = 20_000, HELLO_WAIT = 10_000, REPLY_WAIT = 30_000, SILENT = 8_000
+
+/** What the door says (door.mjs) as it lets go of someone who may come back: it is stopping, or their line was too slow or silent. */
+const BACK = /^(the server is stopping|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */
 async function keyPair(): Promise<CryptoKeyPair> {
@@ -220,7 +224,7 @@ async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; 
 /** The door of a connection the server has let in. */
 function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDataChannel; up: RTCDataChannel }, w: Record<string, unknown>, pin: string | null): Door {
   const s = (w.server ?? {}) as Record<string, unknown>
-  const server = { name: String(s.name ?? '').slice(0, 48), about: String(s.about ?? '').slice(0, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true }
+  const server = { name: String(s.name ?? '').slice(0, 48), about: String(s.about ?? '').slice(0, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true, phrase: isPhrase(s.phrase) ? s.phrase : null }
   const you = w.you as string, name = String(w.name ?? '').slice(0, 30), spot = Number.isInteger(w.spot) && (w.spot as number) >= 0 && (w.spot as number) < 4096 ? w.spot as number : 0
   const chunk = Math.min(CHUNK, pc.sctp?.maxMessageSize ?? CHUNK)
   let n = 0, gone = false, heard = Date.now()
@@ -256,7 +260,7 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     lock: (password) => op({ op: 'password', password }), most: (most) => op({ op: 'most', most }), build: (who) => op({ op: 'build', who }), say: (text) => op({ op: 'say', text }), rename: (name, about) => op({ op: 'rename', name, about }),
     fetch,
   }
-  const end = (why: string) => {
+  const end = (why: string, back = false) => {
     if (gone) return
     gone = true
     clearInterval(beat)
@@ -267,21 +271,21 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     for (const [, a] of asking) a({ why })
     asking.clear()
     try { pc.close() } catch { /* already */ }
-    self.ongone?.(why)
+    self.ongone?.(why, back)
   }
   // Not known is not allowed: a page that cannot ask makes nothing.
   const may = async () => { const a = await ask({ may: 'make' }); return a.ok === true ? null : String(a.why ?? 'the server did not say').slice(0, 200) }
   const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: String((p as { name?: unknown })?.name ?? '').slice(0, 30), me: (p as { me?: unknown })?.me === true })) : [] }
-  const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`) }
+  const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`, true) }
   // A ping every two seconds; nothing back for eight and the server is taken for gone (a killed host says nothing).
-  const beat = setInterval(() => { if (Date.now() - heard > SILENT) return end('The server is gone: nothing has been heard from it for a while.'); send(ch.ctl, { ping: Date.now() }) }, 2000)
+  const beat = setInterval(() => { if (Date.now() - heard > SILENT) return end('The server is gone: nothing has been heard from it for a while.', true); send(ch.ctl, { ping: Date.now() }) }, 2000)
   ch.ctl.addEventListener('message', (e) => {
     heard = Date.now()
     if (typeof e.data !== 'string' || e.data.length > 1 << 20) return
     let m: Record<string, unknown>
     try { m = JSON.parse(e.data) } catch { return }
     if (!m || typeof m !== 'object') return
-    if (m.gone) return end(`The server sent this page away: ${String((m.gone as { why?: unknown }).why ?? '').slice(0, 200)}`)
+    if (m.gone) { const said = String((m.gone as { why?: unknown }).why ?? '').slice(0, 200); return end(`The server sent this page away: ${said}`, BACK.test(said)) }
     if (m.told) return self.ontold?.(String((m.told as { text?: unknown }).text ?? '').slice(0, 200))
     if (m.end) { const k = Number((m.end as { n?: unknown }).n), c = streams.get(k); if (c) { streams.delete(k); try { c.error(new TypeError(String((m.end as { why?: unknown }).why ?? 'the world hung up').slice(0, 200))) } catch { /* closed */ } } return }
     if (Number.isInteger(m.n) && asking.has(m.n as number)) { const a = asking.get(m.n as number)!; asking.delete(m.n as number); a(m as Answer) }
@@ -328,7 +332,7 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     const c = streams.get(new DataView(b).getUint32(0, true))
     try { c?.enqueue(new Uint8Array(b, 4)) } catch { /* closed */ }
   })
-  for (const c of Object.values(ch)) c.addEventListener('close', () => end('The server is gone: the line to it closed.'))
-  pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end('The server is gone: the line to it broke.') })
+  for (const c of Object.values(ch)) c.addEventListener('close', () => end('The server is gone: the line to it closed.', true))
+  pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end('The server is gone: the line to it broke.', true) })
   return self
 }
