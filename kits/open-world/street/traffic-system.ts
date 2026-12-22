@@ -82,7 +82,7 @@ import {
 export type { TrafficSystemHooks } from './traffic-state.ts'
 import { createTrafficSpawn } from './traffic-spawn.ts'
 import { createTrafficWake } from './traffic-wake.ts'
-import { createDrawnCars } from './drawn-cars.ts'
+import { createCarsToStrike, createDrawnCars } from './drawn-cars.ts'
 import { createTrafficDepots } from './traffic-depots.ts'
 import { createTrafficDrive } from './traffic-drive.ts'
 import { createTrafficTransit } from './traffic-transit.ts'
@@ -843,6 +843,14 @@ export function createTrafficSystem(
         dst.push(item)
       }
       return dst
+    },
+    carsToStrike: createCarsToStrike(tc),
+    startle(carId: number) {
+      const c = vehicles.getById(carId)
+      if (!c || c.kind !== 'traffic' || c.racer !== undefined) return false
+      // (A shaken car stands for five seconds, traffic-drive.ts: half of them are over.)
+      c.shaken = Math.max(c.shaken ?? -Infinity, simTimeNow() - 2.5)
+      return true
     },
     pushOutFoot: tc.pushOutFoot,
     raycast: tc.raycast,
