@@ -316,7 +316,7 @@ try {
   const unsigned = await wire('Dove', { hello: { sig: Buffer.alloc(64).toString('base64') } })
   // Cleo's key is no secret (every server she joins sees it); without her private key nobody can be her.
   const asCleo = await wire('Dove', { hello: { key: cleoKeys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') } })
-  check(/protocol 1/.test(proto.why) && /release/.test(pinned.why) && /signed/.test(unsigned.why) && /signed/.test(asCleo.why), `a hello of another protocol or release, unsigned, or with another's key is refused ("${proto.why}"; "${pinned.why}"; "${unsigned.why}"; "${asCleo.why}")`)
+  check(/about to update/.test(proto.why) && /release/.test(pinned.why) && /signed/.test(unsigned.why) && /signed/.test(asCleo.why), `a hello of another protocol or release, unsigned, or with another's key is refused ("${proto.why}"; "${pinned.why}"; "${unsigned.why}"; "${asCleo.why}")`)
   const alike = await wire('Ada\u200b')
   check(alike.name === 'Ada (2)', `a name that only looks like Ada's is told apart (${JSON.stringify(alike.name)})`)
   alike.close?.()

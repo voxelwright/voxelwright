@@ -9,7 +9,7 @@
 // it keeps and never sends: it signs the one connection it is on, so no host can be it anywhere else.
 import { where } from './bay.ts'
 import { FRAME_MOST } from './link.ts'
-import { doorClock } from './door-clock.ts'
+import { doorClock, sane } from './door-clock.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './wire.ts'
 
 export interface Door {
@@ -101,11 +101,18 @@ const doorWhy = (said: string): { why: Why; wait: number } => {
   if (/ release |another world/.test(said)) return { why: 'pin', wait }
   return { why: 'other', wait }
 }
+/** The protocol a door that refused this page speaks: the number beside its words, or in them where it is of a build that sent only words. */
+const protoOf = (refuse: { why?: unknown; proto?: unknown } | undefined): number | undefined => {
+  const n = typeof refuse?.proto === 'number' ? refuse.proto : Number(/^this server speaks protocol (\d+)/.exec(String(refuse?.why))?.[1])
+  return Number.isInteger(n) && n >= 1 ? n : undefined
+}
 /** What a page is doing as it joins (for a panel to say): finding the lobby, calling the host through the master, opening the line, saying hello. */
 export type Stage = 'finding' | 'calling' | 'opening' | 'hello'
 
 /** How long the page waits on the host: a channel to open, a hello's answer, a reply; and silence before the door is taken for gone. */
 const OPEN_WAIT = 20_000, HELLO_WAIT = 10_000, REPLY_WAIT = 30_000, SILENT = 8_000
+/** Pings whose answers are waited for: older ones are given up on. */
+const PINGS_OUT = 8
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */
 async function keyPair(): Promise<CryptoKeyPair> {
@@ -220,7 +227,7 @@ async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; 
   })
   const w = said?.welcome as Record<string, unknown> | undefined
   const refuse = said?.refuse as { why?: unknown; proto?: unknown } | undefined, refusal = refuse?.why
-  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? { ...fail(refusal.slice(0, 200), true), proto: Number(refuse?.proto ?? /^this server speaks protocol (\d+)/.exec(refusal)?.[1]) } : fail('the server did not answer the hello', false, 'silent')
+  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? { ...fail(refusal.slice(0, 200), true), proto: protoOf(refuse) } : fail('the server did not answer the hello', false, 'silent')
   return { door: admitted(pc, ch, w, o.pin) }
 }
 
@@ -289,7 +296,14 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
   const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: String((p as { name?: unknown })?.name ?? '').slice(0, 30), me: (p as { me?: unknown })?.me === true })) : [] }
   const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, time: clock.now, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`) }
   // A ping every two seconds; nothing back for eight and the server is taken for gone (a killed host says nothing).
-  const ping = () => send(ch.ctl, { ping: performance.now() })
+  // Each has a number, and when it went is kept here: a host says which it answers, never when it was asked.
+  const out = new Map<number, number>()
+  let pings = 0
+  const ping = () => {
+    out.set(++pings, performance.now())
+    if (out.size > PINGS_OUT) out.delete(pings - PINGS_OUT)
+    send(ch.ctl, { ping: pings })
+  }
   const beat = setInterval(() => { if (performance.now() - heard > SILENT) return end('The server is gone: nothing has been heard from it for a while.'); ping() }, 2000)
   ch.ctl.addEventListener('message', (e) => {
     heard = performance.now()
@@ -297,7 +311,12 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     let m: Record<string, unknown>
     try { m = JSON.parse(e.data) } catch { return }
     if (!m || typeof m !== 'object') return
-    if (typeof m.pong === 'number') { if (typeof m.at === 'number') clock.heard(m.pong, m.at, heard); return }
+    if (typeof m.pong === 'number') {
+      const sent = out.get(m.pong)
+      out.delete(m.pong)
+      if (sent !== undefined && sane(m.at)) clock.heard(sent, m.at, heard)
+      return
+    }
     if (m.gone) return end(`The server sent this page away: ${String((m.gone as { why?: unknown }).why ?? '').slice(0, 200)}`)
     if (m.told) return self.ontold?.(String((m.told as { text?: unknown }).text ?? '').slice(0, 200))
     if (m.end) {

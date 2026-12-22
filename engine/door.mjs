@@ -611,7 +611,7 @@ export function door(o) {
   }
   async function greet(c, h) {
     if (!h || typeof h !== 'object') return refuse(c, 'a hello is an object')
-    if (h.proto !== PROTO) return refuse(c, [`this server speaks protocol ${PROTO}`, unlike(h.proto, PROTO)?.words].filter(Boolean).join(': '), { proto: PROTO })
+    if (h.proto !== PROTO) return refuse(c, unlike(h.proto, PROTO)?.words ?? `this server speaks protocol ${PROTO}`, { proto: PROTO })
     if (h.pin !== o.pin) return refuse(c, o.pin === 'town' ? 'this server is the generated town, and your page was made for another world' : `this server holds San Francisco release ${String(o.pin).slice(0, 12)}, and your page was made for another`)
     if (!proves(h, c.fingerprint)) return refuse(c, 'a hello is signed by the page\'s own key')
     counted(c)

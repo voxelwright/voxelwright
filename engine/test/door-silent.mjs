@@ -111,7 +111,7 @@ try {
     check(pong && pong.at >= sent && pong.at <= Date.now(), `a pong says the ping's own number back and the server's time as it answers (${JSON.stringify(pong)}, asked at ${sent})`)
     for (const [proto, says] of [[PROTO - 1, 'This page is older than the server. Reload it.'], [PROTO + 1, 'The server is about to update to this version. Try again in a few minutes.']]) {
       const other = await wire('Dove', { proto })
-      check(other.proto === PROTO && other.why === `this server speaks protocol ${PROTO}: ${says}`, `a page of protocol ${proto} is refused with the door's own number and what to do ("${other.why}")`)
+      check(other.proto === PROTO && other.why === says, `a page of protocol ${proto} is refused with the door's own number and what to do ("${other.why}")`)
     }
   }
 

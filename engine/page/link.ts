@@ -9,6 +9,7 @@ import { readDirectorCommand, type DirectorCommand } from './connect.ts'
 import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
+import { sane } from './door-clock.ts'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
@@ -283,7 +284,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   const read = (kind: number, payload: Uint8Array<ArrayBuffer>): unknown => kind === NOW ? (payload.length >= 8 ? new Float64Array(payload.buffer, 0, 1)[0] : 0) : kind === LOG || kind === STATE ? new Uint32Array(payload.buffer, 0, payload.length / 4) : JSON.parse(text.decode(payload))
   /** A frame of the world this page is in, said to the page. */
   const say = (kind: number, data: unknown) => {
-    if (kind === NOW) { live = true; if (data) behind = (data as number) - Date.now(); self.onrealm?.(realm) }
+    if (kind === NOW) { live = true; if (data && sane(data)) behind = data - Date.now(); self.onrealm?.(realm) }
     else if (kind === PILLAR) {
       const m = data as PillarMessage
       if ('bulletin' in m) self.onbulletin?.(m.bulletin)

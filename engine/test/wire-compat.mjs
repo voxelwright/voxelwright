@@ -6,6 +6,11 @@
 // tries the code or reads its shape, never its text, so a comment or a tidier line changes nothing here. (That the core
 // writes its records as the page reads them, in one build, is test/ffi-abi.mjs.)
 //
+// What it cannot see, and you must: a value that means something else while its shape stays (cells become metres, a
+// flag's bit another flag), how the server reads what a page asks (serve/protocol.mjs, serve/world-host.mjs, and the
+// door's own reading of a request), what the server puts in a frame where the page's declaration was not changed with
+// it, and what only the city's features read of a thing's `parts`, `controls` and the like, which are `unknown` here.
+//
 //   node test/wire-compat.mjs            compares with test/wire-compat.json
 //   node test/wire-compat.mjs --stamp    writes it, after you have settled whether PROTO is to be raised
 import assert from 'node:assert/strict'
@@ -73,13 +78,13 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
     }
     return at
   }
-  const line = declared('page/link.ts', ['Limbs', 'Echo', 'Realm', 'Someone', 'Offer', 'Shown', 'Plugged', 'PillarMessage'])
-  declared('page/things.ts', ['Thing'])
+  const line = declared('page/link.ts', ['Limbs', 'Echo', 'Realm', 'Someone', 'Offer', 'Shown', 'Plugged', 'PillarMessage', 'Bulletin', 'ExtractionState', 'MiniUpdate'])
+  for (const [path, names] of [['page/things.ts', ['Thing']], ['page/wear.ts', ['Look', 'Extra']], ['page/moves.ts', ['Move', 'Key']], ['page/connect.ts', ['DirectorCommand']], ['page/realms.ts', ['MiniGameRule']]]) declared(path, names)
   const heard = line.get('Link').members.filter((m) => ['onliving', 'onblow', 'onbodies', 'onsaid'].includes(m.name?.text))
   assert.equal(heard.length, 4)
   for (const m of heard) parts[`JSON ${m.name.text}`] = text(m.type, line.get('Link').getSourceFile())
 
-  // What the door says: the fields of whatever it sends on a channel.
+  // What the door says: the fields of whatever it sends on a channel, and of its answers to an admin.
   const door = parse('door.mjs'), said = new Set()
   const walk = (node, each) => { each(node); ts.forEachChild(node, (n) => walk(n, each)) }
   const fields = (o, under) => {
@@ -87,16 +92,21 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
       if (ts.isSpreadAssignment(p)) { const inner = (n) => { if (ts.isObjectLiteralExpression(n)) fields(n, `${under}?`); else ts.forEachChild(n, inner) }; inner(p.expression); continue }
       const name = `${under}${p.name.text}`
       const value = ts.isPropertyAssignment(p) ? p.initializer : null
-      if (value && ts.isObjectLiteralExpression(value)) fields(value, `${name}.`)
-      else said.add(name)
+      if (value && ts.isObjectLiteralExpression(value)) { fields(value, `${name}.`); continue }
+      said.add(name)
+      // A list made of records: `people: welcomed().map((w) => ({ name, me }))`.
+      const inner = (n) => { if (ts.isObjectLiteralExpression(n)) fields(n, `${name}[].`); else ts.forEachChild(n, inner) }
+      if (value) inner(value)
     }
   }
   walk(door, (n) => {
+    if (ts.isFunctionDeclaration(n) && ['op', 'becomeAdmin'].includes(n.name?.text)) walk(n, (r) => { if (ts.isReturnStatement(r) && r.expression) walk(r.expression, (v) => { if (ts.isObjectLiteralExpression(v) && !ts.isArrowFunction(v.parent.parent)) fields(v, `${n.name.text} `) }) })
     if (!ts.isCallExpression(n)) return
     const to = n.expression.getText(door), what = to === 'tell' ? n.arguments[1] : to.endsWith('.up.send') && ts.isCallExpression(n.arguments[0]) ? n.arguments[0].arguments[0] : null
     if (what && ts.isObjectLiteralExpression(what)) fields(what, to === 'tell' ? 'ctl ' : 'up ')
+    if (to === 'refuse' && n.arguments[2]) fields(n.arguments[2], 'ctl refuse.')
   })
-  assert.ok(said.has('ctl pong') && said.has('ctl welcome.you') && said.has('up stream'), `what the door says was not found in door.mjs: ${[...said].join(', ')}`)
+  assert.ok(said.has('ctl pong') && said.has('ctl refuse.proto') && said.has('ctl welcome.you') && said.has('ctl people[].name') && said.has('op bans[].at') && said.has('becomeAdmin ok') && said.has('up stream'), `what the door says was not found in door.mjs: ${[...said].join(', ')}`)
   parts['what the door says'] = [...said].sort()
 }
 
@@ -122,6 +132,36 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   parts['what a page asks of the world'] = asked
 }
 
+// ── What a page makes of what comes: bytes put together here by hand, through its own door and line ──
+{
+  const u32 = (...v) => Buffer.from(Uint32Array.from(v).buffer), made = (kind, n, body) => Buffer.concat([u32(kind, n, body.length), body]), text = (v) => Buffer.from(JSON.stringify(v))
+  const heard = async (release, stamp, bytes) => {
+    const ch = { ctl: new Channel(), down: new Channel(), up: new Channel() }, pc = Object.assign(new EventTarget(), { sctp: { maxMessageSize: CHUNK }, close() {} })
+    const door = admitted(pc, ch, { you: 'ada', name: 'Ada', spot: 3, server: { name: 'Fern', about: 'a', most: 4, build: 'admins', admins: true } }, release)
+    // (One asked before, so the stream's number is not 0, which reads the same either way round.)
+    void door.fetch('/world/about').catch(() => {}); await settle()
+    const l = link('/world', door), told = []
+    l.onmessage = (e) => told.push(plain(e.data)); l.onerror = (e) => told.push(e.message)
+    await settle()
+    const n = ch.up.sent.find((m) => m.p?.includes('/stream')).n, comes = (c, data) => c.dispatchEvent(Object.assign(new Event('message'), { data }))
+    comes(ch.up, JSON.stringify({ n, s: 200, stream: true }))
+    // The number of the stream, then what is its own; and the same of a stream nobody opened, which is nothing.
+    for (const k of [n + 7, n]) comes(ch.down, new Uint8Array(Buffer.concat([u32(k), bytes])).buffer)
+    await settle()
+    const out = { you: door.you, name: door.name, spot: door.spot, server: door.server, live: l.live, told, ahead: stamp === null ? null : Math.round((l.clock() * 1000 - stamp) / 1000) }
+    door.lost('the check is over')
+    return out
+  }
+  const stamp = Date.now() + 86_400_000, now = made(kinds.NOW, 1, Buffer.from(Float64Array.of(stamp).buffer))
+  // Bodies, burning, flowing and released, then the solver's own words: each flag told from the next.
+  const all = Buffer.concat([made(kinds.GROUND, 0, text({ release: null })), made(kinds.LOG, 0, u32(5, 6, 1, 0, 31, 32)), now, made(kinds.STATE, 1, u32(7, 8, 0, 1, 41))])
+  const whole = await heard(null, stamp, all)
+  // (Only what is read is stamped. Where it is no longer read as it was, the stamp says so, below.)
+  if (process.argv.includes('--stamp')) assert.ok(whole.live && whole.told.length === 2 && whole.ahead === 0, `a world put together here is not read: ${JSON.stringify(whole)}`)
+  parts['a stream as a page reads it'] = whole
+  parts['what a world stands on, as a page reads it'] = await heard('a'.repeat(64), null, made(kinds.GROUND, 0, text({ release: 'b'.repeat(64) })))
+}
+
 // ── A hello, and what a page says when it is refused one for its protocol ──
 {
   let refusal = null, hello = null
@@ -137,10 +177,13 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   const older = ['older', 'The server did not let this page in: This page is older than the server. Reload it.']
   const newer = ['newer', 'The server did not let this page in: The server is about to update to this version. Try again in a few minutes.']
   assert.deepEqual(await refused({ why: 'no', proto: PROTO + 1 }), older)
-  assert.deepEqual(await refused({ why: 'no', proto: PROTO - 1 }), newer)
+  assert.deepEqual(['newer', `The server did not let this page in: ${unlike(PROTO + 1, PROTO).words}`], newer)
+  if (PROTO > 1) assert.deepEqual(await refused({ why: 'no', proto: PROTO - 1 }), newer)
   assert.deepEqual(await refused({ why: `this server speaks protocol ${PROTO + 1}` }), older, 'a door from before it sent its number')
   assert.equal((await refused({ why: 'this server is the generated town, and your page was made for another world' }))[0], 'pin')
-  assert.deepEqual(await refused({ why: 'no', proto: 'x' }), ['other', 'The server did not let this page in: no'])
+  // Only a number of 1 or more is one: nothing else is made into it.
+  for (const proto of ['x', '', '0', false, true, null, [], 0, -1, 1.5, 1e309]) assert.deepEqual(await refused({ why: 'no', proto }), ['other', 'The server did not let this page in: no'], JSON.stringify(proto))
+  parts['a refusal for the protocol'] = [(await refused({ why: 'no', proto: PROTO + 1 }))[0], (await refused({ why: `this server speaks protocol ${PROTO + 1}` }))[0]]
   assert.equal(unlike(PROTO, PROTO), null)
   globalThis.fetch = fetched
   parts['a hello'] = Object.fromEntries(Object.entries(hello).map(([k, v]) => [k, typeof v]))
@@ -169,23 +212,29 @@ not (a new field the other leaves alone, a new record it skips), leave it. Eithe
   process.exit(1)
 }
 
-// ── The check itself, on a page/told.ts changed as it is read ──
+// ── The check itself, on a module of the page changed as it is read ──
 if (!process.env.WIRE_COMPAT_AGAIN) {
-  const again = (from, to) => {
+  const again = (file, from, to) => {
     const hook = `import { registerHooks } from 'node:module'; import { readFileSync } from 'node:fs'; import { fileURLToPath } from 'node:url'
-      registerHooks({ load(url, context, next) { if (!url.endsWith('/page/told.ts')) return next(url, context)
+      registerHooks({ load(url, context, next) { if (!url.endsWith('/page/${file}')) return next(url, context)
         const text = readFileSync(fileURLToPath(url), 'utf8'), changed = text.replace(${JSON.stringify(from)}, ${JSON.stringify(to)}); if (changed === text) throw new Error('nothing to change')
         return { format: 'module-typescript', source: changed, shortCircuit: true } } })`
     return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, fileURLToPath(import.meta.url)], { env: { ...process.env, WIRE_COMPAT_AGAIN: '1' }, encoding: 'utf8' })
   }
-  const stride = again('[LIVE]: 12', '[LIVE]: 13')
+  const stride = again('told.ts', '[LIVE]: 12', '[LIVE]: 13')
   assert.equal(stride.status, 1, `a changed stride passes: ${stride.stdout}${stride.stderr}`)
   assert.match(stride.stderr, /\n {2}record LIVE\n(?! {2}record)/, 'and it is named, alone')
   assert.match(stride.stderr, /raise PROTO/)
-  const field = again('took: n === STRUCK_SHORT ? [f[at + 5], f[at + 5]] : [f[at + 10], f[at + 11]]', 'took: n === STRUCK_SHORT ? [f[at + 5], f[at + 5]] : [f[at + 11], f[at + 10]]')
+  const field = again('told.ts', 'took: n === STRUCK_SHORT ? [f[at + 5], f[at + 5]] : [f[at + 10], f[at + 11]]', 'took: n === STRUCK_SHORT ? [f[at + 5], f[at + 5]] : [f[at + 11], f[at + 10]]')
   assert.match(field.stderr, /record STRUCK/, 'two words of a record read the other way round')
-  const comment = again('/** Bodies that are cells again, and where they lay. */', '/** Said another way. */')
+  for (const [file, from, to] of [
+    ['link.ts', 'burning: words[1], flowing: words[2] !== 0', 'burning: words[2], flowing: words[1] !== 0'],
+    ['link.ts', 'words: words.slice(4), ms: 0', 'words: words.slice(5), ms: 0'],
+    ['link.ts', 'new Float64Array(payload.buffer, 0, 1)[0]', 'new Float64Array(payload.buffer, 0, 1)[0] / 1000'],
+    ['door.ts', 'const k = new DataView(b).getUint32(0, true)', 'const k = new DataView(b).getUint32(0, false)'],
+  ]) assert.match(again(file, from, to).stderr, /\n {2}a stream as a page reads it\n/, `${to} passes`)
+  const comment = again('told.ts', '/** Bodies that are cells again, and where they lay. */', '/** Said another way. */')
   assert.equal(comment.status, 0, `a changed comment fails: ${comment.stderr}`)
 }
-console.log(`wire-compat: ok (${Object.keys(parts).length} parts of the wire as stamped at protocol ${PROTO}; a changed stride and a swapped field are caught, a changed comment is not; a page refused for its protocol says what to do)`)
+console.log(`wire-compat: ok (${Object.keys(parts).length} parts of the wire as stamped at protocol ${PROTO}; a changed stride, a swapped field and another head of a frame are caught, a changed comment is not; a page refused for its protocol says what to do)`)
 process.exit(0)

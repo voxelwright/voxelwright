@@ -145,8 +145,50 @@ test('a small correction is brought in, a big one is set, and nonsense is neithe
   assert.ok(off() >= 200 && off() <= 211, `not at once: ${off()}`)
   mono += 2000; assert.equal(off() > 390 && off() < 420, true, `100 ms a second: ${off()}`)
   mono += 6000; assert.equal(off(), 500, 'and no further')
-  for (const [sent, server, got] of [[mono, NaN, mono + 10], [mono, 1e300, mono + 10], [mono + 50, mono, mono], [NaN, mono, mono]]) c.heard(sent, server, got)
+  for (const [sent, server, got] of [[mono, NaN, mono + 10], [mono, -Infinity, mono + 10], [-Infinity, mono, mono], [mono, mono, Infinity], [mono + 50, mono, mono], [NaN, mono, mono]]) c.heard(sent, server, got)
   assert.equal(off(), 500, 'what cannot be is not heard')
   c.heard(mono, mono + 5 + 9000, mono + 10); mono += 10
   assert.equal(off(), 9000, 'a server whose own clock was set is followed at once')
+})
+
+test('ten milliseconds are brought in after a gap in the answers too, and the clock does not step back', () => {
+  let mono = 1000
+  const c = doorClock(() => mono)
+  c.heard(960, 960 + 40 + 500, 1040); mono = 1040
+  mono += 6900
+  const before = c.now()
+  c.heard(mono - 40, mono - 20 + 490, mono) // quicker, so it is the one gone by, and 10 ms behind
+  let was = before
+  for (const end = mono + 200; mono < end; mono++) { const now = c.now(); assert.ok(now >= was, `back by ${was - now} ms`); was = now }
+  assert.equal(Math.round(c.now() - mono), 490)
+})
+
+test('a host cannot put the clock where adding one to it does nothing', async () => {
+  class Channel extends EventTarget { readyState = 'open'; sent = []; send(m) { this.sent.push(JSON.parse(m)) } }
+  const hosted = () => {
+    const ch = { ctl: new Channel(), down: new Channel(), up: new Channel() }
+    const pc = Object.assign(new EventTarget(), { sctp: { maxMessageSize: 256 << 10 }, connectionState: 'connected', close() {} })
+    const door = open = admitted(pc, ch, { you: 'ada', name: 'Ada' }, null), l = link('/world', door)
+    return { door, ch, l, ctl: (text) => ch.ctl.dispatchEvent(Object.assign(new Event('message'), { data: text })), off: () => l.clock() * 1000 - Date.now() }
+  }
+  const h = hosted(), ping = h.ch.ctl.sent.find((m) => m.ping !== undefined).ping, near = (by) => assert.ok(Math.abs(h.off() - by) < 50, `${h.off()} ms, and ${by} was due`)
+  // Answers to nothing that was asked: what they say of when is not taken for it.
+  for (const said of ['{"pong":-1e309,"at":0}', '{"pong":-1e23,"at":0}', `{"pong":-1e23,"at":${Date.now()}}`, `{"pong":${ping + 1},"at":${Date.now() + 5000}}`, `{"pong":0,"at":${Date.now() + 5000}}`]) { h.ctl(said); assert.equal(h.door.time(), null, said); near(0) }
+  h.ctl(`{"pong":${ping},"at":${Date.now() + 5000}}`); near(5000)
+  h.ctl(`{"pong":${ping},"at":${Date.now() + 90_000}}`); near(5000) // the same one again
+  h.door.lost('the next')
+  // An answer to a real ping, with a time that is none.
+  for (const at of ['1e300', '-1e309', '1e309', '0', '5e22', '"now"', 'null', String(Date.now() + 11 * 365.25 * 86_400_000)]) {
+    const g = hosted(), n = g.ch.ctl.sent.find((m) => m.ping !== undefined).ping
+    g.ctl(`{"pong":${n},"at":${at}}`)
+    assert.equal(g.door.time(), null, `at ${at}`)
+    const clock = g.l.clock(); assert.ok(Number.isFinite(clock) && clock + 1 !== clock)
+    g.door.lost('the next')
+  }
+  // The stamp on "now" is a host's word as well.
+  for (const stamp of [NaN, Infinity, 5e22, -1e23]) {
+    const l = link('/world', { you: 'ada', pin: null, lost() {}, fetch: async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(Buffer.concat([frame(GROUND, 0, json({ release: null })), frame(NOW, 0, Buffer.from(Float64Array.of(stamp).buffer))]))) })) })
+    await settle()
+    assert.equal(l.live, true); assert.ok(Math.abs(l.clock() * 1000 - Date.now()) < 50, `a stamp of ${stamp}: ${l.clock()}`)
+  }
 })
