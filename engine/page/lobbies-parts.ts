@@ -55,9 +55,11 @@ export const LOBBIES_CSS = /* css */ `
 /* Keys and fields. */
 #lobbies .vx-craft-key { font-size: 14px; }
 #lobbies .vx-craft-legend { white-space: nowrap; }
+/* (In px, as all of it is: the game's own root is smaller than the kit's rem takes it for.) */
+#lobbies .vx-craft-corner { font-size: 11px; }
 /* (A small cap has no room for a column beside its legend: the shortcut stands over it.) */
 @media (pointer: fine) {
-  #lobbies :is(.top, .foot, .join-foot) .vx-craft-cap:has(> .vx-craft-corner) { grid-template: 10px 1fr / 1fr; row-gap: 0; padding: 3px 5px 2px; }
+  #lobbies :is(.top, .foot, .join-foot) .vx-craft-cap:has(> .vx-craft-corner) { grid-template: 11px 1fr / 1fr; row-gap: 0; padding: 3px 5px 2px; }
   #lobbies :is(.top, .foot, .join-foot) .vx-craft-corner ~ .vx-craft-legend { grid-column: 1; }
 }
 #lobbies .vx-craft-key svg { display: block; inline-size: 15px; block-size: 15px; }

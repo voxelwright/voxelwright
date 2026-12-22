@@ -2,8 +2,9 @@
 // runs the game's own join (start-join.ts) and the console, at the address a friend's link has. The states first,
 // on a master that says what it is told to; then the whole way in on the real master with a real server.mjs.
 //
-//   node test/server-screens.mjs [--ports 6700] [--shots <dir>] [--backdrop <picture>] [--only states|join]
-//        [--release dist-sf-lobby]   the built game as well: how long from the address to a card one can type in
+//   node test/server-screens.mjs [--ports 6700] [--shots <dir>] [--backdrop <picture>] [--only states|join|game]
+//        [--release dist-sf-lobby]   the built game as well: how long from the address to a card one can type in;
+//                               with `--only game`, on a GPU, that link to the city and back out (npm run lobby)
 //
 // It fails unless:
 //   - what people type or paste (a phrase as they write it, a link to this site, a code) is read, and a link to another
@@ -27,7 +28,7 @@ import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { answerPings } from '../ping.mjs'
 import { plain } from '../player/serve.mjs'
-import { arg, here, loadPlaywright, serve } from './kit.mjs'
+import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -103,7 +104,7 @@ const shot = async (page, name) => { if (shots) { await page.evaluate(() => docu
 const text = (page, s) => page.locator(s).innerText()
 
 // ── The states, on a master that says what it is told ──
-if (only !== 'join') {
+if (!['join', 'game'].includes(only)) {
   const pings = await answerPings(0, '127.0.0.1'), LINE = 60
   stops.push(() => pings.close())
   // A line 60 ms long to it: each datagram waits its half each way.
@@ -239,15 +240,19 @@ if (only !== 'join') {
   }
 }
 
-/**
- * The built game (sf/build.mjs) opened by a friend's link in a browser that has none of it: how long from the address to
- * a card whose name can be typed. On this machine's own wire, then as a phone has it (4G as browsers' tools have it:
- * 9 Mbit/s, 165 ms there and back, and a processor a quarter as fast).
- */
-async function toCard(master, phrase) {
+/** The built game (sf/build.mjs) on a plain host, with `master` for its own as the public site has. */
+async function builtGame(master) {
   const dir = resolve(here, release), index = readFileSync(join(dir, 'sf', 'index.html'), 'utf8').replace(/(<script type="application\/json" id="realm">)([^<]*)/, (_, tag, realm) => { const r = JSON.parse(realm); r.rules.lobbies = { master }; return tag + JSON.stringify(r) })
   const built = await plain(dir, '127.0.0.1', port(10), { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/sf/') return false; const br = brotliCompressSync(index, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }); res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'br', 'Content-Length': br.length }); res.end(br); return true } })
   stops.push(() => built.stop())
+  return built
+}
+/**
+ * The built game opened by a friend's link in a browser that has none of it: how long from the address to
+ * a card whose name can be typed. On this machine's own wire, then as a phone has it (4G as browsers' tools have it:
+ * 9 Mbit/s, 165 ms there and back, and a processor a quarter as fast).
+ */
+async function toCard(built, phrase) {
   for (const [name, size, most] of [['this machine', 'small', 800], ['a phone on 4G', 'phone', 3500]]) {
     const took = []
     for (let i = 0; i < 3; i++) {
@@ -266,6 +271,52 @@ async function toCard(master, phrase) {
     }
     check(took.every((t) => t <= most), `${name}: from the address to a card to type in, ${took.join(', ')} ms (${most} at most)`)
   }
+}
+
+/** The built game itself, on a GPU: a friend's link to standing in the city with the others, the server restarted, and out. */
+async function inGame(built, server, again, password) {
+  const real = await chrome()
+  stops.push(() => real.close())
+  const page = await (await real.newContext({ viewport: { width: 1344, height: 756 } })).newPage(), from = Date.now()
+  page.setDefaultTimeout(90_000)
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('dialog', (d) => { dialogs.push(d.message()); void d.dismiss() })
+  // (The world's canvas is not in a headless browser's own picture of the page: kit.mjs `shotBuffer`.)
+  const pictured = async (name) => { if (shots) writeFileSync(join(shots, `${name}.png`), await shotBuffer(page)) }
+  const there = () => page.waitForFunction(() => !window.old && globalThis.engine?.lobby?.you && globalThis.engine.seen?.near > 0 && !document.querySelector('#loading')?.checkVisibility() && document.querySelector('#lobby-tag'), null, { polling: 250 })
+  await page.goto(`${built.url}/sf/?join=${server.phrase}&sound=0&scale=0.5`, { waitUntil: 'commit' })
+  await page.waitForFunction(() => document.activeElement?.id === 'lobbies-name')
+  await page.keyboard.type('Ada'); await page.keyboard.press('Tab'); await page.keyboard.type(password); await page.keyboard.press('Enter')
+  await there()
+  check(true, `the game: from a friend's link to the city, with them in it, ${Date.now() - from} ms`)
+  await wait(3000); await pictured('game-in')
+  await page.keyboard.press('F7')
+  await page.waitForFunction(() => document.querySelector('#lobbies[open][data-view="here"]') && document.querySelectorAll('.people li').length === 1)
+  check(await text(page, '#lobbies .phrase b') === server.phrase, 'the game: F7 shows the phrase')
+  await wait(500); await pictured('game-invite')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('#lobbies').open)
+  await page.evaluate(() => { window.old = true })
+  await server.stop()
+  await page.waitForFunction(() => document.querySelector('.out-line')?.textContent === 'Reconnecting…')
+  await wait(500); await pictured('game-reconnecting')
+  const next = await again(), up = Date.now()
+  await there()
+  check(await page.evaluate(() => document.querySelector('#lobbies')?.open !== true), `the game: the server started again, and the page is back in the city, ${Date.now() - up} ms after`)
+  await page.evaluate(() => { window.old = true })
+  await page.locator('#lobby-tag').click()
+  await page.locator('.k-leave').click()
+  await page.waitForFunction(() => !window.old && globalThis.engine?.seen?.near > 0 && !document.querySelector('#loading')?.checkVisibility(), null, { polling: 250 })
+  check(await page.evaluate(() => globalThis.engine.lobby === undefined && !document.querySelector('#lobby-tag') && !location.search.includes('join=')), 'the game: leaving is the city on their own')
+  // (The Settings may be open already, over the picture.)
+  await wait(1500)
+  if (!(await page.locator('button.esc-servers').isVisible())) await page.keyboard.press('Escape')
+  await page.evaluate(() => document.querySelector('button.esc-servers').click())
+  await page.waitForFunction(() => document.querySelector('#lobbies[open] .rows input:checked'))
+  check(await text(page, '#lobbies .rows .nm b') === 'Fern Hollow', 'the game: Settings has the servers')
+  await wait(500); await pictured('game-servers')
+  check(dialogs.length === 0 && errors.length === 0, `the game: nothing asks with the browser's dialog, and no page error (${[...dialogs, ...errors].slice(0, 3).join('; ') || 'none'})`)
+  return next
 }
 
 // ── The whole way in, on the real master and a real server ──
@@ -287,7 +338,14 @@ if (only !== 'states') {
     })
     return { phrase, stop: () => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') }) }
   }
-  if (release) { const s = await start('--release', resolve(here, release)); await toCard(MASTER, s.phrase); await s.stop() }
+  if (release) {
+    const again = () => start('--release', resolve(here, release)), built = await builtGame(MASTER)
+    let s = await again()
+    if (only !== 'game') await toCard(built, s.phrase)
+    else s = await inGame(built, s, again, PASSWORD)
+    await s.stop()
+  }
+  if (only === 'game') finish(failures.length ? 1 : 0)
   let server = await start()
   const link = `/${server.phrase}`, inside = (p) => p.waitForFunction(() => window.bench?.door?.you, null, { timeout: 60_000 })
   const p = await open(MASTER, link)

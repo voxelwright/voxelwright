@@ -11,6 +11,7 @@
 //   phrase             a server's phrase, its pings, and the password it asks for once (no page)
 //   server-screens     the list, a friend's link, a password, the invite and coming back, in a browser with no GPU, and
 //                      how long the built game takes to show the card
+//   server-game        a friend's link in the built game: in, the server restarted, out, and the list in Settings
 //   door               the door and two pages on the generated town
 //   door-make          making in a lobby: a thing is its maker's
 //   sf-lobbies         the list, joining, arriving, admins, on the SF realm
@@ -26,6 +27,7 @@ const ALL = [
   ['door-silent', 'test/door-silent.mjs', ['--ports', String(BASE)]],
   ['phrase', 'test/phrase.mjs', ['--ports', String(BASE + 50)]],
   ['server-screens', 'test/server-screens.mjs', ['--ports', String(BASE + 60), '--release', dist]],
+  ['server-game', 'test/server-screens.mjs', ['--ports', String(BASE + 60), '--release', dist, '--only', 'game']],
   ['door', 'test/door.mjs', ['--ports', String(BASE + 10), '--release', dist]],
   ['door-make', 'test/door-make.mjs', ['--ports', String(BASE + 20), '--release', dist]],
   ['sf-lobbies', 'test/sf-lobbies.mjs', ['--ports', String(BASE + 30), '--release', dist]],
