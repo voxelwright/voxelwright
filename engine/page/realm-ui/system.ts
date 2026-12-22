@@ -4,7 +4,7 @@ import type { RealmDom } from "./markup.ts"
 
 export function bindSystem(
   { root, panel, $ }: RealmDom,
-  page: Pick<RealmPage, 'saved' | 'servers' | 'ai' | 'radio' | 'report' | 'driveControls' | 'install' | 'graphics' | 'say'>,
+  page: Pick<RealmPage, 'saved' | 'servers' | 'invite' | 'ai' | 'radio' | 'report' | 'driveControls' | 'install' | 'graphics' | 'say'>,
   coarse: MediaQueryList, folded: (on: boolean) => void,
 ) {
   if (page.saved) {
@@ -18,7 +18,7 @@ export function bindSystem(
     fn?.()
   }
   root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
-  root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.servers))
+  root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.invite ?? page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))
   const reportBtns = [...root.querySelectorAll<HTMLButtonElement>('button.report')]

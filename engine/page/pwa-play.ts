@@ -1,3 +1,4 @@
+import { MASTER, phraseAt } from './local.ts'
 // Installed game controls. Serialize requests so a late grant after pause cannot release a newer lock.
 type Lock = { lock(): Promise<void>; unlock(): void }
 export function playLock(api?: Lock) {
@@ -83,7 +84,10 @@ export function gameLaunches(open: (link: NonNullable<ReturnType<typeof gameLink
     first = false
     if (!targetURL || duplicate) return
     const url = new URL(targetURL, initial)
-    if (url.origin !== initial.origin || url.pathname !== initial.pathname) return
+    if (url.origin !== initial.origin) return
+    // A friend's link opened from outside while the game is up (#2386): the page goes there, and joins.
+    if (MASTER && phraseAt(url.pathname) && url.pathname !== initial.pathname) return location.assign(url)
+    if (url.pathname !== initial.pathname) return
     const next = gameLink(url.searchParams)
     if (!next) return
     if (next.kind === 'lobby') {
