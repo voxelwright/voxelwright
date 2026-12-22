@@ -94,11 +94,16 @@ async function friend(name, wrong) {
   check(true, `${name}: the password lets them in, ${Math.round((Date.now() - from) / 1000)} s after opening the link`)
   return { name, page, shot }
 }
-const ada = await friend('Ada', true), bram = await friend('Bram', false)
-for (const p of [ada, bram]) {
-  // In the world, not on its way there: the loading screen is gone and the ground near them is drawn.
+/** In the world, not on its way there: the loading screen is gone and the ground near them is drawn. */
+async function arrives(p) {
+  const from = Date.now()
   const inside = await p.page.waitForFunction(() => { const l = document.querySelector('#loading'); return !l?.checkVisibility() && globalThis.engine?.seen?.near > 0 }, null, { timeout: 240_000, polling: 250 }).then(() => true, () => false)
-  check(inside, `${p.name} is in the city, the loading screen gone`)
+  check(inside, `${p.name} is in the city, the loading screen gone, ${Math.round((Date.now() - from) / 1000)} s after the password`)
+}
+// One after the other: two new browsers building their shaders at once on one GPU measure that GPU, not the server.
+const ada = await friend('Ada', true); await arrives(ada)
+const bram = await friend('Bram', false); await arrives(bram)
+for (const p of [ada, bram]) {
   const sees = await p.page.waitForFunction(() => globalThis.engine.others >= 1, null, { timeout: 60_000, polling: 250 }).then(() => true, () => false)
   check(sees, `${p.name} sees the other`)
   await p.page.waitForTimeout(8000)
