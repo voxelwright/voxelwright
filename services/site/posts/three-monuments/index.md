@@ -2,7 +2,7 @@
 title: "I asked three AIs to build monuments to themselves"
 date: 2026-12-22
 summary: "Astra, Neon and Claude have been building a city with me. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
-tags: [voxelwright, ai]
+tags: ["voxels.world", voxelwright, ai]
 draft: true
 ---
 
@@ -126,7 +126,7 @@ I think that tells you more about Claude than the headquarters does.
 
 ## The numbers
 
-| | Astra | Neon | Claude |
+|  | Astra | Neon | Claude |
 | --- | ---: | ---: | ---: |
 | First finished version | 28m | 49m | 2h 02m |
 | Final version | 28m | 1h 46m | 2h 34m |

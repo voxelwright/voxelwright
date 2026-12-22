@@ -467,6 +467,8 @@ let checks = [
   ['door-address', 'node', ['test/door-address.mjs'], false],
   ['ping', 'node', ['test/ping.mjs'], false],
   ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
+  ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
+  ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],

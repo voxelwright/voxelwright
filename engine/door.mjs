@@ -6,7 +6,8 @@
 //   ctl   JSON. The page's hello first: {hello: {proto, pin, name, key, sig, password?}}, where key is the page's
 //         public key (SPKI, base64) and sig its signature (ECDSA P-256, SHA-256, IEEE P1363, base64) over
 //         `village-door-1 <this connection's DTLS fingerprint>` (page/wire.ts `signed`). The door answers
-//         {welcome: {you, name, spot, server}} (spot: the lowest place number nobody else here holds) or {refuse: {why}} and closes. Then {ping} and {pong}, {unstream: n} (the
+//         {welcome: {you, name, spot, server}} (spot: the lowest place number nobody else here holds) or {refuse: {why, proto?}} and closes (proto: the
+//         door's own, where the page's is another). Then {ping} and {pong, at} (the ping's own value back, and the door's time in ms as it answers: page/door-clock.ts), {unstream: n} (the
 //         page stops reading a stream), an admin's password and the lobby's ops ({n, admin}, {n, lobby: {op}}
 //         answered {n, ok} or {n, why}), who is here for anyone let in ({n, people: true}: {n, ok, people: [{name, me?}]}), {told: {text}} (the server says something), {end: {n, why}} (a stream ended)
 //         and {gone: {why}} (the door closes this connection).
@@ -27,7 +28,7 @@ import { isIP } from 'node:net'
 import { promisify } from 'node:util'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import { text } from './text.mjs'
-import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed } from './page/wire.ts'
+import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BEHIND, BODIES, ECHO, SKIPPED } from './page/frames.ts'
 
 const scrypt = promisify(scryptCb)
@@ -54,6 +55,8 @@ const HELLO_GRACE = 500
  * a burst of offers refused at once would otherwise be a burst of replies.
  */
 const MASTER_RATE = 40
+/** The master's protocol (services/master/src/host.rs), which is not the page's: raising that one must not cost a server its place on the list. */
+const MASTER_PROTO = 1
 /** The most a request's body may be: 8 MB, and 16 MB for a look's cells (POST /world/fine). */
 const BODY_MOST = 8 << 20, FINE_MOST = 16 << 20
 /** How many people who gave the password are kept: past it, whoever gave it longest ago gives it again. */
@@ -430,7 +433,7 @@ export function door(o) {
   let master = null, stopped = false
   const { promise: lobby, resolve: tellLobby } = Promise.withResolvers()
   let iceServers = []
-  const hello = () => ({ proto: PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
+  const hello = () => ({ proto: MASTER_PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
     // This server to that master and to no other: its phrase is made from it, and a master could use one it was told at another.
     key: keyed('master', new URL(o.master).origin) })
   let phrase = null
@@ -560,7 +563,7 @@ export function door(o) {
   }
 
   const tell = (c, m) => { try { if (c.ch.ctl?.readyState === 'open') c.ch.ctl.send(JSON.stringify(m)) } catch { /* closing */ } }
-  const refuse = (c, why) => { c.refused = true; tell(c, { refuse: { why } }); setTimeout(() => close(c), 200); serve() }
+  const refuse = (c, why, more = {}) => { c.refused = true; tell(c, { refuse: { why, ...more } }); setTimeout(() => close(c), 200); serve() }
   function close(c, why) {
     if (c.closed) return
     if (why && c.you) tell(c, { gone: { why } })
@@ -597,7 +600,7 @@ export function door(o) {
       c.greeting = true
       return greet(c, m.hello)
     }
-    if (m.ping !== undefined) return tell(c, { pong: Number(m.ping) || 0 })
+    if (m.ping !== undefined) return tell(c, { pong: Number(m.ping) || 0, at: Date.now() })
     if (m.unstream !== undefined) return void c.streams.get(m.unstream)?.abort()
     if (!Number.isInteger(m.n)) return
     if (m.admin !== undefined) return tell(c, { n: m.n, ...(await becomeAdmin(c, m.admin)) })
@@ -608,7 +611,7 @@ export function door(o) {
   }
   async function greet(c, h) {
     if (!h || typeof h !== 'object') return refuse(c, 'a hello is an object')
-    if (h.proto !== PROTO) return refuse(c, `this server speaks protocol ${PROTO}`)
+    if (h.proto !== PROTO) return refuse(c, unlike(h.proto, PROTO)?.words ?? `this server speaks protocol ${PROTO}`, { proto: PROTO })
     if (h.pin !== o.pin) return refuse(c, o.pin === 'town' ? 'this server is the generated town, and your page was made for another world' : `this server holds San Francisco release ${String(o.pin).slice(0, 12)}, and your page was made for another`)
     if (!proves(h, c.fingerprint)) return refuse(c, 'a hello is signed by the page\'s own key')
     counted(c)
