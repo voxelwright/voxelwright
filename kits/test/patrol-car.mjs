@@ -144,7 +144,7 @@ const bar = lightBar(car.bar)
   assert.ok(onlyPolice(marked) && onlyPolice(of(MARKED_PATROL, 'patrol', 'black')) && onlyPolice({ id: MARKED_PATROL }) && !onlyPolice(sedan) && !onlyPolice(of('caliber_hawk', 'black')) && !onlyPolice(of('rove')), 'the marked car is the police\'s alone, and the cars people drive are not')
   assert.notEqual(sedan.variants[pickCivilianPaint(sedan, () => 0, () => 0)].name, 'patrol', 'the older police model is still parked in plain paint')
   // Each list that hands out cars asks that one rule.
-  for (const [file, call] of [['kits/open-world/street/traffic-spawn.ts', '!onlyPolice(m)'], ['kits/open-world/street/models-render.ts', '!onlyPolice(m)'], ['engine/sf/valet-fleet.mjs', 'onlyPolice({ ...rec, id })']]) assert.ok(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').includes(call), `${file} leaves the marked car out`)
+  for (const [file, call] of [['kits/open-world/street/traffic-spawn.ts', '!onlyPolice(m)'], ['kits/open-world/street/models-render.ts', '!onlyPolice(m!)'], ['engine/sf/valet-fleet.mjs', 'onlyPolice({ ...rec, id })']]) assert.ok(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').includes(call), `${file} leaves the marked car out`)
   ok('only the police drive it: traffic, its cast and the Valet leave it out')
 }
 {
