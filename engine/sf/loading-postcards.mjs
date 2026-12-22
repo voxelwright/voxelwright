@@ -77,7 +77,7 @@ const along = ([x, z], yaw) => {
   const a = (yaw * Math.PI) / 180
   return (f, r = 0) => [x + Math.sin(a) * f + Math.cos(a) * r, z - Math.cos(a) * f + Math.sin(a) * r]
 }
-const HILL = along([49165.4, 66919.8], -9), DECK = along([45974.5, 64936], -5), COLUMBUS = along([52190, 66399], 139)
+const HILL = along([49165.4, 66919.8], -9), DECK = along([45990.4, 64995.6], -5.6), COLUMBUS = along([52190, 66399], 139)
 const HAIGHT = along([48685.7, 69559.6], -99), STEINER = along([49920, 68874], 70), POWELL = along([52108.6, 67652], -9), BUSH = along([52340, 67262], -9)
 
 /** The models at the kerbs, whatever has joined the fleet since: the street's own cast turns with the hour. */
@@ -132,12 +132,11 @@ const CARDS = [
   },
   {
     id: 'bridge', minute: 80, title: 'Northbound over the Golden Gate at golden hour',
-    rests: 'the bridge does not look good enough yet',
     at: DECK(15.5, -0.4), up: 1, deck: 78, hour: 16.9, sky: 'clear',
-    wide: { eye: [-5, 5.5, 44], pan: [[0.5, 0.52, 1.1], [0.5, 0.48, 1.02]] }, upright: { eye: [-4, 8, 66], pan: [[0.5, 0.52, 1.08], [0.5, 0.48, 1.02]] },
+    wide: { eye: [-4, 7, 48], pan: [[0.5, 0.56, 1.1], [0.5, 0.48, 1.02]] }, upright: { eye: [-5, 7.5, 62], pan: [[0.5, 0.52, 1.08], [0.5, 0.48, 1.02]] },
     cars: [
-      { model: 'steiner', hex: '#22b8dc', finish: 4, at: DECK(23.2, 0.6), yaw: -11, lamps: [0.4, 0, 1] },
-      { model: 'polygon', hex: '#c8ccd0', finish: 3, at: DECK(35, -3), yaw: -5, lamps: [0.4, 0, 1] },
+      { model: 'steiner', hex: '#22b8dc', finish: 4, at: DECK(23.4, 0.4), yaw: -5.6, lamps: [0.4, 0, 1] },
+      { model: 'polygon', hex: '#c8ccd0', finish: 3, at: DECK(37, -3), yaw: -5.6, lamps: [0.4, 0, 1] },
     ],
   },
   {
@@ -400,7 +399,9 @@ try {
   const settled = async (page, id) => {
     const there = () => {
       const e = globalThis.engine, s = e.world?.stats, m = e.march
-      return !e.settling && s?.wanted === 0 && s?.stale === 0 && s?.ready > 0 && e.far?.whole && m.shadeDrawn.wanted && m.glassReady
+      // (The page takes a new window's shape some frames after the window has it: a card taken before that is the last one's picture, squashed.)
+      const seen = document.querySelector('canvas'), fits = Math.abs(seen.width - innerWidth) < 3 && Math.abs(seen.height - innerHeight) < 3
+      return fits && !e.settling && s?.wanted === 0 && s?.stale === 0 && s?.ready > 0 && e.far?.whole && m.shadeDrawn.wanted && m.glassReady
     }
     await page.waitForFunction(there, null, { timeout: 180_000 }).catch(() => console.log(`  ${id}: not settled in 180 s, taken as it is`))
     await page.evaluate(() => globalThis.engine.march.whenWarm())
