@@ -96,6 +96,40 @@
   .viewer-divider:active > .viewer-grip { scale: 1.06; }
   .viewer:not([data-pointer]) .viewer-divider:has(> input:focus-visible) > .viewer-grip { outline: 2px solid #fff; outline-offset: 2px; }
 
+  /* ---- three pictures in one frame, cut on the slant; a press opens one to the whole of it ----
+     The cuts, as they cross the top and the foot of the frame (on a phone, its left and right edge).
+     A slot keeps four corners in the same order either way, so its shape can move between the two. */
+  .viewer[data-slices] {
+    --cut-1a: 41%; --cut-1b: 30%; --cut-2a: 72%; --cut-2b: 61%;
+    --tall: 56.25; --ratio: 1.7778; --turn: 480ms cubic-bezier(0.3, 0.7, 0.2, 1);
+  }
+  .viewer[data-slices] .viewer-glass { aspect-ratio: 100 / var(--tall); }
+  .viewer-shift {
+    /* the picture's own box, whatever the frame's: 16 / 9, middle on middle */
+    position: absolute; inset: calc(50% - 28.125cqi) 0 auto; block-size: 56.25cqi;
+    --x: var(--focus-x); --y: var(--focus-y); --s: var(--focus-scale);
+    transform: translate(calc(((var(--mid-x) - 0.5) - (var(--x) - 0.5) * var(--s)) * 100cqi), calc(((var(--mid-y) - 0.5) * var(--tall) - (var(--y) - 0.5) * var(--s) * 56.25) * 1cqi)) scale(var(--s));
+    transition: transform var(--turn), scale 240ms;
+  }
+  .viewer-shift > img { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; max-inline-size: none; object-fit: contain; }
+  .viewer[data-slices] .viewer-side { clip-path: var(--slice); background: var(--wall); transition: opacity 120ms, clip-path var(--turn), z-index 0s 480ms; }
+  .viewer[data-slices] .viewer-side[data-side="0"] { --mid-x: 0.1775; --mid-y: 0.5; --badge-x: 0%; --badge-y: 0%; --slice: polygon(0 0, var(--cut-1a) 0, var(--cut-1b) 100%, 0 100%); }
+  .viewer[data-slices] .viewer-side[data-side="1"] { --mid-x: 0.51; --mid-y: 0.5; --badge-x: var(--cut-1a); --badge-y: 0%; --slice: polygon(var(--cut-1a) 0, var(--cut-2a) 0, var(--cut-2b) 100%, var(--cut-1b) 100%); }
+  .viewer[data-slices] .viewer-side[data-side="2"] { --mid-x: 0.83; --mid-y: 0.5; --badge-x: var(--cut-2a); --badge-y: 0%; --slice: polygon(var(--cut-2a) 0, 100% 0, 100% 100%, var(--cut-2b) 100%); }
+  .viewer[data-slices] .viewer-side[data-open] { --slice: polygon(0 0, 100% 0, 100% 100%, 0 100%); --badge-x: 0%; --badge-y: 0%; z-index: 1; transition: opacity 120ms, clip-path var(--turn), z-index 0s; }
+  .viewer-side[data-open] > .viewer-shift { transform: translate(0cqi, 0cqi) scale(1); }
+  .viewer[data-slices] .viewer-badge { inset: calc(var(--badge-y) + 11px) auto auto calc(var(--badge-x) + 11px); transition: inset var(--turn); }
+  @media (hover: hover) { .viewer[data-slices]:not([data-open]) .viewer-side:hover > .viewer-shift { scale: 1.03; } }
+  /* the wires in the cuts, the divider's colour */
+  .viewer-cuts { position: absolute; z-index: 2; inset: 0; pointer-events: none; filter: drop-shadow(0 0 4px var(--vx-lamp-accent)); transition: opacity 200ms 280ms; }
+  .viewer-cuts > i { position: absolute; inset: 0; background: var(--vx-lamp-accent); clip-path: polygon(calc(var(--a) - 1.5px) 0, calc(var(--a) + 1.5px) 0, calc(var(--b) + 1.5px) 100%, calc(var(--b) - 1.5px) 100%); }
+  .viewer-cuts > :first-child { --a: var(--cut-1a); --b: var(--cut-1b); }
+  .viewer-cuts > :last-child { --a: var(--cut-2a); --b: var(--cut-2b); }
+  .viewer[data-open] .viewer-cuts { opacity: 0; transition: opacity 120ms; }
+  .viewer-readout > div[data-side="0"] { --lamp: #ffcf5c; }
+  .viewer-readout > div[data-side="1"] { --lamp: #7db4ff; }
+  .viewer-readout > div[data-side="2"] { --lamp: #f0906c; }
+
   /* ---- the readout, and the keys beside or under it ---- */
   .viewer-readout { grid-column: 1; box-sizing: border-box; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-block-size: 46px; border-radius: 6px; font: 400 0.71875rem/1.5 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
   .viewer-readout > div { --lamp: #ff7a55; display: flex; flex-wrap: wrap; align-content: center; column-gap: 0.8em; padding: 7px 14px; color: #c9d2dc; }
@@ -122,7 +156,7 @@
     grid-template-rows: repeat(var(--banks), auto) minmax(0, 1fr);
   }
   .viewer[data-wide] .viewer-stage { align-self: stretch; container-type: size; display: grid; place-items: center; }
-  .viewer[data-wide] .viewer-bezel { --rim: calc(2 * var(--bezel) + 6px); box-sizing: border-box; inline-size: min(100cqi, (100cqb - var(--rim)) * 1.6 + var(--rim)); }
+  .viewer[data-wide] .viewer-bezel { --rim: calc(2 * var(--bezel) + 6px); box-sizing: border-box; inline-size: min(100cqi, (100cqb - var(--rim)) * var(--ratio, 1.6) + var(--rim)); }
 
   /* ---- a picture in the words, zoomed where it stands ---- */
   .viewer-loose > img { display: block; inline-size: 100%; block-size: auto; border-radius: 4px; }
@@ -143,10 +177,23 @@
     .viewer-stage { order: 2; flex: 1 0 100%; margin-block: 2px; }
     .viewer-readout { flex: 1 0 100%; font-size: 0.75rem; }
     .viewer-readout > div { padding: 7px 10px; }
+    .viewer[data-slices] .viewer-readout { min-block-size: 50px; }
+    .viewer[data-slices] b { inline-size: 100%; }
     .viewer > :is(.viewer-steps, .viewer-zoom, .viewer-compare, .viewer-wide) { flex: 1 0 auto; }
     .viewer :is(.viewer-steps, .viewer-zoom) > .vx-craft-key { flex: 1; min-inline-size: 48px; }
     .viewer :is(.viewer-wide, .viewer-compare) > .vx-craft-key { min-inline-size: 104px; }
     .viewer-badge { inset-block-start: 8px; padding: 4px 7px; }
+    /* three slanted bands in a tall frame, which closes to the picture's own shape round an open one */
+    .viewer[data-slices] { --cut-1a: 38%; --cut-1b: 29%; --cut-2a: 71%; --cut-2b: 62%; --tall: 120; }
+    .viewer[data-slices][data-open] { --tall: 56.25; }
+    .viewer[data-slices] .viewer-glass { transition: aspect-ratio var(--turn); }
+    .viewer-shift { --x: var(--band-x); --y: var(--band-y); --s: var(--band-scale); }
+    .viewer[data-slices] .viewer-side[data-side="0"] { --mid-x: 0.5; --mid-y: 0.168; --badge-x: 0%; --badge-y: 0%; --slice: polygon(0 0, 100% 0, 100% var(--cut-1b), 0 var(--cut-1a)); }
+    .viewer[data-slices] .viewer-side[data-side="1"] { --mid-x: 0.5; --mid-y: 0.5; --badge-x: 0%; --badge-y: var(--cut-1a); --slice: polygon(0 var(--cut-1a), 100% var(--cut-1b), 100% var(--cut-2b), 0 var(--cut-2a)); }
+    .viewer[data-slices] .viewer-side[data-side="2"] { --mid-x: 0.5; --mid-y: 0.832; --badge-x: 0%; --badge-y: var(--cut-2a); --slice: polygon(0 var(--cut-2a), 100% var(--cut-2b), 100% 100%, 0 100%); }
+    .viewer[data-slices] .viewer-side[data-open] { --slice: polygon(0 0, 100% 0, 100% 100%, 0 100%); --badge-x: 0%; --badge-y: 0%; }
+    .viewer[data-slices] .viewer-badge { inset: calc(var(--badge-y) + 8px) auto auto calc(var(--badge-x) + 8px); }
+    .viewer-cuts > i { clip-path: polygon(0 calc(var(--a) - 1.5px), 100% calc(var(--b) - 1.5px), 100% calc(var(--b) + 1.5px), 0 calc(var(--a) + 1.5px)); }
     .viewer[data-wide] { align-content: center; padding-block: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-bottom)); }
     .viewer[data-wide] .viewer-stage { container-type: normal; }
     .viewer[data-wide] .viewer-bezel { inline-size: 100%; }
@@ -160,7 +207,7 @@
     .viewer .vx-craft-key { min-block-size: 48px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .viewer-side, .viewer-grip { transition: none; }
+    .viewer-side, .viewer-grip, .viewer-shift, .viewer-cuts, .viewer[data-slices] :is(.viewer-glass, .viewer-side, .viewer-badge) { transition: none; }
   }
   @media (forced-colors: active) {
     .viewer-run > .vx-craft-seg[aria-checked="true"] { outline-offset: -4px; }
@@ -168,5 +215,6 @@
     .viewer-line::after { background: Highlight; }
     .viewer-grip { background: ButtonFace; border: 2px solid ButtonText; }
     .viewer-ring, .viewer-readout, .viewer-badge, .viewer-word { border: 1px solid CanvasText; }
+    .viewer-cuts > i { forced-color-adjust: none; background: Highlight; }
   }
 }
