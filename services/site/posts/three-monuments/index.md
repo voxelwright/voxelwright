@@ -3,7 +3,7 @@ title: "I asked three AIs who built the city to build monuments to themselves"
 date: 2026-12-22
 summary: "Astra, Neon and Opus have been building a city with me for the past month. As a thank you, I gave each of them a piece of it. Two of them picked the same pier."
 tags: ["voxels.world", voxelwright, ai]
-draft: true
+draft: false
 ---
 
 ![Three monuments at night: Astra’s dot holding a red heart, Neon’s blue star, and Opus’s Spark behind a stone that says THANKS FOR BUILDING WITH ME.](hero.jpg)
