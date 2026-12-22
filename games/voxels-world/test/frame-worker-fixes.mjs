@@ -2516,6 +2516,32 @@ await check('D16: failing pinned makers recover on stock, including after a late
   assert.deepEqual(result, { boot: true, first: true, stock: 1 })
 })
 
+await check('#2385: a first visit asks for the packs beside the core, and for a dropped core again', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=1')
+    globalThis.document = { getElementById: () => null }
+    const bytes = readFileSync('./page/core.wasm'), calls = []
+    let dropped = 1, askedWithCore = null
+    globalThis.fetch = async url => {
+      const path = new URL(url, location.href).pathname
+      calls.push(path)
+      if (path !== '/stock') return new Response('', { status: 404 })
+      // Everything asked for by the time the core's own answer begins was asked for beside it.
+      await new Promise(r => setTimeout(r, 20))
+      askedWithCore ??= calls.filter(p => p !== '/stock').map(p => p.split('/').at(-1))
+      if (dropped-- > 0) throw new Error('connection dropped')
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    console.warn = console.error = () => {}
+    const bay = await import('./page/bay.ts')
+    const opened = await bay.openPageCore('/stock').then(core => Boolean(core.memory), e => e.message)
+    console.log(JSON.stringify({ opened, asked: calls.filter(p => p === '/stock').length, landmarks: askedWithCore.includes('landmarks.bin') }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, { opened: true, asked: 2, landmarks: true })
+})
+
 await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
   const result = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'

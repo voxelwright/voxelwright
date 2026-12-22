@@ -284,7 +284,17 @@ export const { share, end, workerBuilds, workerBuild, silent, memory } = workers
 export const { loadNames, forgetNames, forgetFar } = createNamesCache(requests, NAMES_KEPT)
 
 export async function openPageCore<T>(stock: string): Promise<T> {
-  if (!WORLD?.core) return open<T>(stock, { deferSurvey: true })
+  packs.prefetch()
+  if (!WORLD?.core) {
+    // One dropped connection is no reason for the page to fail: tiles and packs are asked for again too.
+    for (let left = 2; left > 0; left--) {
+      try { await compileCore(stock); break } catch (err) {
+        console.warn(`the engine core did not load, asking again: ${(err as Error).message}`)
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
+    return open<T>(stock, { deferSurvey: true })
+  }
   let url = `/page/core.wasm?v=${WORLD.core}`
   try {
     await compileCore(url)
