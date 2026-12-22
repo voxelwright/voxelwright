@@ -1,6 +1,8 @@
 // Pure-JS front matter, validation, and Markdown <-> WYSIWYG editor conversion.
 // Zero node: or npm imports so the same module runs in Cloudflare Workers, Node, and tests.
 
+import { modelNoteHtml } from "../model-note.mjs";
+
 const ALLOWED_FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
 export const RESERVED_SLUGS = new Set(["drafts", "edit", "api", "tags", "og", "vendor", "fonts", "landing", "lost", "support", "front"]);
 const EMBED_NAMES = ["engine-scene", "model-compare", "model-note", "ai-session"];
@@ -330,6 +332,22 @@ function parseScriptModuleSrc(line) {
 }
 
 /**
+ * A `<model-note>` as the reader will see it: a quote in its maker's colours. It is changed in the Markdown view,
+ * and saved from `data-raw` as it was written. Null when the tag is unfinished, so that its source shows instead.
+ */
+function renderModelNote(raw, assetBase) {
+  const parts = /^<model-note\b([^>]*)>([\s\S]*)<\/model-note>\s*$/.exec(raw.trim());
+  if (!parts) return null;
+  const attrs = Object.fromEntries(Array.from(parts[1].matchAll(/([a-z]+)="([^"]*)"/g), (m) => [m[1], m[2]]));
+  if (!attrs.model || !attrs.maker || !parts[2].trim()) return null;
+  // The words inside are shown, not edited: drop what makes a block editable.
+  const body = renderEditorBody(parts[2], { assetBase }).html
+    .replace(/<div class="ed-prose"[^>]*>([\s\S]*?)<\/div>/g, "$1")
+    .replace(/ (?:data-(?:block|edit|raw)|contenteditable)="[^"]*"/g, "");
+  return modelNoteHtml(attrs, body, { attributes: `data-block="raw" data-raw="${escapeHtml(raw)}" contenteditable="false"` });
+}
+
+/**
  * Converts a post's Markdown body into structured, WYSIWYG-editable HTML blocks plus a list
  * of post-local module scripts (like `./compare.js`) to run after mount.
  */
@@ -405,6 +423,11 @@ export function renderEditorBody(body, { assetBase = "./" } = {}) {
       }
       i++;
       const raw = embedLines.join("\n");
+      const note = name === "model-note" && renderModelNote(raw, assetBase);
+      if (note) {
+        blocks.push({ type: "raw", html: note });
+        continue;
+      }
       blocks.push({
         type: "raw",
         html:

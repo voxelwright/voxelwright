@@ -366,7 +366,7 @@ ${rendered.html}
 
   return {
     path: postPath(site.base, post.slug),
-    kind: "post", stylesheets: ["/post.css"],
+    kind: "post", stylesheets: ["/post.css", "/model-note.css"],
     title: post.title,
     description: post.summary,
     newer: beside(newer), older: beside(older),
