@@ -1364,7 +1364,8 @@
     "services/master/src/api.rs": "lines:StatusCode::[A-Z_]+,$|^\"(name|version|proto|about|lobbies)\":|HeaderValue::from_static|\\.min\\(60 \\* 24 \\* 365\\)",
     "services/master/src/text.rs": "lines:^pub const|^const ALPHABET|0xff00",
     "services/master/src/state.rs": "lines:^Some\\(\\[s\\[0\\], s\\[1\\], s\\[2\\]\\]\\)",
-    "services/master/src/stun.rs": "lines:^const "
+    "services/master/src/stun.rs": "lines:^const ",
+    "services/master/src/phrase.rs": "lines:^pub fn"
   },
   "guide/multiplayer.md": {
     "engine/world.mjs": "lines:emotes[.]has",

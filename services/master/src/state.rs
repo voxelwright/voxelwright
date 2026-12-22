@@ -2,7 +2,7 @@
 //! per-address counts. One mutex; nothing is held across an await.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::Config;
+use crate::phrase::Phrases;
 use crate::text;
 
 pub type Shared = Arc<State>;
@@ -17,6 +18,7 @@ pub type Shared = Arc<State>;
 pub struct State {
     pub cfg: Config,
     pub admin_token: Option<[u8; 32]>,
+    pub phrases: Phrases,
     inner: Mutex<Inner>,
 }
 
@@ -28,6 +30,8 @@ pub struct Inner {
     last_stun_sweep: Option<Instant>,
     last_addr_sweep: Option<Instant>,
     pub codes: HashMap<String, String>,
+    /// Ids by phrase.
+    pub phrases: HashMap<String, String>,
     /// Host sockets open, with or without a hello.
     pub slots: usize,
     pub conns: usize,
@@ -56,11 +60,15 @@ fn group_of(key: IpAddr) -> Option<[u16; 3]> {
     }
 }
 
-/// What the master tells a host.
 /// What the master tells a host. Taking a lobby off drops its sender, which
 /// closes the host's socket.
 pub enum ToHost {
-    Offer { n: u64, sdp: String },
+    Offer {
+        n: u64,
+        sdp: String,
+    },
+    /// Another socket said hello with this lobby's key.
+    Replaced,
 }
 
 pub enum Reply {
@@ -79,16 +87,41 @@ pub struct Record {
     pub locked: bool,
     /// Unix seconds when the lobby said hello.
     pub since: u64,
+    /// Three words that find this lobby whenever its server is up (phrase.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phrase: Option<String>,
+    /// Where the server answers STUN Binding requests over UDP, for a page to time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping: Option<SocketAddr>,
 }
 
 pub struct Lobby {
     pub rec: Record,
     pub code: String,
+    pub key: Option<[u8; 32]>,
     pub listed: bool,
     pub addr: IpAddr,
     pub tx: mpsc::Sender<ToHost>,
     pub pending: HashMap<u64, oneshot::Sender<Reply>>,
     pub next_n: u64,
+    /// Offers this host may still be passed now, and when that was counted.
+    pub offers: f64,
+    pub counted: Instant,
+}
+
+impl Lobby {
+    /// Takes one offer from what this host may be passed; false when it has had its share.
+    pub fn take_offer(&mut self, cfg: &Config, now: Instant) -> bool {
+        let since = now.duration_since(self.counted).as_secs_f64();
+        self.offers =
+            (self.offers + since * cfg.offers_per_second).min(cfg.max_pending_joins as f64);
+        self.counted = now;
+        if self.offers < 1.0 {
+            return false;
+        }
+        self.offers -= 1.0;
+        true
+    }
 }
 
 /// One address's counts. Windows are fixed minutes.
@@ -120,9 +153,16 @@ pub enum Refused {
 const MINUTE: Duration = Duration::from_secs(60);
 
 impl State {
-    pub fn new(cfg: Config, admin_token: Option<String>) -> Shared {
+    /// `phrase_key`: what --phrase-key-file holds, or None for one made now.
+    pub fn new(cfg: Config, admin_token: Option<String>, phrase_key: Option<&[u8]>) -> Shared {
+        let secret = phrase_key.map(text::digest).unwrap_or_else(|| {
+            let mut fresh = [0; 32];
+            getrandom::fill(&mut fresh).expect("the operating system's randomness");
+            fresh
+        });
         Arc::new(State {
             cfg,
+            phrases: Phrases::new(secret),
             admin_token: admin_token.map(|t| text::digest(t.as_bytes())),
             inner: Mutex::new(Inner::default()),
         })
@@ -362,9 +402,12 @@ impl Inner {
                 .is_some_and(|until| until > now)
     }
 
-    /// A lobby by id or code, as a page may see it: an id finds listed lobbies
-    /// only, a code finds its own lobby whether listed or not.
+    /// A lobby by id, code or phrase, as a page may see it: an id finds listed lobbies
+    /// only, a code or a phrase finds its own lobby whether listed or not.
     pub fn find(&self, key: &str) -> Option<&str> {
+        if key.contains('-') {
+            return self.phrases.get(key).map(String::as_str);
+        }
         if key.len() == text::CODE_LEN {
             return self.codes.get(key).map(String::as_str);
         }
@@ -374,8 +417,11 @@ impl Inner {
             .map(|l| l.rec.id.as_str())
     }
 
-    /// A lobby by id or code, listed or not (the operator's view).
+    /// A lobby by id, code or phrase, listed or not (the operator's view).
     pub fn find_any(&self, key: &str) -> Option<String> {
+        if key.contains('-') {
+            return self.phrases.get(key).cloned();
+        }
         if key.len() == text::CODE_LEN {
             return self.codes.get(key).cloned();
         }
@@ -386,7 +432,32 @@ impl Inner {
         let l = self.lobbies.remove(id)?;
         self.listed -= usize::from(l.listed);
         self.codes.remove(&l.code);
+        if let Some(p) = &l.rec.phrase {
+            self.phrases.remove(p);
+        }
         Some(l)
+    }
+
+    /// The phrase of `key`, taking it from the lobby that already has that key: a server whose
+    /// line dropped comes back before its old socket is found silent.
+    pub fn claim(&mut self, phrases: &Phrases, key: &[u8; 32]) -> Option<String> {
+        for turn in 0..=u8::MAX {
+            let phrase = phrases.of(key, turn);
+            let Some(id) = self.phrases.get(&phrase).cloned() else {
+                return Some(phrase);
+            };
+            if self
+                .lobbies
+                .get(&id)
+                .is_some_and(|l| l.key.as_ref() == Some(key))
+            {
+                if let Some(old) = self.remove(&id) {
+                    let _ = old.tx.try_send(ToHost::Replaced);
+                }
+                return Some(phrase);
+            }
+        }
+        None
     }
 
     /// A fresh id and code, each unused.

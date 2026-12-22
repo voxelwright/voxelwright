@@ -4,6 +4,7 @@
 pub mod api;
 pub mod config;
 pub mod host;
+pub mod phrase;
 pub mod stall;
 pub mod state;
 pub mod stun;

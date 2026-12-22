@@ -44,6 +44,11 @@ pub struct Config {
     #[arg(long, default_value_t = 300)]
     pub stun_per_minute: u32,
 
+    /// File of at least 32 random bytes (or characters) that servers' phrases are made with.
+    /// Without it they are made with fresh ones, so every phrase changes when the master restarts.
+    #[arg(long, value_name = "PATH")]
+    pub phrase_key_file: Option<PathBuf>,
+
     /// File holding the operator's token; enables DELETE /lobbies/<id> and POST /bans.
     #[arg(long, value_name = "PATH")]
     pub admin_token_file: Option<PathBuf>,
@@ -72,6 +77,10 @@ pub struct Config {
     /// Joins waiting on one host at once.
     #[arg(long, default_value_t = 8)]
     pub max_pending_joins: usize,
+    /// Offers a second one host is passed, whoever they come from (up to max-pending-joins at once
+    /// after a quiet spell): each costs its server a handshake, and many addresses can send them.
+    #[arg(long, default_value_t = 4.0)]
+    pub offers_per_second: f64,
     /// Open TCP connections in all.
     #[arg(long, default_value_t = 4096)]
     pub max_connections: usize,
