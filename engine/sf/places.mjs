@@ -40,6 +40,9 @@ const HERO_FOOTPRINTS = {
   19: [-38, -34, 38, 44],      // OpenAI HQ and Astra plaza
   20: [-72, -88, 74, 88],      // Google Bayfront
   21: [-46, -88, 44, 88],      // Gemini Neon Monument
+  22: [-143, -98, 13, 102],    // Anthropic HQ, from the promenade behind the seawall
+  23: [-71, -98, 57, 102],     // The Spark
+  24: [-6, -9, 6, 7],          // The Saved Seat
 }
 
 /** Loads oriented horizontal exclusion boxes for authored ground-level landmarks from `heroes.json` (#60 x #93). */

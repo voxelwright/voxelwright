@@ -180,5 +180,32 @@
     "step": 4,
     "far": "own",
     "from": "Original Gemini Neon Monument designed on the eastern waterfront prow of Pier 30-32: ceremonial Mirror Reflecting Pool promenade, stepped octagonal star plinth with walk-through liquid-chrome cathedral arches, glowing Neon Oculus, unobstructed GEMINI / NEON pedestal tablet, soaring 110 m 3D faceted 4-pointed Gemini Neon crystal star, orbiting twin companion sparkle, and twin interlocking luminous orbital rings. Rule in engine/sf/landmark-baker/src/google_campus.rs."
+  },
+  {
+    "name": "Anthropic HQ",
+    "sort": 22,
+    "at": [37.808395, -122.438254],
+    "toward": [37.8264201, -122.438118],
+    "foot": 0,
+    "step": 4, "far": "own",
+    "from": "Original Voxelwright design (#2356) on a pier that is not there: open water north of Marina Green, off the foot of Fillmore Street. Only the seawall it starts from is real; its line is measured in this release's own tiles. The building is fictional. The rule is engine/sf/landmark-baker/src/hq.rs."
+  },
+  {
+    "name": "The Spark",
+    "sort": 23,
+    "at": [37.809152, -122.438249],
+    "toward": [37.8264201, -122.438118],
+    "foot": 0,
+    "step": 4, "far": "own",
+    "from": "Original Voxelwright design (#2356), a monument to Claude on the bay end of the same pier. The monument, its plaza and the pier are fictional. The rule is engine/sf/landmark-baker/src/spark.rs."
+  },
+  {
+    "name": "The Saved Seat",
+    "sort": 24,
+    "at": [37.7600027, -122.4476636],
+    "toward": [37.7780027, -122.4475295],
+    "foot": 181.4,
+    "step": 4,
+    "from": "Original Voxelwright design (#2378): a bench on top of Tank Hill. The hilltop is this release's own tile, measured a metre at a time (engine/sf/landmark-baker/src/seat.rs); the made ground, the wall, the tree and who sits there are fictional."
   }
 ]

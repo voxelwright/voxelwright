@@ -467,7 +467,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
-      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
@@ -485,7 +485,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var lamp = 0.0;
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
-      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetPuddle(0.0, 0.0, n);
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
@@ -551,14 +551,14 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (isWater) {
           if (waterStyle > 0.001) {
             let ws = evalStyleCWater(p, n, hit.t);
-            n = ws.normal;
+            n = stillWater(hit.kind, ws.normal);
             waterCrest = ws.crest;
             waterSpark = ws.spark;
             effRough = 0.06;
           } else {
             let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
               + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
-            n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
+            n = stillWater(hit.kind, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0)));
             effRough = 0.06;
           }
         }

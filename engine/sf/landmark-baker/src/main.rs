@@ -15,8 +15,14 @@ pub(crate) use village_core::{arch, bay, hash, kinds, tree};
 mod astra;
 mod bridge;
 mod google_campus;
+mod green;
 #[allow(dead_code, clippy::all)]
 mod heroes;
+mod hq;
+mod letters;
+mod pier;
+mod seat;
+mod spark;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -70,6 +76,9 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::OPENAI_HQ, name: "OpenAI HQ", steps: &[4, 2], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: google_campus::GOOGLE_BAYFRONT, name: "Google Bayfront", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: google_campus::GEMINI_MONUMENT, name: "Gemini Neon Monument", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::ANTHROPIC_HQ, name: "Anthropic HQ", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
+    LandmarkJob { id: heroes::THE_SPARK, name: "The Spark", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
+    LandmarkJob { id: heroes::THE_SAVED_SEAT, name: "The Saved Seat", steps: &[], night_only: false, owns_step_dm: 0, surface_step_dm: 2 },
 ];
 
 #[inline]
@@ -303,18 +312,24 @@ fn bake_surface_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Option<Grid2D<u1
     any.then_some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
 }
 
+/// The ground's height where a landmark lays its own: a stair's treads, or a whole deck.
 fn bake_tread_grid(id: u32) -> Option<Grid2D<i16>> {
-    if id != heroes::CONSERVATORY {
-        return None;
-    }
-    let (u0_dm, w0_dm, step_dm) = (-80, 410, 2);
-    let (nu, nw) = (90u32, 50u32);
+    type Height = fn(f32, f32) -> Option<f32>;
+    let over = |reach: [f32; 6]| [reach[0], reach[2], reach[3], reach[5]].map(|m| (m * 10.0) as i32);
+    let ([u0_dm, w0_dm, u1_dm, w1_dm], step_dm, height): ([i32; 4], i32, Height) = match id {
+        heroes::CONSERVATORY => ([-80, 410, 100, 510], 2, heroes::conservatory_stairs),
+        heroes::ANTHROPIC_HQ => (over(hq::REACH), 5, pier::deck),
+        heroes::THE_SPARK => (over(spark::REACH), 5, spark::deck_top),
+        heroes::THE_SAVED_SEAT => (over(seat::REACH), 2, seat::lay),
+        _ => return None,
+    };
+    let (nu, nw) = (((u1_dm - u0_dm) / step_dm) as u32, ((w1_dm - w0_dm) / step_dm) as u32);
     let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
     for iw in 0..nw {
         let w = (w0_dm as f32 + (iw as f32 + 0.5) * step_dm as f32) * 0.1;
         for iu in 0..nu {
             let u = (u0_dm as f32 + (iu as f32 + 0.5) * step_dm as f32) * 0.1;
-            let cm = heroes::conservatory_stairs(u, w)
+            let cm = height(u, w)
                 .map(|m| (m * 100.0).round().clamp(f32::from(i16::MIN + 1), f32::from(i16::MAX)) as i16)
                 .unwrap_or(i16::MIN);
             data.push(cm);
@@ -510,6 +525,12 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
         }
         volumes.sort_by_key(|v| (v.over_ground, v.step_dm));
     }
+    match job.id {
+        heroes::ANTHROPIC_HQ => volumes.extend(hq::green()),
+        heroes::THE_SPARK => volumes.extend(spark::green()),
+        heroes::THE_SAVED_SEAT => volumes.extend(seat::green()),
+        _ => {}
+    }
     let owns_grid = if job.owns_step_dm > 0 {
         Some(bake_owns_grid(job.id, reach, job.owns_step_dm))
     } else {
@@ -535,7 +556,13 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
         tread_grid,
         mask_grid,
         decks,
-        shapes: (job.id == heroes::GOLDEN_GATE).then(|| bridge::golden_gate().clone()),
+        shapes: match job.id {
+            heroes::GOLDEN_GATE => Some(bridge::golden_gate().clone()),
+            heroes::ANTHROPIC_HQ => Some(hq::shapes().clone()),
+            heroes::THE_SPARK => Some(spark::shapes().clone()),
+            heroes::THE_SAVED_SEAT => Some(seat::shapes().clone()),
+            _ => None,
+        },
     }
 }
 

@@ -510,6 +510,8 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     'OpenAI HQ': [37.769533, -122.395062], // foot of the plaza steps on Nelson Rising Lane
     'Google Bayfront': [37.7863914, -122.3871064], // Embarcadero arrival forecourt before the 3D Google wordmark
     'Gemini Neon Monument': [37.7864954, -122.3854075], // Mirror Reflecting Pool causeway facing the GEMINI / NEON tablet
+    'Anthropic HQ': [37.807214, -122.438229], // the promenade before its arch
+    'The Spark': [37.808728, -122.438093], // the plaza, between the reading room and the water
   }
   const heroes = existsSync(heroesPath) ? JSON.parse(readFileSync(heroesPath, 'utf8')) : []
   const landmarks = []

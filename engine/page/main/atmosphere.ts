@@ -3,6 +3,7 @@ import type { Heavens } from '../sky-api.ts'
 import { heroes as landmarksOf, ON as BAY_ON, place as placeOf, type Landmark } from '../bay.ts'
 import { LOCAL, type Local } from '../local.ts'
 import { WHOLE_MOON, type Marcher, type Moon } from '../march.ts'
+import { landmarkLamps } from '../landmark-lamps.ts'
 import { spanOf } from '../march/span.ts'
 import { spanLightsOf } from '../march/span-light.ts'
 import type { Core } from './types.ts'
@@ -47,7 +48,7 @@ export interface DirectLightTarget {
 
 export interface AtmosphereDeps {
   march: Pick<Marcher, 'light' | 'liveSun' | 'moon' | 'beacons' | 'span' | 'air' | 'rain'>
-  core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light'>
+  core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light' | 'hero_lamp'>
   query: Pick<URLSearchParams, 'get' | 'has'>
   resetTaa: () => void
   stageWorkbench: boolean
@@ -289,10 +290,13 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
           : [{ at: [at.x, h.foot * 10, at.z] as const, night, reach: Math.hypot(Math.max(-box[0], box[3]), Math.max(-box[2], box[5])) }]
       })
       // The bridge whose roadway the core has the line of (span.ts, #2325), and its lights by night (span-light.ts). One: the city has no second.
-      for (const h of list) {
+      const stands = list.map((h) => {
         const at = placeAt(h.at[0], h.at[1]), toward = placeAt(h.toward[0], h.toward[1])
-        march.span ??= spanOf(core, h.sort, [at.x, h.foot * 10, at.z], Math.atan2(toward.z - at.z, toward.x - at.x), spanLightsOf(core, h.sort))
-      }
+        return { sort: h.sort, foot: [at.x, h.foot * 10, at.z] as const, turn: Math.atan2(toward.z - at.z, toward.x - at.x) }
+      })
+      for (const { sort, foot, turn } of stands) march.span ??= spanOf(core, sort, foot, turn, spanLightsOf(core, sort))
+      // (`?heroes=0` leaves the landmarks out of the world, prepare.ts.)
+      landmarkLamps.read(core, query.get('heroes') === '0' ? [] : stands)
     }).catch((e: unknown) => {
       console.warn('night landmarks failed:', e)
     })

@@ -113,6 +113,8 @@ const behind = () => {
 }
 /** How much further back, higher and to the right the eye behind is when it stands off (`standOff`), cells. */
 const STAND_OFF = { back: 170, over: 70, aside: 0 }
+/** The same behind one who sits (`Me.sit`): their own head is lower, and in the picture are the whole seat and what it looks at. */
+const SEATED = { back: 26, over: -5 }
 /** Where the eye behind a body stands on level ground with all the room it wants, cells: its feet at `feet`, looking `yaw` and `pitch` (radians), stood off by `standOff` (`Me.standOff`). */
 export function behindAt(feet: readonly number[], yaw: number, pitch: number, standOff = 0): [number, number, number] {
   const cp = Math.cos(pitch), look = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp], right = [Math.cos(yaw), 0, Math.sin(yaw)], near = behind()
@@ -175,6 +177,11 @@ export interface Me {
    */
   readonly emoting: { readonly n: number; readonly name: string; /** The number of the rule's one-shot this page has played through, if it was given one. */ readonly over?: number } | null
   emote(name: string | null): boolean
+  /**
+   * Sits the body down on something built for it (#2378), and says whether it did: the figure goes to `place` (cells: on
+   * the floor under the seat) and faces `yaw`, while the body itself stays where it stands. It ends as an emote does.
+   */
+  sit(place: readonly [number, number, number], yaw: number): boolean
   /** Whether `emote` would start one now. The wheel opens by this, so it never offers what the body would refuse. */
   readonly canEmote: boolean
   /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only in the air, with room under the feet. */
@@ -263,7 +270,7 @@ export function person(o: {
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
   let footfall = 0, fallSpeed = 0, airSeconds = 0, feetKnown = false
-  let sinking = 0, airborne = 0, hung = 0, stoodOff = 0, standOff = 0, shoulder = 0
+  let sinking = 0, airborne = 0, hung = 0, seated = 0, stoodOff = 0, standOff = 0, shoulder = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
   const tilted = () => Math.abs(frame[3]) < 0.9999
@@ -339,6 +346,8 @@ export function person(o: {
   let tumble: Tumble | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   let emoting: { readonly n: number; readonly name: string; readonly ends: number } | null = null
+  /** The seat the figure is on or getting up from, which emote it is held by, and how far onto it the figure is, 0 to 1. */
+  let seat: { readonly place: readonly [number, number, number]; readonly yaw: number; readonly n: number; on: number; seen: number } | null = null
   // The rule's move as this page first heard it: which, and when it began (#1968).
   let begun: { n: number; at: number } | null = null
   /** How long (seconds) a one-shot nobody knows the length of holds the body: a donor pack is loaded in less, and one that never comes must not lock the wheel. */
@@ -375,6 +384,18 @@ export function person(o: {
     emoting = { n: Math.max(Date.now(), (emoting?.n ?? 0) + 1), name: name!, ends: move.loop || move.hold ? Infinity : playClock.now() / 1000 + (clipLengthOf(name!) ?? lengthOf(move)) }
     moved()
     return true
+  }
+  /** Moves the figure onto its seat, or off it again once the emote that holds it there is over. */
+  const onSeat = (now: number) => {
+    if (!seat) return
+    const down = emoting?.n === seat.n
+    seat.on = Math.max(0, Math.min(1, seat.on + (down ? 1 : -1) * Math.min(0.1, now - seat.seen) * 2.5))
+    seat.seen = now
+    if (!down && seat.on === 0) { seat = null; return }
+    const t = seat.on * seat.on * (3 - 2 * seat.on), turn = Math.atan2(Math.sin(seat.yaw - shown.yaw), Math.cos(seat.yaw - shown.yaw))
+    const from = shown.at
+    shown.at = [from[0] + (seat.place[0] - from[0]) * t, from[1] + (seat.place[1] - from[1]) * t, from[2] + (seat.place[2] - from[2]) * t]
+    shown.yaw += turn * t
   }
   const part = (d: Under, now: number): Doing => ({ move: d.move, t: now - d.since, aim: d.aim })
   o.folk.from.push((_view, seconds) => {
@@ -469,6 +490,7 @@ export function person(o: {
     Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
+    onSeat(now)
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
   })
@@ -822,6 +844,11 @@ export function person(o: {
     get limbs() { return limbs },
     get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,
+    sit(place, yaw) {
+      if (!emote('sit') || !emoting) return false
+      seat = { place, yaw, n: emoting.n, on: 0, seen: playClock.now() / 1000 }
+      return true
+    },
     get canEmote() { return free() },
     set limbs(l) {
       limbs = l
@@ -1169,13 +1196,14 @@ export function person(o: {
         // (Stood off where it arrived until it walks: then in to its own place, over a second or so.)
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
+        seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
         const near = behind(), inHead = view === 'head' || scoped || tilted()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
         if (near === BEHIND.touchWide) shoulder += ((weapon?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
         else shoulder = 0
-        const back = inHead ? 0 : near.back + 30 * hung + STAND_OFF.back * stoodOff
-        const over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff
+        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff
+        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff
         const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).

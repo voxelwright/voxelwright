@@ -687,9 +687,9 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
       } else {
         let rd = reflRayAt(fpx);
         let p = g.eye + rd * v1.x;
-        let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+        let seawallWater = rawStuff == 5u && (faceIdx != 3u || !waterFace(packed, p.y - g.sea));
         let stuff = select(rawStuff, 7u, seawallWater);
-        let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+        let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
         let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
         let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
         let isRoughSpec = !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
@@ -808,14 +808,14 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let level = (packed >> 16u) & 15u;
   let faceIdx = (packed >> 20u) & 7u;
   let rawStuff = packed & 15u;
-  let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+  let seawallWater = rawStuff == 5u && (faceIdx != 3u || !waterFace(packed, p.y - g.sea));
   let stuff = select(rawStuff, 7u, seawallWater);
   let scale = g.level[level].scale;
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
   var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   let polished = (packed & 128u) != 0u && !glassStock(packed);
-  let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+  let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
   let isGlass = windowGlass(packed);
 
   var wetNight = 0.0;
@@ -825,11 +825,11 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   else if (isWater) {
     effRough = 0.06;
     if (shadeExtra.skyReflect.y > 0.001) {
-      n = evalStyleCWater(p, n, v1.x).normal;
+      n = stillWater(packed, evalStyleCWater(p, n, v1.x).normal);
     } else {
       let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
         + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
-      n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+      n = stillWater(packed, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0)));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
     let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);

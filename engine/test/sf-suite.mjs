@@ -3,6 +3,8 @@
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
 // (test/drive-soak.mjs --guard), the junction graph races use (test/junction-release.mjs), every course's grid on the
 // carriageway (test/racing-grid.mjs), the Golden Gate driven end to end and closed at both ends (test/golden-gate.mjs),
+// the way out over Anthropic's pier and what the shore there keeps (test/anthropic-hq.mjs), the bench on Tank Hill and
+// the view from it (../games/voxels-world/test/sf-saved-seat.mjs),
 // seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
 // downtown preset scenarios (test/scenarios.mjs --all), the realm played and judged as a player would (test/play-gate.mjs),
 // and its loader (../games/voxels-world/test/sf-loader.mjs).
@@ -29,6 +31,8 @@ const STEPS = [
   ['sf-junctions', 'junction-release'],
   ['sf-grid', 'racing-grid'],
   ['sf-golden-gate', 'golden-gate'],
+  ['sf-anthropic-hq', 'anthropic-hq'],
+  ['sf-saved-seat', 'sf-saved-seat'],
   ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
@@ -78,6 +82,10 @@ if (run.includes('sf-grid') && node('../kits/test/racing-grid.mjs', distArgs) !=
 // The Golden Gate in the world's cells (#1120): its lanes plaza to Marin and back, its rails, the closed Marin end and
 // Toll Plaza mouths, the ground under its south approach.
 if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !== 0) process.exit(1)
+// The pier off Marina Green (#2356): walked from the grass to the Spark, with the harbour hut and the shore as they were.
+if (run.includes('sf-anthropic-hq') && node('test/anthropic-hq.mjs', distArgs) !== 0) process.exit(1)
+// The bench on Tank Hill (#2378): walked up to from three sides, its free place free and nothing before the view.
+if (run.includes('sf-saved-seat') && node('../games/voxels-world/test/sf-saved-seat.mjs', distArgs) !== 0) process.exit(1)
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')
