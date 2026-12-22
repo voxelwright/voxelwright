@@ -9,7 +9,8 @@
 // it keeps and never sends: it signs the one connection it is on, so no host can be it anywhere else.
 import { where } from './bay.ts'
 import { FRAME_MOST } from './link.ts'
-import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed } from './wire.ts'
+import { doorClock, sane } from './door-clock.ts'
+import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './wire.ts'
 
 export interface Door {
   /** Who this page is in that world (its `by`), as the server says: made there from this page's key. */
@@ -28,6 +29,8 @@ export interface Door {
   may(): Promise<string | null>
   /** Who is here now, as the server names them (the lobby's panel, lobbies.ts): `me` marks this page. Empty when the server did not answer. */
   people(): Promise<{ name: string; me: boolean }[]>
+  /** The server's time now, ms (door-clock.ts), or null while it has not said: a server of an older build never does. */
+  time(): number | null
   /** The stream to the world broke and will not mend: the door is closed, and `ongone` told why. */
   lost(why: string): void
   /** The lobby from the console (`engine.lobby`): an admin's password, then what an admin may do. */
@@ -67,7 +70,9 @@ type Answer = { ok?: true; why?: string; [k: string]: unknown }
  *   master    the master did not answer (or said something this page does not read)
  *   slow      the master asks this page to wait (429), or refuses its address for now (403)
  *   gone      no server of that lobby is listed (404)
- *   pin       the server holds another release, or speaks another protocol
+ *   pin       the server holds another release
+ *   older     this page speaks an older protocol than the server: `message` says to load it again
+ *   newer     this page speaks a newer one, as a server does not yet: `message` says to wait
  *   busy      the server has joins waiting (the master's 503, or the door's own)
  *   silent    the host did not answer: the master's 504, or no answer to the hello
  *   network   no channel opened: the host is behind a network that lets nobody in, or this one lets nothing out
@@ -78,7 +83,7 @@ type Answer = { ok?: true; why?: string; [k: string]: unknown }
  *   tries     too many wrong passwords: `wait`
  *   other     anything else the server said
  */
-export type Why = 'master' | 'slow' | 'gone' | 'pin' | 'busy' | 'silent' | 'network' | 'full' | 'banned' | 'password' | 'wrong' | 'tries' | 'other'
+export type Why = 'master' | 'slow' | 'gone' | 'pin' | 'older' | 'newer' | 'busy' | 'silent' | 'network' | 'full' | 'banned' | 'password' | 'wrong' | 'tries' | 'other'
 export class Refused extends Error {
   readonly why: Why
   readonly wait: number
@@ -93,14 +98,21 @@ const doorWhy = (said: string): { why: Why; wait: number } => {
   if (said.startsWith('too many wrong passwords')) return { why: 'tries', wait }
   if (said === 'you are banned from this server') return { why: 'banned', wait }
   if (said.startsWith('the server is busy')) return { why: 'busy', wait }
-  if (said.startsWith('this server speaks protocol') || / release |another world/.test(said)) return { why: 'pin', wait }
+  if (/ release |another world/.test(said)) return { why: 'pin', wait }
   return { why: 'other', wait }
+}
+/** The protocol a door that refused this page speaks: the number beside its words, or in them where it is of a build that sent only words. */
+const protoOf = (refuse: { why?: unknown; proto?: unknown } | undefined): number | undefined => {
+  const n = typeof refuse?.proto === 'number' ? refuse.proto : Number(/^this server speaks protocol (\d+)/.exec(String(refuse?.why))?.[1])
+  return Number.isInteger(n) && n >= 1 ? n : undefined
 }
 /** What a page is doing as it joins (for a panel to say): finding the lobby, calling the host through the master, opening the line, saying hello. */
 export type Stage = 'finding' | 'calling' | 'opening' | 'hello'
 
 /** How long the page waits on the host: a channel to open, a hello's answer, a reply; and silence before the door is taken for gone. */
 const OPEN_WAIT = 20_000, HELLO_WAIT = 10_000, REPLY_WAIT = 30_000, SILENT = 8_000
+/** Pings whose answers are waited for: older ones are given up on. */
+const PINGS_OUT = 8
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */
 async function keyPair(): Promise<CryptoKeyPair> {
@@ -168,6 +180,8 @@ export async function enter(o: {
     password = undefined
     if ('door' in tried) return tried.door
     if (!tried.refused) throw new Refused(`Could not join: ${tried.why}`, tried.code ?? 'other', tried.wait)
+    const apart = unlike(PROTO, tried.proto)
+    if (apart) throw new Refused(`The server did not let this page in: ${apart.words}`, apart.why)
     const said = doorWhy(tried.why)
     if (said.why !== 'password' && said.why !== 'wrong' && !(said.why === 'tries' && o.password)) throw new Refused(`The server did not let this page in: ${tried.why}`, said.why, said.wait)
     const given = o.password ? await o.password({ why: said.why, wait: said.wait }) : prompt(said.why === 'wrong' ? 'That password was wrong. The server’s password:' : 'This server asks for a password:')
@@ -177,7 +191,7 @@ export async function enter(o: {
 }
 
 /** One try at the server's door: a peer connection through the master, then hello. `refused` when the server itself said no. */
-async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; pin: string | null; name: string | null; keys: CryptoKeyPair; password?: string; stage?: (now: Stage) => void }): Promise<{ door: Door } | { why: string; refused: boolean; code?: Why; wait?: number }> {
+async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; pin: string | null; name: string | null; keys: CryptoKeyPair; password?: string; stage?: (now: Stage) => void }): Promise<{ door: Door } | { why: string; refused: boolean; code?: Why; wait?: number; proto?: number }> {
   const pc = new RTCPeerConnection({ iceServers: o.iceServers })
   const ch = { ctl: pc.createDataChannel('ctl'), down: pc.createDataChannel('down'), up: pc.createDataChannel('up') }
   for (const c of Object.values(ch)) c.binaryType = 'arraybuffer'
@@ -212,8 +226,8 @@ async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; 
     ch.ctl.send(JSON.stringify({ hello: { proto: PROTO, pin: o.pin ?? 'town', name: o.name, key, sig, ...(o.password ? { password: o.password } : {}) } }))
   })
   const w = said?.welcome as Record<string, unknown> | undefined
-  const refusal = (said?.refuse as { why?: unknown } | undefined)?.why
-  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? fail(refusal.slice(0, 200), true) : fail('the server did not answer the hello', false, 'silent')
+  const refuse = said?.refuse as { why?: unknown; proto?: unknown } | undefined, refusal = refuse?.why
+  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? { ...fail(refusal.slice(0, 200), true), proto: protoOf(refuse) } : fail('the server did not answer the hello', false, 'silent')
   return { door: admitted(pc, ch, w, o.pin) }
 }
 
@@ -223,7 +237,9 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
   const server = { name: String(s.name ?? '').slice(0, 48), about: String(s.about ?? '').slice(0, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true }
   const you = w.you as string, name = String(w.name ?? '').slice(0, 30), spot = Number.isInteger(w.spot) && (w.spot as number) >= 0 && (w.spot as number) < 4096 ? w.spot as number : 0
   const chunk = Math.min(CHUNK, pc.sctp?.maxMessageSize ?? CHUNK)
-  let n = 0, gone = false, heard = Date.now()
+  // (Silence is counted by the monotonic clock: setting the machine's own is not eight seconds of it.)
+  let n = 0, gone = false, heard = performance.now()
+  const clock = doorClock()
   /**
    * Replies awaited, by request: their head once it comes and the parts so far. A stream's head comes on `up`, its
    * bytes on `down` and its end on `ctl`, and nothing orders one channel against another (#2387): `early` and
@@ -278,15 +294,29 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
   // Not known is not allowed: a page that cannot ask makes nothing.
   const may = async () => { const a = await ask({ may: 'make' }); return a.ok === true ? null : String(a.why ?? 'the server did not say').slice(0, 200) }
   const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: String((p as { name?: unknown })?.name ?? '').slice(0, 30), me: (p as { me?: unknown })?.me === true })) : [] }
-  const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`) }
+  const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, time: clock.now, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`) }
   // A ping every two seconds; nothing back for eight and the server is taken for gone (a killed host says nothing).
-  const beat = setInterval(() => { if (Date.now() - heard > SILENT) return end('The server is gone: nothing has been heard from it for a while.'); send(ch.ctl, { ping: Date.now() }) }, 2000)
+  // Each has a number, and when it went is kept here: a host says which it answers, never when it was asked.
+  const out = new Map<number, number>()
+  let pings = 0
+  const ping = () => {
+    out.set(++pings, performance.now())
+    if (out.size > PINGS_OUT) out.delete(pings - PINGS_OUT)
+    send(ch.ctl, { ping: pings })
+  }
+  const beat = setInterval(() => { if (performance.now() - heard > SILENT) return end('The server is gone: nothing has been heard from it for a while.'); ping() }, 2000)
   ch.ctl.addEventListener('message', (e) => {
-    heard = Date.now()
+    heard = performance.now()
     if (typeof e.data !== 'string' || e.data.length > 1 << 20) return
     let m: Record<string, unknown>
     try { m = JSON.parse(e.data) } catch { return }
     if (!m || typeof m !== 'object') return
+    if (typeof m.pong === 'number') {
+      const sent = out.get(m.pong)
+      out.delete(m.pong)
+      if (sent !== undefined && sane(m.at)) clock.heard(sent, m.at, heard)
+      return
+    }
     if (m.gone) return end(`The server sent this page away: ${String((m.gone as { why?: unknown }).why ?? '').slice(0, 200)}`)
     if (m.told) return self.ontold?.(String((m.told as { text?: unknown }).text ?? '').slice(0, 200))
     if (m.end) {
@@ -298,7 +328,7 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     if (Number.isInteger(m.n) && asking.has(m.n as number)) { const a = asking.get(m.n as number)!; asking.delete(m.n as number); a(m as Answer) }
   })
   ch.up.addEventListener('message', (e) => {
-    heard = Date.now()
+    heard = performance.now()
     if (typeof e.data === 'string') {
       let h: { n?: unknown; s?: unknown; t?: unknown; k?: unknown; stream?: unknown }
       try { h = JSON.parse(e.data.slice(0, 4096)) } catch { return end('The server said something this page does not read.') }
@@ -342,7 +372,7 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     w.done(new Response(w.head!.s === 204 || w.head!.s === 304 ? null : new Blob(w.parts), { status: w.head!.s, headers: { 'Content-Type': w.head!.t } }))
   }
   ch.down.addEventListener('message', (e) => {
-    heard = Date.now()
+    heard = performance.now()
     const b = e.data as ArrayBuffer
     if (!(b instanceof ArrayBuffer) || b.byteLength < 4) return
     const k = new DataView(b).getUint32(0, true), c = streams.get(k)
@@ -355,6 +385,8 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     if (w.size > FRAME_MOST) return drop(k, new TypeError('too much of the world came before the server said it was open'))
     w.early.push(new Uint8Array(b, 4))
   })
+  // The first at once, before the world's history fills the line: nothing measures its clock better.
+  ping()
   for (const c of Object.values(ch)) c.addEventListener('close', () => end('The server is gone: the line to it closed.'))
   pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end('The server is gone: the line to it broke.') })
   return self

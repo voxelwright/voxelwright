@@ -9,6 +9,7 @@ import { readDirectorCommand, type DirectorCommand } from './connect.ts'
 import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
+import { sane } from './door-clock.ts'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
@@ -169,7 +170,7 @@ export interface Link {
  * The way to a world that did not serve this page (#526, door.ts): its `fetch` in place of the browser's, who the
  * server says this page is, and the release this page draws, which the world must stand on.
  */
-export interface Via { fetch(path: string, init?: RequestInit): Promise<Response>; readonly you: string; readonly pin: string | null; /** The stream broke: the way is closed, and the page told why. */ lost(why: string): void }
+export interface Via { fetch(path: string, init?: RequestInit): Promise<Response>; readonly you: string; readonly pin: string | null; /** The world's time now, ms, or null while it is not known (door-clock.ts). */ time?(): number | null; /** The stream broke: the way is closed, and the page told why. */ lost(why: string): void }
 /** The most one frame of a stream, or one reply through a door, may be (a made thing's cells are a few megabytes): a world is not trusted with a page's memory. */
 export const FRAME_MOST = 64 << 20
 /** How many seconds in a row may bring nothing while what was kept is still coming, before the stream is taken for broken. However long it takes in all, a line that keeps bringing some is waited for. */
@@ -208,7 +209,8 @@ export function link(base = '/world', via: Via | null = null): Link {
   let line: Line, next: Line | null = null
   /** What the one made ready is, once all that was kept of it has been read. */
   let nextIs: Promise<Realm> | null = null
-  // How far this machine's clock is behind the world's, ms.
+  // How far this machine's clock is behind the world's, ms, by the stamp on "now": as late as the history before it
+  // took to come, so it is used only where the way to the world does not say the time (`Via.time`).
   let behind = 0
   const self: Link = {
     me: via ? via.you : mine(),
@@ -262,7 +264,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       }, () => {})
       send(12)
     },
-    clock: () => (Date.now() + behind) / 1000,
+    clock: () => (via?.time?.() ?? Date.now() + behind) / 1000,
     get live() { return live },
     director: director => self.ask({ director }),
     extraction: extraction => self.ask({ extraction }),
@@ -282,7 +284,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   const read = (kind: number, payload: Uint8Array<ArrayBuffer>): unknown => kind === NOW ? (payload.length >= 8 ? new Float64Array(payload.buffer, 0, 1)[0] : 0) : kind === LOG || kind === STATE ? new Uint32Array(payload.buffer, 0, payload.length / 4) : JSON.parse(text.decode(payload))
   /** A frame of the world this page is in, said to the page. */
   const say = (kind: number, data: unknown) => {
-    if (kind === NOW) { live = true; if (data) behind = (data as number) - Date.now(); self.onrealm?.(realm) }
+    if (kind === NOW) { live = true; if (data && sane(data)) behind = data - Date.now(); self.onrealm?.(realm) }
     else if (kind === PILLAR) {
       const m = data as PillarMessage
       if ('bulletin' in m) self.onbulletin?.(m.bulletin)
