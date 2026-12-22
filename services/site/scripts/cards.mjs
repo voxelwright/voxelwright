@@ -1,6 +1,7 @@
 // npm run cards: paints the share cards, the pictures a link to this site shows on X, LinkedIn,
-// iMessage, Slack and Discord. Each is the city's GPU-free still (the published poster and the
-// real sign painter from static/landing/) with the page's title on the park sign, 1200 × 630.
+// iMessage, Slack and Discord. Each is a photograph of the game's own city at night from Ina Coolbrith
+// Park (cards/city.webp) with the page's title on the park sign, drawn by the landing's real sign
+// painter (static/landing/), 1200 × 630. A post that opens with a picture shows that instead and has no card.
 // Writes static/og/, which is committed; the build only links the cards (generator/pages.mjs,
 // shareCard) and `npm run check` fails when a page links one that isn't there.
 //
@@ -22,6 +23,11 @@ import siteConfig from "../site.config.mjs";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const OG = path.join(ROOT, "static", "og");
 const BUDGET = 300 * 1024;
+// voxels.world on 2026-12-22, release 8e2bc4efcdb9, at 21:00 and 1920 × 1080:
+// /?first=0&street=0&people=0&scale=1&hour=21&fov=32.54&at=51646.66,85.98,66402.26&look=120.2054,-0.5249, with the boards
+// module's request blocked (its planes smear in a still). The middle 822 rows are stretched to the landing camera's
+// 2018 × 864, so the signs stand where they do on the landing. Retake it the same way when the city has changed.
+const CITY = path.join(import.meta.dirname, "cards", "city.webp");
 
 /** The cards the site links, from a production build: [{ file, title, plates }]. Drafts never get one. */
 export function cardJobs(pages, site) {
@@ -69,7 +75,7 @@ const serif = '"Source Serif 4"', sans = '"IBM Plex Sans"', mono = '"IBM Plex Mo
 
 const index = await (await fetch("/landing/place.json")).json();
 const poster = new Image();
-poster.src = "/landing/ina.webp";
+poster.src = "/__cards/city.webp";
 await poster.decode();
 for (const font of ["560 40px " + serif, "400 40px " + sans, "650 40px " + sans, "700 40px " + sans, "400 28px " + mono])
   if (!(await document.fonts.load(font)).length) throw Error("The sign's face did not load: " + font);
@@ -123,7 +129,7 @@ function label(c, text, x, y, size, max, weight, font) {
 
 window.paintCard = ({ title, plates, frame }) => {
   const scene = signScene(index, title);
-  scene.update({ live: false, offline: false, night: false, broken: false });
+  scene.update({ live: false, offline: false, night: true, broken: false });
   // A square view gives the directory its tall (compact) cabinet: more enamel for the title.
   scene.size(1000, 1000);
   const board = scene.hits.find((hit) => hit.id === "station-face").points;
@@ -133,7 +139,7 @@ window.paintCard = ({ title, plates, frame }) => {
   // The real painter lays the enamel, frame, rivets and the park's name; the title is left blank.
   const face = 1024 * (tall / across);
   paintBoards(scene.atlas, {
-    title: "", hover: "", focus: "", pressed: "", night: false, paused: false, sound: false,
+    title: "", hover: "", focus: "", pressed: "", night: true, paused: false, sound: false,
     open: false, broken: false, cabinet: { body: { w: across, h: tall } }, stationRows: [],
   });
   const c = scene.atlas.getContext("2d");
@@ -186,6 +192,11 @@ window.paintCard = ({ title, plates, frame }) => {
   const b = big.getContext("2d");
   b.imageSmoothingQuality = "high";
   b.drawImage(poster, left * R, shift * R, sw * s * R, sh * s * R);
+  b.drawImage(signs, 0, 0);
+  // the lit signs' glow on the night around them
+  b.globalCompositeOperation = "lighter";
+  b.globalAlpha = 0.4;
+  b.filter = "blur(" + 9 * R + "px)";
   b.drawImage(signs, 0, 0);
   const out = document.createElement("canvas");
   out.width = W;
@@ -399,10 +410,10 @@ export function encodeCard(rgba, width, height) {
 
 // ---------------------------------------------------------------------------
 
-// The framing: the poster at 1.1× its own pixels, which keeps the skyline and the BLOG marquee
+// The framing: the city at 0.77× its own pixels, which keeps the whole skyline and the BLOG marquee
 // in view while the park sign is large enough to read in a feed; the
-// sign's centre at 36% across and 66% down. Try others with --scale, --x and --y.
-export const FRAME = { scale: 1.1, x: 0.36, y: 0.66 };
+// sign's centre at 30% across, as low as the picture allows. Try others with --scale, --x and --y.
+export const FRAME = { scale: 0.77, x: 0.3, y: 0.95 };
 
 export async function renderCards(jobs, { root, frame = FRAME }) {
   const require = createRequire(import.meta.url);
@@ -416,6 +427,7 @@ export async function renderCards(jobs, { root, frame = FRAME }) {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.route(`${base}/__cards/**`, (route) => {
+      if (route.request().url().endsWith("/city.webp")) return route.fulfill({ contentType: "image/webp", body: fs.readFileSync(CITY) });
       const script = route.request().url().endsWith(".js");
       route.fulfill({ contentType: script ? "text/javascript" : "text/html", body: script ? SCRIPT : PAGE });
     });

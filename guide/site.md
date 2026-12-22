@@ -152,7 +152,7 @@ The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE
 
 The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
 
-It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
+It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and its sign painter draws the park sign on the share cards, over a photograph of the game's city at night (`scripts/cards/city.webp`).
 
 It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/scripts/landing/README.md).
 
