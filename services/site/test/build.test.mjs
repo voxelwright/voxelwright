@@ -78,7 +78,7 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
   const { renderEditorBody } = await import("../lib/editor/markdown.mjs");
   const css = fs.readFileSync(new URL("../static/model-note.css", import.meta.url), "utf8");
   for (const [maker, id] of [["OpenAI", "openai"], ["Google", "google"], ["Anthropic", "anthropic"], ["Maker Y", "other"]]) {
-    const source = `<model-note model="Model X" maker="${maker}">\n**Lead.** First "line".\n\nSecond.\n</model-note>`;
+    const source = `<model-note model="Model X" maker="${maker}">\n**Lead.** First "line". ${"Words and more words. ".repeat(20).trim()}\n\nSecond.\n</model-note>`;
     const { pages } = await buildPost(source);
     const { html: page, stylesheets } = pages.find((p) => p.path === "/blog/fixture/");
     const editor = renderEditorBody(source).html;
@@ -93,6 +93,13 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
     assert.equal(editor.match(/data-block=/g).length, 1);
     assert.doesNotMatch(editor, /data-edit=|<pre>/);
     if (id !== "other") assert.ok(css.includes(`[data-maker="${id}"]`), id);
+  }
+  // a line or two has a small heading and no fold
+  const line = `<model-note model="Model X" maker="Google">\nOne line.\n</model-note>`;
+  const { pages } = await buildPost(line);
+  for (const html of [pages.find((p) => p.path === "/blog/fixture/").html, renderEditorBody(line).html]) {
+    assert.match(html, /<div class="model-note-brief"><div class="model-note-by">/);
+    assert.doesNotMatch(html, /<details|<summary/);
   }
   // an unfinished one still shows its source
   assert.match(renderEditorBody('<model-note model="M" maker="L">\nWords.').html, /class="ed-raw"/);

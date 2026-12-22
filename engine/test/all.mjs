@@ -470,6 +470,7 @@ let checks = [
   ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
   ['newest-pose', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/newest-pose.mjs'], false],
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
+  ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).

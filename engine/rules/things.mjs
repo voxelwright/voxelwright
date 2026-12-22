@@ -76,7 +76,7 @@ export const thingId = (rule, id) => `${rule}-${id}`.slice(0, 40)
  * @param hear   one rule hears something: (rule id, event, e)
  * @param retune gives a living thing a motor of these numbers: (thing, motor)
  */
-export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune, clock, rate }) {
+export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune, clock, rate, sampled = () => {} }) {
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** By thing: the numbers its rule set on it for good, and those set for a while with when they end. */
   const tuned = new Map()
@@ -452,8 +452,17 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         const moved = Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2]) > 0.05 || Math.abs(yaw - p.yaw) > 0.01
         const enclosedCar = c.scheme === 'drive' && (c.size?.[1] ?? 0) >= 11
         if (!p.move?.seat) p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: enclosedCar ? 'drive' : 'sit', long: 0.5, stays: true, seat: true }
-        else if (!moved) continue
+        else if (!moved) {
+          // Still there: their page goes on saying they are here, and what is told then is as of now (rules/sampled.mjs).
+          const n = p.sampled?.n
+          if (!p.seat || p.carried) sampled(p, s.thing)
+          // Said once, or a page would carry them on past a thing that has stopped.
+          if (p.carried && p.sampled?.n !== n) { p.carried = false; tell(p) }
+          continue
+        }
+        p.carried = true
         p.at = at; p.yaw = yaw; p.goal = null
+        sampled(p, s.thing)
         tell(p)
       }
     },
