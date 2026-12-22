@@ -7,6 +7,29 @@ Per-car Blender Python build scripts live here so future fixups, variants, and r
 - `tools/sculpted-cars/<car_id>/` — bespoke build scripts for one vehicle (clean of private reference paths and real-world brand names; point brand artwork at `engine/page/brands/`).
 - `tools/sculpted-cars/shared/` — strictly curated, lean Blender helpers shared across multiple vehicles.
 
+## Rebuild the Richter K3
+
+Use Blender 4.2 LTS with OptiX. Run from this folder with `OUT` set to a new scratch directory outside the checkout. The wheel uses the in-game Richter badge. The body and cabin share the cross sections and normal transform in `body.py`. No reference photographs are required.
+
+```sh
+mkdir -p "${OUT:?Set OUT}/refs/brand" "$OUT/ext_work/pythonlibs"
+cp richter_k3/*.py "$OUT/"
+cp ../../engine/page/brands/richter-badge.webp "$OUT/refs/brand/"
+uv pip install --python 3.11 --target "$OUT/ext_work/pythonlibs" --no-deps \
+  scipy==1.13.1 shapely==2.1.2 triangle==20250106 pillow==13.0.0
+build_k3_part() {
+  flock ~/.village/heavy.lock blender -b --factory-startup -t 2 --python-exit-code 1 -P "$@"
+}
+build_k3_part "$OUT/wheel_unit.py" -- export
+build_k3_part "$OUT/exterior.py" -- deliver none
+build_k3_part "$OUT/interior.py" -- deliver
+build_k3_part "$OUT/exterior.py" -- panels none
+```
+
+Blender supplies NumPy. Assembly writes `car.blend` and `car.glb`. The last command samples the same trimmed surfaces along the wheel openings, highlights and body folds for the two closest game meshes. It writes 18 sheets per level in the scratch directory’s `panels` folder, each with positions `v` in metres, unit normals `n` and triangle indices `t`. The game axes are +X forward, +Y up and +Z right. Keep the folded edges and moving panels separate when building the game package.
+
+Run the [K3 exterior checks](../../engine/sf/release.md#richter-k3) on the exported game meshes after wheel clearance, panel fitting and simplification.
+
 ## Rebuild Paymo, Caliber Hawk Patrol and the Delivery Scooter
 
 Run these commands from this folder with Blender 4.2. Set `OUT` to a scratch directory outside the checkout. Set `JAGER` and `HAWK` to the paths of the original civilian Jäger T-Pose and Caliber Hawk master blends. Each variant adds a collection and saves a separate blend and GLB. The scooter builds from an empty scene.
