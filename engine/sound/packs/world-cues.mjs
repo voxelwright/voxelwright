@@ -58,6 +58,9 @@ export const WORLD_PACK_SFX = {
   world_pass_truck: { take: sonniss('b0dc2232'), duration: 2.4, count: 1, hits: true, swell: true, lead: 0.75, level: -17 },
   world_dog_bark: { take: sonniss('1ca664dd'), duration: 0.55, count: 3, hits: true, gap: 0.9, level: -19 },
   world_thunder: { take: sonniss('237c518b'), duration: 6, count: 1, hits: true, lead: 0.08, gap: 4, level: -17 },
+  // One round of a two-beat alarm, played again as it ends. The take's deep half is cut away: a siren on a wall has none.
+  world_alarm: { take: sonniss('ad12cc1d'), duration: 2.4, count: 1, filter: 'highpass=f=350', level: -17 },
+  world_phone_ring: { take: sonniss('7715b59f'), duration: 2.6, count: 1, level: -18 },
 }
 
 export const WORLD_PACK_BEDS = {

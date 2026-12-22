@@ -391,6 +391,8 @@ export interface LocalRealmUiController {
   readonly garageChoice: CarChoice
   summonCarNow(): Promise<Thing | null>
   carKindOf(r: Thing): CarKind
+  /** Cars the player drives and the save never remembers (a mission's). */
+  readonly onLoan: WeakSet<Thing>
   remadeOf(kind: CarKind, paint: Respray | null): Remade | null
   readonly remembering: Remember
   readonly savedGame: SavedGameController
@@ -1291,6 +1293,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     ?? (() => { const c = getStreetLife()?.carOf(r); return c ? { from: 'street' as const, ...c } : null })()
     ?? { from: 'other', name: (r.name || 'car').slice(0, 128) }
 
+  const onLoan = new WeakSet<Thing>()
   // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
   // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
   const remembering = remember<Thing>({
@@ -1302,7 +1305,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     riding: () => {
       const r = alive.riding
-      return r ? { thing: r, car: carKindOf(r) } : null
+      return r && !onLoan.has(r) ? { thing: r, car: carKindOf(r) } : null
     },
     where: (t) => {
       const w = t.alive ? alive.where(t) : null
@@ -1537,6 +1540,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     carKindOf,
     remadeOf,
     remembering,
+    onLoan,
     savedGame,
     get syncRadioTriggers() { return syncRadioTriggers },
   }

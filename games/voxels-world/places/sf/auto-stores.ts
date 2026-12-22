@@ -26,11 +26,16 @@ export interface AutoStoreSite {
   z: number
   nx: number
   nz: number
+  /** What it sells (`STORE_CARS` models); every car where this is not said. */
+  sells?: readonly string[]
 }
+
+/** The front of the Marconi store that its cars stand behind (showroom.ts), on Van Ness itself: the store's card opens at its other front, so walking in to look at a car does not bring the card up. */
+export const SHOWROOM_FRONT = { x: 50960.1, z: 67987.9, nx: 0.986, nz: -0.169, widthM: 14 } as const
 
 /** Each has open street before its door and no garage within 40 m (checked against the built city, 2026-12-10). */
 export const AUTO_STORES: readonly AutoStoreSite[] = [
-  { id: 'van-ness', name: 'Van Ness Auto Store', street: 'Van Ness Avenue', address: '901 Van Ness Ave', x: 50931.6, z: 68009, nx: 0.16, nz: 0.987 },
+  { id: 'van-ness', name: 'Marconi Van Ness', street: 'Van Ness Avenue', address: '901 Van Ness Ave', x: 50931.6, z: 68009, nx: 0.16, nz: 0.987, sells: ['saloon', 'polygon'] },
   { id: 'valencia', name: 'Valencia Auto Store', street: 'Valencia Street', address: '412 Valencia Street', x: 50892.7, z: 69959.2, nx: 0.996, nz: -0.085 },
   { id: 'mission', name: 'Mission Auto Store', street: 'Mission Street', address: '3146 Mission Street', x: 51170.1, z: 72099.3, nx: 0.892, nz: 0.453 },
   { id: 'bayview', name: 'Bayview Auto Store', street: '3rd Street', address: '5501 3rd St', x: 53510.9, z: 74264.1, nx: 0.573, nz: -0.82 },
@@ -63,6 +68,8 @@ export const STORE_CARS = [
 ] as const
 export type StoreModel = (typeof STORE_CARS)[number]['model']
 export const storeCar = (model: string) => STORE_CARS.find((c) => c.model === model) ?? null
+/** Whether a store sells a model. */
+export const sells = (site: Pick<AutoStoreSite, 'sells'>, model: string): boolean => !!storeCar(model) && (site.sells?.includes(model) ?? true)
 
 export const dollars = (n: number): string => `$${n.toLocaleString('en-US', { maximumFractionDigits: n % 1 ? 2 : 0, minimumFractionDigits: n % 1 ? 2 : 0 })}`
 
@@ -134,7 +141,7 @@ export function buyCar(wallet: Pick<Wallet, 'balance' | 'canAfford' | 'debit'>, 
  */
 export const ZONE = { drive: { in: 1, out: 9, along: 6 }, foot: { in: 1, out: 2.6, along: 2.8 } } as const
 
-function inZone(s: AutoStoreSite, x: number, z: number, z0: { in: number; out: number; along: number }, margin = 0): boolean {
+function inZone(s: Pick<AutoStoreSite, 'x' | 'z' | 'nx' | 'nz'>, x: number, z: number, z0: { in: number; out: number; along: number }, margin = 0): boolean {
   const dx = x - s.x, dz = z - s.z, out = dx * s.nx + dz * s.nz, along = dz * s.nx - dx * s.nz
   return out > -z0.in - margin && out < z0.out + margin && Math.abs(along) < z0.along + margin
 }
@@ -144,8 +151,10 @@ export const storeAt = (x: number, z: number, driving: boolean): AutoStoreSite |
 /** Whether the player is still about a store's door: it does not open again until they have left this. */
 export const stillAbout = (x: number, z: number): boolean => AUTO_STORES.some((s) => inZone(s, x, z, ZONE.drive, 4))
 
-/** The kerb along a store's front (metres), where the showroom car is parked: street parking leaves it clear (street.ts `noParking`). */
-export const onForecourt = (x: number, z: number): boolean => AUTO_STORES.some((s) => inZone(s, x, z, { in: 1, out: 11, along: 13 }))
+/** Before the glass of the Marconi showroom (metres), which a car can leave through: no planter and no parked car stands there. */
+export const beforeShowroom = (x: number, z: number): boolean => inZone(SHOWROOM_FRONT, x, z, { in: 1, out: 14, along: 8 })
+/** The kerb along a store's front (metres), where the car on show is parked, and before the Marconi showroom: street parking leaves both clear (street.ts `noParking`). */
+export const onForecourt = (x: number, z: number): boolean => AUTO_STORES.some((s) => inZone(s, x, z, { in: 1, out: 11, along: 13 })) || beforeShowroom(x, z)
 
 /* ── The eye ──────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
@@ -270,6 +279,7 @@ export function autoStore<Car>(host: StoreHost<Car>, wallet: Pick<Wallet, 'balan
     loading = false
     said = ''
     release = host.enter(s)
+    if (!sells(s, model)) model = STORE_CARS.find((c) => sells(s, c.model))!.model
     paint = owned.get(model)?.respray ?? null
     ask()
   }
@@ -312,7 +322,7 @@ export function autoStore<Car>(host: StoreHost<Car>, wallet: Pick<Wallet, 'balan
     },
     pick(next) {
       const c = storeCar(next)
-      if (!site || !c) return
+      if (!site || !c || !sells(site, next)) return
       // The model picked already is asked for again only if it could not be brought out.
       if (c.model === model) { if (failed) ask(); return }
       model = c.model

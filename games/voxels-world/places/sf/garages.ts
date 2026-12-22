@@ -360,11 +360,14 @@ export function bayEdit(bay: Bay, mack = false, raised = false): Edit {
       }
     }
   }
-  return square(fit) ? squareCells(bay, parts) : angledBoxes(bay, parts)
+  return roomCells(bay, parts)
 }
 
+/** A room's parts (seven numbers each, in its own cells: across, up and in, high ends exclusive, and a kind; a later one over an earlier) as world cells. */
+export const roomCells = (room: Pick<Bay, 'fit' | 'box'>, parts: readonly number[]): Edit => square(room.fit) ? squareCells(room, parts) : angledBoxes(room, parts)
+
 /** A bay square to the grid: each part a box of world cells (edits.ts tag 5). */
-function squareCells(bay: Bay, parts: readonly number[]): Edit {
+function squareCells(bay: Pick<Bay, 'fit'>, parts: readonly number[]): Edit {
   const { fit } = bay, y0 = fit.floorYCells, out: number[] = []
   for (let i = 0; i < parts.length; i += 7) {
     const [lx0, lx1, ly0, ly1, lz0, lz1, kind] = parts.slice(i, i + 7)
@@ -383,7 +386,7 @@ function squareCells(bay: Bay, parts: readonly number[]): Edit {
  * against the exact `toRoom` boundary predicates for bit-identical boxes).
  * Boxes survive phone edit pruning in both the renderer and the mover (#763).
  */
-function angledBoxes(bay: Bay, parts: readonly number[]): Edit {
+function angledBoxes(bay: Pick<Bay, 'fit' | 'box'>, parts: readonly number[]): Edit {
   const { fit, box } = bay, [x0, , z0, x1, , z1] = box, y0 = fit.floorYCells
   const doorX10 = fit.doorX * M, doorZ10 = fit.doorZ * M, doorLocalX10 = fit.doorLocalX * M
   const nx = fit.nx, nz = fit.nz
@@ -507,6 +510,11 @@ export function wayIn(bay: Bay, solid: (x: number, y: number, z: number) => bool
 export function inBay(bay: Bay, at: readonly number[], past = 30): boolean {
   const { fit } = bay, [lx, lz] = toRoom(fit, at[0], at[2]), W = fit.widthM * M, D = fit.depthM * M
   return lx > 4 && lx < W - 4 && lz > past && lz < D - 4 && at[1] > fit.floorYCells - 10 && at[1] < fit.floorYCells + fit.heightM * M
+}
+/** Whether a column (cells) is on a room's floor or in its front, so nothing of the ground that was there before it grows (grass.ts). */
+export function onFloor(room: Pick<Bay, 'fit'>, x: number, z: number): boolean {
+  const { fit } = room, [lx, lz] = toRoom(fit, x, z)
+  return lx > -2 && lx < fit.widthM * M + 2 && lz > -4 && lz < fit.depthM * M + 2
 }
 /** Whether a car's middle (cells) is out of the bay (past its door on the street side, or relocated clear of the room). */
 export function outOf(bay: Bay, at: readonly number[]): boolean {

@@ -15,11 +15,14 @@ const LOOKING = 0.5
 /** A vehicle seen from above: its middle (cells), its front (a unit vector in x and z), and half its length and width. */
 export interface Footprint { x: number; y: number; z: number; fx: number; fz: number; halfLong: number; halfWide: number }
 
+/** Looking straight past one vehicle to another counts as this much further from the first (cells): between two cars, the one faced is meant. */
+const PAST = 60
 /**
- * How far (cells) a vehicle's body is from `from`, or null where the player may not get in: more than two metres from
- * it, on another floor, or not looking at it. Looking is the nearest part of it, or its middle, being ahead.
+ * How good a vehicle is to get into from `from`, the least first, or null where the player may not get in: more than two
+ * metres from its body, on another floor, or not looking at it. Looking is the nearest part of it, or its middle, being
+ * ahead. It is the distance to its body (cells), and more the further from straight ahead it is.
  */
-export function enterGap(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
+export function enterRank(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
   if (Math.abs(car.y - from[1]) > ENTER_DROP) return null
   const dx = from[0] - car.x, dz = from[2] - car.z
   const along = dx * car.fx + dz * car.fz, across = dz * car.fx - dx * car.fz
@@ -29,9 +32,10 @@ export function enterGap(from: readonly number[], lookX: number, lookZ: number, 
   const look = Math.hypot(lookX, lookZ) || 1
   const ahead = (x: number, z: number) => {
     const far = Math.hypot(x, z)
-    return far < 1 || (x * lookX + z * lookZ) / (far * look) >= LOOKING
+    return far < 1 ? 1 : (x * lookX + z * lookZ) / (far * look)
   }
-  return ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]) || ahead(-dx, -dz) ? gap : null
+  const faced = Math.max(ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]), ahead(-dx, -dz))
+  return faced >= LOOKING ? gap + (1 - faced) * PAST : null
 }
 
 /** What may be got into now: the word for it (`drive`, `fly`, `ride`), its name, and what getting in does. */

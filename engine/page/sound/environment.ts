@@ -37,9 +37,13 @@ const extra = {
   passTruck: { ...WORLD.stepLoose, pitch: 48, air: { from: 700, to: 110, for: 0.75, gain: 0.75 } },
   dogBark: { ...WORLD.bodyBump, pitch: 240 },
   thunder: { ...WORLD.boom, pitch: 37 },
+  alarm: { ...WORLD.bodyBump, pitch: 700 },
+  phoneRing: { ...WORLD.bodyBump, pitch: 1400 },
 } satisfies Record<string, import('./patch.ts').Patch>
 tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
 export const ENVIRONMENT_SFX = extra
+/** How long one round of the alarm lasts (seconds): the next begins as it ends. */
+export const ALARM_ROUND_S = 2.4
 
 export type PassVehicleKind = 'car' | 'truck' | 'tram' | 'train'
 
@@ -164,6 +168,12 @@ export function environmentSound(voice: Sound, scene: Scene) {
       nextBark = clock + 4
       play(extra.dogBark, { at, force: 0.46 + 0.2 * Math.random(), reach: 14, travels: false, bus: BUS.ambient })
     },
+    /** One round (`ALARM_ROUND_S`) of a building's alarm, at its place in cells. */
+    alarm(at: readonly [number, number, number]) {
+      play(extra.alarm, { at, force: 0.8, reach: 24, travels: false, bus: BUS.ambient })
+    },
+    /** The player's phone rings, once through. Says whether it is heard: its clip may not be in yet. */
+    ring: () => play(extra.phoneRing, { force: 0.7, bus: BUS.head }),
     laugh(at: readonly [number, number, number]) {
       const cue = cueOf(extra.npcLaugh)
       if (!cue || !voice.ai?.hasSample(cue) || clock < nextLaugh) return

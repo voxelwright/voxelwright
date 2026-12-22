@@ -308,6 +308,22 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 
 ---
 
+## Next — A shared city with friends (owner, December 21)
+
+Owner vision, not scheduled. The Release 1 cutline below stands until the owner changes it.
+
+- **The game.** Free, online, nothing to install, and anyone can host their own server with a world that persists. Players get an environment and tools, and tell their own stories. It is made for friends playing together and for streamers. The written story is not the draw.
+- **The director.** Something runs the city like a dungeon master and lets situations unfold. It may or may not be a real AI.
+- **CEO heists.** Entering certain neighborhoods makes the phone ring. A tech boss has an order. Every heist can be finished alone or online with friends in a lobby. First ideas:
+  - The boss of Marconi, a parody whose name is not settled, wants a rich friend's one-off car stolen.
+  - Break into OpenAI HQ and carry out the GPUs.
+  - Break into Marconi and drive out a classified car.
+  - Break into PayMo.
+- **Headquarters are places to play.** The AI companies' headquarters, each designed by that company's own model, are sources of emergent play as well as sights. Ask Grok to design its own if the company has an office in the city.
+- **Marconi store on Van Ness**, with display cars inside.
+
+---
+
 ## Explicitly Deferred to Post-Launch (v1 Cutline)
 
 Keep these **out** of Milestone `Public Release 1`:
@@ -327,6 +343,8 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-21 (Owner, #2359):** Start on the CEO heists with the Marconi one, played alone first: its boss asks the player to steal a gold car out of the Van Ness showroom window and bring it to Mack. The boss has no name yet.
+- **2026-12-21 (Owner):** Recorded the shared city with friends, its director, CEO heists that work alone or in a lobby, headquarters as places to play, and a Marconi store on Van Ness (see *Next — A shared city with friends*). No release is set for them, and the single-player cutline is unchanged.
 - **2026-12-21 (Owner, #2356):** The models that help build the game each get a headquarters and a monument in the city, of their own design. Anthropic HQ and the Spark stand on a new pier off Marina Green; Piers 30–32 are Google's.
 - **2026-12-22 (Owner, #2378):** The model that built Anthropic HQ got to choose one more place of its own, of any kind and size. It chose the Saved Seat, a bench for two on Tank Hill with one side kept free.
 - **2026-12-21 (Owner, #2318, #2319)** Generated shop fronts may not appear on landmarks or across interiors the player can walk into. Fix the landmarks first, then the evidence that decides which buildings have shops. A shop front needs recorded retail floor area or a real listed business on that building.

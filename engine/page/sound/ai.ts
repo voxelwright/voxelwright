@@ -659,6 +659,8 @@ export function createAiAudio(
     'world_pass_train',
     'world_pass_truck',
     'world_dog_bark',
+    'world_alarm',
+    'world_phone_ring',
     'world_ev_door',
     'world_ev_start',
     'world_ev_boost',

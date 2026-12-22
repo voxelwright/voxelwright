@@ -23,7 +23,7 @@ import type { SharedLent } from '../../../../../engine/page/lent.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
-import { onForecourt } from '../auto-stores.ts'
+import { beforeShowroom, onForecourt } from '../auto-stores.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Neighborhood, PlacesPayload } from '../../../src/neighborhood.ts'
@@ -494,7 +494,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     loadPayload: ensurePlacesPayload,
     placementFor: deps.storefrontPlacement,
     playerFeet: () => me.feet?.at ?? null,
-    keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
+    keepClear: garagesWanted || storesWanted ? (x, z) => (garagesWanted && isBeforeGarageDoor(x, z)) || (storesWanted && beforeShowroom(x, z)) : undefined,
   })).then((n) => {
     neighborhood = n
     if ((deps.isLanding() && !arrivalAsked && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
