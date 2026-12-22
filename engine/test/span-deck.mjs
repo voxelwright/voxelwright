@@ -39,6 +39,10 @@ assert.deepEqual(span.marks.map((m) => Math.round(m[0] * 100)), [55, 1000, 345, 
 assert.ok(span.marks.every((m) => (m[6] & 15) === PAINT && m[1] > 0.1 && m[1] < 0.13))
 assert.equal(spanOf(core, 1, foot, turn), null, 'a landmark without a line has no deck to lay')
 assert.ok(packed(null).every((v) => v === 0), 'nothing is told where there is no bridge')
+// A brick's mean colour (paged-bricks.ts, for far cells) has the lines painted on it in it: on the deck it was pale squares
+// 1.6 m wide beside the lines, which are drawn where they are. No built city runs in CI, so this reads the shader.
+const lit = readFileSync(join(here, 'page/march-shade/lit-primary.ts'), 'utf8')
+assert.match(lit.slice(0, lit.indexOf('sampleDirectionalMip(')).split('\n').at(-2), /hit\.level >= 1u && !refinedRoad\(v0Center\.w, roadMeta\)/, "the deck's asphalt takes its own colour and not its brick's mean")
 console.log(`its roadway is within ${(high * 1000).toFixed(0)} mm in height and ${(across * 1000).toFixed(0)} mm across, ${span.marks.length} painted lines: ok`)
 
 function packed(of, anchor = [0, 0, 0]) {
