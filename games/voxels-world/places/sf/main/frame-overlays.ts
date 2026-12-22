@@ -755,7 +755,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawTubes = march.tubeLights.prepare(to.size, v, overlayTemporal)
       // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
       const drawBeacons = !off.has('beacons') && (racing?.prepareBeacons(to, v, overlayTemporal) ?? false)
-      // The glow round a lit bridge's lamps (#2325), built the first night there is one: added light too.
       // The sea's fog in the Gate (#2325): over everything solid, under what shines.
       const bankSpan = !podiumActive && !phone && !isDebugOrPlain && !march.under && qualityTier !== 'min' && !off.has('spanFog') ? march.span : null
       bankWeather.fog = fogLvl; bankWeather.rain = march.rain
@@ -770,6 +769,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter)
       }
       froxelFog?.veil(drawBank && bank ? bank.half.view : null, bank?.half.x, bank?.half.y)
+      // The glow round a lit bridge's lamps (#2325), built the first night there is one: added light too.
       const spanLit = !podiumActive && Boolean(march.span?.lights) && march.lights > 0.02 && !off.has('spanGlow')
       const glowing = spanLit ? getSpanGlow?.() ?? null : null
       if (spanLit && !glowing) ensureSpanGlow?.()

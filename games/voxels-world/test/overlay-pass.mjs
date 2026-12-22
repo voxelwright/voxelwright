@@ -65,6 +65,18 @@ console.log('the split')
   check(t3.rec.colors.length === 2 && t3.rec.colors[1].view === 'vel2' && t3.rec.depth.view === 'depth2', 'the next frame\'s tail follows that frame\'s targets')
 }
 
+console.log('the air between (#2325)')
+{
+  const op = createOverlayPass(), enc = standIn()
+  const pass = op.begin(enc, 'colour', 'velocity', 'depth', [640, 360])
+  const tail = op.air(enc, pass, [640, 360], () => enc.order.push('fog'))
+  tail.drawIndirect()
+  tail.end()
+  check(enc.order.join(' > ') === 'begin overlay-tbdr > end overlay-tbdr > fog > begin overlay-tbdr-crumbs > end overlay-tbdr-crumbs', `the fog is laid with no pass open, after all that is solid and before all that shines (${enc.order.join(' > ')})`)
+  const b = enc.passes[1]
+  check(b.colors.length === 2 && b.colors.every((c) => c.loadOp === 'load') && b.depth.loadOp === 'load' && b.depth.view === 'depth' && JSON.stringify(b.viewport) === '[0,0,640,360,0,1]', 'and the pass after it goes on over the same picture')
+}
+
 console.log('the wiring in frame-overlays.ts')
 const src = readFileSync(new URL('../places/sf/main/frame-overlays.ts', import.meta.url), 'utf8')
 const crumbs = readFileSync(new URL('../../../engine/page/crumbs.ts', import.meta.url), 'utf8')
@@ -75,7 +87,7 @@ const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at:
 {
   check(begin > 0 && split > begin && end > split, 'frame-overlays.ts begins the overlay pass, splits it, and ends the tail')
   check(onPass.every((c) => c.at < split) && onPass.some((c) => /falling\.record$/.test(c.call)) && onPass.some((c) => /husk\.record$/.test(c.call)), `every draw on the cars' pass is recorded before the split (${onPass.map((c) => c.call).join(', ')})`)
-  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'sparkling?.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'falling.recordGlass']), `the crumbs, sparks, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
+  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'sparkling?.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'glowing?.record', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'falling.recordGlass']), `the crumbs, sparks, tube lights, beacons, lamps' glow and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
 }
