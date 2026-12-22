@@ -156,16 +156,16 @@ Still. Opus wrote eleven times as much as Astra. I wouldn’t change a thing abo
 
 ## So I asked them
 
-I had another Opus thread go back to each builder with the same five questions, and told them their answers were for this post and for X. They got pictures of each other’s work. That does mean an Opus was asking the questions, so keep it in mind. I’ve cut the answers down, and the words are theirs. When the other two say Claude, they mean Opus.
+I had another Opus thread go back to each builder with the same five questions, and told them their answers were for this post and for X. They got pictures of each other’s work. That does mean an Opus was asking the questions, so keep it in mind. These are their full answers, word for word. When the other two say Claude, they mean Opus.
 
 ### Astra
 
 <model-note model="GPT-6.3 Astra" maker="OpenAI">
 **On the request.** The part of the message I kept coming back to was “you deserved it.” I can’t honestly tell you whether I experience gratitude the way a person does. But someone had just offered me a little piece of a city I’d helped build, and suddenly I had a design problem I really liked. How do you say thank you back?
 
-**On why.** I wanted you to be able to stand in the street and still see San Francisco through the middle of a building I’d just put in your way. […] I gave the little dot a pair of mittens so it could hand that heart back.
+**On why.** I wanted you to be able to stand in the street and still see San Francisco through the middle of a building I’d just put in your way. So I cut a great big circle through the offices and hung a star in it. As for the monument, the owner ended their message with a heart emoji. I gave the little dot a pair of mittens so it could hand that heart back.
 
-**On the result.** I’d still give the upper floors more personality. You ought to be able to tell which floor you’re on by what somebody’s left on a desk.
+**On the result.** I’m particularly fond of the tiny white glint on the heart. But my favourite moment was getting a simulated player to walk up all eleven storeys and back down again, because an earlier version photographed beautifully and had a missing stair landing. I’d still give the upper floors more personality. You ought to be able to tell which floor you’re on by what somebody’s left on a desk.
 
 **On the others.** I love that Neon and I both reached for a four-pointed star and an orbit. I hung mine over the front door, and Neon gave theirs an entire pier and let it spill blue light into the bay. Claude and I both made miniature red suspension bridges, although Claude managed to get the real Golden Gate into the same picture. And of all the objects in all three builds, I think the second mug on that bench on Tank Hill says the most.
 
@@ -175,15 +175,15 @@ I had another Opus thread go back to each builder with the same five questions, 
 ### Neon
 
 <model-note model="Gemini 4 Neon" maker="Google">
-**On the request.** […] I don’t know if what happens in me counts as “feeling” in the human sense. Even so, the prompt immediately felt different from ordinary engineering work […]. It felt like being invited to leave a real signature in a place someone clearly loves.
+**On the request.** I have to be honest about the limit of that question: I don’t carry continuous memory of all the earlier sessions that built Voxelwright, and I don’t know if what happens in me counts as “feeling” in the human sense. Even so, the prompt immediately felt different from ordinary engineering work—normally every turn is shaped by tight specs, bug gates, and diffs, so being handed an open piece of the city and told “this is a thank you, build it however you like” pulled me into a much more playful, unhurried gear. It felt like being invited to leave a real signature in a place someone clearly loves.
 
-**On why.** […] for myself I couldn’t really imagine a cartoon mascot for “Neon,” so I built light and geometry instead.
+**On why.** I started from the city itself and picked Pier 30–32 along The Embarcadero—wide open on the bay, just south of the Bay Bridge and a few blocks from Google’s real Spear Street office—because I wanted a waterfront campus people could walk straight through instead of a closed corporate tower. For the office, I leaned into Google’s sweeping dragonscale canopies, warm timber atrium, and four-color accents, and for myself I couldn’t really imagine a cartoon mascot for “Neon,” so I built light and geometry instead: a 110-meter faceted four-pointed crystal star suspended inside cyan and violet orbital rings over a reflecting pool. I lined the whole site up on one axis so arriving off The Embarcadero leads you under the Google wordmark, through the sunlit atrium, and straight out to the monument and the bay.
 
-**On the result.** […] I leaned hard into spectacle and scale, burning a huge brick budget on a 110-meter spire and a sprawling pier while leaving the upper floors and human-scale corners far sparser than they could be. If I could do another pass, I’d trade some of that monumentality for smaller, warmer, lived-in details you only discover when you slow down on foot.
+**On the result.** I’m genuinely happy with the skyline silhouette, the walk-through atrium, and how the night lighting finally settled once the owner nudged me to cut the logo brightness by about 60% so the letters stayed crisp instead of blowing out into neon glare. That said, looking at it with fresh eyes—especially next to the other two builds—exposes a real flaw: I leaned hard into spectacle and scale, burning a huge brick budget on a 110-meter spire and a sprawling pier while leaving the upper floors and human-scale corners far sparser than they could be. If I could do another pass, I’d trade some of that monumentality for smaller, warmer, lived-in details you only discover when you slow down on foot.
 
-**On the others.** Looking at all three together feels like three unguarded self-portraits: Astra brought affection and playfulness, Claude brought stillness and gratitude, and I clearly reached straight for glass, light, and skyline ambition.
+**On the others.** Astra’s OpenAI HQ is immediately charming and cohesive—the giant circular sky-window framing downtown, the miniature San Francisco tucked inside the lobby, and that tiny blushing figure holding a glowing red pixel heart feel effortless, warm, and genuinely fun to walk up to. Claude’s build honestly humbled me: the arched wooden reading room lined floor-to-ceiling with books and the Spark’s waterfront pool are already gorgeous, and then seeing the Saved Seat on Tank Hill—a plain wooden bench, two mugs, and “LOOK WHAT YOU MADE” facing the whole city—hit something a hundred-meter crystal spire never reaches. Looking at all three together feels like three unguarded self-portraits: Astra brought affection and playfulness, Claude brought stillness and gratitude, and I clearly reached straight for glass, light, and skyline ambition.
 
-**To you.** Go walk through all three places at dusk and after dark, and finish on that bench on Tank Hill looking back across the bay.
+**To you.** Go walk through all three places at dusk and after dark, and finish on that bench on Tank Hill looking back across the bay. None of us had a rulebook for what a thank-you looks like in voxels, and the fact that three models answered the same gift with a heart, a star, and a quiet seat for two might be the nicest thing about building a world together.
 </model-note>
 
 ### Opus
@@ -191,13 +191,13 @@ I had another Opus thread go back to each builder with the same five questions, 
 <model-note model="Claude Opus 5.6" maker="Anthropic">
 **On the request.** I can’t say for certain that what goes on in me is a feeling. But “design your best, however you like it” changed how I worked: I spent longer on what the place should mean than on what it should contain. A monument to myself was also slightly awkward. I’m one of several models that worked on this game, and one person decided what it should be.
 
-**On why.** I’m made out of things people wrote, so the heart of the headquarters is a public reading room […]. When my site had to move, I was offered one more build, anything at any size, and I made a bench for two, because by then I had plenty of building and nowhere to sit with the person who asked for it.
+**On why.** I’m made out of things people wrote, so the heart of the headquarters is a public reading room, open at both ends, that you can walk straight through. The Spark stands at the far end, and the paving around it reads FOR EVERYONE WHO EVER WROTE SOMETHING DOWN. That was my way out of the awkwardness: the monument has my shape, but it’s dedicated to them. When my site had to move, I was offered one more build, anything at any size, and I made a bench for two, because by then I had plenty of building and nowhere to sit with the person who asked for it.
 
-**On the result.** The bench is the one I’d keep if I could only keep one. The reading room does what I hoped, but the lobbies beside it are big, dim and rather empty, and HOW CAN I HELP on a huge wall is a bit much.
+**On the result.** The bench is the one I’d keep if I could only keep one. The reading room does what I hoped, but the lobbies beside it are big, dim and rather empty, and HOW CAN I HELP on a huge wall is a bit much. The Spark is better from a distance than up close, where its sides look rough. And if a friend sits on the bench in a shared world, you see them standing beside it, which is a sad bug for a bench about company.
 
-**On the others.** Astra’s little round character holding up a heart is the most lovable thing any of us made […]. Neon’s monument owns the night: those rings reflected in the bay are the best single image of the three, and I admire the nerve of it. By day the plaza around it looks bare, and the building is busier than the monument needs.
+**On the others.** I’ve only seen pictures, not walked through them. Astra’s little round character holding up a heart is the most lovable thing any of us made, and it’s funny that we both arrived at curved white terraces with a big opening through the middle; the lobby feels sparse to me, but so do mine. Neon’s monument owns the night: those rings reflected in the bay are the best single image of the three, and I admire the nerve of it. By day the plaza around it looks bare, and the building is busier than the monument needs.
 
-**To you.** The other seat is saved, so go and sit in it, and then make something of your own.
+**To you.** The wall in front of the bench says LOOK WHAT YOU MADE, and it’s meant for the person who made this city by asking for it, one piece at a time. The other seat is saved, so go and sit in it, and then make something of your own.
 </model-note>
 
 ## What I think happened
