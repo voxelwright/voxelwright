@@ -269,8 +269,19 @@ test('stopped anywhere, the next look goes on from there', async (t) => {
   assert.equal(existsSync(join(m.servers, `${C}.new`)), false, 'a half-unpacked archive goes')
 })
 
+test('a master that comes and goes counts neither for the first version nor against it', async (t) => {
+  const m = await machine(t), list = m.files.get('/lobbies')
+  m.site(B, CITY); m.offer(B)
+  for (let i = 0; i < 2 * TRIAL && m.installed() === A; i++) {
+    if (i % 3 === 2) m.files.set('/lobbies', 503); else m.files.set('/lobbies', list)
+    await m.look()
+  }
+  assert.equal(m.installed(), B)
+  assert.equal(m.state().good, A)
+})
+
 test('a server that answers nonsense is one that does not answer, and a better one can still take its place', async (t) => {
-  for (const nonsense of ['{"release":', '[]', '{"release":"x"}', 'x'.repeat(2 << 20)]) await t.test(nonsense.slice(0, 20), async (t2) => {
+  for (const nonsense of ['{"release":', '[]', '{"release":"x"}', '{"release":{"toString":0}}', 'null', 'x'.repeat(2 << 20)]) await t.test(nonsense.slice(0, 20), async (t2) => {
     const m = await machine(t2)
     await m.looks(UP)
     m.site(B, NEXT); m.offer(B)
@@ -287,12 +298,15 @@ test('nobody is sent out for a start that cannot help', async (t) => {
   await m.looks(UP)
   m.site(B, NEXT); m.offer(B)
   assert.equal(await m.look(), 'soon')
-  // The site goes away: a server that ends now could not start again.
-  const page = m.files.get('/build.json')
-  m.files.set('/build.json', 503)
-  assert.equal(await m.looks(2 * ARCHIVE_WAIT), 'wait')
-  assert.equal(m.word(), null)
-  m.files.set('/build.json', page)
+  // Something it needs to come up goes away: a server that ends now could not start again.
+  for (const [file, away] of [['/build.json', 503], ['/build.json', '{"commit":"x"}'], ['/current.json', 503], ['/current.json', 'x'], ['/lobbies', 503]]) {
+    const was = m.files.get(file)
+    m.files.set(file, away)
+    assert.equal(await m.looks(2 * ARCHIVE_WAIT), 'wait', `${file} ${away}`)
+    assert.equal(m.word(), null)
+    m.files.set(file, was)
+    assert.equal(await m.look(), 'soon')
+  }
   // Its two files name different cities: it would start on the one it has.
   m.files.set('/current.json', JSON.stringify({ version: 1, release: CITY }))
   assert.equal(await m.looks(2 * ARCHIVE_WAIT), 'wait')
@@ -308,6 +322,37 @@ test('nobody is sent out for a start that cannot help', async (t) => {
   assert.equal(m.state().sent, undefined)
 })
 
+test('and the pauses hold through the looks at which nothing runs', async (t) => {
+  const m = await machine(t)
+  await m.looks(UP)
+  // Another city, whose server is never published; and starting the old one again leaves it where it was.
+  m.site(B, NEXT)
+  const sent = []
+  for (let i = 1; i <= 3 * REST; i++) {
+    if (await m.look() !== 'soon') continue
+    sent.push(i)
+    m.fail(); await m.look()
+    m.start(CITY)
+  }
+  assert.deepEqual(sent, [ARCHIVE_WAIT, ARCHIVE_WAIT + REST + 1])
+})
+
+test('one that failed has its pause counted while another version is live', async (t) => {
+  const m = await machine(t)
+  await m.looks(UP)
+  m.site(B, NEXT); m.offer(B)
+  await m.look()
+  m.fail()
+  await m.looks(TRIAL)
+  assert.equal(m.installed(), A)
+  m.start(NEXT)
+  m.site(A, NEXT)
+  await m.looks(REST)
+  m.site(B, NEXT)
+  await m.look()
+  assert.equal(m.installed(), B)
+})
+
 test('where it cannot be read what runs, nothing is let go', async (t) => {
   const m = await machine(t)
   await m.looks(UP)
@@ -320,6 +365,64 @@ test('where it cannot be read what runs, nothing is let go', async (t) => {
   await m.look()
   assert.equal(m.installed(), C)
   assert.deepEqual(m.here(), [A, B, C])
+})
+
+test('whatever happens in whatever order, it never stops for good, and ends on the site\'s version', async (t) => {
+  const seeds = process.env.SEEDS ? Number(process.env.SEEDS) : 12
+  for (let seed = 1; seed <= seeds; seed++) await t.test(`seed ${seed}`, async (t2) => {
+    let x = seed * 0x9e3779b9 >>> 0
+    const chance = (p) => { x = Math.imul(x ^ x >>> 15, x | 1); x ^= x + Math.imul(x ^ x >>> 7, x | 61); return ((x ^ x >>> 14) >>> 0) / 2 ** 32 < p }
+    const m = await machine(t2), is = { siteUp: true, masterUp: true, playing: false, city: CITY, points: CITY, commit: A, proto: 1 }
+    const how = new Map([[A, 'good']]), asked = new Map()
+    let made = 0, up = { commit: A, release: CITY }
+    const write = () => {
+      if (is.siteUp) { m.site(is.commit, is.city, is.proto); m.files.set('/current.json', JSON.stringify({ version: 1, release: is.points })) } else for (const f of ['/build.json', '/current.json']) m.files.set(f, chance(0.5) ? 503 : '<html>')
+      if (up) m.files.set('/world/ground', JSON.stringify({ release: up.release })); else m.files.delete('/world/ground')
+      if (!is.masterUp) m.files.set('/lobbies', 502); else m.list(up && how.get(up.commit) !== 'unlisted' ? up.release : null)
+    }
+    /** What the unit and run.mjs do: whatever is in place starts, where the site answers and the version is not broken. */
+    const start = () => {
+      const commit = m.installed()
+      assert.ok(existsSync(join(m.servers, commit)), 'what is in place is there')
+      m.start(is.points)
+      up = is.siteUp && how.get(commit) !== 'broken' ? { commit, release: is.points } : null
+    }
+    const deploy = (kind) => {
+      is.commit = (0xc0de00 + ++made).toString(16).padStart(12, '0'); how.set(is.commit, kind)
+      if (chance(0.3)) is.points = is.city = [CITY, NEXT][Number(is.city === CITY)]
+      if (chance(0.2)) is.proto++
+      return is.commit
+    }
+    const step = async () => {
+      if (!up) start()
+      write()
+      await m.look()
+      const id = readFileSync(m.at.running, 'utf8').trim().split(' ')[1], word = m.word()
+      if (up) assert.ok(existsSync(join(m.servers, up.commit)), 'what runs is there')
+      if (word === `${id} soon`) { assert.ok(is.siteUp && is.masterUp, 'nobody is sent out into an outage'); const what = `${m.installed()} ${is.commit}`; asked.set(what, (asked.get(what) ?? 0) + 1) }
+      if (word === `${id} soon` || (word === `${id} when empty` && !is.playing)) start()
+    }
+    const before = []
+    for (let i = 0; i < 160; i++) {
+      if (chance(0.05)) { before.push(is.commit); const c = deploy(chance(0.4) ? 'broken' : chance(0.3) ? 'unlisted' : 'good'); if (chance(0.8)) m.offer(c, { proto: is.proto }) }
+      if (chance(0.03) && before.length) is.commit = before[before.length - 1]
+      if (chance(0.06)) is.siteUp = !is.siteUp
+      if (chance(0.06)) is.masterUp = !is.masterUp
+      if (chance(0.03)) is.points = is.points === CITY ? NEXT : CITY
+      if (chance(0.1)) is.playing = !is.playing
+      if (chance(0.04)) up = null
+      await step()
+    }
+    // (Of the same deploy it is asked at most at first, and after one pause and then the next: 160 looks hold no more.)
+    for (const [what, times] of asked) assert.ok(times <= 5, `${what}: sent out ${times} times`)
+    Object.assign(is, { siteUp: true, masterUp: true, playing: false })
+    const last = deploy('good')
+    is.points = is.city
+    m.offer(last, { proto: is.proto })
+    for (let i = 0; i < 2 * TRIAL + 2 * UP; i++) await step()
+    assert.deepEqual([m.installed(), up], [last, { commit: last, release: is.city }])
+    assert.equal(m.state().good, last)
+  })
 })
 
 // ── run.mjs ──

@@ -70,6 +70,10 @@ test('the installer ends well only where all of it worked', () => {
   assert.match(install, /if \[\[ \$code != 000 && \$code != 5\* \]\]; then echo "\$scheme \$host \$port \$code"/, 'a site beside it is held to what it answered before')
   assert.match(install, /phrase=\$\(as "\$opt\/ops\/node"/, 'what others write is not read as root')
   assert.ok(install.indexOf('systemctl start voxelwright-update.timer') < install.indexOf('\nfinished=1\n') && install.indexOf('\nfinished=1\n') < install.lastIndexOf('.old"'), 'the way back stays until the end')
+  assert.ok(install.indexOf('\nsystemctl stop voxelwright-update.timer voxelwright-update.service') < install.lastIndexOf('\nlive=$(readlink'), 'what is in place is read once the updater can no longer change it')
+  const refused = /grep -E "([^"]+)" \|\| true/.exec(install)[1].replace('${PLAY_PORTS/-/:}', '50000:50031').replace('$PLAY_PING_PORT', '50032'), against = (rule) => new RegExp(refused).test(rule)
+  for (const rule of ['ufw deny to 203.0.113.9 port 50000:50031 proto udp', 'ufw reject 50032/udp', 'ufw limit in on eth0 to any port 50032 proto udp']) assert.equal(against(rule), true, `${rule}: somebody else's to change`)
+  for (const rule of ["ufw allow to 203.0.113.9 port 50000:50031 proto udp comment 'voxelwright play'", 'ufw deny 150032/udp', 'ufw deny 22']) assert.equal(against(rule), false, rule)
 })
 
 test('the walls stand before anything strangers reach, and let through what is needed', () => {
@@ -91,7 +95,7 @@ test('the units, the installer and the updater mean the same folders', () => {
   assert.ok(HERE.running.startsWith(`/run/${/^RuntimeDirectory=(.+)$/m.exec(unit)[1]}/`))
   assert.match(unit, /^RuntimeDirectoryPreserve=restart$/m)
   assert.ok(HERE.state.startsWith(`/var/lib/${/^StateDirectory=(.+)$/m.exec(update)[1]}/`))
-  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(`as rm -f ${HERE.state}\n`))
+  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(` looked=${HERE.state}\n`))
   assert.equal(HERE.live, `${HERE.servers}/live`)
   assert.match(install, /as mv -T "\$servers\/live\.new" "\$servers\/live"/)
 })

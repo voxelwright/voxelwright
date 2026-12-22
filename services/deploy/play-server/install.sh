@@ -47,6 +47,13 @@ ip -o -4 addr show | grep -qF " $PLAY_ADDRESS/" || { echo "$PLAY_ADDRESS is not 
 systemctl is-active --quiet "$PLAY_FRONT_SERVICE" || { echo "--front-service: $PLAY_FRONT_SERVICE is not running" >&2; exit 2; }
 front_user=$(systemctl show -p User --value "$PLAY_FRONT_SERVICE")
 id "${front_user:=root}" &>/dev/null || { echo "--front-service: $PLAY_FRONT_SERVICE runs as $front_user, which is no user of this machine" >&2; exit 2; }
+# Only where ufw is what guards the machine. A rule somebody made against these ports is theirs to change.
+guarded=''
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  guarded=1
+  against=$(ufw show added | grep -E "^ufw (deny|reject|limit)( .*)?[^0-9](${PLAY_PORTS/-/:}|$PLAY_PING_PORT)([^0-9]|$)" || true)
+  [[ -z $against ]] || { echo "ufw has a rule against the players' ports: $against" >&2; exit 2; }
+fi
 for f in password admin-password; do [[ -s $etc/$f ]] || { echo "put a password in $etc/$f first" >&2; exit 2; }; done
 # What every phrase is made with. Made once and kept: with another, every link a friend was sent stops working.
 [[ -s $etc/phrase-key ]] || (umask 077; head -c 48 /dev/urandom | base64 -w0 > "$etc/phrase-key")
@@ -66,7 +73,7 @@ for f in env front.caddy walls.nft; do if [[ -f $etc/$f ]]; then cp -p "$etc/$f"
 for d in ops master; do if [[ -d $opt/$d ]]; then cp -a "$opt/$d" "$kept/$d"; fi; done
 live=$(readlink "$servers/live" 2>/dev/null || true)
 cp -p "$PLAY_FRONT" "$kept/Caddyfile"
-front_changed='' finished='' opened=()
+front_changed='' finished='' opened=() state='' looked=/var/lib/voxelwright-update/state.json
 alone=$(dirname "$PLAY_FRONT")/.voxelwright-$$
 # (The folder of versions is the updater's: root writes nothing there itself, where a name could be a link elsewhere.)
 as() { runuser -u vwupdate -- "$@"; }
@@ -85,6 +92,7 @@ undo() {
     cp -p "$kept"/etc/* "$etc/" 2>/dev/null
     for d in ops master; do rm -rf "${opt:?}/${d:?}"; if [[ -d $kept/$d ]]; then cp -a "$kept/$d" "$opt/$d"; fi; done
     if [[ -d $servers/$version.old ]]; then as rm -rf "${servers:?}/${version:?}"; as mv "$servers/$version.old" "$servers/$version"; fi
+    if [[ -n $state ]]; then as mv "$looked.old" "$looked"; fi
     if [[ -n $live ]]; then as ln -sfn "$live" "$servers/live"; else rm -f "${servers:?}/live"; fi
     for p in "${opened[@]}"; do ufw delete allow proto udp to "$PLAY_ADDRESS" port "$p" >/dev/null; done
     systemctl daemon-reload
@@ -96,10 +104,11 @@ undo() {
   exit "$code"
 }
 trap undo EXIT
+# The updater rests while this works on the same folders. (What it put in place until now is what there is to go back to.)
+systemctl stop voxelwright-update.timer voxelwright-update.service 2>/dev/null || true
+live=$(readlink "$servers/live" 2>/dev/null || true)
 
 for v in PLAY_MASTER_HOST PLAY_HOST PLAY_ADDRESS PLAY_NAME PLAY_ABOUT PLAY_MOST PLAY_PORTS PLAY_PING_PORT PLAY_FRONT PLAY_FRONT_SERVICE; do printf '%s="%s"\n' "$v" "${!v}"; done > "$etc/env"
-# The updater rests while this works on the same folders.
-systemctl stop voxelwright-update.timer voxelwright-update.service 2>/dev/null || true
 install -d -m 0755 "$opt" "$opt/master" "$opt/ops"
 install -d -m 0755 -o vwupdate -g vwupdate "$servers"
 # The game server's folder beside those already there, then the link to it in one step.
@@ -178,18 +187,18 @@ for want in "/lobbies 200" "/host 404" "/bans 404" "/ 404"; do
   if [[ $code != "${want#* }" ]]; then echo "https://$PLAY_MASTER_HOST${want% *} answers a stranger $code, not ${want#* }" >&2; exit 1; fi
 done
 
-# Players' WebRTC and pings arrive on these UDP ports. Only where ufw is what guards the machine: nothing is turned on here.
+# Players' WebRTC and pings arrive on these UDP ports.
 open_udp() {
   ufw allow proto udp to "$PLAY_ADDRESS" port "$1" comment "$2" > "$kept/ufw"
   if grep -q '^Rule added' "$kept/ufw"; then opened+=("$1"); fi
 }
-if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+if [[ -n $guarded ]]; then
   open_udp "${PLAY_PORTS/-/:}" 'voxelwright play'
   open_udp "$PLAY_PING_PORT" 'voxelwright ping'
 fi
 # (What the updater held against or for earlier versions: this one is where it starts from.)
-as rm -f /var/lib/voxelwright-update/state.json
+if [[ -f $looked ]]; then as mv "$looked" "$looked.old"; state=1; fi
 systemctl start voxelwright-update.timer
 finished=1
-as rm -rf "${servers:?}/${version:?}.old"
+as rm -rf "${servers:?}/${version:?}.old" "${looked:?}.old"
 echo "up: https://voxels.world/$phrase, found through https://$PLAY_MASTER_HOST ($version)"

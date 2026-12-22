@@ -29,7 +29,7 @@ A page joins only a server on its own city release that speaks its protocol. Pro
 1. A production deploy (`.github/workflows/deploy.yml`) packs the server of its commit and adds it to the GitHub Release tagged `servers`, with a small file that gives its SHA-256. The last twelve stay there, so the site can go back to an earlier build and the server goes back with it.
 2. Every minute the VPS reads `https://voxels.world/build.json`. When the commit there is new, it downloads that server, checks it, and puts it beside the running one.
 3. If pages of the live site can no longer join the running server, it tells its players and starts again within five minutes, or at once when it is empty. Otherwise it waits until nobody is playing.
-4. A version has six looks, about six minutes, to show three in a row at which it answers and the master lists it. If it does not, the last good one is put back, and the failed one is tried again an hour later, then two, then four. Just after an install, the version in place has that time before the next one may follow. While the site or the master does not answer, nothing is counted, and nobody is sent out: a server needs the site to start.
+4. A version has six looks, about six minutes, to show three in a row at which it answers and the master lists it. If it does not, the last good one is put back, and the failed one is tried again an hour later, then two, then four. Just after an install, the version in place has that time before the next one may follow. While the site or the master does not answer, nothing is counted, and nobody is sent out: a server needs both to come up.
 
 If a deploy puts no server out within 20 minutes, the old version starts again on the new city.
 
@@ -48,7 +48,7 @@ ssh <user>@<vps> "cd voxelwright-play && sudo ./install.sh --master-host <master
 
 First put two passwords in `/etc/voxelwright-play/password` and `/etc/voxelwright-play/admin-password` (root, mode 0600), and point the master's DNS name at the VPS, unproxied. Later runs keep the settings. If the public Caddy is not the stock one, name its file and unit with `--front` and `--front-service`: the installer adds one `import` line to that Caddyfile, checks it, and restarts its service, which interrupts the other sites there for a moment. Later runs leave it alone unless an address changed. `--host` names an address the server had before: it then redirects to the server's link.
 
-It is all or nothing. If the new server does not come up, if the master can't be reached at its public name or shows a stranger more than the list, or if a site that Caddy already had stops answering as it did, the installer puts everything back as it was and says why.
+It is all or nothing. If the new server does not come up, if the master can't be reached at its public name or shows a stranger more than the list, or if a site that Caddy already had stops answering as it did, the installer puts everything back as it was and says why. With ufw on, it opens the players' UDP ports, and it stops before changing anything if a rule there is against them.
 
 The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-routes.mjs).
 

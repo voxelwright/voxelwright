@@ -93,7 +93,7 @@ const askJson = async (url, timeout = 5000) => {
   } catch { return null }
 }
 /** The city release the server stands on, or null: then it does not answer, whatever it said. */
-export const ground = async (at, timeout) => { const said = await askJson(`${at.world}/world/ground`, timeout); return DIGEST.test(said?.release ?? '') ? said.release : null }
+export const ground = async (at, timeout) => { const said = await askJson(`${at.world}/world/ground`, timeout); return typeof said?.release === 'string' && DIGEST.test(said.release) ? said.release : null }
 /** Written beside and moved into place: nobody reads half of it. */
 export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
 
@@ -104,7 +104,7 @@ async function machine(at) {
   const [release, list] = await Promise.all([ground(at), askJson(`${at.master}/lobbies`)])
   const started = starts(), running = release && started && about(started.commit) ? { ...about(started.commit), id: started.id, release } : null
   const lobbies = Array.isArray(list?.lobbies) ? list.lobbies : null
-  const lobby = running && lobbies?.length === 1 && lobbies[0].locked === true && lobbies[0].pin === release ? lobbies[0] : null
+  const lobby = running && lobbies?.length === 1 && lobbies[0]?.locked === true && lobbies[0].pin === release ? lobbies[0] : null
   let installed = null
   try { installed = about(readlinkSync(at.live)) } catch { /* none yet */ }
   return { about, starts, started, running, lobby, installed, masterAnswers: !!lobbies }
@@ -122,16 +122,16 @@ export async function look(at = HERE, log = console.log) {
   let siteAnswers = false
   try {
     const got = await fetch(`${at.site}/build.json`, { headers: state.etag && state.site ? { 'If-None-Match': state.etag } : {}, signal: AbortSignal.timeout(20_000) })
-    siteAnswers = got.ok || got.status === 304
-    if (!siteAnswers) throw new Error(`it answered ${got.status}`)
+    if (!got.ok && got.status !== 304) throw new Error(`it answered ${got.status}`)
     if (got.status !== 304) { state.site = readSite(await got.json()); state.etag = got.headers.get('etag') }
+    siteAnswers = true
   } catch (e) { tell(`cannot read the site: ${e.message}`) }
 
   // ── How the version in place is doing. One that waits for players to leave the last is not judged yet. ──
   if (lobby && running.commit === installed.commit) {
     state.up = { id: running.id, looks: state.up?.id === running.id ? state.up.looks + 1 : 1 }
     if (state.up.looks >= UP) { state.good = installed.commit; if (state.bad?.commit === installed.commit) delete state.bad }
-  } else delete state.up
+  } else if (here.masterAnswers) delete state.up
   if (state.good === installed.commit) delete state.trial
   else if ((!started || started.commit === installed.commit) && siteAnswers && here.masterAnswers) state.trial = (state.trial ?? 0) + 1
   if (state.trial >= TRIAL && state.good && here.about(state.good)) {
@@ -147,9 +147,9 @@ export async function look(at = HERE, log = console.log) {
   // ── The site's version, where it is not in place: one still here, or the one its deploy put out a few minutes after it. ──
   const { site } = state
   // With none to go back to yet, the one in place has its time first: it may be the one to go back to.
-  const first = !state.good && (state.trial ?? 0) < TRIAL
-  if (site && state.bad?.commit === site.commit && state.bad.rest > 0) state.bad.rest--
-  else if (site && installed.commit !== site.commit && !first) {
+  const first = !state.good && (state.trial ?? 0) < TRIAL, resting = state.bad?.rest > 0 && state.bad.commit === site?.commit
+  if (state.bad?.rest > 0) state.bad.rest--
+  if (site && installed.commit !== site.commit && !first && !resting) {
     try {
       const offer = here.about(site.commit) ? null : await fetch(`${at.offers}/${nameOf(site.commit)}.json`, { signal: AbortSignal.timeout(20_000) }).then(async (r) => {
         if (r.ok) return readOffer(await r.json(), site.commit)
@@ -170,16 +170,18 @@ export async function look(at = HERE, log = console.log) {
 
   // ── What the one that runs should do about it ──
   let next = { do: 'nothing', why: 'the site has not said yet what is live' }
-  // A server reads its city from the site as it starts: while that does not answer, one that runs is left to run.
-  if (site && !siteAnswers) next = { do: 'wait', why: 'a server cannot start without the site' }
+  // A server reads its city from the site as it starts, and is found through the master: while either does not answer, one
+  // that runs is left to run.
+  if (site && (!siteAnswers || !here.masterAnswers)) next = { do: 'wait', why: `a server cannot come up without the ${siteAnswers ? 'master' : 'site'}` }
   else if (site) {
     const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit })
-    state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
+    // (Between two starts there is nothing to judge, and what was known of the last one holds.)
+    if (running) state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
     next = judged(state.behind)
-    if (next.do !== 'soon') { if (running) delete state.sent }
-    // And it stands on the city the site points at then, which for a moment, or by a mistake, is not the one its build names.
-    else if (running.release !== site.release && (await askJson(`${at.site}/current.json`))?.release !== site.release) next = { do: 'wait', why: 'the site points at another city than its build names' }
-    else {
+    if (running && (next.do === 'nothing' || next.do === 'when empty')) delete state.sent
+    // And it stands on the city the site points at then, which for a moment, or by a mistake, is none, or not the one its build names.
+    if (next.do === 'soon' && (await askJson(`${at.site}/current.json`))?.release !== site.release) next = { do: 'wait', why: 'the site does not point at the city its build names' }
+    else if (next.do === 'soon') {
       // One that has started again for this, and needs it as much as before, is left alone for a while, and longer each time.
       const what = `${installed.commit} ${site.commit} ${site.release}`
       if (state.sent?.what !== what) state.sent = { what, id: running.id, tries: 0, rest: 0 }
