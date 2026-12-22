@@ -370,7 +370,7 @@ ${rendered.html}
 
   return {
     path: postPath(site.base, post.slug),
-    kind: "post", stylesheets: ["/post.css", "/model-note.css"],
+    kind: "post", stylesheets: ["/post.css", "/model-note.css", "/ramble.css"],
     title: post.title,
     description: post.summary,
     hero: post.draft ? null : heroPicture(post),

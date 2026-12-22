@@ -16,6 +16,7 @@ Node 24 or later. Run `npm ci` once.
 | `npm run build` | The production build into `dist/`: the front page at `/` and the blog under `/blog/`, drafts left out. `SITE_PERSONAL_HOME=0` leaves out `/`. |
 | `npm test` | The unit tests in `test/`. |
 | `npm run check` | Builds production and a drafts-included copy, checks both outputs, then runs the tests. |
+| `npm run check-editor` | Presses the drafts editor's quote, agent quote and ramble buttons in a browser and reads what is saved. Needs `dist/` and Playwright (`PLAYWRIGHT=/path/to/node_modules/playwright`). |
 | `npm run check-home` | Checks the front page at `/` in a browser. |
 | `npm run check-legends` | Reads every page of the built blog in all seven finishes and names the words too faint for what is drawn under them. |
 | `npm run session -- <command>` | Imports and trims an AI session (below). |
@@ -48,6 +49,10 @@ Write embeds straight into the Markdown, each as its own block (a blank line bef
 <model-note model="Model name" maker="Maker">
 The model's words, in Markdown.
 </model-note>
+
+<ramble>
+The author off track for a paragraph or two, in Markdown.
+</ramble>
 
 <ai-session src="founding.session.json" open="1">
 ```
