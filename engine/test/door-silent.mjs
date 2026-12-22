@@ -61,7 +61,7 @@ const only = (sdp, address) => (address ? sdp.split('\r\n').filter((l) => !l.sta
  * nothing), 'unopened' (it never takes the answer, so nothing opens), 'ctl' (one channel of three, and nothing said),
  * 'garbled' (its first word is not JSON). `from`: the one address it uses. Answers {status, why, you, ms, open, close}.
  */
-async function wire(name, { as = 'hello', from = null } = {}) {
+async function wire(name, { as = 'hello', from = null, proto = PROTO } = {}) {
   const pc = new RTCPeerConnection({ iceServers: [] })
   stops.push(() => pc.close())
   const ch = { ctl: pc.createDataChannel('ctl') }
@@ -87,12 +87,12 @@ async function wire(name, { as = 'hello', from = null } = {}) {
   const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const key = keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
   const sig = sign('sha256', Buffer.from(signed(fingerprintOf(v.sdp))), { key: keys.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
-  try { ch.ctl.send(JSON.stringify({ hello: { proto: PROTO, pin: 'town', name, key, sig } })) } catch { pc.close(); return { ...out, why: 'closed before its hello' } }
+  try { ch.ctl.send(JSON.stringify({ hello: { proto, pin: 'town', name, key, sig } })) } catch { pc.close(); return { ...out, why: 'closed before its hello' } }
   for (let i = 0; i < 100 && !heard.length; i++) await wait(20)
   const first = heard.shift()
-  if (!first?.welcome) { pc.close(); return { ...out, why: first?.refuse?.why ?? 'no answer' } }
+  if (!first?.welcome) { pc.close(); return { ...out, why: first?.refuse?.why ?? 'no answer', proto: first?.refuse?.proto } }
   const beat = setInterval(() => { try { ch.ctl.send(JSON.stringify({ ping: 1 })) } catch { clearInterval(beat) } }, 2000)
-  return { ...out, you: first.welcome.you, ms: Date.now() - t0, close: () => { clearInterval(beat); pc.close() } }
+  return { ...out, you: first.welcome.you, ms: Date.now() - t0, heard, say: (m) => ch.ctl.send(JSON.stringify(m)), close: () => { clearInterval(beat); pc.close() } }
 }
 const QUIET = ['silent', 'unopened', 'ctl', 'garbled']
 /** This machine's addresses other than loopback (the door's answer names no loopback candidate). */
@@ -102,6 +102,18 @@ try {
   // Two players in: of six ports, four are left for joins waiting.
   const ada = await wire('Ada'), cleo = await wire('Cleo')
   check(!!ada.you && !!cleo.you, `two players are in (${ada.you ?? ada.why}, ${cleo.you ?? cleo.why})`)
+
+  // ── What a page keeps the time by, and what it is told when the two are of different builds (#2387) ──
+  {
+    const sent = Date.now(); ada.say({ ping: 1234.5 })
+    for (let i = 0; i < 100 && !ada.heard.some((m) => m.pong === 1234.5); i++) await wait(20)
+    const pong = ada.heard.find((m) => m.pong === 1234.5)
+    check(pong && pong.at >= sent && pong.at <= Date.now(), `a pong says the ping's own number back and the server's time as it answers (${JSON.stringify(pong)}, asked at ${sent})`)
+    for (const [proto, says] of [[PROTO - 1, 'This page is older than the server. Reload it.'], [PROTO + 1, 'The server is about to update to this version. Try again in a few minutes.']]) {
+      const other = await wire('Dove', { proto })
+      check(other.proto === PROTO && other.why === says, `a page of protocol ${proto} is refused with the door's own number and what to do ("${other.why}")`)
+    }
+  }
 
   // ── Nine joins that say nothing, then one that says hello ──
   // From two addresses where there are two, so the four places fill without one address's limit and every join after
