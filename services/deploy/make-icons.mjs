@@ -11,7 +11,7 @@ const globe = join(icons, 'icon-512.png')
 const logo = join(deploy, 'logo-world.png')
 const font = join(deploy, '../../engine/kit/fonts/vox-zakon')
 const bold = join(font, 'vox-zakon-text-700-normal.woff2')
-const skyline = join(deploy, '../site/static/landing/ina.webp')
+const backdrop = join(deploy, '../../engine/sf/loaders/card-columbus-wide.webp')
 const dark = '#0d1928'
 const ink = '#f7f9fc'
 const run = (...args) => execFileSync('magick', args, { stdio: 'inherit' })
@@ -45,11 +45,13 @@ try {
     '(', globe, '-resize', '136x136', ')', '-size', '16x1', 'xc:none', words[1],
     '+append', '-depth', '8', '-strip', logo)
 
-  run(skyline, '-resize', '1200x630^', '-gravity', 'center', '-extent', '1200x630',
-    '(', '-size', '1200x280', `gradient:none-${dark}`, '-size', '1200x130', `xc:${dark}`, '-append', ')',
+  run('-size', '1200x630', `xc:${dark}`,
+    '(', backdrop, '-resize', '1200x600!', ')', '-gravity', 'north', '-geometry', '+0-50', '-composite',
+    '(', '-size', '1200x150', `gradient:rgba(13,25,40,0)-${dark}`, '-size', '1200x92', `xc:${dark}`, '-append', ')',
     '-gravity', 'south', '-composite',
-    logo, '-gravity', 'south', '-geometry', '+0+75', '-composite',
-    '-font', bold, '-fill', ink, '-pointsize', '37', '-gravity', 'south', '-annotate', '+0+33', 'SAN FRANCISCO',
+    '(', logo, '-resize', 'x78', '(', '+clone', '-background', 'black', '-shadow', '65x6+0+3', ')', '+swap', '-background', 'none', '-layers', 'merge', '+repage', ')',
+    '-gravity', 'south', '-geometry', '+0+47', '-composite',
+    '-font', bold, '-fill', ink, '-pointsize', '24', '-gravity', 'south', '-annotate', '+0+18', 'SAN FRANCISCO',
     '-strip', `PNG24:${join(deploy, 'og-world.png')}`)
 } finally {
   rmSync(scratch, { recursive: true, force: true })
