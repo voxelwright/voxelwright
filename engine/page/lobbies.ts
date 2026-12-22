@@ -47,7 +47,7 @@ const UNSEEN = 1500
 /** A server as the master lists it, read. */
 interface Row { id: string; name: string; about: string; players: number; most: number; locked: boolean; pin: string; phrase: string | null; ping: string | null }
 interface No { why: Why; wait: number }
-export interface Seam { requestedSeat?: SeatRole; master: string; hud: Hud; input: Input; door: Door | null }
+export interface Seam { requestedSeat?: SeatRole; master: string; hud: Pick<Hud, 'notice'>; input: Pick<Input, 'push' | 'always'>; door: Door | null }
 type View = 'list' | 'card' | 'here' | 'admin' | 'host' | 'out'
 
 /** The master's address as this page may use it: http or https, no credentials, or null (the preview takes it from the address, local.ts). */
@@ -226,7 +226,7 @@ function build() {
       $('.refresh').hidden = v !== 'list'
       $('#lobbies-h').textContent = title
     },
-    open(input: Input | null) {
+    open(input: Seam['input'] | null) {
       if (d.open) return
       leave = input?.push({ name: 'lobbies', solid: true, text: true }) ?? null
       const html = document.documentElement
@@ -416,7 +416,7 @@ const said = (e: Refused): string => {
  * has a name and nothing else is asked, else by a card. Resolves with the door, or null, the list then open over a page
  * that goes on alone. A server that is updating, full or not found is looked for again by itself for a while.
  */
-export async function arrive(o: { master: string; lobby: string; name: string | null; label: string; again?: boolean; hud: Hud; input: Input }): Promise<Door | null> {
+export async function arrive(o: { master: string; lobby: string; name: string | null; label: string; again?: boolean } & Pick<Seam, 'hud' | 'input'>): Promise<Door | null> {
   panel ??= build()
   const p = panel, { $ } = p
   seam = { master: o.master, hud: o.hud, input: o.input, door: null }

@@ -37,7 +37,7 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { gameLink } from '../../../../../engine/page/pwa-play.ts'
-import { takeTicket } from '../../../../../engine/page/join-link.ts'
+import { startJoin, type JoinTicket } from './start-join.ts'
 import { JOIN, LOCAL, MASTER, MASTER_NAMED, RULES } from '../../../../../engine/page/local.ts'
 import { nearInTurn } from '../../../../../engine/page/near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../../../../../engine/page/march.ts'
@@ -305,33 +305,6 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
 }
 
-export interface JoinTicket {
-  readonly lobby: string
-  readonly name: string | null
-  readonly label: string
-  /** Whether the page wrote it itself, coming back to a server whose line dropped. */
-  readonly again?: boolean
-}
-
-/** The join this page was opened for, once: `ticket` and `joined` as `resolveLobbyJoin` hands them on. */
-let under: { readonly ticket: JoinTicket; readonly joined: Promise<Door | null> } | null | undefined
-/**
- * Starts the join this page was opened for (#526, #2386), if it was opened for one: the server the list chose, in this
- * tab's ticket, or a friend's link to this site (local.ts `JOIN`, or `?lobby=` with a code). Called as soon as there is
- * a HUD to say it on (main.ts), long before the world is built, so that the card is there while the city loads.
- *
- * A link is not a choice where it named the master itself (`MASTER_NAMED`, a preview): that one waits for
- * `resolveLobbyJoin` to ask. Asked for by no link and no ticket, nothing is fetched.
- */
-export function startJoin(over: Hud, controls: Input, agreed = !MASTER_NAMED): typeof under {
-  if (under || !MASTER) return under ?? null
-  const coded = typeof RULES.lobbies === 'object' ? gameLink(new URLSearchParams(location.search)) : null
-  const link = agreed ? JOIN ?? (coded?.kind === 'lobby' ? coded.id : null) : null
-  const ticket = (under === undefined ? takeTicket(MASTER) : null) ?? (link ? { lobby: link, name: null, label: '' } : null)
-  under = ticket && { ticket, joined: import('../../../../../engine/page/lobbies.ts').then((l) => l.arrive({ master: MASTER!, ...ticket, hud: over, input: controls })) }
-  return under
-}
-
 export interface LobbyJoinDeps {
   readonly query: URLSearchParams
   readonly over: Hud
@@ -457,7 +430,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     }
     return true
   }
-  const join = startJoin(over, controls) ?? (JOIN && agreed('join') ? startJoin(over, controls, true) : null)
+  const join = startJoin({ hud: over, input: controls }) ?? (JOIN && agreed('join') ? startJoin({ hud: over, input: controls }, true) : null)
   const joined = join
     ? await join.joined
     : // (In a preview a link is not a choice: found on the live one on November 25, a link with a master and a lobby had
@@ -1216,7 +1189,7 @@ export interface BootShell extends LobbyJoinResult, BootWorldResult {
 export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
   deps.report.env = environment()
   // While somebody types a name or a password the graphics open behind the card. (A failure is heard where it is awaited.)
-  const opening = startJoin(deps.over, deps.controls) ? openGpuAndCore() : null
+  const opening = startJoin({ hud: deps.over, input: deps.controls }) ? openGpuAndCore() : null
   opening?.catch(() => {})
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
   loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')

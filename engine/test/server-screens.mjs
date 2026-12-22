@@ -1,8 +1,9 @@
 // The servers' screens (#2386, page/lobbies.ts, latency.ts, join-link.ts) in a browser with no GPU: a bare page that
-// runs the game's own join (boot.ts `startJoin`) and the console, at the address a friend's link has. The states first,
+// runs the game's own join (start-join.ts) and the console, at the address a friend's link has. The states first,
 // on a master that says what it is told to; then the whole way in on the real master with a real server.mjs.
 //
 //   node test/server-screens.mjs [--ports 6700] [--shots <dir>] [--backdrop <picture>] [--only states|join]
+//        [--release dist-sf-lobby]   the built game as well: how long from the address to a card one can type in
 //
 // It fails unless:
 //   - what people type or paste (a phrase as they write it, a link to this site, a code) is read, and a link to another
@@ -23,14 +24,16 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { brotliCompressSync, constants } from 'node:zlib'
 import { answerPings } from '../ping.mjs'
+import { plain } from '../player/serve.mjs'
 import { arg, here, loadPlaywright, serve } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const PORTS = Number(arg('ports', '6700')), port = (n) => PORTS + n, only = arg('only', '')
-const shots = arg('shots', ''), backdrop = arg('backdrop', '')
+const release = arg('release', ''), shots = arg('shots', ''), backdrop = arg('backdrop', '')
 if (shots) mkdirSync(shots, { recursive: true })
 const scratch = mkdtempSync(join(tmpdir(), 'engine-screens-')), stops = []
 let ending = false
@@ -72,9 +75,9 @@ const html = (master) => `<!doctype html><html lang="en"><meta name="viewport" c
 const hud = { notice(t) { bench.said.push(t) } }, keys = new Map(), input = { push: () => () => {}, always: (code, f) => { keys.set(code, f); return () => {} } }
 const bench = window.bench = { said: [], hud, input, door: undefined }
 addEventListener('keydown', (e) => { keys.get(e.code)?.(e) })
-const [{ startJoin }, L, { latency }, { MASTER }] = await Promise.all([import('/games/voxels-world/places/sf/main/boot.ts'), import('/page/lobbies.ts'), import('/page/latency.ts'), import('/page/local.ts')])
+const [{ startJoin }, L, { latency }, { MASTER }] = await Promise.all([import('/games/voxels-world/places/sf/main/start-join.ts'), import('/page/lobbies.ts'), import('/page/latency.ts'), import('/page/local.ts')])
 Object.assign(bench, { L, latency, list: () => L.open({ master: MASTER, hud, input, door: null }) })
-const under = startJoin(hud, input)
+const under = startJoin({ hud, input })
 bench.door = under ? await under.joined : null
 if (bench.door) L.inside({ master: MASTER, hud, input, door: bench.door })
 bench.ready = true
@@ -236,6 +239,35 @@ if (only !== 'join') {
   }
 }
 
+/**
+ * The built game (sf/build.mjs) opened by a friend's link in a browser that has none of it: how long from the address to
+ * a card whose name can be typed. On this machine's own wire, then as a phone has it (4G as browsers' tools have it:
+ * 9 Mbit/s, 165 ms there and back, and a processor a quarter as fast).
+ */
+async function toCard(master, phrase) {
+  const dir = resolve(here, release), index = readFileSync(join(dir, 'sf', 'index.html'), 'utf8').replace(/(<script type="application\/json" id="realm">)([^<]*)/, (_, tag, realm) => { const r = JSON.parse(realm); r.rules.lobbies = { master }; return tag + JSON.stringify(r) })
+  const built = await plain(dir, '127.0.0.1', port(10), { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/sf/') return false; const br = brotliCompressSync(index, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }); res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'br', 'Content-Length': br.length }); res.end(br); return true } })
+  stops.push(() => built.stop())
+  for (const [name, size, most] of [['this machine', 'small', 800], ['a phone on 4G', 'phone', 3500]]) {
+    const took = []
+    for (let i = 0; i < 3; i++) {
+      const [width, height] = SIZES[size], phone = size === 'phone'
+      const context = await browser.newContext({ viewport: { width, height }, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) }), page = await context.newPage()
+      if (phone) {
+        const cdp = await context.newCDPSession(page)
+        await cdp.send('Network.enable')
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 165, downloadThroughput: 9e6 / 8, uploadThroughput: 1.5e6 / 8 })
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+      }
+      await page.goto(`${built.url}/sf/?join=${phrase}`, { waitUntil: 'commit' })
+      took.push(await page.waitForFunction(() => { const f = document.querySelector('#lobbies-name'); return f?.checkVisibility({ visibilityProperty: true }) && document.activeElement === f && !f.disabled && Math.round(performance.now()) }, null, { timeout: 60_000, polling: 'raf' }).then((h) => h.jsonValue()))
+      if (!i) { await shot(page, `real-${size}`); if (arg('files', '')) console.log(built.asked.map((a) => `${a.at - built.asked[0].at} ${a.path} ${a.wire}`).join('\n')) }
+      await context.close()
+    }
+    check(took.every((t) => t <= most), `${name}: from the address to a card to type in, ${took.join(', ')} ms (${most} at most)`)
+  }
+}
+
 // ── The whole way in, on the real master and a real server ──
 if (only !== 'states') {
   const file = (name, words) => { const f = join(scratch, name); if (words) writeFileSync(f, `${words}\n`, { mode: 0o600 }); return f }
@@ -244,8 +276,8 @@ if (only !== 'states') {
   const m = spawn(join(masterDir, 'target', 'release', 'village-master'), ['--listen', `127.0.0.1:${port(1)}`, '--phrase-key-file', file('phrase-key', 'a phrase key for this check, 32 or over'), '--registrations-per-minute', '100', '--joins-per-minute', '1000', '--lookups-per-minute', '5000'], { stdio: 'ignore' })
   stops.push(() => m.kill('SIGKILL'))
   for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
-  const start = async () => {
-    const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3))], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+  const start = async (...more) => {
+    const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
     stops.push(() => p.kill('SIGKILL'))
     const said = []
     const phrase = await new Promise((done, no) => {
@@ -255,6 +287,7 @@ if (only !== 'states') {
     })
     return { phrase, stop: () => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') }) }
   }
+  if (release) { const s = await start('--release', resolve(here, release)); await toCard(MASTER, s.phrase); await s.stop() }
   let server = await start()
   const link = `/${server.phrase}`, inside = (p) => p.waitForFunction(() => window.bench?.door?.you, null, { timeout: 60_000 })
   const p = await open(MASTER, link)
