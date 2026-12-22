@@ -2,12 +2,12 @@
 // that somebody drives, struck or stopped (traffic-wake.ts). Of the rest it knew nothing, and whoever was run down went
 // through the next car along. Where each is goes with the step, and there it is as solid to them as a simulated one
 // (engine/core/src/bodies/drawn.rs).
-import type { Car, Model, Street } from '../../../engine/page/street-api.ts'
+import type { Car, Model, Street, StrikeCar } from '../../../engine/page/street-api.ts'
 import { unrun } from '../../../engine/page/runs.ts'
 import { turnOf } from './models-render.ts'
 import { BACK_SPEED } from './traffic-drive.ts'
 import type { TrafficShared } from './traffic-state.ts'
-import { isEvicted, vehicleThingOf, vehicleUTurnOf } from './vehicles.ts'
+import { isEvicted, unwrapLifecycle, vehicleThingOf, vehicleUTurnOf } from './vehicles.ts'
 
 /** How far from somebody's middle a car's side may be for them to meet before the next few steps are told of (cells): both
  * together at 150 km/h for a tenth of a second, and their own length. */
@@ -75,6 +75,32 @@ export function createDrawnCars(tc: TrafficShared): Street['drawnCars'] {
       out.set(rows, at + 11)
       at += 11 + rows.length
     }
+    return out
+  }
+}
+
+/** `Street.carsToStrike` (#2363). Asked every frame while something falls: it reads the grid and makes nothing once warm. */
+export function createCarsToStrike(tc: TrafficShared): Street['carsToStrike'] {
+  const pool: StrikeCar[] = []
+  return (x, z, r, out) => {
+    tc.ensureAllVehicleGrid()
+    const n = tc.allVehicleGrid.queryRadius(x, z, r, tc.vehSlotScratch)
+    let found = 0
+    for (let k = 0; k < n; k++) {
+      const c = tc.vehicles.records[tc.vehSlotScratch[k]]
+      if (!c || c.kind === 'cable' || c.kind === 'tram' || isEvicted(c.lifecycle) || unwrapLifecycle(c.lifecycle).kind === 'showcase') continue
+      const police = c.emergency === 'police' && c.kind === 'traffic'
+      // (What falls meets a car with a body in the solver by itself, the player's among them.)
+      if (!police && vehicleThingOf(c.lifecycle)) continue
+      const dx = c.x - x, dz = c.z - z, reach = r + c.model.long / 2
+      if (dx * dx + dz * dz >= reach * reach) continue
+      const item = pool[found] ??= { id: 0, x: 0, y: 0, z: 0, heading: 0, long: 0, wide: 0, high: 0, police: false }
+      item.id = c.id; item.x = c.x; item.y = c.y; item.z = c.z; item.heading = c.heading
+      item.long = c.model.long; item.wide = c.model.wide; item.high = c.model.size[1]; item.police = police
+      out[found++] = item
+    }
+    // (Cut to length at the end: an array set to no length gives its store back, and fills a new one.)
+    if (out.length !== found) out.length = found
     return out
   }
 }

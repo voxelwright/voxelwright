@@ -1,0 +1,14 @@
+# The play server's public address (#2353). install.sh fills it in at /etc/voxelwright-play/front.caddy and imports it in
+# the Caddyfile of the Caddy that holds this machine's public ports. Bound to the public address only: another program
+# may hold 443 on a private one.
+http://__HOST__ {
+	bind __ADDRESS__
+	redir https://__HOST__{uri} permanent
+}
+
+https://__HOST__ {
+	bind __ADDRESS__
+	reverse_proxy 127.0.0.1:8792 {
+		header_up X-Real-IP {remote_host}
+	}
+}

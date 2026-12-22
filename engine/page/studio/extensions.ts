@@ -49,6 +49,8 @@ export const SF_LANDMARKS: Record<string, SfLandmark> = {
   civic: framed('City Hall', [51142, 38, 68516], { bearing: 90, dist: 230, up: 22, aimUp: 30 }, 170),
   palace: framed('Palace of Fine Arts', [48557, 22, 65907], { bearing: 90, dist: 230, up: 18, aimUp: 15 }, 90),
   ladies: framed('Painted Ladies (Alamo Square)', [49954, 81, 68856], { bearing: 270, dist: 130, up: 12, aimUp: 6 }, 171),
+  google: framed('Google Bayfront (Pier 30-32)', [54030, 3, 67703], { bearing: 255, dist: 125, up: 26, aimUp: 22 }, 85),
+  gemini: framed('Gemini Neon Monument', [54150, 3, 67693], { bearing: 25, dist: 185, up: 48, aimUp: 52 }, 85),
   coit: framed('Coit Tower / Telegraph Hill', [52309, 135, 65943], { bearing: 225, dist: 380, up: 25, aimUp: 0 }),
   // (At street height the corner is walled in on every side; 60 m up it looks clear over the plaza to the clock tower.)
   embarcadero: { label: 'Embarcadero & Market', ...lookingAt([53284, 30, 66913], [53402, 45, 66697], 60) },
