@@ -8,6 +8,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
+import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './public-routes.mjs'
 import { securityHeaders } from './worker.mjs'
 import { importSave } from './save-transfer/transfer.mjs'
 
@@ -337,6 +338,56 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
     if (prevDevR2 === undefined) delete process.env.DEV_FEEDBACK_R2_NAME
     else process.env.DEV_FEEDBACK_R2_NAME = prevDevR2
   }
+})
+
+test("a friend's link is the game at its own address, and never hides a file of the site's (#2386)", () => {
+  const rules = phraseRedirects(['index.html', 'sw.js', 'loader-0a1b2c3d.webp', 'some-old-file.png', 'assets/main-a-b.js', 'page/x-y-z.wasm']).trim().split('\n')
+  assert.deepEqual(rules, ['/some-old-file.png /some-old-file.png 200', '/:one-:two-:three/ /:one-:two-:three 302', '/:one-:two-:three / 200'])
+  // As the static assets read them (workers-shared rules-engine.ts): exact paths first, then a placeholder is all but a slash.
+  const answer = (path) => {
+    for (const rule of rules) { const [from, to, status] = rule.split(' '); if (from === path) return [to, Number(status)] }
+    for (const rule of rules) {
+      const [from, to, status] = rule.split(' ')
+      const m = new RegExp(`^${from.replace(/[-/.]/g, '\\$&').replace(/:([a-z]+)/g, '(?<$1>[^/]+)')}$`).exec(path)
+      if (m) return [to.replace(/:([a-z]+)/g, (_, k) => m.groups[k]), Number(status)]
+    }
+    return null
+  }
+  assert.deepEqual(answer('/foggy-pelican-trolley'), ['/', 200])
+  assert.deepEqual(answer('/foggy-pelican-trolley/'), ['/foggy-pelican-trolley', 302])
+  assert.deepEqual(answer('/some-old-file.png'), ['/some-old-file.png', 200])
+  for (const path of ['/', '/sw.js', '/loader-0a1b2c3d.webp', '/assets/main-a-b.js', '/page/x-y-z.wasm', '/releases/a-b-c/x.bay', '/blog/one-two-three']) assert.equal(answer(path), null, path)
+})
+
+test('the assembled game names one master, or none, and refuses an address that is not an https origin (#2386)', (t) => {
+  assert.equal(masterOf(undefined), null)
+  assert.equal(masterOf(' '), null)
+  assert.equal(masterOf('https://master.example/'), 'https://master.example')
+  for (const no of ['http://master.example', 'https://user:word@master.example', 'https://master.example/path', 'https://master.example?x=1', 'master.example', 'javascript:alert(1)']) assert.throws(() => masterOf(no), /https origin/, no)
+  // What this commit ships: whichever it is, it is one of those two.
+  for (const said of [WORLD_MASTER, DEV_WORLD_MASTER]) assert.equal(masterOf(said), said)
+
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-master-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
+  put('realm/sf/index.html', '<!doctype html><html lang="en"><head><title>SF</title></head><body><script type="application/json" id="realm">{"about":"a\\u003c/script>b","rules":{"models":false,"making":true,"lobbies":"preview"}}</script><script type="module" src="../assets/main-deadbeef.js"></script></body></html>')
+  put('realm/assets/main-deadbeef.js', '')
+  put('realm/sf/current.json', '{"release":"p"}')
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  const built = (master) => {
+    execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--world-only'], { env: { ...process.env, WORLD_MASTER: master } })
+    const html = readFileSync(join(root, 'dist-world/index.html'), 'utf8')
+    const json = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(html)[1]
+    const hash = createHash('sha256').update(json, 'utf8').digest('base64')
+    assert.ok(readFileSync(join(root, 'dist-world/_headers'), 'utf8').includes(`'sha256-${hash}'`), 'the policy covers the page as it is served')
+    return JSON.parse(json)
+  }
+  const on = built('https://master.example')
+  assert.deepEqual(on.rules, { models: false, making: true, lobbies: { master: 'https://master.example' } })
+  assert.equal(on.about, 'a</script>b')
+  assert.match(readFileSync(join(root, 'dist-world/_redirects'), 'utf8'), /^\/:one-:two-:three \/ 200$/m)
+  assert.equal(built('').rules.lobbies, 'preview')
+  assert.throws(() => built('http://master.example'))
 })
 
 test('assemble --dev --world-only builds dist-world-dev with dev origin and noindex guards', (t) => {

@@ -469,6 +469,7 @@ let checks = [
   ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
+  ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
