@@ -398,9 +398,8 @@ pub extern "C" fn bay_road_epoch() -> u32 { bay::pack_gen() }
 pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     if !bay::on() || top == i32::MIN { return top as f32; }
     let (ix, iz) = (x.floor() as i32, z.floor() as i32);
-    let Some(h) = bay::road::height([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
-    let mat = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
-    if mat != kinds::ASPHALT { return top as f32; }
+    let laid = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
+    let Some((h, _)) = bay::road::profile_on(laid, [ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
     h + bay::road::contact([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32, [0.0; 2], |_, _| true).lift()
 }
 
@@ -609,6 +608,20 @@ pub extern "C" fn hero_reach(sort: u32, which: usize) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_night(sort: u32, which: usize) -> f32 {
     landmarks::night(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
+}
+
+/// Where the middle of a landmark's roadway is at `u`: 0 how far across it (`landmarks::line`), 1 how high, metres. 2 and
+/// 3: from where to where along it that is told, whatever `u`. NaN where it has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_line(sort: u32, u: f32, which: usize) -> f32 {
+    let two = if which < 2 { landmarks::line(sort, u) } else { landmarks::line_ends(sort) };
+    two.and_then(|l| l.get(which % 2).copied()).filter(|_| which < 4).unwrap_or(f32::NAN)
+}
+
+/// Value `which` of the `i`th line painted on a landmark's roadway (`landmark_shapes::LandmarkShapes::mark`), NaN past the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mark(sort: u32, i: usize, which: usize) -> f32 {
+    landmarks::mark(sort, i).and_then(|m| m.get(which).copied()).unwrap_or(f32::NAN)
 }
 
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.

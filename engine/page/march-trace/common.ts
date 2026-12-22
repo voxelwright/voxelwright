@@ -37,21 +37,26 @@ fn unpackFace(idx: u32) -> vec3f {
 // Shared by shading, the normal prepass and wet reflections. Panes retain
 // exclusive use of the third floating-point channel when present. A smooth
 // wall (bit 29, wall-surface.ts) uses it too and is never a road.
+// A bridge's deck (march/span.ts) is laid smooth in far cells too: its blacktop, sidewalks and paint, looked down on.
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
-  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
+  let stuff = packed & 15u;
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u
+    || ((packed & 0x21700000u) == 0x00300000u && (stuff == 6u || stuff == 7u || stuff == 9u)));
 }
 // The primary surface is continuous but secondary rays traverse full cells.
 // Start above the containing block (including a partially filled cap). A
 // constant vertical lift keeps the ray origin continuous across cell edges.
 // Leave cuts, glass, non-roads and the actual puddle coordinates alone.
 fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32, unit: f32) -> vec3f {
-  return p + vec3f(0.0, select(0.0, 1.25 * unit, refinedRoad(packed, metaValue)), 0.0);
+  return p + vec3f(0.0, select(0.0, 1.25 * unit * f32(1u << ((packed >> 16u) & 15u)), refinedRoad(packed, metaValue)), 0.0);
 }
 // Both sun map samplers already lift the receiver by 0.6 texels along
 // the normal. Budget that into the clearance over a refined road so a
-// low curb still casts a shadow. Only L0 road hits carry a slope.
+// low curb still casts a shadow. Only L0 road hits carry a slope, but for
+// a bridge's deck: over far cells, whose top is not told here, a whole one.
 fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit: f32) -> vec3f {
-  let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
+  let level = (packed >> 16u) & 15u;
+  let lift = select(1.025 * unit * f32(1u << level), clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit), level == 0u);
   return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
 ${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {

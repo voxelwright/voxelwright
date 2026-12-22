@@ -169,7 +169,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   var dirEmissive = pagedSurf.emissive;
   var dirEmissiveTint = pagedSurf.albedo;
   var dirMipUsed = false;
-  if (!FAST_SHADE && pagedSurf.valid && hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
+  // (Not a bridge's deck, all of the far cells that are laid smooth: a brick's mean has its painted lines in it, which are
+  // drawn where they are, march/span.ts.)
+  if (!FAST_SHADE && pagedSurf.valid && hit.level >= 1u && !refinedRoad(v0Center.w, roadMeta) && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
     let dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
     if (dm.valid) {
       dirMipUsed = true;

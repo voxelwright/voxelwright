@@ -415,3 +415,45 @@ fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
     }
     assert_eq!(level, 1);
 }
+
+/// #2325: a bridge told by its shapes is a stair of whole cells under a smooth roadway. Its painted lines and joints are cells
+/// of other stuff, and each was a kerb of up to 5 cm under a wheel; and a cell taken off its top went on holding one up.
+#[test]
+fn a_shaped_bridge_is_smooth_across_its_lines_and_a_hole_in_it_is_a_hole() {
+    let _street = street(0, &[]);
+    crate::bay::landmarks(true);
+    assert_eq!(crate::landmarks::load(&crate::landmarks::a_bridge(9005).encode_lnd1()), 1);
+    assert_eq!(crate::bay::hero(9005, 500, 500, 20, 0), 1);
+    let mut bodies = Bodies::new();
+    // Up the lane beside its middle line, over four painted lines and four joints.
+    let id = car(&mut bodies, [130, 62, 520]);
+    run(&mut bodies, 1.5, id, [0.0; 3]);
+    assert!(bodies.kick(id, [150.0, 4.5, 0.0]));
+    let mut peak = 0.0f32;
+    for step in 0..240 {
+        bodies.drive(id, 0.3, 0.0, 0.0, false, false);
+        bodies.advance(STEP);
+        let b = the(&bodies, id);
+        if step >= 60 {
+            peak = peak.max((b.vel[1] - 0.03 * b.vel[0]).abs());
+            assert_eq!(b.live.as_ref().unwrap().on, 4);
+        }
+    }
+    let at = spot(&bodies, id);
+    eprintln!("up a shaped bridge to {at:?}, peak vertical speed error {peak:.4} cells/s");
+    assert!(at[0] > 420.0 && peak < 0.5, "{peak} cells/s over its lines");
+    // The top cell of the deck gone from under it: down by one, and no less.
+    let mut bodies = Bodies::new();
+    let id = car(&mut bodies, [480, 73, 520]);
+    run(&mut bodies, 1.5, id, [0.0; 3]);
+    let before = spot(&bodies, id)[1];
+    let gone: Vec<_> = (470..540).flat_map(|x| (505..550).map(move |z| (x, z))).map(|(x, z)| {
+        let y = (60..80).rev().find(|&y| surface_kind_at(&mut bodies.ground, [x, y, z]) != 0).expect("a deck");
+        crate::scratch::BoxRun { x0: x, x1: x + 1, y0: y, y1: y + 1, z0: z, z1: z + 1, kind: 0 }
+    }).collect();
+    bodies.change_boxes(gone);
+    run(&mut bodies, 1.5, id, [0.1, 0.0, 0.0]);
+    let fell = before - spot(&bodies, id)[1];
+    crate::landmarks::drop_pack(9005);
+    assert!((0.4..1.6).contains(&fell), "it went down {fell} cells into a hole one deep");
+}

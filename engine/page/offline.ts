@@ -417,7 +417,7 @@ export async function openInstalledCity() {
   ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = null
   const tag = document.getElementById('realm')
   if (!tag?.textContent || !tileStore.enabled) return
-  let realm: { id?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: unknown; packs?: unknown }
+  let realm: { id?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: { far?: { file?: string }[] }; packs?: unknown }
   try { realm = JSON.parse(tag.textContent) } catch { return }
   if (!realm?.id || !realm.release || !realm.pinned) return
   const record = await tileStore.place(realm.id)
@@ -432,7 +432,10 @@ export async function openInstalledCity() {
   }
   // Inline survey metadata and pack layouts belong to the page's build. The installed
   // release has its own loose survey files, car sidecars and individual pack members.
-  delete realm.bay
+  // A landmark's own far tile (far-own.ts) stays where the installed city has the very file.
+  const far = realm.bay?.far?.filter((r) => Object.keys(city.files).some((path) => path.endsWith(`/bay/${r?.file}`)))
+  if (far?.length) realm.bay = { far }
+  else delete realm.bay
   delete realm.packs
   tag.textContent = JSON.stringify(realm)
   ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = city.files

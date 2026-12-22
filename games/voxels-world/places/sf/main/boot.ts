@@ -225,6 +225,8 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     bay_tunnel_y: 2,
     hero_night: 2,
     hero_reach: 2,
+    hero_line: 3,
+    hero_mark: 3,
     world_kind: 3,
     world_solid: 3,
     world_stops: 3,

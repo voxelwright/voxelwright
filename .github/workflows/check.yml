@@ -27,6 +27,7 @@ jobs:
       site: ${{ steps.filter.outputs.site }}
       docs_site: ${{ steps.filter.outputs.docs_site }}
       core: ${{ steps.filter.outputs.core }}
+      landmarks: ${{ steps.filter.outputs.landmarks }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +39,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site docs_site core; do emit "$k" true; done
+            for k in deploy site docs_site core landmarks; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -50,6 +51,7 @@ jobs:
           emit site "$(match '^(services/site/|engine/kit/|engine/blocks/(renderer|stage|pass)\.ts$|engine/probe/gpu\.ts$|engine/page/(pipeline-registry|stall-blame)\.ts$|kits/open-world/astronomy\.ts$|games/voxels-world/places/sf/almanac\.ts$|\.github/workflows/check\.yml$)')"
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
+          emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|march/span)\.ts$|engine/test/(landmark-pack|far-own|span-deck)\.mjs$|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -278,6 +280,25 @@ jobs:
         with:
           path: .engine-core-passed
           key: ${{ needs.engine-core-build.outputs.core-key }}
+
+  # San Francisco's landmarks (#2325): the rules' own tests (drive lines, weights of the Golden Gate's sectors), that the
+  # baked files that ship are what the rules make, and that the page has the Golden Gate's roadway where the core does. No
+  # release and no built realm.
+  landmark-baker:
+    needs: changes
+    if: needs.changes.outputs.landmarks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: cargo test --release --locked --manifest-path engine/sf/landmark-baker/Cargo.toml
+      - run: node engine/test/landmark-pack.mjs
+      - run: node engine/test/far-own.mjs
+      - run: node engine/core/build.mjs --fast && node engine/test/span-deck.mjs
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:

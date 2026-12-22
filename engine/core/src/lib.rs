@@ -19,6 +19,7 @@ pub mod beams;
 mod brick_attr;
 pub mod paged;
 pub mod bridges;
+pub mod landmark_shapes;
 pub mod landmarks;
 pub mod place_rules;
 pub mod tunnels;
@@ -1504,6 +1505,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
+            shapes: None,
         };
         assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
         // Non-positive dimensions or step must return 0 cleanly.

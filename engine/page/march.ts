@@ -12,6 +12,7 @@ import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.t
 import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
+import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
@@ -394,6 +395,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
   st.air = { haze: 1, clouds: 1 }
   st.beacons = []
+  st.span = null
   st.neonLights = []
   st.neonGain = 1
   st.moon = WHOLE_MOON
@@ -488,6 +490,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set air(a: Air) { st.air = a; colours(st) },
     get beacons() { return st.beacons },
     set beacons(b: readonly Beacon[]) { st.beacons = [...b].sort((p, q) => (q.night[7] > 0 ? 1 : 0) - (p.night[7] > 0 ? 1 : 0)).slice(0, 8) },
+    get span() { return st.span },
+    set span(b: Span | null) { st.span = b },
     get neonLights() { return st.neonLights },
     set neonLights(n: readonly NeonLight[]) { st.neonLights = n.slice(0, NEON_LIGHTS) },
     get neonGain() { return st.neonGain },

@@ -3,7 +3,8 @@
 //! stay split into integer cells and small offsets all the way to a tyre patch.
 #[cfg(test)]
 use super::state_with_mut;
-use super::{MarkError, Pack, STATE, pick, state_with_ref};
+use super::{MarkError, Pack, STATE, landmarks, pick, state_with_ref};
+use crate::kinds;
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
@@ -18,6 +19,9 @@ const FINISH_REFS: usize = 4096;
 const FINISH_WORK: usize = 65536;
 const STEP: i32 = 10; // one metre, the spacing of the bare-earth survey
 const MISSING: f32 = -32768.0;
+// How far off a tie between two cells a landmark's roadway may be and still be either's, in cells: what its cells' own
+// rounding (`landmark_shapes::row`) leaves open. A column missed for it would be a kerb under a wheel.
+const SLACK: f32 = 0.002;
 
 fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
     pick(packs, x, z, 1)
@@ -84,15 +88,47 @@ fn weights(t: f32) -> [f32; 3] {
     ]
 }
 
-/// 'y' is the actual live hit cell. A cut exposing even the next layer
-/// of blacktop, a different deck or an unloaded tile gets no correction.
-pub fn height(cell: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
-    profile(cell, fx, fz).map(|(h, _)| h)
+/// Height and loss of standing water down a grade, off the survey or, where the cell is a landmark's roadway, off that.
+/// `cell` is the actual live hit cell. A cut exposing even the next layer of blacktop, a different deck or an unloaded
+/// tile gets no correction.
+pub fn profile(cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    surveyed(cell, fx, fz).or_else(|| on_deck(cell, fx, fz))
 }
 
-/// Height and loss of standing water down a grade. Differentiate the
-/// same continuous spline used for contact, including between metre knots.
-pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+/// `profile` where the live cell is of `laid` (a `kinds` material). Asphalt is a road's top wherever it lies; a landmark's
+/// roadway is as smooth across the lines painted on it and its joints, which are cells of their own there. Nothing else is.
+pub fn profile_on(laid: u8, cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    match laid {
+        kinds::ASPHALT => profile(cell, fx, fz),
+        kinds::PLASTER | kinds::CONCRETE => on_deck(cell, fx, fz),
+        _ => None,
+    }
+}
+
+/// How fast water runs off a grade, by its square (a cell a metre is 1).
+fn runoff(grade2: f32) -> f32 {
+    -0.24 * grade2 / (0.36 + grade2)
+}
+
+/// A bridge that is told by its shapes (`landmarks::deck_top_m`) has its cells a step high at a time and its roadway
+/// as smooth as it was built: the page draws that, and a wheel rolls on it. Only the top cell of a column stands for it,
+/// the one whose upper side is nearest its height at the column's middle: where that one is gone, the next is a hole's floor.
+fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    let (heroes, n) = super::query::heroes_at(x, z, 1);
+    heroes.iter().take(n as usize).flatten().find_map(|(h, u, w)| {
+        let [c, s] = h.along;
+        let top = |u: f32, w: f32| landmarks::deck_top_m(h.sort, u, w).map(|m| h.at[1] as f32 + m * 10.0);
+        top(*u, *w).filter(|mid| (mid - (y + 1) as f32).abs() <= 0.5 + SLACK)?;
+        let (dx, dz) = ((fx - 0.5) * 0.1, (fz - 0.5) * 0.1);
+        let (u, w) = (u + dx * c + dz * s, w + dz * c - dx * s);
+        let here = top(u, w)?;
+        let rise = top(u + 1.0, w).map_or(0.0, |ahead| ahead - here);
+        Some((here, runoff(rise * rise)))
+    })
+}
+
+/// Differentiate the same continuous spline used for contact, including between metre knots.
+fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP || p.ground(x, z) != y {
@@ -150,8 +186,7 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
             }
         }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
-        let runoff = -0.24 * grade2 / (0.36 + grade2);
-        ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff))
+        ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
     }))
 }
 
@@ -600,6 +635,10 @@ pub fn contact(
     mut supported: impl FnMut(i32, i32) -> bool,
 ) -> Contact {
     let mut c = Contact::default();
+    // What is laid in a street is not on a bridge over it.
+    if original(x, z).is_some_and(|street| y > street + 1) {
+        return c;
+    }
     STATE.with(|s| state_with_ref(&s.marks, |m| {
         let count = (travel[0].abs().max(travel[1].abs()) * 1.5)
             .ceil()

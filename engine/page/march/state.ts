@@ -5,6 +5,7 @@ import { PipelineVariants } from './variants.ts'
 import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
+import type { Span } from './span.ts'
 import type { SunMaps } from '../sun.ts'
 import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
@@ -457,6 +458,7 @@ export class MarchState {
   skyGain!: Float32Array<ArrayBuffer>
   air!: Air
   beacons!: readonly Beacon[]
+  span!: Span | null
   neonLights!: readonly NeonLight[]
   neonGain!: number
   moon!: Moon

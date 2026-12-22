@@ -39,7 +39,7 @@ function sampleGgRow(u) {
   const a = ggTable.samples[i], b = ggTable.samples[i + 1]
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
 }
-const SCALAR_KEYS = { 8: 'SOUTH', 9: 'NORTH', 10: 'PLANE', 11: 'BAY_D', 12: 'BAY_RO', 13: 'BAY_RI', 14: 'BAR_TOP', 15: 'MOUTH_OUT', 16: 'ABUT', 17: 'MOUTH_U' }
+const SCALAR_KEYS = { 8: 'SOUTH', 9: 'NORTH', 10: 'PLANE', 11: 'BAY_D', 12: 'BAY_RO', 13: 'BAY_RI', 14: 'BAR_TOP', 15: 'MOUTH_OUT', 16: 'ABUT', 17: 'MOUTH_U', 18: 'TOWER', 19: 'BALCONY_LONG', 20: 'BALCONY_OUT' }
 function ggProbe(which, u = 0, w = 0) {
   if (which in SCALAR_KEYS) return ggTable.scalars[SCALAR_KEYS[which]]
   const { NORTH, PLANE, BAY_D, BAY_RO, MOUTH_U } = ggTable.scalars
@@ -86,7 +86,7 @@ const worldPath = resolve(ENGINE, arg('world', join(ENGINE, 'page', 'core.wasm')
 const api = await load(worldPath)
 console.log(`golden-gate: ${dist}, cells from ${worldPath}`)
 const gg = (which, u = 0, w = 0) => ggProbe(which, u, w)
-const [SOUTH, NORTH, PLANE, BAY_D, BAY_RO, BAY_RI, BAR_TOP, MOUTH_OUT, ABUT, MOUTH_U] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map((k) => gg(k))
+const [SOUTH, NORTH, PLANE, BAY_D, BAY_RO, BAY_RI, BAR_TOP, MOUTH_OUT, ABUT, MOUTH_U, TOWER, BALCONY_LONG, BALCONY_OUT] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((k) => gg(k))
 
 // ── The world, as the page makes it.
 const give = (bytes, call, what) => {
@@ -233,12 +233,14 @@ check(worstKink <= 0.02, `drive lines: the grade turns no more than 2% from one 
 
 // ── 2. The deck's rails, both sides, from the Toll Plaza mouths' line, where they join its barriers, to the landing.
 // South of it the plaza's own ground meets the deck's edge (one side has no rail there; its ground is level or higher).
+// At a tower the rail goes out round the leg: there it is looked for past the leg, so that the leg is not taken for it.
 let railGaps = 0
 for (let u = MOUTH_U; u < NORTH - 1; u += 0.25) {
+  const round = Math.abs(Math.abs(u) - TOWER) < BALCONY_LONG
   for (const side of [-1, 1]) {
     const road = gg(0, ...onLine(u, side * 13.5))
     let high = -Infinity
-    for (let o = 13.0; o <= 13.91; o += 0.1) { const t = top(...onLine(u, side * o), road + 3, road - 1); if (t) high = Math.max(high, t.h) }
+    for (let o = round ? 17.4 : 13.0; o <= (round ? BALCONY_OUT + 0.21 : 13.91); o += 0.1) { const t = top(...onLine(u, side * o), road + 3, road - 1); if (t) high = Math.max(high, t.h) }
     if (high < road + 1.0) { railGaps++; note('rail', `no rail a metre over the deck at u ${u.toFixed(1)} side ${side}`) }
   }
 }

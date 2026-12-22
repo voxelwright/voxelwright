@@ -1859,6 +1859,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         OwnedWhat::Mass(roof, _, _) if bridges.has_deck() && bridges.lowest_soffit_above(g).is_none_or(|s| roof >= s - 12) => {
             OwnedWhat::Open
         }
+        OwnedWhat::Mass(roof, _, _) if surveyed_deck(x, z, size, g, roof) => OwnedWhat::Open,
         other => other,
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
@@ -2459,6 +2460,25 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     }))
 }
 
+/// Whether what a survey from the air has standing at a column up to `roof` is a landmark's deck, high over the ground `g`
+/// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
+/// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).
+fn surveyed_deck(x: i32, z: i32, size: i32, g: i32, roof: i32) -> bool {
+    // As far past the deck's edges as a sample of the survey and a cell reach. Something else far higher may stand there, but
+    // not where the deck's own towers do.
+    let (beside, tower) = (4.0 + size as f32 * 0.25, 3.0 + size as f32 * 0.05);
+    let (reach, half) = ((beside * 10.0) as i32, to_middle(size));
+    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter()
+        .filter(|h| x >= h.low[0] - reach && z >= h.low[1] - reach && x <= h.high[0] + reach && z <= h.high[1] + reach)
+        .any(|h| {
+            let (u, w) = h.local(x, z, half);
+            landmarks::deck_beside(h.sort, u, w, beside).is_some_and(|(deck, past)| {
+                let deck = h.at[1] + (deck * 10.0) as i32;
+                deck - g > 120 && roof >= deck - 150 && (past <= tower || roof <= deck + 100)
+            })
+        })))
+}
+
 /// Whether a landmark comes anywhere near a building, before asking wall by wall.
 pub(super) fn landmark_near(b: &Building) -> bool {
     STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter().any(|h| {
@@ -2478,7 +2498,7 @@ fn landmark_over(x: i32, y: i32, z: i32, ground: impl Fn() -> i32) -> bool {
     let over_g = (y - ground()) as f32 * 0.1 + 0.05;
     heroes[..n as usize].iter().flatten().any(|(h, u, w)| {
         let up = (y - h.at[1]) as f32 * 0.1 + 0.05;
-        landmarks::owns_world(h.sort, *u, up, over_g, *w) || landmarks::kind_at_world(h.sort, *u, up, over_g, *w, 0.1) != 0
+        landmarks::owns_world(h.sort, *u, up, over_g, *w) || landmarks::kind_at_world(h.sort, *u, up, over_g, *w, 0.1, h.along) != 0
     })
 }
 
@@ -2657,6 +2677,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         What::Mass(roof, _, _) if bridges.has_deck() && bridges.lowest_soffit_above(g).is_none_or(|s| roof >= s - 12) => {
             What::Open
         }
+        What::Mass(roof, _, _) if surveyed_deck(x, z, size, g, roof) => What::Open,
         other => other,
     };
     // The ground's top in quarter cells, for the finest cells' ramp (`grade_rows`): a road's, a pavement's (over its
@@ -2697,7 +2718,7 @@ pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             let (up, _) = hero_heights(c, h.at[1], y, size);
-            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, size as f32 * 0.1);
+            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, size as f32 * 0.1, h.along);
             if made != 0 {
                 return made;
             }
@@ -2726,7 +2747,7 @@ pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Ran
             layers.push((h.sort, Default::default()));
             layers.len() - 1
         });
-        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
+        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), h.along, size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
     }
     owned
 }

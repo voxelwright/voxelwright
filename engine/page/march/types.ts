@@ -31,6 +31,7 @@ import type { SunComputeStats } from '../sun-compute.ts'
 import type { RoadProfiles } from '../marks.ts'
 import type { Car } from '../street-api.ts'
 import type { SunMaps } from '../sun.ts'
+import type { Span } from './span.ts'
 import type { LocalLights } from '../lights.ts'
 import type { TubeLights } from '../tube-lights.ts'
 import type { WorkbenchKnobsGpu } from '../workbench-knobs.ts'
@@ -454,6 +455,8 @@ export interface Marcher {
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
   beacons: readonly Beacon[]
+  /** The bridge whose roadway is drawn as smooth as it was built, not in its cells' steps (span.ts, #2325), or null. */
+  span: Span | null
   /** Neon blade signs' light emitters (`Globals.neon`, #429). Up to `NEON_LIGHTS`. */
   neonLights: readonly NeonLight[]
   /** Multiplies the light neon blade signs throw on walls and roofs (0 to 3, 1 as made; the Race Tuner's Street neon). */

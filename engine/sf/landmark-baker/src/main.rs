@@ -12,6 +12,7 @@
 
 pub(crate) use village_core::{arch, bay, hash, kinds, tree};
 
+mod bridge;
 #[allow(dead_code, clippy::all)]
 mod heroes;
 
@@ -48,7 +49,7 @@ struct LandmarkJob {
 
 const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
-    LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[16, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
+    LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
     LandmarkJob { id: heroes::TRANSAMERICA, name: "Transamerica Pyramid", steps: &[8], night_only: true, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::BAY_BRIDGE, name: "Bay Bridge, western span", steps: &[8, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 0 },
     LandmarkJob { id: heroes::FERRY_BUILDING, name: "Ferry Building", steps: &[4], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
@@ -502,6 +503,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
         tread_grid,
         mask_grid,
         decks,
+        shapes: (job.id == heroes::GOLDEN_GATE).then(|| bridge::golden_gate().clone()),
     }
 }
 
@@ -523,6 +525,7 @@ fn build_golden_gate_table_json() -> String {
     let names = [
         (8u32, "SOUTH"), (9, "NORTH"), (10, "PLANE"), (11, "BAY_D"), (12, "BAY_RO"),
         (13, "BAY_RI"), (14, "BAR_TOP"), (15, "MOUTH_OUT"), (16, "ABUT"), (17, "MOUTH_U"),
+        (18, "TOWER"), (19, "BALCONY_LONG"), (20, "BALCONY_OUT"),
     ];
     for (idx, (k, name)) in names.iter().enumerate() {
         let comma = if idx + 1 < names.len() { "," } else { "" };
@@ -580,12 +583,13 @@ fn main() {
         let pool_words: usize = pack.volumes.iter().map(|v| v.pool.len()).sum();
         let encoded_len = pack.encode_lnd1().len();
         eprintln!(
-            "  [{:2}] {:32} vols={} bricks={:6} pool={:6}w lnd1={:8}B ({:.2}s)",
+            "  [{:2}] {:32} vols={} bricks={:6} pool={:6}w shapes={:4} lnd1={:8}B ({:.2}s)",
             job.id,
             job.name,
             pack.volumes.len(),
             bricks,
             pool_words,
+            pack.shapes.as_ref().map_or(0, |s| s.shapes().len()),
             encoded_len,
             jt.elapsed().as_secs_f64()
         );
