@@ -7,12 +7,15 @@
 //
 //   node test/heist.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { BOSS, CLEAN, DROP, GOLD, LEFT_FAR, LEFT_S, PAY, QUIET_S, REARM_FAR, RING_AFTER_S, RING_NEAR, SAYS, WANDER_FAR, WANDER_S, heist, payFor } from '../places/sf/heist.ts'
 import { bossMessages } from '../places/sf/heist-ui.ts'
 import { heistFeature } from '../places/sf/features/heist.ts'
-import { PANE, PANE_SPEED, SHOWROOM, alarmAt, fitShowroom, inShowroom, panes, panesMet, shardsOf, shatterEdit, shopFront, showroomEdit, spotOf, standingAt } from '../places/sf/showroom.ts'
+import { PANE, PANE_SPEED, SHOWROOM, alarmAt, fitShowroom, inShowroom, mendEdit, panes, panesMet, shardsOf, shatterEdit, shopFront, showroomEdit, spotOf, standingAt } from '../places/sf/showroom.ts'
 import { DELIVERY_GARAGE, fitBay, onFloor, toRoom, toWorld } from '../places/sf/garages.ts'
 import { SHOWROOM_FRONT, STORE_CARS } from '../places/sf/auto-stores.ts'
+import { mackMessage } from '../places/sf/intro/messages.ts'
+import { remember } from '../../../engine/page/remember.ts'
 import { enterRank } from '../../../engine/page/hud-enter.ts'
 import { isRespray } from '../../../engine/page/paint.ts'
 import { carModels } from '../../../engine/page/summon.ts'
@@ -30,7 +33,7 @@ const M = 10
 const store = (m) => ({ x: SHOWROOM_FRONT.x + SHOWROOM_FRONT.nx * m, z: SHOWROOM_FRONT.z + SHOWROOM_FRONT.nz * m })
 /** A job, what it asked of its host, and time passing with something going on. */
 function played() {
-  const did = [], seen = { player: store(20), busy: '', onShow: true, driving: false, whole: true, away: 0, damage: 0, resprayed: false, delivered: false, stars: 0, caught: null, raced: false }
+  const did = [], seen = { player: store(20), busy: '', onShow: true, driving: false, whole: true, away: 0, damage: 0, resprayed: false, hidden: false, again: false, shift: false, delivered: false, stars: 0, caught: null, raced: false }
   const job = heist({
     ring: () => did.push('ring'), taken: () => did.push('taken'), route: (to) => did.push(`route ${to}`), pay: (n) => did.push(`pay ${n}`),
     says: (text) => did.push(`says ${text}`), ended: (how) => did.push(`ended ${how}`),
@@ -133,7 +136,7 @@ await check('damage and a respray take from the pay, and the worst car still pay
   assert.equal(payFor(0.5, false), PAY.whole - PAY.dents / 2)
   assert.equal(payFor(1, true), PAY.whole - PAY.dents - PAY.respray)
   assert.ok(payFor(9, true) > 0 && payFor(-3, false) === PAY.whole)
-  for (const [by, line] of [[{ damage: 0.4 }, SAYS.dented(payFor(0.4, false))], [{ resprayed: true }, SAYS.resprayed(payFor(0, true))], [{ damage: CLEAN }, SAYS.clean(payFor(CLEAN, false))]]) {
+  for (const [by, line] of [[{ damage: 0.4 }, SAYS.dented(payFor(0.4, false))], [{ resprayed: true }, SAYS.resprayed(payFor(0, true))], [{ hidden: true }, SAYS.hidden(payFor(0, true))], [{ damage: CLEAN }, SAYS.clean(payFor(CLEAN, false))]]) {
     const p = delivering()
     p.go(0.1, { ...by, delivered: true })
     assert.ok(p.did.includes(`says ${line}`), line)
@@ -152,6 +155,30 @@ await check('arrested, killed, wrecked or left behind: the boss says so and the 
     assert.equal(p.job.stage, 'deliver')
   }
 })
+await check('killed or arrested on the way to the showroom loses nothing: the job and its goal go on', () => {
+  for (const caught of ['dead', 'busted']) {
+    const p = stealing(), goal = p.job.goal
+    p.go(3, { caught }).go(1, { caught: null })
+    assert.equal(p.job.stage, 'steal')
+    assert.equal(p.job.goal, goal)
+    assert.deepEqual(p.since(), [])
+    p.go(0.1, { driving: true })
+    assert.equal(p.job.stage, 'deliver')
+  }
+})
+await check('a car taken in the middle of a delivery, a race or an arrest starts no job until that is over', () => {
+  for (const by of [{ shift: true }, { raced: true }, { caught: 'busted' }]) for (const make of [played, called]) {
+    const p = make()
+    p.since(); p.go(5, { driving: true, onShow: false, ...by })
+    assert.notEqual(p.job.stage, 'deliver', JSON.stringify(by))
+    assert.deepEqual(p.since(), [])
+    p.go(0.1, { shift: false, raced: false, caught: null })
+    assert.equal(p.job.stage, 'deliver')
+  }
+  const p = called()
+  p.since(); p.go(0.1, { driving: true, again: true })
+  assert.ok(p.did.includes(`says ${SAYS.back}`), 'the one that got away is not told to go through the window again')
+})
 await check('out of the car there is a count to get back in, which starts again each time', () => {
   const p = delivering()
   p.go(LEFT_S - 5, { driving: false })
@@ -168,9 +195,12 @@ await check('calling it off ends it from both steps, a race ends it too, and wan
     assert.deepEqual(p.since(), ['route null', `says ${SAYS.quit}`, 'ended quit'])
     assert.equal(p.job.quiet, QUIET_S.quit)
   }
-  const raced = delivering()
-  raced.go(0.1, { raced: true })
-  assert.equal(raced.job.stage, 'idle')
+  for (const make of [stealing, delivering]) {
+    const raced = make()
+    raced.go(0.1, { raced: true })
+    assert.equal(raced.job.stage, 'idle')
+    assert.ok(raced.did.includes('ended quit'))
+  }
   const far = stealing()
   far.go(WANDER_S - 1, { player: store(WANDER_FAR + 10) })
   assert.equal(far.job.stage, 'steal')
@@ -321,7 +351,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0))
 async function page(by = {}) {
   let made = 0
   const p = {
-    did: [], me: null, riding: null, cars: [], edits: 0, held: false, forgotten: false, goal: undefined, routes: [], paid: 0, alarms: 0, rings: 0, smashed: 0, notes: [], apps: [],
+    did: [], me: null, riding: null, cars: [], edits: 0, held: false, loans: new Set(), shift: false, goal: undefined, routes: [], paid: 0, alarms: 0, rings: 0, smashed: 0, notes: [], apps: [], laid: [],
     stars: 0, busted: false, dead: false, racing: false, busy: '', work: false, open: true, reports: 0, seconds: 0, live: new Set(), ringing: true,
     /** Puts a car (and whoever is in it) somewhere (cells) facing a way. */
     put(car, at, front = car.front) { car.at = [...at]; car.front = [...front]; if (p.riding === car) p.me = car.at },
@@ -331,21 +361,21 @@ async function page(by = {}) {
   p.make = car
   const init = {
     land, places: async () => ({ shops: [], categories: [], neighborhoods: [] }), ready: () => true, reach: async () => {},
-    lay: () => { const n = ++p.edits; p.live.add(n); return n }, retained: (n) => p.live.has(n),
+    lay: (edit) => { const n = ++p.edits; p.laid.push(edit); p.live.add(n); return n }, retained: (n) => p.live.has(n),
     cars: { remake: async (ask, at) => { await settle(); return p.noCars ? null : car(ask.model, at) } },
     alive: {
       get riding() { return p.riding },
-      where: (c) => (c.alive ? { at: c.at, front: c.front, rot: [0, 0, 0, 1] } : null),
+      where: (c, source) => (c.alive ? { at: source === 'solver' && c.body ? c.body : c.at, front: c.front, rot: [0, 0, 0, 1] } : null),
       damage: (c) => ({ health: c.health }),
       mount: (c) => { p.did.push(c ? 'mount' : 'dismount'); p.drive(c) },
       vanish: (c) => { assert.ok(c.alive, 'a car is taken away once'); assert.notEqual(c, p.riding, 'never the one the player is in'); c.alive = false; p.did.push(`vanish ${c.model}`) },
     },
-    kind: (c, kind) => { c.kind = kind },
-    phone: { apps: p.apps, open: false, activeAppId: null, registerApp: (a) => { p.apps.push(a) }, notify: (n) => { p.notes.push(n) } },
+    kind: (c, kind) => { c.kind = kind }, loan: (c) => { p.loans.add(c) }, shift: () => p.shift,
+    phone: { apps: p.apps, open: false, activeAppId: null, registerApp: (a) => { assert.ok(!p.apps.some((b) => b.id === a.id), 'one app by that name'); p.apps.push(a) }, unregisterApp: (id) => { p.apps.splice(p.apps.findIndex((a) => a.id === id), 1) }, notify: (n) => { p.notes.push(n) } },
     player: () => p.me, busy: () => p.busy, open: () => p.open,
     police: () => ({ stars: p.stars, busted: p.busted, report: () => { p.reports++ } }),
     dead: () => p.dead, raced: () => p.racing, inWork: () => p.work, bay: (id) => (id === DROP.id ? drop : null),
-    goal: (g) => { p.goal = g }, hold: (on) => { p.held = on }, forget: (on) => { p.forgotten = on }, route: (to) => { p.routes.push(to) },
+    goal: (g) => { p.goal = g }, hold: (on) => { p.held = on }, route: (to) => { p.routes.push(to) },
     credit: (n) => { p.paid += n }, notice: (t) => { p.did.push(`notice ${t}`) }, smash: () => { p.smashed++ },
     ring: () => { p.rings++; return p.ringing }, alarm: () => { p.alarms++ }, ...by,
   }
@@ -400,7 +430,7 @@ await check('the whole job: taken unseen, out through the glass, no police, hand
     p.drive(gold); await p.tick(0.1)
     assert.equal(heistFeature.on, true)
     assert.equal(p.reports, 1)
-    assert.equal(p.forgotten, true, 'the stolen car is not the one a reload brings back')
+    assert.ok(p.loans.has(gold), 'the stolen car is not the one a reload brings back')
     assert.equal(p.goal.title, 'Deliver the gold Marconi')
     await smashOut(p, gold)
     assert.equal(p.smashed, 1, 'one sheet, once')
@@ -416,7 +446,6 @@ await check('the whole job: taken unseen, out through the glass, no police, hand
     await p.tick(1.5)
     assert.equal(p.held, false)
     assert.equal(p.riding, null)
-    assert.equal(p.forgotten, false)
     assert.equal(p.goal, null)
     assert.equal(p.routes.at(-1), null)
     assert.equal(heistFeature.on, false)
@@ -450,7 +479,102 @@ await check('with police behind, Mack’s garage takes the car and paints it: th
     assert.equal(p.paid, PAY.whole - PAY.respray)
   } finally { over() }
 })
-await check('wrecked, arrested and left: the car is let go, the save remembers again, and a new one is put in the window out of sight', async () => {
+await check('driven out of Mack’s under police without a new coat, the job still pays for being hidden', async () => {
+  for (const [stars, pay] of [[2, PAY.whole - PAY.respray], [0, PAY.whole]]) {
+    const p = await page()
+    try {
+      const gold = heistFeature.gold
+      p.drive(gold); await p.tick(0.1)
+      p.stars = 2; await p.deliver(gold)
+      p.work = true; await p.tick(1)
+      const again = p.make('saloon', { x: gold.at[0], y: gold.at[1], z: gold.at[2], yaw: 0 })
+      gold.alive = false
+      heistFeature.swapped(gold, again, GOLD.paint)
+      assert.ok(p.loans.has(again), 'and the car made again is not remembered either')
+      // (Police lost before the work was done cost nothing.)
+      p.stars = stars; p.drive(again); heistFeature.worked(again); p.stars = 0
+      p.work = false; await p.tick(0.1)
+      assert.equal(p.paid, pay)
+    } finally { over() }
+  }
+})
+await check('Mack has the car once its body is in the bay, not its picture', async () => {
+  const p = await page()
+  try {
+    const gold = heistFeature.gold
+    p.drive(gold); await p.tick(0.1)
+    gold.body = [...toWorld(drop.fit, (drop.door.left + drop.door.right) / 2, -30)].toSpliced(1, 0, drop.fit.floorYCells + 5)
+    await p.deliver(gold)
+    assert.equal(p.paid, 0)
+    gold.body = null; await p.tick(0.1)
+    assert.equal(p.paid, PAY.whole)
+  } finally { over() }
+})
+await check('the boss’s call opens the boss’s thread, though Mack’s is still on the phone from the opening', async () => {
+  const p = await page()
+  try {
+    const mack = mackMessage(() => true)
+    p.apps.push(mack)
+    await p.tick(4)
+    assert.equal(heistFeature.job.stage, 'offered')
+    const thread = p.apps.filter((a) => a.id === 'messages')
+    assert.equal(thread.length, 1)
+    assert.notEqual(thread[0], mack)
+    assert.equal(thread[0].badge(), 1)
+  } finally { over() }
+})
+await check('called off at the wheel: the car is never saved, no second one comes while it is about, and one does once it is left', async () => {
+  const p = await page()
+  try {
+    const wrote = new Map(), saved = remember({
+      save: { get: (k) => wrote.get(k) ?? null, set: (k, v) => { wrote.set(k, v) } }, pinned: () => ({ realm: 'sf', release: null }), feet: () => null,
+      riding: () => (p.riding && !p.loans.has(p.riding) ? { thing: p.riding, car: p.riding.kind } : null), where: (c) => ({ x: c.at[0], y: c.at[1], z: c.at[2], yaw: 0 }), now: () => p.seconds * 1000,
+    })
+    const golds = () => p.cars.filter((c) => c.alive && c.kind?.respray).length
+    await p.tick(4)
+    heistFeature.job.accept()
+    const gold = heistFeature.gold
+    p.drive(gold); await p.tick(0.2); await smashOut(p, gold)
+    heistFeature.job.quit()
+    for (const m of [30, 100, 130, 100]) { p.put(gold, [store(m).x * M, 405, store(m).z * M]); await p.tick(3); saved.tick(); assert.equal(golds(), 1, `one gold car, ${m} m from the store`) }
+    assert.equal(wrote.get('car'), undefined, 'the save has no stolen car')
+    assert.equal(heistFeature.job.stage, 'idle', 'staying at its wheel is not another try')
+    p.walk(-60); await p.tick(1)
+    assert.equal(gold.alive, false)
+    p.walk(100); await p.tick(1)
+    assert.ok(heistFeature.shown.gold)
+    assert.equal(golds(), 1)
+  } finally { over() }
+})
+await check('left on the street, it can be got back into while the offer stands; an arrest at its wheel ends the job once', async () => {
+  const p = await page()
+  try {
+    await p.tick(4)
+    const gold = heistFeature.gold
+    p.drive(gold); await p.tick(0.2); await smashOut(p, gold)
+    p.drive(null); await p.tick(LEFT_S + 0.5)
+    assert.equal(heistFeature.job.stage, 'offered')
+    p.drive(gold); await p.tick(0.2)
+    assert.equal(heistFeature.job.stage, 'deliver')
+    const said = heistFeature.job.lines.length
+    p.busted = true; await p.tick(3); p.busted = false; await p.tick(3)
+    assert.equal(heistFeature.job.stage, 'offered')
+    assert.equal(heistFeature.job.lines.length, said + 1)
+  } finally { over() }
+})
+await check('taken in the middle of a delivery and left, it is let go like any other try', async () => {
+  const p = await page()
+  try {
+    p.shift = true
+    const gold = heistFeature.gold
+    p.drive(gold); await p.tick(1)
+    assert.equal(heistFeature.on, false)
+    p.walk(100); await p.tick(6)
+    assert.equal(gold.alive, false)
+    assert.ok(heistFeature.shown.gold, 'and another stands in the window')
+  } finally { over() }
+})
+await check('wrecked, arrested or killed: the car is let go, and a new one is put in the window out of sight', async () => {
   for (const [how, by] of [['wrecked', (p, c) => { c.state.wrecked = true }], ['busted', (p) => { p.busted = true }], ['dead', (p) => { p.dead = true }]]) {
     const p = await page()
     try {
@@ -459,7 +583,6 @@ await check('wrecked, arrested and left: the car is let go, the save remembers a
       p.drive(gold); await p.tick(0.2)
       by(p, gold); await p.tick(0.1)
       assert.equal(heistFeature.job.stage, 'offered', how)
-      assert.equal(p.forgotten, false)
       p.busted = p.dead = false
       p.walk(30); await p.tick(1)
       assert.equal(heistFeature.shown.gold, null, 'not while the player could see it appear')
@@ -504,7 +627,6 @@ await check('a world reset mid-job, mid-handover or with a car on its way leaves
       heistFeature.reset()
       await settle(); await settle()
       assert.equal(p.held, false, when)
-      assert.equal(p.forgotten, false)
       assert.equal(p.cars.filter((c) => c.alive).length, 0, `${when}: cars left over`)
       assert.equal(heistFeature.on, false)
       const cut = p.edits
@@ -525,7 +647,17 @@ await check('the glass is put back once nobody is near, not while they watch', a
     assert.equal(p.edits, cut)
     p.put(gold, [store(300).x * M, 405, store(300).z * M]); await p.tick(0.3)
     assert.equal(p.edits, cut + 1)
+    assert.deepEqual(p.laid.at(-1), mendEdit(heistFeature.room, [1]), 'only the sheet that broke: what the player did to the room stays')
+    const boxes = (e) => e.words.length, whole = showroomEdit(heistFeature.room)
+    assert.ok(boxes(p.laid.at(-1)) < boxes(whole) / 4)
+    // It is the glass the room was made with, in the cells that went.
+    assert.equal(boxes(p.laid.at(-1)), boxes(shatterEdit(heistFeature.room, [1])))
   } finally { over() }
+})
+await check('the page goes on without the heist when its code does not load, and no courier shift starts during the job', () => {
+  const code = readFileSync(new URL('../places/sf/main/play-features.ts', import.meta.url), 'utf8')
+  assert.match(code, /heistAllowed \? Promise\.all\(\[import\('\.\.\/features\/heist\.ts'\).*\]\)\.catch\(/)
+  assert.match(code, /closedBecause: \(\) => heistFeat\?\.on \|\| heistFeat\?\.job\?\.stage === 'steal'/)
 })
 await check('the alarm is one round of its clip at a time, over the way in', () => {
   const [x, y, z] = alarmAt(room), [lx, lz] = toRoom(room.fit, x, z), f = shopFront(room)

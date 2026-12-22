@@ -132,6 +132,8 @@ export interface PlayFeaturesDeps {
   readonly summonCarNow: () => Promise<Thing | null>
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly carKindOf: (r: Thing) => CarKind
+  /** Cars the save never remembers. */
+  readonly onLoan: WeakSet<Thing>
   readonly remadeOf: (kind: CarKind, paint: Respray | null) => Remade | null
   readonly carWheels: Wheels
   readonly stageWorkbench: boolean
@@ -357,7 +359,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
     soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
-    heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]) : Promise.resolve(null),
+    // (Without its code there is no heist; the phone, the garages and the rest still start.)
+    heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]).catch((e: unknown) => { console.warn('the Marconi heist did not load:', e); return null }) : Promise.resolve(null),
     BAY_ON && !stageWorkbench ? import('../features/saved-seat.ts').then(async m => ({ feature: m.savedSeatFeature, at: await m.savedSeatAt() })) : Promise.resolve(null),
   ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, heistMods, savedSeat]) => {
     if (garagesMod) {
@@ -477,6 +480,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     }
     const del = features.registerAndStart(deliveryFeature, {
       clock: getActiveSimClock(),
+      closedBecause: () => heistFeat?.on || heistFeat?.job?.stage === 'steal' ? 'Finish the Marconi job first, or call it off in Messages.' : '',
       northBeach: soloStreet ? {
         ...streetWorld,
         engine: deps.stunts,
@@ -733,7 +737,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           }
           hero.paintMaterialId = paint.finish !== null ? paint.finish : orig.paintMaterialId
         },
-        done: () => { deps.getTelemetry()?.event('garage'); policeFeat?.onGarageRespray() },
+        done: (car) => { deps.getTelemetry()?.event('garage'); heistFeat?.worked(car); policeFeat?.onGarageRespray() },
         phase: (phase) => deps.getTelemetry()?.event('garage_phase', { phase }),
         shot: (by) => { deps.setShot(by) },
         eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
@@ -991,6 +995,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (heistMods && garagesFeat && policeFeat && phoneOs) {
       const [{ heistFeature }, { wallet }] = heistMods
       const g = garagesFeat, police = policeFeat
+      const delivering = () => deliveryCtrl.shift.active || !!deliveryCtrl.activeOrders.length || !!deliveryCtrl.northBeach?.active
       let routed: { x: number; z: number; name: string } | null = null
       const h = features.registerAndStart(heistFeature, {
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: core.feet_at },
@@ -1002,12 +1007,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         cars: carSummon,
         alive,
         kind: (car, kind) => { carKinds.set(car, kind) },
+        loan: (car) => { deps.onLoan.add(car) },
         phone: phoneOs,
-        player: () => (first && !first.engaged) || inIntro() ? null : (alive.riding ? alive.rider?.at : me.feet?.at) ?? null,
+        // (Flying, the player has no feet: they are where the eye is.)
+        player: () => (first && !first.engaged) || inIntro() || deps.getResetInProgress() ? null : (alive.riding ? alive.rider?.at : me.feet?.at) ?? [pose.x * M, pose.y * M, pose.z * M],
         busy: () => {
           const why = streetWorld.busy()
-          return why || (deliveryCtrl.shift.active || deliveryCtrl.activeOrders.length || deliveryCtrl.northBeach?.active ? 'Finish your delivery first.' : storesFeat?.open ? 'Leave the store first.' : '')
+          return why || (delivering() ? 'Finish your delivery first.' : storesFeat?.open ? 'Leave the store first.' : '')
         },
+        shift: delivering,
         open: () => !inIntro() && !deps.getResetInProgress(),
         police: () => ({ stars: police.stars, busted: police.phase === 'busted', report: (at) => { police.reportCrime('carjack', at) } }),
         dead: () => deps.playerHealth.health <= 0,
@@ -1016,7 +1024,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         bay: (id) => g.bays.find((b) => b.site.id === id) ?? null,
         goal: (to) => g.goal(to),
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
-        forget: (on) => deps.remembering.hold('heist', on),
         route: (to) => {
           // A route the player has set since is theirs: only the job's own is taken off the map.
           const was = routed

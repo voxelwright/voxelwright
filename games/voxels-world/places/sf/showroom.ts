@@ -181,6 +181,9 @@ export function panesMet(room: Showroom, at: readonly number[], v: readonly numb
 /** The cells of those sheets, gone. */
 export const shatterEdit = (room: Showroom, which: readonly number[]): Edit =>
   roomCells(room, which.flatMap((i) => { const [a, b] = panes(room)[i]; return [a, b, 1, GLASS_HIGH + 1, -1, 0, 0] }))
+/** Those sheets again, and nothing else of the room: what the player did to it stays. */
+export const mendEdit = (room: Showroom, which: readonly number[]): Edit =>
+  roomCells(room, which.flatMap((i) => { const [a, b] = panes(room)[i]; return [a, b, 1, GLASS_HIGH + 1, -1, 0, PANE] }))
 /** Places over a sheet for its shards to fly from (cells). */
 export function shardsOf(room: Showroom, pane: number): readonly (readonly [number, number, number])[] {
   const [a, b] = panes(room)[pane], out: [number, number, number][] = []

@@ -196,6 +196,8 @@ export interface DeliveryEngineOptions {
   input?: Input
   player: () => { x: number; y: number; z: number; yaw: number; driving: boolean; onFoot: boolean }
   engaged: () => boolean
+  /** Why no courier shift can start now, in words, or '' (another job has the player). */
+  closedBecause?: () => string
   sound: () => Sound | null
   hour: () => number
   /** Optional hook to bake vehicle smooth faces off-thread. */

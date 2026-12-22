@@ -7,6 +7,7 @@
 //                                                                   offered or idle ── at its wheel ───────────────▶ deliver
 //   offered ── not now ──▶ idle, and quiet for a while             steal ── far away for a while ──▶ offered
 //   steal, deliver ── call it off, or start a race ──▶ idle, and quiet for a while
+//   steal ── arrested or killed ──▶ steal (nothing is lost yet: the car still stands in the window)
 //   deliver ── in the bay with no police after them ──▶ paid, idle, and quiet for longer
 //   deliver ── arrested, killed, car wrecked, car left behind ──▶ offered (another try needs no second call)
 //   any ── world reset ──▶ idle
@@ -40,9 +41,9 @@ export const LEFT_S = 60, LEFT_FAR = 150
  * and a respray a little more, so the worst that arrives still pays more than the police cost.
  */
 export const PAY = { whole: 1200, dents: 600, respray: 150 } as const
-/** The pay for the car as it arrives: `damage` 0 (untouched) to 1. To ten dollars. */
-export const payFor = (damage: number, resprayed: boolean): number =>
-  Math.round((PAY.whole - PAY.dents * Math.max(0, Math.min(1, damage)) - (resprayed ? PAY.respray : 0)) / 10) * 10
+/** The pay for the car as it arrives: `damage` 0 (untouched) to 1, and whether a garage painted it or hid it from the police. To ten dollars. */
+export const payFor = (damage: number, worked: boolean): number =>
+  Math.round((PAY.whole - PAY.dents * Math.max(0, Math.min(1, damage)) - (worked ? PAY.respray : 0)) / 10) * 10
 
 export type Stage = 'idle' | 'offered' | 'steal' | 'deliver'
 export type Lost = 'busted' | 'dead' | 'wrecked' | 'left'
@@ -63,6 +64,7 @@ export const SAYS = {
   steal: 'Good. The keys are in it. Don’t bother with the door.',
   uninvited: `Is that my car leaving through the window? Perfect, I was about to call. Take it to Mack at ${DROP.name}. ${dollars(PAY.whole)}, less whatever you dent.`,
   taken: 'That’s the one. Ignore the alarm, I pay for it monthly. Now put the car through the window and get it to Mack.',
+  back: 'Is that my car again? Good. Mack’s still waiting.',
   declined: 'Shame. It’ll still be in the window.',
   quit: 'Fine. I’ll steal my own car.',
   busted: 'The police brought it back. The board clapped. Try again when you’re out.',
@@ -72,6 +74,7 @@ export const SAYS = {
   clean: (pay: number) => `Not a scratch. ${dollars(pay)}. You were never here, and neither was I.`,
   dented: (pay: number) => `It had fewer dents behind the glass. ${dollars(pay)}.`,
   resprayed: (pay: number) => `You painted it. It was gold. That was the whole point of it. ${dollars(pay)}.`,
+  hidden: (pay: number) => `A garage had to hide it from the police, and garages charge. ${dollars(pay)}.`,
 } as const
 /** The most damage that still counts as not a scratch: the glass alone leaves less. */
 export const CLEAN = 0.1
@@ -87,13 +90,17 @@ export interface Seen {
   player: { x: number; z: number } | null
   /** Why no job can start now, in words, or ''. */
   busy: string
-  /** The gold car: standing in its showroom, at the wheel, still a car (not wrecked and not gone), how far from the player (metres), its damage 0 to 1, whether it was painted over, whether it is in Mack's bay. */
+  /** A delivery or a courier shift is on: a car taken meanwhile is only a stolen car until it is over. */
+  shift: boolean
+  /** The gold car: standing in its showroom, at the wheel, still a car (not wrecked and not gone), how far from the player (metres), its damage 0 to 1, whether it was painted over, whether a garage's work lost the police, whether it is in Mack's bay. `again`: it was out already, from a try that was lost. */
   onShow: boolean
   driving: boolean
+  again: boolean
   whole: boolean
   away: number
   damage: number
   resprayed: boolean
+  hidden: boolean
   delivered: boolean
   stars: number
   /** The player was arrested or killed. */
@@ -147,11 +154,11 @@ export function heist(host: HeistHost): Heist {
   const go = (s: Stage) => { stage = s; near = far = out = 0; if (s === 'idle' || s === 'offered') goal = null }
   const rest = (seconds: number) => { quiet = seconds; armed = false; go('idle') }
 
-  const take = (called: boolean) => {
+  const take = (line: string) => {
     go('deliver')
     goal = { title: 'Deliver the gold Marconi', sub: `To Mack at ${DROP.name}` }
     host.taken()
-    boss(called ? SAYS.taken : SAYS.uninvited)
+    boss(line)
     host.route('drop')
   }
   const lose = (how: Lost) => {
@@ -180,12 +187,12 @@ export function heist(host: HeistHost): Heist {
     if (s.stars > 0) { goal = { title: 'Lose the police', sub: 'Or let Mack respray it, for less pay' }; return }
     goal = { title: 'Deliver the gold Marconi', sub: `To Mack at ${DROP.name}` }
     if (!s.delivered) return
-    const pay = payFor(s.damage, s.resprayed)
+    const pay = payFor(s.damage, s.resprayed || s.hidden)
     met = true
     rest(QUIET_S.paid)
     host.route(null)
     host.pay(pay)
-    boss(s.resprayed ? SAYS.resprayed(pay) : s.damage <= CLEAN ? SAYS.clean(pay) : SAYS.dented(pay))
+    boss(s.resprayed ? SAYS.resprayed(pay) : s.hidden ? SAYS.hidden(pay) : s.damage <= CLEAN ? SAYS.clean(pay) : SAYS.dented(pay))
     host.ended('paid')
   }
 
@@ -200,8 +207,9 @@ export function heist(host: HeistHost): Heist {
       if (!s.player) return
       quiet = Math.max(0, quiet - dt)
       if (stage === 'deliver') return deliver(dt, s)
-      // (Whoever gets in it has taken the job, asked or not.)
-      if (s.driving && s.whole) return take(stage !== 'idle')
+      if (stage === 'steal' && s.raced) return stop()
+      // (Whoever gets in it has taken the job, asked or not, once nothing else has the player.)
+      if (s.driving && s.whole && !s.shift && !s.raced && !s.caught) return take(s.again ? SAYS.back : stage === 'idle' ? SAYS.uninvited : SAYS.taken)
       const d = fromStore(s.player)
       if (d > REARM_FAR) armed = true
       if (stage === 'steal') {

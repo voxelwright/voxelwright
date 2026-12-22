@@ -67,6 +67,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (session.shift.focus !== focus) { session.shift = { ...session.shift, focus }; emit() }
       return true
     }
+    const closed = opts.closedBecause?.()
+    if (closed) { opts.hud.notice(closed, 3000); return false }
     const startNow = syncPlayMs()
     shiftStartedPlayMs = startNow
     couriers.clearShift()
