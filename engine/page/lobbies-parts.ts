@@ -4,8 +4,7 @@
 // The measures are the design's at 1344 by 756; a desk's window scales the console from there (`zoom`, lobbies.ts
 // `fit`), and a phone held upright has its own arrangement at the end.
 
-/** Text someone typed, as it may be shown: no control or direction-turning characters, at most `most` characters. */
-export const plain = (v: unknown, most: number): string => String(v ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, most)
+export { plain } from './wire.ts'
 /** One of the console's keys, as markup. `corner`: the key on a keyboard that does the same, etched in the cap. Every word here is this page's own. */
 export const key = (words: string, cls: string, o: { corner?: string; main?: boolean; submit?: boolean; label?: string } = {}): string =>
   `<button class="vx-craft-key ${cls}" type="${o.submit ? 'submit' : 'button'}"${o.main ? ' data-vx-kind="main"' : ''}${o.label ? ` aria-label="${o.label}"` : ''}><span class="vx-craft-cap">${o.corner ? `<span class="vx-craft-corner" aria-hidden="true">${o.corner}</span>` : ''}<span class="vx-craft-legend">${words}</span></span></button>`
@@ -68,7 +67,7 @@ export const LOBBIES_CSS = /* css */ `
 #lobbies input.vx-craft-display:focus { outline: 2px solid var(--vx-focus, #f5f0e8); outline-offset: 0; }
 #lobbies input[aria-invalid="true"], #lobbies input[aria-invalid="true"]:focus { outline: 2px solid var(--vx-craft-accent, #ff4f24); outline-offset: 0; }
 #lobbies input:disabled { opacity: 0.55; }
-#lobbies .plain { appearance: none; border: 0; background: none; padding: 0 4px; min-block-size: 40px; font: 400 14px/1.2 var(--vx-font); color: var(--vx-craft-quiet, #a9b1be); cursor: pointer; }
+#lobbies .plain { appearance: none; border: 0; background: none; padding: 0 4px; min-block-size: 44px; min-inline-size: 44px; font: 400 14px/1.2 var(--vx-font); color: var(--vx-craft-quiet, #a9b1be); cursor: pointer; }
 #lobbies .plain:hover { color: var(--vx-craft-ink); }
 #lobbies .plain:focus-visible { outline: 2px solid var(--vx-focus, #f5f0e8); outline-offset: 2px; }
 
@@ -159,14 +158,14 @@ export const LOBBIES_CSS = /* css */ `
 #lobbies .admin .col > div { display: grid; gap: 8px; min-inline-size: 0; }
 #lobbies .admin h3 { font: 400 15px/1.3 var(--vx-font); color: var(--vx-craft-quiet, #a9b1be); }
 #lobbies :is(.admin, .am) input.vx-craft-display { block-size: 44px; font-size: 16px; padding: 0 12px; }
-#lobbies :is(.admin, .am) .vx-craft-key { block-size: 44px; padding-inline: 3px; flex: none; }
+#lobbies :is(.admin, .am) .vx-craft-key { block-size: 44px; min-inline-size: 44px; padding-inline: 3px; flex: none; }
 #lobbies .key { display: flex; gap: 8px; }
 #lobbies .key input.vx-craft-display { flex: 1; min-inline-size: 0; }
 #lobbies .players li, #lobbies .bans li { display: flex; align-items: center; gap: 8px; min-block-size: 48px; }
 #lobbies .players li > span, #lobbies .bans li > span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #lobbies .players .tag { color: var(--vx-craft-quiet, #a9b1be); }
 #lobbies .build { display: flex; flex-wrap: wrap; gap: 4px 18px; }
-#lobbies .build label { display: flex; align-items: center; gap: 8px; min-block-size: 40px; cursor: pointer; }
+#lobbies .build label { display: flex; align-items: center; gap: 8px; min-block-size: 44px; cursor: pointer; }
 #lobbies .build input { accent-color: var(--vx-craft-accent, #ff4f24); inline-size: 18px; block-size: 18px; margin: 0; }
 #lobbies .done { font-size: 14px; }
 #lobbies .done:empty { display: none; }
@@ -182,13 +181,15 @@ export const LOBBIES_CSS = /* css */ `
   #lobbies .find, #lobbies .join-foot { padding-block: 8px 10px; }
   #lobbies .card-form, #lobbies section[data-view="out"] { padding-block: 14px; }
   #lobbies .readout { margin-block-start: 12px; }
-  #lobbies .fields { margin-block-start: 14px; padding-block-start: 12px; grid-template-columns: 1fr 1fr; }
-  #lobbies .fields:not(:has(.pw:not([hidden]))) { grid-template-columns: 1fr; }
+  #lobbies .fields { margin-block-start: 14px; padding-block-start: 12px; }
   #lobbies .foot { margin-block-start: 14px; }
   #lobbies .foot .vx-craft-key { block-size: 52px; }
   #lobbies section[data-view="here"] { overflow-y: auto; scrollbar-width: none; }
   #lobbies section[data-view="here"] > * { flex: none; }
 }
+
+/* (Its two fields side by side, where each has room for its words.) */
+@media (max-height: 560px) and (min-width: 641px) { #lobbies .fields:has(.pw:not([hidden])) { grid-template-columns: 1fr 1fr; } }
 
 /* A phone held upright. */
 @media (max-width: 640px) {
@@ -216,6 +217,8 @@ export const LOBBIES_CSS = /* css */ `
   #lobbies .rows .strip > span { padding: 0; min-inline-size: 0 !important; }
   #lobbies .rows .strip > span + span::before, #lobbies .rows .strip .ac:not([data-full]) { display: none; }
   #lobbies .rows .strip .ac { flex: none; }
+  /* (Three lines where it is full: they need a taller row.) */
+  #lobbies .rows > label:has(.ac[data-full]) { min-block-size: 88px; }
   #lobbies .rows .strip .ms { font-weight: 400; font-size: 13px; color: #a9b1be; }
   #lobbies .rail { margin-inline-start: 9px; inline-size: 5px; }
   #lobbies .join-foot { padding: 12px var(--edge) 13px; }

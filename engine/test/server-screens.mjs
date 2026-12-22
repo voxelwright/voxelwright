@@ -17,9 +17,16 @@
 //   - `/foggy-pelican-trolley` asks a newcomer for a name and a password, once; a wrong password keeps the name; a
 //     right one is in; the page loaded again is in with nothing asked; the server started again, the page is back by
 //     itself; a kick ends it, and does not come back; leaving goes to `/`; nothing asks with the browser's own dialog;
+//   - a join given up is over: no card, no line and no page load comes of it later, from the card or from the list; and
+//     a try that fails leaves no connection open;
+//   - the console has its keys while the city loads, and the loading page keeps them when it is shut;
+//   - Escape does not close what stands in place of a dropped line; no text of a server's has a control or a
+//     direction-turning character; a password typed and not sent is gone once the console shuts;
+//   - by touch every key is 44 px, and no field cuts its own words;
 //   - the password is in no address, storage, DOM text, console line or request but the hello.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -71,9 +78,10 @@ globalThis.pages = () => browser.contexts()
 const picture = backdrop ? `data:image/png;base64,${readFileSync(backdrop).toString('base64')}` : ''
 const consoled = [], errors = [], dialogs = [], requests = []
 /** The page a friend's link opens, with nothing of the game in it but the join and the console. Its `bench` is what the game would have made of it. */
-const html = (master) => `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>html,body{height:100%;margin:0;background:#7f95a8 ${picture ? `url(${picture}) center/cover` : ''}}</style>
-<script type="application/json" id="realm">{"name":"San Francisco","id":"sf","rules":{"lobbies":{"master":"${master}"}}}</script>
-<body><script type="module">
+const LOADER = readFileSync(join(here, 'page', 'loading.html'), 'utf8').replaceAll('{{name}}', 'San Francisco')
+const html = (master, { loader = false, ...realm } = {}) => `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>html,body{height:100%;margin:0;background:#7f95a8 ${picture ? `url(${picture}) center/cover` : ''}}</style>
+<script type="application/json" id="realm">${JSON.stringify({ name: 'San Francisco', id: 'sf', rules: { lobbies: { master } }, ...realm })}</script>
+<body>${loader ? LOADER : ''}<script type="module">
 const hud = { notice(t) { bench.said.push(t) } }, keys = new Map(), input = { push: () => () => {}, always: (code, f) => { keys.set(code, f); return () => {} } }
 const bench = window.bench = { said: [], hud, input, door: undefined }
 addEventListener('keydown', (e) => { keys.get(e.code)?.(e) })
@@ -85,7 +93,7 @@ if (bench.door) L.inside({ master: MASTER, hud, input, door: bench.door })
 bench.ready = true
 </script>`
 const SIZES = { small: [1344, 756], desk: [1920, 1080], phone: [390, 844] }
-async function open(master, path = '/bench', size = 'small', init) {
+async function open(master, path = '/bench', size = 'small', init, more) {
   const [width, height] = SIZES[size], phone = size === 'phone'
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: phone ? 2 : 1, ...(phone ? { isMobile: true, hasTouch: true } : {}) })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.url })
@@ -97,7 +105,7 @@ async function open(master, path = '/bench', size = 'small', init) {
   page.on('dialog', (d) => { dialogs.push(d.message()); void d.dismiss() })
   page.on('request', (r) => requests.push(`${r.url()} ${r.postData() ?? ''}`))
   // The site serves the game itself at a friend's link and at `/` (services/deploy).
-  await page.route((u) => u.origin === site.url && /^\/(bench|[a-z]+-[a-z]+-[a-z]+)?$/.test(u.pathname), (r) => r.fulfill({ contentType: 'text/html', body: html(master) }))
+  await page.route((u) => u.origin === site.url && /^\/(bench|[a-z]+-[a-z]+-[a-z]+)?$/.test(u.pathname), (r) => r.fulfill({ contentType: 'text/html', body: html(master, more) }))
   await page.goto(`${site.url}${path}`)
   return page
 }
@@ -108,25 +116,35 @@ const text = (page, s) => page.locator(s).innerText()
 if (!['join', 'game'].includes(only)) {
   const pings = await answerPings(0, '127.0.0.1'), LINE = 60
   stops.push(() => pings.close())
-  // A line 60 ms long to it: each datagram waits its half each way.
-  const line = createSocket('udp4')
-  stops.push(() => line.close())
-  await new Promise((done) => line.bind(0, '127.0.0.1', done))
-  line.on('message', (m, from) => {
-    const out = createSocket('udp4')
-    out.on('message', (said) => { out.close(); setTimeout(() => line.send(said, from.port, from.address), LINE / 2) })
-    setTimeout(() => out.send(m, pings.port, '127.0.0.1'), LINE / 2)
-  })
+  /** The port of a server at the end of a line 60 ms long: each datagram waits its half each way. */
+  const farOff = async () => {
+    const at = await answerPings(0, '127.0.0.1'), line = createSocket('udp4')
+    stops.push(() => { line.close(); at.close() })
+    await new Promise((done) => line.bind(0, '127.0.0.1', done))
+    line.on('message', (m, from) => {
+      const out = createSocket('udp4')
+      out.on('message', (said) => { out.close(); setTimeout(() => line.send(said, from.port, from.address), LINE / 2) })
+      setTimeout(() => out.send(m, at.port, '127.0.0.1'), LINE / 2)
+    })
+    return line.address().port
+  }
   const mute = createSocket('udp4')
   stops.push(() => mute.close())
   await new Promise((done) => mute.bind(0, '127.0.0.1', done))
-  const near = `127.0.0.1:${pings.port}`, away = `127.0.0.1:${line.address().port}`, silent = `127.0.0.1:${mute.address().port}`
+  const near = `127.0.0.1:${pings.port}`, away = `127.0.0.1:${await farOff()}`, silent = `127.0.0.1:${mute.address().port}`
 
-  let lobbies = [], down = false
+  // (A server answers one address so many times a second, ping.mjs `EACH`: a crowd of them is not all one.)
+  const crowd = []
+  for (let i = 0; i < 6; i++) crowd.push(`127.0.0.1:${await farOff()}`)
+
+  let lobbies = [], down = false, answer = 0, joins = { made: 0, hungUp: 0, say: null }
   const master = createServer((q, r) => {
     if (down) return void q.socket.destroy()
     r.setHeader('Access-Control-Allow-Origin', '*'); r.setHeader('Content-Type', 'application/json')
     const id = /^\/lobbies\/([^/?]+)/.exec(q.url)?.[1]
+    // A join: answered with `joins.say`, or never.
+    if (q.url.endsWith('/join')) { joins.made++; r.on('close', () => { if (!r.writableEnded) joins.hungUp++ }); if (joins.say) r.end(JSON.stringify(joins.say)); return }
+    if (id && answer) { const l = lobbies.find((x) => x.id === id || x.phrase === id); return void setTimeout(() => r.end(JSON.stringify(l)), answer) }
     if (id) { const l = lobbies.find((x) => x.id === id || x.phrase === id); r.statusCode = l ? 200 : 404; return void r.end(JSON.stringify(l ?? { why: 'no such lobby' })) }
     r.end(JSON.stringify(q.url.startsWith('/lobbies') ? { lobbies, next: null } : { iceServers: [] }))
   })
@@ -174,7 +192,7 @@ if (!['join', 'game'].includes(only)) {
     }
     await shot(p, `servers-${size}`)
     // Many, one of them markup and one full.
-    lobbies = [...FOUR, server('fullhouse123', 'Full House', 'no room', 8), server('markup123456', '<img src=x onerror=alert(1)>', '<b>bold</b>', 1), ...Array.from({ length: 16 }, (_, i) => server(`many${String(i).padStart(8, '0')}`, `Bay Server ${i + 1}`, 'a street or two', 0))]
+    lobbies = [...FOUR, server('fullhouse123', 'Full House', 'no room', 8, { ping: crowd[0] }), server('markup123456', '<img src=x onerror=alert(1)>', '<b>bold</b>', 1), ...Array.from({ length: 16 }, (_, i) => server(`many${String(i).padStart(8, '0')}`, `Bay Server ${i + 1}`, 'a street or two', 0, { ping: crowd[i % 6] }))]
     if (size === 'phone') await p.locator('.refresh').click(); else await p.keyboard.press('r')
     await p.waitForFunction(() => document.querySelectorAll('#lobbies .rows label').length === 22)
     if (size === 'small') {
@@ -182,6 +200,7 @@ if (!['join', 'game'].includes(only)) {
       check((await names(p)).slice(-2).join() === 'Full House,Outer Sunset' && await p.locator('#lobbies input[value="fullhouse123"]').isDisabled(), 'a full one is last but for those updating, and cannot be picked')
     }
     await p.locator('#lobbies label[data-id="fullhouse123"]').scrollIntoViewIfNeeded()
+    check(await p.waitForFunction(() => [...document.querySelectorAll('#lobbies label:not([data-id="outersunset1"]) .ms')].every((e) => /^\d?\d ms$/.test(e.textContent)), null, { timeout: 8000 }).then(() => true, () => false), `${size}: each of them is as far as it is, asked together or not`)
     await shot(p, `servers-many-full-${size}`)
     lobbies = []
     await p.locator('.refresh').click()
@@ -200,6 +219,15 @@ if (!['join', 'game'].includes(only)) {
     await p.context().close()
   }
 
+  /** Fields whose own words (what is in them, or what they ask for) are wider than they are. */
+  const CLIPPED = () => [...document.querySelectorAll('#lobbies input.vx-craft-display')].filter((i) => i.checkVisibility()).filter((i) => {
+    const css = getComputedStyle(i), pen = document.createElement('canvas').getContext('2d')
+    pen.font = css.font
+    return pen.measureText(i.placeholder).width > i.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+  }).map((i) => i.id)
+  /** What is pressed by a finger and is under 44 px either way. */
+  const SMALL = () => [...document.querySelectorAll('#lobbies :is(button, .build label, .rows label, input:not([type=radio]))')].filter((k) => k.checkVisibility()).map((k) => [k.className || k.id || k.textContent.trim(), k.getBoundingClientRect()]).filter(([, r]) => r.width < 43.9 || r.height < 43.9).map(([n, r]) => `${n} ${Math.round(r.width)}x${Math.round(r.height)}`)
+
   // The card's own states, by a friend's link.
   for (const size of ['small', 'desk', 'phone']) {
     lobbies = FOUR
@@ -211,6 +239,8 @@ if (!['join', 'game'].includes(only)) {
       // The keyboard up: what is seen is half as tall.
       await p.setViewportSize({ width: 390, height: 480 })
       await wait(200)
+      const clipped = await p.evaluate(CLIPPED)
+      check(clipped.length === 0, `with the keyboard up, no field cuts its own words (${clipped.join() || 'none'})`)
       const key = await p.locator('.k-go').boundingBox()
       check(key.y + key.height <= 480, 'with the keyboard up, Join is still in reach')
       await shot(p, 'join-phone-keyboard')
@@ -224,6 +254,7 @@ if (!['join', 'game'].includes(only)) {
       const q = await open(at, `/${PHRASE}`, size, () => { localStorage.setItem('vw.save.test', '1') })
       await q.waitForFunction((w) => document.querySelector('#lobbies .card-line')?.textContent === w, words)
       check(await q.locator('.k-list').isVisible(), `${size}: ${state}: "${words}"`)
+      check(await q.evaluate(() => { const r = document.querySelector('#lobbies .readout'); return !r.checkVisibility() || r.textContent.trim() !== '' }), `${size}: ${state}: no display is lit with nothing on it`)
       await shot(q, `join-${state}-${size}`)
       if (size === 'small') {
         lobbies = FOUR
@@ -238,6 +269,170 @@ if (!['join', 'game'].includes(only)) {
       check(new URL(p.url()).pathname === '/', 'Escape goes to the servers, and the address joins nothing any more')
     }
     await p.context().close()
+  }
+
+  // Given up: the card is gone for good, whatever it was waiting for.
+  const FULL = 'very-full-house', LATE = 'late-night-update', OPEN_ = 'open-garden-gate'
+  /** Counts the page's own ways to a server: its connections with the door's channel on them. */
+  const COUNTED = () => {
+    localStorage.setItem('village.name', 'Ada')
+    window.doors = []
+    const was = window.RTCPeerConnection
+    window.RTCPeerConnection = class extends was { createDataChannel(label, o) { if (label === 'ctl') window.doors.push(this); return super.createDataChannel(label, o) } }
+  }
+  const stillOpen = (p) => p.evaluate(() => window.doors.filter((c) => c.connectionState !== 'closed').length)
+  const seen = (p) => p.evaluate(() => { const d = document.querySelector('#lobbies'); return d.open ? d.dataset.view : 'shut' })
+  lobbies = [server('fullhouse123', 'Full House', 'no room', 8, { phrase: FULL }), server('outersunset1', 'Outer Sunset', 'by the sea', 2, { pin: 'f'.repeat(64), phrase: LATE }), server('gardengate12', 'Garden Gate', 'come in', 1, { phrase: OPEN_ })]
+  const left = []
+  for (const [phrase, line, key, shut] of [[FULL, 'This server is full.', 'Escape', true], [LATE, 'This server is updating. Try again in a few minutes.', '.k-list', false], [PHRASE, 'Could not connect. Check the link or try again.', 'Escape', true]]) {
+    const q = await open(at, `/${phrase}`, 'small', COUNTED)
+    await q.waitForFunction((w) => document.querySelector('#lobbies .card-line')?.textContent === w, line)
+    if (key === 'Escape') await q.keyboard.press(key); else await q.locator(key).click()
+    await q.waitForSelector('#lobbies[open][data-view="list"]')
+    if (shut) { await q.waitForFunction(() => document.activeElement?.matches('#lobbies *')); await q.keyboard.press('Escape'); await q.waitForFunction(() => !document.querySelector('#lobbies').open) }
+    left.push([q, shut ? 'shut' : 'list', line])
+  }
+  // A join under way: the master has the offer and says nothing.
+  joins = { made: 0, hungUp: 0, say: null }
+  const under = await open(at, `/${OPEN_}`, 'small', COUNTED)
+  await under.waitForSelector('#lobbies[open][data-view="card"]')
+  for (let i = 0; !joins.made && i < 50; i++) await wait(100)
+  check(joins.made === 1 && await stillOpen(under) === 1, 'a join is under way: its offer is with the master, and one connection is open')
+  await under.keyboard.press('Escape')
+  await under.waitForSelector('#lobbies[open][data-view="list"]')
+  await wait(500)
+  check(joins.hungUp === 1 && await stillOpen(under) === 0, `given up, its question to the master is hung up on and its connection closed (${joins.hungUp}, ${await stillOpen(under)} open)`)
+  left.push([under, 'list', 'a join under way'])
+  await wait(4600)
+  for (const [q, want, what] of left) { const got = await seen(q); check(got === want, `given up, the card does not come back 5 s later (${what} ${got})`); await q.context().close() }
+
+  // A try that fails half way: an answer that is no answer.
+  joins = { made: 0, hungUp: 0, say: { sdp: `v=0\r\na=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}\r\nthis is not one\r\n` } }
+  const failing = await open(at, `/${OPEN_}`, 'small', COUNTED)
+  for (let i = 0; i < 3; i++) {
+    await failing.waitForFunction((n) => window.doors.length === n && document.querySelector('.k-go')?.checkVisibility() && !document.querySelector('.k-go').disabled, i + 1)
+    if (i < 2) await failing.keyboard.press('Enter')
+  }
+  check(await stillOpen(failing) === 0, `three tries that failed leave no connection open (${await stillOpen(failing)})`)
+  await failing.context().close()
+
+  // A Join from the list, given up while the master is asked: by shutting the console, by opening it again, by going to another view.
+  lobbies = FOUR
+  for (const [how, away] of [['shut and opened again', async (p) => { await p.keyboard.press('Escape'); await p.evaluate(() => bench.list()) }], ['at how to host', (p) => p.locator('.k-host').click()]]) {
+    const p = await list('small')
+    await p.waitForFunction(() => document.activeElement?.matches('#lobbies .rows input:checked'))
+    await p.evaluate(() => { window.old = true })
+    answer = 700
+    const before = requests.length
+    await p.keyboard.press('Enter')
+    for (let i = 0; !requests.slice(before).some((r) => r.includes(`/lobbies/${PHRASE}`)) && i < 50; i++) await wait(20)
+    await away(p)
+    await wait(1500)
+    answer = 0
+    check(await p.evaluate(() => window.old === true && sessionStorage.getItem('village.join') === null).catch(() => false), `a Join given up from the list does not take the page away later (${how})`)
+    await p.context().close()
+  }
+
+  // The city still loading behind it (page/loading.html): the console has its own keys, and the loader keeps the rest.
+  {
+    const p = await open(at, '/bench', 'small', undefined, { loader: true })
+    await p.waitForFunction(() => window.bench?.ready)
+    await p.evaluate(() => { window.heard = []; addEventListener('keydown', (e) => window.heard.push(e.key)); bench.list() })
+    await p.waitForFunction(() => document.activeElement?.matches('#lobbies .rows input:checked'))
+    const before = requests.length
+    await p.keyboard.press('r')
+    await wait(400)
+    check(requests.slice(before).some((r) => /\/lobbies /.test(r)), 'while the city loads, R asks the master for the list again')
+    await p.keyboard.press('Escape')
+    await p.waitForFunction(() => !document.querySelector('#lobbies').open)
+    await p.evaluate(() => { window.heard = [] })
+    await p.waitForSelector('#loading .reaction button', { timeout: 8000 })
+    await p.locator('#loading .reaction button').focus()
+    await p.keyboard.press('Enter')
+    const light = await p.locator('#loading .reaction button').getAttribute('data-light')
+    await p.keyboard.press('r'); await p.keyboard.press('w')
+    check(light === 'wait' && (await p.evaluate(() => window.heard.length)) === 0, `the console shut, the loader's own key works and the city hears none (${light}; ${await p.evaluate(() => window.heard.join())})`)
+    await p.evaluate(() => { window.old = true; bench.list() })
+    await p.waitForFunction(() => document.activeElement?.matches('#lobbies .rows input:checked'))
+    await p.keyboard.press('Enter')
+    check(await p.waitForFunction(() => !window.old && window.bench, null, { timeout: 4000 }).then(() => true, () => false), 'while the city loads, Enter on a row joins it')
+    await p.context().close()
+  }
+
+  // In a server whose words are not to be trusted.
+  const TURNED = '\u202egnp.exe\u0007 \u2066Bram\u200f', ODD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+  /** A page in a server that is not there: a door that says what this says. */
+  const within = async (size) => {
+    const p = await open(at, '/bench', size)
+    await p.waitForFunction(() => window.bench?.ready)
+    await p.evaluate(([odd, phrase, master]) => {
+      const yes = async () => ({ ok: true }), people = [{ name: 'Ada', me: true, you: 'ada1', admin: true }, { name: odd, me: false, you: 'bram' }]
+      const lobby = { admin: yes, kick: yes, ban: yes, unban: yes, lock: yes, most: yes, build: yes, say: yes, rename: yes, who: async () => ({ ok: true, people }), bans: async () => ({ ok: true, bans: [{ you: 'cy', name: odd }] }) }
+      const door = window.door = { you: 'ada1', name: 'Ada', pin: null, spot: 0, server: { name: `Fern ${odd}`, about: odd, most: 8, build: 'everyone', admins: true, phrase }, people: async () => people.map(({ name, me }) => ({ name, me })), lobby, ongone: null, ontold: null, lost() {} }
+      bench.L.inside({ master, hud: bench.hud, input: bench.input, door })
+    }, [TURNED, PHRASE, at])
+    await p.locator('#lobby-tag').click()
+    await p.waitForFunction(() => document.querySelectorAll('.people li').length === 2)
+    return p
+  }
+  const said = (p) => p.evaluate(() => [...document.querySelectorAll('#lobbies, #lobby-tag')].flatMap((e) => [e, ...e.querySelectorAll('*')]).flatMap((e) => [...[...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.replace(/\n/g, '')), e.getAttribute('aria-label') ?? '', e.value ?? '']).concat(window.bench.said).map(String))
+  lobbies = []
+  for (const size of ['small', 'phone']) {
+    const p = await within(size)
+    check((await said(p)).every((t) => !ODD.test(t)) && (await p.locator('.people li span').allInnerTexts()).join() === 'Ada,gnp.exe Bram', `${size}: a name in the list of who is here has nothing that turns the text round`)
+    const small = await p.evaluate(SMALL)
+    await p.locator('.k-admin').click()
+    await p.fill('#lobbies-admin', 'amber-lantern-42')
+    small.push(...await p.evaluate(SMALL))
+    await p.locator('.am-go').click()
+    await p.waitForSelector('.players button')
+    await p.waitForSelector('.bans button')
+    small.push(...await p.evaluate(SMALL))
+    if (size === 'phone') check(small.length === 0, `by touch every key in a server, and an admin's, is 44 px or more (${[...new Set(small)].join('; ') || 'none under'})`)
+    await p.evaluate((odd) => door.ontold(odd), TURNED)
+    check((await said(p)).every((t) => !ODD.test(t)), `${size}: nor has anything in the admin's controls, or what the server says`)
+    await shot(p, `admin-made-up-${size}`)
+    await p.fill('#lobbies-lock', 'a-new-lock-9')
+    await p.locator('.k-close').click()
+    await p.waitForFunction(() => !document.querySelector('#lobbies').open)
+    check(await p.waitForFunction(() => !document.querySelector('#lobbies-lock').value, null, { timeout: 1000 }).then(() => true, () => false), `${size}: a new password typed and not set is gone once the console is shut`)
+    // The line drops, with one typed.
+    await p.locator('#lobby-tag').click()
+    await p.locator('.k-admin').click()
+    await p.fill('#lobbies-lock', 'a-new-lock-9')
+    await p.evaluate(() => door.ongone('The server sent this page away: the server is stopping', true))
+    await p.waitForFunction(() => document.querySelector('.out-line')?.textContent === 'Reconnecting…')
+    check(await p.inputValue('#lobbies-lock') === '', `${size}: and once the line drops`)
+    if (size === 'small') {
+      for (let i = 0; i < 3; i++) { await p.keyboard.press('Escape'); await wait(150) }
+      check(await seen(p) === 'out' && await p.locator('.k-home').isVisible(), 'Escape does not close Reconnecting…')
+    }
+    await p.context().close()
+  }
+  {
+    const p = await within('small')
+    await p.keyboard.press('Escape')
+    check(await seen(p) === 'shut', 'Escape closes the console of a server')
+    await p.evaluate((odd) => door.ongone(`The server sent this page away: ${odd}`, false), TURNED)
+    await p.waitForSelector('#lobbies[open][data-view="out"]')
+    for (let i = 0; i < 3; i++) { await p.keyboard.press('Escape'); await wait(150) }
+    check(await seen(p) === 'out' && (await said(p)).every((t) => !ODD.test(t)), 'nor what says why the server sent the player away, which is text as well')
+    await p.context().close()
+  }
+
+  // A server on the release this site serves by now, and a window that keeps no ticket: the page loads again.
+  {
+    const manifest = JSON.stringify({ version: 1, frame: '10n4250', levels: [], names: {} }), old = createHash('sha256').update(manifest).digest('hex'), now = 'e'.repeat(64)
+    lobbies = [server(CODE, 'Voxelwright', 'San Francisco, together', 3, { pin: now })]
+    let loads = 0, pointers = 0
+    const q = await open(at, '/bench?none', 'small', () => { localStorage.setItem('village.name', 'Ada'); const was = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'village.join') throw new DOMException('full', 'QuotaExceededError'); return was.call(this, k, v) } }, { release: 'bench-release.json' })
+    await q.route('**/bench-release.json', (r) => r.fulfill({ json: { version: 1, release: pointers++ === 1 ? now : old, manifest: 'bench-manifest.json' } }))
+    await q.route('**/bench-manifest.json', (r) => r.fulfill({ contentType: 'application/json', body: manifest }))
+    q.on('load', () => { loads++ })
+    await q.goto(`${site.url}/bench?lobby=${CODE}`)
+    for (let i = 0; loads < 2 && i < 60; i++) await wait(100)
+    check(loads >= 2, `a server on the release this site serves by now loads the page again, whatever the window keeps (${loads} loads)`)
+    await q.context().close()
   }
 }
 

@@ -116,6 +116,8 @@ export function adminControls(sec: HTMLElement, door: Door, srv: { name: string;
   }
   $<HTMLButtonElement>('.rename-go').addEventListener('click', () => void rename())
   return {
+    /** No longer seen: a password typed and not set is not kept in its field. */
+    hidden() { lock.value = '' },
     shown() {
       for (const x of sec.querySelectorAll<HTMLInputElement>('input[name=lobbies-build]')) x.checked = x.value === srv.build
       most.value = String(srv.most)

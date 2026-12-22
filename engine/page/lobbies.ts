@@ -17,12 +17,13 @@
 //   - Admin controls are built once the server has said yes to the admin's password, and not before.
 //   - The list holds at most ROWS_MOST rows; it is asked at most every QUIET ms while open and seen, and waits as long
 //     as the master says (429, Retry-After). How far a server is (latency.ts) is never waited for.
-//   - Nothing here listens for a key while the game loads but the browser's own (a form's Enter, a dialog's Escape, a
-//     radio's arrows): the loading page keeps every other key for itself (loading.html).
+//   - The console hears only the keys pressed in it, and those are its own while the game loads as well: the loading
+//     page keeps every other for itself (loading.html).
+//   - A join given up is over: what it was asking is hung up on, and no card, line or page load comes of it later.
 import { applyHardwareBuild, HARDWARE_BUILD_EVENT } from '../kit/src/core/hardware-theme.js'
 import { where } from './bay.ts'
 import { readDirectorCommand, seatRole, type DirectorCommand, type SeatRole } from './connect.ts'
-import { asked, enter, notice, Refused, type Door, type Why } from './door.ts'
+import { asked, enter, notice, Refused, unless, type Door, type Why } from './door.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { awayFrom, dropTicket, forget, isCode, isPhrase, joinOf, keepName, keptName, knows, leaveTicket, linkText, linkTo, remember } from './join-link.ts'
@@ -216,11 +217,12 @@ function build() {
   const api = {
     d, $, ready, byPointer: () => byPointer,
     get view() { return view },
-    /** What Escape does, and the dialog's other ways of closing: the card's goes to the list. */
+    /** What Escape does in the view shown, in place of closing: the card's goes to the list, and where the line has dropped it does nothing, for there is no game to go back to. */
     escape: null as (() => void) | null,
     onclose: null as (() => void) | null,
     show(v: View, title = '') {
       view = v
+      if (v !== 'card') api.escape = v === 'out' ? () => {} : null
       d.dataset.view = v
       for (const s of d.querySelectorAll<HTMLElement>('section[data-view]')) s.hidden = s.dataset.view !== v
       $('.refresh').hidden = v !== 'list'
@@ -238,12 +240,15 @@ function build() {
   }
   d.addEventListener('cancel', (e) => { if (api.escape) { e.preventDefault(); api.escape() } })
   d.addEventListener('close', () => {
+    // (A browser lets a page keep a dialog from closing once, not each time it is asked.)
+    if (view === 'out') { d.showModal(); return }
     leave?.(); leave = null
     if (modal) { delete document.documentElement.dataset.vxModalOpen; modal = false }
     if (byPointer) setTimeout(() => { const a = document.activeElement; if (a instanceof HTMLElement && a !== document.body && !d.contains(a)) a.blur() })
     api.onclose?.()
   })
   d.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && api.escape && !e.isComposing) { e.preventDefault(); api.escape(); return }
     const typing = e.target instanceof HTMLInputElement && e.target.type !== 'radio'
     if (typing || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
     const press = e.code === 'KeyR' && view === 'list' ? '.refresh' : e.code === 'KeyC' && view === 'here' ? '.k-link' : null
@@ -278,7 +283,7 @@ function list(p: Panel, s: () => Seam) {
   new ResizeObserver(() => bar.sync()).observe(box)
   const far_ = new Map<string, number | null>(), collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
   let rows: Row[] = [], here = '', picked: string | null = null, touched = false, heard = false, failed = false, joining = false
-  let asking: AbortController | null = null, timer: ReturnType<typeof setInterval> | undefined, notBefore = 0
+  let asking: AbortController | null = null, going: AbortController | null = null, timer: ReturnType<typeof setInterval> | undefined, notBefore = 0
 
   const behind = (r: Row) => r.pin !== here
   const joinable = (r: Row) => !behind(r) && !fullOf(r)
@@ -356,14 +361,15 @@ function list(p: Panel, s: () => Seam) {
     if (!byHand && !touched && p.view === 'list' && [p.d, refresh, document.body].includes(document.activeElement as HTMLElement)) p.focus(focus)
     if (!failed) void measure(byHand)
   }
-  /** Joins: asks the master for the server (gone, another release, full), then loads the page again with it in the ticket. One at a time. */
+  /** Joins: asks the master for the server (gone, another release, full), then loads the page again with it in the ticket. One at a time, and given up once the list is hidden. */
   const joinTo = async (server: string, name: string) => {
     if (joining) return
+    const a = (going = new AbortController())
     joining = true; keys(); line(say, '')
-    const r = await lookup(s().master, server, new AbortController().signal)
+    const [r, pin] = await Promise.all([lookup(s().master, server, a.signal), release()])
+    if (a.signal.aborted || p.view !== 'list') return
     const why = refused(r) ? (r.why === 'gone' && !name ? 'Could not connect. Check the link or try again.' : `Could not connect to ${name || 'that server'}. Try again.`)
-      : r.pin !== await release() ? 'This server is updating. Try again in a few minutes.' : fullOf(r) ? 'This server is full.' : null
-    if (!p.d.open) { joining = false; return }
+      : r.pin !== pin ? 'This server is updating. Try again in a few minutes.' : fullOf(r) ? 'This server is full.' : null
     if (!why && !refused(r) && into(s().master, { lobby: r.phrase ?? server, name: keptName(), label: r.name, requestedSeat: seatRole(s().requestedSeat) ?? 'player' })) return
     joining = false; keys()
     line(say, why ?? 'This window keeps nothing. Open the page in an ordinary one.', true)
@@ -396,7 +402,7 @@ function list(p: Panel, s: () => Seam) {
       clearInterval(timer)
       timer = setInterval(() => { if (p.d.open && p.view === 'list' && document.visibilityState === 'visible') void load(false) }, QUIET)
     },
-    hidden() { clearInterval(timer); asking?.abort(); refresh.removeAttribute('aria-busy') },
+    hidden() { clearInterval(timer); asking?.abort(); going?.abort(); joining = false; refresh.removeAttribute('aria-busy') },
     focus,
   }
 }
@@ -416,7 +422,8 @@ const said = (e: Refused): string => {
 /**
  * Joins `server` (a phrase, id or code) as the page starts, before the world is built: straight in where this browser
  * has a name and nothing else is asked, else by a card. Resolves with the door, or null, the list then open over a page
- * that goes on alone. A server that is updating, full or not found is looked for again by itself for a while.
+ * that goes on alone. A server that is updating, full or not found is looked for again by itself for a while. Given
+ * up (Escape, Servers), nothing of it touches the page again.
  */
 export async function arrive(o: { master: string; lobby: string; name: string | null; label: string; again?: boolean } & Pick<Seam, 'hud' | 'input'>): Promise<Door | null> {
   panel ??= build()
@@ -424,7 +431,8 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
   seam = { master: o.master, hud: o.hud, input: o.input, door: null }
   const nameIn = $<HTMLInputElement>('#lobbies-name'), pwIn = $<HTMLInputElement>('#lobbies-pw'), pw = $('.pw'), pwLine = $('.pw-line'), cardLine = $('.card-line'), fields = $('.fields')
   const goKey = $<HTMLButtonElement>('.k-go'), listKey = $<HTMLButtonElement>('.k-list'), form = $<HTMLFormElement>('.card-form')
-  const stop = new AbortController(), stopped = new Promise<null>((done) => stop.signal.addEventListener('abort', () => done(null)))
+  // Everything waited for below is waited for through `on`: once `stop` is called, nothing after it is done.
+  const stop = new AbortController(), on = unless(stop.signal)
   let row: Row | null = null, ms: number | null | undefined, measured = false, name = plain(o.name || keptName(), 24), press: (() => void) | null = null
 
   /** How far it is, asked once and filled in. */
@@ -437,6 +445,8 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
     $('.readout .of').textContent = updating ? 'Updating' : row ? `${count(row)} players` : ''
     $('.readout .ms').textContent = updating ? '' : far(row && !row.ping ? null : ms)
     fields.hidden = !v.ask && v.main !== 'Joining…'
+    // (A server that was not found has nothing to show on the glass; one still being asked for will.)
+    $('.readout').hidden = !row && fields.hidden
     pw.hidden = !v.locked
     for (const f of [nameIn, pwIn]) f.disabled = !v.ask
     line(pwLine, v.wrong ?? '', true)
@@ -457,7 +467,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
     const empty = () => (!plain(nameIn.value, 24) ? nameIn : locked && !pwIn.value ? pwIn : null)
     p.focus(() => { const at = wrong ? pwIn : document.activeElement === nameIn || document.activeElement === pwIn ? null : empty() ?? nameIn; if (wrong) pwIn.select(); return at })
     for (;;) {
-      await pressed()
+      await on(pressed())
       const at = empty()
       if (!at) break
       at.focus()
@@ -475,11 +485,12 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
   let wants = !name, until = Date.now() + LOOK_FOR, typed = false
   const slow = setTimeout(() => { if (!p.d.open && !stop.signal.aborted) card(o.again ? { main: null, line: 'Reconnecting…', quiet: true } : { main: 'Joining…', locked }) }, UNSEEN)
 
+  const forever = new Promise<never>(() => {})
   const run = async (): Promise<Door> => {
     let asked_: Promise<void> | null = null
-    if (wants) { row = await Promise.race([first.then((r) => (refused(r) ? null : r)), wait(250).then(() => null)]); pin = row?.pin ?? ''; locked = !!row?.locked; asked_ = askFor(); typed = true }
-    pin = await release()
-    for (let got: Row | No = await first; ; got = await lookup(o.master, o.lobby, stop.signal)) {
+    if (wants) { row = await on(Promise.race([first.then((r) => (refused(r) ? null : r)), wait(250).then(() => null)])); pin = row?.pin ?? ''; locked = !!row?.locked; asked_ = askFor(); asked_.catch(() => { /* given up */ }); typed = true }
+    pin = await on(release())
+    for (let got: Row | No = await on(first); ; got = await on(lookup(o.master, o.lobby, stop.signal))) {
       /** Says why not, and waits for the key, or for a while. */
       const hold = async (text: string, wait_: number) => {
         clearTimeout(slow)
@@ -487,12 +498,12 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
         card(o.again && looking ? { main: null, line: 'Reconnecting…', quiet: true } : { main: o.again ? 'Reconnect' : 'Try again', line: o.again ? 'Connection lost' : text, quiet: !!row && !o.again && text.startsWith('This server is') })
         p.focus(() => goKey.hidden ? listKey : goKey)
         const key_ = pressed().then(() => { until = Date.now() + LOOK_FOR })
-        await (looking ? Promise.race([key_, wait(wait_)]) : key_)
+        await on(looking ? Promise.race([key_, wait(wait_)]) : key_)
         press = null
       }
       if (refused(got)) { await hold('Could not connect. Check the link or try again.', Math.max(LOOK_EVERY, got.wait * 1000)); asked_ = null; continue }
       row = got
-      if (row.pin !== pin) { if (await renewed(row.pin)) { into(o.master, { ...o, name }); await new Promise(() => {}) } await hold('This server is updating. Try again in a few minutes.', LOOK_EVERY); asked_ = null; continue }
+      if (row.pin !== pin) { if (await on(renewed(row.pin))) { if (!into(o.master, { ...o, name })) location.reload(); await on(forever) } await hold('This server is updating. Try again in a few minutes.', LOOK_EVERY); asked_ = null; continue }
       measure(row)
       if (fullOf(row)) { await hold('This server is full.', LOOK_EVERY); asked_ = null; continue }
       const as = row.phrase ?? o.lobby
@@ -502,7 +513,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
         $('.readout .of').textContent = `${count(row)} players`
         const late = pw.hidden && locked
         pw.hidden = !locked
-        await asked_
+        await on(asked_)
         asked_ = null
         if (late && !pwIn.value) await askFor()
       } else if (!name || (locked && !pwIn.value)) { typed = true; await askFor() }
@@ -510,10 +521,10 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
       try {
         let once = true
         return await enter({
-          master: o.master, lobby: o.lobby, get name() { return name },
+          master: o.master, lobby: o.lobby, get name() { return name }, signal: stop.signal,
           password: async ({ why, wait: soon }) => {
             // A server takes a breath of a few seconds after a wrong one (door.mjs): waited out here, not by the player.
-            if (why === 'tries' && soon <= 8 && pwIn.value) { await wait(soon * 1000 + 100); return pwIn.value }
+            if (why === 'tries' && soon <= 8 && pwIn.value) { await on(wait(soon * 1000 + 100)); return pwIn.value }
             // The password typed on the card, the first time it is asked for; after that, the card again.
             if (!(why === 'password' && once && pwIn.value)) {
               clearTimeout(slow)
@@ -526,6 +537,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
           },
         })
       } catch (e) {
+        stop.signal.throwIfAborted()
         const r = e instanceof Refused ? e : new Refused(String(e), 'other')
         // (`older` and `newer` are the door's words for a page and a server that speak different protocols.)
         const why: string = r.why, updating = why === 'pin' || why === 'newer'
@@ -533,25 +545,23 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
           clearTimeout(slow)
           card({ main: 'Reload', line: 'This page is older than the server.', quiet: true })
           p.focus(() => goKey)
-          await pressed()
+          await on(pressed())
           if (!into(o.master, { ...o, name })) location.reload()
-          await new Promise(() => {})
+          await on(forever)
         }
-        if (r.why === 'banned') { card({ main: null, line: said(r) }); await new Promise(() => {}) }
+        if (r.why === 'banned') { card({ main: null, line: said(r) }); await on(forever) }
         // (No line to the host will not mend by itself: another try is the player's to ask for, unless it is coming back.)
         if (!o.again && !updating && !['full', 'gone', 'busy'].includes(why)) until = 0
         await hold(r.why === 'full' ? 'This server is full.' : updating ? 'This server is updating. Try again in a few minutes.' : said(r), Math.max(LOOK_EVERY, r.wait * 1000))
       }
     }
   }
-  const joining = run()
-  const door = await Promise.race([joining, stopped])
+  const door = await run().catch((e) => { if (stop.signal.aborted) return null; throw e })
   clearTimeout(slow)
   p.escape = null; form.onsubmit = null; listKey.onclick = null
   pwIn.value = ''
   if (!door) {
-    // Given up while it is under way: the page goes on now, and a door that opens after all is shut at once.
-    void joining.then((d) => d.lost('you left'), () => {})
+    // Given up: the page goes on now.
     notice(null)
     dropTicket()
     history.replaceState(history.state, '', awayFrom(location.href))
@@ -649,7 +659,7 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
   }
   const refresh = async () => {
     if (out) return
-    const now = await door.people()
+    const now = (await door.people()).map((w) => ({ name: plain(w.name, 30) || 'Someone', me: w.me }))
     silent = !now.length
     if (now.length) names = now
     draw()
@@ -687,8 +697,11 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
     ended(/kicked/.test(why) ? 'An admin kicked you out.' : /banned/.test(why) ? 'You are banned from this server.' : /another page/.test(why) ? 'You joined from another tab.' : back ? 'Connection lost' : plain(why.replace(/^The server sent this page away: /, ''), 200))
   }
   const ended = (text: string) => { out = { line: text, bad: true, again: false, main: null }; showOut() }
+  /** The console shut, or another view in its place: no password stays in a field. */
+  const unsaid = () => { amIn.value = ''; built?.hidden() }
   const showOut = () => {
     draw()
+    unsaid()
     $('.out-to').textContent = srv.name
     line($('.out-line'), out!.line, out!.bad)
     $('.k-again').hidden = !out!.main
@@ -727,7 +740,7 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
 
   // ── Becoming an admin, and the admin's controls (built once the server has said yes) ──
   const am = $('.am'), amIn = $<HTMLInputElement>('#lobbies-admin'), amDone = $('.am-done'), amKey = $('.k-admin')
-  let built: { shown(): void } | null = null
+  let built: { shown(): void; hidden(): void } | null = null
   const controls = async () => {
     if (!built) {
       const { adminControls } = await import('./lobbies-admin.ts')
@@ -755,7 +768,7 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
     if (out) return showOut()
     p.show('here', srv.name)
     am.hidden = true
-    p.onclose = () => { amIn.value = '' }
+    p.onclose = unsaid
     p.open(s.input)
     void refresh()
     p.focus(() => $<HTMLElement>(url && !coarse() ? '.k-link' : '.k-close'))

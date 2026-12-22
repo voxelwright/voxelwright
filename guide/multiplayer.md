@@ -226,7 +226,7 @@ A join from the list reloads the page. The chosen server waits in a session-stor
 
 In a server, the tag in the corner or **F7** opens its console: the phrase, **Copy link** (on a phone **Share link** first), who is here, and **Leave server**. Leaving goes to `/`, so the next load doesn't join again.
 
-When the line drops or the server restarts, the page says `Reconnecting…` and goes back in by itself once the server is there. It stops after about four minutes, or on the fourth drop in three minutes, and then offers **Reconnect** and **Leave server**. Someone kicked, banned, or replaced by another tab of theirs is told so and is not taken back in.
+When the line drops or the server restarts, the page says `Reconnecting…` and goes back in by itself once the server is there. It stops after about four minutes, or on the fourth drop in three minutes, and then offers **Reconnect** and **Leave server**. Escape doesn't close that panel, because there is no game behind it to go back to. Someone kicked, banned, or replaced by another tab of theirs is told so and is not taken back in.
 
 Where the master is the realm's own, nothing asks first. Where a link names the master (a preview), the browser still asks the visitor before anything is sent to it.
 

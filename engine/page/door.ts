@@ -11,7 +11,7 @@ import { where } from './bay.ts'
 import { FRAME_MOST } from './link.ts'
 import { isPhrase } from './join-link.ts'
 import { doorClock, sane } from './door-clock.ts'
-import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './wire.ts'
+import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, plain, signed, unlike } from './wire.ts'
 
 export interface Door {
   /** Who this page is in that world (its `by`), as the server says: made there from this page's key. */
@@ -142,7 +142,7 @@ export async function asked(r: Response): Promise<Record<string, unknown>> {
   if (!v || typeof v !== 'object') throw new Error(`the master did not answer (${r.status})`)
   return v as Record<string, unknown>
 }
-const why = (v: Record<string, unknown>, fallback: string) => (typeof v.why === 'string' ? v.why.slice(0, 200) : fallback)
+const why = (v: Record<string, unknown>, fallback: string) => (typeof v.why === 'string' ? plain(v.why, 200) : fallback)
 
 /** A plain notice of what the door did (a join that failed, a server gone), as text; null takes it away. */
 export function notice(words: string | null): void {
@@ -156,6 +156,8 @@ export function notice(words: string | null): void {
  * Joins the lobby: asks the master for it and for the ICE servers, sends this page's whole offer, opens the channels
  * and says hello. Resolves with the door once the server has let this page in; rejects with why it did not, in plain
  * words. A server that asks for a password asks for it in the browser's own prompt: it is never put in an address.
+ * Given up (`signal`), it rejects at once with the signal's reason: what it was asking is hung up on, and its
+ * connection closed.
  */
 export async function enter(o: {
   master: string; lobby: string; name: string | null
@@ -163,24 +165,27 @@ export async function enter(o: {
   password?: (asks: { why: 'password' | 'wrong' | 'tries'; wait: number }) => Promise<string | null>
   /** Told what the join is doing now. */
   stage?: (now: Stage) => void
+  /** Gives the join up. */
+  signal?: AbortSignal
 }): Promise<Door> {
+  const { signal } = o, on = unless(signal)
   const master = URL.parse(o.master)
   if (!master || !['http:', 'https:'].includes(master.protocol) || master.username || master.password) throw new Refused('Could not join: ?master= is the address of a master server', 'master')
   const base = master.href.replace(/\/$/, '')
   const id = encodeURIComponent(o.lobby)
-  const pin = (await where()).release
+  const pin = (await on(where())).release
   o.stage?.('finding')
   let looked: Response | null = null
-  const record = await fetch(`${base}/lobbies/${id}`, { credentials: 'omit' }).then((r) => { looked = r; return asked(r) }).catch((e: Error) => { throw new Refused(e instanceof TypeError ? 'Could not join: the master did not answer' : `Could not join: ${e.message}`, 'master') })
+  const record = await on(fetch(`${base}/lobbies/${id}`, { credentials: 'omit', signal }).then((r) => { looked = r; return asked(r) }).catch((e: Error) => { throw new Refused(e instanceof TypeError ? 'Could not join: the master did not answer' : `Could not join: ${e.message}`, 'master') }))
   if (typeof record.pin !== 'string') { const r = looked as Response | null; throw new Refused(`Could not join: ${why(record, 'no server of that lobby is listed')}`, r?.status === 429 || r?.status === 403 ? 'slow' : r?.status === 404 ? 'gone' : 'master', Number(r?.headers.get('Retry-After')) || 0) }
   if (record.pin !== (pin ?? 'town')) throw new Refused(`That server holds ${record.pin === 'town' ? 'the generated town' : `San Francisco release ${record.pin.slice(0, 12)}`}, and this page draws ${pin ? `release ${pin.slice(0, 12)}` : 'the town'}: it has not joined.`, 'pin')
-  const ice = await fetch(`${base}/ice`, { credentials: 'omit' }).then(asked).catch(() => ({ iceServers: [] }))
+  const ice = await on(fetch(`${base}/ice`, { credentials: 'omit', signal }).then(asked).catch(() => ({ iceServers: [] })))
   const iceServers = Array.isArray(ice.iceServers) ? (ice.iceServers as RTCIceServer[]).filter((s) => [].concat(s.urls as never).every((u: string) => typeof u === 'string' && /^(stun|stuns|turn|turns):/.test(u))) : []
-  const keys = await keyPair()
+  const keys = await on(keyPair())
   let password: string | undefined
   // A locked server is asked again with a password once one is given.
   for (;;) {
-    const tried = await knock({ base, id, iceServers, pin, name: o.name, keys, password, stage: o.stage })
+    const tried = await knock({ base, id, iceServers, pin, name: o.name, keys, password, stage: o.stage, signal })
     password = undefined
     if ('door' in tried) return tried.door
     if (!tried.refused) throw new Refused(`Could not join: ${tried.why}`, tried.code ?? 'other', tried.wait)
@@ -188,25 +193,42 @@ export async function enter(o: {
     if (apart) throw new Refused(`The server did not let this page in: ${apart.words}`, apart.why)
     const said = doorWhy(tried.why)
     if (said.why !== 'password' && said.why !== 'wrong' && !(said.why === 'tries' && o.password)) throw new Refused(`The server did not let this page in: ${tried.why}`, said.why, said.wait)
-    const given = o.password ? await o.password({ why: said.why, wait: said.wait }) : prompt(said.why === 'wrong' ? 'That password was wrong. The server’s password:' : 'This server asks for a password:')
+    const given = o.password ? await on(o.password({ why: said.why, wait: said.wait })) : prompt(said.why === 'wrong' ? 'That password was wrong. The server’s password:' : 'This server asks for a password:')
     if (!given) throw new Refused('This server asks for a password, and none was given.', 'password')
     password = given
   }
 }
 
-/** One try at the server's door: a peer connection through the master, then hello. `refused` when the server itself said no. */
-async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; pin: string | null; name: string | null; keys: CryptoKeyPair; password?: string; stage?: (now: Stage) => void }): Promise<{ door: Door } | { why: string; refused: boolean; code?: Why; wait?: number; proto?: number }> {
+/** What a promise comes to, unless `signal` gives up first: then the wait for it is over, with the signal's reason. */
+export function unless(signal?: AbortSignal): <T>(p: Promise<T>) => Promise<T> {
+  if (!signal) return (p) => p
+  const left = new Promise<never>((_, no) => { if (signal.aborted) no(signal.reason); else signal.addEventListener('abort', () => no(signal.reason), { once: true }) })
+  left.catch(() => { /* said by whoever waits */ })
+  return (p) => Promise.race([left, p])
+}
+
+/** One try at the server's door: a peer connection through the master, then hello. `refused` when the server itself said no. Its connection is closed however it ends, but with a door. */
+async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; pin: string | null; name: string | null; keys: CryptoKeyPair; password?: string; stage?: (now: Stage) => void; signal?: AbortSignal }): Promise<{ door: Door } | { why: string; refused: boolean; code?: Why; wait?: number; proto?: number }> {
   const pc = new RTCPeerConnection({ iceServers: o.iceServers })
+  let door: Door | null = null
+  try {
+    const tried = await hello(pc, o)
+    if ('door' in tried) door = tried.door
+    return tried
+  } finally { if (!door) pc.close() }
+}
+async function hello(pc: RTCPeerConnection, o: Parameters<typeof knock>[0]): ReturnType<typeof knock> {
+  const on = unless(o.signal)
   const ch = { ctl: pc.createDataChannel('ctl'), down: pc.createDataChannel('down'), up: pc.createDataChannel('up') }
   for (const c of Object.values(ch)) c.binaryType = 'arraybuffer'
-  const fail = (why: string, refused = false, code?: Why, wait = 0) => { pc.close(); return { why, refused, code, wait } }
-  await pc.setLocalDescription(await pc.createOffer())
-  await gathered(pc, o.iceServers.length > 0)
+  const fail = (why: string, refused = false, code?: Why, wait = 0) => ({ why, refused, code, wait })
+  await on(pc.createOffer().then((offer) => pc.setLocalDescription(offer)))
+  await on(gathered(pc, o.iceServers.length > 0))
   o.stage?.('calling')
   // No preflight: the master reads the body as JSON whatever its type.
-  const r = await fetch(`${o.base}/lobbies/${o.id}/join`, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ sdp: pc.localDescription!.sdp }) }).catch(() => null)
+  const r = await on(fetch(`${o.base}/lobbies/${o.id}/join`, { method: 'POST', signal: o.signal, credentials: 'omit', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ sdp: pc.localDescription!.sdp }) }).catch(() => null))
   if (!r) return fail('the master did not answer', false, 'master')
-  const v: Record<string, unknown> = await asked(r).catch((e: Error) => ({ why: e.message }))
+  const v: Record<string, unknown> = await on(asked(r).catch((e: Error) => ({ why: e.message })))
   if (r.status === 404) return fail('that server is gone', false, 'gone')
   if (r.status === 409) return fail(why(v, 'the server refused'), true)
   // The master's own refusals (guide/master.md): each its own word.
@@ -215,31 +237,31 @@ async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; 
   const fingerprint = fingerprintOf(v.sdp)
   if (!fingerprint) return fail('the server\'s answer has no fingerprint')
   o.stage?.('opening')
-  await pc.setRemoteDescription({ type: 'answer', sdp: v.sdp })
+  await on(pc.setRemoteDescription({ type: 'answer', sdp: v.sdp }))
   const open = (c: RTCDataChannel) => new Promise<void>((done, no) => { if (c.readyState === 'open') done(); c.addEventListener('open', () => done(), { once: true }); c.addEventListener('close', () => no(new Error('closed')), { once: true }) })
-  const opened = await Promise.race([Promise.all(Object.values(ch).map(open)).then(() => true, () => false), new Promise<boolean>((done) => setTimeout(() => done(false), OPEN_WAIT))])
+  const opened = await on(Promise.race([Promise.all(Object.values(ch).map(open)).then(() => true, () => false), new Promise<boolean>((done) => setTimeout(() => done(false), OPEN_WAIT))]))
   if (!opened) return fail('no line to the server opened: it may be behind a network that lets nobody in', false, 'network')
   o.stage?.('hello')
   if (!((pc.sctp?.maxMessageSize ?? 0) >= CHUNK_LEAST)) return fail('the server\'s channels take messages too small for this page')
   // Who this page is: its key, and its signature over this connection's fingerprint alone.
-  const key = base64(await crypto.subtle.exportKey('spki', o.keys.publicKey))
-  const sig = base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, o.keys.privateKey, new TextEncoder().encode(signed(fingerprint))))
-  const said = await new Promise<Record<string, unknown> | null>((done) => {
+  const key = base64(await on(crypto.subtle.exportKey('spki', o.keys.publicKey)))
+  const sig = base64(await on(crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, o.keys.privateKey, new TextEncoder().encode(signed(fingerprint)))))
+  const said = await on(new Promise<Record<string, unknown> | null>((done) => {
     const t = setTimeout(() => done(null), HELLO_WAIT)
     ch.ctl.addEventListener('message', (e) => { clearTimeout(t); try { done(JSON.parse(String(e.data).slice(0, 4096))) } catch { done(null) } }, { once: true })
     ch.ctl.send(JSON.stringify({ hello: { proto: PROTO, pin: o.pin ?? 'town', name: o.name, key, sig, ...(o.password ? { password: o.password } : {}) } }))
-  })
+  }))
   const w = said?.welcome as Record<string, unknown> | undefined
   const refuse = said?.refuse as { why?: unknown; proto?: unknown } | undefined, refusal = refuse?.why
-  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? { ...fail(refusal.slice(0, 200), true), proto: protoOf(refuse) } : fail('the server did not answer the hello', false, 'silent')
+  if (!w || typeof w.you !== 'string' || !/^[a-z0-9]{1,24}$/.test(w.you)) return typeof refusal === 'string' ? { ...fail(plain(refusal, 200), true), proto: protoOf(refuse) } : fail('the server did not answer the hello', false, 'silent')
   return { door: admitted(pc, ch, w, o.pin) }
 }
 
 /** The door of a connection the server has let in. (Out of this file for its check, test/stream-opening.mjs.) */
 export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDataChannel; up: RTCDataChannel }, w: Record<string, unknown>, pin: string | null): Door {
   const s = (w.server ?? {}) as Record<string, unknown>
-  const server = { name: String(s.name ?? '').slice(0, 48), about: String(s.about ?? '').slice(0, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true, phrase: isPhrase(s.phrase) ? s.phrase : null }
-  const you = w.you as string, name = String(w.name ?? '').slice(0, 30), spot = Number.isInteger(w.spot) && (w.spot as number) >= 0 && (w.spot as number) < 4096 ? w.spot as number : 0
+  const server = { name: plain(s.name, 48), about: plain(s.about, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true, phrase: isPhrase(s.phrase) ? s.phrase : null }
+  const you = w.you as string, name = plain(w.name, 30), spot = Number.isInteger(w.spot) && (w.spot as number) >= 0 && (w.spot as number) < 4096 ? w.spot as number : 0
   const chunk = Math.min(CHUNK, pc.sctp?.maxMessageSize ?? CHUNK)
   // (Silence is counted by the monotonic clock: setting the machine's own is not eight seconds of it.)
   let n = 0, gone = false, heard = performance.now()
@@ -296,8 +318,8 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     self.ongone?.(why, back)
   }
   // Not known is not allowed: a page that cannot ask makes nothing.
-  const may = async () => { const a = await ask({ may: 'make' }); return a.ok === true ? null : String(a.why ?? 'the server did not say').slice(0, 200) }
-  const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: String((p as { name?: unknown })?.name ?? '').slice(0, 30), me: (p as { me?: unknown })?.me === true })) : [] }
+  const may = async () => { const a = await ask({ may: 'make' }); return a.ok === true ? null : plain(a.why ?? 'the server did not say', 200) }
+  const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: plain((p as { name?: unknown })?.name, 30), me: (p as { me?: unknown })?.me === true })) : [] }
   const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, time: clock.now, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`, true) }
   // A ping every two seconds; nothing back for eight and the server is taken for gone (a killed host says nothing).
   // Each has a number, and when it went is kept here: a host says which it answers, never when it was asked.
@@ -321,8 +343,8 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
       if (sent !== undefined && sane(m.at)) clock.heard(sent, m.at, heard)
       return
     }
-    if (m.gone) { const said = String((m.gone as { why?: unknown }).why ?? '').slice(0, 200); return end(`The server sent this page away: ${said}`, comesBack(said)) }
-    if (m.told) return self.ontold?.(String((m.told as { text?: unknown }).text ?? '').slice(0, 200))
+    if (m.gone) { const said = plain((m.gone as { why?: unknown }).why, 200); return end(`The server sent this page away: ${said}`, comesBack(said)) }
+    if (m.told) return self.ontold?.(plain((m.told as { text?: unknown }).text, 200))
     if (m.end) {
       const k = Number((m.end as { n?: unknown }).n), c = streams.get(k), w = waiting.get(k), why = String((m.end as { why?: unknown }).why ?? 'the world hung up').slice(0, 200)
       if (c) { streams.delete(k); try { c.error(new TypeError(why)) } catch { /* closed */ } }
