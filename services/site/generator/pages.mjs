@@ -9,6 +9,7 @@
 import { escapeHtml as e } from "./markdown.mjs";
 import { BUILD_ATTRS, WEAR, cardDate, hero, key, minutesOf, moduleHtml, noteCards, sectionPath, shell, tagLinks } from "./rack.mjs";
 import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.mjs";
+import { heroPicture } from "../lib/picture.mjs";
 
 // in the site's own tree; sitePath puts it under the base
 export const KIT = "/vendor/village/kit";
@@ -134,18 +135,20 @@ export const CLEAR_REALM_KEY = `<script>try{localStorage.removeItem("village.ai"
 // ---------------------------------------------------------------------------
 // Share cards: what a link to a page shows on X, LinkedIn, iMessage, Slack and Discord. A card is
 // the city with the page's title on the park sign, painted by `npm run cards` (scripts/cards.mjs)
-// into static/og/. Which card a page has depends on its kind, never on which files exist, so
-// `npm run check` can fail when a page links a card that isn't there.
+// into static/og/. A post that opens with a picture shows that picture instead (heroPicture in
+// lib/picture.mjs), so it needs no card. Otherwise which card a page has depends on its kind, never on
+// which files exist, so `npm run check` can fail when a page links a card that isn't there.
 
 export const CARD = { width: 1200, height: 630 };
 const HOME_CARD = "/og/home.png";
 const OWN_CARDS = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png" };
 
 /**
- * The page's own card, or null when it shows the home card (tags, 404, features, draft posts).
+ * The page's own card, or null when it shows its hero, or the home card (tags, 404, features, draft posts).
  * A path in the site's own tree (static/og/), the same wherever the site is mounted.
  */
 export function shareCard(page) {
+  if (page.hero) return null;
   // a draft's Markdown twin says so in its front matter (postPage)
   if (page.kind === "post") return /^draft: true$/m.test(page.markdown) ? null : `/og/blog/${page.path.split("/").at(-2)}.png`;
   return OWN_CARDS[page.kind] ?? null;
@@ -154,10 +157,11 @@ export function shareCard(page) {
 /** Open Graph and Twitter tags, every URL absolute from site.origin. */
 export function shareMeta(page, site) {
   const own = shareCard(page);
-  const image = site.origin + sitePath(site.base, own ?? HOME_CARD);
+  const picture = page.hero;
+  const image = site.origin + (picture ? page.path + encodeURIComponent(picture.name).replaceAll("%2F", "/") : sitePath(site.base, own ?? HOME_CARD));
   const title = page.kind === "home" ? site.title : page.title;
   const description = page.description || site.description;
-  const alt = `A voxel model of San Francisco seen from Ina Coolbrith Park, with “${own ? title : site.title}” on the park sign`;
+  const alt = picture ? picture.alt || title : `A voxel San Francisco at night, seen from Ina Coolbrith Park, with “${own ? title : site.title}” on the park sign`;
   const tags = [
     ["og:type", page.kind === "post" ? "article" : "website"],
     ["og:site_name", site.title],
@@ -166,9 +170,9 @@ export function shareMeta(page, site) {
     // the 404 page answers at every missing address, so it names none
     markdownTwin(page.path, site.base) && ["og:url", site.origin + page.path],
     ["og:image", image],
-    ["og:image:type", "image/png"],
-    ["og:image:width", CARD.width],
-    ["og:image:height", CARD.height],
+    ["og:image:type", picture?.type ?? "image/png"],
+    ["og:image:width", (picture ?? CARD).width],
+    ["og:image:height", (picture ?? CARD).height],
     ["og:image:alt", alt],
     ["twitter:card", "summary_large_image"],
     ["twitter:title", title],
@@ -366,9 +370,10 @@ ${rendered.html}
 
   return {
     path: postPath(site.base, post.slug),
-    kind: "post", stylesheets: ["/post.css", "/model-note.css"],
+    kind: "post", stylesheets: ["/post.css", "/model-note.css", "/ramble.css"],
     title: post.title,
     description: post.summary,
+    hero: post.draft ? null : heroPicture(post),
     newer: beside(newer), older: beside(older),
     html,
     markdown: `${front}\n\n# ${post.title}\n\n${rendered.markdown}`,

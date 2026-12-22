@@ -1,7 +1,9 @@
 [Unit]
 Description=Voxelwright game server (one San Francisco that friends share)
-After=network-online.target voxelwright-master.service voxelwright-web.service
-Wants=network-online.target voxelwright-master.service voxelwright-web.service
+After=network-online.target voxelwright-master.service voxelwright-walls.service
+Wants=network-online.target voxelwright-master.service
+# Strangers' packets reach this process: it never runs without the walls round it (walls.nft).
+Requires=voxelwright-walls.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -12,21 +14,26 @@ LoadCredential=password:/etc/voxelwright-play/password
 LoadCredential=admin:/etc/voxelwright-play/admin-password
 StateDirectory=voxelwright-play
 StateDirectoryMode=0700
+RuntimeDirectory=voxelwright-play
+RuntimeDirectoryPreserve=restart
 WorkingDirectory=/var/lib/voxelwright-play
-# The page and the world stand on one release because one bundle holds both: the server reads the page's own pointer.
-# Both addresses are the listener for this machine only (play.caddy): a host registers with the master there and
-# nowhere else, so no stranger can list a server of their own beside this one and be given its password.
-ExecStart=/opt/voxelwright-play/current/server/bin/voxelwright-server \
+# run.mjs starts the version the updater has put in place, and ends one that stops answering. The world stands on the
+# city voxels.world has now, read from there and checked: the pages that join come from there too.
+ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/run.mjs \
   --world /var/lib/voxelwright-play/world.log \
-  --release http://127.0.0.1:8791/current.json --master http://127.0.0.1:8791 \
+  --release https://voxels.world/current.json --master http://127.0.0.1:8791 \
   --name ${PLAY_NAME} --about ${PLAY_ABOUT} --most ${PLAY_MOST} \
   --password-file ${CREDENTIALS_DIRECTORY}/password --admin-password-file ${CREDENTIALS_DIRECTORY}/admin \
-  --ice-ports ${PLAY_PORTS} --ice-address ${PLAY_ADDRESS}
+  --ice-ports ${PLAY_PORTS} --ice-address ${PLAY_ADDRESS} --ping-port ${PLAY_PING_PORT}
+# Told to run.mjs alone, which tells the server; what is left after that is killed.
+KillMode=mixed
 KillSignal=SIGINT
-TimeoutStopSec=20
+TimeoutStopSec=30
+# It also ends by itself to become a newer version (update.mjs): the next start is that one.
 Restart=always
 RestartSec=5
 UMask=0077
+LimitNOFILE=4096
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
@@ -38,6 +45,10 @@ ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
+# The machine does other things too: two of its cores and 3 GB are the most a busy or attacked world may take.
+CPUQuota=200%
+MemoryHigh=2G
+MemoryMax=3G
 TasksMax=128
 
 [Install]

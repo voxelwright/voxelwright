@@ -58,7 +58,7 @@ test("everything to press on a page is a hardware part", () => {
 });
 
 test("the rack's sheets take light and colour from the kit", () => {
-  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "ai-session.css", "rack/windows.css"];
+  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "ai-session.css", "ramble.css", "rack/windows.css"];
   for (const name of sheets) {
     const css = fs.readFileSync(path.join(ROOT, "static", name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b(?=[^{}]*[;}])|\brgba?\(|\bhsla?\(/gi) ?? [], [], `${name}: a colour of its own`);

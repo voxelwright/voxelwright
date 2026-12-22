@@ -1,14 +1,51 @@
-# The play server's public address (#2353). install.sh fills it in at /etc/voxelwright-play/front.caddy and imports it in
-# the Caddyfile of the Caddy that holds this machine's public ports. Bound to the public address only: another program
-# may hold 443 on a private one.
-http://__HOST__ {
-	bind __ADDRESS__
-	redir https://__HOST__{uri} permanent
-}
-
-https://__HOST__ {
-	bind __ADDRESS__
-	reverse_proxy 127.0.0.1:8792 {
+# The master's public address (#2386), and the play server's older one. install.sh fills this in at
+# /etc/voxelwright-play/front.caddy and imports it in the Caddyfile of the Caddy that holds this machine's public ports,
+# whose other sites it leaves as they are. Bound to the public address only: another program may hold 443 on a private one.
+(voxelwright_master) {
+	reverse_proxy 127.0.0.1:8790 {
+		# Whatever a caller wrote there is replaced: the master's limits count by this address.
 		header_up X-Real-IP {remote_host}
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 16s
+		}
 	}
 }
+
+http://__MASTER_HOST__ {
+	bind __ADDRESS__
+	redir https://__MASTER_HOST__{uri} permanent
+}
+
+# What a player's page asks, and nothing else: the list, one server, a join. Registering a server (/host) and the
+# operator's routes are not here, and the master itself answers /host on another port only (--hosts-listen).
+https://__MASTER_HOST__ {
+	bind __ADDRESS__
+	@ask {
+		method GET OPTIONS
+		path /ice /lobbies /lobbies/*
+	}
+	@join {
+		method POST OPTIONS
+		path_regexp ^/lobbies/[A-Za-z0-9-]{1,48}/join$
+	}
+	handle @join {
+		request_body {
+			max_size 34KB
+		}
+		import voxelwright_master
+	}
+	handle @ask {
+		import voxelwright_master
+	}
+	handle {
+		respond 404
+	}
+}
+#__OLD_HOST_BEGIN__
+# The link friends had before: it goes to the server's own link on voxels.world.
+http://__OLD_HOST__, https://__OLD_HOST__ {
+	bind __ADDRESS__
+	redir * https://voxels.world/__PHRASE__ 302
+}
+#__OLD_HOST_END__

@@ -85,13 +85,13 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
     for (const html of [page, editor]) {
       assert.match(html, new RegExp(`<blockquote class="model-note" data-maker="${id}"[^>]*>.*<svg.*<strong>Model X</strong>.*${maker} · Not the author’s words`));
       assert.match(html, /<details open><summary class="model-note-by">/, "open, and folds");
-      assert.match(html, /<p><strong>Lead\.<\/strong> First .*<\/p>\s*<p>Second\.<\/p>\s*<\/details><\/blockquote>/);
+      assert.match(html, /<p><strong>Lead\.<\/strong> First .*<\/p>\s*<p>Second\.<\/p>\s*<\/div><\/details><\/blockquote>/);
     }
     assert.ok(stylesheets.includes("/model-note.css"));
-    // the editor saves the block as it was written, and nothing inside it is an editable block of its own
+    // the editor saves the block as it was written until its words are changed
     assert.equal(editor.match(/data-raw="([^"]*)"/)[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"'), source);
     assert.equal(editor.match(/data-block=/g).length, 1);
-    assert.doesNotMatch(editor, /data-edit=|<pre>/);
+    assert.equal(editor.match(/data-edit=/g).length, 1);
     if (id !== "other") assert.ok(css.includes(`[data-maker="${id}"]`), id);
   }
   // a line or two has a small heading and no fold
@@ -103,6 +103,25 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
   }
   // an unfinished one still shows its source
   assert.match(renderEditorBody('<model-note model="M" maker="L">\nWords.').html, /class="ed-raw"/);
+});
+
+test("a ramble is the author's own aside, between two labels", async () => {
+  const { renderEditorBody } = await import("../lib/editor/markdown.mjs");
+  const source = "<ramble>\nOff track.\n\n- One\n- Two\n</ramble>";
+  const { pages } = await buildPost(source);
+  const { html, stylesheets, markdown } = pages.find((p) => p.path === "/blog/fixture/");
+  const editor = renderEditorBody(source).html;
+  for (const page of [html, editor]) {
+    assert.match(page, /<aside class="ramble"[^>]*><details open><summary class="ramble-start">Pasha’s ramble starts<\/summary>\s*<div class="ramble-body"[^>]*><p>Off track\.<\/p>\s*<ul>[\s\S]*<\/ul>\s*<\/div>\s*<p class="ramble-end">Ramble ends<\/p>/);
+  }
+  assert.ok(stylesheets.includes("/ramble.css"));
+  assert.match(markdown, /^> \*\*Pasha’s ramble:\*\* Off track\.\n>\n> - One\n> - Two$/m);
+  assert.match(editor, /data-block="ramble" data-raw="&lt;ramble&gt;\nOff track\./);
+  // what the editor cannot change in place it keeps as written
+  assert.match(renderEditorBody("<ramble>\n```js\nx\n```\n</ramble>").html, /data-block="raw"/);
+  assert.match(renderEditorBody("> Words.\n>\n> ```js\n> x\n> ```").html, /<blockquote class="ed-quote" data-block="raw"/);
+  assert.match(renderEditorBody("> Words.\n>\n> - One").html, /data-block="quote" data-edit="rich"><p>Words\.<\/p>\s*<ul><li>One/);
+  await assert.rejects(buildPost("<ramble></ramble>"), (e) => /is empty/.test(e.message));
 });
 
 test("inline Markdown resolves links relative to the site root", async () => {

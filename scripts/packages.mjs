@@ -3,7 +3,12 @@
 // never publishes: no registry, no release, no tag. What a host reads is guide/hosting.md, put in every archive as
 // README.md.
 //
-//   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server]
+//   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server] [--built-core]
+//
+// Beside a server's archive it writes one of the same name ending in .json, which describes it: {version, commit,
+// proto (the wire's, page/wire.ts), file, size, sha256}. A deploy publishes both, and the shared server's updater reads
+// them (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
+// for a deploy that has just built them.
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
 // rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts), and on Linux
@@ -18,9 +23,10 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { PROTO } from '../engine/page/wire.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 'engine'), OUT = join(ROOT, 'dist-packages'), CACHE = join(OUT, '.cache')
-const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' } } })
+const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' }, 'built-core': { type: 'boolean', default: false } } })
 const run = (cmd, argv, opts = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
@@ -281,10 +287,14 @@ mkdirSync(OUT, { recursive: true })
 const made = []
 if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
 if (args.only !== 'master') {
-  run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
+  if (!args['built-core']) run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
   const files = serverFiles()
   console.log(`the server's engine files: ${files.length}`)
-  for (const p of platforms) made.push(await server(p, version, epoch, files))
+  for (const p of platforms) {
+    const one = await server(p, version, epoch, files)
+    made.push(one)
+    writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify({ version: 1, commit: version, proto: PROTO, file: one.file, size: one.size, sha256: one.sha256 })}\n`)
+  }
 }
 rmSync(join(OUT, '.stage'), { recursive: true, force: true })
 writeFileSync(join(OUT, 'SHA256SUMS'), made.map((m) => `${m.sha256}  ${m.file}\n`).join(''))

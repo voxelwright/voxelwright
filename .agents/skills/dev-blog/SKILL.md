@@ -5,7 +5,7 @@ description: "Curate dev-blog media from Google Drive (dev-blog/) and scaffold p
 
 # Dev blog media & post preparation
 
-Version 3, 2026-12-22 (quoting agents). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
+Version 4, 2026-12-22 (quoting agents, rambles). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
 
 ## The golden rule: never write the owner's prose
 
@@ -30,7 +30,11 @@ The model's words, in Markdown.
 - **`model`** is the full name with its version (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`). **`maker`** is `OpenAI`, `Google` or `Anthropic`; any other maker shows in grey until it has a logo and colour in `services/site/lib/model-note.mjs` and `static/model-note.css`.
 - **Verbatim.** Copy from the thread or transcript, mark every cut with `[…]`, and never tidy the words. Say in the prose when a quote is a summary of a model's thinking rather than what it wrote.
 - Quotes from one model that follow each other go in one block, a paragraph each. A few words inside a sentence stay in the sentence, in quotation marks.
-- The block is its own: a blank line before it, no indentation. The drafts editor shows it as readers will see it; change its words in the Markdown view.
+- The block is its own: a blank line before it, no indentation. In the drafts editor the owner makes one with **Agent quote** and changes its words in place.
+
+## Rambles
+
+`<ramble>` … `</ramble>` holds the owner going off track: not needed to follow the post, but good for a curious reader. It shows between "Pasha's ramble starts" and "Ramble ends", and folds. It is the owner's to use (**Ramble** in the drafts editor) and holds only the owner's own words: never write one, and never move a paragraph into one unasked.
 
 ## Where the media library lives
 

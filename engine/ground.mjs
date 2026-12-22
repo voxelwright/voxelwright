@@ -7,7 +7,7 @@
 // current.json) or the address of a current.json (a server run elsewhere): then each object is fetched the first time
 // a world's process needs it and kept on disk under --release-cache once page/bay.ts has checked it against the
 // manifest. Reading the format and checking it is page/bay.ts's alone (`hold`); this only finds the bytes.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -52,8 +52,15 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   const release = said.release
   const fetchOnce = once()
   const { read, passed } = reading({ pointer, bytes, cache, remote, fetcher: fetchOnce })
-  /** What lies beside the release for every core (landmarks, the road's marks), kept as it was found: null where it is not there. */
-  const beside = async (name, sha256) => {
+  // What a site's pointer says of the files beside its release. They change with the site's code while the release stays
+  // (a new landmark is one), so a server started again on its kept copies stood on yesterday's bridge.
+  const listed = new Map((Array.isArray(said.offline?.objects) ? said.offline.objects : []).filter((o) => /^[0-9a-f]{64}$/.test(o?.sha256 ?? '')).map((o) => [o.path, o.sha256]))
+  /**
+   * What lies beside the release for every core (landmarks, the road's marks): a kept copy where the pointer says it is
+   * still that one. Null where it is not there, which only one the pointer does not list may be: a world without
+   * something its pages have would be another world, so the start fails and the next one asks again.
+   */
+  const beside = async (name, sha256 = listed.get(`bay/${name}`)) => {
     const url = new URL(name, bay).href
     if (!remote) { try { return readFileSync(fileURLToPath(url)) } catch { return null } }
     const path = keptAt(cache, url)
@@ -63,10 +70,18 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       if (matches(kept)) return kept
     }
     // Within the same time as anything of a release: a host that says nothing does not hold the server's start for ever.
-    const answer = await fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) }).catch((e) => { console.error(`${url}: ${e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message}`); return null })
-    if (!answer?.ok) return null
-    const body = await answer.arrayBuffer().then((b) => Buffer.from(b), () => null)
-    if (body && path && matches(body)) keep(path, body)
+    let why = ''
+    const body = await fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) })
+      .then(async (r) => { if (r.ok) return Buffer.from(await r.arrayBuffer()); why = String(r.status); return null })
+      .catch((e) => { why = e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message; return null })
+    if (!body) {
+      if (listed.has(`bay/${name}`)) throw new Error(`${url} did not come (${why}), and ${pointer} lists it`)
+      if (why !== '404') console.error(`${url}: ${why}`)
+      return null
+    }
+    // Not the one the pointer lists: the site is changing under us. Started again in a moment, both are of one build.
+    if (!matches(body)) throw new Error(`${url} is not the one ${pointer} lists: the release there is being replaced`)
+    if (path) keep(path, body)
     return body
   }
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).
@@ -74,12 +89,12 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   // The manifest too, from an address: a host that does not give it fails the start here, plainly and in bounded time,
   // not a world's process later. It is then on its way to that process already (`once` holds it a minute).
   const manifest = remote ? new URL(said.manifest ?? '', pointer).href : null
-  const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, listed] = await Promise.all([
+  const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, manifested] = await Promise.all([
     beside('heroes.json'), beside('marks-squares.bin'), beside('marks.bin'), beside('kerbs.bin'), beside('bridges.bin'),
     beside('landmarks.bin'), beside('tunnels.bin'), beside(rulesFile(said), said.rulesSha256), beside('map.bin'),
     manifest && (existsSync(keptAt(cache, manifest) ?? '') ? { status: 200 } : fetchOnce(manifest)),
   ])
-  if (listed && listed.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${listed.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : listed.status})`)
+  if (manifested && manifested.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${manifested.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : manifested.status})`)
   const heroes = heroesKept ?? readFileSync(join(here, 'sf', 'heroes.json'))
   const landmarks = landmarksKept ?? Buffer.from(landmarksBin())
   const tunnels = tunnelsKept ?? Buffer.from(tunnelsBin())
@@ -119,6 +134,17 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       return answer?.ok ? Buffer.from(await answer.arrayBuffer()) : null
     },
   }
+}
+
+/** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.mjs) and follows a site from one to the next. */
+export function onlyRelease(cache, release) {
+  let gone = 0
+  for (const host of readdirSync(cache, { withFileTypes: true })) {
+    const at = join(cache, host.name, 'releases')
+    if (!host.isDirectory() || !existsSync(join(at, release))) continue
+    for (const old of readdirSync(at)) if (/^[0-9a-f]{64}$/.test(old) && old !== release) { rmSync(join(at, old), { recursive: true, force: true }); gone++ }
+  }
+  return gone
 }
 
 /**

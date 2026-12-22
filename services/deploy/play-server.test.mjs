@@ -1,34 +1,27 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { caddyFile, caddyHeaders } from './play-server/bundle.mjs'
+import { HERE } from './play-server/update.mjs'
 
 const read = (name) => readFileSync(new URL(`./play-server/${name}`, import.meta.url), 'utf8')
 /** The body of the Caddy site block that opens with `head`. */
 const block = (text, head) => { const from = text.indexOf(`\n${head} {\n`); assert.ok(from >= 0, `no block ${head}`); return text.slice(from, text.indexOf('\n}\n', from)).replace(/^\s*#.*$/gm, '') }
 
-test('the page keeps the headers assemble.mjs wrote', () => {
-  assert.deepEqual(caddyHeaders("# said\n/*\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: script-src 'self' https://a.example; object-src 'none'\n/current.json\n  Cache-Control: no-cache\n"), [
-    'header X-Content-Type-Options "nosniff"',
-    "header Content-Security-Policy \"script-src 'self' https://a.example; object-src 'none'\"",
-    'header /current.json Cache-Control "no-cache"',
-  ])
-  assert.throws(() => caddyHeaders('/*\n  X-Bad: a"b\n'), /cannot carry over/)
-  assert.match(caddyFile(read('play.caddy'), '/*\n  X-A: b\n'), /^\theader X-A "b"$/m)
+test('a stranger cannot register a server beside this one, and collect its password', () => {
+  const front = read('front.caddy'), open = block(front, 'https://__MASTER_HOST__')
+  assert.deepEqual([...front.matchAll(/reverse_proxy (\S+)/g)].map((m) => m[1]), ['127.0.0.1:8790'], 'the public address goes to the master\'s public listener alone')
+  assert.deepEqual([...open.matchAll(/^\t\tpath (.+)$/gm)].map((m) => m[1]), ['/ice /lobbies /lobbies/*'])
+  assert.deepEqual([...open.matchAll(/^\t\tmethod (.+)$/gm)].map((m) => m[1]), ['GET OPTIONS', 'POST OPTIONS'], 'and no DELETE, which is the operator\'s')
+  assert.match(open, /handle \{\n\t\trespond 404\n/)
+  const master = read('voxelwright-master.service')
+  assert.match(master, /--listen 127\.0\.0\.1:8790 --hosts-listen 127\.0\.0\.1:8791 /)
+  assert.match(read('voxelwright-play.service'), /--master http:\/\/127\.0\.0\.1:8791 /)
 })
 
-test('a stranger cannot register a server beside this one, and collect its password', () => {
-  const caddy = read('play.caddy')
-  assert.doesNotMatch(block(caddy, 'http://:8792'), /\/host\b/)
-  assert.doesNotMatch(block(caddy, '(voxelwright_play_routes)'), /8790|\/host\b/)
-  assert.match(block(caddy, 'http://:8792'), /bind 127\.0\.0\.1/)
-  const front = read('front.caddy')
-  assert.deepEqual([...front.matchAll(/reverse_proxy (\S+)/g)].map((m) => m[1]), ['127.0.0.1:8792'])
-  const local = block(caddy, 'http://127.0.0.1:8791')
-  assert.match(local, /bind 127\.0\.0\.1/)
-  assert.match(local, /\/host\b/)
-  assert.match(read('voxelwright-play.service'), /--master http:\/\/127\.0\.0\.1:8791 /)
-  assert.match(read('voxelwright-master.service'), /--listen 127\.0\.0\.1:8790 /)
+test('a join\'s address is only a join\'s', () => {
+  const said = /path_regexp (\S+)/.exec(read('front.caddy'))[1], re = new RegExp(said)
+  for (const yes of ['/lobbies/foggy-pelican-trolley/join', '/lobbies/04PV7Y1CRD0P/join']) assert.match(yes, re)
+  for (const no of ['/lobbies/x/join/y', '/lobbies//join', '/lobbies/../host', '/host', '/bans', `/lobbies/${'a'.repeat(49)}/join`]) assert.doesNotMatch(no, re)
 })
 
 test('the limits see each player, not the proxy in front', () => {
@@ -39,9 +32,78 @@ test('the limits see each player, not the proxy in front', () => {
 test('the server never starts without its password, nor names its private addresses', () => {
   const unit = read('voxelwright-play.service')
   for (const flag of ['--password-file', '--admin-password-file', '--ice-address', '--ice-ports']) assert.ok(unit.includes(`${flag} `), flag)
-  assert.match(read('install.sh'), /for f in password admin-password; do\n {2}\[\[ -s /)
+  assert.match(read('install.sh'), /for f in password admin-password; do \[\[ -s \$etc\/\$f \]\] \|\| \{ .*exit 2; \}; done/)
 })
 
-test('the city\'s files are served to the game server, whose fetch does not ask for Brotli over http', () => {
-  assert.doesNotMatch(block(read('play.caddy'), '(voxelwright_play_routes)'), /header Accept-Encoding/)
+test('nothing here may take the whole machine, which does other things too', () => {
+  for (const unit of ['master', 'play', 'update']) for (const limit of ['MemoryMax', 'CPUQuota', 'TasksMax']) assert.match(read(`voxelwright-${unit}.service`), new RegExp(`^${limit}=\\d`, 'm'), `${unit}: ${limit}`)
+})
+
+test('the updater can unpack what it gets', () => {
+  // Under it systemd answers openat2() with "not implemented", and the tar of Ubuntu 26.04 opens every file that way.
+  assert.doesNotMatch(read('voxelwright-update.service'), /^RestrictSUIDSGID=/m)
+})
+
+test('nothing that came over the net runs as root, or looks after itself', () => {
+  const run = Object.fromEntries(['master', 'play', 'update'].map((u) => [u, read(`voxelwright-${u}.service`)]))
+  assert.match(run.master, /^DynamicUser=true$/m)
+  assert.match(run.play, /^User=vwplay$/m)
+  assert.match(run.update, /^User=vwupdate$/m)
+  assert.ok(run.update.includes(`ReadWritePaths=${HERE.servers}\n`), 'the updater writes the folder of versions alone')
+  // Whoever could write what starts, watches or replaces a version could keep a bad one in place.
+  const ops = HERE.servers.replace(/servers$/, 'ops')
+  assert.ok(run.play.includes(`\nExecStart=${ops}/node ${ops}/run.mjs `))
+  assert.ok(run.update.includes(`\nExecStart=${ops}/node ${ops}/update.mjs\n`))
+  for (const unit of Object.values(run)) assert.match(unit, /^NoNewPrivileges=true$/m)
+  const install = read('install.sh')
+  assert.match(install, /install -d -m 0755 -o vwupdate -g vwupdate "\$servers"/)
+  assert.match(install, /install -d -m 0755 "\$opt" "\$opt\/master" "\$opt\/ops"/)
+  // Root following a name in a folder another user owns could be led anywhere.
+  for (const line of install.split('\n')) if (/(^|[\s;&])(mv|cp|ln|mkdir|tar|chown|chmod|rm)\s[^|]*\$(\{servers|servers)/.test(line) && !line.trim().startsWith('#')) assert.match(line, /\bas (rm|mv|mkdir|ln|tar)\b|else rm -f "\$\{servers:\?\}\/live"|readlink/, line)
+})
+
+test('the installer ends well only where all of it worked', () => {
+  const install = read('install.sh')
+  // `a && b` alone on a line goes on when `a` fails, whatever `set -e` says.
+  for (const line of install.split('\n')) if (/^\s*(as |install |mv |ln |cp |systemctl )[^#]* && /.test(line)) assert.fail(line)
+  assert.match(install, /if \[\[ \$list == 000 \]\]; then .*exit 1; fi/, 'a master nobody can reach is not installed')
+  assert.match(install, /if \[\[ \$code != 000 && \$code != 5\* \]\]; then echo "\$scheme \$host \$port \$code"/, 'a site beside it is held to what it answered before')
+  assert.match(install, /phrase=\$\(as "\$opt\/ops\/node"/, 'what others write is not read as root')
+  assert.ok(install.indexOf('systemctl start voxelwright-update.timer') < install.indexOf('\nfinished=1\n') && install.indexOf('\nfinished=1\n') < install.lastIndexOf('.old"'), 'the way back stays until the end')
+  assert.ok(install.indexOf('\nsystemctl stop voxelwright-update.timer voxelwright-update.service') < install.lastIndexOf('\nlive=$(readlink'), 'what is in place is read once the updater can no longer change it')
+  const refused = /grep -E "([^"]+)" \|\| true/.exec(install)[1].replace('${PLAY_PORTS/-/:}', '50000:50031').replace('$PLAY_PING_PORT', '50032'), against = (rule) => new RegExp(refused).test(rule)
+  for (const rule of ['ufw deny to 203.0.113.9 port 50000:50031 proto udp', 'ufw reject 50032/udp', 'ufw limit in on eth0 to any port 50032 proto udp']) assert.equal(against(rule), true, `${rule}: somebody else's to change`)
+  for (const rule of ["ufw allow to 203.0.113.9 port 50000:50031 proto udp comment 'voxelwright play'", 'ufw deny 150032/udp', 'ufw deny 22']) assert.equal(against(rule), false, rule)
+})
+
+test('the walls stand before anything strangers reach, and let through what is needed', () => {
+  for (const unit of ['master', 'play', 'update']) { assert.match(read(`voxelwright-${unit}.service`), /^Requires=voxelwright-walls\.service$/m, unit); assert.match(read(`voxelwright-${unit}.service`), /^After=.*voxelwright-walls\.service/m, unit) }
+  const walls = read('walls.nft')
+  assert.match(walls, /dport 8790 meta skuid != \{ root, __FRONT_USER__ \} reject/, 'only the public Caddy names callers to the master')
+  for (const port of [8791, 5747]) assert.match(walls, new RegExp(`dport ${port} meta skuid != \\{ root, vwplay, vwupdate \\} reject`), `${port}`)
+  for (const net of ['10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10']) assert.ok(walls.includes(net), net)
+  assert.match(read('voxelwright-master.service'), /^IPAddressDeny=any\nIPAddressAllow=localhost$/m)
+})
+
+test('every secret is root\'s alone, whenever it was made', () => {
+  assert.match(read('install.sh'), /for f in password admin-password phrase-key; do chown root:root "\$etc\/\$f"; chmod 0600 "\$etc\/\$f"; done/)
+})
+
+test('the units, the installer and the updater mean the same folders', () => {
+  const unit = read('voxelwright-play.service'), update = read('voxelwright-update.service'), install = read('install.sh')
+  assert.ok(unit.includes(`--release ${HERE.site}/current.json `), 'the world stands on the city of the site the updater follows')
+  assert.ok(HERE.running.startsWith(`/run/${/^RuntimeDirectory=(.+)$/m.exec(unit)[1]}/`))
+  assert.match(unit, /^RuntimeDirectoryPreserve=restart$/m)
+  assert.ok(HERE.state.startsWith(`/var/lib/${/^StateDirectory=(.+)$/m.exec(update)[1]}/`))
+  assert.ok(install.includes(` servers=${HERE.servers}\n`) && install.includes(` looked=${HERE.state}\n`))
+  assert.equal(HERE.live, `${HERE.servers}/live`)
+  assert.match(install, /as mv -T "\$servers\/live\.new" "\$servers\/live"/)
+})
+
+test('a deploy publishes its server where the updater looks for it', () => {
+  const flow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8'), packages = readFileSync(new URL('../../scripts/packages.mjs', import.meta.url), 'utf8')
+  const tag = HERE.offers.split('/').at(-1)
+  assert.ok(flow.includes(`gh release upload ${tag} server/*.json --clobber`))
+  assert.ok(flow.indexOf(`gh release upload ${tag} server/*.tar.gz`) < flow.indexOf(`gh release upload ${tag} server/*.json`), 'the archive before the file that names it')
+  assert.ok(packages.includes('join(OUT, `voxelwright-server-${version}-${p}.json`)'), 'each by its commit: the site can go back to an earlier one')
 })

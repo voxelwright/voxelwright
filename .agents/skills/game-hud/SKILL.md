@@ -190,7 +190,7 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
 ### Prompts and auto-hiding
 
 8. **Show a control only while it can do something.** Apple: "hide controls when an action isn't available or
-   relevant" (fetched). In Voxelwright the parachute cue shows while falling, the fly cue while standing and never
+   relevant" (fetched). In Voxelwright the parachute cue shows on a drop of a storey or more, the fly cue while standing and never
    flown, and the walk cue just after taking off. A cue goes once it has been used a few times. Riding (#11) is the
    plainest case: the keys of one on foot, the tool's key, the tools and the cues step aside (`html.riding`, set by
    `living.ts`), and by touch the thing's own keys (Down, Up, what it does once, Get off) stand where the

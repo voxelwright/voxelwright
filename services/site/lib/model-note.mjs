@@ -8,6 +8,9 @@ const MAKERS = [
   ["anthropic", /\banthropic\b/i],
 ];
 
+/** The ids of the makers with a look of their own; each is its maker's name in lower case. */
+export const MAKER_IDS = MAKERS.map(([id]) => id);
+
 /** The id a maker's look goes by, or "other" for one with no look of its own. */
 export function makerId(maker) {
   return MAKERS.find(([, name]) => name.test(String(maker ?? "")))?.[0] ?? "other";
@@ -25,7 +28,7 @@ const MARKS = {
 const escape = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** A line or two needs no fold and a smaller heading: only paragraphs, and few words in them. */
-const BRIEF = 320;
+export const BRIEF = 320;
 const isBrief = (body) => !/<(?!\/?(?:p|strong|em|code|a|br)\b)/.test(body) && body.replace(/<[^>]*>/g, "").trim().length <= BRIEF;
 
 /**
@@ -33,15 +36,16 @@ const isBrief = (body) => !/<(?!\/?(?:p|strong|em|code|a|br)\b)/.test(body) && b
  * without script; a brief one has a small heading and no fold.
  * @param {{ model: string, maker: string }} who
  * @param {string} body HTML
- * @param {{ attributes?: string }} [options] more attributes for the quote, already escaped
+ * @param {{ attributes?: string, bodyAttributes?: string, brief?: boolean }} [options] more attributes for the quote
+ *   and for its words, already escaped; and which heading, when the length is not to decide
  */
-export function modelNoteHtml({ model, maker }, body, { attributes = "" } = {}) {
-  const id = makerId(maker), brief = isBrief(body);
+export function modelNoteHtml({ model, maker }, body, { attributes = "", bodyAttributes = "", brief = isBrief(body) } = {}) {
+  const id = makerId(maker);
   const [open, close, by] = brief ? [`<div class="model-note-brief">`, "</div>", "div"] : ["<details open>", "</details>", "summary"];
   return (
     `<blockquote class="model-note" data-maker="${id}" aria-label="Note from ${escape(model)} (${escape(maker)})"${attributes && ` ${attributes}`}>` +
     `${open}<${by} class="model-note-by"><svg class="model-note-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="${MARKS[id]}"/></svg>` +
     `<span><strong>${escape(model)}</strong> <span class="model-note-maker">${escape(maker)} · Not the author’s words</span></span></${by}>\n` +
-    `${body}${close}</blockquote>`
+    `<div class="model-note-body"${bodyAttributes && ` ${bodyAttributes}`}>${body}</div>${close}</blockquote>`
   );
 }

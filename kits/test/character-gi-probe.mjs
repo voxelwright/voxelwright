@@ -300,6 +300,11 @@ const fakeView = {
 }
 
 async function runFirstVisibleCharacterFrame(renderer, giPass, seconds = 1) {
+  // Whatever they do they keep their own body: no umbrella, phone (#1059) or parachute (#2405) turns them to voxels.
+  renderer.beginFrame([0, 0, 0], seconds - 0.1, fakeView.tanHalf)
+  for (const doing of [{ umbrella: true }, { canopy: 1, aloft: true }, { reading: 0.9 }, { filming: 0.8 }]) {
+    assert.notEqual(renderer.claim({ ...makeVisiblePerson(), ...doing }, 30), 'figure', `${Object.keys(doing)[0]}: drawn as the voxel figure`)
+  }
   const enc = makeRecordingEncoder()
   renderer.beginFrame([0, 0, 0], seconds, fakeView.tanHalf)
   const placed = renderer.claim(makeVisiblePerson(), 30)
