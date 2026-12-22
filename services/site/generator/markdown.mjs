@@ -9,6 +9,7 @@ import { findLeaks } from "../lib/session/redact.mjs";
 import { sessionHtml, sessionFeedHtml, sessionMarkdown } from "../lib/session/render.mjs";
 import { sitePath } from "../lib/paths.mjs";
 import { modelNoteHtml } from "../lib/model-note.mjs";
+import { RAMBLE_END, RAMBLE_START, rambleHtml } from "../lib/ramble.mjs";
 
 const LANGS = ["ts", "tsx", "js", "jsx", "json", "bash", "shell", "html", "css", "md", "yaml", "toml", "rust", "python", "glsl", "wgsl", "diff", "sql"];
 // Code on a page is shown in the instrument's code window, which is dark by day and at night,
@@ -29,6 +30,7 @@ export const EMBEDS = {
   "engine-scene": { required: ["src"], equivalent: true, bodiless: true, files: ["src", "poster"] },
   "model-compare": { required: ["before", "after"], equivalent: true, bodiless: true, files: ["before", "after", "poster"] },
   "model-note": { required: ["model", "maker"], files: [] },
+  ramble: { required: [], files: [] },
   // A session's text equivalent is the session itself, so it needs no alt or poster.
   "ai-session": { required: ["src"], bodiless: true, files: ["src"] },
 };
@@ -244,6 +246,7 @@ function validateEmbed(meta, env) {
   if (meta.name === "model-note" && !meta.body) {
     errors.push(`${where} is empty; write the model's words between the tags.`);
   }
+  if (meta.name === "ramble" && !meta.body) errors.push(`${where} is empty; write the ramble between the tags.`);
   if (meta.name === "ai-session") loadSession(meta, ctx, errors, where);
 }
 
@@ -305,6 +308,10 @@ function renderEmbedHtml(meta, env) {
       : modelNoteHtml(a, body);
     return `<model-note model="${attr(a.model)}" maker="${attr(a.maker)}">${quote}</model-note>\n`;
   }
+  if (meta.name === "ramble") {
+    const body = md.render(meta.body, env);
+    return (env.absolute ? `<aside><p><em>${RAMBLE_START}</em></p>\n${body}<p><em>${RAMBLE_END}</em></p></aside>` : rambleHtml(body)) + "\n";
+  }
   const elementAttrs = Object.entries(a)
     .map(([k, v]) => `${k}="${attr(EMBEDS[meta.name].files.includes(k) ? url(v) : v)}"`)
     .join(" ");
@@ -324,8 +331,8 @@ function renderEmbedMarkdown(meta, ctx) {
   const a = meta.attrs;
   const url = (v) => resolveUrl(v, { ctx, absolute: true });
   if (meta.name === "ai-session") return meta.session ? sessionMarkdown(meta.session, { src: url(a.src), caption: a.caption }) : "";
-  if (meta.name === "model-note") {
-    const label = `**Note from ${a.model} (${a.maker}):**`;
+  if (meta.name === "model-note" || meta.name === "ramble") {
+    const label = meta.name === "ramble" ? "**Pasha’s ramble:**" : `**Note from ${a.model} (${a.maker}):**`;
     const body = rewriteMarkdownUrls(meta.body, ctx).split("\n");
     const startsWithText = body[0] && !/^([#>*+-]|\d+\.|```|~~~|\|)/.test(body[0]);
     const lines = startsWithText ? [`${label} ${body[0]}`, ...body.slice(1)] : [label, "", ...body];

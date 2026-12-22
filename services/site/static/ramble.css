@@ -1,0 +1,36 @@
+/* The author off track (lib/ramble.mjs): a dashed line leaves the text at the first label and comes back at the
+   last, like a detour on a map. Used by the post's page and by the drafts editor, so it takes its ink from either. */
+aside.ramble[class] {
+  --_quiet: var(--vx-ink-quiet, var(--muted));
+  position: relative;
+  box-sizing: border-box;
+  margin-block: 28px;
+  padding-inline-start: 30px;
+  color: color-mix(in srgb, currentColor 82%, transparent);
+  font-size: 0.96em;
+  overflow-wrap: anywhere;
+}
+aside.ramble[class]:has(> details[open])::before {
+  content: "";
+  position: absolute;
+  inset: 0.7rem auto 0.7rem 4px;
+  inline-size: 16px;
+  box-sizing: border-box;
+  border: 2px dashed var(--_quiet);
+  border-inline-end: 0;
+  border-start-start-radius: 12px;
+  border-end-start-radius: 12px;
+  opacity: 0.7;
+  pointer-events: none;
+}
+aside.ramble[class] :is(.ramble-start, .ramble-end) { margin: 0; color: var(--_quiet); font-size: 0.875rem; font-style: italic; font-weight: 600; line-height: 1.4rem; }
+aside.ramble[class] .ramble-start { display: flex; align-items: center; gap: 10px; inline-size: fit-content; border-radius: 6px; cursor: pointer; list-style: none; }
+aside.ramble[class] .ramble-start::-webkit-details-marker { display: none; }
+aside.ramble[class] .ramble-start:hover { color: inherit; }
+aside.ramble[class] .ramble-start:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+/* the fold's chevron: down while the words show, on its side when they are put away */
+aside.ramble[class] .ramble-start::after { content: ""; flex: none; box-sizing: border-box; inline-size: 7px; block-size: 7px; border: solid; border-width: 0 2px 2px 0; rotate: 45deg; translate: 0 -2px; }
+aside.ramble[class] > details:not([open]) > .ramble-start::after { rotate: -45deg; translate: -2px 0; }
+aside.ramble[class] .ramble-body { margin-block: 8px; }
+aside.ramble[class] .ramble-body > * { margin-block: 0; }
+aside.ramble[class] .ramble-body > * + * { margin-block-start: 0.85em; }

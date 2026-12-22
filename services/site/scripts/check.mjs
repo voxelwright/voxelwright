@@ -111,7 +111,7 @@ function checkOutput(label, out, { posts, site }) {
     // may mention a tag; only bare tags count as raw embeds.
     const prose = text.replace(/^((?:> ?)*)(```|~~~)[\s\S]*?^\1\2/gm, "").replace(/`[^`\n]*`/g, "");
     for (const m of prose.matchAll(/\]\(([^)\s]+)\)/g)) checkLink(from, m[1]);
-    if (/<(engine-scene|model-compare|model-note|ai-session)\b/.test(prose)) fail(label, `${from}: raw embed tag in Markdown output`);
+    if (/<(engine-scene|model-compare|model-note|ramble|ai-session)\b/.test(prose)) fail(label, `${from}: raw embed tag in Markdown output`);
   }
 
   // llms.txt lists every post.
