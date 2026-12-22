@@ -72,8 +72,8 @@ Within a few seconds it prints lines like these:
 ```text
 the ground is San Francisco, release 94869d520e5f (https://voxels.world/current.json, objects kept in /home/you/fern-hollow/world.releases once checked)
 a dedicated server on San Francisco release 94869d520e5f
-listed with the master as lobby h6wkz2xfky3e; its private code is 03570hdxpbevgdrhvws7
-lobby h6wkz2xfky3e, code 03570hdxpbevgdrhvws7: a page joins with ?lobbies=1&master=http%3A%2F%2F127.0.0.1%3A8790&lobby=h6wkz2xfky3e
+listed with the master as lobby h6wkz2xfky3e; its phrase is foggy-pelican-trolley and its private code is 03570hdxpbevgdrhvws7
+lobby h6wkz2xfky3e, code 03570hdxpbevgdrhvws7, phrase foggy-pelican-trolley: a page joins with ?lobbies=1&master=http%3A%2F%2F127.0.0.1%3A8790&lobby=h6wkz2xfky3e
 ```
 
 When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go. Press Ctrl-C to stop it. Everything done to the world is kept, so starting it again with the same `--world` brings the world back.
@@ -93,7 +93,9 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 **Who can reach it.** The world's own HTTP server listens on `127.0.0.1:5747` (`--port`), for this machine only. Players come in through WebRTC over UDP. `--ice-ports 50000-50020` pins the UDP ports it uses. Each player, and each join still being answered, holds one, so give a few more than `--most`. Players on other networks also need a master that hands out a STUN server (`--stun` on the master). In the one test across a home network's NAT, players then connected directly with no port forwarded; other kinds of network were not tested. There is no relay, so a player whose network gives each destination a different port (common on mobile carriers) may not get in.
 
-`--password-file` makes a password every player must give. `--private` keeps the server off the master's list, so people join it by its code.
+`--password-file` makes a password every player must give. Someone who has given it is let in again without it, from the same browser, until the password changes or an admin kicks them. `--private` keeps the server off the master's list, so people join it by its phrase or its code.
+
+**Its phrase.** The master gives the server three words that find it. They stay the same while the server keeps its `world.log.door.json` and the master keeps its `--phrase-key-file`.
 
 ### Every flag
 
@@ -104,9 +106,10 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--master <address>` | none | The master to be listed with. Without one, nobody can find the server. |
 | `--name`, `--about` | the kept ones, else `A Village server` and none | What the list shows. A name is cut to 48 characters, an about to 200. |
 | `--most <n>` | 8 | The most players at once, 1 to 64 |
-| `--private` | off | Not listed: joined by its code only |
+| `--private` | off | Not listed: joined by its phrase or code only |
 | `--password-file <file>` | none | A password every player must give |
 | `--admin-password-file <file>` | none | The password that makes someone an admin |
+| `--ping-port <n>` | none | A UDP port that answers pings, so the list can show how far the server is. The list then also shows the server's address. Open it like the `--ice-ports`. |
 | `--port <n>` | 5747 | The world's own HTTP server, on `127.0.0.1` |
 | `--ice-ports <a-b>` | any | The UDP ports WebRTC uses |
 | `--ice-address <ip>` | every address the machine has | The only addresses an answer names, with commas between them. Set it on a machine with a public address, so whoever asks to join is not told its private ones (a VPN's, a container bridge's). |

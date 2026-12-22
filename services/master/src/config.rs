@@ -44,6 +44,11 @@ pub struct Config {
     #[arg(long, default_value_t = 300)]
     pub stun_per_minute: u32,
 
+    /// File of at least 32 random bytes (or characters) that servers' phrases are made with.
+    /// Without it they are made with fresh ones, so every phrase changes when the master restarts.
+    #[arg(long, value_name = "PATH")]
+    pub phrase_key_file: Option<PathBuf>,
+
     /// File holding the operator's token; enables DELETE /lobbies/<id> and POST /bans.
     #[arg(long, value_name = "PATH")]
     pub admin_token_file: Option<PathBuf>,

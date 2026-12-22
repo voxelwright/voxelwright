@@ -22,6 +22,23 @@ async fn main() -> ExitCode {
             }
         },
     };
+    let phrase_key = match &cfg.phrase_key_file {
+        None => None,
+        Some(p) => match fs::read(p) {
+            Ok(k) if k.trim_ascii().len() >= 32 => Some(k.trim_ascii().to_vec()),
+            Ok(_) => {
+                eprintln!("the phrase key in {} is under 32 bytes", p.display());
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    if phrase_key.is_none() {
+        eprintln!("no --phrase-key-file: servers' phrases change when the master restarts");
+    }
     let listener = match tokio::net::TcpListener::bind(cfg.listen).await {
         Ok(l) => l,
         Err(e) => {
@@ -48,7 +65,7 @@ async fn main() -> ExitCode {
     if token.is_some() {
         eprintln!("operator routes on: DELETE /lobbies/<id>, POST /bans");
     }
-    let st = State::new(cfg, token);
+    let st = State::new(cfg, token, phrase_key.as_deref());
     if let Some(port) = st.cfg.stun_port {
         let ip = st.cfg.stun_ip.unwrap_or(st.cfg.listen.ip());
         match tokio::net::UdpSocket::bind((ip, port)).await {

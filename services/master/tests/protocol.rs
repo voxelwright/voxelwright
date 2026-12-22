@@ -43,7 +43,11 @@ async fn start(cfg: Config) -> M {
 async fn start_with(cfg: Config, token: Option<&str>) -> M {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    let st = State::new(cfg, token.map(String::from));
+    let st = State::new(
+        cfg,
+        token.map(String::from),
+        Some(b"a phrase key of the tests"),
+    );
     tokio::spawn(village_master::serve(l, st.clone()));
     M {
         base: format!("http://{addr}"),
@@ -920,11 +924,14 @@ fn fake_lobbies(st: &Shared, n: usize, name_len: usize, pin: &str) -> Vec<String
             most: 8,
             locked: false,
             since: 0,
+            phrase: None,
+            ping: None,
         };
         g.codes.insert(code.clone(), id.clone());
         let lobby = Lobby {
             rec,
             code,
+            key: None,
             listed: true,
             addr: "192.0.2.1".parse().unwrap(),
             tx,
@@ -1113,6 +1120,7 @@ async fn stun_cannot_fill_the_table_http_needs() {
             ..cfg()
         },
         None,
+        None,
     );
     for i in 0..100u8 {
         st.stun(std::net::IpAddr::from([198, 51, 100, i]));
@@ -1206,7 +1214,7 @@ fn proxy_configuration_trusts_only_matching_peers() {
     ]);
     assert!(cfg.trusts_proxy("192.0.2.7".parse().unwrap()));
     assert!(cfg.trusts_proxy("2001:db8::3".parse().unwrap()));
-    let st = State::new(cfg, None);
+    let st = State::new(cfg, None, None);
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("x-forwarded-for", "192.0.2.42".parse().unwrap());
     for (peer, want) in [
@@ -1229,6 +1237,7 @@ fn full_tables_preserve_open_connections_and_throttle_sweeps() {
             ..cfg()
         },
         None,
+        None,
     );
     let [a, b, c, d] = [1, 2, 3, 4].map(|last| std::net::IpAddr::from([192, 0, 2, last]));
     let _held = st.connection(a).unwrap();
@@ -1244,4 +1253,128 @@ fn full_tables_preserve_open_connections_and_throttle_sweeps() {
         !st.stun(d),
         "a new source must not repeat the sweep inside the cooldown"
     );
+}
+
+/// A hello with a key, and what the welcome said.
+async fn keyed(m: &M, key: &str, more: Value) -> (Ws, Value) {
+    let mut h = hello("Fern Hollow");
+    h["hello"]["key"] = json!(key);
+    for (k, v) in more.as_object().unwrap() {
+        h["hello"][k] = v.clone();
+    }
+    let mut ws = m.open().await;
+    say(&mut ws, h).await;
+    let w = next(&mut ws).await["welcome"].clone();
+    (ws, w)
+}
+
+#[tokio::test]
+async fn a_phrase_finds_its_server_and_outlives_the_master() {
+    let (key, other) = ("0a".repeat(32), "0b".repeat(32));
+    let m = start(cfg()).await;
+    let (mut ws, w) = keyed(&m, &key, json!({ "listed": false })).await;
+    let phrase = w["phrase"].as_str().unwrap().to_string();
+    assert_eq!(phrase.split('-').count(), 3);
+    let (_other, w2) = keyed(&m, &other, json!({})).await;
+    assert_ne!(w2["phrase"], phrase.as_str());
+    // Off the list, and found by its phrase however it was typed.
+    let (s, v) = m.get(&format!("/lobbies/{}", phrase.to_uppercase())).await;
+    assert_eq!((s.as_u16(), v["id"].clone()), (200, w["id"].clone()));
+    assert_eq!(v["phrase"], phrase.as_str());
+    assert!(v.get("key").is_none(), "a key is never shown");
+    let listed = m.get("/lobbies").await.1;
+    assert_eq!(listed["lobbies"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["lobbies"][0]["phrase"], w2["phrase"]);
+    let base = m.base.clone();
+    let path = format!("{base}/lobbies/{phrase}/join");
+    let asked = tokio::spawn(async move {
+        let r = reqwest::Client::new()
+            .post(path)
+            .json(&json!({ "sdp": SDP }));
+        r.send().await.unwrap().status().as_u16()
+    });
+    let n = next(&mut ws).await["offer"]["n"].clone();
+    say(&mut ws, json!({ "answer": { "n": n, "sdp": SDP } })).await;
+    assert_eq!(asked.await.unwrap(), 200);
+    assert_eq!(m.get("/lobbies/able-badger-comet").await.0, 404);
+    // Another master with the same secret, as after a restart, says the same.
+    let again = start(cfg()).await;
+    assert_eq!(
+        keyed(&again, &key, json!({})).await.1["phrase"],
+        phrase.as_str()
+    );
+    // A server that sends no key has no phrase, and the reply says nothing of one.
+    let (_ws, id, _) = m.host(hello("Old Server")).await;
+    assert!(
+        m.get(&format!("/lobbies/{id}"))
+            .await
+            .1
+            .get("phrase")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_says_hello_again_takes_its_own_place() {
+    let m = start(cfg()).await;
+    let key = "0c".repeat(32);
+    let (mut old, was) = keyed(&m, &key, json!({})).await;
+    let (_new, now) = keyed(&m, &key, json!({})).await;
+    assert_eq!(was["phrase"], now["phrase"]);
+    assert_ne!(was["id"], now["id"]);
+    assert_eq!(closed(&mut old).await.0, 4409);
+    let v = m.get("/lobbies").await.1;
+    assert_eq!(v["lobbies"].as_array().unwrap().len(), 1);
+    assert_eq!(v["lobbies"][0]["id"], now["id"]);
+    // The old socket's end takes nothing of the new one's with it.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let phrase = now["phrase"].as_str().unwrap();
+    assert_eq!(m.get(&format!("/lobbies/{phrase}")).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_key_or_a_ping_that_is_not_one_closes_the_socket() {
+    let m = start(cfg()).await;
+    let (_ws, w) = keyed(&m, &"0d".repeat(32), json!({ "ping": { "port": 50_000 } })).await;
+    let at = format!("/lobbies/{}", w["phrase"].as_str().unwrap());
+    assert_eq!(m.get(&at).await.1["ping"], "127.0.0.1:50000");
+    for bad in [
+        json!({ "key": "short" }),
+        json!({ "key": 7 }),
+        json!({ "ping": { "port": 53 } }),
+        json!({ "ping": { "port": 50_000, "ip": "10.0.0.8" } }),
+        json!({ "ping": { "port": 50_000, "ip": "not an address" } }),
+        json!({ "ping": "203.0.113.4:50000" }),
+    ] {
+        let mut h = hello("Bad");
+        for (k, v) in bad.as_object().unwrap() {
+            h["hello"][k] = v.clone();
+        }
+        let mut ws = m.open().await;
+        say(&mut ws, h).await;
+        assert_eq!(closed(&mut ws).await.0, 4400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_elsewhere_cannot_aim_pings_at_someone_else() {
+    let m = start(Config {
+        behind_proxy: Some("x-real-ip".into()),
+        ..cfg()
+    })
+    .await;
+    for (from, ip, want) in [
+        ("9.9.9.9", "9.9.9.9", 0),
+        ("9.9.9.9", "8.8.8.8", 4400),
+        ("127.0.0.1", "8.8.8.8", 0),
+    ] {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut r = m.ws.as_str().into_client_request().unwrap();
+        r.headers_mut().insert("x-real-ip", from.parse().unwrap());
+        let mut ws = connect_async(r).await.unwrap().0;
+        let mut h = hello("Aimed");
+        h["hello"]["ping"] = json!({ "port": 50_000, "ip": ip });
+        say(&mut ws, h).await;
+        assert_eq!(closed(&mut ws).await.0, want, "{from} says {ip}");
+    }
 }

@@ -56,6 +56,8 @@ const HELLO_GRACE = 500
 const MASTER_RATE = 40
 /** The most a request's body may be: 8 MB, and 16 MB for a look's cells (POST /world/fine). */
 const BODY_MOST = 8 << 20, FINE_MOST = 16 << 20
+/** How many people who gave the password are kept: past it, whoever gave it longest ago gives it again. */
+const KNOWN_MOST = 500
 const CTL_MOST = 4096, INFLIGHT_MOST = 8, STREAMS_MOST = 1
 const RULE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
@@ -244,15 +246,15 @@ const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu,
 
 /**
  * Opens the door. `o`: {world (the world's server, http://127.0.0.1:port), master (address, or null), name, about,
- * most, listed, pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
- * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code}>, close()}.
+ * most, listed, ping ({port, ip?}, where pings are answered: ping.mjs), pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
+ * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code, phrase?}>, close()}.
  * A file of settings that is there and cannot be read stops it: written again, its bans and key would be lost.
  */
 export function door(o) {
   const log = console.log
   const limits = { ...LIMITS, ...o.limits }
   // ── What is kept beside the world's file ──
-  const fresh = { secret: randomBytes(32).toString('hex'), bans: [], password: null, most: 8, build: 'everyone', name: '', about: '' }
+  const fresh = { secret: randomBytes(32).toString('hex'), bans: [], password: null, known: [], most: 8, build: 'everyone', name: '', about: '' }
   let kept = fresh
   if (existsSync(o.keep)) {
     try { kept = { ...fresh, ...JSON.parse(readFileSync(o.keep, 'utf8')) } } catch (e) { throw new Error(`the door's settings in ${o.keep} cannot be read (${e.message}): mend or move that file; it holds the bans and the key every player's id is made with`) }
@@ -267,7 +269,15 @@ export function door(o) {
   if (o.name) kept.name = text(o.name, 48)
   if (o.about !== undefined && o.about !== null) kept.about = text(o.about, 200)
   if (o.most) kept.most = Math.max(1, Math.min(64, Math.floor(o.most)))
-  const ready = (async () => { if (o.password) kept.password = await seal(o.password); save() })()
+  const ready = (async () => {
+    // The same password as last time keeps who has given it; another one is asked of everyone.
+    if (o.password && !(await same(o.password, kept.password))) { kept.password = await seal(o.password); kept.known = [] }
+    save()
+  })()
+  /** Who has given the password that holds now, by who they are (their page proves its key on every join): let in again without it. */
+  const knows = (you) => kept.known.includes(you)
+  const forget = (you) => { kept.known = kept.known.filter((k) => k !== you) }
+  const remember = (you) => { if (kept.known.at(-1) === you) return; forget(you); kept.known = [...kept.known, you].slice(-KNOWN_MOST); save() }
   const adminSealed = o.admin ? seal(o.admin) : null
   const failing = passwordTries()
   setInterval(() => failing.sweep(), 60_000).unref()
@@ -391,7 +401,10 @@ export function door(o) {
   let master = null, stopped = false
   const { promise: lobby, resolve: tellLobby } = Promise.withResolvers()
   let iceServers = []
-  const hello = () => ({ proto: PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false })
+  const hello = () => ({ proto: PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
+    // This server to that master and to no other: its phrase is made from it, and a master could use one it was told at another.
+    key: keyed('master', new URL(o.master).origin) })
+  let phrase = null
   /**
    * What goes to the master, paced to MASTER_RATE in any second; dropped with the socket it was for. An answer that
    * is never sent takes its join with it (`join`): nobody will ever connect to it, and it would hold a place that
@@ -426,14 +439,16 @@ export function door(o) {
     ws.onmessage = (e) => {
       let m
       try { m = JSON.parse(String(e.data)) } catch { return }
-      if (m.welcome && typeof m.welcome.id === 'string') { wait = 1000; tellLobby({ id: m.welcome.id, code: m.welcome.code }); log(`listed with the master as lobby ${m.welcome.id}${o.listed === false ? ' (not listed: joined by its code only)' : ''}; its private code is ${m.welcome.code}`) }
+      if (m.welcome && typeof m.welcome.id === 'string') { wait = 1000; phrase = typeof m.welcome.phrase === 'string' ? m.welcome.phrase : null; tellLobby({ id: m.welcome.id, code: m.welcome.code, phrase }); log(`listed with the master as lobby ${m.welcome.id}${o.listed === false ? ' (not listed: joined by its phrase or code only)' : ''}; ${phrase ? `its phrase is ${phrase} and ` : ''}its private code is ${m.welcome.code}`) }
       else if (m.offer && Number.isInteger(m.offer.n)) void answer(m.offer.n, m.offer.sdp).then(([r, c]) => { if (master === ws) toMaster(r, c && (() => { c.sent = Date.now() }), c); else if (c) close(c) })
     }
     ws.onclose = (e) => {
       clearInterval(beat)
-      if (master === ws) { master = null; unsent() }
+      const was = master === ws
+      if (was) { master = null; unsent() }
       if (stopped) return
       if (e.code === 4403) return log(`the master took this lobby off or refused it (${String(e.reason).slice(0, 120)}): nobody can find it now`)
+      if (e.code === 4409 && was) return log('another server said hello to the master with this one\'s key (a copy of this world\'s files?): it has the phrase now, and nobody can find this one')
       log(`the master's socket closed (${e.code}${e.reason ? `: ${String(e.reason).slice(0, 120)}` : ''}): trying again in ${Math.round(wait / 1000)} s`)
       setTimeout(() => hold(Math.min(60_000, wait * 2)), wait).unref()
     }
@@ -573,12 +588,14 @@ export function door(o) {
     const banned = () => kept.bans.some((b) => b.you === you || (b.place && b.place === place))
     if (banned()) return refuse(c, 'you are banned from this server')
     if (!welcomed().some((w) => w.you === you) && welcomed().length >= kept.most) return refuse(c, 'the server is full')
-    if (kept.password) {
+    if (kept.password && !knows(you)) {
       if (typeof h.password !== 'string') return refuse(c, 'this server asks for a password')
-      const keys = [`c:${c.n}`, ...(place ? [`a:${place}`] : [])], wait = failing.reserve(keys)
+      const keys = [`c:${c.n}`, ...(place ? [`a:${place}`] : [])], wait = failing.reserve(keys), held = kept.password
       if (wait) return refuse(c, `too many wrong passwords: wait ${Math.ceil(wait / 1000)} s`)
-      if (!(await same(h.password, kept.password))) return refuse(c, 'wrong password')
+      if (!(await same(h.password, held))) return refuse(c, 'wrong password')
       failing.passed(keys)
+      // (An admin may have changed it while this one was checked: only who gave the one that holds is kept.)
+      if (kept.password === held) remember(you)
     }
     if (c.closed || c.refused) return
     // Asked again with nothing awaited from here to `c.you = you`: two hellos at once cannot both pass.
@@ -597,7 +614,7 @@ export function door(o) {
     // together stand apart. Only the door sees every join.
     for (c.spot = 0; welcomed().some((w) => w !== c && w !== again && w.spot === c.spot); c.spot++);
     clearTimeout(c.joinBy)
-    tell(c, { welcome: { you, name, spot: c.spot, server: { name: kept.name, about: kept.about, most: kept.most, build: kept.build, admins: !!adminSealed } } })
+    tell(c, { welcome: { you, name, spot: c.spot, server: { name: kept.name, about: kept.about, most: kept.most, build: kept.build, admins: !!adminSealed, ...(phrase ? { phrase } : {}) } } })
     log(`${name} (${you}) joined`)
     now()
     serve()
@@ -626,10 +643,11 @@ export function door(o) {
     const target = typeof l.you === 'string' ? welcomed().find((w) => w.you === l.you) : null
     switch (l.op) {
       case 'who': return { ok: true, people: welcomed().map((w) => ({ you: w.you, name: w.name, admin: w.admin, since: w.since, address: !!w.address })) }
-      case 'kick': if (!target) return { why: 'nobody of that id is here' }; close(target, 'an admin kicked you'); return { ok: true }
+      case 'kick': if (!target) return { why: 'nobody of that id is here' }; forget(target.you); save(); close(target, 'an admin kicked you'); return { ok: true }
       case 'ban': {
         if (typeof l.you !== 'string' || !/^v[0-9a-f]{9}$/.test(l.you)) return { why: 'a ban is of someone\'s id (who)' }
         if (l.address && !target?.address) return { why: 'their address is known only while they are here' }
+        forget(l.you)
         kept.bans = kept.bans.filter((b) => b.you !== l.you)
         kept.bans.push({ you: l.you, name: target?.name ?? '', at: new Date().toISOString(), ...(l.address ? { place: placeOf(target.address) } : {}) })
         save()
@@ -641,6 +659,7 @@ export function door(o) {
       case 'password': {
         if (l.password !== null && (typeof l.password !== 'string' || !l.password || l.password.length > 256)) return { why: 'a password is text, or null for none' }
         kept.password = l.password === null ? null : await seal(l.password)
+        kept.known = []
         save(); now({ locked: !!kept.password })
         return { ok: true, locked: !!kept.password }
       }

@@ -29,6 +29,7 @@ flowchart LR
 | --- | --- |
 | [engine/server.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/server.mjs) | Starts the world server and the door in one process. Stop it and both stop. |
 | [engine/door.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/door.mjs) | Answers each page's offer, checks who it is, and passes a fixed list of requests to the world. Nothing else from outside reaches the world. |
+| [engine/ping.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.mjs) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
 | [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
 | [engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
 | [master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
@@ -111,9 +112,11 @@ The door groups addresses for saved bans and limits: IPv4 as it is, IPv4-mapped 
 
 ### The hello
 
-In order: the protocol is 1; the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
+In order: the protocol is 1; the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
 
 Each try at a password (the server's or the admin's) is counted before it is checked, for that connection and that address. The next try waits 2 s, doubling to 30 s. A wrong admin password is answered a second late. Passwords are kept as scrypt hashes, compared in constant time, never logged and never sent to the master.
+
+Who has given the password is kept by their `you` (the last 500 people), so a friend who comes back from the same browser is not asked again. Their page proves its key on every join. A changed password forgets everyone, and a kick or a ban forgets that person.
 
 ### What passes
 
@@ -180,14 +183,15 @@ The page treats everything from the host as data. A reply's type is read as JSON
 
 ## Lobbies
 
-A lobby is one dedicated server as the master lists it. The master gives each one two keys:
+A lobby is one dedicated server as the master lists it. The master gives each one three keys:
 
 | Key | Length | Finds |
 | --- | --- | --- |
 | `id` | 12 characters, public | A listed lobby only |
+| `phrase` | Three words, to share | Its own lobby, listed or not. The same after a restart ([the master](/master)). |
 | `code` | 20 characters, private | Its own lobby, listed or not |
 
-Both are Crockford base32 from the operating system's randomness, read case-insensitively. `--private` keeps a server off the list, so it is joined by its code alone. The server prints both when the master welcomes it.
+The id and the code are Crockford base32 from the operating system's randomness, read case-insensitively, and new each time a server says hello. `--private` keeps a server off the list, so it is joined by its phrase or its code alone. The server prints both when the master welcomes it.
 
 A visitor finds servers in the realm's settings under **Servers…**, where the realm's rule allows lobbies. `lobbies` in a realm's rules ([engine/page/local.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/local.ts)) is off, `"preview"` (only with `?lobbies=1&master=<address>`), or `{master}` (that master and no other). San Francisco's is `"preview"` ([engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json)).
 
@@ -234,4 +238,4 @@ Run every check of playing in someone else's server from `engine/`:
 cd engine && npm run lobby
 ```
 
-It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/door-silent.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 50 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 60 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).

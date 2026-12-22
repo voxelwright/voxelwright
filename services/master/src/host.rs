@@ -2,10 +2,10 @@
 //!
 //! Close codes the master uses (the reason says more, as text):
 //! 4400 a message the master cannot take, 4403 taken off or refused,
-//! 4408 no hello in time, or silent too long.
+//! 4408 no hello in time, or silent too long, 4409 its key said hello on another socket.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -17,10 +17,10 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::api::{ApiError, caller};
+use crate::api::{ApiError, caller_ip};
 use crate::config::secs;
 use crate::state::{Kind, Lobby, Record, Reply, Shared, SlotGuard, ToHost, unix_now};
-use crate::text;
+use crate::{phrase, text};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +43,15 @@ struct Hello {
     locked: bool,
     #[serde(default = "yes")]
     listed: bool,
+    /// The server's own secret for this master, which its phrase is made from.
+    key: Option<String>,
+    ping: Option<Ping>,
+}
+
+#[derive(Deserialize)]
+struct Ping {
+    port: u16,
+    ip: Option<IpAddr>,
 }
 
 fn yes() -> bool {
@@ -66,7 +75,8 @@ pub async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let addr = caller(&st, &headers, peer)?;
+    let ip = caller_ip(&st, &headers, peer)?;
+    let addr = text::addr_key(ip);
     st.charge(addr, Kind::Registration)?;
     let slot = st.slot(addr)?;
     let frame = 2 * st.cfg.max_sdp + 4096;
@@ -78,7 +88,7 @@ pub async fn upgrade(
         .read_buffer_size(4096)
         .write_buffer_size(0)
         .max_write_buffer_size(2 * frame)
-        .on_upgrade(move |sock| run(st, sock, slot))
+        .on_upgrade(move |sock| run(st, sock, slot, ip))
         .into_response())
 }
 
@@ -117,7 +127,7 @@ async fn bye(st: &Shared, sock: &mut WebSocket, code: u16, why: &str) {
     let _ = send(st, sock, close(code, why)).await;
 }
 
-async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard) {
+async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     // The hello, within its time.
     let hello_by = Instant::now() + secs(st.cfg.hello_wait);
     let mut frames = 0;
@@ -149,9 +159,14 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard) {
         if hello.most == 0 || hello.most > cfg.max_most {
             return Err(format!("most is not 1 to {}", cfg.max_most));
         }
-        Ok::<_, String>((name, about, pin))
+        let key = hello.key.as_deref().map(phrase::key).transpose()?;
+        let ping = hello
+            .ping
+            .map(|p| text::ping(ip, p.port, p.ip))
+            .transpose()?;
+        Ok::<_, String>((name, about, pin, key, ping))
     })();
-    let (name, about, pin) = match checked {
+    let (name, about, pin, key, ping) = match checked {
         Ok(v) => v,
         Err(why) => return bye(&st, &mut sock, 4400, &why).await,
     };
@@ -162,6 +177,7 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard) {
         if g.banned(slot.addr, std::time::Instant::now()) {
             None
         } else {
+            let phrase = key.and_then(|k| g.claim(&st.phrases, &k));
             let (id, code) = g.fresh();
             let rec = Record {
                 id: id.clone(),
@@ -172,14 +188,20 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard) {
                 most: hello.most,
                 locked: hello.locked,
                 since: unix_now(),
+                phrase: phrase.clone(),
+                ping,
             };
             g.listed += usize::from(hello.listed);
             g.codes.insert(code.clone(), id.clone());
+            if let Some(p) = &phrase {
+                g.phrases.insert(p.clone(), id.clone());
+            }
             g.lobbies.insert(
                 id.clone(),
                 Lobby {
                     rec,
                     code: code.clone(),
+                    key,
                     listed: hello.listed,
                     addr: slot.addr,
                     tx,
@@ -187,14 +209,18 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard) {
                     next_n: 1,
                 },
             );
-            Some((id, code))
+            Some((id, code, phrase))
         }
     };
-    let Some((id, code)) = made else {
+    let Some((id, code, phrase)) = made else {
         return bye(&st, &mut sock, 4403, "refused").await;
     };
     eprintln!("lobby {id} up (listed: {})", hello.listed);
-    let welcome = json!({ "welcome": { "id": id, "code": code } }).to_string();
+    let mut welcome = json!({ "welcome": { "id": id, "code": code } });
+    if let Some(p) = phrase {
+        welcome["welcome"]["phrase"] = p.into();
+    }
+    let welcome = welcome.to_string();
     let why = if send(&st, &mut sock, Message::Text(welcome.into())).await {
         serve(&st, &mut sock, &id, &mut rx).await
     } else {
@@ -247,6 +273,10 @@ async fn serve(
                 Some(ToHost::Offer { n, sdp }) => {
                     let m = json!({ "offer": { "n": n, "sdp": sdp } }).to_string();
                     if !send(st, sock, Message::Text(m.into())).await { return "write timed out" }
+                }
+                Some(ToHost::Replaced) => {
+                    bye(st, sock, 4409, "this server's key said hello again").await;
+                    return "replaced";
                 }
                 // The lobby was taken off: its sender is gone with it.
                 None => { bye(st, sock, 4403, "taken off by the operator").await; return "taken off" }

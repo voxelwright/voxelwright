@@ -4,7 +4,7 @@
 //
 //   node server.mjs --world file --release <folder or address> --master <address> --name "..." --about "..."
 //                   --most 8 [--private] [--password-file f] [--admin-password-file f] [--port 5747] [--ice-ports a-b]
-//                   [--ice-address <ip>[,<ip>]]
+//                   [--ice-address <ip>[,<ip>]] [--ping-port <n>]
 //                   [--asks 30] [--up-mb 24] [--columns 65536] [--backlog-mb 32]
 //                   [--things-minute 6] [--changes-minute 30] [--things 40] [--cells 4000000] [--reach 1200]
 //                   [--waiting-per-address 2]
@@ -12,7 +12,8 @@
 //
 // --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
 // world on their own release. Without it the world is the generated town (pin "town"). --private keeps the lobby off
-// the master's list: it is joined by its code. What one person who is not an admin may make: things a minute, changes
+// the master's list: it is joined by its phrase or its code. --ping-port answers pings there (ping.mjs), and the list then
+// shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes
 // to things a minute, things standing and their cells all told, and how far from where their page says they are (cells
 // of 10 cm); admins are held to none of it. Passwords are read from their files, never from the command line.
 // --most, and the last five, go to serve.mjs as they are (a value that starts with "-" is given with "=").
@@ -23,12 +24,13 @@ import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { parseArgs } from 'node:util'
 import { door } from './door.mjs'
+import { answerPings } from './ping.mjs'
 
 const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {
   world: string, port: { type: 'string', default: '5747' }, release: string, 'release-cache': string, arrive: string, reports: string,
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
-  'ice-ports': string, 'ice-address': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
+  'ice-ports': string, 'ice-address': string, 'ping-port': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
   'things-minute': string, 'changes-minute': string, things: string, cells: string, reach: string, 'waiting-per-address': string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
@@ -40,6 +42,10 @@ const ports = a['ice-ports']?.split('-').map(Number)
 const addresses = a['ice-address']?.split(',').map((v) => v.trim()) ?? null
 if (addresses && !addresses.every((v) => isIP(v))) { console.error('--ice-address is an IP address of this machine, or several with commas between them'); process.exit(1) }
 if (a['waiting-per-address'] !== undefined && !(Number.isInteger(Number(a['waiting-per-address'])) && Number(a['waiting-per-address']) >= 1)) { console.error('--waiting-per-address is a whole number, 1 or more'); process.exit(1) }
+
+const pingPort = a['ping-port'] === undefined ? null : Number(a['ping-port'])
+if (pingPort !== null && !(Number.isInteger(pingPort) && pingPort >= 1024 && pingPort <= 65535)) { console.error('--ping-port is a UDP port, 1024 to 65535'); process.exit(1) }
+if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch (e) { console.error(`cannot answer pings on UDP port ${pingPort}: ${e.message}`); process.exit(1) }
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
 // there is to stop.
@@ -62,6 +68,7 @@ try {
   name: a.name, about: a.about, most: Number(a.most) || 0, listed: !a.private,
   ports: ports?.length === 2 && ports.every(Number.isInteger) ? ports : null,
   addresses,
+  ping: pingPort === null ? null : { port: pingPort, ...(addresses ? { ip: addresses[0] } : {}) },
   limits: {
     ...(a.asks ? { asks: Number(a.asks) } : {}),
     ...(a['up-mb'] ? { upMinute: Number(a['up-mb']) << 20 } : {}),
@@ -73,7 +80,7 @@ try {
 } catch (e) { console.error(e.message); process.exit(1) }
 console.log(`a dedicated server on ${pin === 'town' ? 'the generated town' : `San Francisco release ${pin.slice(0, 12)}`}`)
 if (!master) console.log('no --master: nobody can find this server. A page joins a lobby the master lists; give the address of one (node server.mjs ... --master https://<a master>).')
-else void opened.lobby.then(({ id, code }) => console.log(`lobby ${id}, code ${code}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
+else void opened.lobby.then(({ id, code, phrase }) => console.log(`lobby ${id}, code ${code}${phrase ? `, phrase ${phrase}` : ''}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
 const stop = () => { opened.close(); setTimeout(() => process.exit(0), 500) }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)

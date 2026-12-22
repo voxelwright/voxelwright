@@ -7,7 +7,7 @@ The master server ([master/](https://github.com/voxelwright/voxelwright/tree/mai
 
 | It holds | For |
 | --- | --- |
-| Each lobby's record, id, private code and the address that opened it | The list, joins and bans |
+| Each lobby's record, id, private code, key and the address that opened it | The list, joins, phrases and bans |
 | Joins waiting for an answer | At most 10 s each |
 | Counts by address, per minute | Rate limits |
 | Bans | Until they run out |
@@ -22,9 +22,9 @@ A dedicated server opens a WebSocket at `GET /host` ([master/src/host.rs](https:
 
 | Direction | Message | Rules |
 | --- | --- | --- |
-| server to master | `{"hello": {"proto": 1, "name", "about"?, "pin", "most", "locked"?, "listed"?}}` | First, within 10 s. `about` defaults to `""`, `locked` to false, `listed` to true. `pin` is the world's release digest or `town`: letters, digits and `. _ : -`, at most 128. `name` 1 to 48 characters, `about` at most 200, `most` 1 to 1000. |
-| master to server | `{"welcome": {"id", "code"}}` | `id` is 12 characters and public. `code` is 20 characters and private. |
-| server to master | `{"now": {"players"?, ...any hello field}}` | Updates the record. Every field is checked before any is changed. |
+| server to master | `{"hello": {"proto": 1, "name", "about"?, "pin", "most", "locked"?, "listed"?, "key"?, "ping"?}}` | First, within 10 s. `about` defaults to `""`, `locked` to false, `listed` to true. `pin` is the world's release digest or `town`: letters, digits and `. _ : -`, at most 128. `name` 1 to 48 characters, `about` at most 200, `most` 1 to 1000. `key` and `ping` are below. |
+| master to server | `{"welcome": {"id", "code", "phrase"?}}` | `id` is 12 characters and public. `code` is 20 characters and private. `phrase` is there when the hello had a `key`. |
+| server to master | `{"now": {"players"?, ...any hello field but key and ping}}` | Updates the record. Every field is checked before any is changed. |
 | master to server | `{"offer": {"n", "sdp"}}` | `n` counts this lobby's joins, from 1. |
 | server to master | `{"answer": {"n", "sdp"}}` or `{"refuse": {"n", "why"}}` | Within 10 s. An `n` with no join waiting is ignored. An answer that is not an SDP reaches the page as a refusal. |
 
@@ -37,6 +37,11 @@ The master closes a server's socket with a code and a short reason:
 | 4400 | A message it can't take: not JSON text, not protocol 1, a field out of bounds, anything before the hello, a second hello, or too many messages |
 | 4403 | Taken off by the operator, or the address is banned |
 | 4408 | No hello in time, or silent too long |
+| 4409 | Another socket said hello with the same `key`, and has the lobby's place now |
+
+**Phrases.** A server may send a `key` of its own: 64 hex characters it keeps secret and always sends to this master. The master answers with a phrase of three words, such as `foggy-pelican-trolley`, that finds the lobby like a code does, listed or not. The same key has the same phrase every time, so a link with a phrase in it stays good through restarts of either end. The phrase is an HMAC-SHA-256 of the key under the secret in `--phrase-key-file` ([master/src/phrase.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/phrase.rs)). The master therefore stores no names, and nobody can work out at home which key would give them someone else's phrase. Without the flag the secret is made at start, and phrases change when the master restarts. When a server says hello again before its old socket is found dead, the new socket takes the lobby's place.
+
+**Pings.** `ping` is `{"port", "ip"?}`: a UDP port, 1024 or over, where the server answers STUN Binding requests. It is in the lobby's record as `"ping": "<ip>:<port>"`, so a page can time a round trip and show how far the server is. Pages send datagrams there, so it has to be the server's own address: `ip` must be the address the server calls from, which is also what is used without it. Only a server on the master's own machine (its caller address is loopback) may name another, and only a public one. The record then shows the server's address to anyone who reads the list, so sending `ping` is the host's choice.
 
 The hello must arrive within the first 16 messages, including Ping and Pong. Ordinary HTTP responses close the connection. Before the upgrade, `GET /host` can answer **429** (over the sockets opened a minute, or the lobbies an address or IPv6 /48 may hold), **403** (the address is banned), **503** (the master is full) or **400** (behind a proxy, no caller address).
 
@@ -47,9 +52,9 @@ The hello must arrive within the first 16 messages, including Ping and Pong. Ord
 | Request | Answer |
 | --- | --- |
 | `GET /` | `{"name": "village-master", "version", "proto": 1, "about", "lobbies"}`, where `lobbies` counts the listed ones |
-| `GET /lobbies` | `{"lobbies": [{"id", "name", "about", "pin", "players", "most", "locked", "since"}], "next"}`: one page of listed lobbies in id order. `since` is Unix seconds. `next` is null on the last page, otherwise pass it as `?after=`. `?limit=` asks for 1 to 200 rows, `?pin=` only one release's lobbies. |
-| `GET /lobbies/<id or code>` | That lobby's record, or 404. An id finds a listed lobby only. A code finds its own lobby, listed or not. Both are read case-insensitively. |
-| `POST /lobbies/<id or code>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
+| `GET /lobbies` | `{"lobbies": [{"id", "name", "about", "pin", "players", "most", "locked", "since", "phrase"?, "ping"?}], "next"}`: one page of listed lobbies in id order. `since` is Unix seconds. `next` is null on the last page, otherwise pass it as `?after=`. `?limit=` asks for 1 to 200 rows, `?pin=` only one release's lobbies. |
+| `GET /lobbies/<id, code or phrase>` | That lobby's record, or 404. An id finds a listed lobby only. A code or a phrase finds its own lobby, listed or not. All are read case-insensitively. |
+| `POST /lobbies/<id, code or phrase>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
 | `GET /ice` | `{"iceServers": [{"urls": [...]}]}` for `RTCPeerConnection` on both ends, or an empty list when no `--stun` was given |
 
 An unlisted lobby's id answers exactly as an id nobody holds, on every route a page can call. The master reads a join's body as JSON whatever its `Content-Type`, so a page can send `text/plain` and skip the CORS preflight. CORS is open to any origin, without credentials, and exposes `Retry-After`.
@@ -62,7 +67,7 @@ With `--admin-token-file` (a file holding a token of at least 16 characters), a 
 
 | Request | Does |
 | --- | --- |
-| `DELETE /lobbies/<id or code>` | Takes the lobby off: 204, and its server's socket closes with 4403 |
+| `DELETE /lobbies/<id, code or phrase>` | Takes the lobby off: 204, and its server's socket closes with 4403 |
 | `POST /bans` with `{"lobby": "<id or code>", "minutes": 60}` | Bans the address behind that lobby without showing it, and takes off its lobbies. Answers `{"until", "lobbies_taken_off"}`. |
 | `POST /bans` with `{"addr": "<ip>", "minutes": 60}` | Bans an address. `"minutes": 0` lifts the ban and answers `{"until": null}`. A ban lasts at most a year. |
 
@@ -94,6 +99,8 @@ Minutes are fixed windows. A client has 10 s to send a request's headers, a requ
 
 **Guessing a code.** A code is 20 characters of a 32-letter alphabet (100 bits) from the operating system's randomness. One address gets at most 150 guesses a minute (lookups and joins together). With 5,000 lobbies live, one guess hits with odds of 5,000 in 2^100, about 3.9 × 10^-27. Ids (60 bits) find only listed lobbies, so guessing them gains nothing.
 
+A phrase is short because people say it aloud: 24 bits, one of 16.7 million. At 120 lookups a minute, one address needs 97 days to try them all. What a guess finds is a server's name and its password prompt, so a private server that must stay unknown to a patient stranger wants a password too.
+
 Forwarded addresses are accepted only from a trusted TCP peer. With `--behind-proxy`, the default trusted networks are `127.0.0.0/8` and `::1/128`. Repeat `--trusted-proxy IP-OR-CIDR` to replace those defaults. Other peers use their socket address and the normal connection limits. A trusted peer must supply the configured header or the request gets 400.
 
 Use `cf-connecting-ip` with a trusted Cloudflare Tunnel connector that supplies Cloudflare's client address. For `x-forwarded-for`, the master reads the rightmost value of the last header. In a multi-hop chain that value can identify another proxy. Configure the final trusted proxy to verify its upstream and rewrite the header with the client address.
@@ -119,6 +126,7 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | `--stun-port` | none | Answer STUN Binding requests on this UDP port |
 | `--stun-ip` | `--listen`'s address | Address the STUN port is bound on |
 | `--stun-per-minute` | 300 | STUN requests answered a minute for one address |
+| `--phrase-key-file` | none | A secret of 32 bytes or more that phrases are made with. Keep it: with another one, every server has another phrase. |
 | `--admin-token-file` | none | The operator's token. Turns on `DELETE /lobbies/<x>` and `POST /bans`. |
 | `--max-lobbies` | 2000 | Lobbies at once, in all (sockets waiting for their hello count) |
 | `--max-lobbies-per-addr` | 4 | Lobbies at once from one address |

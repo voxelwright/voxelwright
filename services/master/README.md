@@ -29,7 +29,8 @@ It speaks plain HTTP and belongs behind a proxy that ends TLS. Where it runs, an
 | `src/host.rs` | A dedicated server's WebSocket: hello, welcome, now, offer, answer, refuse, close codes |
 | `src/api.rs` | A page's requests and the operator's, and the `{"why"}` shape of every refusal |
 | `src/state.rs` | Everything held, in memory under one mutex: lobbies, joins waiting, counts by address, bans |
-| `src/text.rs` | Cleaning typed text, checking pins and SDPs, ids and codes, and how an address is counted |
+| `src/phrase.rs` | A server's three words, made from its key |
+| `src/text.rs` | Cleaning typed text, checking pins, pings and SDPs, ids and codes, and how an address is counted |
 | `src/stun.rs` | The STUN Binding responder behind `--stun-port` |
 | `src/stall.rs` | Drops a connection whose writes make no progress |
 | `tests/protocol.rs` | The protocol and every limit, against a real listener |

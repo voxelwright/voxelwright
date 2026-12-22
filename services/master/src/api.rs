@@ -62,13 +62,18 @@ impl From<Refused> for ApiError {
 /// header must be there (rightmost value of its last instance); without it the
 /// header is ignored, whatever a caller writes.
 pub fn caller(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAddr, ApiError> {
+    caller_ip(st, headers, peer).map(text::addr_key)
+}
+
+/// The caller's address itself, for what is said back about it.
+pub fn caller_ip(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAddr, ApiError> {
     let Some(name) = st
         .cfg
         .behind_proxy
         .as_ref()
         .filter(|_| st.cfg.trusts_proxy(peer.ip()))
     else {
-        return Ok(text::addr_key(peer.ip()));
+        return Ok(peer.ip());
     };
     let ip = headers
         .get_all(name.as_str())
@@ -77,7 +82,7 @@ pub fn caller(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAd
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse::<IpAddr>().ok());
-    ip.map(text::addr_key).ok_or_else(|| {
+    ip.ok_or_else(|| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
             format!("no caller address in {name}"),
