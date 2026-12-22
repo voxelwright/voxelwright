@@ -4,14 +4,15 @@
 //   node services/deploy/play-server/smoke.mjs --bundle dist-play                      # the bundle, run here on ports 6700+
 //   node services/deploy/play-server/smoke.mjs --url https://<host> --password-file f  # the one that is live
 //
-// It fails unless: /play names the server; a wrong password is refused and the right one lets both in; each page sees
-// the other; the master's /host is closed to a stranger; and the password is in no address or request. --shots <dir> keeps pictures.
+// It fails unless: /play names the server; a wrong password is refused and the right one lets both in; each page gets
+// past its loading screen and sees the other; the master's /host is closed to a stranger; and the password is in no address or request. --shots <dir> keeps pictures.
 import { spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
-import { arg, chrome } from '../../../engine/test/kit.mjs'
+import { arg, chrome, shotBuffer } from '../../../engine/test/kit.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { MIME_TYPES } from '../../../engine/http-util.mjs'
 
 const failures = [], stops = []
@@ -65,9 +66,11 @@ const requests = []
 async function friend(name, wrong) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } }), page = await context.newPage()
   page.setDefaultTimeout(180_000)
+  if (shots) await mirrorPage(page)
   page.on('request', (r) => requests.push(`${r.url()} ${r.postData() ?? ''}`))
   page.on('pageerror', (e) => console.log(`    ${name}'s page: ${e.message.slice(0, 200)}`))
-  const shot = async (what) => { if (shots) await page.screenshot({ path: join(shots, `${name}-${what}.png`) }) }
+  // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.mjs.)
+  const shot = async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) }
   const from = Date.now()
   await page.goto(`${target.url}/`)
   await page.waitForSelector('#join button:not([disabled])')
@@ -93,10 +96,13 @@ async function friend(name, wrong) {
 }
 const ada = await friend('Ada', true), bram = await friend('Bram', false)
 for (const p of [ada, bram]) {
+  // In the world, not on its way there: the loading screen is gone and the ground near them is drawn.
+  const inside = await p.page.waitForFunction(() => { const l = document.querySelector('#loading'); return !l?.checkVisibility() && globalThis.engine?.seen?.near > 0 }, null, { timeout: 240_000, polling: 250 }).then(() => true, () => false)
+  check(inside, `${p.name} is in the city, the loading screen gone`)
   const sees = await p.page.waitForFunction(() => globalThis.engine.others >= 1, null, { timeout: 60_000, polling: 250 }).then(() => true, () => false)
   check(sees, `${p.name} sees the other`)
   await p.page.waitForTimeout(8000)
-  await p.shot('3-world')
+  await p.shot('3-world', true)
 }
 check(!requests.some((r) => r.includes(password) || r.includes(encodeURIComponent(password))), 'the password is in no address and no request: it went to the server alone')
 console.log(failures.length ? `\nplay-server: ${failures.length} failed` : '\nplay-server: ok')

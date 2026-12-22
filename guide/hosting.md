@@ -13,7 +13,7 @@ Each program is one archive. Unpack it and run it. Nothing needs installing: the
 | Archive | macOS, Apple silicon | Linux x86-64, glibc 2.30 or newer |
 | --- | --- | --- |
 | `voxelwright-master-<version>-<platform>.tar.gz` | 0.9 MB, 2.6 MB unpacked | 1.0 MB, 2.9 MB unpacked |
-| `voxelwright-server-<version>-<platform>.tar.gz` | 44 MB, 130 MB unpacked | 49 MB, 135 MB unpacked |
+| `voxelwright-server-<version>-<platform>.tar.gz` | 44 MB, 130 MB unpacked | 58 MB, 155 MB unpacked |
 
 `<version>` is the commit the archive was built from, and `<platform>` is `darwin-arm64` or `linux-x64`. No other platforms are built yet: not Windows, Linux on ARM, Intel Macs or Linux with musl (Alpine).
 
@@ -21,7 +21,7 @@ The Linux server's WebRTC library (node-datachannel 0.33.6's prebuilt build) car
 
 ## Get the archives
 
-Nothing is published yet. From a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform.
+Nothing is published yet. From a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
 
 Check an archive against its sum before you unpack it:
 
@@ -154,8 +154,10 @@ The server archive holds:
 
 - `bin/voxelwright-server`, a short script that runs `engine/server.mjs` with the Node in this folder. A symbolic link to it from a folder on your `PATH` works.
 - `node/`, Node.js 24.22.3 exactly as nodejs.org builds it, with its licence.
-- `engine/`, the 86 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
+- `engine/`, the 402 files of the engine the server runs, the same as `engine/` in the repository at that commit: its code, its plugins, the compiled core (`page/core.wasm`) and San Francisco's arrival point. Nothing for tests, the city pipeline or drawing the world is included.
 - `engine/node_modules/`, its three dependencies and what they need: node-datachannel (WebRTC, with the prebuilt library for this platform) and quickjs, which runs a world's rules in a box.
 - `THIRD-PARTY.md` and `licenses/`, the licences of everything above, including the libraries inside node-datachannel's prebuilt library: libdatachannel, libjuice, usrsctp, libsrtp, plog and OpenSSL.
+
+The project's own always-on server, with its page, proxy routes and systemd units, is [services/deploy/play-server](https://github.com/voxelwright/voxelwright/tree/main/services/deploy/play-server).
 
 How strangers share a world, and what a server lets them do, is in the guide: https://github.com/voxelwright/voxelwright/blob/main/guide/multiplayer.md

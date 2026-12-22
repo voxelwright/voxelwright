@@ -29,7 +29,7 @@ node scripts/packages.mjs --platforms linux-x64
 node services/deploy/play-server/bundle.mjs
 node services/deploy/play-server/smoke.mjs --bundle dist-play     # two browsers join it here first
 rsync -a --delete dist-play/ <user>@<vps>:voxelwright-play/
-ssh <user>@<vps> sudo voxelwright-play/install.sh
+ssh <user>@<vps> "cd voxelwright-play && sudo ./install.sh"
 ```
 
 The first time, put the two passwords in `/etc/voxelwright-play/password` and `/etc/voxelwright-play/admin-password` (root, mode 0600) and give `install.sh` `--host` and `--address`. Later runs keep those settings.
