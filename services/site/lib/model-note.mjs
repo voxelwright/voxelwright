@@ -24,18 +24,24 @@ const MARKS = {
 
 const escape = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** A line or two needs no fold and a smaller heading: only paragraphs, and few words in them. */
+const BRIEF = 320;
+const isBrief = (body) => !/<(?!\/?(?:p|strong|em|code|a|br)\b)/.test(body) && body.replace(/<[^>]*>/g, "").trim().length <= BRIEF;
+
 /**
- * A model's words as a quote headed by its maker's logo and its name. Open, and folds to its heading without script.
+ * A model's words as a quote headed by its maker's logo and its name. A long one is open, and folds to its heading
+ * without script; a brief one has a small heading and no fold.
  * @param {{ model: string, maker: string }} who
  * @param {string} body HTML
  * @param {{ attributes?: string }} [options] more attributes for the quote, already escaped
  */
 export function modelNoteHtml({ model, maker }, body, { attributes = "" } = {}) {
-  const id = makerId(maker);
+  const id = makerId(maker), brief = isBrief(body);
+  const [open, close, by] = brief ? [`<div class="model-note-brief">`, "</div>", "div"] : ["<details open>", "</details>", "summary"];
   return (
     `<blockquote class="model-note" data-maker="${id}" aria-label="Note from ${escape(model)} (${escape(maker)})"${attributes && ` ${attributes}`}>` +
-    `<details open><summary class="model-note-by"><svg class="model-note-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="${MARKS[id]}"/></svg>` +
-    `<span><strong>${escape(model)}</strong> <span class="model-note-maker">${escape(maker)} · Not the author’s words</span></span></summary>\n` +
-    `${body}</details></blockquote>`
+    `${open}<${by} class="model-note-by"><svg class="model-note-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="${MARKS[id]}"/></svg>` +
+    `<span><strong>${escape(model)}</strong> <span class="model-note-maker">${escape(maker)} · Not the author’s words</span></span></${by}>\n` +
+    `${body}${close}</blockquote>`
   );
 }
