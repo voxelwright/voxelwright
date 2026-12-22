@@ -130,6 +130,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   const og = readFileSync(join(root, 'dist-world/og.png'))
   assert.deepEqual(og, readFileSync(new URL('og-world.png', import.meta.url)))
   assert.deepEqual([og.readUInt32BE(16), og.readUInt32BE(20)], [1200, 630])
+  const ogHash = createHash('sha256').update(og).digest('hex').slice(0, 8)
   assert.equal(read('dist/blog/favicon.svg'), '<svg/>')
   const index = read('dist-world/index.html')
   const logo = readFileSync(join(root, 'dist-world/logo.png'))
@@ -141,9 +142,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.match(index, /<img class="world-logo" src="\/logo\.png"[^>]* alt="voxels\.world">/)
   assert.doesNotMatch(index, /href="data:,"/)
   for (const [key, value] of [
-    ['og:site_name', 'voxels.world'], ['og:title', 'voxels.world — San Francisco'], ['og:image', 'https://voxels.world/og.png'],
+    ['og:site_name', 'voxels.world'], ['og:title', 'voxels.world — San Francisco'], ['og:image', `https://voxels.world/og.png?v=${ogHash}`],
     ['og:image:type', 'image/png'], ['og:image:width', '1200'], ['og:image:height', '630'],
-    ['twitter:card', 'summary_large_image'], ['twitter:title', 'voxels.world — San Francisco'], ['twitter:image', 'https://voxels.world/og.png'],
+    ['twitter:card', 'summary_large_image'], ['twitter:title', 'voxels.world — San Francisco'], ['twitter:image', `https://voxels.world/og.png?v=${ogHash}`],
   ]) assert.ok(index.includes(`="${key}" content="${value}"`), `${key} is ${value}`)
   for (const key of ['description', 'og:description', 'og:image:alt', 'twitter:description', 'twitter:image:alt']) {
     assert.match(index, new RegExp(`="${key}" content="[^"]{20,}"`), `${key} is set`)
@@ -360,11 +361,13 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   assert.equal(existsSync(join(root, 'dist-world')), false, '--dev writes dist-world-dev instead of dist-world')
   assert.equal(read('dist-world-dev/robots.txt'), 'User-agent: *\nDisallow: /\n')
   assert.deepEqual(JSON.parse(read('dist-world-dev/manifest.webmanifest')).shortcuts.map(s => s.name), ['Quick Race', 'Garage', 'Resume'])
+  const ogHash = createHash('sha256').update(readFileSync(new URL('og-world.png', import.meta.url))).digest('hex').slice(0, 8)
   const index = read('dist-world-dev/index.html')
   assert.match(index, /<title>Voxelwright \(Dev\) — San Francisco<\/title>/)
   assert.match(index, /<meta name="robots" content="noindex, nofollow">/)
   assert.match(index, /rel="canonical" href="https:\/\/dev\.voxels\.world\/"/)
-  assert.match(index, /"og:image" content="https:\/\/dev\.voxels\.world\/og\.png"/)
+  assert.ok(index.includes(`"og:image" content="https://dev.voxels.world/og.png?v=${ogHash}"`))
+  assert.ok(index.includes(`"twitter:image" content="https://dev.voxels.world/og.png?v=${ogHash}"`))
   assert.match(index, /id="public-fallback"/)
   assert.match(index, /rel="icon" href="\/icons\/favicon\.png"/)
   assert.doesNotMatch(index, /data-public-release/, 'staging keeps developer mode available')
