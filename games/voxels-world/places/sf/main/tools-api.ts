@@ -1106,7 +1106,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   // The last thing made in this page, taken out again (page/maker.ts; "undo" on the bar does the same).
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
-  if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
+  if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke({ ...v, at: others?.where(v.by) ?? v.at }, query.get('voices')) } }
   const recore = createRecore({ ...deps, getWorld: () => world, getMarch: () => march })
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,

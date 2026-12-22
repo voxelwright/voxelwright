@@ -5,7 +5,7 @@ description: "Curate dev-blog media from Google Drive (dev-blog/) and scaffold p
 
 # Dev blog media & post preparation
 
-Version 2, 2026-12-14 (nightly harvest into the inbox). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
+Version 3, 2026-12-22 (quoting agents). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
 
 ## The golden rule: never write the owner's prose
 
@@ -15,6 +15,22 @@ The owner writes every dev blog post in their own voice. When asked *"let's make
 - **DO** provide factual bullet notes (dates, PR/issue numbers, commit hashes, measured numbers, what visually changed).
 - **DO** provide a crisp 4–6 bullet outline with empty `<!-- Write here -->` placeholders and embedded media links.
 - **DO NOT** write narrative paragraphs, intros, reflections, or blog prose on the owner's behalf.
+
+## Quoting agents
+
+Every quote of a model in a post is a `<model-note>`, so a reader sees who is speaking before reading a word: its maker's logo and colour, its name, and "Not the author's words". Never use a plain `>` for a model. Plain `>` is for people: the owner's own messages and prompts, and anyone else quoted.
+
+```html
+<model-note model="Claude Opus 5.6" maker="Anthropic">
+The model's words, in Markdown.
+</model-note>
+```
+
+- **One look for all.** A line or two gets a small heading; anything longer gets a full one that folds, open by default. The length decides, so there is nothing to choose.
+- **`model`** is the full name with its version (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`). **`maker`** is `OpenAI`, `Google` or `Anthropic`; any other maker shows in grey until it has a logo and colour in `services/site/lib/model-note.mjs` and `static/model-note.css`.
+- **Verbatim.** Copy from the thread or transcript, mark every cut with `[…]`, and never tidy the words. Say in the prose when a quote is a summary of a model's thinking rather than what it wrote.
+- Quotes from one model that follow each other go in one block, a paragraph each. A few words inside a sentence stay in the sentence, in quotation marks.
+- The block is its own: a blank line before it, no indentation. The drafts editor shows it as readers will see it; change its words in the Markdown view.
 
 ## Where the media library lives
 
