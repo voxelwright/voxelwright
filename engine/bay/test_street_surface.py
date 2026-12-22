@@ -1,0 +1,83 @@
+"""python -m unittest test_street_surface (from engine/bay)"""
+import unittest
+
+import numpy as np
+from shapely.geometry import box
+
+from street_surface import mask, ISLAND, NONE, OPEN, ROAD, STEPS, WALK, Survey
+
+
+def ring(x0, z0, x1, z1):
+    return [(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)]
+
+
+# A street 100 cells wide runs north to south between two blocks. Each has a walk of 30 cells in front of its lots.
+WEST, EAST = ring(-2000, -3000, 450, 3000), ring(550, -3000, 3000, 3000)
+LOTS = [box(-1970, -2970, 420, 2970), box(580, -2970, 2970, 2970)]
+STREET = ([(500, -3000), (500, 3000)], 45, 115)
+
+
+def city(kerbs=(("CURBS", WEST), ("CURBS", EAST)), lots=LOTS, roads=(STREET,), steps=()):
+    return Survey(kerbs, lots, roads, steps)
+
+
+class Surfaces(unittest.TestCase):
+    def test_road_stops_at_the_kerb_and_the_walk_fills_to_the_lot(self):
+        row = city().raster(0, 0, 200)[100]
+        at = lambda x: row[x // 5]
+        self.assertEqual([at(x) for x in (200, 430, 460, 500, 540, 560, 700)], [NONE, WALK, ROAD, ROAD, ROAD, WALK, NONE])
+
+    def test_the_answer_does_not_depend_on_the_window(self):
+        """The fault this replaces: a street changed surface where one bake square met the next."""
+        whole = city().raster(0, 0, 400)
+        quarters = np.block([[city().raster(x, z, 200) for x in (0, 1000)] for z in (0, 1000)])
+        np.testing.assert_array_equal(whole, quarters)
+
+    def test_samples_are_read_at_their_middle_in_any_window(self):
+        from shapely import contains_xy
+        from shapely.geometry import Point
+        shape = Point(503.3, 498.7).buffer(311).difference(Point(520, 470).buffer(97.1))
+        whole = mask(shape, 0, 0, 200, 5)
+        x, z = np.meshgrid(np.arange(200) * 5 + 2.5, np.arange(200) * 5 + 2.5)
+        np.testing.assert_array_equal(whole, contains_xy(shape, x, z))
+        np.testing.assert_array_equal(whole[60:130, 90:160], mask(shape, 450, 300, 70, 5))
+
+    def test_a_kerb_that_does_not_close_still_stops_the_road(self):
+        line = [(550, -3000), (550, 3000)]
+        row = city(kerbs=(("CURBS", WEST), ("CURBS", line))).raster(0, 0, 200)[100]
+        self.assertEqual([row[x // 5] for x in (540, 565)], [ROAD, WALK])
+
+    def test_a_wide_walk_reaches_the_lot(self):
+        line = [(550, -3000), (550, 3000)]
+        lots = [LOTS[0], box(600, -2970, 2970, 2970)]
+        row = city((("CURBS", WEST), ("CURBS", line)), lots).raster(0, 0, 200)[100]
+        self.assertEqual({row[x // 5] for x in range(555, 595, 5)}, {WALK})
+
+    def test_a_lot_that_crosses_itself(self):
+        """Repairing such an outline leaves lines beside its polygons, which stopped seven tiles of the city."""
+        from shapely.geometry import Polygon
+        spike = Polygon([(600, 0), (900, 0), (900, 300), (600, 300), (600, 0), (600, -400), (600, 0)])
+        got = city(lots=[*LOTS, spike]).raster(0, 0, 200)
+        self.assertEqual(got[100, 100], ROAD)
+
+    def test_an_unbuilt_street_is_open_ground_with_its_steps(self):
+        """Vallejo Street at Taylor: a gap between blocks with a flight of steps and no road."""
+        north, south = ring(550, -3000, 3000, -200), ring(550, 200, 3000, 3000)
+        lots = [LOTS[0], box(580, -2970, 2970, -230), box(580, 230, 2970, 2970)]
+        kerbs = (("CURBS", WEST), ("CURBS", north), ("CURBS", south))
+        got = city(kerbs, lots, steps=[[(600, 0), (1500, 0)]]).raster(400, -500, 200)
+        at = lambda x, z: got[(z + 500) // 5, (x - 400) // 5]
+        self.assertEqual(at(500, 0), ROAD)
+        self.assertEqual(at(1000, 2), STEPS)
+        self.assertEqual({at(1000, z) for z in (-150, -60, 60, 150)}, {OPEN})
+        # One surface for the whole bank, with no road past the mouth's walk.
+        self.assertNotIn(ROAD, got[:, (700 - 400) // 5:])
+
+    def test_an_island_is_not_road(self):
+        kerbs = (("CURBS", WEST), ("CURBS", EAST), ("ISLANDS", ring(490, 300, 510, 700)))
+        got = city(kerbs).raster(0, 0, 200)
+        self.assertEqual((got[100, 100], got[100, 95], got[20, 100]), (ISLAND, ROAD, ROAD))
+
+
+if __name__ == "__main__":
+    unittest.main()

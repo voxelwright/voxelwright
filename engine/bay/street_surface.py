@@ -1,0 +1,190 @@
+"""One owner for every piece of street ground, from the whole city's survey at once.
+
+The bake used to grow asphalt pixel by pixel inside each 1 km square, with kerbs as walls. A square never received a
+kerb that ran past its margin, so the road there spread to the buildings or stopped in a straight cut. What was left
+over became paving or grass by the aerial picture, a speckle on every bank.
+
+Here the kerbs, lots, roads and steps of the whole city divide the ground into shapes first. A shape has one surface:
+
+    ROAD    what a drivable (or bus and streetcar) centreline reaches before a kerb or a lot
+    WALK    between that road and the lots
+    ISLAND  a surveyed traffic island or median
+    STEPS   along a mapped flight, off the road
+    OPEN    public ground with no road: a bank, an unbuilt street. The survey cannot say what covers it.
+
+Coordinates are the engine's cells (10 cm, x east, z south). The answer for a place is the same whichever square or
+tile asks, because every question is put to the one survey.
+"""
+import math
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.strtree import STRtree
+
+NONE, ROAD, WALK, ISLAND, STEPS, OPEN = range(6)
+MARGIN = 400  # cells asked for past the window, so a shape does not depend on where the window ends
+CLOSE = 20  # a kerb whose own ends are this near is a closed block face
+WALK_WIDTH = 30  # a walk beside a road with no surveyed kerb, where no lot ends it sooner
+STRIP = 25  # half the width under which ground left between a walk and a lot is more of the walk, not a bank
+GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
+KERB = 1  # half the width a kerb that does not close is cut out with
+
+
+def parts(geometry, kind="Polygon"):
+    if geometry.geom_type == kind:
+        if not geometry.is_empty:
+            yield geometry
+    elif hasattr(geometry, "geoms"):
+        for g in geometry.geoms:
+            yield from parts(g, kind)
+
+
+def union(shapes):
+    return shapely.union_all(list(shapes), grid_size=GRID)
+
+
+def areas(geometry):
+    """Only the polygons. Repairing or cutting a shape can leave a stray line, and GEOS refuses the mixture."""
+    return geometry if geometry.geom_type == "Polygon" else MultiPolygon(list(parts(geometry)))
+
+
+def cut(a, *others):
+    a = areas(a)
+    for b in others:
+        a = areas(shapely.difference(a, areas(b), grid_size=GRID))
+    return a
+
+
+def both(a, b):
+    return areas(shapely.intersection(areas(a), areas(b), grid_size=GRID))
+
+
+def solid(points):
+    """A valid polygon of a surveyed ring, or None where the ring encloses nothing."""
+    if len(points) < 4:
+        return None
+    ring = Polygon(points)
+    ring = ring if ring.is_valid else shapely.make_valid(ring)
+    found = list(parts(ring))
+    return union(found) if found else None
+
+
+def behind(kerb, line, far):
+    """What a kerb hides from a road's centreline, out to `far`. A kerb often just ends, at a driveway or where the
+    survey stops, and a road that only has to be joined to its centreline would run round the end and back along the
+    walk behind it."""
+    hidden = []
+    for piece in parts(kerb, "LineString"):
+        points = shapely.points(piece.coords)
+        feet = shapely.get_coordinates(shapely.line_interpolate_point(line, shapely.line_locate_point(line, points)))
+        points = shapely.get_coordinates(points)
+        out = points - feet
+        length = np.hypot(*out.T)
+        ends = feet + out / np.maximum(length, 1e-6)[:, None] * (far + 2)
+        for i in range(len(points) - 1):
+            if length[i] < 1 or length[i + 1] < 1 or out[i] @ out[i + 1] <= 0:
+                continue  # drawn across the lanes, so it has no side to hide
+            quad = shapely.convex_hull(shapely.multipoints([points[i], points[i + 1], ends[i + 1], ends[i]]))
+            if quad.geom_type == "Polygon":
+                hidden.append(quad)
+    return hidden
+
+
+class Layer:
+    """Shapes with a spatial index."""
+
+    def __init__(self, shapes):
+        self.shapes = list(shapes)
+        self.tree = STRtree(self.shapes)
+
+    def near(self, area):
+        return [self.shapes[i] for i in self.tree.query(area, predicate="intersects")]
+
+
+class Survey:
+    """The city's street survey. `kerbs` holds (layer name, points), `roads` (points, half width, furthest reach),
+    `lots` polygons and `steps` lines of points."""
+
+    def __init__(self, kerbs, lots, roads, steps):
+        blocks, islands, open_kerbs = [], [], []
+        for name, points in kerbs:
+            if len(points) < 2:
+                continue
+            face = solid(points) if math.dist(points[0], points[-1]) <= CLOSE else None
+            if name == "ISLANDS":
+                if face is not None:
+                    islands.append(face)
+            elif face is not None:
+                blocks.append(face)
+            else:
+                open_kerbs.append(LineString(points))
+        self.blocks, self.islands, self.kerbs = Layer(blocks), Layer(islands), Layer(open_kerbs)
+        self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
+        self.roads = [(LineString(line), half, reach) for line, half, reach in roads]
+        self.road_tree = STRtree([r[0].buffer(r[2]) for r in self.roads])
+        self.steps = Layer(LineString(s) for s in steps if len(s) > 1)
+
+    def faces(self, x0, z0, x1, z1):
+        """{surface: geometry} over a window in cells."""
+        window = box(x0, z0, x1, z1)
+        return {k: both(g, window) for k, g in self.around(window).items()}
+
+    def around(self, window):
+        """The surfaces of a window and its margin. Only the window's own part is settled."""
+        area = window.buffer(MARGIN, join_style="mitre")
+        roads = [self.roads[i] for i in self.road_tree.query(area)]
+        blocks, lots, islands = (union(layer.near(area)) for layer in (self.blocks, self.lots, self.islands))
+        core = union(line.buffer(half) for line, half, _ in roads)
+        # A lot may be drawn across a road (a freeway's, a park's). It never takes the lanes themselves.
+        land = cut(lots, core)
+        kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
+        seen = []
+        for line, _, far in roads:
+            full = line.buffer(far)
+            hidden = [q for k in self.kerbs.near(full) for q in behind(k.intersection(full), line, far)]
+            walls = [areas(shapely.clip_by_rect(g, *full.bounds)) for g in (blocks, kerbs, land)]
+            bed = cut(full, *walls, union(hidden)) if hidden else cut(full, *walls)
+            # Only what this centreline runs through is its road. Asked a road at a time, so that where the window
+            # ends cannot join or part two pieces.
+            seen.extend(g for g in parts(bed) if g.intersects(line))
+        road = union(seen)
+        road = cut(road.buffer(1.5 * KERB).buffer(-1.5 * KERB), blocks, islands)
+        public = cut(area, lots, road, islands)
+        walk = both(public, union([blocks, road.buffer(WALK_WIDTH)]))
+        rest = cut(public, walk)
+        # A walk wider than WALK_WIDTH leaves a ribbon along the lots. A bank is wide enough to stand on.
+        wide = rest.buffer(-STRIP).buffer(STRIP + 1)
+        ribbon = both(cut(rest, wide), walk.buffer(2 * STRIP))
+        walk, rest = union([walk, ribbon]), cut(rest, ribbon)
+        steps = both(rest, union(s.buffer(15) for s in self.steps.near(area)))
+        return {ROAD: road, WALK: walk, ISLAND: islands, STEPS: steps, OPEN: cut(rest, steps)}
+
+    def raster(self, x0, z0, wide, step=5):
+        """The surfaces as `wide` by `wide` samples `step` cells apart, each read at its middle."""
+        out = np.zeros((wide, wide), np.uint8)
+        faces = self.around(box(x0, z0, x0 + wide * step, z0 + wide * step))
+        for surface in (OPEN, STEPS, WALK, ISLAND, ROAD):
+            out[mask(faces[surface], x0, z0, wide, step)] = surface
+        return out
+
+
+def mask(geometry, x0, z0, wide, step):
+    """The samples whose middle lies in the polygons, by counting the edges west of each. A drawn polygon also takes
+    the pixels its outline touches, so the same shape came out differently in two windows."""
+    ends = [np.asarray(ring.coords)[:, :2] for g in parts(geometry) for ring in (g.exterior, *g.interiors)]
+    if not ends:
+        return np.zeros((wide, wide), bool)
+    a, b = np.concatenate([r[:-1] for r in ends]), np.concatenate([r[1:] for r in ends])
+    a, b = np.where((a[:, 1] <= b[:, 1])[:, None], a, b), np.where((a[:, 1] <= b[:, 1])[:, None], b, a)
+    # The rows of middles each edge crosses: at or past its upper end and short of its lower.
+    first, last = (np.clip(np.ceil((v[:, 1] - z0) / step - 0.5), 0, wide).astype(int) for v in (a, b))
+    many = last - first
+    edge = np.repeat(np.arange(len(a)), many)
+    row = np.arange(len(edge)) - np.repeat(np.cumsum(many) - many, many) + first[edge]
+    z = z0 + (row + 0.5) * step
+    x = a[edge, 0] + (z - a[edge, 1]) * (b[edge, 0] - a[edge, 0]) / (b[edge, 1] - a[edge, 1])
+    column = np.clip(np.ceil((x - x0) / step - 0.5), 0, wide).astype(int)
+    crossed = np.zeros((wide, wide + 1), np.int32)
+    np.add.at(crossed, (row, column), 1)
+    return np.cumsum(crossed, axis=1)[:, :wide] % 2 == 1
