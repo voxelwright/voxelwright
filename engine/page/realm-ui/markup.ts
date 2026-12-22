@@ -203,7 +203,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
               <div class="esc-field esc-experimental">
                 <div class="esc-field-hdr"><h2>Experimental</h2></div>
                 <label class="vx-toggle">
-                  <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
+                  <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Add a second page to the weapon wheel: saber, Cleave, spells, wand and charges</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
                   ${SLIDE_TOGGLE}
                 </label>

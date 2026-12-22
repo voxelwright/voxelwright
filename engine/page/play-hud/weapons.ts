@@ -4,15 +4,15 @@ import type { Offer } from "../link.ts"
 import { actions } from "../actions.ts"
 import { PEDAL_ICONS } from "../pedal-icons.ts"
 import { RADIO_WAVE } from "../radio-tuner.ts"
-import { TOOL_ICONS } from "../radial.ts"
+import { toolIcon } from "../radial.ts"
 import type { HudModeId, ShooterTelemetry, ZoomStage } from "../hud-shell.ts"
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
 /** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
 export const TAB_HOLD_MS = 180
-/** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
-export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Wand', 'Torch'])
+/** How far a thumb goes from where it landed on a wheel's key before its direction picks, CSS px. */
+export const FLICK = 26
 /** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
 export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
 
@@ -44,12 +44,12 @@ export function handleWheelKey(
   const d = /^Digit([1-8])$/.exec(code)
   const pickSlot = d ? Number(d[1]) - 1 : -1
   if (pickSlot >= 0 && pickSlot < ops.count && ops.hasSlot(pickSlot)) { ops.point(pickSlot); ops.close(true); return true }
-  // A pad's d-pad is the arrows here (input.ts `nav`): left and right go through the marked slot's tools, up
-  // and down through the slots.
+  // A pad's d-pad is the arrows here (input.ts `nav`): left and right turn the page (or go through an emote bay's
+  // emotes), up and down go round the bays.
   if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
   if (code === 'ArrowRight' || code === 'ArrowDown') { ops.step(1); return true }
   if (code === 'ArrowLeft' || code === 'ArrowUp') { ops.step(-1); return true }
-  // interact / wand go through the tools of the wedge marked, in place.
+  // interact / wand turn the page, or go through an emote bay's emotes.
   if (actions.matches('interact', code) || actions.matches('wand', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
   // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
   if (code === TOOL_WHEEL) { ops.close(true); return true }
@@ -76,44 +76,6 @@ export function hasAimReticle(opts: {
     (opts.toolName && AIMED_SPELL_TOOLS.has(opts.toolName)),
   )
 }
-/**
- * The weapon wheel's eight slots (#1330, owner-locked December 10, 2026), clockwise from 12:00 in four arcs: heavy
- * primaries on top, sidearms right, close quarters at the bottom, utility and toys left. Numbered 1 to 8 for direct equip.
- */
-export const WEAPON_SLOTS = ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun'] as const
-/** The slot of bare hands: choosing it holsters what is in hand. */
-export const FISTS_SLOT = 4
-/** A slot with nothing in it (no tool of the realm's goes there). */
-export const NONE = -2
-/** Which slot each tool goes in (0-based). A tool not named here goes in Fun; within a slot tools keep the realm's order. */
-const SLOT_OF: Readonly<Record<string, number>> = {
-  // 1. Longarm I: rifles and shotguns.
-  AK47: 0, Rifle: 0,
-  // 2. Longarm II: the sniper and the heavy tubes.
-  AWP: 1, Rocket: 1, Cannon: 1,
-  // 3. Sidearm I: pistols and the laser.
-  '6.7 Pistol': 2, 'Deagle .50': 2, Laser: 2,
-  // 4. Sidearm II: the one-handed SMG.
-  'Mac-10': 3,
-  // 6. Melee: blades, the Cleave and the hammer.
-  Lightsaber: 5, Cleave: 5, Cutter: 5, Hammer: 5,
-  // 7. Throw: charges, bricks and the hook.
-  Charge: 6, 'Big charge': 6, Brick: 6, Grapple: 6,
-  // 8. Fun: spells and sandbox toys (the Experimental Wand and Torch too).
-  Fireball: 7, Torch: 7, Wand: 7, Tennis: 7,
-}
-/** The slot (0-based) a tool goes in. */
-export function weaponSlotOf(name: string): number {
-  return SLOT_OF[name] ?? WEAPON_SLOTS.length - 1
-}
-/** The wheel's slots as lists of tool indices (`allowed` leaves out tools the player has not switched on); Fists holds -1, holstered. */
-export function slotGroups(tools: readonly string[], allowed: (i: number) => boolean = () => true): number[][] {
-  const groups = WEAPON_SLOTS.map(() => [] as number[])
-  groups[FISTS_SLOT].push(-1)
-  tools.forEach((t, i) => { if (allowed(i)) groups[weaponSlotOf(t)].push(i) })
-  return groups
-}
-
 export const HUDS = ['wheel', 'context', 'quiet'] as const
 /** The keys that move the body, let go while a tool is chosen. */
 export const MOVES = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Space', 'KeyC', 'ControlLeft', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
@@ -153,9 +115,9 @@ export interface PlayHud {
   readonly quickMenuOpen: boolean
   quickMenu(open?: boolean): void
   setQuickMenuActions(next: QuickMenuActions): void
-  /** Enables or disables the opt-in Experimental weapon wheel slot (Wand, Torch). */
+  /** Adds or removes the weapon wheel's Experimental page (weapon-roster.ts). */
   setExperimental(enabled: boolean): void
-  /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
+  /** Whether the weapon wheel has its Experimental page. */
   readonly experimentalEnabled: boolean
   /** Feeds live firearm telemetry (spread, ammo, zoom, accuracy) from `main.ts` / `#863`. */
   setShooter(telemetry: ShooterTelemetry | null): void
@@ -200,10 +162,7 @@ export const DRIVE_ICONS: Record<string, string> = {
   rear: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5L3 11l2.5 2.5"/><path d="M3.5 11h9a3.5 3.5 0 0 0 0-7H9"/></svg>',
 }
 export const toolSvg = (toolName: string) => {
-  const path = TOOL_ICONS[toolName]
-  return path
-    ? `<svg class="tool-ic" viewBox="0 0 64 32" aria-hidden="true">${path}</svg>`
-    : `<span class="tool-glyph" aria-hidden="true">${toolName.slice(0, 1).toUpperCase()}</span>`
+  return toolIcon(toolName) || `<span class="tool-glyph" aria-hidden="true">${toolName.slice(0, 1).toUpperCase()}</span>`
 }
 
 

@@ -151,7 +151,6 @@ export const PREFS = {
   'vw.north-beach.v1': 'north-beach.ts',
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',
-  'vw.toolPins.v1': 'play-hud.ts',
   'vw.engineSound': 'main.ts',
   'vw.uiFinish': 'realm-ui.ts',
   'vw.keybinds.v1': 'actions.ts',

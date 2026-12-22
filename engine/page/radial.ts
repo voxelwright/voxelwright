@@ -1,17 +1,17 @@
-// The weapon wheel (#1330, UI v1; hardware craft #1376): a machined octagonal chassis over the middle of the picture,
-// ~84% smoked polycarbonate or the player's Finish & Fittings enclosure (#1351, `html[data-vx-enclosure]`, live). Eight
-// bays are milled into it as beveled cavities round a recessed dark smoked-glass OLED hub; each holds its slot's number
-// and name (`1 · Longarm I`), a crisp voxel silhouette of the tool it is on, the tool's name and where it is among its
-// slot's tools (`1/2`). Every bay has its own milled LED groove in the chassis along its outer rim, dark at rest; the
-// marked bay lifts outward and only its groove lights, in the enclosure's lighting accent (Golden Gate Vermilion on
-// Obsidian & Walnut, electric cyan on Atomic Purple), bouncing off its cavity walls. Nothing lights that was not there
-// at rest. The hub stays a dark OLED well on every enclosure, even ivory ceramic: the tool's name, its magazine (`20 /
-// ∞`, only when the game knows it), its silhouette, the category and under it `‹ 1/2 ›` (arrows that go through the
-// slot's tools) or `SLOT <N>`. Behind the wheel the world is blurred. It draws and resolves; who opens it, what each slot
-// holds and what a choice does are the caller's (play-hud.ts). A direction picks: from the middle, past the hub,
-// anywhere on the screen. While it is open a single-player world runs at `WHEEL_TIME_SCALE` (`wheelTimeScale`, folded
-// into the world's one pace by main/combat-spells.ts `worldPace`).
+// The weapon wheel (#1330, #1376, #2407): a machined octagonal chassis over the middle of the picture, in the player's
+// Finish & Fittings enclosure (#1351, `html[data-vx-enclosure]`, live). Eight smoked-glass bays are cut into it round a
+// ringed dark display. A bay holds one thing: its silhouette, its number and its name. Every bay has an LED milled into the
+// chassis along its outer rim, dark at rest. The bay of what is in hand keeps its LED lit, and the bay pointed at glows round
+// its walls in the enclosure's accent (Golden Gate Vermilion on Obsidian & Walnut, electric cyan on Atomic Purple). The
+// display says the name, the magazine (`20 / ∞`, only when the game knows it), the silhouette and what it is, and with more
+// than one page which page this is, between arrows. The street behind shows through the glass, frosted.
+// It draws and resolves; who opens it, what each bay holds and what a choice does are the caller's (play-hud/tool-wheel.ts,
+// emote-wheel.ts). A direction picks: from the middle, past the display, anywhere on the screen. While it is open a
+// single-player world runs at `WHEEL_TIME_SCALE` (`wheelTimeScale`, folded into the world's one pace by
+// main/combat-spells.ts `worldPace`).
+// The page draws it as SVG on every machine: the hardware pass draws under the page, where the wheel's blur would cover it.
 import { HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
+import { WEAPON_SILHOUETTES } from './weapon-silhouettes.ts'
 
 const SVG = 'http://www.w3.org/2000/svg'
 
@@ -31,24 +31,16 @@ export const TOOL_ICONS: Record<string, string> = {
   // The cutter the Cleave replaces: the same picture, for whoever still names tool 6 so.
   Cutter: CLEAVE,
   Brick: '<rect x="4" y="5" width="26" height="10" rx="1.5"/><rect x="33" y="5" width="27" height="10" rx="1.5"/><rect x="4" y="18" width="12" height="10" rx="1.5"/><rect x="19" y="18" width="26" height="10" rx="1.5"/><rect x="48" y="18" width="12" height="10" rx="1.5"/>',
-  // The weapons (#166, combat-tools.ts): a hilt and its blade of light; a rifle; a tube on the shoulder; a beam
-  // that bounces; a hook on its line; a racket and its ball, the ball on its throat (apart from the racket, it read as a
-  // stray dot on the pie, #255). The racket is strung, oval, and joins its handle by a throat: a ring on a stick read as a
-  // magnifying glass (#255).
+  // The guns are cut from their own models (weapon-silhouettes.ts). Drawn by hand: a hilt and its blade of light; a hook
+  // on its line; a racket and its ball, the ball on its throat (apart from the racket, it read as a stray dot on the pie,
+  // #255). The racket is strung, oval, and joins its handle by a throat: a ring on a stick read as a magnifying glass (#255).
+  ...Object.fromEntries(Object.entries(WEAPON_SILHOUETTES).map(([name, d]) => [name, `<path fill-rule="evenodd" d="${d}"/>`])),
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
-  Rifle: '<path d="M2 16l8-4h30v-2h14v2h8v4H40l-4 3h-8l-3 6h-6l2-6H10l-8 3z"/><rect x="28" y="7" width="8" height="3" rx="1"/>',
-  '6.7 Pistol': '<path d="M10 10h38v5H27l-3 12h-8l3-12h-9z"/><rect x="16" y="8" width="26" height="3" rx="1"/>',
-  'Deagle .50': '<path d="M8 9h44v6H29l-4 13H15l4-13H8z"/><path d="M20 7h28v3H20z"/>',
-  'Mac-10': '<rect x="14" y="10" width="24" height="8" rx="1.5"/><rect x="38" y="12" width="16" height="3" rx="1"/><rect x="22" y="18" width="6" height="12" rx="1"/><path d="M14 12H6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
-  AK47: '<path d="M2 16l10-4h28v-2h12v2h10v3H42l-4 3h-7l3 9h-6l-4-9h-6l-2 6h-5l2-6H10l-8 3z"/><rect x="26" y="8" width="12" height="2.5" rx="1"/>',
-  AWP: '<path d="M2 17l11-4h22v-1.5h26v2.5H40l-5 3h-9l-3 5h-6l2-5H10l-8 3z"/><rect x="18" y="6.5" width="18" height="3.5" rx="1.2"/><rect x="24" y="10" width="2" height="2.5"/><rect x="31" y="10" width="2" height="2.5"/>',
-  Rocket: '<rect x="6" y="11" width="44" height="9" rx="2"/><path d="M50 9h6l4 6.5-4 6.5h-6z"/><rect x="18" y="20" width="5" height="8" rx="1"/><path d="M6 12L1 9v13l5-3z" fill-opacity=".55"/>',
-  Laser: '<rect x="2" y="12" width="18" height="8" rx="2"/><path d="M20 15h18l10-10 2 2-10 10 2 2H20z"/><path d="M48 5l12 22" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" stroke-opacity=".6"/>',
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
   Tennis: '<ellipse cx="19" cy="15" rx="15" ry="11" fill="none" stroke="#fff" stroke-width="3"/><path d="M11 6.5v17M15 5v20M19 4.5v21M23 5v20M27 6.5v17M7 10h24M5.5 15h27M7 20h24" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".8"/><path d="M32 9.5L42 15l-10 5.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="41" y="13" width="21" height="4" rx="2"/><rect x="50" y="12" width="12" height="6" rx="2"/><circle cx="45.5" cy="6" r="5"/><path d="M42 3c2.4 1.6 2.4 4.4 0 6" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
   Wand: '<path d="M8 28L40 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M47 1l2.2 5.8L55 9l-5.8 2.2L47 17l-2.2-5.8L39 9l5.8-2.2z"/><path d="M58 17l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/><path d="M34 2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
-  // Bare hands (slot 5, Fists): a clenched fist, knuckles forward.
-  Unarmed: '<path d="M14 9h30a5 5 0 0 1 5 5v2h5a4 4 0 0 1 4 4v3a6 6 0 0 1-6 6H22a8 8 0 0 1-8-8z"/><path d="M22 9v6M30 9v6M38 9v6" stroke="#0c0e14" stroke-width="1.6" stroke-opacity=".55" fill="none"/><rect x="6" y="14" width="9" height="12" rx="2" fill-opacity=".6"/>',
+  // Bare hands: a fist raised and turned a little, four fingers curled over the thumb laid across them.
+  Fists: '<g transform="translate(32 15.5) rotate(16) scale(1.02) translate(-32 -17)"><path d="M22.6 5.4c1.1-1.5 3.7-1.5 4.7.1l.2.4V13.4h-5.7V7.6c0-.9.3-1.6.8-2.2z"/><path d="M28.6 4.1c1.1-1.6 3.9-1.6 5 0l.2.4v8.9h-5.6V4.7z"/><path d="M34.9 4.8c1.1-1.4 3.6-1.3 4.6.2l.2.4v8h-5.2V5.4z"/><path d="M40.8 6.9c1-1.2 3.2-1 4 .5.2.4.3.8.3 1.300V13.4h-4.7V7.500z"/><path d="M17.900 12.300c.6-1.500 1.700-2.600 3.100-3v4.900h13.400c2.300 0 3.700 1.300 3.700 3 0 1.800-1.400 3-3.400 3h-5.200c-1.300 0-2.300.6-2.900 1.700l-.5.9 1.100.6.400-.7c.4-.7 1-1.200 1.900-1.200h5.300c2.800 0 4.600-1.800 4.600-4.300 0-1-.3-1.900-.9-2.700h6.600v4.300c0 3.200-1.100 5.300-3.300 7.200V31.500H25.900v-4.300c-3.500-1.200-6.300-3.300-7.500-6.300-1-2.500-1.300-6.100-.5-8.600z"/></g>',
   // An emote (#1968): an open hand with the sweep of its wave either side.
   Wave: '<path d="M24 19V9.5a2 2 0 0 1 4 0V6a2 2 0 0 1 4 0V4.8a2 2 0 0 1 4 0V7a2 2 0 0 1 4 0v12.5C40 26 37 30 32.5 30c-3.2 0-5.4-1.4-7-4.2l-5.2-8a2 2 0 0 1 3.3-2.2z"/><path d="M28 9v7M32 7v8M36 8v7" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".55" fill="none"/><path d="M47 6c2.6 2.4 4 5.4 4 9M53 3c3.6 3.4 5.4 7.4 5.4 12M15 6c-2.6 2.4-4 5.4-4 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>',
   Holstered: '<path d="M23 14v9a9 9 0 0 0 18 0V11.5a1.8 1.8 0 0 0-3.6 0V16h-1.4V8.5a1.8 1.8 0 0 0-3.6 0V16H31V7.5a1.8 1.8 0 0 0-3.6 0V16H26v-5.5a1.8 1.8 0 0 0-3 0z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
@@ -70,108 +62,11 @@ export function wheelTimeScale(s: { readonly open: boolean; readonly shared: boo
   return Number.isFinite(scale) ? Math.max(0.1, Math.min(0.2, scale)) : WHEEL_TIME_SCALE
 }
 
-// ── Crisp voxel silhouettes (#1330): each picture above rasterised once onto a 32 x 16 grid of 2-unit cells ──
-
-/** The grid a picture is cut into: 32 cells across its 64 units, 16 down its 32. */
-const VOX_CELL = 2
-const VOX_COLS = 64 / VOX_CELL, VOX_ROWS = 32 / VOX_CELL
-/** How much of a cell the picture covers to be a lit voxel, and a dim one (a picture's half-tone parts). */
-const VOX_SOLID = 0.48, VOX_DIM = 0.2
-const voxCache = new Map<string, string | null>()
-type Ctx2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
-
-/** The attributes of one SVG element written as `name="value"`. */
-const attrsOf = (src: string): Record<string, string> => {
-  const out: Record<string, string> = {}
-  for (const m of src.matchAll(/([a-z-]+)="([^"]*)"/g)) out[m[1]] = m[2]
-  return out
-}
-
-/** Draws one picture's elements (path, rect, circle, ellipse) as white on a context scaled to its 64 x 32 units. */
-function paintIcon(g: Ctx2D, icon: string): void {
-  for (const m of icon.matchAll(/<(path|rect|circle|ellipse)\b([^>]*?)\/?>/g)) {
-    const a = attrsOf(m[2]), num = (k: string, d = 0) => { const v = Number(a[k]); return Number.isFinite(v) ? v : d }
-    const p = new Path2D()
-    if (m[1] === 'path') p.addPath(new Path2D(a.d ?? ''))
-    else if (m[1] === 'rect') { const r = Math.min(num('rx'), num('width') / 2, num('height') / 2); if (r > 0 && typeof p.roundRect === 'function') p.roundRect(num('x'), num('y'), num('width'), num('height'), r); else p.rect(num('x'), num('y'), num('width'), num('height')) }
-    else if (m[1] === 'circle') p.arc(num('cx'), num('cy'), num('r'), 0, Math.PI * 2)
-    else p.ellipse(num('cx'), num('cy'), num('rx'), num('ry'), 0, 0, Math.PI * 2)
-    // (A dark stroke over a picture is a cut in it, as the tennis ball's seam: it takes light away.)
-    const cut = (a.stroke ?? '').toLowerCase() === '#0c0e14'
-    g.globalCompositeOperation = cut ? 'destination-out' : 'source-over'
-    if (a.fill !== 'none' && !cut) {
-      g.globalAlpha = Math.max(0, Math.min(1, num('fill-opacity', 1)))
-      g.fillStyle = '#fff'
-      g.fill(p, a['fill-rule'] === 'evenodd' ? 'evenodd' : 'nonzero')
-    }
-    if (a.stroke) {
-      g.globalAlpha = Math.max(0, Math.min(1, num('stroke-opacity', 1)))
-      g.strokeStyle = '#fff'
-      g.lineWidth = num('stroke-width', 1)
-      g.lineCap = (a['stroke-linecap'] as CanvasLineCap | undefined) ?? 'butt'
-      g.lineJoin = (a['stroke-linejoin'] as CanvasLineJoin | undefined) ?? 'miter'
-      g.stroke(p)
-    }
-  }
-  g.globalAlpha = 1
-  g.globalCompositeOperation = 'source-over'
-}
-
-/** Rows of lit cells as one path of crisp rectangles (a run of cells in a row is one rectangle). */
-function runsPath(on: (c: number, r: number) => boolean): string {
-  let d = ''
-  for (let r = 0; r < VOX_ROWS; r++) {
-    for (let c = 0; c < VOX_COLS;) {
-      if (!on(c, r)) { c++; continue }
-      let e = c
-      while (e < VOX_COLS && on(e, r)) e++
-      d += `M${c * VOX_CELL} ${r * VOX_CELL}h${(e - c) * VOX_CELL}v${VOX_CELL}h${-(e - c) * VOX_CELL}z`
-      c = e
-    }
-  }
-  return d
-}
-
-/**
- * A tool's picture as crisp voxels (inner SVG for a 64 x 32 view box), or null where the page cannot draw off screen
- * (Node, a browser with neither OffscreenCanvas nor a document): the smooth picture is used then.
- */
-export function voxelIcon(name: string): string | null {
-  if (voxCache.has(name)) return voxCache.get(name) ?? null
-  const icon = ICONS[name]
-  let out: string | null = null
-  try {
-    // Four pixels a unit, so a 2-unit cell is 8 x 8 pixels to average.
-    const S = 4, w = 64 * S, h = 32 * S
-    const cv: OffscreenCanvas | HTMLCanvasElement | null = typeof OffscreenCanvas === 'function'
-      ? new OffscreenCanvas(w, h)
-      : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: w, height: h }) : null
-    const g = cv?.getContext('2d', { willReadFrequently: true }) as Ctx2D | null | undefined
-    if (icon && g && typeof Path2D === 'function') {
-      g.setTransform(S, 0, 0, S, 0, 0)
-      paintIcon(g, icon)
-      const px = g.getImageData(0, 0, w, h).data, k = VOX_CELL * S
-      const cover = new Float32Array(VOX_COLS * VOX_ROWS)
-      for (let r = 0; r < VOX_ROWS; r++) for (let c = 0; c < VOX_COLS; c++) {
-        let sum = 0
-        for (let y = r * k; y < (r + 1) * k; y++) for (let x = c * k; x < (c + 1) * k; x++) sum += px[(y * w + x) * 4 + 3]
-        cover[r * VOX_COLS + c] = sum / (k * k * 255)
-      }
-      const solid = runsPath((c, r) => cover[r * VOX_COLS + c] >= VOX_SOLID)
-      const dim = runsPath((c, r) => { const v = cover[r * VOX_COLS + c]; return v >= VOX_DIM && v < VOX_SOLID })
-      if (solid) out = `<path d="${solid}"/>${dim ? `<path d="${dim}" fill-opacity=".5"/>` : ''}`
-    }
-  } catch { out = null }
-  voxCache.set(name, out)
-  return out
-}
-
-/** A tool's picture as a whole SVG: crisp voxels where they can be drawn, the smooth picture otherwise, its first letter with neither. */
+/** A tool's picture as a whole SVG, or nothing where it has none. */
 export function toolIcon(name: string, cls = 'tool-ic'): string {
-  const vox = voxelIcon(name)
-  if (vox) return `<svg class="${cls} vox" viewBox="0 0 64 32" shape-rendering="crispEdges" aria-hidden="true">${vox}</svg>`
   const icon = ICONS[name]
-  return icon ? `<svg class="${cls}" viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : ''
+  // (A hand-drawn picture fills its box to the edges and is solid; the guns are slim. With air round it, it weighs the same.)
+  return icon ? `<svg class="${cls}" viewBox="${name in WEAPON_SILHOUETTES ? '0 0 64 32' : '-8 -4 80 40'}" aria-hidden="true">${icon}</svg>` : ''
 }
 
 // ── The chassis's materials, one row per Finish & Fittings enclosure (#1351, #1376) ──
@@ -210,9 +105,16 @@ export function wheelAccent(enclosure: string): string {
   return '#FF4F24'
 }
 
+/** The colour an accent throws on a lit bay's walls: the LED's own, dimmed until the bay's white name reads over it (a cyan or an amber at full strength washed it out). */
+function wallGlow(led: string): string {
+  const rgb = [1, 3, 5].map((k) => Number.parseInt(led.slice(k, k + 2), 16) / 255), light = 0.2126 * rgb[0] ** 2.2 + 0.7152 * rgb[1] ** 2.2 + 0.0722 * rgb[2] ** 2.2
+  const dim = Math.min(1, (0.17 / light) ** (1 / 2.2))
+  return `rgb(${rgb.map((v) => Math.round(v * dim * 255)).join(' ')})`
+}
+
 /** The rule that dresses the wheel in one finish (`sel` the root it hangs from), its solid twin for reduced transparency. */
 const finishRule = (sel: string, f: WheelFinish, led: string) =>
-  `${sel} .radial { --rw-chassis: rgb(${f.chassis} / ${f.chassisA}); --rw-cavity: rgb(${f.cavity} / ${f.cavityA}); --rw-chassis-solid: rgb(${f.chassis}); --rw-cavity-solid: rgb(${f.cavity}); --rw-rim: ${f.rim}; --rw-bolt: ${f.bolt}; --rw-led: ${led}; }`
+  `${sel} .radial { --rw-chassis: rgb(${f.chassis} / ${f.chassisA}); --rw-cavity: rgb(${f.cavity} / ${f.cavityA}); --rw-chassis-solid: rgb(${f.chassis}); --rw-cavity-solid: rgb(${f.cavity}); --rw-rim: ${f.rim}; --rw-bolt: ${f.bolt}; --rw-glow: ${wallGlow(led.startsWith('#') ? led : '#ff4f24')}; --rw-led: ${led}; }`
 const FINISH_CSS = [
   finishRule('html', WHEEL_SMOKE, 'var(--vx-vermilion, #ff4f24)'),
   ...HARDWARE_OPTIONS.enclosure.map((e) => finishRule(`html[data-vx-enclosure="${e}"]`, WHEEL_FINISHES[e] ?? WHEEL_SMOKE, wheelAccent(e))),
@@ -220,111 +122,77 @@ const FINISH_CSS = [
 
 const STYLE = /* css */ `
 ${FINISH_CSS}
-.radial { position: absolute; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); display: grid; place-items: center; pointer-events: none; visibility: hidden; }
+.radial { position: absolute; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); container-type: size; display: grid; place-items: center; pointer-events: none; visibility: hidden; }
 .radial.on { visibility: visible; }
-/* The whole picture behind the wheel, blurred so the bays read over a sunlit street (#1330, #1376). Instant, as the wheel is. */
-.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.15); backdrop-filter: blur(1px) saturate(1.04); -webkit-backdrop-filter: blur(1px) saturate(1.04); }
+/* The whole picture behind the wheel, dimmed and softened a little. Instant, as the wheel is. */
+.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.22); backdrop-filter: blur(1.5px); -webkit-backdrop-filter: blur(1.5px); }
 .radial.on .veil { opacity: 1; }
-/* 0 ms open and close (data-vx-instant): the wheel is a tool, not a show. */
-.radial .pie { --d: min(760px, max(290px, 70vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-/* The play HUD is zoomed at the root. Measure against its safe content
-   box so large desktop windows cannot push the disc beyond the canvas. */
-.radial { container-type: size; }
-.radial .pie[data-vx-wheel] { --d: min(92cqw, 70.6cqh); }
+/* 0 ms open and close (data-vx-instant): the wheel is a tool, not a show. The play HUD is zoomed at the root, so the disc is
+   measured against its safe content box. */
+.radial .pie { --d: min(92cqw, 70.6cqh); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .radial.on .pie { opacity: 1; pointer-events: auto; }
-@media (pointer: coarse) {
-  .radial .pie, .radial .pie[data-vx-wheel] { --d: min(392px, 92cqw, calc(100cqh - 16px)); }
-}
-.radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; filter: drop-shadow(0 14px 26px rgb(0 0 0 / 0.5)); }
-/* The chassis: one machined octagon of the enclosure's material, a milled rim round its edge, standoffs at its corners. */
-.radial .chassis { fill: var(--rw-chassis); stroke: rgb(0 0 0 / 0.55); stroke-width: 0.9; stroke-linejoin: round; }
-/* The SVG is the complete hardware fallback. The GPU shades each bay,
-   groove and screw, so no second copy of the disc sits over its highlights. */
-.radial .pie[data-vx-gpu][data-vx-wheel] svg.disc { visibility: hidden; }
-.radial .chassis-rim { fill: none; stroke: var(--rw-rim); stroke-width: 0.7; stroke-linejoin: round; }
-.radial .standoff { fill: var(--rw-bolt); stroke: rgb(0 0 0 / 0.6); stroke-width: 0.5; }
-.radial .standoff-cut { fill: none; stroke: rgb(0 0 0 / 0.55); stroke-width: 0.55; stroke-linecap: round; }
-/* A bay: a beveled cavity milled into the chassis. Its wall is the dark inner edge, its lip the lit lower edge. */
-.radial .tile { transition: translate 70ms cubic-bezier(0.23, 1, 0.32, 1); }
-.radial .wedge { fill: var(--rw-cavity); stroke: rgb(0 0 0 / 0.62); stroke-width: 1.3; stroke-linejoin: round; transition: fill 55ms linear; }
-.radial .lip { fill: none; stroke: var(--rw-rim); stroke-width: 0.55; stroke-linejoin: round; translate: 0 0.6px; opacity: 0.75; }
-.radial .bounce { opacity: 0; pointer-events: none; }
-.radial .bounce-stop { stop-color: var(--rw-led); }
-.radial .tile.at { translate: var(--lift-x, 0) var(--lift-y, 0); }
-/* Lit: the groove's light bounces off the bay's walls and floor, in the groove's own colour. */
-.radial .tile.at .wedge { fill: color-mix(in srgb, var(--rw-led) 14%, var(--rw-cavity)); stroke: color-mix(in srgb, var(--rw-led) 62%, transparent); }
-.radial .tile.at .lip { stroke: color-mix(in srgb, var(--rw-led) 55%, transparent); opacity: 1; }
-.radial .tile.at .bounce { opacity: 1; }
+@media (pointer: coarse) { .radial .pie { --d: min(420px, 94cqw, calc(100cqh - 12px)); } }
+/* The street through the glass: frosted, inside the octagon only. */
+.radial .pie::before { content: ''; position: absolute; inset: 0; clip-path: polygon(29.29% 0, 70.71% 0, 100% 29.29%, 100% 70.71%, 70.71% 100%, 29.29% 100%, 0 70.71%, 0 29.29%); backdrop-filter: blur(11px) saturate(1.25); -webkit-backdrop-filter: blur(11px) saturate(1.25); }
+.radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
+.radial .cast { fill: rgb(0 0 0 / 0.5); filter: blur(5px); translate: 0 3.5px; }
+/* The chassis: one machined octagon of the enclosure's material, chamfered round its edge, its eight plates joined on the
+   seams, two screws to each joint. */
+.radial .chassis { fill: var(--rw-chassis); stroke: rgb(0 0 0 / 0.6); stroke-width: 0.7; stroke-linejoin: round; }
+.radial .chassis-rim { fill: none; stroke: var(--rw-rim); stroke-width: 0.45; stroke-linejoin: round; }
+.radial .seam { fill: none; stroke: rgb(0 0 0 / 0.55); stroke-width: 0.6; }
+.radial .seam-hi { fill: none; stroke: var(--rw-rim); stroke-width: 0.35; opacity: 0.6; }
+.radial .standoff { fill: var(--rw-bolt); }
+.radial .standoff-seat { fill: rgb(0 0 0 / 0.62); }
+.radial .standoff-cut { fill: rgb(0 0 0 / 0.72); }
+/* A bay: smoked glass set into the chassis. Its top wall is in shadow and its bottom wall catches the light. */
+.radial .wedge { fill: var(--rw-cavity); stroke: rgb(0 0 0 / 0.7); stroke-width: 1; stroke-linejoin: round; }
 .radial .tile.empty .wedge { fill: rgb(6 7 9 / 0.72); }
-/* Every bay's milled LED groove, always there: a dark channel with a lit lower edge, its lens dark until its bay is marked. */
-.radial .groove { fill: none; stroke: rgb(3 4 6 / 0.88); stroke-width: 2.6; stroke-linecap: round; }
-.radial .groove-hi { fill: none; stroke: var(--rw-rim); stroke-width: 0.5; stroke-linecap: round; }
-.radial .led { fill: none; stroke: color-mix(in srgb, var(--rw-led) 10%, rgb(16 18 22)); stroke-width: 1.5; stroke-linecap: round; transition: stroke 55ms linear; }
-.radial .led.on { stroke: var(--rw-led); filter: drop-shadow(0 0 1.6px var(--rw-led)) drop-shadow(0 0 4.5px color-mix(in srgb, var(--rw-led) 55%, transparent)); }
-.radial .slot { position: absolute; left: 0; top: 0; inline-size: max-content; max-inline-size: 24cqi; translate: -50% -50%; display: grid; justify-items: center; gap: 0.7cqi; padding: 0; margin: 0; border: 0; background: none; color: #eef1f4; font: 700 clamp(10px, 2.7cqi, 13.5px)/1.12 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.72); cursor: pointer; pointer-events: none; opacity: 0.84; -webkit-tap-highlight-color: transparent; }
-.radial .slot .tag { order: 1; display: flex; gap: 0.3em; align-items: baseline; white-space: nowrap; font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.06em; color: rgb(214 226 236 / 0.74); }
-.radial .slot .n { font: 700 1em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
-.radial .slot svg { inline-size: 15cqi; block-size: 7.5cqi; fill: #f2f4f6; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
-.radial .slot .glyph { display: grid; place-items: center; inline-size: 7cqi; block-size: 7cqi; border: 1.5px solid rgb(214 226 236 / 0.38); font-size: 3.2cqi; color: rgb(214 226 236 / 0.6); }
-.radial .slot .label { order: 2; display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; max-inline-size: 24cqi; padding-block-end: 0.4em; }
-.radial .slot .name { overflow: hidden; text-overflow: ellipsis; }
-.radial .slot .of { font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(226 234 240 / 0.72); text-transform: none; }
-.radial .slot.at { opacity: 1; color: #ffffff; }
-.radial .slot.at .tag { color: color-mix(in srgb, var(--rw-led) 30%, #fff); }
-.radial .slot.empty { opacity: 0.42; cursor: default; }
-/* (Most emote bays are empty at first: their outlined squares would read as boxes to tick, #1968.) */
-.radial.emotes .slot.empty .glyph { visibility: hidden; }
-/* The one in hand: a lit diffuser bar under its name in the groove's colour (never a stray dot beside it, #255). It sits
-   in room every label keeps under its words, so the held slot does not jump and the bar never crosses the count (1/2) under it. */
-.radial .slot.mine .label { position: relative; }
-.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; bottom: 0; translate: -50% 0; inline-size: 1.65em; block-size: 2px; background: var(--rw-led); box-shadow: 0 0 4px color-mix(in srgb, var(--rw-led) 72%, transparent); }
-.radial .slot.pinned .tag::before { content: ''; align-self: center; inline-size: 0.5em; block-size: 0.5em; background: var(--rw-led); box-shadow: 0 0 4px color-mix(in srgb, var(--rw-led) 75%, transparent); }
-.radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.45cqi; }
-.radial .pie.dense .slot svg { inline-size: 11cqi; block-size: 5.5cqi; }
-.radial .pie.dense .slot .glyph { inline-size: 5.5cqi; block-size: 5.5cqi; font-size: 2.6cqi; }
-.radial .pie.dense .slot :is(.name, .tag .cat, .tag .sep) { display: none; }
-.radial .slot:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 3px; }
-/* The held marker stays below the caption while hovering a different bay. */
-.radial .pie[data-vx-wheel] .slot.mine::after {
-  content: ''; position: absolute; left: 50%; bottom: -0.86cqi; translate: -50% 0;
-  inline-size: 4.5cqi; block-size: 0.43cqi; background: var(--rw-led); border-radius: 1px;
-}
-/* One caption per bay. The hub holds the current name and variant count.
-   Keep the hit target and full accessible name on each button. */
-.radial .pie[data-vx-wheel] .slot :is(.label, .of) { display: none; }
-.radial .pie[data-vx-wheel] .slot { gap: 1.1cqi; }
-.radial .pie[data-vx-wheel] .slot svg { inline-size: 19cqi; block-size: 9.5cqi; }
-.radial .pie[data-vx-wheel] .slot .tag { font-size: clamp(8px, 2.04cqi, 16px); letter-spacing: 0; font-weight: 500; }
-.radial .pie[data-vx-wheel] .middle .word { font-size: 2.9cqi; font-weight: 500; letter-spacing: 0; }
-.radial .pie[data-vx-wheel] .middle .ammo { font: 400 6.4cqi/1 var(--vx-font, system-ui); color: #ff9b51; }
-.radial .pie[data-vx-wheel] .middle .hub-ic { block-size: 8.5cqi; }
-.radial .pie[data-vx-wheel] .middle .hub-ic svg { inline-size: 21cqi; block-size: 10.5cqi; }
-.radial .pie[data-vx-wheel] .middle .foot { display: flex; align-items: center; justify-content: center; gap: .38em; font-size: 2.1cqi; font-weight: 500; letter-spacing: 0; }
-.radial .pie[data-vx-wheel] .middle .slotno:not([hidden])::before { content: "· "; }
-@media (pointer: coarse) {
-  .radial .pie[data-vx-wheel] .middle .foot:has(.var:not([hidden])) { display: grid; gap: 0; }
-  .radial .pie[data-vx-wheel] .middle .var { height: 5cqi; }
-}
-/* The hub: a recessed dark smoked-glass OLED well on every enclosure, sunk under a dark wall with a lit lower lip. */
-.radial .hole { fill: rgb(4 6 8 / 0.94); stroke: rgb(0 0 0 / 0.8); stroke-width: 1.6; stroke-linejoin: round; }
-.radial .hole-lip { fill: none; stroke: var(--rw-rim); stroke-width: 0.6; stroke-linejoin: round; }
-.radial .hole-sheen { pointer-events: none; }
-.radial .ticks { fill: none; stroke: rgb(214 226 236 / 0.22); stroke-width: 0.5; }
-/* The hub's lines: the tool's name, its magazine, its silhouette and the slot's category over its arrows or number.
-   The well is an octagon that narrows towards its foot, so the foot is two short rows, not one wide one: on one line its
-   ends crossed the angled walls. */
-.radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 31cqi; display: grid; justify-items: center; gap: 0.9cqi; text-align: center; pointer-events: none; color: #f4f1ec; font: 800 clamp(11px, 3.3cqi, 16px)/1.06 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.75); }
-.radial .middle .word { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-inline-size: 100%; overflow-wrap: anywhere; }
-.radial .middle .ammo { font: 700 clamp(16px, 5.6cqi, 29px)/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 10px rgb(255 79 36 / 0.45); }
-.radial .middle .hub-ic { display: grid; place-items: center; block-size: 6.6cqi; }
-.radial .middle .hub-ic svg { inline-size: 13.2cqi; block-size: 6.6cqi; fill: #f2f4f6; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
-.radial .middle :is(.ammo, .hub-ic):empty { display: none; }
-.radial .middle .foot { display: grid; justify-items: center; gap: 0; white-space: nowrap; font: 600 clamp(9px, 2.3cqi, 11.5px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.07em; color: rgb(214 226 236 / 0.7); }
-.radial .middle .cat { max-inline-size: 24cqi; overflow: hidden; text-overflow: ellipsis; }
-.radial .middle .var { display: flex; align-items: center; gap: 0.2em; font: 600 1em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(226 234 240 / 0.9); }
-.radial .middle :is(.var, .slotno)[hidden] { display: none; }
-.radial .middle .hub-arrow { pointer-events: auto; display: grid; place-items: center; inline-size: 5.2cqi; block-size: 5.2cqi; min-inline-size: 22px; min-block-size: 22px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; }
-@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; } }
+/* Lit: the bay's walls glow in its LED's colour, and the light falls off across the glass. */
+.radial .bounce { opacity: 0; pointer-events: none; }
+.radial .bounce-stop { stop-color: var(--rw-glow); }
+.radial .wall-glow { fill: none; stroke: var(--rw-glow); stroke-linejoin: round; }
+.radial .glow { filter: blur(3px); }
+.radial .wall-hot { fill: none; stroke: color-mix(in srgb, var(--rw-led) 72%, #fff); stroke-width: 0.8; stroke-linejoin: round; }
+.radial .tile.at .wedge { fill: color-mix(in srgb, color-mix(in srgb, var(--rw-led) 10%, var(--rw-cavity-solid)) 88%, transparent); }
+.radial .tile.at .bounce { opacity: 1; }
+/* Every bay's LED, always there: a milled channel with a lit lower edge, its lens dark until its bay is held or marked. It
+   lights at once: a fade showed the last thing held for the wheel's first frames. */
+.radial .groove { fill: none; stroke: rgb(3 4 6 / 0.86); stroke-width: 4; stroke-linecap: round; }
+.radial .groove-hi { fill: none; stroke: var(--rw-rim); stroke-width: 4.9; stroke-linecap: round; opacity: 0.5; }
+.radial .led { fill: none; stroke: color-mix(in srgb, var(--rw-led) 9%, rgb(15 17 20)); stroke-width: 2.6; stroke-linecap: round; }
+.radial .led-core { fill: none; stroke: color-mix(in srgb, var(--rw-led) 45%, #fff); stroke-width: 0.9; stroke-linecap: round; opacity: 0; }
+.radial .led.mine { stroke: var(--rw-led); }
+.radial .led.on { stroke: var(--rw-led); filter: drop-shadow(0 0 2px var(--rw-led)) drop-shadow(0 0 5px color-mix(in srgb, var(--rw-led) 60%, transparent)); }
+.radial .led.on + .led-core { opacity: 0.85; }
+.radial .slot { position: absolute; left: 0; top: 0; translate: -50% -50%; display: grid; justify-items: center; gap: 1.2cqi; padding: 0; margin: 0; border: 0; background: none; color: #eef1f4; cursor: pointer; pointer-events: none; -webkit-tap-highlight-color: transparent; }
+.radial .slot svg { inline-size: 20cqi; block-size: 10cqi; margin-block: -1cqi; fill: #eceff1; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.65)); }
+.radial .slot .glyph { display: grid; place-items: center; inline-size: 7cqi; block-size: 7cqi; font: 600 5cqi/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; color: rgb(236 239 241 / 0.8); }
+.radial .slot .tag { display: flex; gap: 0.34em; align-items: baseline; white-space: nowrap; font: 500 clamp(11px, 2.1cqi, 20px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(232 237 241 / 0.86); text-shadow: 0 1px 2px rgb(0 0 0 / 0.8); }
+.radial .slot :is(.n, .sep) { color: rgb(214 226 236 / 0.66); font-variant-numeric: tabular-nums; }
+.radial .slot .name { max-inline-size: 23cqi; overflow: hidden; text-overflow: ellipsis; }
+/* (No keyboard, no number: a thumb takes a bay where it is.) */
+@media (pointer: coarse) { .radial .slot :is(.n, .sep) { display: none; } .radial .slot { gap: 0.5cqi; } .radial .slot .tag { font-size: clamp(10px, 2.8cqi, 13px); letter-spacing: 0; } }
+.radial .slot.at :is(.tag, .n, .sep) { color: #fff; }
+.radial .slot.at svg { fill: #fff; }
+.radial .slot.empty { cursor: default; }
+.radial .slot.empty > * { visibility: hidden; }
+.radial .slot:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 5px; }
+/* The hub: a dark smoked-glass display on every enclosure, sunk in a machined ring. */
+.radial .ring { fill: var(--rw-chassis); stroke: rgb(0 0 0 / 0.7); stroke-width: 0.8; stroke-linejoin: round; }
+.radial .hole { fill: rgb(6 7 9 / 0.94); stroke: rgb(0 0 0 / 0.85); stroke-width: 1; stroke-linejoin: round; }
+.radial .hole-lip { fill: none; stroke: var(--rw-rim); stroke-width: 0.4; stroke-linejoin: round; }
+.radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 33cqi; display: grid; justify-items: center; gap: 1.5cqi; text-align: center; pointer-events: none; color: #f4f1ec; font: 500 clamp(12px, 3cqi, 28px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; text-transform: uppercase; }
+.radial .middle .word { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.15; }
+.radial .middle .ammo { font: 400 6.6cqi/0.9 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--vx-hw-accent-ink, #ff8a3c); text-shadow: 0 0 0.35em rgb(255 110 40 / 0.55); }
+.radial .middle .hub-ic { display: grid; place-items: center; block-size: 9cqi; }
+.radial .middle .hub-ic svg { inline-size: 20cqi; block-size: 10cqi; fill: #f2f4f6; }
+.radial .middle :is(.ammo, .hub-ic, .cat):empty { display: none; }
+.radial .middle .foot { display: grid; justify-items: center; gap: 1.1cqi; white-space: nowrap; font: 500 clamp(9.5px, 2.05cqi, 19px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; color: rgb(214 226 236 / 0.72); }
+.radial .middle .var { display: flex; align-items: center; gap: 0.1em; color: #f4f1ec; }
+.radial .middle .var[hidden] { display: none; }
+.radial .middle .hub-arrow { pointer-events: auto; display: grid; place-items: center; inline-size: 4.4cqi; block-size: 4.4cqi; min-inline-size: 26px; min-block-size: 26px; margin-block: -8px; padding: 0; border: 0; background: none; color: inherit; font: 500 1.5em/1 var(--vx-font, system-ui); cursor: pointer; touch-action: manipulation; }
+@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; margin: -16px -10px; } }
 @media (hover: hover) and (pointer: fine) { .radial .middle .hub-arrow:hover { color: var(--rw-led); } }
 .radial .middle .hub-arrow:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
 .radial .dot { position: absolute; left: 50%; top: 50%; inline-size: 7px; block-size: 7px; margin: -3.5px 0 0 -3.5px; background: var(--rw-led); box-shadow: 0 0 8px var(--rw-led), 0 0 0 1.5px rgb(8 11 14 / 0.75); pointer-events: none; opacity: 0; }
@@ -332,101 +200,112 @@ ${FINISH_CSS}
 /* Reduced transparency (the OS's, or the Comfort switch's data-vx-solid): every surface its enclosure's colour, opaque. */
 @media (prefers-reduced-transparency: reduce) {
   .radial .veil { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(6 9 13 / 0.62); }
-  .radial .chassis { fill: var(--rw-chassis-solid); }
+  .radial .pie::before { display: none; }
+  .radial :is(.chassis, .ring) { fill: var(--rw-chassis-solid); }
   .radial .wedge { fill: var(--rw-cavity-solid); }
   .radial .tile.at .wedge { fill: color-mix(in srgb, var(--rw-led) 14%, var(--rw-cavity-solid)); }
   .radial .tile.empty .wedge { fill: #08090b; }
   .radial .hole { fill: #05070a; }
 }
 html[data-vx-solid="1"] .radial .veil { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(6 9 13 / 0.62); }
-html[data-vx-solid="1"] .radial .chassis { fill: var(--rw-chassis-solid); }
+html[data-vx-solid="1"] .radial .pie::before { display: none; }
+html[data-vx-solid="1"] .radial :is(.chassis, .ring) { fill: var(--rw-chassis-solid); }
 html[data-vx-solid="1"] .radial .wedge { fill: var(--rw-cavity-solid); }
 html[data-vx-solid="1"] .radial .tile.at .wedge { fill: color-mix(in srgb, var(--rw-led) 14%, var(--rw-cavity-solid)); }
 html[data-vx-solid="1"] .radial .tile.empty .wedge { fill: #08090b; }
 html[data-vx-solid="1"] .radial .hole { fill: #05070a; }
 @media (prefers-contrast: more) {
   .radial :is(.wedge, .hole) { stroke: #f0f4f8; }
-  .radial .slot { opacity: 0.95; }
+  .radial .slot .tag { color: #fff; }
 }
-@media (prefers-reduced-motion: reduce) { .radial :is(.tile, .wedge, .led) { transition: none; } .radial .tile.at { translate: none; } }
-html[data-vx-motion="reduce"] .radial :is(.tile, .wedge, .led) { transition: none !important; }
-html[data-vx-motion="reduce"] .radial .tile.at { translate: none !important; }
 `
 
+/** How many bays a wheel has. */
+export const BAYS = 8
+
 export interface RadialOptions {
-  /** Each entry's slot name, shown over its picture after its number (`1 · Longarm I`) and in the hub as the category. */
-  readonly tags?: readonly string[]
-  /** The hub's arrows were pressed: go through the marked slot's tools (-1 back, 1 on). */
+  /** What a thing is, by its name (`Assault rifle`): the hub says it under the silhouette. */
+  readonly kindOf?: (name: string) => string
+  /** The hub's arrows were pressed: go through the marked bay's things, or the pages (-1 back, 1 on). */
   readonly onCycle?: (by: number) => void
-  /** What the hub says with nothing marked or in hand (`Unarmed`). */
+  /** What the hub says with nothing marked or in hand (`Emotes`). */
   readonly idle?: string
-  /** What an entry is, for a reader of the hub's arrows (`tool`). */
+  /** What the arrows go through, for a reader (`page`). */
   readonly thing?: string
 }
 
 export interface Radial {
   /** The layer: centred in the safe area, put in place by the caller. */
   readonly el: HTMLElement
-  /** One button per entry, in order (focus, keys, a reader's names): placed over its tile's picture. */
+  /** One button per bay, in order (focus, keys, a reader's names): placed over its bay's picture. */
   readonly slots: readonly HTMLButtonElement[]
   /** Shows the wheel, or puts it away. */
   show(on: boolean): void
-  /** Marks an entry (-1: none): its tile lifted and lit, its name in the hub. */
+  /** Marks a bay (-1: none): its walls and LED lit, its name in the hub. */
   mark(i: number): void
-  /** Which entry is the one in hand (shown by a lit bar under its name, and in the hub while none is marked). */
-  held(i: number): void
-  /** The entry a direction points at (screen px: x right, y down), or -1 inside `dead` px of the middle. */
+  /** Which bay is the one in hand: its LED stays lit, and the hub shows it while none is marked. `name` is what is in hand when it is on no bay of this page. */
+  held(i: number, name?: string): void
+  /** The bay a direction points at (screen px: x right, y down), or -1 inside `dead` px of the middle. */
   towards(dx: number, dy: number, dead?: number): number
-  /** The entry under a point on the screen, by direction from the wheel's middle: -1 inside its hub, or past its rim when `inside`. */
+  /** The bay under a point on the screen, by direction from the wheel's middle: -1 inside its hub, or past its rim when `inside`. */
   at(x: number, y: number, inside?: boolean): number
+  /** Whether a point on the screen is on the hub. */
+  inHub(x: number, y: number): boolean
   /** Where the wheel's middle is, and its radius (CSS px). */
   readonly geometry: { x: number; y: number; r: number }
   /** A dot that shows where a hand with no pointer of its own points (x right, y down, 0 to 1 of the radius), or null to hide it. */
   dot(at: [number, number] | null): void
-  /** Shows another entry on a tile (a slot whose tools are gone through in place): its picture and name, and where it is among them ("2/3"), or none. */
+  /** Shows another thing in a bay: its picture and name, and where it is among the bay's things ("2/3"), or none. */
   set(i: number, name: string, of?: string): void
-  /** Marks a tile's entry as one the quick swap goes between (a lit pip before its number). */
-  pinned(i: number, on: boolean): void
-  /** A slot with nothing in it: a dark socket that cannot be picked. */
+  /** The page's name in the hub, between the arrows, or null where there is only one page. */
+  page(name: string | null): void
+  /** A bay with nothing in it: dark glass that cannot be picked. */
   empty(i: number, on: boolean): void
-  /** The magazine the hub shows for an entry (`20 / ∞`), or null where the game does not know it. */
+  /** The magazine the hub shows for a bay (`20 / ∞`), or null where the game does not know it. */
   ammo(i: number, text: string | null): void
 }
 
 let styled = false
-/** The hub's radius as a fraction of the tiles' outer one: inside it nothing is marked. Eight slots keep a bigger hub for its four lines. */
-const HOLE = 0.34, HOLE_8 = 0.4
-/** The bays' outer apothem and the chassis left between them (view-box units of a 208 box). */
-const R = 96, GAP = 2.4, CHAMFER = 3.2
-/** The chassis's outer apothem, the line its LED grooves are milled along, and how far a marked bay lifts outward. */
-const CHASSIS = 104, GROOVE = 100.1, LIFT = 1.3
 /** Wheels made so far: each one's gradients get ids of their own. */
 let wheels = 0
+// The apothems of the wheel's octagons, in units of a 208 box: the chassis and its chamfer, the line of the LEDs, the bays'
+// outer and inner walls, the hub's ring and its glass. SEAM is the chassis from a joint to a bay's side.
+const CHASSIS = 104, CHAMFER = 101.2, GROOVE = 97, OUTER = 90.2, INNER = 46.6, RING = 42.4, GLASS = 38.4, SEAM = 4.6
+/** Half an LED's length, a bay's corner radius, and where a joint's two screws stand from it, along the rim. */
+const LED = 26, ROUND = 4.4, SCREW = 34.8
+const STEP = (Math.PI * 2) / BAYS, TAN = Math.tan(STEP / 2)
+/** The light is above and a little to the left, as the kit's is (hardware-light.css). */
+const LIGHT = [-0.34, -0.94] as const
 
-/** The point where a tile edge (normal `ua`, at `apo` from the middle) meets a seam's side (`na`, offset `off`). */
-function meet(ua: number, apo: number, na: number, off: number): [number, number] {
-  const ux = Math.cos(ua), uy = Math.sin(ua), nx = Math.cos(na), ny = Math.sin(na), det = ux * ny - uy * nx
-  return [(apo * ny - uy * off) / det, (ux * off - apo * nx) / det]
-}
-/** A closed polygon with every corner cut by `c` (45° chamfers along each edge). */
-function chamfered(pts: readonly (readonly [number, number])[], c: number): [number, number][] {
-  const out: [number, number][] = []
-  for (let k = 0; k < pts.length; k++) {
-    const p = pts[k], a = pts[(k + pts.length - 1) % pts.length], b = pts[(k + 1) % pts.length]
-    const la = Math.hypot(a[0] - p[0], a[1] - p[1]) || 1, lb = Math.hypot(b[0] - p[0], b[1] - p[1]) || 1
-    const ca = Math.min(c, la / 3), cb = Math.min(c, lb / 3)
-    out.push([p[0] + ((a[0] - p[0]) / la) * ca, p[1] + ((a[1] - p[1]) / la) * ca], [p[0] + ((b[0] - p[0]) / lb) * cb, p[1] + ((b[1] - p[1]) / lb) * cb])
-  }
-  return out
-}
 const f3 = (v: number) => v.toFixed(3)
+/** The middle angle of bay i: the first at the top, then clockwise (screen, y down). */
+const mid = (i: number) => -Math.PI / 2 + i * STEP
+/** A point of bay i's own frame: `u` along its rim (clockwise), `v` out from the middle. */
+const local = (i: number, u: number, v: number): [number, number] => {
+  const c = Math.cos(mid(i)), s = Math.sin(mid(i))
+  return [c * v - s * u, s * v + c * u]
+}
+const octagon = (apothem: number) => Array.from({ length: BAYS }, (_, i) => local(i, -apothem * TAN, apothem))
+const points = (pts: readonly (readonly [number, number])[]) => pts.map(([x, y]) => `${f3(x)} ${f3(y)}`).join(' ')
+/** A closed path with every corner rounded. */
+function rounded(pts: readonly (readonly [number, number])[], r: number): string {
+  let d = ''
+  pts.forEach((p, k) => {
+    const cut = (q: readonly [number, number]) => { const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, c = Math.min(r, l / 2.2); return [p[0] + ((q[0] - p[0]) / l) * c, p[1] + ((q[1] - p[1]) / l) * c] }
+    const a = cut(pts[(k + pts.length - 1) % pts.length]), b = cut(pts[(k + 1) % pts.length])
+    d += `${k ? 'L' : 'M'} ${f3(a[0])} ${f3(a[1])} Q ${f3(p[0])} ${f3(p[1])} ${f3(b[0])} ${f3(b[1])} `
+  })
+  return `${d}Z`
+}
+
+function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(SVG, tag)
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v))
+  return el
+}
 
 export function radial(names: readonly string[], label = 'Choose', opts: RadialOptions = {}): Radial {
   if (!styled) { styled = true; const s = document.createElement('style'); s.textContent = STYLE; document.head.append(s) }
-  const n = names.length, step = (Math.PI * 2) / Math.max(1, n)
-  const hole = n <= 8 ? HOLE_8 : HOLE
-  /** The middle angle of entry i: the first at the top, then clockwise (screen, y down). */
-  const mid = (i: number) => -Math.PI / 2 + i * step
   const el = document.createElement('div')
   el.className = 'radial'
   el.dataset.vxInstant = ''
@@ -436,129 +315,88 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
   veil.className = 'veil'
   veil.setAttribute('aria-hidden', 'true')
   const pie = document.createElement('div')
-  pie.className = n > 9 ? 'pie dense' : 'pie'
-  if (n === 8) {
-    pie.setAttribute('data-vx-surface', 'hardware')
-    pie.setAttribute('data-vx-hw', 'panel')
-    pie.setAttribute('data-vx-chamfer', 'octagon')
-    pie.setAttribute('data-vx-wheel', '')
-    pie.setAttribute('data-vx-gpu-ready', '')
-  }
+  pie.className = 'pie'
+  // (Read by hw-ui/mount.ts: while a wheel is open the hardware pass stands aside for it.)
+  pie.setAttribute('data-vx-gpu-ready', '')
   el.append(veil, pie)
 
-  // The machined chassis in a box of 208: an octagon of the enclosure's material out to an apothem of CHASSIS, the bays
-  // milled into it out to R, each bay's LED groove in the band between (GROOVE), standoffs where the seams meet the rim.
-  const disc = document.createElementNS(SVG, 'svg')
-  disc.setAttribute('class', 'disc')
-  disc.setAttribute('viewBox', '-104 -104 208 208')
-  disc.setAttribute('aria-hidden', 'true')
-  const r0 = R * hole
-  const sides = Math.max(3, n)
-  const pt = (a: number, r: number) => `${f3(Math.cos(a) * r)} ${f3(Math.sin(a) * r)}`
-  const poly = (r: number, count: number, startAngle: number) =>
-    Array.from({ length: count }, (_, k) => pt(startAngle + (k * Math.PI * 2) / count, r)).join(' ')
-  const corner = -Math.PI / 2 - Math.PI / sides
   const uid = `rw${++wheels}`
-  const defs = document.createElementNS(SVG, 'defs')
-  disc.append(defs)
-  const chassis = document.createElementNS(SVG, 'polygon')
-  chassis.setAttribute('class', 'chassis')
-  chassis.setAttribute('points', poly(CHASSIS / Math.cos(Math.PI / sides), sides, corner))
-  const chassisRim = document.createElementNS(SVG, 'polygon')
-  chassisRim.setAttribute('class', 'chassis-rim')
-  chassisRim.setAttribute('points', poly((CHASSIS - 1.1) / Math.cos(Math.PI / sides), sides, corner))
-  disc.append(chassis, chassisRim)
-  // Standoffs: a slotted screw head where each seam meets the chassis's rim.
-  if (n >= 3) for (let k = 0; k < n; k++) {
-    const a = mid(k) - step / 2, rr = ((R + CHASSIS) / 2 + 0.6) / Math.cos(Math.PI / sides), x = Math.cos(a) * rr, y = Math.sin(a) * rr
-    const head = document.createElementNS(SVG, 'circle'), cut = document.createElementNS(SVG, 'path')
-    head.setAttribute('class', 'standoff'); head.setAttribute('cx', f3(x)); head.setAttribute('cy', f3(y)); head.setAttribute('r', '1.7')
-    cut.setAttribute('class', 'standoff-cut'); cut.setAttribute('d', `M ${f3(x - 1)} ${f3(y + 0.55)} L ${f3(x + 1)} ${f3(y - 0.55)}`)
-    disc.append(head, cut)
+  const disc = svg('svg', { class: 'disc', viewBox: '-104 -104 208 208', 'aria-hidden': 'true' })
+  const defs = svg('defs', {})
+  const gradient = (id: string, box: Record<string, string | number>, stops: readonly (readonly [number, string, number])[], cls = '') => {
+    const g = svg('linearGradient', { id: `${uid}-${id}`, ...box })
+    for (const [offset, color, alpha] of stops) g.append(svg('stop', { offset, 'stop-opacity': alpha, ...(cls ? { class: cls } : { 'stop-color': color }) }))
+    defs.append(g)
+    return `url(#${uid}-${id})`
+  }
+  const down = { x1: 0, y1: 0, x2: 0, y2: 1 }, whole = { gradientUnits: 'userSpaceOnUse', x1: -40, y1: -CHASSIS, x2: 40, y2: CHASSIS }
+  const satin = gradient('satin', whole, [[0, '#fff', 0.15], [0.45, '#fff', 0.03], [0.55, '#000', 0.02], [1, '#000', 0.26]])
+  const wall = gradient('wall', down, [[0, '#000', 0.62], [0.5, '#000', 0.2], [1, '#fff', 0.24]])
+  const floor = gradient('floor', down, [[0, '#000', 0.42], [0.3, '#000', 0.08], [1, '#fff', 0.045]])
+  const inner = gradient('inner', down, [[0, '#fff', 0.03], [0.6, '#fff', 0.09], [1, '#fff', 0.3]])
+  const sheen = gradient('sheen', { x1: 0, y1: 0, x2: 0.9, y2: 1 }, [[0, '#dfe9f2', 0.02], [0.5, '#dfe9f2', 0.09], [0.505, '#dfe9f2', 0.015], [1, '#dfe9f2', 0]])
+  const dome = gradient('dome', down, [[0, '#fff', 0.5], [0.5, '#fff', 0.06], [1, '#000', 0.4]])
+  /** The chamfer between two octagons, each of its eight faces as bright as it turns to the light. */
+  const chamfer = (from: number, to: number, strength: number) => {
+    const a = octagon(from), b = octagon(to)
+    for (let i = 0; i < BAYS; i++) {
+      const j = (i + 1) % BAYS, l = Math.cos(mid(i)) * LIGHT[0] + Math.sin(mid(i)) * LIGHT[1]
+      disc.append(svg('polygon', { points: points([a[i], a[j], b[j], b[i]]), fill: l > 0 ? '#fff' : '#000', 'fill-opacity': f3(Math.abs(l) * strength + 0.03) }))
+    }
+  }
+  disc.append(defs, svg('polygon', { class: 'cast', points: points(octagon(CHASSIS)) }), svg('polygon', { class: 'chassis', points: points(octagon(CHASSIS)) }), svg('polygon', { points: points(octagon(CHASSIS)), fill: satin }))
+  chamfer(CHASSIS, CHAMFER, 0.34)
+  disc.append(svg('polygon', { class: 'chassis-rim', points: points(octagon(CHAMFER)) }))
+
+  // The joints between the plates, from the hub's ring to the rim, and the two screws that hold each.
+  for (let i = 0; i < BAYS; i++) {
+    const line = (off: number) => { const [ax, ay] = local(i, -RING * TAN + off, RING), [bx, by] = local(i, -CHASSIS * TAN + off, CHASSIS); return `M ${f3(ax)} ${f3(ay)} L ${f3(bx)} ${f3(by)}` }
+    disc.append(svg('path', { class: 'seam-hi', d: line(0.55) }), svg('path', { class: 'seam', d: line(0) }))
+  }
+  for (let i = 0; i < BAYS; i++) for (const side of [-1, 1]) {
+    const [cx, cy] = local(i, side * SCREW, GROOVE - 0.4).map(f3)
+    const hex = Array.from({ length: 6 }, (_, k) => [Number(cx) + Math.cos(k * Math.PI / 3 + i) * 0.86, Number(cy) + Math.sin(k * Math.PI / 3 + i) * 0.86] as const)
+    disc.append(svg('circle', { class: 'standoff-seat', cx, cy, r: 2.35 }), svg('circle', { class: 'standoff', cx, cy, r: 1.8 }), svg('circle', { cx, cy, r: 1.8, fill: dome }), svg('polygon', { class: 'standoff-cut', points: points(hex) }))
   }
 
-  // Each bay: the band between the hub's edge and R, cut back from the seams by half the gap, its corners chamfered.
-  const corners = names.map((_, i) => {
-    const u = mid(i), a0 = u - step / 2, a1 = u + step / 2
-    // (A seam's side: the line along the seam's ray, moved GAP/2 into the tile, `na` its normal into the tile.)
-    const n0 = a0 + Math.PI / 2, n1 = a1 - Math.PI / 2
-    const innerA = meet(u, r0 + GAP * 0.5, n0, GAP / 2), outerA = meet(u, R, n0, GAP / 2)
-    const outerB = meet(u, R, n1, GAP / 2), innerB = meet(u, r0 + GAP * 0.5, n1, GAP / 2)
-    return [innerA, outerA, outerB, innerB] as const
-  })
-  const tiles: SVGGElement[] = [], wedges: SVGPathElement[] = [], leds: SVGPathElement[] = []
+  const tiles: SVGGElement[] = [], leds: SVGPathElement[] = []
   names.forEach((_, i) => {
-    const g = document.createElementNS(SVG, 'g')
-    g.setAttribute('class', 'tile')
-    // (Lifted outward along its middle when marked: "elevates along Z", seen from the front. Short of its groove.)
-    g.style.setProperty('--lift-x', `${f3(Math.cos(mid(i)) * LIFT)}px`)
-    g.style.setProperty('--lift-y', `${f3(Math.sin(mid(i)) * LIFT)}px`)
-    const pts = n >= 3 ? chamfered(corners[i], CHAMFER) : []
-    const d = pts.length ? `M ${pts.map(([x, y]) => `${f3(x)} ${f3(y)}`).join(' L ')} Z` : `M ${pt(0, R)} A ${R} ${R} 0 1 1 ${pt(Math.PI, R)} A ${R} ${R} 0 1 1 ${pt(0, R)} Z`
-    const p = document.createElementNS(SVG, 'path'), lip = document.createElementNS(SVG, 'path'), bounce = document.createElementNS(SVG, 'path')
-    p.setAttribute('class', 'wedge'); p.setAttribute('d', d)
-    lip.setAttribute('class', 'lip'); lip.setAttribute('d', d)
-    // The light off its groove: strongest at the bay's outer wall, gone by its inner one.
-    const grad = document.createElementNS(SVG, 'linearGradient')
-    grad.id = `${uid}-b${i}`
-    grad.setAttribute('gradientUnits', 'userSpaceOnUse')
-    grad.setAttribute('x1', f3(Math.cos(mid(i)) * R)); grad.setAttribute('y1', f3(Math.sin(mid(i)) * R))
-    grad.setAttribute('x2', f3(Math.cos(mid(i)) * r0)); grad.setAttribute('y2', f3(Math.sin(mid(i)) * r0))
-    for (const [offset, alpha] of [[0, 0.34], [0.45, 0.08], [1, 0]] as const) {
-      const s = document.createElementNS(SVG, 'stop')
-      s.setAttribute('class', 'bounce-stop'); s.setAttribute('offset', String(offset)); s.setAttribute('stop-opacity', String(alpha))
-      grad.append(s)
-    }
-    defs.append(grad)
-    bounce.setAttribute('class', 'bounce'); bounce.setAttribute('d', d); bounce.setAttribute('fill', `url(#${grad.id})`)
-    g.append(p, bounce, lip)
+    // Its sides run beside the joints, SEAM from each.
+    const side = (v: number) => v * TAN - SEAM / Math.cos(STEP / 2)
+    const d = rounded([local(i, -side(INNER), INNER), local(i, -side(OUTER), OUTER), local(i, side(OUTER), OUTER), local(i, side(INNER), INNER)], ROUND)
+    const g = svg('g', { class: 'tile' }), bounce = svg('g', { class: 'bounce', 'clip-path': `url(#${uid}-c${i})` })
+    const clip = svg('clipPath', { id: `${uid}-c${i}` })
+    clip.append(svg('path', { d }))
+    defs.append(clip)
+    // The light off its LED: strongest at the bay's outer wall, gone by its inner one.
+    const [x1, y1] = local(i, 0, OUTER), [x2, y2] = local(i, 0, INNER)
+    const fall = gradient(`b${i}`, { gradientUnits: 'userSpaceOnUse', x1: f3(x1), y1: f3(y1), x2: f3(x2), y2: f3(y2) }, [[0, '', 0.42], [0.5, '', 0.14], [1, '', 0.08]], 'bounce-stop')
+    bounce.append(svg('path', { d, fill: fall }))
+    const glow = svg('g', { class: 'glow' })
+    for (const [width, alpha] of [[15, 0.4], [5, 0.75]]) glow.append(svg('path', { class: 'wall-glow', d, 'stroke-width': width, 'stroke-opacity': alpha }))
+    bounce.append(glow)
+    bounce.append(svg('path', { class: 'wall-hot', d, 'stroke-width': 1.8 }))
+    g.append(svg('path', { d, fill: 'none', stroke: wall, 'stroke-width': 4.2, 'stroke-linejoin': 'round' }), svg('path', { class: 'wedge', d }), svg('path', { d, fill: floor }), bounce, svg('path', { d, fill: 'none', stroke: inner, 'stroke-width': 0.5 }))
     disc.append(g)
     tiles.push(g)
-    wedges.push(p)
-    // The bay's milled LED groove in the chassis along its outer rim: there at rest, lit only while its bay is marked.
-    const u = mid(i), half = n >= 3 ? GROOVE * Math.tan(Math.PI / sides) * 0.62 : 0
-    const cx = Math.cos(u) * GROOVE, cy = Math.sin(u) * GROOVE, tx = -Math.sin(u) * half, ty = Math.cos(u) * half
-    const line = `M ${f3(cx - tx)} ${f3(cy - ty)} L ${f3(cx + tx)} ${f3(cy + ty)}`
-    const groove = document.createElementNS(SVG, 'path'), grooveHi = document.createElementNS(SVG, 'path'), led = document.createElementNS(SVG, 'path')
-    groove.setAttribute('class', 'groove'); groove.setAttribute('d', line)
-    // (Its milled edge: a hairline along the channel's side toward the hub.)
-    const ix = -Math.cos(u) * 1.45, iy = -Math.sin(u) * 1.45
-    grooveHi.setAttribute('class', 'groove-hi'); grooveHi.setAttribute('d', `M ${f3(cx - tx * 0.97 + ix)} ${f3(cy - ty * 0.97 + iy)} L ${f3(cx + tx * 0.97 + ix)} ${f3(cy + ty * 0.97 + iy)}`)
-    led.setAttribute('class', 'led'); led.setAttribute('d', line)
-    if (n >= 3) disc.append(groove, grooveHi, led)
+    // Its LED, milled into the chassis along its rim: there at rest, lit while its bay is held or marked.
+    const [ax, ay] = local(i, -LED, GROOVE), [bx, by] = local(i, LED, GROOVE), line = `M ${f3(ax)} ${f3(ay)} L ${f3(bx)} ${f3(by)}`
+    const led = svg('path', { class: 'led', d: line })
+    disc.append(svg('path', { class: 'groove-hi', d: line, transform: 'translate(0 0.45)' }), svg('path', { class: 'groove', d: line }), led, svg('path', { class: 'led-core', d: line }))
     leds.push(led)
   })
-  // The hub: a dark smoked-glass OLED well sunk into the chassis, its wall, its lit lower lip, a sheen and fine ticks.
-  const hubR = (r0 - GAP * 0.5) / Math.cos(Math.PI / sides)
-  const holeEl = document.createElementNS(SVG, 'polygon'), holeLip = document.createElementNS(SVG, 'polygon'), sheen = document.createElementNS(SVG, 'polygon'), ticks = document.createElementNS(SVG, 'path')
-  const hubPts = poly(hubR, sides, corner)
-  holeEl.setAttribute('class', 'hole'); holeEl.setAttribute('points', hubPts)
-  holeLip.setAttribute('class', 'hole-lip'); holeLip.setAttribute('points', hubPts); holeLip.setAttribute('transform', 'translate(0 0.7)')
-  const sheenGrad = document.createElementNS(SVG, 'linearGradient')
-  sheenGrad.id = `${uid}-sheen`
-  sheenGrad.setAttribute('x1', '0'); sheenGrad.setAttribute('y1', '0'); sheenGrad.setAttribute('x2', '0.35'); sheenGrad.setAttribute('y2', '1')
-  for (const [offset, alpha] of [[0, 0.09], [0.42, 0.02], [0.43, 0], [1, 0]] as const) {
-    const s = document.createElementNS(SVG, 'stop')
-    s.setAttribute('offset', String(offset)); s.setAttribute('stop-color', '#dfe9f2'); s.setAttribute('stop-opacity', String(alpha))
-    sheenGrad.append(s)
-  }
-  defs.append(sheenGrad)
-  sheen.setAttribute('class', 'hole-sheen'); sheen.setAttribute('points', poly(hubR - 1.4, sides, corner)); sheen.setAttribute('fill', `url(#${sheenGrad.id})`)
-  ticks.setAttribute('class', 'ticks')
-  let tickD = ''
-  const tickR = (r0 - GAP * 0.5) * 0.9
-  for (let k = 0; k < 48; k++) { const a = (k / 48) * Math.PI * 2, l = k % 6 === 0 ? 3.2 : 1.6; tickD += `M ${pt(a, tickR)} L ${pt(a, tickR - l)} ` }
-  ticks.setAttribute('d', tickD.trim())
-  disc.append(holeEl, holeLip, sheen, ticks)
+
+  // The hub: a raised ring, its inner wall, and the display's glass with one reflection across it.
+  disc.append(svg('polygon', { class: 'ring', points: points(octagon(RING)) }), svg('polygon', { points: points(octagon(RING)), fill: satin }))
+  chamfer(RING, RING - 1.5, 0.5)
+  disc.append(svg('polygon', { class: 'hole-lip', points: points(octagon(RING - 1.5)) }), svg('polygon', { class: 'hole', points: points(octagon(GLASS)) }), svg('polygon', { points: points(octagon(GLASS - 0.8)), fill: sheen }))
   pie.append(disc)
 
-  // The hub's lines: the tool's name, its magazine, its silhouette, and the slot's category with its arrows or number.
-  const middle = document.createElement('div'), word = document.createElement('span'), ammoEl = document.createElement('span'), hubIc = document.createElement('span')
-  const foot = document.createElement('span'), cat = document.createElement('span'), varEl = document.createElement('span'), slotNo = document.createElement('span')
+  // The hub's lines: the name, the magazine, the silhouette, what it is, and the page between its arrows.
+  const line = (cls: string) => { const e = document.createElement('span'); e.className = cls; return e }
+  const middle = document.createElement('div'), word = line('word'), ammoEl = line('ammo'), hubIc = line('hub-ic'), foot = line('foot'), cat = line('cat'), varEl = line('var'), ofText = line('of')
   middle.className = 'middle'
-  word.className = 'word'; ammoEl.className = 'ammo'; hubIc.className = 'hub-ic'
-  foot.className = 'foot'; cat.className = 'cat'; varEl.className = 'var'; slotNo.className = 'slotno'
-  for (const e of [word, ammoEl, hubIc, cat, slotNo]) e.setAttribute('aria-hidden', 'true')
+  for (const e of [word, ammoEl, hubIc, cat]) e.setAttribute('aria-hidden', 'true')
   const arrow = (by: number, glyph: string, name: string) => {
     const b = document.createElement('button')
     b.type = 'button'
@@ -569,91 +407,79 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     b.addEventListener('click', (e) => { e.stopPropagation(); opts.onCycle?.(by) })
     return b
   }
-  const ofText = document.createElement('span')
-  varEl.append(arrow(-1, '‹', `Previous ${opts.thing ?? 'tool'} in this slot`), ofText, arrow(1, '›', `Next ${opts.thing ?? 'tool'} in this slot`))
+  varEl.append(arrow(-1, '‹', `Previous ${opts.thing ?? 'page'}`), ofText, arrow(1, '›', `Next ${opts.thing ?? 'page'}`))
   varEl.hidden = true
-  slotNo.hidden = true
-  foot.append(cat, varEl, slotNo)
+  foot.append(cat, varEl)
   middle.append(word, ammoEl, hubIc, foot)
   pie.append(middle)
   const dotEl = document.createElement('div')
   dotEl.className = 'dot'
   pie.append(dotEl)
 
-  // Each entry's tag, picture and name (or compact icon + number on dense wheels of more than nine, with the full name in the hub).
-  const band = n > 9 ? 0.73 : ((r0 + R) / 2) / 104 + 0.012
   const shown = [...names], ofs: (string | undefined)[] = names.map(() => undefined), ammos: (string | null)[] = names.map(() => null)
-  const tags = names.map((_, i) => opts.tags?.[i] ?? '')
   const blank = new Set<number>()
-  const slotKey = (i: number) => i < 9 ? String(i + 1) : i === 9 ? '0' : i === 10 ? '-' : i === 11 ? '=' : String(i + 1)
-  const paint = (b: HTMLButtonElement, i: number) => {
-    const name = shown[i], of = ofs[i], empty = blank.has(i)
-    b.setAttribute('aria-label', empty ? `${slotKey(i)} ${tags[i]}: empty` : `${tags[i] ? `${slotKey(i)} ${tags[i]}: ` : ''}${name}${of ? `, ${of}` : ''}`)
-    const pic = !empty && ICONS[name] ? toolIcon(name, 'slot-ic') : `<span class="glyph" aria-hidden="true"></span>`
-    // (Where it is among its slot's tools goes on a line of its own under the name: beside it, it widened the tile's label into its neighbour's.)
-    b.innerHTML = `<span class="tag"><span class="n">${slotKey(i)}</span>${tags[i] ? '<span class="sep">·</span><span class="cat"></span>' : ''}</span>${pic}<span class="label"><span class="name"></span></span>${of && !empty ? '<span class="of"></span>' : ''}`
-    const catEl = b.querySelector('.cat')
-    if (catEl) catEl.textContent = tags[i]
-    b.querySelector('.name')!.textContent = empty ? '' : name
-    if (of && !empty) b.querySelector('.of')!.textContent = of
-    if (!ICONS[name] || empty) b.querySelector('.glyph')!.textContent = empty ? '' : name.slice(0, 1).toUpperCase()
-  }
   const slots = names.map((_, i) => {
-    const b = document.createElement('button')
+    const b = document.createElement('button'), [x, y] = local(i, 0, (INNER + OUTER) / 2)
     b.type = 'button'
     b.className = 'slot'
     b.dataset.i = String(i)
-    b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : i === 9 ? '0' : i === 10 ? '-' : i === 11 ? '=' : '')
-    paint(b, i)
-    b.style.left = `${50 + Math.cos(mid(i)) * band * 50}%`
-    b.style.top = `${50 + Math.sin(mid(i)) * band * 50}%`
+    b.setAttribute('aria-keyshortcuts', String(i + 1))
+    // (What a bay holds stands where its glass is widest: a corner bay's is out at its side, level with the hub's corner, the
+    // top and bottom bays' by the rim.)
+    const [nx, ny] = i % 2 ? [Math.sign(x) * 3.6, Math.sign(y) * -2.8] : [0, Math.abs(y) > 1 ? Math.sign(y) * 2.6 : 0]
+    b.style.left = `${50 + ((x + nx) / 208) * 100}%`
+    b.style.top = `${50 + ((y + ny) / 208) * 100}%`
     pie.append(b)
     return b
   })
-
-  const idle = opts.idle ?? 'Unarmed'
-  let marked = -1, inHand = -1, hubPic = ''
-  const tell = () => {
-    const i = marked >= 0 ? marked : inHand
-    const empty = i >= 0 && blank.has(i)
-    const of = i < 0 || empty ? undefined : ofs[i]
-    const tool = i < 0 ? idle : empty ? '' : shown[i] ?? ''
-    cat.textContent = i < 0 ? '' : tags[i]
-    word.textContent = i < 0 ? idle : empty ? 'Empty' : tool
-    ammoEl.textContent = i < 0 || empty ? '' : ammos[i] ?? ''
-    // (The silhouette is rewritten only when the tool changes: tell runs as the pointer sweeps the bays.)
-    const pic = tool && ICONS[tool] ? tool : ''
-    if (pic !== hubPic) { hubPic = pic; hubIc.innerHTML = pic ? toolIcon(pic, 'hub-svg') : '' }
-    // Under the category: `‹ 1/2 ›` where the slot holds more than one tool, else `SLOT <N>`.
-    varEl.hidden = !of
-    if (of) ofText.textContent = of
-    slotNo.hidden = Boolean(of) || i < 0
-    if (i >= 0) slotNo.textContent = `Slot ${slotKey(i)}`
+  const paint = (i: number) => {
+    const name = shown[i], empty = blank.has(i), kind = opts.kindOf?.(name)
+    slots[i].setAttribute('aria-label', empty ? 'Empty' : [name, kind, ofs[i]].filter(Boolean).join(', '))
+    slots[i].innerHTML = `${toolIcon(name, 'slot-ic') || '<span class="glyph" aria-hidden="true"></span>'}<span class="tag"><span class="n">${i + 1}</span><span class="sep">·</span><span class="name"></span></span>`
+    slots[i].querySelector('.name')!.textContent = name
+    if (!ICONS[name]) slots[i].querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
   }
-  const mark = (i: number) => {
-    if (i === marked) return
-    if (marked >= 0) { tiles[marked].classList.remove('at'); wedges[marked].classList.remove('at'); slots[marked].classList.remove('at'); leds[marked].classList.remove('on') }
-    marked = i
-    if (n === 8) pie.setAttribute('data-vx-value', String((i + 1) / 8))
-    // (Only the marked bay's own groove lights: the eight grooves are all drawn at rest, none appears from nowhere.)
-    if (i >= 0) { tiles[i].classList.add('at'); wedges[i].classList.add('at'); slots[i].classList.add('at'); leds[i].classList.add('on') }
+  names.forEach((_, i) => paint(i))
+
+  let marked = -1, inHand = -1, handName = '', hubPic = '', pageName: string | null = null
+  const tell = () => {
+    const i = marked >= 0 ? marked : inHand, empty = i >= 0 && blank.has(i)
+    const name = i < 0 ? handName : empty ? '' : shown[i]
+    word.textContent = empty ? 'Empty' : name || (opts.idle ?? '')
+    ammoEl.textContent = i < 0 || empty ? '' : ammos[i] ?? ''
+    cat.textContent = opts.kindOf?.(name) ?? ''
+    // (The silhouette is rewritten only when the thing changes: tell runs as the pointer sweeps the bays.)
+    const pic = ICONS[name] ? name : ''
+    if (pic !== hubPic) { hubPic = pic; hubIc.innerHTML = toolIcon(pic, 'hub-svg') }
+    const of = pageName ?? (i < 0 || empty ? undefined : ofs[i])
+    varEl.hidden = !of
+    ofText.textContent = of ?? ''
+  }
+  /** The bay whose walls glow: the one marked, or with none marked the one in hand. */
+  const light = () => {
+    const on = marked >= 0 ? marked : inHand
+    tiles.forEach((t, i) => t.classList.toggle('at', i === on))
+    slots.forEach((s, i) => s.classList.toggle('at', i === on))
+    leds.forEach((l, i) => { l.classList.toggle('on', i === on); l.classList.toggle('mine', i === inHand) })
     tell()
   }
-  const held = (i: number) => { inHand = i; slots.forEach((s, j) => { s.classList.toggle('mine', j === i); s.setAttribute('aria-pressed', String(j === i)) }); tell() }
+  const mark = (i: number) => { if (i !== marked) { marked = i; light() } }
   const towards = (dx: number, dy: number, dead = 0) => {
-    if (Math.hypot(dx, dy) <= dead || n === 0) return -1
-    const a = Math.atan2(dy, dx) + Math.PI / 2 + step / 2
-    return ((Math.floor(a / step) % n) + n) % n
+    if (Math.hypot(dx, dy) <= dead) return -1
+    const a = Math.atan2(dy, dx) + Math.PI / 2 + STEP / 2
+    return ((Math.floor(a / STEP) % BAYS) + BAYS) % BAYS
   }
   const geometry = () => { const b = pie.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, r: b.width / 2 } }
+  const HUB = RING / CHASSIS
   return {
     el,
     slots,
     show(on) { el.classList.toggle('on', on); if (!on) { mark(-1); dotEl.classList.remove('on') } },
     mark,
-    held,
+    held(i, name = '') { inHand = i; handName = name; slots.forEach((s, j) => { s.classList.toggle('mine', j === i); s.setAttribute('aria-pressed', String(j === i)) }); light() },
     towards,
-    at(x, y, inside = false) { const g = geometry(), d = Math.hypot(x - g.x, y - g.y); if (inside && d > g.r * 1.04) return -1; return towards(x - g.x, y - g.y, g.r * hole * (R / 104)) },
+    at(x, y, inside = false) { const g = geometry(), d = Math.hypot(x - g.x, y - g.y); if (inside && d > g.r * 1.04) return -1; return towards(x - g.x, y - g.y, g.r * HUB) },
+    inHub(x, y) { const g = geometry(); return Math.hypot(x - g.x, y - g.y) <= g.r * HUB },
     get geometry() { return geometry() },
     dot(at) {
       dotEl.classList.toggle('on', !!at)
@@ -661,18 +487,19 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     },
     set(i, name, of) {
       if (shown[i] === name && ofs[i] === of) return
-      shown[i] = name; ofs[i] = of; paint(slots[i], i); tell()
+      shown[i] = name; ofs[i] = of; paint(i); tell()
     },
-    pinned(i, on) { slots[i]?.classList.toggle('pinned', on) },
+    page(name) { if (name !== pageName) { pageName = name; tell() } },
     empty(i, on) {
       if (blank.has(i) === on) return
       if (on) blank.add(i); else blank.delete(i)
-      tiles[i]?.classList.toggle('empty', on); slots[i]?.classList.toggle('empty', on)
-      if (slots[i]) { slots[i].disabled = on; paint(slots[i], i) }
+      tiles[i].classList.toggle('empty', on); slots[i].classList.toggle('empty', on)
+      slots[i].disabled = on
+      paint(i)
       tell()
     },
     ammo(i, text) {
-      if ((ammos[i] ?? null) === text) return
+      if (ammos[i] === text) return
       ammos[i] = text
       if (i === (marked >= 0 ? marked : inHand)) tell()
     },

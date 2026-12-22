@@ -370,10 +370,10 @@ try {
     const before = window.__log.tool
     lb()
     const opened = window.__hud.choosing
-    // (Right, away from the tool in hand, whose wedge is at the bottom of the phone's pie.)
-    pad.axes[2] = 1; pad.axes[3] = 0
+    // (Down and left: the Laser's bay, #2407.)
+    pad.axes[2] = -0.75; pad.axes[3] = 0.75
     for (let i = 0; i < 12; i++) tick()
-    pad.axes[2] = 0
+    pad.axes[2] = 0; pad.axes[3] = 0
     tick()
     const mark = document.querySelector('.wheel.had .slot.at')
     const marked = mark ? (mark.classList.contains('mine') ? 'the held tool' : mark.textContent.trim()) : null
