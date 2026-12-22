@@ -1146,7 +1146,8 @@ export const MARCONI_3_MANIFEST: SculptedCarManifest = registerSculptedCar({
     defaultOpenDegrees: 67,
   },
   cabin: {
-    seatOffsetMeters: [0, 0.51, -0.39],
+    // Animation origin for the seated driver. The cushion hip point is at [0, 0.51, -0.39].
+    seatOffsetMeters: [0.09, 0.29, -0.39],
     eyeMeters: [-0.16, 1.157, -0.39],
     floorYMeters: 0.307,
     ceilHeightCells: 11.33,
@@ -1168,7 +1169,7 @@ export const MARCONI_3_MANIFEST: SculptedCarManifest = registerSculptedCar({
   },
   vlodStreetReady: true,
   plates: {
-    rear: { atMeters: [-2.291, 0.5, 0], leanDegrees: 10.4, holderMm: 18 },
+    rear: { atMeters: [-2.242, 0.74, 0], leanDegrees: -7.1, panel: 'tailgate' },
   },
 })
 

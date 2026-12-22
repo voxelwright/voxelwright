@@ -384,6 +384,8 @@ Phones load only `<id>_base.vlod` (L1–L4), even when all five GLBs ship alongs
 
 The pin holds 17 five-tier sculpted vehicles. Car Podium and Valet show the high-detail model. The Richter K3 (`suv`) keeps its red taillight guides on the rear face and a separate reflector on each side. Its doors, arches and liftgate use the same body sections at the two closest detail levels. The game fits a generated plate to the liftgate. The Toro Furia 6.0 uses a two-door rig. The Marconi Polygon has polished panels, dark roof glass and a smoked rear light bar. The four transit records keep their route bodies and carry the fitted player controls separately in `drive`. The Streetcar and Cable Car wheelsets stay aligned with the rails on desktop and phone. A player can recolour Paymo’s body or the Delivery Scooter’s frame while their equipment keeps its own finish. The scooter portraits use overhead lighting to keep the rear wheel visible. The portrait test requires more than 1,250 paint pixels for its narrow frame and more than 5,000 for cars. All five colours are checked. Caliber Hawk Patrol is available to police and on Car Podium. Civilian traffic and Valet exclude it.
 
+Marconi 3 keeps the `saloon` save key and wears a slim MARCONI³ badge between the rear lights. Its four wheel openings follow the original hubs. The visible suspension can compress 50 mm before the tyres reach the rolled edges. The clear headlamp covers stay reflective while the projectors and running lights shine through. Run `node engine/test/marconi-3.mjs` to check the staged car, or pass a folder of unpacked release cars to check a candidate before pinning it.
+
 ## How a release stays fixed
 
 <Warning>
