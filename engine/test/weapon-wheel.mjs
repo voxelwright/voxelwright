@@ -1,4 +1,4 @@
-// The weapon wheel as a player meets it, in a real page with the game's own roster and no GPU (#2407).
+// The weapon wheel as a player meets it, in a real page with every weapon it has a bay for and no GPU (#2407).
 //
 // The owner's report: the rocket launcher and the best pistol stood behind another weapon in their bay, so by touch each
 // took two openings of the wheel, and the display's words lay on its picture. So, on a desk and on three phones:
@@ -21,15 +21,9 @@ if (shots) mkdirSync(shots, { recursive: true })
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
-// The tools in the realm's own order, read from where they are listed: a weapon added there with no bay fails here.
-const source = readFileSync(new URL('../../games/voxels-world/places/sf/main/tools-api.ts', import.meta.url), 'utf8')
-const TOOLS = [...source.slice(source.indexOf('const tools: ToolEntry[] = [')).split('\n  ]')[0].matchAll(/\{ name: '([^']+)'/g)].map((m) => m[1])
-console.log('the roster')
-check(TOOLS.length >= 10, `the realm's tools are read (${TOOLS.length})`)
-const homeless = TOOLS.filter((t) => !ARSENAL.includes(t) && !EXPERIMENTAL.includes(t))
-check(homeless.length === 0, `every tool has a bay of its own${homeless.length ? `: not ${homeless.join(', ')}` : ''}`)
-const missing = ARSENAL.filter((t) => t !== FISTS && !TOOLS.includes(t))
-check(ARSENAL.length === 8 && missing.length === 0, `the arsenal's eight bays are all real${missing.length ? `: not ${missing.join(', ')}` : ''}`)
+// The tools the wheel has bays for, in an order that is not the bays'. (That each of the realm's own tools has one is
+// games/voxels-world/test/ui-gates.mjs.)
+const TOOLS = [...ARSENAL, ...EXPERIMENTAL].filter((t) => t !== FISTS && t !== 'Wand').reverse()
 
 const HARNESS = `<!doctype html>
 <html data-vx-enclosure="${finish}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">

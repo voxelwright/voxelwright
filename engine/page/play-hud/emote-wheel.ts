@@ -3,7 +3,7 @@
 // top row beside Radio: a flick, or a slide onto a bay, picks it, and a tap leaves the wheel open.
 //
 // What is on it is asked for each time it opens, so it is always what the loaded pack holds. With more emotes than bays
-// each bay holds several, gone through in place as the weapon wheel goes through a slot's tools.
+// each bay holds several, gone through in place (Q / E, the mouse's wheel).
 import { actions } from '../actions.ts'
 import type { Emote } from '../emotes.ts'
 import type { Input } from '../input.ts'

@@ -913,6 +913,13 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
 console.log('\n7. UI v1 on-foot HUD (#1329) and the eight-slot weapon wheel (#1330)')
 
 const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch']
+check('every tool the realm lists has a bay of its own, and the arsenal\'s are all real (#2407)', () => {
+  const source = read('../games/voxels-world/places/sf/main/tools-api.ts')
+  const tools = [...source.slice(source.indexOf('const tools: ToolEntry[] = [')).split('\n  ]')[0].matchAll(/\{ name: '([^']+)'/g)].map((m) => m[1])
+  assert.deepEqual(tools, ROSTER)
+  assert.deepEqual(tools.filter((t) => !ARSENAL.includes(t) && !EXPERIMENTAL.includes(t)), [])
+  assert.deepEqual(ARSENAL.filter((t) => t !== 'Fists' && !tools.includes(t)), [])
+})
 const wheelNames = (pages, tools) => pages.map((p) => p.map((t) => (t === NONE ? '' : t === -1 ? 'Fists' : tools[t])))
 check('the wheel opens on the finished arsenal, one weapon to a bay, and nothing experimental on it (#2407)', () => {
   const pages = wheelPages(ROSTER, (n) => !EXPERIMENTAL_TOOLS.has(n))
