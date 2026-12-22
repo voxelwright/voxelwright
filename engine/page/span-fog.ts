@@ -15,7 +15,7 @@ import { NOISE_COMMON_WGSL } from './volumetric-clouds.ts'
 
 /** What the bank is at an amount of it: how high its top lies (m), how far into the bay it reaches (m past the bridge), and the highest any of it gets. */
 export function gateBank(amount: number): { top: number; reach: number; most: number } {
-  const top = 16 + 58 * amount, reach = 150 + 3300 * amount * amount
+  const top = 16 + 58 * amount, reach = Math.min(3800, 150 + 3300 * amount * amount)
   return { top, reach, most: top * 1.5 + 34 }
 }
 

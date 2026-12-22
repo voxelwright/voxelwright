@@ -109,10 +109,10 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
 /** How much fog is in the Gate through a day whose sky is clear, by the hour: it comes in with the evening, lies there all night, and burns off to a tongue under the roadway by noon. */
 const BY_HOUR: readonly (readonly [number, number])[] = [[0, 0.95], [5, 0.95], [8.5, 1], [10.5, 0.6], [12.5, 0.36], [15, 0.36], [17, 0.7], [19, 1], [24, 0.95]]
 
-/** How much fog is in the Gate, 0 to 1 (1.2 when all the weather is fog, and it runs over the roadway), at an hour (null: the realm's own light) and in a weather (0 to 1 each, as the march has it). */
+/** How much fog is in the Gate, 0 to 1 (1.5 when all the weather is fog: then the roadway is in it, and the towers stand out of it), at an hour (null: the realm's own light) and in a weather (0 to 1 each, as the march has it). */
 export function gateFog(hour: number | null, weather: { readonly fog: number; readonly rain: number }): number {
   const h = (((hour ?? OWN_HOUR) % 24) + 24) % 24, i = BY_HOUR.findIndex(([at]) => at > h)
   const [h0, a] = BY_HOUR[i - 1], [h1, b] = BY_HOUR[i], t = (h - h0) / (h1 - h0), own = a + (b - a) * t * t * (3 - 2 * t)
   // (Rain washes most of it out of the air. The weather called fog is all there can be.)
-  return Math.max(own * (1 - 0.8 * Math.min(1, weather.rain)), Math.min(1.2, weather.fog * 2))
+  return Math.max(own * (1 - 0.8 * Math.min(1, weather.rain)), Math.min(1.5, weather.fog * 2))
 }

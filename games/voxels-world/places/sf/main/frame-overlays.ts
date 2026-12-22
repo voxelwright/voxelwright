@@ -240,7 +240,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   /** The Gate's fog as it is told each frame (span-fog.ts), how many frames of it there were, and `?gatefog=`: so much of it, whatever the hour. */
   const bankLight = { sun: [0, 1, 0] as readonly number[], sunLight: [0, 0, 0, 0] as readonly number[], sky: [0, 0, 0, 0] as readonly number[], horizon: [0, 0, 0] as readonly number[], horizonSun: [0, 0, 0] as readonly number[], lamps: 0 }
   const bankWeather = { fog: 0, rain: 0 }
-  const bankQuery = query.get('gatefog'), bankAsked = bankQuery === null ? null : Math.max(0, Math.min(1, Number(bankQuery) || 0))
+  const bankQuery = query.get('gatefog'), bankAsked = bankQuery === null ? null : Math.max(0, Math.min(1.5, Number(bankQuery) || 0))
   let bankFrames = 0
 
   const probeColorAttach: [GPURenderPassColorAttachment] = [
@@ -765,7 +765,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       let drawBank = false
       if (bank) {
         bankLight.sun = march.sun.s; bankLight.sunLight = march.overlaySun; bankLight.sky = march.overlayAmbient; bankLight.horizon = march.overlayHorizon; bankLight.horizonSun = march.overlayHorizonSun
-        bankLight.lamps = march.lights > 0.02 ? Math.min(1, march.lights * 1.25) : 0
+        // (By day, in fog weather, the lamps are lit too, and daylight drowns most of what they throw.)
+        bankLight.lamps = march.lights > 0.02 ? Math.min(1, march.lights * 1.25) * (1 - 0.75 * march.day) : 0
         drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter)
       }
       froxelFog?.veil(drawBank && bank ? bank.half.view : null, bank?.half.x, bank?.half.y)
