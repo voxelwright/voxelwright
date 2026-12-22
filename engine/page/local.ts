@@ -113,12 +113,16 @@ export const PUBLIC_RELEASE = typeof document !== 'undefined' && document.docume
 export function realmQuery(search = location.search): URLSearchParams {
   const query = new URLSearchParams(search)
   if (PUBLIC_RELEASE) for (const key of ['shared', 'realm', 'boards', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
+  query.delete('join')
+  if (JOIN) query.set('join', JOIN)
   return query
 }
 
 /** What this page may do: the local realm's rules, or everything. */
 const realmRules = LOCAL?.rules ?? OPEN
-export const RULES: Rules = PUBLIC_RELEASE ? { ...realmRules, lobbies: false } : realmRules
+// (On the public game a server is found through the master its deploy names (deploy/assemble.mjs), or not at all: a
+// preview's rule, which reads the master from the address, is off there.)
+export const RULES: Rules = PUBLIC_RELEASE && realmRules.lobbies === 'preview' ? { ...realmRules, lobbies: false } : realmRules
 /** Whether this page makes things itself (`Rules.making`): the one place the address is read for it, and only for a preview. */
 export const MAKING = RULES.making === true || (RULES.making === 'preview' && typeof location !== 'undefined' && new URLSearchParams(location.search).get('making') === '1')
 /**
@@ -139,3 +143,18 @@ export const MASTER: string | null = (() => {
  */
 export const MASTER_NAMED = LOCAL !== null && RULES.lobbies === 'preview' && MASTER !== null
 
+/**
+ * The three words a server is known by, as the end of a link a friend sent: `/foggy-pelican-trolley`, which the site
+ * serves this page at (deploy/public-routes.mjs `phraseRedirects`), or null where a path is something else. The same
+ * shape the master gives them (services/master/src/phrase.rs). Typed by hand they may come with capitals or a last slash.
+ */
+export function phraseAt(path: string): string | null {
+  const words = path.replace(/^\/|\/$/g, '').toLowerCase()
+  return /^[a-z]{2,11}-[a-z]{2,11}-[a-z]{2,11}$/.test(words) ? words : null
+}
+/**
+ * The server this page was opened to join (#2386), by its phrase, or null: from the page's own address, or `?join=` on a
+ * page served somewhere else. Null where no server may be joined, so such a link just opens the city.
+ */
+export const JOIN: string | null = MASTER === null || typeof location === 'undefined' ? null
+  : phraseAt(location.pathname) ?? phraseAt(new URLSearchParams(location.search).get('join') ?? '')
