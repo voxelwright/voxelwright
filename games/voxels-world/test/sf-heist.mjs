@@ -212,7 +212,8 @@ await page.evaluate(([x, z, up, f]) => { const e = globalThis.engine, p = e.pose
   // To Mack's.
   const door = await page.evaluate((drop) => ({ x: drop.x, z: drop.z, nx: drop.nx, nz: drop.nz }), DROP)
   if (whole) {
-    const route = await page.evaluate(() => globalThis.engine.map.route.points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.z])))
+    const route = await page.evaluate(() => { const { points } = globalThis.engine.map.route; return Array.from({ length: points.length / 2 }, (_, i) => [points[i * 2], points[i * 2 + 1]]) })
+    assert.ok(route.length > 10 && route.flat().every(Number.isFinite), `a route of ${route.length} points to drive`)
     const { track } = await drive(route.slice(0, -1), (v) => Math.hypot(v.at[0] - door.x, v.at[2] - door.z) < 45 || v.stage !== 'deliver', 420_000)
     s = await read()
     assert.equal(s.stage, 'deliver', `the car got there: ${s.lines.at(-1)}`)
