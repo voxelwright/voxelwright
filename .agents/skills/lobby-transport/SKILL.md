@@ -9,7 +9,7 @@ Verified November 24-25, 2026 by the historical lobby-transport probe (since rem
 
 | Package | Version | Role |
 | --- | --- | --- |
-| `node-datachannel` | 0.33.6 (libdatachannel 0.24.6) | the host's WebRTC end, W3C API through `node-datachannel/polyfill` |
+| `node-datachannel` | 0.33.7 (libdatachannel 0.24.6, OpenSSL 3.5.9; the probe ran 0.33.6) | the host's WebRTC end, W3C API through `node-datachannel/polyfill` |
 | `@fails-components/webtransport` (+ `-transport-http3-quiche`) | 1.6.11 | WebTransport server (and a Node client) |
 | `playwright` | 1.65.0 (Chromium 158.0.8127.18) | headless and headed Chromium |
 

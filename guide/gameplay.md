@@ -253,7 +253,7 @@ Hold Shift (Boost on touch, B on a pad) with the throttle on for nitrous: 40% mo
 
 A **burnout** builds a launch. Below 6.5 km/h with the throttle and the handbrake both over half, the front brakes lock the steering wheels while only the rear wheels spin, smoke and leave skidmarks (including on AWD cars). The charge fills in 1.15 s and the boost bar turns orange to show it. Let go of the handbrake with the throttle still on and the car launches with up to 45% more thrust, fading over 0.8 s.
 
-In a shared world, boost (on and off) is forwarded to the world process (`POST /world/drive` → `living_drive_aux`) while the world's `rain_intensity` (`bodies_set_env`) applies rain grip to every vehicle equally, matching local driving. Getting on asks the world for a seat (`POST /world/drive {on: true}`, `link.ts` `ride`): the page gets on at once, and if the world answers that no seat is left (someone else is driving it), that the thing is gone, or that the world has stopped, the page sets you down again and says why (`engine/test/driven.mjs`).
+In a shared world, boost (on and off) is forwarded to the world process (`POST /world/drive` → `living_drive_aux`) while the world's `rain_intensity` (`bodies_set_env`) applies rain grip to every vehicle equally, matching local driving. Getting on asks the world for a seat (`POST /world/drive {on: true}`, `link.ts` `ride`): the page gets on at once, and if the world answers that no seat is left (someone else is driving it), that the thing is gone, or that the world has stopped, the page sets you down again and says why (`engine/test/driven.mjs`). The page paces what it sends to a server, and a release never waits ([limits](/multiplayer#limits)).
 
 ### Cameras
 

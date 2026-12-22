@@ -6,6 +6,7 @@
 //
 // What runs, in order (the quick ones that need no page first):
 //   arrival            where someone who joins is set down, and a host's place read as a stranger's (no page)
+//   stream-opening     a world's stream opens whole whatever order its channels speak in, or says why not (no page)
 //   door-silent        joins that say nothing cannot shut a door (no page)
 //   phrase             a server's phrase, its pings, and the password it asks for once (no page)
 //   door               the door and two pages on the generated town
@@ -19,6 +20,7 @@ import { arg, has, here } from './kit.mjs'
 const BASE = Number(arg('ports', '6500')), dist = arg('dist', 'dist-sf-lobby')
 const ALL = [
   ['arrival', 'test/arrival.mjs', []],
+  ['stream-opening', 'test/stream-opening.mjs', []],
   ['door-silent', 'test/door-silent.mjs', ['--ports', String(BASE)]],
   ['phrase', 'test/phrase.mjs', ['--ports', String(BASE + 50)]],
   ['door', 'test/door.mjs', ['--ports', String(BASE + 10), '--release', dist]],

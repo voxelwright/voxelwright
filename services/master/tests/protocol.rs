@@ -668,6 +668,37 @@ async fn limit_joins_waiting_on_one_host() {
     assert_eq!(again, StatusCode::GATEWAY_TIMEOUT);
 }
 
+/// Many addresses together are under every limit of their own, and each offer costs the host a handshake.
+#[tokio::test]
+async fn limit_offers_one_host_is_passed_from_everyone() {
+    let m = start(Config {
+        max_pending_joins: 3,
+        offers_per_second: 5.0,
+        joins_per_minute: 100,
+        silence: 5.0,
+        ..cfg()
+    })
+    .await;
+    let (mut ws, id, _) = m.host(hello("Popular Door")).await;
+    let (_other, quiet, _) = m.host(hello("Quiet Door")).await;
+    // Each is answered at once, so none is left waiting: only the rate is left to refuse.
+    tokio::spawn(async move {
+        loop {
+            let v = next(&mut ws).await;
+            let n = v["offer"]["n"].clone();
+            say(&mut ws, json!({ "answer": { "n": n, "sdp": SDP } })).await;
+        }
+    });
+    for _ in 0..3 {
+        assert_eq!(m.join(&id, SDP).await.0, StatusCode::OK);
+    }
+    assert_eq!(m.join(&id, SDP).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    // Another host's share is its own.
+    assert_eq!(m.join(&quiet, SDP).await.0, StatusCode::GATEWAY_TIMEOUT);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(m.join(&id, SDP).await.0, StatusCode::OK);
+}
+
 async fn dropped(s: &mut TcpStream) -> bool {
     let mut buf = [0u8; 256];
     matches!(
@@ -937,6 +968,8 @@ fn fake_lobbies(st: &Shared, n: usize, name_len: usize, pin: &str) -> Vec<String
             tx,
             pending: Default::default(),
             next_n: 1,
+            offers: 0.0,
+            counted: std::time::Instant::now(),
         };
         g.lobbies.insert(id.clone(), lobby);
         ids.push(id);
