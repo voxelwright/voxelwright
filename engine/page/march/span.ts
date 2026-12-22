@@ -2,6 +2,7 @@
 // the deck was made from (`hero_line`), and the visibility pass lays what a ray meets of those steps onto it, as
 // road-surface.ts lays a street onto its survey. Nothing is told finer for it, so the near roadway keeps the flat fill
 // (march-trace/vis.ts `cs_vis_flat`), and far cells, 40 cm tall, are as smooth as near ones and hold cars at their wheels.
+import type { SpanLights } from './span-light.ts'
 
 /**
  * At how many places along the roadway its middle, its height and how they change are told. A bridge is straight and bends
@@ -38,6 +39,8 @@ export interface Span {
   readonly marks: readonly (readonly number[])[]
   /** From where to where every one of them is told: past that its cells' own paint is right (the Marin end's turnaround). */
   readonly painted: readonly [number, number]
+  /** How it is lit by night, or null where it is not. */
+  readonly lights: SpanLights | null
 }
 
 /** Its knots, stretch by stretch: where each starts, how far apart they are, the first of them and how many. */
@@ -46,7 +49,7 @@ function stretches({ from, to, straight: [a, b] }: Pick<Span, 'from' | 'to' | 's
 }
 
 /** The roadway a landmark carries, or null where the core has no line of one. */
-export function spanOf(core: SpanCore, sort: number, at: readonly [number, number, number], turn: number): Span | null {
+export function spanOf(core: SpanCore, sort: number, at: readonly [number, number, number], turn: number, lights: SpanLights | null = null): Span | null {
   const from = core.hero_line(sort, 0, 2), to = core.hero_line(sort, 0, 3)
   if (!(to > from)) return null
   const line = (u: number, which: number) => core.hero_line(sort, Math.max(from, Math.min(to - 0.01, u)), which)
@@ -69,7 +72,7 @@ export function spanOf(core: SpanCore, sort: number, at: readonly [number, numbe
   const marks: number[][] = []
   while (marks.length < MARKS && core.hero_mark(sort, marks.length, 0) >= 0) marks.push(Array.from({ length: MARK_VALUES }, (_, which) => core.hero_mark(sort, marks.length, which)))
   const painted: [number, number] = [Math.max(from, ...marks.map(([, , middle, long]) => middle - long)), Math.min(to, ...marks.map(([, , middle, long, every, count]) => middle + every * (count - 1) + long))]
-  return road.every(Number.isFinite) ? { at, along: [Math.cos(turn), Math.sin(turn)], from, to, straight, road, marks, painted } : null
+  return road.every(Number.isFinite) ? { at, along: [Math.cos(turn), Math.sin(turn)], from, to, straight, road, marks, painted, lights } : null
 }
 
 /** Writes `Globals.span` at `to`: nothing where there is no bridge. */

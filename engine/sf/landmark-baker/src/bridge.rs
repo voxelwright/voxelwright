@@ -27,7 +27,7 @@ const STONE: Kind = kind(CONCRETE, grey(5));
 const YELLOW: Kind = kind(PLASTER, colour(3, 4));
 const WHITE_LINE: Kind = kind(PLASTER, WHITE);
 /// The lamps of the roadway, sodium amber, and the red ones that warn aircraft.
-const AMBER: Kind = kind(LAMP, colour(3, 0));
+const AMBER: Kind = kind(LAMP, colour(3, 2));
 const BEACON: Kind = kind(LAMP, colour(0, 3));
 
 const BOTH: u16 = MIRROR_A | MIRROR_O;
@@ -54,6 +54,8 @@ const LAP: f32 = 17.0;
 const EDGE: f32 = 14.2;
 const KERB: f32 = 10.55;
 const HANGER: f32 = 15.24;
+/// How far apart the red lights along a cable are.
+const CABLE_LIGHT_STEP: f32 = HANGER * 8.0;
 /// The lamp standards, every third hanger on each side, one side half way between the other's.
 pub const LAMP_STEP: f32 = 45.72;
 /// Where the first is on the ocean side and on the bay side, how many a side, how high a lamp is over the roadway and how
@@ -139,7 +141,34 @@ impl Told for Shape {
 /// The bridge, once.
 pub fn golden_gate() -> &'static LandmarkShapes {
     static MADE: OnceLock<LandmarkShapes> = OnceLock::new();
-    MADE.get_or_init(|| LandmarkShapes::new(guides(), frames(), shapes()).expect("the bridge's shapes are valid"))
+    MADE.get_or_init(|| LandmarkShapes::new(guides(), frames(), shapes()).and_then(|s| s.lit(lights())).expect("the bridge's shapes are valid"))
+}
+
+/// The six uprights that are floodlit: along the bridge, their foot, their top, half their size across and along it, and
+/// how strong their light is. The towers' lights stand at their piers and on the roadway; the pylons' are fainter.
+const UPRIGHTS: [(f32, f32, f32, f32); 6] =
+    [(-GG_TOWER, 13.0, 0.0, 1.0), (GG_TOWER, 13.0, 0.0, 1.0), (-GG_PYLON, 24.0, 17.0, 0.4), (GG_PYLON, 24.0, 17.0, 0.4), (-1085.0, 40.0, 14.0, 0.4), (1050.0, 50.0, 14.0, 0.4)];
+
+/// How the bridge is lit by night, as `page/march/span-light.ts` reads it: the lamp standards (where the first is on
+/// each side, how far apart, how many a side, how high over the roadway, how far from its middle), from where to where
+/// the roadway is lit, the uprights, and the red lights.
+fn lights() -> Vec<f32> {
+    let mut out = vec![LAMP_FIRST[0], LAMP_FIRST[1], LAMP_STEP, LAMP_COUNT as f32, LAMP_HIGH, LAMP_OUT, GG_SOUTH, GG_NORTH];
+    for (u, foot, over, strength) in UPRIGHTS {
+        let tower = u.abs() == GG_TOWER;
+        let top = if tower { 227.0 } else { gg_road(u) + over };
+        out.extend([u, foot, top, if tower { 18.7 } else { 22.3 }, if tower { 8.1 } else { 5.4 }, strength]);
+    }
+    // The red lights that warn aircraft: how far across they stand, then where each is and how high.
+    out.push(GG_PLANE);
+    for u in [-GG_TOWER, GG_TOWER] {
+        out.extend([u, 228.45]);
+    }
+    for i in -4..=4 {
+        let u = i as f32 * CABLE_LIGHT_STEP;
+        out.extend([u, gg_cable(u).map_or(0.0, |c| c.0) + 0.7]);
+    }
+    out
 }
 
 fn guides() -> Vec<Guide> {
@@ -547,7 +576,7 @@ fn cables(m: &mut Made) {
         m.run(CABLE, ORANGE, [0.0, GG_PYLON - 2.0], [1.15, 1.22], GG_PLANE + o, 0.03).with(BOTH | THIN).cells(1, 1);
     }
     // The red lights along each cable.
-    m.block(CABLE, BEACON, [-4.0 * HANGER * 8.0, 0.5, GG_PLANE], [0.18, 0.18], 0.4).with(MIRROR_O | THIN).each(HANGER * 8.0, 9).cells(1, 8);
+    m.block(CABLE, BEACON, [-4.0 * CABLE_LIGHT_STEP, 0.5, GG_PLANE], [0.18, 0.18], 0.4).with(MIRROR_O | THIN).each(CABLE_LIGHT_STEP, 9).cells(1, 8);
 }
 
 /// A safety barrier along `a`: upright to `GT_BAR_FACE`, then drawn in to its top.
@@ -765,6 +794,40 @@ mod tests {
                 let (centre, turn) = gg_line(u);
                 let road = crate::heroes::gg_road_at(u, m[0]);
                 assert_eq!(kind_at(u, ((road * 10.0).round() - 1.0) * 0.1 + 0.05, centre + m[0] * (1.0 + turn * turn).sqrt(), 0.1, None), m[6] as Kind, "at u {u} o {}", m[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn every_light_the_page_is_told_of_is_a_lamp_that_is_there() {
+        // #2325: the page lights the roadway, the towers and the water from these numbers alone.
+        let lit = golden_gate().lights();
+        let near = |u: f32, y: f32, w: f32, lamp: Kind| {
+            let step = |k: i32| k as f32 * 0.1;
+            (-3..=3).any(|a| (-3..=3).any(|b| (-3..=3).any(|c| kind_at(u + step(a), y + step(b), w + step(c), 0.1, None) == lamp)))
+        };
+        let [first0, first1, step, count, high, out, from, to] = lit[..8] else { panic!("the lamps come first") };
+        assert_eq!((from, to), (GG_SOUTH, GG_NORTH));
+        for (first, side) in [(first0, -1.0), (first1, 1.0)] {
+            for i in 0..count as i32 {
+                let u = first + i as f32 * step;
+                let (centre, turn) = gg_line(u);
+                assert!(u < to && near(u, gg_road(u) + high, centre + side * out * (1.0 + turn * turn).sqrt(), AMBER), "no lamp at u {u}, side {side}");
+            }
+        }
+        let (uprights, red) = lit[8..].split_at(UPRIGHTS.len() * 6);
+        for up in uprights.chunks(6) {
+            let [u, foot, top, across, along, strength] = up[..] else { unreachable!() };
+            assert!(foot < top && strength > 0.0 && strength <= 1.0);
+            // It is a wall from its foot up, as wide as is said, and nothing stands on its top.
+            let wall = |y: f32| (0..=20).any(|k| (0..=10).any(|j| kind_at(u + along * j as f32 / 10.0, y, gg_line(u).0 + across * k as f32 / 20.0, 0.4, None) != 0));
+            assert!(wall(foot + 1.0) && wall(top - 3.0), "an upright at u {u}, {foot} to {top}");
+        }
+        let (across, red) = red.split_first().expect("the red lights' plane");
+        assert_eq!(red.len(), 2 * (2 + 9), "two towers' and nine along a cable");
+        for l in red.chunks(2) {
+            for side in [-1.0, 1.0] {
+                assert!(near(l[0], l[1], side * across, BEACON), "no red light at u {}, {} m up", l[0], l[1]);
             }
         }
     }

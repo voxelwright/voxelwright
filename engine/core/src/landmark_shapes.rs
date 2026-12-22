@@ -65,6 +65,7 @@ const SHAPE_WORDS: usize = 17;
 /// The shapes are looked up by where they stand along the landmark, this many metres at a time.
 const BIN: f32 = 8.0;
 const MAX_BINS: usize = 4096;
+const MAX_LIGHTS: usize = 96;
 /// The coarsest cells a landmark is drawn in (`landmarks::REALM_MOST`), metres.
 const COARSEST: f32 = 1.6;
 
@@ -172,6 +173,8 @@ pub struct LandmarkShapes {
     from: f32,
     starts: Vec<u32>,
     held: Vec<u16>,
+    /// How it is lit by night, for the page to read (`lights`).
+    lights: Vec<f32>,
 }
 
 /// Keeps of `t` (from, to) where c0 + c1 t <= 0.
@@ -517,7 +520,21 @@ impl LandmarkShapes {
             starts.push(held.len() as u32);
         }
         held.shrink_to_fit();
-        Some(Self { guides, frames, shapes, bounds, from: low, starts, held })
+        Some(Self { guides, frames, shapes, bounds, from: low, starts, held, lights: Vec::new() })
+    }
+
+    /// The same with its lights by night: numbers the page lights it by (`page/march/span-light.ts` says which). None where
+    /// one is no number or there are too many.
+    pub fn lit(mut self, lights: Vec<f32>) -> Option<Self> {
+        if lights.len() > MAX_LIGHTS || !lights.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        self.lights = lights;
+        Some(self)
+    }
+
+    pub fn lights(&self) -> &[f32] {
+        &self.lights
     }
 
     /// The line its first guide draws, at `u`: how far across its middle is, and how high.
@@ -555,6 +572,7 @@ impl LandmarkShapes {
             + self.shapes.capacity() * (size_of::<Shape>() + size_of::<Bounds>())
             + self.starts.capacity() * 4
             + self.held.capacity() * 2
+            + self.lights.capacity() * 4
     }
 
     pub fn shapes(&self) -> &[Shape] {
@@ -786,6 +804,10 @@ impl LandmarkShapes {
             }
             word(0);
         }
+        word(self.lights.len() as u32);
+        for v in &self.lights {
+            word(v.to_bits());
+        }
     }
 
     pub fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
@@ -842,7 +864,15 @@ impl LandmarkShapes {
                 p,
             });
         }
-        Self::new(guides, frames, shapes)
+        let light_n = word()? as usize;
+        if light_n > MAX_LIGHTS {
+            return None;
+        }
+        let mut lights = Vec::with_capacity(light_n);
+        for _ in 0..light_n {
+            lights.push(f32::from_bits(word()?));
+        }
+        Self::new(guides, frames, shapes)?.lit(lights)
     }
 }
 
@@ -889,14 +919,15 @@ mod tests {
         for (i, s) in shapes.iter_mut().enumerate() {
             s.kind = i as Kind + 1;
         }
-        let all = LandmarkShapes::new(vec![deck], vec![Frame::FOOT, on_deck, turned], shapes).expect("valid shapes");
+        let all = LandmarkShapes::new(vec![deck], vec![Frame::FOOT, on_deck, turned], shapes).and_then(|s| s.lit(vec![3.5, -7.0])).expect("valid shapes");
         let (mut held, mut bytes) = (0, Vec::new());
         all.encode(&mut bytes);
         let mut cursor = 0;
         let read = LandmarkShapes::decode(&bytes, &mut cursor).expect("reads its own bytes");
         assert_eq!((all.line_ends(), read.line(0.0), all.line(1e6)), (read.line_ends(), all.line(0.0), None));
         assert!(all.line(all.line_ends().expect("a line")[1]).is_some(), "the line is told to its very end");
-        assert_eq!((cursor, &read.shapes, &read.held), (bytes.len(), &all.shapes, &all.held));
+        assert_eq!((cursor, &read.shapes, &read.held, read.lights()), (bytes.len(), &all.shapes, &all.held, &[3.5, -7.0][..]));
+        assert!(of(vec![shape(BOX, 0, [0.0; 3], &[1.0, 1.0, 1.0, 1.0, 1.0])]).lit(vec![f32::NAN]).is_none());
         for s in [0.1f32, 0.2, 0.4, 0.8, 1.6] {
             for k in 0..900 {
                 let (u, w) = ((k % 30) as f32 * 2.77 - 41.0, (k / 30) as f32 * 0.61 - 9.0);

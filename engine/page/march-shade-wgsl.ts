@@ -889,8 +889,9 @@ fn ${p}ggxMultiScatterComp(NdotV: f32, roughness: f32, f0: vec3f) -> vec3f {
 }
 
 // Unified dry GGX specular balance shared across uniform, clustered, and ReSTIR paths (#1492).
+// Under 0 it is no beam but a dull lamp (lights.ts addSpot): how much less of its glint a face shows.
 fn ${p}localLightSpecBoost(focus: f32) -> f32 {
-  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0));
+  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0)) + min(focus, 0.0);
 }
 
 // Unified wet-asphalt sheen scale shared across uniform, clustered, and ReSTIR paths (#2096).
@@ -917,7 +918,7 @@ fn ${p}localLightSpot(L: vec3f, spotDir: vec3f, cosOuter: f32, cosInner: f32, fo
   if (cosA <= cosOuter) { return 0.0; }
   let u = clamp((cosA - cosOuter) / max(cosInner - cosOuter, 0.001), 0.0, 1.0);
   let cone = u * u * (3.0 - 2.0 * u);
-  return mix(cone, cone * (0.38 + 0.62 * cone * cone), focus);
+  return mix(cone, cone * (0.38 + 0.62 * cone * cone), max(focus, 0.0));
 }
 
 struct ${p}LocalGgxBrdf {

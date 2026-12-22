@@ -3,6 +3,7 @@ import { MAX_LEVELS, NEON_LIGHTS, EDITS } from './config.ts'
 import { SUN_AROUND, SUN_TILE, SUN_SIDE } from '../sun.ts'
 import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
+import { SPAN_LIT_STRUCT } from './span-light.ts'
 import { STYLE_C, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
@@ -42,8 +43,9 @@ struct Globals {
   // x: visibleSkyGain, y: reflectedSkyGain, z: skyShGain, w: hazeGain (#1042).
   skyGain: vec4f,
   span: Span,
+  spanLit: SpanLit,
 }
-${SPAN_STRUCT}struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
+${SPAN_STRUCT}${SPAN_LIT_STRUCT}struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
 struct Neon { base: vec4f, cyan: vec4f, red: vec4f, top: vec4f, chase: vec4u }
 struct SunLevel { base: vec2f, pad: vec2f, drawn0: vec4u, drawn1: vec4u }
 `

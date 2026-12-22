@@ -621,7 +621,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod * (1.0 + 0.40 * nearField);
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo) * clamp(dark * 1.25, 0.0, 1.0);
     // Distance-capped (< 32 m) near-field night neon blade wash + wet-street streetlamp spill using Globals-bound data
     // (localLights @group(1) @binding(16) is intentionally omitted from envProbeLayout1; cs_refl_trace adds evalLocalLights separately).
     if (hit.t < 320.0) {

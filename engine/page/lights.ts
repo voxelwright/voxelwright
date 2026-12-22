@@ -398,6 +398,8 @@ const TIER: Record<LightQuality, {
 // Pre-allocated flat candidate pool (zero per-frame JS heap allocations).
 const MAX_CANDIDATES = 512
 const MAX_CLUSTER_CANDIDATES = 2048
+/** A lamp given less gloss than this is a dull one on the clustered path too. */
+const DULL = 0.5
 const CAND_STRIDE = 16 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec
 const CLUSTER_CAND_STRIDE = 15 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow
 /** How far behind its lamp a tail light starts (cells: 30 mm), clear of the lens it would light from inside. */
@@ -883,7 +885,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         pushUniform(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
       }
       if (inCluster) {
-        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, score, kind)
+        // (The clusters keep no gloss of a light's own: a dull one's is what its focus, which it has none of, is under 0.)
+        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus === 0 && spec < DULL ? spec - 1 : focus, shadow, score, kind)
       }
     },
     addVehicle(
