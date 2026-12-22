@@ -188,6 +188,9 @@ export function portraitFaults(img, colour, masks, { id, unlit = false } = {}) {
   const lit = share(masks.lamp, (i) => Math.max(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) > 200)
   measured.lit = lit
   if (lit < 0.04 && !unlit) faults.push(`lamps dark: ${pct(lit)} of its lamp pixels are lit`)
+  // The Marconi has slim running lights above discrete projectors. Lighting
+  // the entire clear lens loses their shape in all five portraits.
+  if (id === 'saloon' && lit > 0.55) faults.push(`Marconi lamp cover washed out (${pct(lit)} lit)`)
   return { faults, measured }
 }
 

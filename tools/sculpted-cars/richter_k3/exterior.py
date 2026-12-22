@@ -3,6 +3,8 @@
 Run from the study directory with
     blender --background --factory-startup -t 2 --python-exit-code 1 -P exterior.py -- deliver none
 
+Use "panels none" in place of "deliver none" to write the L0/L1 painted
+sheets in panels/ for the game build, without overwriting the Blender master.
 The optional view argument can be e01,e02,d02,d04 followed by width and samples.
 Render helpers are created after saving and exporting the exterior. No studio
 objects, external assets or python modules are required to open the saved scene.
@@ -20,6 +22,8 @@ from mathutils import Vector, Matrix
 ROOT=Path(__file__).resolve().parent
 HERE=ROOT/"ext_work"
 sys.path.append(str(HERE/'pythonlibs'))
+sys.path.insert(0,str(ROOT))
+from body import arch_unit, belt, fade, fit, hub, rho, rise, taper
 import numpy as np
 from scipy.interpolate import CubicSpline, make_interp_spline, PchipInterpolator, Akima1DInterpolator
 from scipy.spatial import cKDTree
@@ -206,7 +210,12 @@ def pair():
     try:yield
     finally:BOTH=old
 def mesh(name,coords,faces,mats,mi=None,normals=None,smooth=True,flip=False):
-    p=A(coords).reshape(-1,3)*.001
+    p=A(coords).reshape(-1,3)
+    if name.startswith('Liftgate insignia'):
+        # The metal medallion sits on its tangent plane as a rigid part.
+        p=p+[0,0,rise(1106)]
+    else:p,normals=fit(p,normals)
+    p=p*.001
     if not np.isfinite(p).all():raise ValueError(name+' has non-finite vertices')
     if not isinstance(mats,(list,tuple)):mats=[mats]
     if isinstance(faces,np.ndarray):faces=faces.tolist()
@@ -354,6 +363,10 @@ def plate(name,F,P,m,d=0,th=2.4,r=.86,step=12,edge=None,back=None,refine=None,di
         if core.is_empty or core.geom_type!='Polygon' or len(core.interiors)!=len(P.interiors):
             r=0
         else:P=core.simplify(.004,preserve_topology=True)
+    # Share the trimmed domain with the game tessellator, before rolling the edges.
+    if stage=='panels' and m==paint and d==0:
+        from panel_lod import write_panels
+        write_panels(ROOT/'panels', name, SUFFIX, BOTH, F, P, frame)
     uv,tri,offs=triang(P,step,refine)
     npts=len(uv)
     u,v=uv.T
@@ -431,7 +444,6 @@ log('Build started',stage,[(a.name,a.type) for a in cprefs.devices if a.use])
 # Master perimeter is developed from side stations, forward to the grille at +3000,
 # aft to liftgate centreline at -3200. Tangent continuous around both ends.
 UF,UR=3000.,-3200.
-hub=1432.
 def local_front(q):
     return sh.affinity.affine_transform(q,[-1,0,0,1,UF,0])
 def local_rear(q):
@@ -460,95 +472,111 @@ d_curve=spl([(-2490,1182),(-2440,1215),(-2320,1289),(-2190,1368),(-2030,1468),(-
 def top_z(u):
     u=np.asarray(u)
     return np.where(u>880,hood_h(u), np.where(u>216,a_curve(u),np.where(u< -1840,d_curve(u),roof_arc(u))))
-def belt(u):return 1118-.045*u+.000003*u*u
-# cross sections, lower rocker and shoulder crease
-waist=spl([(-521,897),(-440,907),(-369,911),(-310,910),(-271,909),(-249,908),(-229,906),(-206,903),(-176,900),(-157,897.7),(-151,896.8),(-148,896.4),(-143,895.5),(-123,891.3),(-86,877.4),(-57,864),(-32,848),(-15,835),(0,826),(27,817),(83,800),(169,773),(246,746),(330,713),(400,680),(460,648),(494,624),(521,577),(600,460)],'a')
-rocker=spl([(154,720),(204,795),(235,845),(251,875),(261,882),(288,887),(310,890),(331,893),(345,894),(358,892),(366,883),(375,874),(382,875),(403,883),(433,893),(481,906),(500,910),(505,910.8),(514,909),(552,904),(591,903),(672,908),(737,912),(880,907)],'a')
-hood_y=spl([(735,806),(880,776),(954,793),(1120,803),(1390,802),(1600,793),(1810,773),(1970,742),(2050,713)],'a')
-arch_n=2.235
-def rho(x,z):
-    return (np.abs((np.abs(x)-hub)/431)**arch_n+np.abs(np.maximum(0,z-360)/428)**arch_n)**(1/arch_n)*431
-door_facet=spl([(-166,0),(-124,-.69),(-86,-7.9),(-63,-14.8),(-55,-15.7),(-46,-14.5),(-23,-7.96),(-6,.33),(-1,2.62),(2,2.86),(8,2.14),(33,.22),(52,0)],'a')
-arch_facet=spl([(421,0),(448,.13),(462,-2.1),(472,-5.87),(479,-5.53),(503,3.4),(524,11.6),(534,12.8),(554,10.24),(595,2.15),(629,0)],'a')
+# Rolled sections. The control polygon describes the tangent planes of a stamping.
+# Closely spaced stations set a tight break, long runs fair the broad reflections.
+def section(points):
+    from scipy.interpolate import BSpline
+    n=len(points)-3
+    curve=BSpline(np.r_[[0]*3, np.arange(n+1), [n]*3], A(points), 3)
+    x,y=curve(span(0,n,24*n+1)).T
+    return CubicSpline(x,y,bc_type='natural')
+
+# The long door pressings are developed from the same waistline on every panel.
+# A single lower section runs up from the sill to the shoulder. Its break follows
+# the sill kick, without letting that line continue onto the bumper corners.
+rocker=section([(146,712),(218,826),(248,878),(257,883),(326,893),
+                (345,896),(355,895),(364,886),(372,873),(381,872),(413,886),
+                (471,904),(497,911),(505,912.8),(511,912.3),(534,907),
+                (577,900.8),(632,903.8),(718,914.7),(795,913.4),
+                (900,910),(1060,883)])
+waist=section([(-486,901),(-396,911.7),(-300,914.2),(-214,913),
+               (-157,906.9),(-128,901.3),(-89,884.9),(-41,852.6),
+               (-13,830.8),(1,825.4),(132,785),(272,737),(407,678),
+               (487,633),(527,573),(650,408)])
+shoulder=section([(-195,0),(-168,0),(-136,-.6),(-108,-3.9),(-72,-12.8),
+                  (-54,-14.65),(-35,-12.7),(-12,-5.8),(-3,-1.2),
+                  (1,.34),(6,.25),(28,0),(63,0)])
+
 def side_y(u,z):
-    # sculpted wedge in doors and shoulders, widening over the rear axle
     b=belt(u)
-    rear=ease(-680,-1570,u)
-    fore=ease(740,1410,u)
-    hill=gauss(u+1460,566)
-    bend=gauss(u-1480,469)
     s=z-b
-    channel=(1-ease(671,1119,np.abs(u-29)))
-    crease=(z-508+u*.034)
-    low=rocker(z+np.clip(u,-1100,1100)*.034*ease(382,495,z)*ease(760,570,z))
-    low+=3.4*gauss(crease-8,123)*channel
-    high=waist(s)
-    high+=(16*hill+10*bend)*ease(66,-170,s)
-    high+=4*gauss(s+206,72)*(1-channel)
-    # Narrow crease fading into each quarter. Its lower edge converges on the upper edge.
-    scale=.19+.81*channel
-    high+=channel*door_facet(np.clip((s+132)/scale,-166,52))
-    # front and rear crown rolls
-    high-=4*gauss(u+1830,430)*ease(20,372,s)
-    high+=gauss(u+150,1120)*2.4
-    y=mix(low,high,ease(607,756,z))
-    # the narrowing roof edge, transitioning into the A and D posts
+    rear=gauss(u+1504,597)
+    fore=gauss(u-1490,515)
+    channel=fade(1230,597,np.abs(u+18))
+    # Keep the rocker straight. The swage between the arches climbs towards the tail.
+    rise=.034*u*fade(369,504-.034*u,z)
+    lower=rocker(z+rise)
+    apron=914.5-.000135*(z-630)**2
+    lower=mix(lower,apron,fade(840,1240,np.abs(u)))
+    y=mix(lower,waist(s),fade(654,834,z))
+    y+=(14.1*rear+7.8*fore)*fade(49,-157,s)*fade(465,838,z)
+    y+=1.5*gauss(u+100,1190)
+    y+=channel*shoulder(np.clip((s+131)/(.51+.49*channel),-195,63))
+
+    # The front wing is one continuous roll from the hood shut to the wheel.
+    # Extend the hood line through the foot of the A-post before blending it
+    # into the door. The windshield rake must not be stamped into the wing.
+    station=np.clip(u,515,2020)
+    drop=hood_h(station)-z
+    edge=edge_width(station)
+    depth=drop/np.hypot(1,np.minimum(drop,0)/16)
+    wing=edge+(925-edge)*(1-np.exp(-depth/88))
+    y=mix(y,wing,fade(553,880,u)*fade(333,47,drop))
+    # The roll into the header and the return into the rear light.
+    dist=roof_arc(np.clip(u,-1870,220))-z
     roofw=610+12*gauss(u+570,838)-11*gauss(u+1750,360)
-    dist=roof_arc(np.maximum(-1870,np.minimum(220,u)))-z
-    roll=ease(101,0,dist)*ease(530,110,u)*ease(-2170,-1780,u)
-    y=mix(y,roofw+.69*dist-.00255*dist**2,roll)
-    # local roll above front wheel to meet long bonnet seam
-    dif=hood_h(np.clip(u,850,2020))-z
-    f=hood_y(np.clip(u,760,2030))+(1-np.exp(-np.maximum(-33,dif)/59.))*112
-    y=mix(y,f,ease(195,40,dif)*ease(741,968,u))
-    # drawn in around front and rear lamps
-    y-=17*ease(1480,1870,u)*ease(765,982,z)
-    # bulged fenders with folded reveal under colour-keyed lips
+    roll=fade(126,-9,dist)*fade(550,90,u)*fade(-2190,-1760,u)
+    # Roll the last part of the rail over the rear headlining. The steeper
+    # tangent at the roof leaves room for the upholstered inner pillar.
+    cap=roofw+dist*(1.84-.0061*dist)
+    aft=mix(y,cap,fade(148,39,dist))
+    y=mix(mix(y,roofw+.75*dist-.00285*dist**2,roll),aft,fade(-1140,-1780,u))
+    y-=4*gauss(u+1830,430)*fade(20,372,s)
+
+    # Form the folded lip and shoulder from a single radial section. One
+    # convex crown above the opening, with a planar land next to the trim.
     r=rho(u,z)
-    crown=944.407-.00022*(z-560)**2
-    crown+=.7*gauss(z-660,133)+.585*gauss(z-543,182)
-    archC=1-ease(431,575,r)
-    ridge=ease(448,481,r)*ease(555,480,r)
-    y=mix(y,crown-8,archC)+ridge*11*ease(207,560,z)
-    y+=4.5*gauss(r-548,44)*ease(230,610,z)
-    y+=arch_facet(np.clip(r,421,629))*ease(385,786,z)*(1.44-.68*rear)
-    # washed-out swage beneath the doors, and a tighter sill return
-    y-=3.9*gauss(crease-66,63)*channel*ease(815,500,z)
-    y+=2.2*gauss(z-345,15)*channel
-    y-=3.1*gauss(z-379,14)*channel
-    # concave cups beneath handles
+    arch=936.05-.000188*(z-553)**2
+    arch+=14.4*fade(460,556,r)*fade(519,823,z)
+    y=mix(arch,y,fade(478,672,r))
+
+    # Finger pockets finish tangentially against the paint at both edges.
     for a,h in handles:
-        ra=np.sqrt(((u-a)/119)**2+((z-h+(u-a)*.046)/50)**2)
-        y-=26*(1-ease(.28,1.035,ra))
-        y+=1.42*gauss(ra-1.026,.110)
+        radius=np.hypot((u-a)/118,(z-h+(u-a)*.046)/51)
+        y-=24*fade(1.05,.10,radius)
     return y
 handles=[(-135.,1018.),(-1140.,1059.)]
-# Front and rear fascia sections have local fillets at the vents and registration recess
-def face_relief(p,z):
-    chin=10*ease(458,502,p)*ease(670,535,p)*ease(249,313,z)*ease(640,582,z)
-    brow=11*gauss(z-689-(p-705)*.085,52)*gauss(p-769,157)
-    wing=-16*gauss(z-542,116)*gauss(p-951,87)
-    bay=-36*gauss(z-483,146)*gauss(p-833,120)
-    sill=11*gauss(z-312,28)*gauss(p-752,183)
-    chamfer=(p-610+(z-460)*.42)
-    cut=-15*gauss(chamfer,32)*ease(296,374,z)*ease(645,465,z)
-    ridge=12*ease(486,630,p)*ease(941,807,p)*ease(434,526,z)*ease(726,687,z)
-    return chin+brow+wing+bay+sill+cut+ridge
-def tail_relief(p,z):
-    # pressed face of the deck lid with a deep central hand hold
-    top=1041+6.7*ease(0,491,p)
-    base=812+69*ease(229,413,p)
-    indent=ease(base-16,base+36,z)*ease(top+5,top-22,z)*ease(496,311,p)
-    platewell=ease(824,858,z)*ease(1025,990,z)*ease(303,263,p)
-    knuckle=12*gauss(z-685,43)*ease(771,650,p)
-    scallop=20*gauss(p-897,74)*gauss(z-731,144)
-    wing=16*gauss(z-570+(p-822)*.667,50)*ease(716,878,p)
-    # A distinct break runs out from the registration recess, below each lamp.
-    k=z-858+8*ease(736,1026,p)
-    ledge=(10.35*gauss(k+44,42)-5.37*gauss(k,14.8))*ease(322,439,p)*ease(1029,832,p)
-    # small sweep down to the return of each vertical air outlet
-    vent_roll=(7.2*gauss(p-846+(z-749)*.14,52)-7.8*gauss(p-891+(z-749)*.14,18))*ease(580,666,z)*ease(877,833,z)
-    return 49*indent+10*platewell+knuckle+scallop+wing+ledge+vent_roll
+# Cross-sections of the two corners. Each duct has a single folded brow,
+# a slightly raked face, and a return into the chin. Carry that entire
+# section across the bumper instead of building the lip out of local bulges.
+duct=section([(186,-137),(258,-79),(304,-48),(322,-45),
+              (334,-47),(355,-53),(414,-54),(562,-49),(612,-46),
+              (630,-45),(689,-24),(705,-21),(710,-21),(715,-24),
+              (744,-39),(793,-47),(849,-55),(952,-88),(1090,-132)])
+def front_section(p,z):
+    k=fade(418,726,p)
+    station=z-.052*(p-706)+31*fade(604,426,p)+28*fade(818,1022,p)
+    side=duct(mix(z,station,fade(433,615,z)))
+    return mix(front_z(z),side,k)
+
+# A single radiused crease bounds the recessed plate. Combining the distances
+# to its floor and its tapered sides rounds the corners without pinching them.
+gate=section([(562,34),(595,74),(624,82),(686,92),(697,93),
+              (707,92),(776,81),(861,68),(950,53),(1038,48),
+              (1115,54),(1136,57),(1146,59),(1151,63),
+              (1164,78),(1245,140),(1300,180)])
+def plate_recess(p,z):
+    floor=z-800
+    side=.7*(361+.85*floor-p)
+    dist=(floor+side-np.hypot(floor-side,30))*.5
+    return 37*fade(-9,53,dist)*fade(1046,1024,z)*fade(553,358,p)
+
+def tail_section(p,z):
+    # The bumper shelf kicks up towards the bottom of each outlet.
+    h=z-77*fade(550,877,p)*fade(382,603,z)*fade(854,734,z)
+    panel=mix(rear_z(h),gate(np.maximum(h,562)),fade(562,628,h))
+    return panel+plate_recess(p,z)
+
 def raw_hull(u,z,d=0):
     u,z,d=np.broadcast_arrays(u,z,d)
     p=UF-u;q=u-UR
@@ -556,33 +584,17 @@ def raw_hull(u,z,d=0):
     # normal extension is blended between the flat flanks and both rounded ends
     fx,fy=np.moveaxis(front_plan(pf),-1,0)
     rx,ry=np.moveaxis(rear_plan(qr),-1,0)
-    a=ease(1130,724,pf); b=ease(1220,674,qr)
+    a=fade(1150,684,pf); b=fade(1240,645,qr)
     az=np.clip(z,200,1070); bz=np.clip(z,209,1280)
-    fx+=(front_z(az)+face_relief(pf,az))*a
-    # Each air curtain sits in a locally flatter, recessed facet. Blend the facet
-    # into the lip under the headlamp and the pointed central cheeks.
-    bevel=ease(586,789,pf)*ease(1035,908,pf)*ease(204,375,az)*ease(767,619,az)
-    bay=2061.-.189*(pf-807)+4.3*gauss(az-463,123)+11*ease(432,690,az)
-    fx=mix(fx,bay,bevel)
-    fy+=11.4*bevel
-    # Upper face of the duct. Keep a long highlight and a short rounded break.
-    feature=706+.055*(pf-710)-44*ease(578,460,pf)-47*ease(808,936,pf)
-    h=feature-az
-    shelf_t=ease(452,586,pf)*ease(985,818,pf)*ease(-57,-4,h)*ease(119,36,h)
-    segment_x=front_plan(pf)[...,0]-27.4-.111*h-.248*np.sqrt(7+h*h)
-    fx=mix(fx,segment_x,shelf_t)
-    fy-=ease(638,850,pf)*(5*gauss(az-338,117)+47*ease(726,967,az)+32*ease(493,244,az))
-    rx+=(rear_z(bz)+tail_relief(qr,bz))*b
-    ry-=ease(587,980,qr)*(28*ease(770,1110,bz)+42*ease(477,242,bz)+63*ease(1080,1227,bz))
-    sy=side_y(np.clip(u,-2020,1990),z)
-    rear_t=ease(-1830,-2225,u)
-    front_t=ease(1720,2027,u)
+    fx+=front_section(pf,az)*a
+    fy-=fade(570,954,pf)*(46*fade(681,988,az)+33*fade(520,234,az))
+    rx+=tail_section(qr,bz)*b
+    ry-=fade(587,1006,qr)*(28*fade(741,1140,bz)+42*fade(519,228,bz)+63*fade(1084,1262,bz))
+    sy=side_y(np.clip(u,-2225,2027),z)
+    rear_t=fade(-1830,-2225,u)
+    front_t=fade(1720,2027,u)
     x=mix(mix(u,fx,front_t),rx,rear_t)
     y=mix(mix(sy,fy,front_t),ry,rear_t)
-    # D post wraps into the lower corner of rear glazing
-    g=ease(1060,1230,z)*ease(-1800,-2450,u)
-    x+=g*(56*ease(377,736,q)+17*ease(810,1190,q))
-    y-=g*13*ease(395,782,q)
     # d is local outward travel for returns and exterior trim
     angle=(ease(1160,595,p)-ease(1250,632,q))*pi*.5
     return v3(x+np.sin(angle)*d,y+np.cos(angle)*d,z+0*d)
@@ -595,47 +607,111 @@ ychange=spl(np.column_stack((kn,edge_width(kn)-base_edge[:,1])),'p')
 xchange=spl(np.column_stack((kn,(edge_x(np.minimum(kn,-1440))-base_edge[:,0])*ease(-1550,-1770,kn))),'p')
 xfront=spl([(1680,1680),(1780,1780),(1880,1875.3),(1960,1935),(2070,2001),(2200,2066),(2350,2123),(2500,2162),(2670,2184),(2830,2195),(3000,2199)],'a')
 xfchange=spl(np.column_stack((kn,(xfront(np.maximum(kn,1680))-base_edge[:,0])*ease(1700,1820,kn))),'p')
-def perimeter_surface(u,z,d=0):
+post_joint=spl([(687,1109),(716,1105),(792,1119),(880,1136),(899,1140)])
+# Cut horizontal sections from the edge of the rear window to the flank.
+# Keep the tangent continuous all the way around the D post. The upper gate
+# has a shared endpoint with this section on both sides of its shut line.
+posts=span(-2440,-1840,401)
+post_at_height=PchipInterpolator(d_curve(posts),posts)
+def quarter(u,z,d,xyz):
+    on=fade(982,1140,z)*fade(-1600,-1840,u)
+    if not np.any(on):return xyz
+    st=post_at_height(np.clip(z,1215,1561))
+    run=np.maximum(0,1215-z)
+    xe=np.where(z>1215,edge_x(st),-2195-.784*run)
+    ye=np.where(z>1215,edge_width(st),703+run*(.063+.244*(1-np.exp(-run/28))))
+    q=(u-UR)/760
+    dz=gate(np.maximum(z,982))-2428
+    back_x=tail_section(u-UR,z)-2428+(xe-dz)*(.48*q*q+.52*q**4)
+    back_y=760*q-(760-ye)*q**3
+    # Redistribute the stations without imprinting the window rake on the
+    # curvature. A cubic return has zero slope and curvature at the flank.
+    dx=np.maximum(0,xe-st)
+    x=u+dx*sat(1-(u-st)/(110+2.76*dx))**2
+    reach=np.maximum(145,342-.49*(z-1215))
+    t=sat(1-(x-xe)/reach)
+    y=side_y(x,z)-(side_y(xe,z)-ye)*t**3
+    theta=-ease(1250,632,u-UR)*pi*.5
+    xyz[...,0]=mix(xyz[...,0],np.where(u<-2440,back_x,x)+np.sin(theta)*d,on)
+    xyz[...,1]=mix(xyz[...,1],np.where(u<-2440,back_y,y)+np.cos(theta)*d,on)
+    return xyz
+
+# The rear lamp is a folded lens. Keep the entire red guide on a shallow
+# rear-facing plane, then make one tight return to the separate side marker.
+# The shoulder above and the bumper below the lens share its outer corner.
+lamp_x=section([(500,-2362),(617,-2298),(688,-2287),(748,-2288),(848,-2311),(970,-2330),
+                (1026,-2332),(1065,-2330),(1100,-2317),
+                (1140,-2287),(1224,-2220),(1360,-2114)])
+lamp_y=section([(600,679),(864,679),(982,678),(1049,677),
+                (1092,672),(1150,655),(1260,625),(1390,568)])
+lamp_corner=section([(607,891),(843,874),(954,866),(1027,859),
+                     (1079,853),(1122,843),(1185,809),(1285,732),(1390,684)])
+def lamp_return(u,z,d,xyz):
+    p=u-UR
+    region=fade(526,684,p)*fade(1306,1146,p)
+    top=1215+72*fade(763,923,p)
+    w=region*fade(555,809,z)*fade(top,1102,z)
+    if not np.any(w):return xyz
+    dy=(lamp_corner(z)-lamp_y(z))/284
+    # A 9 mm rolled edge separates the two faces. Offset inner optical
+    # layers over a wider arc so that the deep walls cannot fold over.
+    h=p-968
+    turn=.5*(h+np.hypot(h,9))
+    x=lamp_x(z)+.15*(p-684)+1.008*turn
+    y=lamp_y(z)+dy*(p-684)+(.131-dy)*turn-.00019*turn**2
+    theta=-pi/2+.164+1.292*fade(873,1071,p)
+    xyz[...,0]=mix(xyz[...,0],x+d*np.sin(theta),w)
+    xyz[...,1]=mix(xyz[...,1],y+d*np.cos(theta),w)
+    return xyz
+
+def skin(u,z,d=0):
+    u,z,d=np.broadcast_arrays(u,z,d)
     xyz=raw_hull(u,z,d)
     st=np.clip(u,-2440,3000)
     dist=top_z(st)-z
-    rear_t=ease(-1600,-2010,u)
-    mask=ease(146+114*rear_t,0,dist)*ease(-2520,-2440,u)
+    # The pillar and the front wing meet at a shut line. Fold the pillar
+    # back from the windshield edge with its own constant-radius section.
+    mask=fade(146,0,dist)*fade(-2070,-1840,u)*(fade(697,442,u)+fade(945,1140,u))
     xyz[...,1]+=ychange(st)*mask
-    xyz[...,0]+=(xchange(st)+xfchange(st))*mask
-    # Keep the D post convex all the way to the glass. A tangent field gives
-    # the edge of the rear screen an outward return around the lower corners.
-    ru=np.clip(u,-2540.,-1839.)
-    off=top_z(ru)-z
-    roll=ease(-2534,-2440,u)*ease(-1830,-2160,u)*ease(247,13,off)*ease(1076,1170,z)
-    theta=-ease(1250,632,u-UR)*pi*.5
-    x2=edge_x(ru)-off*(.357+.00032*off)+np.sin(theta)*d
-    y2=edge_width(ru)+off*(.626-.00082*off)+np.cos(theta)*d
-    xyz[...,0]=mix(xyz[...,0],x2,roll)
-    xyz[...,1]=mix(xyz[...,1],y2,roll)
-    return xyz
-# Straighten the gate reveal along the two short D-post returns.
-reveal_z=span(1040.,1215.,351)
-reveal_st=1215.-reveal_z
-reveal_ref=perimeter_surface(-2440.,reveal_z)
-reveal_x=-2195.-.819*reveal_st+.462*reveal_st*np.exp(-reveal_st/21)
-reveal_y=703.+.323*reveal_st+.303*reveal_st*np.exp(-reveal_st/15)
-reveal_delta=spl(np.column_stack((reveal_z,reveal_x-reveal_ref[:,0],reveal_y-reveal_ref[:,1])))
+    xyz[...,0]+=xchange(st)*mask+xfchange(st)*fade(146,0,dist)
+    joint=post_joint(np.clip(st,687,880))
+    post=fade(128,357,u)*fade(880,875,u)*fade(joint-1.5,joint+1.5,z)
+    rake=.622+.287*fade(690,221,u)
+    xyz[...,1]=mix(xyz[...,1],edge_width(st)+dist*(rake-.00053*dist)+d,post)
+    return lamp_return(u,z,d,quarter(u,z,d,xyz))
+# Loft the panel behind the rear wheel in horizontal sections. The width at
+# the wheel opening must run out in a single sweep into the lamp corner.
+aft_heights=span(200,1260,531)
+corner=fit(skin(-2228,aft_heights),None)[0]
+rim=fit(skin(-1575,aft_heights),None)[0]
+# The lower face tucks behind the tread. Keep the arch crown at full width.
+rim[:,1]-=section([(170,79),(254,59),(345,39),(429,32),(540,26),
+                   (668,19),(731,17),(808,0),(842,0),(1260,0)])(aft_heights)*fade(845,773,aft_heights)
+rear_span=CubicSpline(aft_heights,np.column_stack((corner[:,:2],rim[:,1])))
+
 def hull(u,z,d=0):
-    xyz=perimeter_surface(u,z,d)
-    corr=reveal_delta(np.clip(z,1040,1215))
-    band=gauss((np.asarray(u)+2440),166)*ease(1068,1137,z)
-    xyz[...,0]+=corr[...,0]*band
-    xyz[...,1]+=corr[...,1]*band
+    u,z,d=np.broadcast_arrays(u,z,d)
+    xyz=skin(u,z,d)
+    edge=fade(-2229,-2196,u)*fade(-1575,-1825,u)*fade(1232,1153,z)
+    if not np.any(edge):return xyz
+    x0,y0,y1=np.moveaxis(rear_span(np.clip(z,200,1260)),-1,0)
+    ref=skin(u,z) if np.any(d) else xyz
+    x=ref[...,0]
+    t=sat((-1575-x)/(-1575-x0))
+    y=y1-(y1-y0)*t**2.3
+    # Work in the finished cross section and allow the same offset for the
+    # folded edge, reflector and side return as on the adjacent skin.
+    scale=1-taper(x,z)[0]
+    xyz[...,1]+=(y/scale-ref[...,1])*edge
     return xyz
+
 def front(p,z,d=0):return hull(UF-np.abs(p),z,d)*v3(1,np.where(np.asarray(p)<0,-1,1),1)
 def rear(p,z,d=0):return hull(UR+np.abs(p),z,d)*v3(1,np.where(np.asarray(p)<0,-1,1),1)
 # Body cut lines
 def arch(cx,extra=0):
     t=span(0,pi,109)
-    c=np.cos(t);s=np.sin(t)
-    k=(np.abs(c)**arch_n+np.abs(s)**arch_n)**(-1/arch_n)
-    q=np.row_stack((np.column_stack((cx+(431+extra)*k*c,360+(428+extra)*k*s)),[cx-435-extra,246],[cx-435-extra,70],[cx+435+extra,70],[cx+435+extra,246]))
+    c,s=arch_unit(t)
+    q=np.row_stack((np.column_stack((cx+(431+extra)*c,360+(428+extra)*s)),[cx-435-extra,246],[cx-435-extra,70],[cx+435+extra,70],[cx+435+extra,246]))
     return Polygon(q)
 arches=[arch(c,46) for c in (hub,-hub)]
 # lamp outlines in face coordinates
@@ -665,7 +741,8 @@ def build_side():
     main=side_domain.difference(unary_union([*arches,window,puff(local_front(hlens),1.2),puff(local_rear(tlens),1.2),side_vent]))
     cutlines=[fc,bc,rc,[(-1160,door_cut_z),(1160,door_cut_z)],[(699,1082),(882,1136)]]
     # seam from upper door point forward into the bonnet corner
-    postseam=path2([(687,1109),(716,1105),(792,1119),(880,1136),(899,1140)],20)
+    post_x=span(687,899,30)
+    postseam=np.column_stack((post_x,post_joint(post_x)))
     cutlines[-1]=postseam
     allgaps=unary_union([stroke(q,2.04) for q in cutlines])
     gap_mat=unary_union([stroke(q,4.9) for q in cutlines]).intersection(main)
@@ -691,8 +768,8 @@ def build_side():
         else:
             with pair():plate(nm,hull,p,paint,0,6.4,1.19,(9,5.6),edge=paint2,back=paint2,refine=5.34)
     F=lambda u,z,d:hull(u,z,d)*[1,-1,1]
-    plate('Fuel flap.R',F,puff(fuel,-3.1),paint,.06,5,1.35,8)
-    seal_gap('Filler door recess.R',F,fuel,13,-5)
+    plate('Fuel flap.R',F,puff(fuel,-2.8),paint,.06,5,1.1,7,edge=paint2,back=paint2)
+    seal_gap('Filler door recess.R',F,fuel,17,-3.2)
 def build_arch():
     for cx,title in [(hub,'Front'),(-hub,'Rear')]:
         # body colour trim, with two radiused bevels and a positive return
@@ -780,18 +857,18 @@ def liftlight(s,h,d=0):
 ys=np.linspace(0,1120,1141)
 p_from_y=PchipInterpolator(edge_width(3000-ys),ys)
 hood_base=spl([(840,1159),(1067,1153),(1200,1143),(1400,1120),(1590,1093),(1770,1057),(1925,1019),(2040,984),(2120,949),(2170,919),(2200,891),(2240,838)])
+# Two long folds run from the grille shoulders to the cowl. Both sides of
+# each fold are part of one section, including the tangent run-out.
+hood_inner=section([(-142,0),(-85,0),(-62,-.4),(-36,-1.6),(-22,-1.7),
+                    (2,7.4),(13,10.7),(24,11),(91,11),(119,11)])
+hood_outer=section([(-128,0),(-106,0),(-73,-.4),(-49,-2.1),(-31,-2),
+                    (-7,5.2),(1,7.7),(9,8),(43,6.8),(89,1.3),
+                    (141,-8.5),(177,-11),(242,-11)])
 def hood_form(x,y):
-    ay=np.abs(y)
-    h=hood_base(x)-.000058*y*y
-    # two flowing swage lines on each side of the bonnet
-    inner=297-.113*(x-1067)
-    outer=483-.077*(x-1067)
-    d=ay-inner; e=ay-outer
-    island=13.6*ease(-47,14,d)*(1-ease(12,157,e))
-    valley=-6.1*gauss(d+16,42)
-    ridge=14.3*ease(-31,7,e)*ease(129,22,e)
-    draw=-6.6*gauss(e+45,40)
-    return h+(island+valley+ridge+draw)*ease(1022,1230,x)*ease(2110,1932,x)
+    inner=np.abs(y)-(297-.113*(x-1067))
+    outer=np.abs(y)-(483-.077*(x-1067))
+    folds=hood_inner(np.clip(inner,-142,119))+hood_outer(np.clip(outer,-128,242))
+    return hood_base(x)-.000058*y*y+folds*fade(942,1362,x)*fade(2190,1834,x)
 # transfinite edge correction is local, so the centre panel can retain its crown
 def bonnet(s,h,d=0):
     v=np.abs(s/773)
@@ -802,16 +879,16 @@ def bonnet(s,h,d=0):
     xr=880+187*(1-v**2)
     zr=1135+18*(1-v**2)
     st=1880-1000*t
-    x=mix(xf,xr,t)+v**4*(st-mix(1880.,880.,t))*0.
+    x=mix(xf,xr,t)
     y=(s/773)*edge_width(st)
     # longitudinal blends
     z=hood_form(x,y)
     front_err=zf-hood_form(xf,s)
     rear_err=zr-hood_form(xr,v*edge_width(880.))
-    z+=front_err*(1-t)**10+rear_err*t**5
+    z+=front_err*(1-t)**8+rear_err*t**5
     ex=mix(1875.3,880.,t)
     cal=hood_form(ex,edge_width(st))
-    cal+=(hood_edge(1120.)-hood_form(1875.3,773.))*(1-t)**10+(1135-hood_form(880,edge_width(880.)))*t**5
+    cal+=(hood_edge(1120.)-hood_form(1875.3,773.))*(1-t)**8+(1135-hood_form(880,edge_width(880.)))*t**5
     z+=(hood_h(st)-cal)*v**6
     return v3(x,y,z+d)
 def sideglass(x,z,d=0):
@@ -1193,8 +1270,12 @@ log('Headlights ready')
 
 # AFT
 # Rear clamshell, flush license pocket, bumper cover, diffuser and exhausts
-plate_open=rect(0,920,420,157,15)
-rear_slot=poly([(795,834),(813,851),(846,848),(855,836),(871,780),(889,644),(879,618),(830,640),(814,657)], [12,14,10,11,25,14,7,14,12],8)
+# The outer pressing stays wide. Inside it, recess the 12 × 6 inch SF plate
+# and keep its two captive screws behind the runtime plate and holder.
+plate_open=rect(0,933,326,184,12)
+rear_slot=poly([(891,839),(901,861),(933,862),(946,853),(945,797),
+                (930,731),(913,664),(914,623),(904,613),(853,632),
+                (841,649),(863,740)], [12,14,10,11,25,29,24,10,7,14,12,27],8)
 hatch_path=path2([(0,626),(275,627),(498,630),(562,634),(609,651),(652,691),(665,710),(670,755),(680,845),(682,910)],97)
 # sculpted diffuser upper sweep and reflector pockets
 diff_t=rounded_open([(0,463),(352,465),(398,471),(471,530),(503,539),(734,538),(788,530),(846,507),(875,485),(899,445),(910,373),(890,330),(843,292),(751,257),(473,253),(0,253)], [0,18,16,16,14,35,15,14,11,10,24,19,21,23,16,0],10)
@@ -1202,9 +1283,9 @@ valance=sym(poly(diff_t))
 reflector=poly([(526,511),(545,536),(732,535),(771,528),(807,512)], [3,4,10,13,6],7)
 outlet=poly([(493,298),(516,367),(545,389),(686,389),(733,375),(769,314),(759,294),(737,286),(518,285)], [10,12,13,18,13,10,14,12,13],11)
 exhaust_hole=poly([(458,283),(489,388),(529,417),(705,418),(760,395),(799,327),(797,275),(739,261),(505,266)],[15,13,22,29,22,19,13,21,16],9)
-outlet=sh.affinity.scale(outlet,xfact=.812,yfact=.956,origin=(610,332))
+outlet=sh.affinity.scale(outlet,xfact=.706,yfact=.933,origin=(610,332))
 outlet=sh.affinity.affine_transform(outlet,[1,-.232,0,1,77.1,0])
-exhaust_hole=sh.affinity.scale(exhaust_hole,xfact=.873,yfact=.98,origin=(610,332))
+exhaust_hole=sh.affinity.scale(exhaust_hole,xfact=.803,yfact=.99,origin=(610,332))
 exhaust_hole=sh.affinity.affine_transform(exhaust_hole,[1,-.169,0,1,56.12,0])
 def lower_rear(p,z,d=0):
     # Smooth central band, full volumes wrapping each corner
@@ -1242,17 +1323,17 @@ def build_tail():
         plate('Rear bumper • outlet depth',rear,puff(rear_slot,-3),deep,-42,7,1,9)
         inner=puff(rear_slot,-5)
         for z in [673,739,799]:
-            P=inner.intersection(box(766,z-3,914,z+3))
+            P=inner.intersection(box(840,z-3,980,z+3))
             plate('Rear bumper • outlet vane',rear,P,black,-15,27,1.4,6)
-            plate('Rear bumper • vane return',rear,P.intersection(box(766,z+.02,914,z+2)),gun,-14.32,2,.58,5)
+            plate('Rear bumper • vane return',rear,P.intersection(box(840,z+.02,980,z+2)),gun,-14.32,2,.58,5)
     # Blank recessed plate pad and two captive fasteners
     bezel('Liftgate • plate recess',rear,plate_open,[(0,-7),(-1,-3),(-1,-.25),(0,.2),(1.5,-.4),(3.8,-3.5),(4.8,-8),(6.5,-10),(10,-10.5)],[paint,paint2],[1,0,0,0,0,0,1,0],5)
     plate('Liftgate • license back',rear,puff(plate_open,-5.9),paint,-10.4,6,.84,9)
     with pair():
-        p=oval(154,976,7.1,7.3,28)
+        p=oval(89,991,7.1,7.3,28)
         plate('Liftgate • screw seat',rear,p,paint2,-7.5,4,.78,5)
         plate('Liftgate • screw well',rear,puff(p,-2.2),gun,-6.85,2,.47,4)
-        plate('Liftgate • mounting screw',rear,oval(154,976,2.96,2.96,6),steel,-6.36,2,.25,5)
+        plate('Liftgate • mounting screw',rear,oval(89,991,2.96,2.96,6),steel,-6.36,2,.25,5)
     # hidden release and reversing lens under lip
     P=plane((-2346,0,1036.4),(0,1,0),(1,0,0),(0,0,-1))
     plate('Liftgate • release pocket',P,rect(0,4,163,25,8),seal,1.85,7,1.54,8)
@@ -1312,11 +1393,11 @@ red_bright=mat('Polished ruby',(.55,.001,.006),.46,.135,.67,.073,emit=.175)
 red_clear=mat('Tinted rear optics',(.043,.004,.008),.27,.091,.22,.068,alpha=.134)
 smoked=mat('Reverse light • prisms',(.125,.122,.124),.64,.164,.5,.081)
 def tlamp(p,z,d=0):
-    # lens stands slightly proud of the body with a smooth convex back face
-    q=rear(p,z,d+3.4+6*gauss(z-1010,116)*gauss(p-794,246))
-    g=ease(492,331,p)*ease(1022,982,z)
-    q[...,0]-=g*14
-    return q
+    # A shallow uniform crown keeps both brake bars in the same optical plane.
+    crown=3.5+1.7*gauss(z-1008,129)
+    xyz=rear(p,z,d+crown)
+    xyz[...,0]-=plate_recess(np.abs(p),z)
+    return xyz
 def light_ribbon(name,F,q,w,d,edge=oxblood,mid=red,core=red_fac):
     prof=[(-w-4,d-7),(-w-3,d-2),(-w-2.6,d),(-w-1,d+1),(-w,d+1.6),(w,d+1.6),(w+1,d+1),(w+2.6,d),(w+3,d-2),(w+4,d-7)]
     strip_ribbon(name+' • surround',F,q,prof,[edge,mid,ruby,core],[0,0,1,2,3,2,1,0,0])
@@ -1335,7 +1416,8 @@ def tail_lighting():
             name='Tail lamp • '+label
             p=puff(puff(p,-2.45),2.45).simplify(.045,preserve_topology=True)
             bezel(name+' shell',tlamp,p,[(-.15,-17),(0,-4),(.73,-.77),(2,.24),(4,.67),(6,.43),(8,-.76),(10,-3.7),(12,-19),(11,-39),(2,-42),(-.15,-17)],[black,optics,seal],[2,0,0,1,1,0,0,0,0,2,2],4.5)
-            plate(name+' • reflector bed',tlamp,puff(p,-3.8),black,-20,21,1.5,7)
+            def bed(p,z,d=0):return tlamp(p,z,d-16*fade(974,1104,p))
+            plate(name+' • reflector bed',bed,puff(p,-3.8),black,-20,21,1.5,7)
             plate(name+' • cover',tlamp,puff(p,-3.75),lens_cap,1.22,0,0,5.2)
             bead(name+' • bonded edge',tlamp,puff(puff(p,-8.15),1.69).simplify(.012),.82,black,-.3,8,step=4)
         # Four long, tapering signatures on the inboard tailgate piece
@@ -1352,13 +1434,17 @@ def tail_lighting():
         plate('Tail lamp • inner turn strip casing',tlamp,bar,gun,-8.15,15,1.05,6)
         plate('Tail lamp • inner turn strip',tlamp,puff(bar,-4.74),glint,-6.35,7,1.22,4)
         guide_ribs('Tail lamp • turn prism',tlamp,path2([(389,999),(504,1002),(669,1008)],42),7.7,-5.7,[steel,gun,glint,smoked],2.3,3,.46)
-        # Wraparound garnet ring surrounding the large white reflector
-        crown=path2([(694,1045),(715,1052),(756,1073),(802,1098),(826,1101),(851,1091),(904,1068),(925,1055),(930,1034),(929,985),(923,955),(908,943),(882,939),(820,939),(786,944),(749,958),(714,973),(693,975)],167)
+        # Straight runs and short radii. The outer upright stays inboard of
+        # the lens fold, square to the upper and lower tailgate light bars.
+        crown=rounded([(694,1042),(714,1044),(834,1111),(941,1055),
+                       (936,950),(816,950),(715,973),(693,975)],
+                      [0,10,27,26,31,26,10,0],14)
+        crown=segment(crown,4.4)
         Q=stroke(crown,22.4,cap='flat')
         plate('Tail lamp • dark ruby border',tlamp,Q,red_dark,-10.3,15,2.1,7)
         light_ribbon('Tail lamp • hook',tlamp,crown,8.66,-4.9)
         # moulded dark cladding outside the signature
-        prism_outer=poly([(699,1018),(752,1027),(833,1075),(907,1040),(906,966),(832,964),(778,984),(700,991)],[3,8,7,12,14,7,8,3])
+        prism_outer=poly([(699,1018),(741,1027),(818,1075),(902,1037),(902,975),(825,975),(770,987),(700,991)],[3,8,7,12,14,7,8,3])
         plate('Tail lamp • signal well',tlamp,prism_outer,glint,-11.6,14,2.1,4.8)
         for j in range(8):
             Q=puff(puff(prism_outer,-5.36-j*2.26),1.96).simplify(.033)
@@ -1385,13 +1471,17 @@ def tail_lighting():
                 P=puff(piece,-4.6).intersection(box(489,zs,803,zs+1.6))
                 plate('Tail lamp • transverse ribs',tlamp,puff(puff(P,-.55),.55),glint,-7,3,.22,6)
         # cut-glass side marker, separately set into the Q panel
-        mark=poly([(1030,1043),(1126,1047),(1114,1017),(1068,956),(1038,941),(1014,944)],[7,4,8,9,5,6])
-        plate('Tail lamp • side reflex surround',tlamp,puff(mark,6),black,-7.6,18,2.1,6)
-        plate('Tail lamp • side marker',tlamp,mark,red,-5,12,1.45,5)
-        bead('Tail lamp • marker perimeter',tlamp,puff(mark,-3.44),1.35,red_bright,-4.5,8)
-        facet_field('Tail lamp • side reflector',tlamp,puff(mark,-6.7),-4.71,2.83,.56,[red,red_dark,red_fac,oxblood])
+        # Seat the side reflector parallel to the flank, behind the corner.
+        def reflex(p,z,d=0):return tlamp(p,z,d-.18*(p-1024))
+        mark=poly([(1036,1041),(1113,1043),(1103,1017),(1065,957),(1048,943),(1015,945)],[7,4,8,9,5,6])
+        plate('Tail lamp • side reflex surround',reflex,puff(mark,6),black,-7.6,18,2.1,6)
+        plate('Tail lamp • side marker',reflex,mark,red,-5,12,1.45,5)
+        bead('Tail lamp • marker perimeter',reflex,puff(mark,-3.44),1.35,red_bright,-4.5,8)
+        facet_field('Tail lamp • side reflector',reflex,puff(mark,-6.7),-4.71,2.83,.56,[red,red_dark,red_fac,oxblood])
+        # Each horizontal flute ends at the same reveal around the reflector.
+        flutes=puff(outside,-12).difference(puff(mark,10))
         for i,z in enumerate([966,985,1003,1023]):
-            Q=puff(outside,-12).intersection(poly([(1072-i*4,z),(1218,z+9),(1214,z+12),(1072-i*4,z+2)]))
+            Q=flutes.intersection(poly([(1072-i*4,z),(1218,z+9),(1214,z+12),(1072-i*4,z+2)]))
             if Q.area>3:plate('Tail lamp • outer striation',tlamp,Q,optics,-11.2,12,.6,6)
 tail_lighting()
 log('Rear optics ready')
@@ -1504,7 +1594,7 @@ def build_mirrors():
         def silver(y,z,d=0):
             return glass(y,z,d+5.5-.000287*(y-968)**2-.000447*(z-1180)**2)
         # rear rim with a recessed very slightly convex silvered pane
-        bezel('Mirror • rolled black rim',glass,lid,[(-.2,-11),(-.8,-3),(-.35,2),(.8,5),(3.3,7),(9,7.2),(12,6.63),(15,4.2),(16,.65),(18,-1.62),(19,-6.7),(19,-18),(0,-18),(-.2,-11)],[black,seal,onyx],[0,0,0,0,0,0,0,0,1,1,1,2,2],4.2)
+        bezel('Mirror • rolled black rim',glass,lid,[(-.65,-12.4),(-.8,-3),(-.35,2),(.8,5),(3.3,7),(9,7.2),(12,6.63),(15,4.2),(16,.65),(18,-1.62),(19,-6.7),(19,-18),(3,-18),(-.65,-12.4)],[black,seal,onyx],[0,0,0,0,0,0,0,0,1,1,1,2,2],4.2)
         plate('Mirror • insulated mount',glass,puff(lid,-10),seal,-8.1,9,1.5,7)
         plate('Mirror • silvered glass',silver,puff(lid,-16.65),mirror,-4.23,4.2,1.35,5.4)
         bead('Mirror • silvered edge',silver,puff(lid,-17.7),.62,steel,-4.3,9)
@@ -1516,8 +1606,10 @@ def build_mirrors():
             ra=np.cos(t)**.934
             y=952+(y0-952)*ra
             z=1148+(v-1148)*np.cos(t)**.84
-            bulge=135*np.sin(t)**.881
-            x=473-.283*(y-949)-.037*(z-1180)+bulge+4
+            # Start beyond the rolled rim. Let the gasket fill the 1 mm
+            # reveal, keeping the painted shell clear of the black flange.
+            bulge=125.6*np.sin(t)**.91
+            x=473-.283*(y-949)-.037*(z-1180)+bulge+13.4
             x+=17*np.sin(t)*np.cos(t)*((v-1148)/109)
             return v3(x,y,z)
         hh=head(q)
@@ -1526,12 +1618,11 @@ def build_mirrors():
         sweep('Mirror • joint shadow',hh[0],1.32,seal,8,True,(1,0,0))
         seam=np.vstack((hh[:,len(top)-1],hh[::-1,0]))
         sweep('Mirror • belt',seam,2.22,black,10)
-        # short outboard repeater hidden behind the smoked bright strip
-        p=hh[3:34,len(top)-1].copy()
-        p[:,2]+=1.83
-        p[:,0]+=1.5
-        p[:,1]+=.87
-        sweep('Mirror • indicator',p,np.minimum(1.73,.7+1.7*np.sin(span(0,pi,len(p)))),glint,9)
+        # Follow the outward normal through the tip of the repeater.
+        p=hh[2:36,len(top)-1].copy()
+        dx,dy,_=np.gradient(p,axis=0).T
+        p+=unit(v3(-dy,dx,0))*1.64+[0,0,2.45]
+        sweep('Mirror • indicator',p,np.minimum(1.88,.64+2.6*np.sin(span(0,pi,len(p)))),glint,10)
         bulbs('Mirror • camera housing',(513,985,1109),(13.4,13.6,7.4),trim,30,12)
         bulbs('Mirror • downward lens',(513,985,1103),(6.7,6.8,2.74),darkglass,30,13)
 build_mirrors()
@@ -1710,11 +1801,11 @@ def build_spoiler():
     # single slim stop light visible below the lip
     def br(y,z,d=0):
         a=spoiler_surface(y,1,0.)
-        return a+v3(2.4-d,y*0,z-25.4)
-    P=rect(0,0,530,19,9)
+        return a+v3(-3.8-d,y*0,z-31.4)
+    P=rect(0,0,382,19,9)
     plate('High stop lamp • recess',br,P,black,1.42,15,1.8,8)
     plate('High stop lamp • lens',br,puff(P,-2.89),red_dark,3.85,6,1.3,6)
-    guide_ribs('High stop lamp • optical cells',br,A([[-249,0],[249,0]]),6.83,4,[red,red_dark,red_fac],3.2,2,.3)
+    guide_ribs('High stop lamp • optical cells',br,A([[-178,0],[178,0]]),6.83,4,[red,red_dark,red_fac],3.2,2,.3)
     line('Liftgate • spoiler gap',roof,[(-1839,-605),(-1839,605)],2.09,seal,-1.7,9)
 def wipers():
     # Two offset low-profile front blades on independent pressed arms

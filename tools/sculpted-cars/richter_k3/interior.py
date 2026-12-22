@@ -10,6 +10,8 @@ from mathutils import Vector, Matrix
 ROOT=Path(__file__).resolve().parent
 HERE=ROOT/"ext_work"
 sys.path.append(str(HERE/'pythonlibs'))
+sys.path.insert(0,str(ROOT))
+from body import fit
 import numpy as np
 from scipy.interpolate import CubicSpline, make_interp_spline, PchipInterpolator, Akima1DInterpolator
 from scipy.spatial import cKDTree
@@ -151,8 +153,11 @@ def pair():
     old=BOTH;BOTH=True
     try:yield
     finally:BOTH=old
+fit_trim=False
 def mesh(name,coords,faces,mats,mi=None,normals=None,smooth=True,flip=False):
-    p=A(coords).reshape(-1,3)*.001
+    p=A(coords).reshape(-1,3)
+    if fit_trim:p,normals=fit(p,normals)
+    p=p*.001
     if not np.isfinite(p).all():raise ValueError(name+' has non-finite vertices')
     if not isinstance(mats,(list,tuple)):mats=[mats]
     if isinstance(faces,np.ndarray):faces=faces.tolist()
@@ -737,6 +742,9 @@ def sideglass(x,z,d=0):
     y=817-.309*h-.000213*h*h-.0000035*x*x-2.1*ease(-730,-1630,x)
     return v3(x,y+d,z)
 top_z=spl([(178,1565),(235,1543),(304,1504),(455,1409),(618,1299),(756,1203),(880,1135),(975,1100)],'a')
+# Follow the exterior around the glass and door apertures. Keep the seat
+# frames, instrument panel and controls on their original hard points.
+fit_trim=True
 # Cabinet, trimmed wheel housings, parcel shelf and passenger cell.
 patch('Carpet • passenger pan',top,-24,0,1860,1640,104,carpet,338,42,11,45)
 patch('Carpet • rear subfloor',top,-1370,0,1030,1134,65,carpet,490,152,24,40)
@@ -957,6 +965,7 @@ patch('Centre • upper belt guide',front,184,1190,78,39,12,plastic,-1243,77,9)
 web('Centre • shoulder',[(-1387,183,1194),(-1290,187,1202),(-1242,190,1198),(-1184,180,1120),(-1087,175,884),(-1022,181,704),(-1078,184,635)],48,True)
 tongue(plane((-1045,176,868),Y,Z,X))
 log('Door trims and restraints ready')
+fit_trim=False
 # Original instrument artwork and navigation graphics
 def screens():
     W,H=1584,564

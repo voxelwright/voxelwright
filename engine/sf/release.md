@@ -131,6 +131,19 @@ When a car ships both formats, desktop loads the five GLBs together. Phones use 
 
 Run `node engine/test/valet-drive.mjs --dist <build> --only jager_t_pose,suv --shots <private-directory>` on the GPU queue. Repeat with `--phone` and check that the only sculpted car requests are for base packs.
 
+### Richter K3
+
+The K3 ships as `suv`. Check its two closest exported meshes with Python and NumPy before restocking. Set `PKG` to the directory containing the five game GLBs and the VLOD1 base.
+
+```sh
+python3 tools/sculpted-cars/richter_k3/check_exterior.py "$PKG/suv_hi.glb" "$PKG/suv_traffic.glb"
+node engine/test/license-plates.mjs
+```
+
+The exterior check projects the closed body at a fixed camera onto 32 measured rows of a 640 × 480 rear elevation. It also checks the outer lamp uprights, the angle of the lens under the red guides, the side reflectors, mirror and filler seams, plate bed and surface continuity. The [master build](../../tools/sculpted-cars/README.md#rebuild-the-richter-k3) and these checks use no private images.
+
+Inspect the rear straight on and from both corners with the brakes on and off. The red outline should end on the rear face, with a separate reflector on the flank. Check that the generated plate clears the recess, then inspect the front wings and door creases under moving highlights. The plate test reads the pinned release, so run it again after pinning.
+
 ### Steiner 990 Turbo, Marconi Polygon and Kensho Pious
 
 Ship the complete packages for `steiner`, `polygon` and `pious`. Keep the hero digests in the registered manifests aligned with the release. Polygon's packed tiers now carry the Inox paint flags and use the four-door rig. Its headlamps and front strip light independently of the body paint. Pious uses the 28-slot rig with rear doors at 26 and 27. Both keep their existing save keys.
