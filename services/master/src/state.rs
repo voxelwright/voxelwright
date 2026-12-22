@@ -104,6 +104,24 @@ pub struct Lobby {
     pub tx: mpsc::Sender<ToHost>,
     pub pending: HashMap<u64, oneshot::Sender<Reply>>,
     pub next_n: u64,
+    /// Offers this host may still be passed now, and when that was counted.
+    pub offers: f64,
+    pub counted: Instant,
+}
+
+impl Lobby {
+    /// Takes one offer from what this host may be passed; false when it has had its share.
+    pub fn take_offer(&mut self, cfg: &Config, now: Instant) -> bool {
+        let since = now.duration_since(self.counted).as_secs_f64();
+        self.offers =
+            (self.offers + since * cfg.offers_per_second).min(cfg.max_pending_joins as f64);
+        self.counted = now;
+        if self.offers < 1.0 {
+            return false;
+        }
+        self.offers -= 1.0;
+        true
+    }
 }
 
 /// One address's counts. Windows are fixed minutes.

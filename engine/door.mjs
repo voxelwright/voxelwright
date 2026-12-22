@@ -150,6 +150,29 @@ export function passwordTries(perMinute = 24) {
   }
 }
 
+/**
+ * Whether what someone typed is the password that holds (`held()`): null, or why not. One at a time from one `home`: a
+ * try counts against its address until it proves right, so friends who joined together from one home were told they had
+ * guessed wrong. An admin may change the password while a try is checked: only the one that holds now lets anyone in.
+ */
+export function passwordAsked(tries, held, matches = same) {
+  const last = new Map()
+  const ask = async (given, keys) => {
+    const wait = tries.reserve(keys)
+    if (wait) return `too many wrong passwords: wait ${Math.ceil(wait / 1000)} s`
+    const then = held()
+    if (!(await matches(given, then))) return 'wrong password'
+    tries.passed(keys)
+    return held() === then ? null : 'the password has just changed: join again'
+  }
+  return (given, keys, home) => {
+    const mine = (last.get(home) ?? Promise.resolve()).then(() => ask(given, keys))
+    const over = mine.catch(() => {}).then(() => { if (last.get(home) === over) last.delete(home) })
+    last.set(home, over)
+    return mine
+  }
+}
+
 /** STUN servers as IPv4 literals: libdatachannel with a hostname and no IPv6 route never finishes gathering (the skill). */
 async function literal(servers) {
   const out = []
@@ -162,11 +185,14 @@ async function literal(servers) {
 }
 /**
  * An answer that names only `addresses` (--ice-address): a machine's private ones (a VPN's, a container bridge's) are
- * nobody's business who asks to join, and no player can reach them. Null when none of them is in it.
+ * nobody's business who asks to join, and no player can reach them. Null when none of them is in it. A candidate of
+ * another address goes; every other line that has one (`c=` names whichever interface came first, `a=rtcp`, `o=`, the
+ * `raddr` a public candidate was seen from) says 0.0.0.0 in its place, which is what a browser writes there itself.
  */
 export function onlyAddresses(sdp, addresses) {
   const kept = String(sdp).split('\r\n').filter((l) => !l.startsWith('a=candidate:') || addresses.includes(l.split(' ')[4]))
-  return kept.some((l) => l.startsWith('a=candidate:')) ? kept.join('\r\n') : null
+  if (!kept.some((l) => l.startsWith('a=candidate:'))) return null
+  return kept.map((l) => (/^(?:[co]=|a=(?:candidate|rtcp|remote-candidates|alt)\b)/.test(l) ? l.split(' ').map((w, i, all) => (!isIP(w) || addresses.includes(w) ? w : all[i - 1] === 'IP6' ? '::' : '0.0.0.0')).join(' ') : l)).join('\r\n')
 }
 /** The addresses an SDP's candidates name (to refuse a banned one before any channel opens). */
 const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ/g)].map((m) => m[1]).filter((a) => !a.endsWith('.local'))
@@ -263,6 +289,8 @@ export function door(o) {
   const keyed = (what, v) => createHmac('sha256', kept.secret).update(`${what}:${v}`).digest('hex')
   /** Who a page's key is here: the same every time it comes, and nothing another server can work out from it. */
   const youOf = (key) => `v${keyed('key', key).slice(0, 9)}`
+  /** The same, whole: `you` is short to be read and typed, and this is what lets someone in without the password. */
+  const wholeOf = (key) => keyed('key', key)
   /** An address as it is kept: keyed by its IPv4 or IPv6 /56, so the file does not hold it plainly (the key is beside it: see the README). */
   const placeOf = (address) => { const k = addressKey(address); return k ? keyed('address', k).slice(0, 24) : null }
   // What the command line says wins at start; what an admin changes is kept until the next start with a flag that says otherwise.
@@ -275,12 +303,13 @@ export function door(o) {
     save()
   })()
   /** Who has given the password that holds now, by who they are (their page proves its key on every join): let in again without it. */
-  const knows = (you) => kept.known.includes(you)
-  const forget = (you) => { kept.known = kept.known.filter((k) => k !== you) }
-  const remember = (you) => { if (kept.known.at(-1) === you) return; forget(you); kept.known = [...kept.known, you].slice(-KNOWN_MOST); save() }
+  const knows = (whole) => kept.known.includes(whole)
+  const forget = (you) => { kept.known = kept.known.filter((k) => !k.startsWith(you.slice(1))) }
+  const remember = (whole) => { if (kept.known.at(-1) === whole) return; kept.known = [...kept.known.filter((k) => k !== whole), whole].slice(-KNOWN_MOST); save() }
   const adminSealed = o.admin ? seal(o.admin) : null
   const failing = passwordTries()
   setInterval(() => failing.sweep(), 60_000).unref()
+  const asked = passwordAsked(failing, () => kept.password)
 
   /** What each person has made lately, by who they are: a page that joins again is the same person, with the same pools. */
   const makers = new Map()
@@ -439,7 +468,7 @@ export function door(o) {
     ws.onmessage = (e) => {
       let m
       try { m = JSON.parse(String(e.data)) } catch { return }
-      if (m.welcome && typeof m.welcome.id === 'string') { wait = 1000; phrase = typeof m.welcome.phrase === 'string' ? m.welcome.phrase : null; tellLobby({ id: m.welcome.id, code: m.welcome.code, phrase }); log(`listed with the master as lobby ${m.welcome.id}${o.listed === false ? ' (not listed: joined by its phrase or code only)' : ''}; ${phrase ? `its phrase is ${phrase} and ` : ''}its private code is ${m.welcome.code}`) }
+      if (m.welcome && typeof m.welcome.id === 'string') { wait = 1000; phrase = typeof m.welcome.phrase === 'string' ? m.welcome.phrase : null; now(); tellLobby({ id: m.welcome.id, code: m.welcome.code, phrase }); log(`listed with the master as lobby ${m.welcome.id}${o.listed === false ? ' (not listed: joined by its phrase or code only)' : ''}; ${phrase ? `its phrase is ${phrase} and ` : ''}its private code is ${m.welcome.code}`) }
       else if (m.offer && Number.isInteger(m.offer.n)) void answer(m.offer.n, m.offer.sdp).then(([r, c]) => { if (master === ws) toMaster(r, c && (() => { c.sent = Date.now() }), c); else if (c) close(c) })
     }
     ws.onclose = (e) => {
@@ -588,14 +617,11 @@ export function door(o) {
     const banned = () => kept.bans.some((b) => b.you === you || (b.place && b.place === place))
     if (banned()) return refuse(c, 'you are banned from this server')
     if (!welcomed().some((w) => w.you === you) && welcomed().length >= kept.most) return refuse(c, 'the server is full')
-    if (kept.password && !knows(you)) {
+    const whole = wholeOf(h.key)
+    if (kept.password && !knows(whole)) {
       if (typeof h.password !== 'string') return refuse(c, 'this server asks for a password')
-      const keys = [`c:${c.n}`, ...(place ? [`a:${place}`] : [])], wait = failing.reserve(keys), held = kept.password
-      if (wait) return refuse(c, `too many wrong passwords: wait ${Math.ceil(wait / 1000)} s`)
-      if (!(await same(h.password, held))) return refuse(c, 'wrong password')
-      failing.passed(keys)
-      // (An admin may have changed it while this one was checked: only who gave the one that holds is kept.)
-      if (kept.password === held) remember(you)
+      const why = await asked(h.password, [`c:${c.n}`, ...(place ? [`a:${place}`] : [])], place ?? `c:${c.n}`)
+      if (why) return refuse(c, why)
     }
     if (c.closed || c.refused) return
     // Asked again with nothing awaited from here to `c.you = you`: two hellos at once cannot both pass.
@@ -605,6 +631,7 @@ export function door(o) {
     // The same person from another page (a reload): the newer page is them, and the older one is let go.
     if (again) close(again, 'you joined again from another page')
     c.you = you
+    if (kept.password) remember(whole)
     // A name is what someone typed: shown, never trusted. Two that look alike are told apart.
     const wanted = nameOf(h.name)
     let name = wanted

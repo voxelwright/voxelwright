@@ -114,9 +114,9 @@ The door groups addresses for saved bans and limits: IPv4 as it is, IPv4-mapped 
 
 In order: the protocol is 1; the pin is this server's release (or `town`); the signature verifies; neither `you` nor the address is banned; there is room (`--most`, unless this person is already here); the password matches, if the server has one and this person has not given it before. Bans and room are checked again just before admission, so two hellos at once can't both take the last place.
 
-Each try at a password (the server's or the admin's) is counted before it is checked, for that connection and that address. The next try waits 2 s, doubling to 30 s. A wrong admin password is answered a second late. Passwords are kept as scrypt hashes, compared in constant time, never logged and never sent to the master.
+Each try at a password (the server's or the admin's) is counted before it is checked, for that connection and that address. The next try waits 2 s, doubling to 30 s, and tries from one address are checked one after another, so friends who join together from one home are not taken for guesses. A wrong admin password is answered a second late. Passwords are kept as scrypt hashes, compared in constant time, never logged and never sent to the master.
 
-Who has given the password is kept by their `you` (the last 500 people), so a friend who comes back from the same browser is not asked again. Their page proves its key on every join. A changed password forgets everyone, and a kick or a ban forgets that person.
+Who has given the password is kept by a hash of their key (the last 500 people), so a friend who comes back from the same browser is not asked again. Their page proves its key on every join. A changed password forgets everyone, and a kick or a ban forgets that person.
 
 ### What passes
 

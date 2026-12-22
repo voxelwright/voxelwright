@@ -207,6 +207,8 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
                     tx,
                     pending: HashMap::new(),
                     next_n: 1,
+                    offers: st.cfg.max_pending_joins as f64,
+                    counted: std::time::Instant::now(),
                 },
             );
             Some((id, code, phrase))

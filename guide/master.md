@@ -54,7 +54,7 @@ The hello must arrive within the first 16 messages, including Ping and Pong. Ord
 | `GET /` | `{"name": "village-master", "version", "proto": 1, "about", "lobbies"}`, where `lobbies` counts the listed ones |
 | `GET /lobbies` | `{"lobbies": [{"id", "name", "about", "pin", "players", "most", "locked", "since", "phrase"?, "ping"?}], "next"}`: one page of listed lobbies in id order. `since` is Unix seconds. `next` is null on the last page, otherwise pass it as `?after=`. `?limit=` asks for 1 to 200 rows, `?pin=` only one release's lobbies. |
 | `GET /lobbies/<id, code or phrase>` | That lobby's record, or 404. An id finds a listed lobby only. A code or a phrase finds its own lobby, listed or not. All are read case-insensitively. |
-| `POST /lobbies/<id, code or phrase>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
+| `POST /lobbies/<id, code or phrase>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server, or it has been passed 4 a second. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
 | `GET /ice` | `{"iceServers": [{"urls": [...]}]}` for `RTCPeerConnection` on both ends, or an empty list when no `--stun` was given |
 
 An unlisted lobby's id answers exactly as an id nobody holds, on every route a page can call. The master reads a join's body as JSON whatever its `Content-Type`, so a page can send `text/plain` and skip the CORS preflight. CORS is open to any origin, without credentials, and exposes `Retry-After`.
@@ -99,7 +99,7 @@ Minutes are fixed windows. A client has 10 s to send a request's headers, a requ
 
 **Guessing a code.** A code is 20 characters of a 32-letter alphabet (100 bits) from the operating system's randomness. One address gets at most 150 guesses a minute (lookups and joins together). With 5,000 lobbies live, one guess hits with odds of 5,000 in 2^100, about 3.9 × 10^-27. Ids (60 bits) find only listed lobbies, so guessing them gains nothing.
 
-A phrase is short because people say it aloud: 24 bits, one of 16.7 million. At 120 lookups a minute, one address needs 97 days to try them all. What a guess finds is a server's name and its password prompt, so a private server that must stay unknown to a patient stranger wants a password too.
+A phrase is short because people say it aloud: 24 bits, one of 16.7 million. At 120 lookups a minute, one address needs 97 days to try them all. What a guess finds is a server's name and its password prompt, so a private server that must stay unknown to a patient stranger wants a password too. Two servers whose words come out the same (with 1,000 up, about one chance in 34) are told apart by order: the second one up gets its next three words, and its own back when it says hello while the other is away.
 
 Forwarded addresses are accepted only from a trusted TCP peer. With `--behind-proxy`, the default trusted networks are `127.0.0.0/8` and `::1/128`. Repeat `--trusted-proxy IP-OR-CIDR` to replace those defaults. Other peers use their socket address and the normal connection limits. A trusted peer must supply the configured header or the request gets 400.
 
@@ -136,6 +136,7 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | `--lookups-per-minute` | 120 | Public reads a minute by one address, including status and ICE |
 | `--host-messages-per-second` | 50 | Messages a second a server may send before its socket is closed |
 | `--max-pending-joins` | 8 | Joins waiting on one server at once |
+| `--offers-per-second` | 4 | Offers one server is passed a second, from everyone together (as many as `--max-pending-joins` at once after a quiet spell) |
 | `--max-connections` | 4096 | Open TCP connections in all |
 | `--max-connections-per-addr` | 8 | Open TCP connections from one address (trusted proxies exempt) |
 | `--max-connections-per-48` | 64 | Open TCP connections from one IPv6 /48 (trusted proxies exempt) |

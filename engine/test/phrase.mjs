@@ -78,6 +78,12 @@ for (let i = 0; i < 100 && !(await record()); i++) await wait(100)
 check((await record())?.phrase === phrase, 'the master started again, and the same phrase finds the server')
 check((await one.ctl({ people: true })).ok === true, 'and Ada, who was playing, noticed nothing')
 
+// ── Friends in one house who click the link together ──
+const house = await Promise.all(['Cleo', 'Dov', 'Esme', 'Finn'].map((name) => join1(name, generateKeyPairSync('ec', { namedCurve: 'P-256' }), 'fern-gate-7')))
+check(house.every((h) => h.you), `four who gave the right password at once from one address are all let in (${house.map((h) => h.why ?? 'in').join(', ')})`)
+for (const h of house) h.close?.()
+await wait(300)
+
 // ── A kick and a new password both end it ──
 const warden = await join1('Warden', bram, 'fern-gate-7')
 await warden.ctl({ admin: 'amber-lantern-42' })
