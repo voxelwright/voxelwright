@@ -29,6 +29,7 @@ const STEPS = [
   ['sf-junctions', 'junction-release'],
   ['sf-grid', 'racing-grid'],
   ['sf-golden-gate', 'golden-gate'],
+  ['sf-quay', 'embarcadero'],
   ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
@@ -78,6 +79,8 @@ if (run.includes('sf-grid') && node('../kits/test/racing-grid.mjs', distArgs) !=
 // The Golden Gate in the world's cells (#1120): its lanes plaza to Marin and back, its rails, the closed Marin end and
 // Toll Plaza mouths, the ground under its south approach.
 if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !== 0) process.exit(1)
+// The Embarcadero promenade, the crossing from the road and both faces of the slip.
+if (run.includes('sf-quay') && node('test/embarcadero.mjs', distArgs) !== 0) process.exit(1)
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')

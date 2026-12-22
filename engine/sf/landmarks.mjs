@@ -13,7 +13,7 @@ export const LANDMARKS_BIN_PATH = join(HERE, 'landmarks', 'landmarks.bin')
 
 let cached = null
 
-/** Returns raw `LNDB` bytes for San Francisco's 17 streamed landmarks. */
+/** Returns raw `LNDB` bytes for San Francisco's streamed landmarks. */
 export function landmarksBin() {
   if (cached) return cached
   if (existsSync(LANDMARKS_BR_PATH)) {

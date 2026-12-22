@@ -128,15 +128,15 @@ check('streamed SF landmarks (LNDB) load and serve reach, night, and owns', () =
   assert.equal(core.world_landmark_count(), 0)
   assert.ok(Number.isNaN(core.hero_reach(1, 0)), 'before loading LNDB, hero_reach must return NaN')
   const loaded = loadLandmarksInto(core)
-  assert.equal(loaded, 17, 'expected all 17 SF landmarks from landmarks.bin.br')
-  assert.equal(core.world_landmark_count(), 17)
+  assert.equal(loaded, JSON.parse(readFileSync(join(ENGINE, 'sf/heroes.json'), 'utf8')).length)
+  assert.equal(core.world_landmark_count(), loaded)
   assert.ok(core.hero_reach(1, 4) > 300, 'Salesforce Tower reach height > 300 m')
   assert.ok(core.hero_night(1, 7) > 0, 'Salesforce Tower night glow strength > 0')
   assert.equal(core.hero_owns(2, -1149, -3), 1, 'Golden Gate south anchorage owned')
   assert.equal(core.world_landmark_drop(1), 1)
-  assert.equal(core.world_landmark_count(), 16)
+  assert.equal(core.world_landmark_count(), loaded - 1)
   // Reload for subsequent checks
-  assert.equal(loadLandmarksInto(core), 17)
+  assert.equal(loadLandmarksInto(core), loaded)
 })
 
 check('streamed SF tunnels (TUN1) enable bay_tunnel_y only when loaded', () => {

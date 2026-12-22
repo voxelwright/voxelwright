@@ -15,6 +15,7 @@ pub(crate) use village_core::{arch, bay, hash, kinds, tree};
 mod bridge;
 #[allow(dead_code, clippy::all)]
 mod heroes;
+mod quay;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -65,6 +66,7 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::DE_YOUNG, name: "de Young Museum", steps: &[4], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_1_HALF, name: "Pier 1 1/2 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_3, name: "Pier 3 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::EMBARCADERO, name: "Embarcadero promenade", steps: &[2], night_only: false, owns_step_dm: 0, surface_step_dm: 2 },
 ];
 
 #[inline]
@@ -273,13 +275,18 @@ fn bake_owns_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Grid2D<u32> {
     Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data }
 }
 
-fn bake_surface_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Option<Grid2D<u16>> {
+fn surface_bounds(reach: [f32; 6], step_dm: i32) -> (i32, i32, u32, u32) {
     let u0_dm = (reach[0] * 10.0).floor() as i32;
     let u1_dm = (reach[3] * 10.0).ceil() as i32;
     let w0_dm = (reach[2] * 10.0).floor() as i32;
     let w1_dm = (reach[5] * 10.0).ceil() as i32;
     let nu = ((u1_dm - u0_dm + step_dm - 1) / step_dm).max(1) as u32;
     let nw = ((w1_dm - w0_dm + step_dm - 1) / step_dm).max(1) as u32;
+    (u0_dm, w0_dm, nu, nw)
+}
+
+fn bake_surface_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Option<Grid2D<u16>> {
+    let (u0_dm, w0_dm, nu, nw) = surface_bounds(reach, step_dm);
     let s = step_dm as f32 * 0.1;
     let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
     let mut any = false;
@@ -299,17 +306,19 @@ fn bake_surface_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Option<Grid2D<u1
 }
 
 fn bake_tread_grid(id: u32) -> Option<Grid2D<i16>> {
-    if id != heroes::CONSERVATORY {
-        return None;
-    }
-    let (u0_dm, w0_dm, step_dm) = (-80, 410, 2);
-    let (nu, nw) = (90u32, 50u32);
+    let step_dm = 2;
+    type Height = fn(f32, f32) -> Option<f32>;
+    let ((u0_dm, w0_dm, nu, nw), height) = match id {
+        heroes::CONSERVATORY => ((-80, 410, 90, 50), heroes::conservatory_stairs as Height),
+        heroes::EMBARCADERO => (surface_bounds(quay::REACH, step_dm), quay::height as Height),
+        _ => return None,
+    };
     let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
     for iw in 0..nw {
         let w = (w0_dm as f32 + (iw as f32 + 0.5) * step_dm as f32) * 0.1;
         for iu in 0..nu {
             let u = (u0_dm as f32 + (iu as f32 + 0.5) * step_dm as f32) * 0.1;
-            let cm = heroes::conservatory_stairs(u, w)
+            let cm = height(u, w)
                 .map(|m| (m * 100.0).round().clamp(f32::from(i16::MIN + 1), f32::from(i16::MAX)) as i16)
                 .unwrap_or(i16::MIN);
             data.push(cm);
