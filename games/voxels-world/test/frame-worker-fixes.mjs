@@ -2680,16 +2680,16 @@ await check('D16: a page starting up takes only the latest notification and repo
   const result = runFreshWorkerProbe(`
     globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
     const { link } = await import('./page/link.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     const { plugins } = await import('./page/plugins.ts')
     const frame = (kind, core) => {
-      const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+      const data = kind === GROUND ? Buffer.from('{"release":null}') : core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
       const header = Buffer.alloc(12)
       header.writeUInt32LE(kind)
       header.writeUInt32LE(data.length, 8)
       return Buffer.concat([header, data])
     }
-    const stream = Buffer.concat([frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
+    const stream = Buffer.concat([frame(GROUND), frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
     const reports = [], loads = []
     let reader, lastRequest
     globalThis.fetch = async (path, init) => {
@@ -2721,15 +2721,15 @@ await check('D16: a disconnected portal cannot take the origin stream or install
     globalThis.location = new URL('http://localhost/page/?bay=0')
     const { link } = await import('./page/link.ts')
     const { realms } = await import('./page/realms.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     let destination, lost = Promise.withResolvers(), early = false
     globalThis.fetch = async path => new Response(new ReadableStream({ start(c) {
       const away = path.includes('/realm/')
       if (away) destination = c
       if (away && early) { c.close(); return }
       const frames = []
-      for (const kind of away ? [NOW, PLUGGED] : [NOW]) {
-        const data = kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
+      for (const kind of away ? [GROUND, NOW, PLUGGED] : [GROUND, NOW]) {
+        const data = kind === GROUND ? Buffer.from('{"release":null}') : kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
         const h = Buffer.alloc(12)
         h.writeUInt32LE(kind)
         h.writeUInt32LE(data.length, 8)
@@ -2778,7 +2778,7 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
     const bytes = readFileSync('./page/core.wasm')
     const { createRecore } = await import('../games/voxels-world/places/sf/main/tools-api.ts')
     const { link } = await import('./page/link.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     const { plugins } = await import('./page/plugins.ts')
     const { open, memory } = await import('./page/bay.ts')
     let builds = ['aa'], reads = 0, installs = 0
@@ -2795,10 +2795,10 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
         return new Response()
       }
       return new Response(new ReadableStream({ start(c) {
-        for (const core of [null, ...builds]) {
-          const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+        for (const core of [undefined, null, ...builds]) {
+          const data = core === undefined ? Buffer.from('{"release":null}') : core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
           const h = Buffer.alloc(12)
-          h.writeUInt32LE(core ? PLUGGED : NOW)
+          h.writeUInt32LE(core === undefined ? GROUND : core ? PLUGGED : NOW)
           h.writeUInt32LE(data.length, 8)
           c.enqueue(Buffer.concat([h, data]))
         }

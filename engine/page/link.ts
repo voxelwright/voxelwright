@@ -172,6 +172,8 @@ export interface Link {
 export interface Via { fetch(path: string, init?: RequestInit): Promise<Response>; readonly you: string; readonly pin: string | null; /** The stream broke: the way is closed, and the page told why. */ lost(why: string): void }
 /** The most one frame of a stream, or one reply through a door, may be (a made thing's cells are a few megabytes): a world is not trusted with a page's memory. */
 export const FRAME_MOST = 64 << 20
+/** How many seconds in a row may bring nothing while what was kept is still coming, before the stream is taken for broken. However long it takes in all, a line that keeps bringing some is waited for. */
+const STALL = 30
 
 /**
  * Who this page is to the world: made up once for this tab and kept while the tab lives, so a page loaded again is
@@ -317,16 +319,48 @@ export function link(base = '/world', via: Via | null = null): Link {
   /** Reads a world's stream from its start: each frame is said to the page, or held while the page is in another world. `whole` is called when all that was kept has come. */
   const open = (at: string, whole?: (l: Line) => void): Line => {
     const l: Line = { base: at, stop: new AbortController(), held: whole ? [] : null, realm: { name: '', about: '' }, whole: false }
+    // What has come of it, by the frames' own numbers (world-host.mjs `stream`, `keep`): what the world stands on first,
+    // then all that was kept, from 0 with none missing, then one "now" with the count of it. A stream that is not that
+    // is not whole, and a page is never left in half a world (#2387).
+    let stands = false, now = false, count = 0, echoed = false, still = 0
+    const amiss = (kind: number, n: number): string | null => {
+      if (kind === GROUND) return stands ? 'the world said twice what it stands on' : null
+      if (!stands) return 'the start of the world did not come'
+      // Once joined, a number may go back (the world's file was compacted) but never skip.
+      if (kind === LOG || kind === ECHO) return n === count || (now && n < count) ? null : `a part of what was done here is missing (${count} was due, and ${n} came)`
+      if (kind === NOW) return now ? 'the world said twice that all had come' : n === count || (echoed && n === count - 1) ? null : `a part of what was done here is missing (${count} came of ${n})`
+      return now ? null : 'the world went on before all that was done here had come'
+    }
+    const passed = (kind: number, n: number) => {
+      if (kind === GROUND) stands = true
+      else if (kind === LOG || kind === ECHO) count = n + 1
+      // Where to arrive may be said as an echo that is not kept: it has the number the next kept one will have.
+      else if (kind === NOW) { now = true; count = n }
+      echoed = kind === ECHO
+    }
+    const broke = (e: unknown) => {
+      if (l.stop.signal.aborted) return
+      // A stream that cannot be read on is let go, so nothing more of it is held; through a door, the door closes and says why.
+      l.stop.abort()
+      self.onerror?.({ message: String(e) })
+      via?.lost(e instanceof Error ? e.message : String(e))
+    }
     void (async () => {
       const response = await fetch(`${at}/stream?from=0`, { signal: l.stop.signal })
       if (!response.ok || !response.body) throw new Error(`no shared world here (${response.status})`)
       const reader = response.body.getReader()
+      // (Seconds are counted, not a time compared: a page that was asleep or busy for a minute has seen one go by.)
+      const watch = setInterval(() => {
+        if (now || l.stop.signal.aborted) clearInterval(watch)
+        else if (++still >= STALL) broke(new Error(`the world stopped coming: nothing for ${STALL} s, and not all of it is here`))
+      }, 1000)
       // What has come and is not yet a whole frame. `room` grows by doubling, so a big frame that comes in many pieces
       // (up to 64 KB each through a door) costs about two copies in all, not one for every piece.
       let room = new Uint8Array(1 << 16), length = 0
       for (;;) {
         const { done, value } = await reader.read()
         if (done) throw new Error('the world hung up')
+        still = 0
         if (length + value.length > room.length) { const more = new Uint8Array(Math.max(room.length * 2, length + value.length)); more.set(room.subarray(0, length)); room = more }
         room.set(value, length)
         length += value.length
@@ -334,12 +368,15 @@ export function link(base = '/world', via: Via | null = null): Link {
         let from = 0
         for (;;) {
           if (held.length - from < 12) break
-          const head = new DataView(held.buffer, held.byteOffset + from, 12), kind = head.getUint32(0, true), size = head.getUint32(8, true)
+          const head = new DataView(held.buffer, held.byteOffset + from, 12), kind = head.getUint32(0, true), n = head.getUint32(4, true), size = head.getUint32(8, true)
           if (size > FRAME_MOST) throw new Error('the world sent a frame too big for this page')
+          const why = amiss(kind, n)
+          if (why) throw new Error(why)
           if (held.length - from < 12 + size) break
           const data = read(kind, held.slice(from + 12, from + 12 + size))
           from += 12 + size
           if (l.stop.signal.aborted) return
+          passed(kind, n)
           // What the world stands on comes first (#526): one that is not what this page was made for is not joined.
           if (kind === GROUND) {
             const is = (data as { release: string | null }).release ?? null, was = via ? via.pin : WORLD?.release ?? null
@@ -373,13 +410,7 @@ export function link(base = '/world', via: Via | null = null): Link {
         if (from) { room.copyWithin(0, from, length); length -= from }
         if (room.length > 1 << 22 && length < 1 << 16) room = room.slice(0, 1 << 16)
       }
-    })().catch((e) => {
-      if (l.stop.signal.aborted) return
-      // A stream that cannot be read on is let go, so nothing more of it is held; through a door, the door closes and says why.
-      l.stop.abort()
-      self.onerror?.({ message: String(e) })
-      via?.lost(e instanceof Error ? e.message : String(e))
-    })
+    })().catch(broke)
     return l
   }
   const framed = (kind: number, data: unknown): Held => (kind === ECHO ? { echo: data as Echo } : kind === HERE ? { here: data as Someone } : { words: (data as Uint32Array<ArrayBuffer>).slice(4) })
