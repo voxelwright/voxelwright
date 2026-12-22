@@ -9,6 +9,7 @@ import { RULES_MOST } from "../rules/run.mjs"
 import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
+import { Reader } from "./newest.mjs"
 import {
   LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND,
   ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
@@ -121,7 +122,7 @@ function open(of) {
     for (const l of m.plugged) plugged.set(l.name, { v: l.v, does: l.does, ms: l.ms, error: l.error })
     for (const name of [...pluginStates.keys()]) if (!getPlugins().some((p) => p.name === name)) pluginStates.delete(name)
     const list = pluggedList()
-    for (const r of readers) r.write(list)
+    for (const r of readers) r.tell(PLUGGED, list)
     return m.plugged
   }
   /** The first load of the plugins: the guide is not given out before it is done, or a model would be handed a guide without their lines. */
@@ -132,19 +133,32 @@ function open(of) {
   for (const rule of rules.values()) thread.postMessage({ rule, kept: peopleKept[rule.id] })
   /** Which body of the core each living thing is now, by the thing's id: told to every page as it joins. */
   const living = new Map()
+  /** Who reads the stream (newest.mjs `Reader`): told in order all that is said once, and of where things are the newest. */
   const readers = new Set()
+  const show = (kind, payload, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
+  const tell = (kind, payload) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
+  const json = (v) => Buffer.from(JSON.stringify(v))
+  /** Where each person was last told to be, and when. */
+  const told = new Map()
+  /** A rider is told of by their page and again by what they ride, ten times a second each: said just the same, it is said once a second, as a page needs to know they are still here (page/presence.ts). */
+  const here = (who) => {
+    const now = performance.now(), is = JSON.stringify(who), was = told.get(who.by)
+    if (was?.is === is && now - was.at < 900) return
+    if (who.gone) told.delete(who.by); else told.set(who.by, { is, at: now })
+    show(HERE, Buffer.from(is))
+  }
   // A receipt belongs to one notification on one live stream. No player IDs
   // or history are needed. Passive readers remain unconfirmed until they leave.
   const coreReports = new WeakMap()
   function announceCore(reader) {
     const receipt = randomUUID()
     coreReports.set(reader, { receipt, state: 'unconfirmed' })
-    reader.write(frame(PLUGGED, 0, Buffer.from(JSON.stringify({ core: announcedBuild.core, receipt }))))
+    reader.tell(PLUGGED, frame(PLUGGED, 0, json({ core: announcedBuild.core, receipt })))
   }
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
-  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.write(f) }
+  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.tell(kind, f) }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
   function compact() {
     const began = performance.now(), had = log.length, bytes = logBytes, left = compacted(log)
@@ -174,12 +188,8 @@ function open(of) {
     // An actor was asked to think (#264): handed to whoever voices this world. This server runs no model.
     if (m.think) return minds.think(m.think)
     if (m.bulletin || m.extraction || m.minigame || m.director) {
-      const update = frame(PILLAR, 0, Buffer.from(JSON.stringify(m)))
+      const update = tell(PILLAR, json(m))
       if (m.extraction) extractionFrame = update
-      for (const reader of readers) {
-        if (reader.writableLength >= 1 << 20) reader.destroy()
-        else reader.write(update)
-      }
       return
     }
     if (m.echo) {
@@ -194,24 +204,24 @@ function open(of) {
     // restart finds them where they stood. Written to one side and moved into place: a stop half way leaves the old one.
     if (m.kept !== undefined) { try { writeFileSync(`${peopleFile}.part`, m.kept); renameSync(`${peopleFile}.part`, peopleFile) } catch (e) { console.error(`the rules' people were not kept: ${e}`) } return }
     // Which body a living thing is: for whoever reads now, and kept here for whoever joins.
-    if (m.living) { if (m.living.body) living.set(m.living.thing, m.living.body); else living.delete(m.living.thing); const f = frame(LIVING, 0, Buffer.from(JSON.stringify(m.living))); for (const r of readers) r.write(f); return }
+    if (m.living) { if (m.living.body) living.set(m.living.thing, m.living.body); else living.delete(m.living.thing); tell(LIVING, json(m.living)); return }
     // What a plugin says to its page side: for whoever reads now, and its state kept here for whoever joins.
-    if (m.page) { const f = frame(PLUGGED, 0, Buffer.from(JSON.stringify(m.page))); if (m.page.state !== undefined) pluginStates.set(m.page.plugin, f); else if (m.page.gone) pluginStates.delete(m.page.plugin); for (const r of readers) r.write(f); return }
+    if (m.page) { const f = tell(PLUGGED, json(m.page)); if (m.page.state !== undefined) pluginStates.set(m.page.plugin, f); else if (m.page.gone) pluginStates.delete(m.page.plugin); return }
     // What rules offer people to do: for whoever reads now, and kept here for whoever joins.
     // What bodies can do and how fast the world goes (rules/bodies.mjs): for whoever reads now, and kept for whoever joins.
-    // A blow on someone at a page (rules/blows.mjs): for whoever reads now; their own page acts on it. Never kept.
-    if (m.blow) { const f = frame(BLOW, 0, Buffer.from(JSON.stringify(m.blow))); for (const r of readers) if (r.writableLength < 1 << 20) r.write(f); return }
-    if (m.bodies) { bodied = frame(BODIES, 0, Buffer.from(JSON.stringify(m.bodies))); for (const r of readers) r.write(bodied); return }
-    if (m.offers) { offered = frame(OFFERS, 0, Buffer.from(JSON.stringify(m.offers))); for (const r of readers) r.write(offered); return }
-    if (m.shown) { showing = frame(SHOWN, 0, Buffer.from(JSON.stringify(m.shown))); for (const r of readers) if (r.writableLength < 1 << 20) r.write(showing); return }
+    // A blow on someone at a page (rules/blows.mjs): for whoever reads now; their own page acts on it, and keeps the health it costs. Never kept, and never passed over: nothing says it again.
+    if (m.blow) { tell(BLOW, json(m.blow)); return }
+    if (m.bodies) { bodied = tell(BODIES, json(m.bodies)); return }
+    if (m.offers) { offered = tell(OFFERS, json(m.offers)); return }
+    if (m.shown) { showing = show(SHOWN, json(m.shown)); return }
     // Where people are and what they say goes to whoever is reading now, and is not kept.
-    if (m.here || m.said) { const f = frame(m.here ? HERE : SAID, 0, Buffer.from(JSON.stringify(m.here ?? m.said))); for (const r of readers) if (m.said || r.writableLength < 1 << 20) r.write(f); return }
+    if (m.here) return here(m.here)
+    if (m.said) { tell(SAID, json(m.said)); return }
     if (!m.counts) return
     moving = m.counts[0] + m.counts[1] + m.counts[2] > 0
     if (m.log.length) keep(LOG, words(m.counts, m.log))
-    const now = frame(STATE, 0, words(m.counts, m.state))
-    // A reader a megabyte behind is not sent where things are: by the time it read that, they would be elsewhere.
-    for (const r of readers) if (r.writableLength < 1 << 20) r.write(now)
+    // Its number is when the world's step was that it is of: the server's clock in ms, the low 32 bits, and never 0.
+    show(STATE, words(m.counts, m.state), m.t >>> 0 || 1)
   })
   let closing = false
   const settleWaiting = (why = 'the world has stopped') => {
@@ -226,7 +236,7 @@ function open(of) {
     moving = false
     console.error(`the world stopped: ${down}`)
     settleWaiting('the world has stopped')
-    for (const r of [...readers]) r.end()
+    for (const r of [...readers]) r.res.end()
     readers.clear()
     minds.close()
   }
@@ -256,7 +266,7 @@ function open(of) {
         waiting.delete(fid)
       }
       settleWaiting('this realm has been stopped')
-      for (const r of readers) r.end()
+      for (const r of readers) r.res.end()
       readers.clear()
       minds.close()
       await thread.terminate()
@@ -515,12 +525,15 @@ function open(of) {
       if (showing) res.write(showing)
       if (bodied) res.write(bodied)
       res.write(pluggedList())
-      announceCore(res)
-      for (const f of pluginStates.values()) res.write(f)
+      const reader = new Reader(res, (why) => { console.error(why); res.destroy() })
+      announceCore(reader)
+      for (const f of pluginStates.values()) reader.tell(PLUGGED, f)
       // What sleeps says nothing: the world says once more where everything is.
       thread.postMessage({ nudge: true })
-      readers.add(res)
-      res.on('close', () => readers.delete(res))
+      readers.add(reader)
+      // (They have not heard where anyone is: all is said again, the same or not.)
+      told.clear()
+      res.on('close', () => readers.delete(reader))
     },
     async ask(req, res) {
       if (down) return send(res, 503, 'the world has stopped')

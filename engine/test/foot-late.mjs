@@ -79,7 +79,7 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
     owed = Math.min(owed + dt, 0.2)
     if (!out && me.id) { const tick = Math.min(owed, 0.1); owed -= tick; out = true; me.asked(owed); queue.push({ tick }) }
     const f = me.feet
-    if (f) rows.push({ t: now, canopy: me.canopy, at: [...f.at], drawn: [...me.figure.at], held: now < freeAt })
+    if (f) rows.push({ t: now, canopy: me.canopy, offered: me.canOpenCanopy, at: [...f.at], drawn: [...me.figure.at], held: now < freeAt })
   }
   return { places, rows, floor, core: page, mover, me }
 }
@@ -180,5 +180,27 @@ for (const jumpAt of [0.93, 0.95, 0.965, 0.98, 0.995, 1.04, 4.86, 4.9, 4.92, 4.9
   const { rows } = await run({ ...STREET, up: 350, keys: () => [], jumpAt: 2.5, seconds: 6.5, nudged: (t) => t > 2.5 && t < 6 })
   const fell = between(rows, 5.1, 5.9), by = fell[0].at[1] - fell.at(-1).at[1]
   assert.ok(by > 5, `pushed while it waited, it came down ${by.toFixed(1)} cells in 0.8 s after the core was free`)
+}
+// A parachute is offered on a drop of a storey (3 m) or more, and by nothing less (#2405): not a jump, not a garden wall jumped off.
+{
+  const quiet = { ...STREET, hold: 0, seconds: 3, keys: () => [] }, offered = async (o) => (await run({ ...quiet, ...o })).rows.filter((r) => r.offered).length
+  assert.equal(await offered({ jumpAt: 1.5 }), 0, 'offered in a jump on the level')
+  assert.equal(await offered({ up: 25 }), 0, 'offered on a drop of 2.5 m')
+  assert.ok(await offered({ up: 45 }) * DT > 0.4, 'offered on a drop of 4.5 m')
+  assert.ok(await offered({ up: 200 }) * DT > 1, 'offered on a drop of 20 m')
+  assert.ok(await offered({ pushAt: 1.5, push: [0, 130, 0] }) > 0, 'offered to one thrown 8 m up')
+  // A block under the feet, run and jumped off: 2.5 m of it is no storey, though the jump is 3.2 m over the street; 4 m is.
+  const core = (await WebAssembly.instantiate(wasm, {})).exports, base = core.ground_at(STREET.x, STREET.z)
+  for (const [high, storey] of [[25, false], [40, true]]) {
+    const rowsOf = []
+    for (let y = 0; y < high; y++) for (let z = STREET.z - 15; z < STREET.z + 15; z++) rowsOf.push(STREET.x - 20, STREET.x + 60, base + y, z, 8 | (30 << 8))
+    const o = { ...quiet, up: high, wall: [1, rowsOf.length / 5, ...rowsOf], seconds: 4, keys: (t) => t > 0.5 ? ['KeyW', 'ShiftLeft'] : [] }
+    const { rows } = await run({ ...o, jumpAt: 1.6 }), stood = between(rows, 0.4, 0.5)[0].at[1], end = rows.at(-1).at[1]
+    assert.ok(stood - end > high - 12, `it went off the block (${stood.toFixed(1)} to ${end.toFixed(1)})`)
+    assert.equal(rows.some((r) => r.offered), storey, `jumped off a block of ${high / 10} m`)
+  }
+  // Wherever it is offered it opens, down to the last of it.
+  const last = (await run({ ...quiet, up: 45 })).rows.filter((r) => r.offered).at(-1).t
+  assert.ok((await run({ ...quiet, up: 45, jumpAt: last })).rows.some((r) => r.canopy), 'offered, and did not open')
 }
 console.log('foot-late: ok')

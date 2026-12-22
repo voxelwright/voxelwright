@@ -92,8 +92,8 @@ export interface CharacterRenderer {
   beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
   /**
    * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
-   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097). Only someone with no
-   * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
+   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097), under an open canopy
+   * neither (#2405: people.ts `drawCanopy` hangs it over them). Only someone with no character is left to `figure()`.
    */
   claim(p: Person, distCells?: number): CharacterPlacement
   /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
