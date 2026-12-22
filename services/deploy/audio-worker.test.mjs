@@ -182,6 +182,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
         method: init.method || 'GET',
         originSecret: hdrs.get('x-vw-origin-secret'),
         authUser: hdrs.get('x-vw-auth-user'),
+        contentLength: hdrs.get('content-length'),
         range: hdrs.get('range'),
       })
       if (hdrs.has('Range')) {
@@ -327,6 +328,23 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     )
     assert.equal(okWrite.status, 200)
     assert.equal(originCalls.at(-1).authUser, BASE_ENV.OWNER_EMAIL)
+
+    const uploadBody = new Uint8Array(256)
+    const okUpload = await worker.fetch(
+      new Request(`${audio}/api/radio/stations/baydrive/tracks?filename=song.mp3`, {
+        method: 'POST',
+        headers: {
+          Cookie: sessionCookiePair,
+          Origin: studio,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(uploadBody.byteLength),
+        },
+        body: uploadBody,
+      }),
+      env,
+    )
+    assert.equal(okUpload.status, 200)
+    assert.equal(originCalls.at(-1).contentLength, String(uploadBody.byteLength))
 
     // 7. MCP rejects browser session cookie (no cookie CSRF on /mcp), accepts Bearer token!
     const mcpCookie = await worker.fetch(

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T08:45:48.185Z",
+  "updatedAt": "2026-12-22T04:22:24.882Z",
   "items": {
     "radio/baydrive/fog_over_embarcadero": {
       "title": "Fog Over Embarcadero",
@@ -226,6 +226,21 @@
       "crossfadeSec": 0,
       "durationSec": 160.63,
       "updatedAt": "2026-12-01T08:45:48.185Z"
+    },
+    "radio/baydrive/saltwater_gold_homecoming": {
+      "title": "Saltwater Gold (Homecoming)",
+      "artist": "Uploaded Track",
+      "provider": "upload",
+      "model": "upload",
+      "originalFilename": "Saltwater Gold (Homecoming).mp3",
+      "prompt": "",
+      "bpm": 116,
+      "lufs": -16,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 179.01,
+      "updatedAt": "2026-12-22T04:22:15.278Z"
     }
   },
   "stations": [
@@ -238,6 +253,17 @@
       "bpm": 116,
       "builtin": true,
       "tracks": [
+        {
+          "id": "saltwater_gold_homecoming",
+          "title": "Saltwater Gold (Homecoming)",
+          "artist": "Uploaded Track",
+          "file": "radio/baydrive/saltwater_gold_homecoming.mp3",
+          "duration": 179.01,
+          "bpm": 116,
+          "loop": false,
+          "source": "upload",
+          "sha256": "03fdbfa3930dd119"
+        },
         {
           "id": "baydrive",
           "title": "Bay Drive FM Theme",
