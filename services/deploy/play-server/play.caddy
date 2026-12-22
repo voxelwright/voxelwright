@@ -1,0 +1,76 @@
+# The play server's routes (#2353). install.sh puts this at /etc/caddy/voxelwright-play.caddy, which the Caddyfile imports.
+
+(voxelwright_play_routes) {
+	root * /opt/voxelwright-play/current/page
+	__HEADERS__
+	encode zstd gzip
+
+	# San Francisco's weather now, from the public site's Worker.
+	handle /weather {
+		reverse_proxy https://voxels.world {
+			header_up Host voxels.world
+			header_up -X-Forwarded-For
+		}
+	}
+
+	# The city's files are kept Brotli-compressed only (assemble.mjs): sent as they are, under their own names.
+	@stored {
+		path /releases/* /bay/*
+		header Accept-Encoding *br*
+		file {path}.br
+	}
+	handle @stored {
+		# In this order, not Caddy's: the types are read from the name before it is rewritten.
+		route {
+			@json path *.json
+			@glb path *.glb
+			header Content-Type application/octet-stream
+			header @json Content-Type application/json
+			header @glb Content-Type model/gltf-binary
+			header Content-Encoding br
+			header Vary Accept-Encoding
+			rewrite * {path}.br
+			file_server
+		}
+	}
+
+	# The bare address is the join page. The game itself is the same address with a query.
+	@bare {
+		path /
+		expression `{query} == ""`
+	}
+	handle @bare {
+		redir * /play 302
+	}
+	handle /play {
+		header Cache-Control no-cache
+		rewrite * /play.html
+		file_server
+	}
+	handle {
+		file_server
+	}
+}
+
+__HOST__ {
+	# What a player's page asks the master. Its /host, where a server registers, is not among them: a stranger's server
+	# listed here would be handed the password by whoever took it for this one.
+	@master {
+		method GET POST
+		path /lobbies /lobbies/* /ice
+	}
+	handle @master {
+		reverse_proxy 127.0.0.1:8790
+	}
+	import voxelwright_play_routes
+}
+
+# For this machine only: the game server registers with the master and reads the page's release here.
+http://127.0.0.1:8791 {
+	bind 127.0.0.1
+	@master path /host /ice /lobbies /lobbies/*
+	handle @master {
+		reverse_proxy 127.0.0.1:8790
+	}
+	import voxelwright_play_routes
+}

@@ -6,7 +6,8 @@
 //   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server]
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
-// rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts).
+// rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts), and on Linux
+// bsdtar (the darwin-arm64 master links only on a Mac: pass --platforms linux-x64 elsewhere).
 // Downloads are pinned by SHA-256 and kept in dist-packages/.cache. Every archive is ustar with sorted names, the
 // commit's time on every entry, owner 0 and gzip without a name or time, so two builds of one commit on this Mac
 // give the same bytes; it prints each archive's size and SHA-256 and writes them to dist-packages/SHA256SUMS.
@@ -22,6 +23,9 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 
 const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' } } })
 const run = (cmd, argv, opts = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/** libarchive's tar, whose flags below GNU tar does not know: macOS's own `tar`, `bsdtar` on Linux (Arch: libarchive). */
+const BSDTAR = process.platform === 'darwin' ? 'tar' : 'bsdtar'
 
 /** Node's own build for each platform, checked against the hashes in its SHASUMS256.txt for this version. */
 const NODE = { version: '24.22.3', 'darwin-arm64': '1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5', 'linux-x64': '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb' }
@@ -128,7 +132,7 @@ function archive(stage, name, epoch, executables) {
   const list = join(parent, `${name}.list`), tar = join(OUT, `${name}.tar`)
   writeFileSync(list, paths.join('\n') + '\n')
   rmSync(tar, { force: true }); rmSync(`${tar}.gz`, { force: true })
-  run('tar', ['-c', '-n', '--format', 'ustar', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-mac-metadata', '--no-xattrs', '--no-acls', '--no-fflags', '-f', tar, '-C', parent, '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+  run(BSDTAR, ['-c', '-n', '--format', 'ustar', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-mac-metadata', '--no-xattrs', '--no-acls', '--no-fflags', '-f', tar, '-C', parent, '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
   run('gzip', ['-n', '-9', tar])
   const bytes = readFileSync(`${tar}.gz`)
   return { file: `${name}.tar.gz`, size: bytes.length, sha256: sha256(bytes) }

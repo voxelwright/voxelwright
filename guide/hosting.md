@@ -109,6 +109,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--admin-password-file <file>` | none | The password that makes someone an admin |
 | `--port <n>` | 5747 | The world's own HTTP server, on `127.0.0.1` |
 | `--ice-ports <a-b>` | any | The UDP ports WebRTC uses |
+| `--ice-address <ip>` | every address the machine has | The only addresses an answer names, with commas between them. Set it on a machine with a public address, so whoever asks to join is not told its private ones (a VPN's, a container bridge's). |
 | `--asks <n>` | 30 | Requests a second from one player |
 | `--up-mb <n>` | 24 | Megabytes one player may send a minute |
 | `--columns <n>` | 65536 | Columns of the ground one player may ask about a second |

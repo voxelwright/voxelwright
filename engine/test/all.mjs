@@ -452,6 +452,7 @@ let checks = [
   ['rules', 'node', ['test/rules.mjs'], true],
   ['realms', 'node', ['test/realms.mjs'], false],
   ['arrival', 'node', ['test/arrival.mjs'], false],
+  ['door-address', 'node', ['test/door-address.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
