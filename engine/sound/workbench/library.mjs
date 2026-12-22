@@ -189,7 +189,7 @@ export function processCleanTrack(inputPath, outputPath, { lufs = -16, bitrate =
   } else {
     args.push('-af', 'aresample=44100,alimiter=limit=0.92:attack=1:release=30')
   }
-  args.push('-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate, outputPath)
+  args.push('-vn', '-map', '0:a:0', '-map_metadata', '-1', '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate, outputPath)
   execFileSync('ffmpeg', args, { stdio: 'pipe' })
   return probeDuration(outputPath)
 }
