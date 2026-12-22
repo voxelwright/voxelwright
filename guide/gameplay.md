@@ -328,7 +328,7 @@ They react to you:
 
 ### The Golden Gate
 
-The bridge is driven end to end: from the San Francisco Toll Plaza up the curved south approach, over the span and down the north approach to Marin. The deck is smooth under the wheels and its lane lines run straight to the far tower. The Marin side past the landing is not built yet, so the road ends in a turning bay: drive round its island (the sign on it says ROAD CLOSED) and come back on the other carriageway. The towers, cables, hangers and truss keep their shape from the roadway, from a boat under the span and from across the bay. You can walk out round the tower legs on their balconies. Jersey barriers wall the bay, and barricades and cones stand past it. At the Toll Plaza the two old carriageways beside the deck that led down into the Presidio are closed by barriers and a construction fence.
+The bridge is driven end to end: from the San Francisco Toll Plaza up the curved south approach, over the span and down the north approach to Marin. The deck is smooth under the wheels and its lane lines run straight to the far tower. The Marin side past the landing is not built yet, so the road ends in a turning bay: drive round its island (the sign on it says ROAD CLOSED) and come back on the other carriageway. The towers, cables, hangers and truss keep their shape from the roadway, from a boat under the span and from across the bay. You can walk out round the tower legs on their balconies. By night amber lamps line the roadway, floodlights climb the towers, red beacons burn on the tower tops and along the cables, and all of it lies in long streaks on the water. Jersey barriers wall the bay, and barricades and cones stand past it. At the Toll Plaza the two old carriageways beside the deck that led down into the Presidio are closed by barriers and a construction fence.
 
 ### Stunts
 
@@ -497,6 +497,8 @@ The **full-screen map** opens with M. Both the in-game map and the starting map 
 
 Try searching for **OpenAI HQ** in Mission Bay. From Nelson Rising Lane, walk up the steps toward the suspended star. **Astra 6.3** stands to your right with a red voxel heart. Both names work in map search. Inside, look for the miniature city under the skylight. The stairs on the left lead up to a rooftop view of downtown.
 
+**Anthropic HQ** stands on a pier of its own off Marina Green, at the foot of Fillmore Street. Walk in under the arch: the ground floor is a public reading room, and its far end frames **The Spark**, a monument to Claude over a still pool. Read the ring in the paving as you go round it, cross the small bridge that thinks it is the big one, and stand underneath. A stair on the bay side climbs from the deck to the roof garden. By night the roof has a message for whoever comes in from the Golden Gate. Search the map for either name.
+
 **GPS** (`engine/page/gps.ts`) runs A* over the road graph. Both ends snap to a road within 700 m. Freeways and arterials cost less than side streets, and driving against a one-way costs more. When you stray more than 48 m from the route it routes again. Within 16 m of the destination it says you have arrived and clears the route. Distances are in feet and miles.
 
 The road graph, places and landmarks come from `map.bin` (format `MAP1`), which `engine/sf/map.mjs` builds from the release during `node sf/build.mjs` (in `engine/`). The page fetches it once you are in the city, and `parseMap` in `engine/page/nav-data.ts` reads it. Away from the Bay, `buildTownMap` makes a map of the generated town instead.
@@ -649,6 +651,8 @@ Your body has 100 health on foot and in a vehicle. The bar sits beneath the mini
 At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. Every death shows **Wasted** and clears all your wanted stars. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground. A recovery prefers a spot that opens onto at least 8 m of clear street and turns you toward it, instead of keeping the heading you died with. The spot also has to let you walk out to a street, so you never arrive in a courtyard with the building all round it. If nowhere within reach has both, you arrive on the nearest valid spot and face its most open direction.
 
 ## Getting back to dry ground
+
+A car that goes into the Bay throws up spray with a splash you can hear, and on desktop graphics tiers with moving water a ring spreads from it. The faster it goes in, the bigger all three are. It happens once per entry, so a car bobbing at the surface, a ford or a road tunnel makes none.
 
 In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. A car comes back facing away from the water, so holding the throttle does not drive you straight back in. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 

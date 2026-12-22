@@ -638,6 +638,7 @@ export function createAiAudio(
     'world_land',
     'world_landing_voice',
     'world_npc_laugh',
+    'world_splash',
     'world_crack',
     'world_boom',
     'hit_brick',

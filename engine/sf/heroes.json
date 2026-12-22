@@ -160,5 +160,43 @@
     "foot": 5.4,
     "step": 4, "far": "own",
     "from": "Original Voxelwright design for Mission Bay. The Nelson Rising Lane curb and vacant lot grades come from the city's 213_278 and 212_278 tiles. The circular sky court, offices and Astra monument are fictional."
+  },
+  {
+    "name": "Google Bayfront",
+    "sort": 20,
+    "at": [37.786436, -122.3863813],
+    "toward": [37.7865047, -122.3852494],
+    "foot": 2.8,
+    "step": 8,
+    "far": "own",
+    "from": "Original Google San Francisco waterfront campus designed on Pier 30-32 along The Embarcadero (400 m south of 345 Spear St), aligned to the surveyed pier seawall heading with a 2.8 m deck datum: dragonscale titanium-and-solar canopies, terraced biophilic garden wings, walk-in glass-and-timber Grand Atrium, TPU Neon Core Gallery, rooftop amphitheater, and illuminated 3D Google arrival and rooftop wordmarks. Rule in engine/sf/landmark-baker/src/google_campus.rs."
+  },
+  {
+    "name": "Gemini Neon Monument",
+    "sort": 21,
+    "at": [37.7865188, -122.3850226],
+    "toward": [37.7865876, -122.3838907],
+    "foot": 2.8,
+    "step": 4,
+    "far": "own",
+    "from": "Original Gemini Neon Monument designed on the eastern waterfront prow of Pier 30-32: ceremonial Mirror Reflecting Pool promenade, stepped octagonal star plinth with walk-through liquid-chrome cathedral arches, glowing Neon Oculus, unobstructed GEMINI / NEON pedestal tablet, soaring 110 m 3D faceted 4-pointed Gemini Neon crystal star, orbiting twin companion sparkle, and twin interlocking luminous orbital rings. Rule in engine/sf/landmark-baker/src/google_campus.rs."
+  },
+  {
+    "name": "Anthropic HQ",
+    "sort": 22,
+    "at": [37.808395, -122.438254],
+    "toward": [37.8264201, -122.438118],
+    "foot": 0,
+    "step": 4, "far": "own",
+    "from": "Original Voxelwright design (#2356) on a pier that is not there: open water north of Marina Green, off the foot of Fillmore Street. Only the seawall it starts from is real; its line is measured in this release's own tiles. The building is fictional. The rule is engine/sf/landmark-baker/src/hq.rs."
+  },
+  {
+    "name": "The Spark",
+    "sort": 23,
+    "at": [37.809152, -122.438249],
+    "toward": [37.8264201, -122.438118],
+    "foot": 0,
+    "step": 4, "far": "own",
+    "from": "Original Voxelwright design (#2356), a monument to Claude on the bay end of the same pier. The monument, its plaza and the pier are fictional. The rule is engine/sf/landmark-baker/src/spark.rs."
   }
 ]

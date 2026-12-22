@@ -1779,7 +1779,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), including unmeasured aerial cells
     // under cars/shadows/foliage that previously fell back to dark `OWN` and left dark blotches across lanes (#1114).
     let (mut ground, mut kerb) = match class & 7 {
-        _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
+        _ if tread.is_some() => (landmarks::LAID, 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
@@ -2587,7 +2587,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), darker than pavement as in street
     // photographs (#450) and free of both aerial-tint blotches and dark `OWN` fallbacks under shadows/cars (#1114).
     let (mut ground, mut kerb) = match class & 7 {
-        _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
+        _ if tread.is_some() => (landmarks::LAID, 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),

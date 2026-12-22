@@ -1,5 +1,6 @@
 // Effects driven by contact and by where the listener is in the realm.
 import { cueOf, tagCues } from './ai.ts'
+import { IMPACT_PATCHES } from './combat.ts'
 import { HIT, MATERIALS, WORLD } from './kinds.ts'
 import { BUS, type Play, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
@@ -146,6 +147,11 @@ export function environmentSound(voice: Sound, scene: Scene) {
         const cue = cueOf(extra.landingVoice)
         if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }
+    },
+    /** The driven car goes into the Bay at `at` (cells), `strength` 0 to 1 (#2362). `frame` tells only a person's own dive. */
+    carSplash(at: readonly [number, number, number], strength: number) {
+      const how: Play = { at, force: 0.45 + 0.5 * unit(strength), size: 1.2 + 0.8 * unit(strength), reach: 30, travels: false }
+      if (!play(extra.splash, how)) play(IMPACT_PATCHES.water, how)
     },
     /** Vehicle position in cells, speed in kilometres per hour, and vehicle class. */
     pass(at: readonly [number, number, number], kmh: number, kind: PassVehicleKind = 'car') {

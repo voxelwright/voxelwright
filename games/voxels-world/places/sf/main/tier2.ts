@@ -995,7 +995,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const recoveryWiring = wireTier2Recovery({
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
     mapNav, localUi, combatSpells: cs, playerHealth, began, getPodiumActive, racingNow,
-    policeOutcome, getStreetKept: () => streetKept, getPlayFeat: () => playFeat, jumpEye, jumped,
+    policeOutcome, getStreetKept: () => streetKept, getPlayFeat: () => playFeat, jumpEye, jumped, waterEntry: livingWiring.waterEntry,
   })
   const prepareLanding = recoveryWiring.prepareLanding
   recovery = recoveryWiring.recovery

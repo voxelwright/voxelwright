@@ -1248,6 +1248,11 @@ pub fn night(id: u32) -> Option<[f32; 12]> {
     })
 }
 
+/// `LandmarkShapes::lights` of a loaded pack, one at a time. None past the last, and where a landmark has none.
+pub fn light(id: u32, which: usize) -> Option<f32> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lights().get(which).copied()))
+}
+
 pub fn owns(id: u32, u: f32, y: f32, w: f32) -> bool {
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns(u, y, w)))
 }
@@ -1335,6 +1340,11 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
 }
 
+/// `LandmarkShapes::lamp` of a loaded pack.
+pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lamp(i)))
+}
+
 /// `LandmarkShapes::quartered_within` of a loaded pack: which of its shapes `quarters` has to be asked about within `reach`
 /// metres of (u, w), between the heights `rows` over its foot.
 pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32, rows: [f32; 2], s_m: f32, out: &mut Vec<u16>) {
@@ -1370,6 +1380,9 @@ pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axi
     REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, at, cells, made)))
 }
 
+/// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).
+pub const LAID: Kind = crate::kinds::kind(crate::kinds::CONCRETE, crate::kinds::colour(2, 7));
+
 /// Emits outside voxel faces for a block of a loaded landmark pack (for far-bake & audit tools).
 #[cfg(feature = "offline-tools")]
 pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
@@ -1387,18 +1400,27 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
         };
         let step_dm = step.clamp(1, u16::MAX as i32) as u16;
         if let Some(shapes) = &pack.shapes {
-            // (What stands on the ground is the world's cells' alone: the far model does not know the ground.)
+            // (What stands on the ground is the world's cells' alone: the far model does not know the ground. Of a deck a
+            // landmark lays itself, and of what grows on it, it knows no more than it is told here.)
             let mut column = [0; 64];
+            let grown = pack.volume_for_step_mode(step_dm, false);
             for iw in 0..gw {
                 let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
                 for iu in 0..gu {
-                    let plan = Plan { u: (from[0] + iu as i32 - 1) as f32 * s + s * 0.5, w, axis: [1.0, 0.0], ground: None };
+                    let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+                    let laid = pack.tread_at(u, w).map(|top| (top, pack.surface_at(u, w).unwrap_or(LAID)));
+                    let plan = Plan { u, w, axis: [1.0, 0.0], ground: None };
                     for low in (0..gy).step_by(64) {
                         column.fill(0);
                         let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
                         shapes.column(&plan, mid, s, 0..(gy - low).min(64), &mut column);
                         for (iy, &k) in column.iter().enumerate().take(gy - low) {
-                            grid[((low + iy) * gw + iw) * gu + iu] = k;
+                            let y = mid + iy as f32 * s;
+                            grid[((low + iy) * gw + iw) * gu + iu] = match laid {
+                                _ if k != 0 => k,
+                                Some((top, paving)) if y < top => paving,
+                                _ => grown.map_or(0, |v| v.sample_metres(u, y, w)),
+                            };
                         }
                     }
                 }

@@ -118,6 +118,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getWalkInSys,
     getCarplayUnit,
     getRacing,
+    getSpanGlow,
+    ensureSpanGlow,
     getPlayHooks,
     getShaderProbeGpu,
     getTaaPass,
@@ -742,6 +744,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawTubes = march.tubeLights.prepare(to.size, v, overlayTemporal)
       // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
       const drawBeacons = !off.has('beacons') && (racing?.prepareBeacons(to, v, overlayTemporal) ?? false)
+      // The glow round a lit bridge's lamps (#2325), built the first night there is one: added light too.
+      const spanLit = !podiumActive && Boolean(march.span?.lights) && march.lights > 0.02 && !off.has('spanGlow')
+      const glowing = spanLit ? getSpanGlow?.() ?? null : null
+      if (spanLit && !glowing) ensureSpanGlow?.()
+      const drawGlow = glowing?.prepare(to, v, march.span, march.lights, Math.min(1, fogLvl + 0.5 * march.rain), seconds, overlayTemporal) ?? false
       // The street's lamps, stop signs and poles (#1450), lit as the pieces are.
       const furnishing = furnitureView()
       const drawFurniture = Boolean(furnishing && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
@@ -786,9 +793,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -835,6 +842,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawSparks) sparkling?.record(tail)
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
+        if (drawGlow) glowing?.record(tail)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
           sceneColorCopyEncoder = encoder

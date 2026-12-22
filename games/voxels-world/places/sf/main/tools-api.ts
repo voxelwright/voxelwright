@@ -69,6 +69,7 @@ import type { World } from '../../../../../engine/page/world.ts'
 import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
+import { film } from './film.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -1125,6 +1126,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       read: () => ({ sectors: world.sectorBuild, shadow: workerBuild(deps.getShadow()) }),
     }) })
   }
+  // For filming (#2365): the lens the page draws from while one is set, and what makes a prop out of cells.
+  Object.assign(engineObj, { film, prop: thing })
   // People (#218): which residents a rule of the world has taken off their rounds.
   Object.assign(engineObj, { takenOff })
   // The wand's spells, on a line of their own (#246).

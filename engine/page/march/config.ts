@@ -1,6 +1,7 @@
 // The march's address knobs, uniform layouts and pass flags, shared with its callers (#1603: split from march.ts).
 import type { Moon } from './types.ts'
 import { SPAN_F32 } from './span.ts'
+import { SPAN_LIT_F32 } from './span-light.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -57,9 +58,11 @@ export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 
 
 /** Float32 index of `Globals.span`: the roadway of a bridge told by its shapes (span.ts, #2325). */
 export const GLOBALS_SPAN_F32 = GLOBALS_SKY_GAIN_F32 + 4
+/** Float32 index of `Globals.spanLit`: how that bridge is lit by night (span-light.ts). */
+export const GLOBALS_SPAN_LIT_F32 = GLOBALS_SPAN_F32 + SPAN_F32
 
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = (GLOBALS_SPAN_F32 + SPAN_F32) * 4
+export const GLOBALS_BYTES = (GLOBALS_SPAN_LIT_F32 + SPAN_LIT_F32) * 4
 
 /** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
 export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104

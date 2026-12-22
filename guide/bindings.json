@@ -273,6 +273,14 @@
       "arrive.at"
     ]
   },
+  ".agents/skills/trailer/SKILL.md": {
+    ".agents/skills/trailer/rig/film.mjs": "lines:^(new|start|shoot|lib|frames|keep|cut|overlay|finish|check) |^const flag",
+    ".agents/skills/trailer/rig/desk.py": "lines:^def (at|hit|bed|engine|duck|hush|trim|master)\\(",
+    ".agents/skills/trailer/rig/edit.mjs": "lines:^export (async )?(function|const)",
+    ".agents/skills/trailer/references/staging.md": "lines:^#",
+    ".agents/skills/trailer/references/lessons.md": "lines:^#",
+    "games/voxels-world/places/sf/main/film.ts": "lines:^export (interface|function|const)"
+  },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
     "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (SAG|DAMP|ROAD|STOP|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|pub fn (step|rides)\\(",
@@ -1614,6 +1622,13 @@
   "services/deploy/audio-server/README.md": {
     "services/deploy/audio-worker.mjs": "lines:^const (SESSION_COOKIE|SESSION_MAX_AGE_SEC|JWKS_TTL_MS) =",
     "services/deploy/audio-server/voxelwright-audio.service": "file"
+  },
+  "services/deploy/play-server/README.md": {
+    "services/deploy/play-server/bundle.mjs": "lines:^//   node|addresses|rmSync",
+    "services/deploy/play-server/install.sh": "lines:PLAY_|admin-password|bundles",
+    "services/deploy/play-server/play.caddy": "file",
+    "services/deploy/play-server/voxelwright-master.service": "file",
+    "services/deploy/play-server/voxelwright-play.service": "file"
   },
   "services/deploy/yt-egg-server/README.md": {
     "services/deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",

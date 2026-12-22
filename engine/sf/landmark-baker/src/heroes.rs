@@ -36,6 +36,10 @@ pub const DE_YOUNG: u32 = 16;
 pub const PIER_1_HALF: u32 = 17;
 pub const PIER_3: u32 = 18;
 pub const OPENAI_HQ: u32 = 19;
+pub use crate::google_campus::{GEMINI_MONUMENT, GOOGLE_BAYFRONT};
+/// On a pier off Marina Green (#2356): `hq.rs` and `spark.rs`.
+pub const ANTHROPIC_HQ: u32 = 22;
+pub const THE_SPARK: u32 = 23;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -66,7 +70,11 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.5, 11.6]),
         DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
         OPENAI_HQ => Some(crate::astra::REACH),
+        GOOGLE_BAYFRONT => Some(crate::google_campus::google_bayfront_reach()),
+        GEMINI_MONUMENT => Some(crate::google_campus::gemini_monument_reach()),
         PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
+        ANTHROPIC_HQ => Some(crate::hq::REACH),
+        THE_SPARK => Some(crate::spark::REACH),
         _ => None,
     }
 }
@@ -107,6 +115,10 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
         JAPANESE_TEA_GARDEN => tea_garden_place(u, w),
         BOTANICAL_GARDEN => botanical_place(u, w),
         CONSERVATORY => conservatory_public(u, w),
+        GOOGLE_BAYFRONT => crate::google_campus::google_bayfront_owns(u, y, w),
+        GEMINI_MONUMENT => crate::google_campus::gemini_monument_owns(u, y, w),
+        ANTHROPIC_HQ => crate::pier::ours(u, w),
+        THE_SPARK => crate::spark::owns(u, w),
         _ => false,
     }
 }
@@ -120,6 +132,8 @@ pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Ki
         JAPANESE_TEA_GARDEN => tea_garden_surface(u, w, s),
         BOTANICAL_GARDEN => botanical_surface(u, w, s),
         CONSERVATORY => conservatory_surface(u, w, s),
+        ANTHROPIC_HQ => crate::hq::surface(u, w),
+        THE_SPARK => crate::spark::surface(u, w),
         _ => None,
     }
 }
@@ -150,7 +164,8 @@ pub fn kind_at_world_on(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32,
 pub fn owns_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
     match sort {
         JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN => over_g >= 0.0 && owns(sort, u, over_g, w),
-        ACADEMY_SCIENCES | DE_YOUNG | PAINTED_LADIES | FORT_POINT | CONSERVATORY | OPENAI_HQ => over_g >= 0.0 && owns(sort, u, up, w),
+        ACADEMY_SCIENCES | DE_YOUNG | PAINTED_LADIES | FORT_POINT | CONSERVATORY | OPENAI_HQ
+        | GOOGLE_BAYFRONT | GEMINI_MONUMENT => over_g >= 0.0 && owns(sort, u, up, w),
         _ => up >= 0.0 && owns(sort, u, up, w),
     }
 }
@@ -174,6 +189,8 @@ pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
         PAINTED_LADIES => painted_ladies(u, y, w, s),
         DE_YOUNG => de_young(u, y, w, s),
         OPENAI_HQ => crate::astra::campus(u, y, w, s),
+        GOOGLE_BAYFRONT => crate::google_campus::google_bayfront(u, y, w, s),
+        GEMINI_MONUMENT => crate::google_campus::gemini_monument(u, y, w, s),
         PIER_1_HALF | PIER_3 => bulkhead_of(sort).map_or(0, |b| bulkhead(&b, u, y, w, s)),
         _ => 0,
     }
@@ -216,6 +233,10 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
         | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
         | PIER_1_HALF | PIER_3 | OPENAI_HQ => Some([0.0; 12]),
+        GOOGLE_BAYFRONT => Some(crate::google_campus::google_bayfront_night()),
+        GEMINI_MONUMENT => Some(crate::google_campus::gemini_monument_night()),
+        ANTHROPIC_HQ => Some(crate::hq::NIGHT),
+        THE_SPARK => Some(crate::spark::NIGHT),
         _ => None,
     }
 }
@@ -4575,7 +4596,7 @@ mod tests {
         let all = [
             SALESFORCE, GOLDEN_GATE, TRANSAMERICA, BAY_BRIDGE, FERRY_BUILDING, SUTRO_TOWER, CITY_HALL, FINE_ARTS,
             FORT_POINT, ACADEMY_SCIENCES, JAPANESE_TEA_GARDEN, BOTANICAL_GARDEN, CONSERVATORY, PAINTED_LADIES, DE_YOUNG,
-            PIER_1_HALF, PIER_3, OPENAI_HQ,
+            PIER_1_HALF, PIER_3, OPENAI_HQ, GOOGLE_BAYFRONT, GEMINI_MONUMENT,
         ];
         for sort in all {
             assert!(reach(sort).is_some(), "missing reach for sort {sort}");

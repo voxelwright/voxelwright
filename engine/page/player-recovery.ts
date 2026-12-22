@@ -471,3 +471,47 @@ export function stuckDetector() {
 
 /** Match the car solver's tip threshold. Brief airborne rolls are filtered by the caller. */
 export const tipped = (rot: readonly number[]) => 1 - 2 * (rot[0] ** 2 + rot[2] ** 2) < 0.45
+
+/** What a car is in: over the waterline, in water too shallow to sink in, in the Bay, or under something else (a road tunnel, ground still to load). */
+export type WaterPlace = 'above' | 'shallow' | 'bay' | 'covered'
+/** A splash is owed only after this long (seconds) well clear of the water, so a car bobbing at the surface stays quiet. */
+const DRY_FOR = 0.4
+/** Well clear: 0.5 m over the waterline. */
+const DRY_ABOVE = WATERLINE.car + 5
+/** Slower than 1 m/s a car slips in without a splash. */
+const SPLASH_FROM = 10
+/** 15 m/s makes the biggest splash: a fall of 11 m, or a short one at speed. */
+const SPLASH_FULL = 150
+/** How much the speed along the water adds to the speed down into it. */
+const SPLASH_ALONG = 0.35
+/** Faster than 250 m/s is a car put somewhere else, not one that moved. */
+const PUT_ELSEWHERE = 2500
+
+/** Tells when a car goes into the Bay (#2362). `tick` returns 0, or once an entry how hard it went in, up to 1. Positions are in cells. */
+export function waterEntry() {
+  let of = NaN, px = 0, py = 0, pz = 0, down = 0, along = 0, dry = 0
+  return {
+    tick(dt: number, id: number, x: number, y: number, z: number, place: WaterPlace): number {
+      if (!(dt > 0)) return 0
+      const dx = x - px, dy = y - py, dz = z - pz
+      const same = of === id && Math.hypot(dx, dy, dz) < PUT_ELSEWHERE * dt
+      of = id; px = x; py = y; pz = z
+      if (!same) { down = along = dry = 0; return 0 }
+      // Smoothed over 50 ms: the drawn place moves unevenly from frame to frame.
+      const k = 1 - Math.exp(-dt / 0.05)
+      down += (-dy / dt - down) * k
+      along += (Math.hypot(dx, dz) / dt - along) * k
+      if (place === 'above') {
+        if (dry < DRY_FOR && y >= DRY_ABOVE) dry += dt
+        else if (dry < DRY_FOR) dry = 0
+        return 0
+      }
+      // Wading on from a slipway or a ford can still end in deep water.
+      if (place === 'shallow') return 0
+      const owed = place === 'bay' && dry >= DRY_FOR
+      dry = 0
+      const speed = Math.max(0, down) + SPLASH_ALONG * along
+      return owed && speed >= SPLASH_FROM ? Math.min(1, speed / SPLASH_FULL) : 0
+    },
+  }
+}

@@ -624,6 +624,20 @@ pub extern "C" fn hero_mark(sort: u32, i: usize, which: usize) -> f32 {
     landmarks::mark(sort, i).and_then(|m| m.get(which).copied()).unwrap_or(f32::NAN)
 }
 
+/// One number of how a landmark with a roadway is lit by night (`landmarks::light`, `page/march/span-light.ts` says which
+/// is which). NaN past the last, and where it has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_light(sort: u32, which: usize) -> f32 {
+    landmarks::light(sort, which).unwrap_or(f32::NAN)
+}
+
+/// Where the `i`th lamp of a landmark hangs that lights what is round it (`landmark_shapes::LandmarkShapes::lamp`), its own
+/// metres: 0 to 2 for u, y, w, and 3 for whether there is a roof over it. NaN past the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_lamp(sort: u32, i: usize, which: usize) -> f32 {
+    landmarks::lamp(sort, i).and_then(|l| l.get(which).copied()).unwrap_or(f32::NAN)
+}
+
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]

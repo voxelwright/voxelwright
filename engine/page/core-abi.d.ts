@@ -321,6 +321,8 @@ export interface CoreBrowserExports {
   hero_night(sort: number, which: number): number
   hero_line(sort: number, u: number, which: number): number
   hero_mark(sort: number, i: number, which: number): number
+  hero_light(sort: number, which: number): number
+  hero_lamp(sort: number, i: number, which: number): number
   world_set_origin(ox: number, oy: number, oz: number): void
   world_origin_axis(axis: number): number
   world_source_kind(): number

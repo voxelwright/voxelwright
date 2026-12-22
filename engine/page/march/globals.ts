@@ -1,9 +1,10 @@
 // Per-frame uniforms: the colours of the hour and the weather, and `tell`, which writes the Globals buffer for a view (#1603).
 import type { MarchState } from './state.ts'
 import { getSkyControls, nightWeight, DEFAULT_SKY_CONTROLS } from '../style.ts'
-import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER, FOG_THICK, FOG_TOP, NEON_LIGHTS, GLOBALS_SKY_GAIN_F32, GLOBALS_SPAN_F32 } from './config.ts'
+import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER, FOG_THICK, FOG_TOP, NEON_LIGHTS, GLOBALS_SKY_GAIN_F32, GLOBALS_SPAN_F32, GLOBALS_SPAN_LIT_F32 } from './config.ts'
 import type { View } from './types.ts'
 import { packSpan } from './span.ts'
+import { packSpanLit } from './span-light.ts'
 import { SIDE } from '../world.ts'
 
 const ease = (t: number): number => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u) }
@@ -155,6 +156,7 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
   }
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
   packSpan(st.f, GLOBALS_SPAN_F32, st.span, anchor)
+  packSpanLit(st.f, GLOBALS_SPAN_LIT_F32, st.span?.lights ?? null)
   st.device.queue.writeBuffer(st.globals, 0, st.block)
   return anchor as [number, number, number]
 }

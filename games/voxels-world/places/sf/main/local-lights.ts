@@ -4,9 +4,11 @@ import { furniture, furnitureView } from '../../../../../engine/page/street-furn
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
+import { landmarkLamps } from '../../../../../engine/page/landmark-lamps.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
 import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 import { type Marcher, type View } from '../../../../../engine/page/march.ts'
+import { spanLamps } from '../../../../../engine/page/march/span-light.ts'
 import type { QualityFeatures, QualitySpec } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
@@ -88,7 +90,7 @@ export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 export interface LocalLightsDeps {
   readonly core: Pick<Core, 'world_kind'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
-  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day'>
+  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day' | 'span'>
   readonly off: ReadonlySet<string>
   readonly started: number
   readonly features: { lights(sink: LocalLightSink): void }
@@ -307,6 +309,8 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       const mesh = known && !!furnitureView() && !off.has('furniture') && !podiumActive
       march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
+    if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
+    if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
     getPillars()?.syncLocalLights()
     march.localLights.finishFrame()
   }

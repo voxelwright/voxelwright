@@ -135,7 +135,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, select(0.0, 1.0, UNDERWATER && hit.t < 1600.0)) * clamp(dark * 1.25, 0.0, 1.0);
   }
   return col;
 }
@@ -467,7 +467,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
-      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
@@ -485,7 +485,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var lamp = 0.0;
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
-      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetPuddle(0.0, 0.0, n);
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
@@ -551,14 +551,14 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (isWater) {
           if (waterStyle > 0.001) {
             let ws = evalStyleCWater(p, n, hit.t);
-            n = ws.normal;
+            n = stillWater(hit.kind, ws.normal);
             waterCrest = ws.crest;
             waterSpark = ws.spark;
             effRough = 0.06;
           } else {
             let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
               + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
-            n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
+            n = stillWater(hit.kind, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0)));
             effRough = 0.06;
           }
         }
@@ -652,6 +652,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen += lamp.rgb;
             reflT = lamp.w;
           }
+        }
+        // The lit bridge, drawn out down the bay (span-light.ts). Near, the trace has met its cells: the brighter of the two.
+        if (NIGHT && isWater && g.weather.z > 0.0) {
+          let lights = spanMirror(p, rd, n) * clamp(g.weather.z * 1.25, 0.0, 1.0);
+          // (A wave that shows the lamps does not show the sky.)
+          seen = select(seen * (1.0 - 0.8 * clamp(lights.r, 0.0, 1.0)) + lights, max(seen, lights), reflT >= 0.0);
         }
         if (glass) {
           add += seen * mirror;

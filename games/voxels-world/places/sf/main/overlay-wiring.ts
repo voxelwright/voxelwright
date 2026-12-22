@@ -39,6 +39,8 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     ensureDrivingVfx: () => gpuSvc.pipelines!.ensureDrivingVfx(),
     getRacingRibbon: () => gpuSvc.pipelines!.racingRibbon,
     ensureRacingRibbon: () => gpuSvc.pipelines!.ensureRacingRibbon(),
+    getSpanGlow: () => gpuSvc.pipelines!.spanGlow,
+    ensureSpanGlow: () => gpuSvc.pipelines!.ensureSpanGlow(),
     getRoosterParticles: () => gpuSvc.pipelines!.roosterParticles,
     getShallowWaterWakes: () => gpuSvc.pipelines!.shallowWaterWakes,
     ensureShallowWaterWakes: () => gpuSvc.pipelines!.ensureShallowWaterWakes(),

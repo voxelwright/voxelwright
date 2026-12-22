@@ -15,7 +15,13 @@ import { fileURLToPath } from 'node:url'
 import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
-import { storefrontId } from '../../../engine/page/storefront-layout.ts'
+import { footprintsMeet, storefrontId } from '../../../engine/page/storefront-layout.ts'
+import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
+import { NAMED } from '../../../engine/page/moves.ts'
+import { chance } from '../../../engine/page/residents.ts'
+import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../../../kits/characters/character-anim.ts'
+import { borrowClips } from '../../../kits/characters/character-borrow.ts'
+import { donors, player, roster } from '../../../kits/test/motion/cast.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -437,6 +443,171 @@ const device = (() => {
   neighborhood.reset()
   assert.equal(push(tx, ty + 1, tz + 4), null, 'reset removes patio collision')
   console.log('PASS patios: neighboring entrance clearance, furniture proportions and collision, exclusive chair through stand-up')
+}
+
+// Flat ground, with every piece kept: where the furniture stands and who sits on it (#2364).
+const furnish = async (shops, plazas, at, keepClear) => {
+  const live = new Set()
+  const scene = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks: [],
+    pieces: { add(born) {
+      const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { live.delete(piece) } }
+      live.add(piece)
+      return piece
+    } },
+    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 }, keepClear,
+    loadPayload: async () => ({ shops, plazas }),
+  })
+  const view = { eye: [at.x * 10, 197, at.z * 10] }
+  scene.frame(view)
+  await Promise.resolve()
+  for (let i = 0; i < 200 && !scene.built; i++) scene.spots(at.x, at.z, 60)
+  assert.ok(scene.built, 'the whole fixture streams in')
+  return { scene, live, folk: scene.folk(view, 1), spots: scene.spots(at.x, at.z, 200) }
+}
+const isPatio = piece => kit.cafePatios.some(a => a.born === piece.born)
+const areaOf = piece => {
+  const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), [w, , d] = piece.born.size
+  return { x: piece.pos[0] / 10, z: piece.pos[2] / 10, cos: Math.cos(yaw), sin: Math.sin(yaw), halfWidth: w * piece.cell / 20, halfDepth: d * piece.cell / 20 }
+}
+const clashes = pieces => {
+  const areas = pieces.map(areaOf)
+  return areas.flatMap((a, i) => areas.slice(i + 1).filter(b => footprintsMeet(a, b)))
+}
+// Two cafés on one wall whose catalogued fronts run into each other, as many in the city do.
+for (const gap of [5, 6.8, 9, 12]) {
+  const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 14, sw: 5.8, h: 8, p: 'patio', s: 0, bl: 0 }
+  const { live } = await furnish([cafe, { ...cafe, n: 'Trattoria', x: cafe.x + gap, sw: 7.4 }], [], cafe)
+  const sets = [...live].filter(isPatio)
+  assert.ok(sets.length >= 1, `a café ${gap} m from the next still sets out a table`)
+  assert.equal(clashes(sets).length, 0, `two cafés ${gap} m apart stand their patio sets through each other`)
+}
+{
+  const betty = built.data.shops.find(s => s.n === "Betty Lou's")
+  // Its other side runs out at the street corner, so both its tables go towards the pizza place, as in the city.
+  const corner = (x, z) => (x - betty.x) * betty.nz - (z - betty.z) * betty.nx < -1
+    && Math.abs((x - betty.x) * betty.nx + (z - betty.z) * betty.nz) < 8 && Math.hypot(x - betty.x, z - betty.z) < 9
+  const { live } = await furnish(built.data.shops.filter(s => Math.hypot(s.x - betty.x, s.z - betty.z) < 60), [], betty, corner)
+  const sets = [...live].filter(isPatio)
+  assert.ok(sets.length >= 4, `the block round Betty Lou's keeps its patios, got ${sets.length}`)
+  assert.equal(clashes(sets).length, 0, `${clashes(sets).length} pairs of patio sets overlap round Betty Lou's`)
+  console.log(`PASS patios of neighbouring shops: ${sets.length} sets round Betty Lou's, none overlapping`)
+}
+
+// The posed skin of whoever sits, against the furniture's own drawn faces: hips over the seat and down on it, the back in
+// front of the chair back and near it, feet on the ground. Read from the mesh, not from the numbers that placed them.
+{
+  const WOOD = 10, STEEL = 12
+  /** Faces of a piece in its own frame (cells): `at` the plane, `lo`..`hi` across it along x and z. */
+  const facesOf = (piece, axis, side) => {
+    const { faces, size } = piece.born, out = []
+    for (let i = 0; i < faces.length; i += 2) {
+      const p = faces[i], f = faces[i + 1]
+      if (((f >> 8) & 3) !== axis || ((f >> 10) & 1) !== side) continue
+      const x = p & 1023, y = (p >> 10) & 1023, z = p >>> 20, n = f & 255, c = piece.cell
+      out.push({
+        x0: (x - size[0] / 2) * c, x1: (x + (axis === 0 ? 1 : n) - size[0] / 2) * c, y0: y * c, y1: (y + 1) * c,
+        z0: (z - size[2] / 2) * c, z1: (z + (axis === 0 ? n : 1) - size[2] / 2) * c, material: (f >>> 16) & 255,
+      })
+    }
+    return out
+  }
+  const cast = new Map([...roster].map(a => [a.name, a.clipAliases.sit === undefined ? borrowClips(a, donors, ['sit']) : a]))
+  const residents = [...cast.keys()].filter(n => n.startsWith('resident-')).sort()
+  // The rule in neighborhood.ts names outfits by the number the renderer draws them by: keep the two together.
+  assert.match(readFileSync(new URL('../../../kits/characters/characters.ts', import.meta.url), 'utf8'),
+    /residentRoster\[Math\.floor\(chance\(p\.seed, 1037\) \* residentRoster\.length\)\]/, 'the renderer still picks a resident by this draw')
+  const wears = seed => residents[Math.floor(chance(seed, 1037) * residents.length)]
+  const worst = {}
+  const note = (k, v, who) => { const w = worst[k] ??= { min: v, max: v }; if (v <= w.min) Object.assign(w, { min: v, low: who }); if (v >= w.max) Object.assign(w, { max: v, high: who }) }
+  const faults = []
+  const judge = (piece, sitter, name, own = false) => {
+    const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), cos = Math.cos(yaw), sin = Math.sin(yaw)
+    const local = (dx, dz) => [dx * cos - dz * sin, dx * sin + dz * cos]
+    // Behind the sitter, in the piece's frame: along x at a café table, along z on a bench or at a picnic table.
+    const [bx, bz] = local(-Math.sin(sitter.yaw), Math.cos(sitter.yaw))
+    const across = Math.abs(bx) > 0.5, dir = Math.sign(across ? bx : bz)
+    assert.ok(Math.abs(across ? bx : bz) > 0.999, 'a sitter faces square off the seat')
+    const back = (x, z) => dir * (across ? x : z), off = (x, z) => across ? z : x
+    const mine = f => back((f.x0 + f.x1) / 2, (f.z0 + f.z1) / 2)
+    const pan = facesOf(piece, 1, 1).filter(f => f.material === WOOD && f.y1 > 3 && f.y1 < 6 && (piece.born === kit.bench.born || mine(f) > 0))
+    const span = pan.flatMap(f => [back(f.x0, f.z0), back(f.x1, f.z1)])
+    const seat = { top: Math.max(...pan.map(f => f.y1)), front: Math.min(...span), rear: Math.max(...span) }
+    // The faces of the chair back that look at the sitter's back. A picnic bench has none.
+    const rest = piece.born === kit.picnicTable.born ? [] : facesOf(piece, across ? 0 : 2, dir > 0 ? 0 : 1)
+      .filter(f => f.y0 >= seat.top && f.material === (across ? STEEL : WOOD) && mine(f) > seat.rear - 1.5)
+    const plane = rest.length ? Math.min(...rest.map(f => across ? back(dir > 0 ? f.x0 : f.x1, 0) : back(0, dir > 0 ? f.z0 : f.z1))) : Infinity
+    const restTop = Math.max(...rest.map(f => f.y1)), wide = rest.length ? Math.max(...rest.map(f => across ? f.z1 : f.x1)) : 0
+
+    const asset = cast.get(name), inst = createAnimInstance(asset, crowdVariety(sitter.seed, name, own))
+    const person = { at: sitter.at, yaw: sitter.yaw, seed: sitter.seed, time: 0, move: { move: NAMED.sit, t: 5 } }
+    for (const t of [0, 1, 2]) stepCharacterAnim(inst, person, piece.pos, t)
+    const m = inst.model, J = inst.currJoints, V = asset.staticVertices, pt = [0, 0, 0]
+    const place = (x, y, z) => {
+      const [lx, lz] = local(m[0] * x + m[4] * y + m[8] * z + m[12], m[2] * x + m[6] * y + m[10] * z + m[14])
+      pt[0] = back(lx, lz); pt[1] = m[1] * x + m[5] * y + m[9] * z + m[13]; pt[2] = off(lx, lz)
+      return pt
+    }
+    const h = asset.bones.hips * 16 + 12
+    const [hipBack, , side] = place(inst.worldMats[h], inst.worldMats[h + 1], inst.worldMats[h + 2])
+    const lap = Array.from(asset.jointNodes, n => /hips|upleg/i.test(asset.nodes[n].name))
+    let under = Infinity, feet = Infinity, rear = -Infinity
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const s = v * CHR_STATIC_FLOATS
+      let x = 0, y = 0, z = 0, sum = 0, onLap = 0
+      for (let k = v * 4; k < v * 4 + 4; k++) {
+        const w = asset.skinWeights[k], j = asset.skinJoints[k] * 16
+        if (!w) continue
+        sum += w
+        if (lap[j / 16]) onLap += w
+        x += w * (J[j] * V[s] + J[j + 4] * V[s + 1] + J[j + 8] * V[s + 2] + J[j + 12])
+        y += w * (J[j + 1] * V[s] + J[j + 5] * V[s + 1] + J[j + 9] * V[s + 2] + J[j + 13])
+        z += w * (J[j + 2] * V[s] + J[j + 6] * V[s + 1] + J[j + 10] * V[s + 2] + J[j + 14])
+      }
+      const [b, up, o] = place(x / sum, y / sum, z / sum)
+      feet = Math.min(feet, up)
+      if (onLap > sum / 2 && Math.abs(b - hipBack) < 1.5) under = Math.min(under, up)
+      if (up > seat.top && up < restTop && Math.abs(o - side) < wide) rear = Math.max(rear, b)
+    }
+    const what = across ? 'café' : rest.length ? 'bench' : 'picnic', who = `${name} at a ${what}`
+    const hips = hipBack - (seat.front + seat.rear) / 2
+    note(`${what} hips to seat middle`, hips, name); note(`${what} lap over seat`, under - seat.top, name); note(`${what} feet`, feet, name)
+    if (Math.abs(hips) > 1.2) faults.push(`${who}: hips ${(hips * 10).toFixed(0)} cm from the middle of the seat`)
+    // Skin and cloth sink a little: a short body's thighs by up to 9 cm, on one chair height for all.
+    if (under < seat.top - 0.9 || under > seat.top + 0.5) faults.push(`${who}: lap ${((under - seat.top) * 10).toFixed(0)} cm from the seat's top`)
+    if (Math.abs(feet) > 0.5) faults.push(`${who}: feet ${(feet * 10).toFixed(0)} cm off the ground`)
+    if (rest.length) {
+      note(`${what} room before the back`, plane - rear, name)
+      if (rear > plane) faults.push(`${who}: ${((rear - plane) * 10).toFixed(0)} cm through the chair back`)
+      if (rear < plane - 1.2) faults.push(`${who}: ${((plane - rear) * 10).toFixed(0)} cm clear of the chair back`)
+    }
+  }
+
+  const worn = new Set(), judged = { cafe: 0, plaza: 0 }
+  const seated = ({ live, folk, spots }) => {
+    const furniture = [...live].filter(p => isPatio(p) || p.born === kit.bench.born || p.born === kit.picnicTable.born)
+    const by = at => furniture.map(p => ({ p, d: Math.hypot(p.pos[0] - at[0], p.pos[2] - at[2]) })).sort((a, b) => a.d - b.d)[0].p
+    const sitters = folk.filter(p => p.move?.move === NAMED.sit)
+    for (const p of sitters) {
+      const name = wears(p.seed), piece = by(p.at)
+      worn.add(name)
+      judged[isPatio(piece) ? 'cafe' : 'plaza']++
+      judge(piece, { ...p, at: [p.at[0], piece.pos[1], p.at[2]] }, name)
+    }
+    // The player takes the same places (homecoming.ts).
+    for (const s of spots.filter(s => s.kind !== 'shop').slice(0, 2)) judge(by([s.x, 0, s.z]), { at: [s.x, s.y, s.z], yaw: s.yaw, seed: 1 }, player.name, true)
+  }
+  for (let i = 0; i < 60; i++) {
+    const turn = i * 0.7
+    const cafe = { n: `Café ${i}`, c: 'cafe', x: 52321.2, z: 66419.2, nx: Math.sin(turn), nz: Math.cos(turn), w: 12, sw: 5, h: 8, p: 'patio', s: 0, bl: 0 }
+    seated(await furnish([cafe], [], cafe))
+  }
+  for (const plaza of built.data.plazas.filter(p => p.cfg.tables > 0).slice(0, 12).concat(nvPlaza)) seated(await furnish([], [plaza], plaza))
+  assert.ok(judged.cafe > 100 && judged.plaza > 40, `enough seats were judged: ${JSON.stringify(judged)}`)
+  assert.ok(worn.size >= 9, `seats still show a mixed crowd, got ${worn.size} outfits`)
+  for (const [k, w] of Object.entries(worst)) console.log(`  ${k}: ${(w.min * 10).toFixed(1)} cm (${w.low}) to ${(w.max * 10).toFixed(1)} cm (${w.high})`)
+  assert.equal(faults.length, 0, `${faults.length} seating faults:\n${[...new Set(faults)].slice(0, 40).join('\n')}`)
+  console.log(`PASS seats: ${judged.cafe} café and ${judged.plaza} plaza sitters in ${worn.size} outfits, and the player, rest on their seats`)
 }
 
 // Reuse the angled frontage where the catalogue is wider than the walk.

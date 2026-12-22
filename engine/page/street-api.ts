@@ -682,6 +682,20 @@ export interface SignalHead {
   curbed?: boolean
 }
 
+/** A car of the street's own that something coming down can land on (#2363): where its middle stands on the road, and its size (cells). */
+export interface StrikeCar {
+  id: number
+  x: number
+  y: number
+  z: number
+  heading: number
+  long: number
+  wide: number
+  high: number
+  /** A police car on the road, as `policeCars` tells of them. One standing parked is a car like any other. */
+  police: boolean
+}
+
 /** The round behind a `Street.hitCar` strike (#2266). */
 export interface StreetShot extends VehicleShotResolution {
   readonly origin?: readonly number[]
@@ -758,6 +772,12 @@ export interface Street {
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   snapshot(x: number, z: number, r: number, distance?: 'extent'): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   policeCars(x: number, z: number, r: number, out?: { id: number; x: number; y: number; z: number; heading: number; v: number }[]): readonly { id: number; x: number; y: number; z: number; heading: number; v: number }[]
+  /** The cars within `r` that something falling must be tested against, in `out`: traffic and parked cars the solver has
+   * no body for, and every police car on the road. The rest live in the solver and meet it there; cable cars and trams
+   * keep to their rails. The entries are used again by the next call. */
+  carsToStrike(x: number, z: number, r: number, out: StrikeCar[]): readonly StrikeCar[]
+  /** A car in traffic brakes for two and a half seconds and then drives on, as after a blast further off. False for any other car. */
+  startle(carId: number): boolean
   pushOutFoot(x: number, y: number, z: number, radius?: number, out?: [number, number, number]): [number, number, number] | null
   trafficAiStats(): TrafficAiStats
   readonly macro: {

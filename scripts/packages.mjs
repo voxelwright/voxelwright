@@ -6,14 +6,15 @@
 //   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server]
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
-// rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts).
+// rust-lld, which rustup ships: no C toolchain), npm, the network (Node's archive, npm's registry, licence texts), and on Linux
+// bsdtar (the darwin-arm64 master links only on a Mac: pass --platforms linux-x64 elsewhere).
 // Downloads are pinned by SHA-256 and kept in dist-packages/.cache. Every archive is ustar with sorted names, the
 // commit's time on every entry, owner 0 and gzip without a name or time, so two builds of one commit on this Mac
 // give the same bytes; it prints each archive's size and SHA-256 and writes them to dist-packages/SHA256SUMS.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -22,6 +23,9 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 
 const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' } } })
 const run = (cmd, argv, opts = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/** libarchive's tar, whose flags below GNU tar does not know: macOS's own `tar`, `bsdtar` on Linux (Arch: libarchive). */
+const BSDTAR = process.platform === 'darwin' ? 'tar' : 'bsdtar'
 
 /** Node's own build for each platform, checked against the hashes in its SHASUMS256.txt for this version. */
 const NODE = { version: '24.22.3', 'darwin-arm64': '1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5', 'linux-x64': '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb' }
@@ -49,6 +53,7 @@ const OPENSSL_TEXTS = { '3.6.3': '7d5450cb2d142651b8afa315b5f238efc805dad827d91b
 /** Files the server reads that no import names, each with why (paths in engine/). */
 const DATA = {
   'page/core.wasm': 'the core every world\'s process runs (serve.mjs), built by `npm run core`',
+  'page/brotli.wasm': 'the decoder page/brotli.ts opens, built by `npm run core`',
   'sf/realm.json': 'San Francisco\'s arrival and meeting place (ground.mjs)',
   'sf/heroes.json': 'the engine\'s landmarks, where a release has none beside it (ground.mjs)',
   'sf/crossing-colours.json': 'read by sf/marks.mjs, which makes road marks for a staged release (serve.mjs)',
@@ -56,16 +61,25 @@ const DATA = {
   'package.json': 'the production dependencies, installed by npm ci',
   'package-lock.json': 'their exact versions and hashes',
 }
+/** What `npm run core` makes: read by the server, held by nobody's git. */
+const BUILT = ['page/core.wasm', 'page/brotli.wasm']
+/** Named by address in modules the page shares with the server: its GPU workers and its sounds. */
+const PAGE_ONLY = /^page\/(?:worker\.ts|sound\/)/
 /** Every plugin folder's files a server reads (plugins.mjs `found`): its world side, its guide, and its page side, which only versions it here. */
 const PLUGIN_FILES = ['world.mjs', 'guide.txt', 'page.ts']
-/** Imports the walk cannot follow (a name made at run time), each with why it is safe to leave. Keyed by file. */
-const UNFOLLOWED = {
-  'plugins.mjs': 'imports each plugin\'s world.mjs by its folder\'s name: every plugin folder is shipped',
-  'page/world.ts': 'starts page/worker.ts on a page\'s GPU (hire): never in the server',
+/**
+ * The modules the server asks for only when it needs them (`import()`), by the file that asks. Every other `import()`
+ * under engine/ is the page's, the Studio's or a developer tool's (serve.mjs offers those from a checkout), and is left out:
+ * `starts` below runs the packed server, so one it does need shows.
+ */
+const LAZY = {
+  'serve.mjs': ['./sf/kerbs.mjs', './sf/bridges.mjs', './sf/marks.mjs', './page/bay.ts'],
 }
-/** Literal module names: a relative path, an import(), a side-effect import, a new URL beside this module. Type-only imports are erased by Node and skipped. */
-const SPECIFIERS = [/^\s*(?:import|export)\s(?!type\s)[^'"]*?\bfrom\s*['"]([^'"]+)['"]/gm, /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g, /^\s*import\s*['"]([^'"]+)['"]/gm, /new\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url/g]
-const MADE_AT_RUN = [/\bimport\s*\(\s*[^'"\s)]/, /new\s+URL\(\s*`[^`]*\$\{[^`]*`\s*,\s*import\.meta\.url/]
+/** What may stand between `import` or `export` and `from`: names, braces and comments, so shader text and prose never match. */
+const CLAUSE = String.raw`(?:[\w$*,{}\s]|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*?`
+/** Literal module names: a relative path, a side-effect import, a new URL beside this module. Type-only imports are erased by Node and skipped. */
+const SPECIFIERS = [new RegExp(String.raw`^\s*(?:import|export)\s(?!type\s)${CLAUSE}\bfrom\s*['"]([^'"\n]+)['"]`, 'gm'), /^\s*import\s*['"]([^'"\n]+)['"]/gm]
+const BESIDE = /new\s+URL\(\s*['"](\.[^'"\n]*)['"]\s*,\s*import\.meta\.url/g
 
 /** The engine's files a dedicated server needs: everything server.mjs and the plugins import, followed to the end, and DATA. Fails on anything it cannot account for. */
 function serverFiles() {
@@ -78,19 +92,23 @@ function serverFiles() {
     if (files.has(file)) continue
     files.add(file)
     const source = readFileSync(join(ENGINE, file), 'utf8')
-    if (!UNFOLLOWED[file] && MADE_AT_RUN.some((re) => re.test(source))) wrong.push(`${file} imports or opens a module by a name made at run time: account for it in UNFOLLOWED`)
-    for (const re of SPECIFIERS) for (const [, spec] of source.matchAll(re)) {
+    const beside = [...source.matchAll(BESIDE)].map((m) => m[1])
+    const named = [...SPECIFIERS.flatMap((re) => [...source.matchAll(re)].map((m) => m[1])), ...(LAZY[file] ?? []), ...beside]
+    for (const lazy of LAZY[file] ?? []) if (!source.includes(`import('${lazy}')`)) wrong.push(`${file} no longer asks for ${lazy}: take it out of LAZY`)
+    for (const spec of named) {
       if (spec.startsWith('node:')) continue
       if (!spec.startsWith('.')) { packages.add(spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/')); continue }
-      if (spec.endsWith('/')) continue
       const target = normalize(join(dirname(file), spec.split('?')[0]))
-      if (target.startsWith('..') || !tracked.has(target)) { if (target !== 'page/core.wasm') wrong.push(`${file} names ${spec}, which git does not hold under engine/`); continue }
+      if (BUILT.includes(target)) { files.add(target); continue }
+      // A folder, a page's worker or a file only a checkout has, named by address and never opened by the server.
+      if (beside.includes(spec) && (spec.endsWith('/') || !tracked.has(target) || PAGE_ONLY.test(target))) continue
+      if (!tracked.has(target)) { wrong.push(`${file} names ${spec}, which git does not hold under engine/`); continue }
       if (/\.(mjs|js|ts)$/.test(target)) todo.push(target)
       else files.add(target)
     }
   }
   for (const p of plugins) for (const f of PLUGIN_FILES) if (tracked.has(`plugins/${p}/${f}`)) files.add(`plugins/${p}/${f}`)
-  for (const f of Object.keys(DATA)) { if (f !== 'page/core.wasm' && !tracked.has(f)) wrong.push(`${f} is not held by git`); files.add(f) }
+  for (const f of Object.keys(DATA)) { if (!BUILT.includes(f) && !tracked.has(f)) wrong.push(`${f} is not held by git`); files.add(f) }
   const dependencies = Object.keys(JSON.parse(readFileSync(join(ENGINE, 'package.json'), 'utf8')).dependencies)
   for (const p of packages) if (!dependencies.includes(p)) wrong.push(`the server imports ${p}, which is not one of engine/package.json's dependencies`)
   if (wrong.length) throw new Error(`the server's files do not add up:\n  ${wrong.join('\n  ')}`)
@@ -128,7 +146,7 @@ function archive(stage, name, epoch, executables) {
   const list = join(parent, `${name}.list`), tar = join(OUT, `${name}.tar`)
   writeFileSync(list, paths.join('\n') + '\n')
   rmSync(tar, { force: true }); rmSync(`${tar}.gz`, { force: true })
-  run('tar', ['-c', '-n', '--format', 'ustar', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-mac-metadata', '--no-xattrs', '--no-acls', '--no-fflags', '-f', tar, '-C', parent, '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+  run(BSDTAR, ['-c', '-n', '--format', 'ustar', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-mac-metadata', '--no-xattrs', '--no-acls', '--no-fflags', '-f', tar, '-C', parent, '-T', list], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
   run('gzip', ['-n', '-9', tar])
   const bytes = readFileSync(`${tar}.gz`)
   return { file: `${name}.tar.gz`, size: bytes.length, sha256: sha256(bytes) }
@@ -236,7 +254,25 @@ async function server(platform, version, epoch, files) {
     '| Library | Licence | Source |', '| --- | --- | --- |', ...native.map((n) => `| ${n.name} | ${n.licence} | ${n.source} |`),
     '| node-datachannel 0.33.6 | MPL-2.0 | https://github.com/murat-dogan/node-datachannel/tree/v0.33.6 |', '',
   ].join('\n'))
-  return archive(stage, name, epoch, ['bin/voxelwright-server', 'node/bin/node'])
+  const made = archive(stage, name, epoch, ['bin/voxelwright-server', 'node/bin/node'])
+  if (platform === `${process.platform}-${process.arch}`) await starts(stage)
+  return made
+}
+
+/** Runs the server just packed, on the generated town, to its first word: a file left out of it stops it here. */
+async function starts(stage) {
+  const home = mkdtempSync(join(tmpdir(), 'voxelwright-packed-'))
+  const p = spawn(join(stage, 'bin', 'voxelwright-server'), ['--world', join(home, 'world.log'), '--port', '5798'], { cwd: home, env: { PATH: process.env.PATH, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] })
+  let said = ''
+  try {
+    await new Promise((done, no) => {
+      const late = setTimeout(() => no(new Error(`the packed server did not start in 60 s:\n${said}`)), 60_000)
+      for (const out of [p.stdout, p.stderr]) out.on('data', (d) => { said += d; if (said.includes('a dedicated server on')) { clearTimeout(late); done() } })
+      p.on('exit', (code) => { clearTimeout(late); no(new Error(`the packed server ended (${code}):\n${said}`)) })
+    })
+    if (/ERR_MODULE_NOT_FOUND|ENOENT/.test(said)) throw new Error(`the packed server misses a file:\n${said}`)
+  } finally { p.removeAllListeners('exit'); p.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }) }
+  console.log('the packed server starts')
 }
 
 // ── Build ───────────────────────────────────────────────────────────────
