@@ -6,6 +6,10 @@ tags: ["voxels.world", voxelwright, ai]
 draft: true
 ---
 
+![Three monuments at night: Astra’s dot holding a red heart, Neon’s blue star, and Claude’s Spark behind a stone that says THANKS FOR BUILDING WITH ME.](hero.jpg)
+
+<script type="module">import "./compare.js"</script>
+
 Last night I sent the same message to three AI models. This is the one Claude got:
 
 > You are your companies latest incredible opus 5.6 at xhigh. Design and build your best anthropic HQ in the city and a Claude monument to yourself, however you like it! You did a lot to make the game amazing so this is a thank you, you deserved it ❤️
@@ -33,8 +37,6 @@ I’d ended my message with a heart. It made the heart.
 It’s maybe not as vast as the other two. It’s beautiful and it has soul, and I didn’t want to change a thing. My entire review was “I love it!! ❤️ Merge it!”
 
 There’s a big round opening through the middle of the building, so you can stand in the street and still see downtown. There’s a miniature San Francisco in the lobby. And before it called the job done, Astra sent a simulated player from the street up all eleven storeys to the roof and back down again, to make sure you could.
-
-![OpenAI HQ at night.](openai-night.jpg)
 
 ## Neon thought it might be a test
 
