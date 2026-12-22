@@ -905,7 +905,7 @@ function assertPartRangesValid(decoded, label) {
       const arrived = new Set(), held = []
       const lateDevice = Object.create(device)
       lateDevice.createRenderPipelineAsync = (desc) => (/Damaged|Dither/.test(desc.label) && !/shadow/.test(desc.label)
-        ? new Promise((resolve) => { held.push(() => resolve({ label: desc.label, getBindGroupLayout: () => ({}) })) })
+        ? new Promise((resolve) => { held.push(() => resolve({ label: `${desc.label} ${desc.fragment.targets[0].format}`, getBindGroupLayout: () => ({}) })) })
         : device.createRenderPipelineAsync(desc).then((p) => { arrived.add(desc.label); return p }))
       initPipelineRegistry(lateDevice, { mode: 'play', maxConcurrentCompiles: 32, upgrades: true })
       const late = createSculptedCarRuntime(lateDevice, fakeGpu, uniformBuf, ['valor_duelist'])
@@ -924,9 +924,19 @@ function assertPartRangesValid(decoded, label) {
       late.prepareModel('valor_duelist', [planned], input, [0, 0, 0], undefined, [{ planned: { ...planned, car: { ...hurt, key: 2, partMask: 0xffffffff } }, tier: 0, mode: 1, cut: 0.6 }])
       boundPipes.length = drawCalls.length = 0
       late.draw(pass, 'solid')
-      assert.ok(drawCalls.length >= 2 && boundPipes.every((label) => label === 'sculpted-car-solid0'), `hurt and cross-fading cars are drawn intact meanwhile (${boundPipes})`)
+      assert.ok(drawCalls.length >= 2 && boundPipes.every((label) => label === 'sculpted-car-solid0'), `cars that need the late ones are drawn intact meanwhile (${boundPipes})`)
+      // The colour format changes while they compile: the ones for the old format must never be drawn into the new.
+      await late.warm('rg11b10ufloat', true, true)
+      assert.equal(held.length, 30)
+      const drawnAs = () => { boundPipes.length = 0; late.draw(pass, 'solid'); return [...boundPipes] }
+      for (const open of held.splice(0, 15)) open()
+      await new Promise((r) => setTimeout(r, 5))
+      assert.ok(drawnAs().every((label) => label === 'sculpted-car-solid0'), 'late cars of the old format are dropped')
+      for (const open of held.splice(0)) open()
+      await new Promise((r) => setTimeout(r, 5))
+      const now = drawnAs()
+      assert.ok(now.includes('sculpted-car-solidDither0 rg11b10ufloat') && !now.some((label) => label.includes('rgba16float')), `and the new ones take over (${now})`)
       late.unload()
-      for (const open of held) open()
     }
 
     // Opt-in warmDither = true adds the 10 dedicated *_dither cross-fade pipelines (5 intact + 5 damaged) cleanly.

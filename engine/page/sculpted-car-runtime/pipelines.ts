@@ -117,10 +117,14 @@ export function createCarPipelines(
       if (state.unloaded) return
       colorModuleCache = colorModule
 
-      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor, upgrade = false) =>
-        createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: upgrade ? 'upgrade' : 'first5m' }).then((p) => {
-          if (!state.unloaded) pipes[key] = p
+      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor, upgrade = false) => {
+        // One made for another colour format cannot be drawn: the stand-in serves until its successor comes, and one
+        // that comes after the format has changed again is dropped.
+        if (upgrade) delete pipes[key]
+        return createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: upgrade ? 'upgrade' : 'first5m' }).then((p) => {
+          if (!state.unloaded && (!upgrade || restFor === format)) pipes[key] = p
         })
+      }
 
       const makeColor = (glass: boolean, vel: boolean, dither: boolean, damaged: boolean, aux = false) => {
         const blend: GPUBlendState = {
@@ -179,7 +183,7 @@ export function createCarPipelines(
         // The intact car stands in for them (draw.ts), so nobody waits. One that failed is asked for again by the next warm.
         restFor = format
         void Promise.allSettled(rest).then((done) => {
-          restFor = null
+          if (restFor === format) restFor = null
           const failed = done.find((d) => d.status === 'rejected')
           if (failed) console.warn('sculpted-car: damaged or cross-fading cars are drawn intact', failed.reason)
         })
