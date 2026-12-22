@@ -73,7 +73,7 @@ With `base: "/"` the site owns its whole origin instead. Then `/` is the standal
 
 A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts never appear in the public static build; edit them locally at `http://localhost:4321/blog/drafts/` (`npm --prefix services/site run edit`) or live at `https://zahynailo.dev/blog/drafts/` behind Cloudflare Zero Trust Access, then click **Post** to flip `draft: false` and deploy `zahynailo.dev`.
 
-A link to a post shows a picture on X, LinkedIn, iMessage, Slack and Discord. If the post opens with a picture of its own (a PNG or JPEG alone in the first block, wider than tall, at least 600 pixels wide), it is that one, and nothing has to be painted. X cuts it to about 1.91:1, so keep words off the top and bottom edges. Any other published post needs a card from `npm run cards`.
+A link to a post shows a picture on X, LinkedIn, iMessage, Slack and Discord. If the post opens with a picture of its own (a PNG or JPEG alone in the first block, wider than tall, at least 600 pixels wide), it is that one, and nothing has to be painted. X cuts it to about 1.91:1, so keep words off the top and bottom edges. Any other published post needs a card from `npm --prefix services/site run cards`.
 
 Posts may use four custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
 
