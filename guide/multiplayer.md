@@ -172,9 +172,13 @@ Three reliable data channels, opened by the page:
 | `up` | Requests and their replies. A request is a JSON head `{n, m, p, k}` (number, method, path and query, parts) followed by `k` binary parts. A reply is `{n, s, t, k}` (status, type, parts) and its parts, or `{n, s: 200, stream: true}` for a stream. |
 | `down` | A stream's bytes. Each message is the request's `n` (4 bytes, little-endian) and a piece of the stream. |
 
+Each channel keeps its own order, and nothing orders one against another: a stream's first bytes may arrive before the reply that says it is open, and so may its `{end}`. The page keeps them, up to 64 MB for a request, and reads them in order once the reply comes. Past that the request fails and says why. A refusal, a timeout or giving up lets go of them, and bytes for a request nobody made, or one that is over, are dropped.
+
 A message is at most 64 KiB (`CHUNK`). A peer whose largest message is under 16 KiB (`CHUNK_LEAST`) is refused. The door sends `down` in pieces and waits when more than 1 MiB is buffered.
 
 The stream is the world's own: frames of a 12-byte header (kind, number, length, each a little-endian uint32) and a body. The kinds are listed in [engine/page/frames.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/frames.ts) and described in the header of [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs). The door reads two of them: `bodies`, to learn what this person rides, and `echo`, to strip a rule's source before it goes to the page.
+
+A page joins a whole world or none. It checks the frames' own numbers, from a door or from its own server: `ground` first, then everything kept, counted from 0 with none missing, then one `now` with the count. If something is missing, or nothing comes for 30 s before `now`, the stream ends with the reason, and through a door the door closes and the page says it. A slow line that keeps bringing some of a long history is waited for, however long it takes.
 
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
 
@@ -234,4 +238,4 @@ Run every check of playing in someone else's server from `engine/`:
 cd engine && npm run lobby
 ```
 
-It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/door-silent.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 50 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/stream-opening.mjs`, `test/door-silent.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 50 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).

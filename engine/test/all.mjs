@@ -464,6 +464,7 @@ let checks = [
   ['realms', 'node', ['test/realms.mjs'], false],
   ['arrival', 'node', ['test/arrival.mjs'], false],
   ['door-address', 'node', ['test/door-address.mjs'], false],
+  ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
