@@ -298,6 +298,7 @@ let checks = [
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
+  ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['drive-lab', 'node', ['test/drive-lab.mjs'], false],
@@ -465,6 +466,7 @@ let checks = [
   ['arrival', 'node', ['test/arrival.mjs'], false],
   ['door-address', 'node', ['test/door-address.mjs'], false],
   ['ping', 'node', ['test/ping.mjs'], false],
+  ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],

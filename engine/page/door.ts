@@ -221,15 +221,21 @@ async function knock(o: { base: string; id: string; iceServers: RTCIceServer[]; 
   return { door: admitted(pc, ch, w, o.pin) }
 }
 
-/** The door of a connection the server has let in. */
-function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDataChannel; up: RTCDataChannel }, w: Record<string, unknown>, pin: string | null): Door {
+/** The door of a connection the server has let in. (Out of this file for its check, test/stream-opening.mjs.) */
+export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDataChannel; up: RTCDataChannel }, w: Record<string, unknown>, pin: string | null): Door {
   const s = (w.server ?? {}) as Record<string, unknown>
   const server = { name: String(s.name ?? '').slice(0, 48), about: String(s.about ?? '').slice(0, 200), most: Number(s.most) || 0, build: s.build === 'admins' ? 'admins' : 'everyone', admins: s.admins === true, phrase: isPhrase(s.phrase) ? s.phrase : null }
   const you = w.you as string, name = String(w.name ?? '').slice(0, 30), spot = Number.isInteger(w.spot) && (w.spot as number) >= 0 && (w.spot as number) < 4096 ? w.spot as number : 0
   const chunk = Math.min(CHUNK, pc.sctp?.maxMessageSize ?? CHUNK)
   let n = 0, gone = false, heard = Date.now()
-  /** Replies awaited, by request: their head once it comes and the parts so far. */
-  const waiting = new Map<number, { done(r: Response): void; no(e: Error): void; head?: { s: number; t: string; k: number }; parts: ArrayBuffer[]; size: number; timer: ReturnType<typeof setTimeout> }>()
+  /**
+   * Replies awaited, by request: their head once it comes and the parts so far. A stream's head comes on `up`, its
+   * bytes on `down` and its end on `ctl`, and nothing orders one channel against another (#2387): `early` and
+   * `ended` are what came of it before its head, kept until the head says what they are.
+   */
+  const waiting = new Map<number, { done(r: Response): void; no(e: Error): void; head?: { s: number; t: string; k: number }; parts: ArrayBuffer[]; early: Uint8Array<ArrayBuffer>[]; ended?: string; size: number; timer: ReturnType<typeof setTimeout> }>()
+  /** Gives up on a reply, and lets go of all that came of it. */
+  const drop = (k: number, e: Error) => { const w = waiting.get(k); if (w) { waiting.delete(k); clearTimeout(w.timer); w.no(e) } }
   /** Streams open, by request: where their bytes go. */
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>()
   const asking = new Map<number, (v: Answer) => void>()
@@ -240,15 +246,15 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     const body = new Uint8Array(await new Response(init?.body).arrayBuffer())
     const m = (init?.method ?? 'GET').toUpperCase(), k = n++
     return new Promise<Response>((done, no) => {
-      const timer = setTimeout(() => { if (waiting.delete(k)) no(new TypeError('the server did not answer')) }, REPLY_WAIT)
-      waiting.set(k, { done, no, parts: [], size: 0, timer })
-      init?.signal?.addEventListener('abort', () => { if (waiting.delete(k)) { clearTimeout(timer); no(new DOMException('aborted', 'AbortError')) } const c = streams.get(k); if (c) { streams.delete(k); send(ch.ctl, { unstream: k }); try { c.error(new DOMException('aborted', 'AbortError')) } catch { /* closed */ } } })
+      const timer = setTimeout(() => drop(k, new TypeError('the server did not answer')), REPLY_WAIT)
+      waiting.set(k, { done, no, parts: [], early: [], size: 0, timer })
+      init?.signal?.addEventListener('abort', () => { drop(k, new DOMException('aborted', 'AbortError')); const c = streams.get(k); if (c) { streams.delete(k); send(ch.ctl, { unstream: k }); try { c.error(new DOMException('aborted', 'AbortError')) } catch { /* closed */ } } })
       const parts = Math.ceil(body.length / chunk)
       try {
         // The head and every part in one go: the door takes a request's parts as the messages that follow its head.
         ch.up.send(JSON.stringify({ n: k, m, p: path, k: parts }))
         for (let i = 0; i < parts; i++) ch.up.send(body.subarray(i * chunk, (i + 1) * chunk))
-      } catch { waiting.delete(k); clearTimeout(timer); no(new TypeError('the server is gone')) }
+      } catch { drop(k, new TypeError('the server is gone')) }
     })
   }
   const ask = (m: Record<string, unknown>) => new Promise<Answer>((done) => { const k = n++; asking.set(k, done); send(ch.ctl, { n: k, ...m }); setTimeout(() => { if (asking.delete(k)) done({ why: 'the server did not answer' }) }, REPLY_WAIT) })
@@ -287,7 +293,12 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     if (!m || typeof m !== 'object') return
     if (m.gone) { const said = String((m.gone as { why?: unknown }).why ?? '').slice(0, 200); return end(`The server sent this page away: ${said}`, BACK.test(said)) }
     if (m.told) return self.ontold?.(String((m.told as { text?: unknown }).text ?? '').slice(0, 200))
-    if (m.end) { const k = Number((m.end as { n?: unknown }).n), c = streams.get(k); if (c) { streams.delete(k); try { c.error(new TypeError(String((m.end as { why?: unknown }).why ?? 'the world hung up').slice(0, 200))) } catch { /* closed */ } } return }
+    if (m.end) {
+      const k = Number((m.end as { n?: unknown }).n), c = streams.get(k), w = waiting.get(k), why = String((m.end as { why?: unknown }).why ?? 'the world hung up').slice(0, 200)
+      if (c) { streams.delete(k); try { c.error(new TypeError(why)) } catch { /* closed */ } }
+      else if (w && !w.head) w.ended ??= why
+      return
+    }
     if (Number.isInteger(m.n) && asking.has(m.n as number)) { const a = asking.get(m.n as number)!; asking.delete(m.n as number); a(m as Answer) }
   })
   ch.up.addEventListener('message', (e) => {
@@ -296,17 +307,26 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
       let h: { n?: unknown; s?: unknown; t?: unknown; k?: unknown; stream?: unknown }
       try { h = JSON.parse(e.data.slice(0, 4096)) } catch { return end('The server said something this page does not read.') }
       const k = Number(h.n), w = waiting.get(k)
-      if (!w) { current = null; return }
+      // (A stream that opens for a request given up on is hung up on: a page may have one at a time.)
+      if (!w) { current = null; if (h.stream === true && !streams.has(k)) send(ch.ctl, { unstream: k }); return }
       const status = Number(h.s)
-      if (!(status >= 200 && status <= 599)) { waiting.delete(k); clearTimeout(w.timer); return w.no(new TypeError('the server said something this page does not read')) }
+      if (!(status >= 200 && status <= 599)) return drop(k, new TypeError('the server said something this page does not read'))
       if (h.stream === true && status === 200) {
         waiting.delete(k); clearTimeout(w.timer)
-        return w.done(new Response(new ReadableStream<Uint8Array>({ start: (c) => { streams.set(k, c) }, cancel: () => { streams.delete(k); send(ch.ctl, { unstream: k }) } }), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }))
+        const { early, ended } = w
+        return w.done(new Response(new ReadableStream<Uint8Array>({
+          start: (c) => { for (const b of early) c.enqueue(b); if (ended === undefined) streams.set(k, c) },
+          // Asked for more once what came early has been read: one that had ended by then ends here.
+          pull: (c) => { if (ended !== undefined) c.error(new TypeError(ended)) },
+          cancel: () => { streams.delete(k); send(ch.ctl, { unstream: k }) },
+        }), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }))
       }
       const parts = Number(h.k)
       if (!(Number.isInteger(parts) && parts >= 0 && parts <= FRAME_MOST / 1024)) return end('The server sent a reply too big for this page.')
       // Only a type of data: whatever the host says, a reply is never markup to this page.
       w.head = { s: status, t: /^application\/(json|octet-stream)\b/.test(String(h.t)) ? String(h.t).split(';')[0] : 'text/plain', k: parts }
+      // Not a stream: what came as one is nothing.
+      w.early = []; w.size = 0
       current = k
       if (!parts) finish(k)
       return
@@ -329,8 +349,15 @@ function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down: RTCDat
     heard = Date.now()
     const b = e.data as ArrayBuffer
     if (!(b instanceof ArrayBuffer) || b.byteLength < 4) return
-    const c = streams.get(new DataView(b).getUint32(0, true))
-    try { c?.enqueue(new Uint8Array(b, 4)) } catch { /* closed */ }
+    const k = new DataView(b).getUint32(0, true), c = streams.get(k)
+    if (c) { try { c.enqueue(new Uint8Array(b, 4)) } catch { /* closed */ } return }
+    // Before its head: kept, as much as a reply may be (a piece costs more than its bytes, so that many small ones are
+    // held to it too). For a request nobody made, or one that is over, it is nothing.
+    const w = waiting.get(k)
+    if (!w || w.head || b.byteLength === 4) return
+    w.size += b.byteLength + 128
+    if (w.size > FRAME_MOST) return drop(k, new TypeError('too much of the world came before the server said it was open'))
+    w.early.push(new Uint8Array(b, 4))
   })
   for (const c of Object.values(ch)) c.addEventListener('close', () => end('The server is gone: the line to it closed.', true))
   pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end('The server is gone: the line to it broke.', true) })

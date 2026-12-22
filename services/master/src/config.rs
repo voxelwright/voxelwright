@@ -77,6 +77,10 @@ pub struct Config {
     /// Joins waiting on one host at once.
     #[arg(long, default_value_t = 8)]
     pub max_pending_joins: usize,
+    /// Offers a second one host is passed, whoever they come from (up to max-pending-joins at once
+    /// after a quiet spell): each costs its server a handshake, and many addresses can send them.
+    #[arg(long, default_value_t = 4.0)]
+    pub offers_per_second: f64,
     /// Open TCP connections in all.
     #[arg(long, default_value_t = 4096)]
     pub max_connections: usize,

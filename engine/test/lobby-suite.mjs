@@ -6,6 +6,7 @@
 //
 // What runs, in order (the quick ones that need no page first):
 //   arrival            where someone who joins is set down, and a host's place read as a stranger's (no page)
+//   stream-opening     a world's stream opens whole whatever order its channels speak in, or says why not (no page)
 //   door-silent        joins that say nothing cannot shut a door (no page)
 //   phrase             a server's phrase, its pings, and the password it asks for once (no page)
 //   server-screens     the list, a friend's link, a password, the invite and coming back, in a browser with no GPU, and
@@ -21,6 +22,7 @@ import { arg, has, here } from './kit.mjs'
 const BASE = Number(arg('ports', '6500')), dist = arg('dist', 'dist-sf-lobby')
 const ALL = [
   ['arrival', 'test/arrival.mjs', []],
+  ['stream-opening', 'test/stream-opening.mjs', []],
   ['door-silent', 'test/door-silent.mjs', ['--ports', String(BASE)]],
   ['phrase', 'test/phrase.mjs', ['--ports', String(BASE + 50)]],
   ['server-screens', 'test/server-screens.mjs', ['--ports', String(BASE + 60), '--release', dist]],

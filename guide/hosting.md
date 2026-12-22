@@ -17,7 +17,7 @@ Each program is one archive. Unpack it and run it. Nothing needs installing: the
 
 `<version>` is the commit the archive was built from, and `<platform>` is `darwin-arm64` or `linux-x64`. No other platforms are built yet: not Windows, Linux on ARM, Intel Macs or Linux with musl (Alpine).
 
-The Linux server's WebRTC library (node-datachannel 0.33.6's prebuilt build) carries OpenSSL 1.1.1w inside it, a line that no longer gets public security fixes. The macOS build carries OpenSSL 3.6.3.
+The server's WebRTC library (node-datachannel 0.33.7's prebuilt build) carries OpenSSL 3.5.9 inside it on both platforms, a line that gets security fixes until April 2030. `engine/test/server-security.mjs` and the packaging both refuse a build with any other line.
 
 ## Get the archives
 

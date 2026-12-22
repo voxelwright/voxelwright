@@ -1,14 +1,15 @@
 // What a page times to show how far a server is (#2386): a STUN Binding responder (RFC 8489) on a UDP port of the
 // dedicated server's own. A browser can send no UDP of its own making, but it asks any STUN server it is given for its
 // address, and the time that takes is one round trip to this machine on the path the game will use
-// (page/latency.ts). It answers Binding requests only, 32 bytes to an IPv4 address and 44 to an IPv6 one, keeps
-// nothing, and answers no more than its budget, so it is of no use for sending traffic at someone else.
+// (page/latency.ts). It answers Binding requests only and keeps nothing. An answer (32 bytes to an IPv4 address, 44 to
+// an IPv6 one) is a little larger than the 20-byte question, whose sender's address may be made up: the budget is what
+// keeps it of no use for sending traffic at someone else (under 9 kB/s in all).
 import { createSocket } from 'node:dgram'
 import { isIPv4, isIPv6 } from 'node:net'
 
 const COOKIE = 0x2112a442
 /** Answers in one second, to one address and in all. A page sends one to three for each look at the list. */
-const EACH = 20, ALL = 1000
+const EACH = 20, ALL = 200
 
 /** Eight groups of an IPv6 address as its 16 bytes. */
 function bytes6(address) {

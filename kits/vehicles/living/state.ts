@@ -435,6 +435,8 @@ export interface LivingShared {
   view: (on: boolean, next?: DriveCamMode, silent?: boolean) => void
   nextView: () => void
   tell: (thing: Thing, go: number, turn: number, rise: number, once?: "roll" | "jump", boost?: boolean, wetness?: number, handbrake?: boolean, surface?: number) => void
+  /** What the driver asks this frame of a car in a world on a server: told when its pace says so (drive-pace.ts). */
+  tellPaced: (thing: Thing, go: number, turn: number, rise: number, once?: "roll" | "jump", boost?: boolean) => void
   tellWrecked: (thing: Thing) => void
   rows: (m: Making) => number[]
   offAt: (thing: Thing, at: { at: readonly number[]; front: readonly number[] }) => [number, number, number]

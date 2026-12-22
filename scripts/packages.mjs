@@ -31,7 +31,7 @@ const BSDTAR = process.platform === 'darwin' ? 'tar' : 'bsdtar'
 const NODE = { version: '24.22.3', 'darwin-arm64': '1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5', 'linux-x64': '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb' }
 const PLATFORMS = {
   'darwin-arm64': { rust: 'aarch64-apple-darwin', npm: ['--os=darwin', '--cpu=arm64'], datachannel: 'darwin-arm64' },
-  'linux-x64': { rust: 'x86_64-unknown-linux-musl', linker: 'rust-lld', npm: ['--os=linux', '--cpu=x64'], datachannel: 'linux-x64-gnu' },
+  'linux-x64': { rust: 'x86_64-unknown-linux-musl', linker: 'rust-lld', npm: ['--os=linux', '--cpu=x64', '--libc=glibc'], datachannel: 'linux-x64-gnu' },
 }
 /**
  * What node-datachannel's prebuilt library has inside it (its CMakeLists.txt fetches libdatachannel at this tag, whose
@@ -46,8 +46,8 @@ const NATIVE = [
   { name: 'plog (libdatachannel 0.24.6 submodule 94899e0b)', licence: 'MIT', source: 'https://github.com/SergiusTheBest/plog/tree/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef', text: 'https://raw.githubusercontent.com/SergiusTheBest/plog/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef/LICENSE', sha256: 'e4d01796524cbc13b1571a1f0914823c6a23b316ba039e7014f47a4eef7fd4c3' },
 ]
 
-/** The licence text of each OpenSSL a prebuilt library has been seen to carry, by SHA-256. */
-const OPENSSL_TEXTS = { '3.6.3': '7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a', '1.1.1w': 'c32913b33252e71190af2066f08115c69bc9fddadf3bf29296e20c835389841c' }
+/** The licence text of each OpenSSL a server may be packaged with, by SHA-256: only lines that still get public security fixes (3.5 does until April 2030). */
+const OPENSSL_TEXTS = { '3.5.9': '7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a' }
 
 // ── What the dedicated server runs ──────────────────────────────────────
 /** Files the server reads that no import names, each with why (paths in engine/). */
@@ -201,22 +201,18 @@ async function server(platform, version, epoch, files) {
   rmSync(stage, { recursive: true, force: true }); mkdirSync(engine, { recursive: true })
   for (const f of files) { mkdirSync(dirname(join(engine, f)), { recursive: true }); copyFileSync(join(ENGINE, f), join(engine, f)) }
   // The production dependencies for that platform, from the lockfile: npm picks node-datachannel's prebuilt library by
-  // the --os and --cpu given, so the Linux one comes from npm's registry with the lockfile's hash on this Mac. Its
-  // glibc and musl builds say no libc in their package.json, so npm puts both in: the one node-datachannel loads on a
-  // glibc system (its lib/node-datachannel.mjs, through detect-libc) is kept and any other taken out.
+  // the --os, --cpu and --libc given, so the Linux one comes from npm's registry with the lockfile's hash on a Mac too.
+  // Any other it puts in is taken out.
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...npm], { cwd: engine, stdio: ['ignore', 'inherit', 'inherit'] })
   rmSync(join(engine, 'node_modules', '.package-lock.json'), { force: true })
   const natives = join(engine, 'node_modules', '@node-datachannel')
   if (!existsSync(join(natives, datachannel))) throw new Error(`npm put no ${datachannel} in`)
   for (const other of readdirSync(natives)) if (other !== datachannel) rmSync(join(natives, other), { recursive: true })
   const library = readFileSync(join(engine, 'node_modules', '@node-datachannel', datachannel, 'node_datachannel.node'))
-  // Which OpenSSL is linked in differs by platform (3.x on macOS, 1.1.1 on Linux for node-datachannel 0.33.6), and so does its licence.
+  // OpenSSL faces whoever sends this machine a packet: a build with a version not looked at is not packaged.
   const openssl = /OpenSSL (\d+\.\d+\.\d+[a-z]?) /.exec(library.toString('latin1'))?.[1]
-  if (!/^(3\.\d+\.\d+|1\.1\.1[a-z])$/.test(openssl ?? '')) throw new Error(`no OpenSSL this script knows the licence of in ${datachannel}'s library (${openssl ?? 'none found'})`)
-  const ssl = openssl.startsWith('3.')
-    ? { licence: 'Apache-2.0', tag: `openssl-${openssl}`, file: 'LICENSE.txt' }
-    : { licence: 'OpenSSL License and SSLeay License', tag: `OpenSSL_${openssl.replaceAll('.', '_')}`, file: 'LICENSE' }
-  if (!OPENSSL_TEXTS[openssl]) throw new Error(`OpenSSL ${openssl} is in ${datachannel}'s library: pin its licence text's SHA-256 in OPENSSL_TEXTS`)
+  if (!OPENSSL_TEXTS[openssl]) throw new Error(`OpenSSL ${openssl ?? '(none found)'} is in ${datachannel}'s library: if its line still gets security fixes, pin its licence text's SHA-256 in OPENSSL_TEXTS`)
+  const ssl = { licence: 'Apache-2.0', tag: `openssl-${openssl}`, file: 'LICENSE.txt' }
   // Node, as nodejs.org builds it: the program and its licence (which lists what Node bundles).
   const nodeName = `node-v${NODE.version}-${platform}`, tarball = await fetched(`https://nodejs.org/dist/v${NODE.version}/${nodeName}.tar.xz`, NODE[platform])
   const unpack = join(OUT, '.stage', nodeName)
@@ -252,7 +248,7 @@ async function server(platform, version, epoch, files) {
     '| Package | Version | Licence |', '| --- | --- | --- |', ...packages.map((p) => `| ${p.name} | ${p.version} | ${p.license} |`), '',
     `@node-datachannel/${datachannel}'s node_datachannel.node is built by node-datachannel's maintainers from these, linked in; their licence texts are in licenses/. node-datachannel and libdatachannel are MPL-2.0: their source, at the versions built, is at the addresses below.`, '',
     '| Library | Licence | Source |', '| --- | --- | --- |', ...native.map((n) => `| ${n.name} | ${n.licence} | ${n.source} |`),
-    '| node-datachannel 0.33.6 | MPL-2.0 | https://github.com/murat-dogan/node-datachannel/tree/v0.33.6 |', '',
+    '| node-datachannel 0.33.7 | MPL-2.0 | https://github.com/murat-dogan/node-datachannel/tree/v0.33.7 |', '',
   ].join('\n'))
   const made = archive(stage, name, epoch, ['bin/voxelwright-server', 'node/bin/node'])
   if (platform === `${process.platform}-${process.arch}`) await starts(stage)

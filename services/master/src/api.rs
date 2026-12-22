@@ -278,7 +278,7 @@ pub async fn join(
         let mut g = st.lock();
         let id = g.find(&key).ok_or_else(ApiError::gone)?.to_string();
         let l = g.lobbies.get_mut(&id).ok_or_else(ApiError::gone)?;
-        if l.pending.len() >= st.cfg.max_pending_joins {
+        if l.pending.len() >= st.cfg.max_pending_joins || !l.take_offer(&st.cfg, Instant::now()) {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the host is busy; try again",
