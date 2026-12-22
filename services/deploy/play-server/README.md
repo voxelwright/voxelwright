@@ -26,6 +26,7 @@ The page and the world must stand on the same city release, so they always ship 
 ```sh
 node engine/sf/build.mjs --out dist-sf-play
 node scripts/packages.mjs --platforms linux-x64
+npm --prefix services/site run build
 node services/deploy/assemble.mjs --dev --world-only --realm engine/dist-sf-play
 node services/deploy/play-server/bundle.mjs
 rsync -a --delete dist-play/ <user>@<vps>:voxelwright-play/
