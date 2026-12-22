@@ -1,6 +1,6 @@
 import { DEPTH } from '../../probe/gpu.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from '../march.ts'
-import { createRenderPipelineAsync } from '../pipeline-registry.ts'
+import { createRenderPipelineAsync, takesUpgrades } from '../pipeline-registry.ts'
 import type { createHuskGpu } from '../husk-view.ts'
 import { SCULPTED_VERTEX_STRIDE } from '../sculpted-car-decode.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../sculpted-car-shader.ts'
@@ -63,6 +63,8 @@ export function createCarPipelines(
   let warmedFormat: GPUTextureFormat | null = null
   let colorModuleCache: GPUShaderModule | null = null
   let warmInFlight: Promise<void> | null = null
+  /** Damaged and cross-fading cars left to compile behind play, for the format they are made for. */
+  let restFor: GPUTextureFormat | null = null
 
   async function compileShaderModule(code: string, label: string): Promise<GPUShaderModule> {
     const module = device.createShaderModule({ label, code })
@@ -77,24 +79,16 @@ export function createCarPipelines(
   async function warm(format: GPUTextureFormat, warmShadows = true, warmDither = false): Promise<void> {
     if (state.unloaded) return
     const wantDither = warmDither || hasVlodModels
-    const baseReady =
-      warmedFormat === format &&
-      Boolean(
-        pipes.solid0 &&
-          pipes.solid1 &&
-          pipes.glass0 &&
-          pipes.glass1 &&
-          pipes.aux &&
-          pipes.solidDamaged0 &&
-          pipes.solidDamaged1 &&
-          pipes.glassDamaged0 &&
-          pipes.glassDamaged1 &&
-          pipes.auxDamaged,
-      )
+    const intactReady = warmedFormat === format && Boolean(pipes.solid0 && pipes.solid1 && pipes.glass0 && pipes.glass1 && pipes.aux)
+    const damagedReady =
+      restFor === format ||
+      (warmedFormat === format &&
+        Boolean(pipes.solidDamaged0 && pipes.solidDamaged1 && pipes.glassDamaged0 && pipes.glassDamaged1 && pipes.auxDamaged))
     const shadowReady = !warmShadows || Boolean(pipes.shadow && pipes.shadowDamaged)
     const ditherReady =
       !wantDither ||
-      Boolean(
+      restFor === format ||
+      (warmedFormat === format && Boolean(
         pipes.solidDither0 &&
           pipes.solidDither1 &&
           pipes.glassDither0 &&
@@ -105,14 +99,15 @@ export function createCarPipelines(
           pipes.glassDamagedDither0 &&
           pipes.glassDamagedDither1 &&
           pipes.auxDamagedDither,
-      )
-    if (baseReady && shadowReady && ditherReady) return
+      ))
+    if (intactReady && damagedReady && shadowReady && ditherReady) return
     if (warmInFlight) {
       await warmInFlight
       return warm(format, warmShadows, wantDither)
     }
 
     warmInFlight = (async () => {
+      const later = takesUpgrades(device)
       const needColor = !colorModuleCache || warmedFormat !== format
       const needShadow = warmShadows && (!pipes.shadow || !pipes.shadowDamaged)
       const [colorModule, shadowModule]: [GPUShaderModule, GPUShaderModule | null] = await Promise.all([
@@ -122,10 +117,14 @@ export function createCarPipelines(
       if (state.unloaded) return
       colorModuleCache = colorModule
 
-      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor) =>
-        createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: 'first5m' }).then((p) => {
-          if (!state.unloaded) pipes[key] = p
+      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor, upgrade = false) => {
+        // One made for another colour format cannot be drawn: the stand-in serves until its successor comes, and one
+        // that comes after the format has changed again is dropped.
+        if (upgrade) delete pipes[key]
+        return createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: upgrade ? 'upgrade' : 'first5m' }).then((p) => {
+          if (!state.unloaded && (!upgrade || restFor === format)) pipes[key] = p
         })
+      }
 
       const makeColor = (glass: boolean, vel: boolean, dither: boolean, damaged: boolean, aux = false) => {
         const blend: GPUBlendState = {
@@ -163,34 +162,32 @@ export function createCarPipelines(
             depthWriteEnabled: !glass && !aux,
             depthCompare: aux ? 'greater-equal' : 'greater',
           },
-        })
+        }, later && (damaged || dither))
       }
+      // Both velocity modes of a set of entry points: solid, glass, and the auxiliary pass.
+      const makeSet = (dither: boolean, damaged: boolean) => [
+        makeColor(false, false, dither, damaged),
+        makeColor(false, true, dither, damaged),
+        makeColor(true, false, dither, damaged),
+        makeColor(true, true, dither, damaged),
+        makeColor(false, false, dither, damaged, true),
+      ]
 
       const tasks: Promise<unknown>[] = []
-      if (!baseReady) {
-        // Settled opaque/glass Early-Z intact AND damaged pipelines (guaranteed zero discard, prewarmed together).
-        for (const damaged of [false, true]) {
-          tasks.push(
-            makeColor(false, false, false, damaged),
-            makeColor(false, true, false, damaged),
-            makeColor(true, false, false, damaged),
-            makeColor(true, true, false, damaged),
-            makeColor(false, false, false, damaged, true),
-          )
-        }
-      }
-      if (wantDither && (!ditherReady || warmedFormat !== format)) {
-        // Optional LOD cross-fade intact AND damaged pipelines (dedicated *_dither entry points).
-        for (const damaged of [false, true]) {
-          tasks.push(
-            makeColor(false, false, true, damaged),
-            makeColor(false, true, true, damaged),
-            makeColor(true, false, true, damaged),
-            makeColor(true, true, true, damaged),
-            makeColor(false, false, true, damaged, true),
-          )
-        }
-      }
+      const rest: Promise<unknown>[] = []
+      if (!intactReady) tasks.push(...makeSet(false, false))
+      if (!damagedReady) rest.push(...makeSet(false, true))
+      // Optional LOD cross-fade, intact and damaged (dedicated *_dither entry points).
+      if (wantDither && !ditherReady) rest.push(...makeSet(true, false), ...makeSet(true, true))
+      if (later && rest.length > 0) {
+        // The intact car stands in for them (draw.ts), so nobody waits. One that failed is asked for again by the next warm.
+        restFor = format
+        void Promise.allSettled(rest).then((done) => {
+          if (restFor === format) restFor = null
+          const failed = done.find((d) => d.status === 'rejected')
+          if (failed) console.warn('sculpted-car: damaged or cross-fading cars are drawn intact', failed.reason)
+        })
+      } else tasks.push(...rest)
       if (warmShadows && shadowModule) {
         tasks.push(
           gpu.warmShadowPipelineFor('solid').then((standard) => {

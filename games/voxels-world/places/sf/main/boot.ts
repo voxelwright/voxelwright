@@ -59,7 +59,7 @@ import {
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { cappedVerticalFovDeg, loadSavedFov } from '../../../../../engine/page/fov.ts'
-import { initPipelineRegistry, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
+import { compileSlotsFor, initPipelineRegistry, isWebKit, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
 import { checkpoint } from '../../../../../engine/page/driver.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
@@ -519,6 +519,8 @@ export interface BootWorldDeps {
   readonly podiumHost?: PodiumHost | undefined
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
+  /** Told as soon as the machine's budget is known, before the world is built. */
+  readonly onBudgetTier?: ((tier: BudgetTier) => void) | undefined
   readonly place?: PlaceManifest | null
 }
 
@@ -739,6 +741,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
           ? 'igpu'
           : bootAuto.budgetTier
   setBudgetTier(budgetTier)
+  deps.onBudgetTier?.(budgetTier)
   const autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
@@ -1191,6 +1194,7 @@ export interface BootEngineShellDeps {
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
   readonly onGpuReady?: (gpu: Gpu) => void
+  readonly onBudgetTier?: BootWorldDeps['onBudgetTier']
   readonly place?: PlaceManifest | null
 }
 
@@ -1211,9 +1215,20 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   gpu.onLost(() => { bootLost = true })
   const isBootLost = () => bootLost || deps.isLost()
   try {
+    const webkit = isWebKit()
+    const slots = compileSlotsFor({
+      phone: deps.phone,
+      webkit,
+      cores: navigator.hardwareConcurrency,
+      memoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+    })
     initPipelineRegistry(gpu.device, {
       onBootCompile: loading.compiling,
       mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
+      maxConcurrentCompiles: slots.total,
+      maxHeavyCompiles: slots.heavy,
+      // WebKit compiles at the first draw and freezes for it, so there every variant stays behind the loader.
+      upgrades: !webkit && !deps.stageWorkbench && !deps.podiumActive && deps.query.get('shader_upgrades') !== '0',
     })
     if (isBootLost()) throw new Error('WebGPU device lost during startup')
     loading.step('gpu', 'Checking graphics settings')
@@ -1229,6 +1244,7 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
       podiumHost: deps.podiumHost,
       report: deps.report,
       isLost: isBootLost,
+      onBudgetTier: deps.onBudgetTier,
       place: deps.place,
     })
     if (isBootLost()) {

@@ -2,7 +2,7 @@
 // from today's settings, or claim that it was the variant the frame asked for.
 import type { MarchState } from './state.ts'
 import { lightsNow } from './globals.ts'
-import { type CompiledShade, type ShadeVariant, requireShade, shadeKeyOf, visKeyOf, warmVariant, warmVis } from './pipelines.ts'
+import { type CompiledShade, type ShadeVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmVariant, warmVis } from './pipelines.ts'
 
 function sameSurface(a: ShadeVariant, b: ShadeVariant) {
   return a.useFastShade === b.useFastShade && a.useAutotile === b.useAutotile
@@ -18,6 +18,8 @@ function cachedFallback(st: MarchState, request: ShadeVariant, glass: boolean) {
     let match = request.foggy ? cached(clear) : undefined
     if (!match && clear.occ) match = cached({ ...clear, occ: false })
     if (!match && (clear.useGi || clear.useRestir)) match = cached({ ...clear, useGi: false, useRestir: false })
+    // The one night variant the loader waits for (`shadeCanWait`).
+    if (!match && clear.occ) match = cached({ ...clear, occ: false, useGi: false, useRestir: false })
     if (!match && daytimeLight) match = cached({ ...clear, night: false, occ: false, useCluster: false, useClusterGobo: false, useRestir: false })
     if (match) return match
   }
@@ -85,7 +87,8 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
       const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
         && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
       if (!intermediate && !waitingForSplit) {
-        warmVariant(st, request)
+        // A hidden frame behind the loader asks too. What it draws meanwhile must be lit by the same sky to stand in.
+        warmVariant(st, request, shadeCanWait(st, request) && selected.foggy === request.foggy && (selected.night === request.night || st.day > 0.5))
         if (request.mirrors && request.foggy) warmVariant(st, { ...request, foggy: false })
       }
     }
