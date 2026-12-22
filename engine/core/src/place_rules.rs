@@ -13,6 +13,18 @@ pub const WRL1_VERSION: u32 = 1;
 const MAX_ROOF_PAIRS: usize = 64;
 const MAX_WALL_OVERRIDES: usize = 4096;
 
+/// A surveyed building the release bakes with shop fronts that no evidence supports (#2319).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoShop {
+    /// The outline's exact west and north bounds, which order the list, then its size.
+    pub low: [i32; 2],
+    pub size: [u16; 2],
+    /// What stands at street level instead, in the bake's codes: 0 plain, 2 garage, 3 loading, 4 lobby.
+    pub ground_floor: u8,
+    /// A home whose main front takes a garage beside its door where the wall is long enough.
+    pub garage: bool,
+}
+
 /// A single coordinate-scoped wall colour override loaded from a Place's streamed `WRL1` rules pack
 /// (zero place-specific coordinates compiled into `core.wasm`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +85,8 @@ pub struct PlaceRules {
     /// Exact [west, north, east, south] footprint bounds reviewed against the
     /// whole survey for this release, including any parts in other tiles.
     pub cleared_lots: Vec<[i32; 4]>,
+    /// Sorted by `low`, then `size`.
+    pub no_shops: Vec<NoShop>,
 }
 
 impl Default for PlaceRules {
@@ -129,6 +143,7 @@ impl Default for PlaceRules {
             guess_tone_mask,
             wall_overrides: Vec::new(),
             cleared_lots: Vec::new(),
+            no_shops: Vec::new(),
         }
     }
 }
@@ -193,6 +208,12 @@ impl PlaceRules {
         None
     }
 
+    /// The entry for an outline with these exact bounds.
+    pub fn no_shop(&self, low: [i32; 2], high: [i32; 2]) -> Option<&NoShop> {
+        let size = [u16::try_from(high[0] - low[0]).ok()?, u16::try_from(high[1] - low[1]).ok()?];
+        self.no_shops.binary_search_by_key(&(low, size), |n| (n.low, n.size)).ok().map(|i| &self.no_shops[i])
+    }
+
     /// Shifts all loaded wall override coordinates by `-origin` when converting to a Place-local `(0,0,0)` frame.
     pub fn apply_origin(&mut self, origin_x: i32, origin_y: i32, origin_z: i32) {
         if origin_x == 0 && origin_y == 0 && origin_z == 0 {
@@ -203,6 +224,9 @@ impl PlaceRules {
                 pair[0] = pair[0].saturating_sub(origin_x);
                 pair[1] = pair[1].saturating_sub(origin_z);
             }
+        }
+        for n in &mut self.no_shops {
+            n.low = [n.low[0].saturating_sub(origin_x), n.low[1].saturating_sub(origin_z)];
         }
         for ov in &mut self.wall_overrides {
             ov.min_x = ov.min_x.saturating_sub(origin_x);
@@ -225,7 +249,8 @@ impl PlaceRules {
         let roof_n = self.roof_pairs.len().min(MAX_ROOF_PAIRS);
         let ov_n = self.wall_overrides.len().min(MAX_WALL_OVERRIDES);
         let lot_n = self.cleared_lots.len().min(u8::MAX as usize);
-        let mut out = Vec::with_capacity(64 + roof_n * 2 + ov_n * 44 + lot_n * 16);
+        let shop_n = self.no_shops.len().min(u16::MAX as usize);
+        let mut out = Vec::with_capacity(64 + roof_n * 2 + ov_n * 44 + (lot_n + shop_n) * 16);
         // Header (32 bytes = 8 u32)
         for w in [
             MAGIC_WRL1,
@@ -237,7 +262,7 @@ impl PlaceRules {
                 | (u32::from(self.split_hue) << 16)
                 | (u32::from(self.split_tone) << 24),
             u32::from(self.split_target) | ((roof_n as u32) << 8) | ((lot_n as u32) << 24),
-            ov_n as u32,
+            ov_n as u32 | (shop_n as u32) << 16,
         ] {
             out.extend_from_slice(&w.to_le_bytes());
         }
@@ -273,6 +298,13 @@ impl PlaceRules {
         for &v in self.cleared_lots[..lot_n].as_flattened() {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        for n in &self.no_shops[..shop_n] {
+            let size = u32::from(n.size[0]) | u32::from(n.size[1]) << 16;
+            let floor = u32::from(n.ground_floor) | u32::from(n.garage) << 4;
+            for w in [n.low[0] as u32, n.low[1] as u32, size, floor] {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -302,7 +334,10 @@ impl PlaceRules {
         let roof_n = ((packed_meta >> 8) & 0xFFFF) as usize;
         // Previously reserved high byte is zero on older packs.
         let lot_n = (packed_meta >> 24) as usize;
-        let ov_n = rd_u32(28)? as usize;
+        let packed_counts = rd_u32(28)?;
+        let ov_n = (packed_counts & 0xFFFF) as usize;
+        // Zero on packs from before #2319. Older cores refuse a pack that sets it.
+        let shop_n = (packed_counts >> 16) as usize;
 
         if roof_n > MAX_ROOF_PAIRS || ov_n > MAX_WALL_OVERRIDES {
             return None;
@@ -326,7 +361,7 @@ impl PlaceRules {
             cursor += 1;
         }
         let expected_end = cursor.checked_add(ov_n.checked_mul(44)?)?;
-        if bytes.len() != expected_end + lot_n * 16 {
+        if bytes.len() != expected_end + (lot_n + shop_n) * 16 {
             return None;
         }
         let mut wall_overrides = Vec::with_capacity(ov_n);
@@ -363,8 +398,25 @@ impl PlaceRules {
             cleared_lots.push(bounds);
             cursor += 16;
         }
+        let mut no_shops: Vec<NoShop> = Vec::with_capacity(shop_n);
+        for _ in 0..shop_n {
+            let (size, floor) = (rd_u32(cursor + 8)?, rd_u32(cursor + 12)?);
+            let n = NoShop {
+                low: [rd_i32(cursor)?, rd_i32(cursor + 4)?],
+                size: [size as u16, (size >> 16) as u16],
+                ground_floor: (floor & 7) as u8,
+                garage: floor & 16 != 0,
+            };
+            // The lookup needs the order, and a shop here would undo the list.
+            if floor & !23 != 0 || !matches!(n.ground_floor, 0 | 2..=4) || no_shops.last().is_some_and(|p| (p.low, p.size) >= (n.low, n.size)) {
+                return None;
+            }
+            no_shops.push(n);
+            cursor += 16;
+        }
         Some(Self {
             cleared_lots,
+            no_shops,
             roof_pairs,
             loud_hue_mask,
             off_plate_mask,
@@ -441,5 +493,25 @@ mod tests {
 
         // Corrupt packet rejected
         assert!(PlaceRules::decode_wrl1(&wire[..wire.len() - 4]).is_none());
+    }
+
+    #[test]
+    fn the_no_shop_list_is_looked_up_by_exact_outline_and_must_be_in_order() {
+        let entry = |x, w, ground_floor| NoShop { low: [x, 40], size: [w, 90], ground_floor, garage: w == 70 };
+        let pack = |no_shops| PlaceRules { no_shops, ..PlaceRules::default() }.encode_wrl1();
+        let list = vec![entry(-8, 60, 0), entry(500, 60, 4), entry(500, 70, 0)];
+        let mut rules = PlaceRules::decode_wrl1(&pack(list.clone())).expect("decodes");
+        assert_eq!(rules.no_shops, list);
+        assert_eq!(rules.no_shop([500, 40], [570, 130]), Some(&list[2]));
+        assert_eq!(rules.no_shop([500, 40], [571, 130]), None);
+        assert_eq!(rules.no_shop([500, 40], [500 + 65536 + 70, 130]), None, "a size past 16 bits");
+        rules.apply_origin(100, 5, 10);
+        assert_eq!(rules.no_shop([400, 30], [460, 120]).map(|n| n.ground_floor), Some(4));
+
+        assert!(PlaceRules::decode_wrl1(&pack(vec![list[1], list[0]])).is_none(), "out of order");
+        assert!(PlaceRules::decode_wrl1(&pack(vec![list[0], list[0]])).is_none(), "twice");
+        assert!(PlaceRules::decode_wrl1(&pack(vec![entry(0, 60, 1)])).is_none(), "a shop");
+        let wire = pack(list);
+        assert!(PlaceRules::decode_wrl1(&wire[..wire.len() - 16]).is_none(), "cut short");
     }
 }

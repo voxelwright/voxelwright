@@ -60,7 +60,7 @@ for (const key of ['212_277', '213_277']) {
   const changed = { ...listed, [key]: { sha256: '0'.repeat(64) } }
   assert.deepEqual(placeRulesBin(changed), placeRulesBin({ '213_278': listed['213_278'] }))
 }
-assert.deepEqual(placeRulesBin({ '213_278': {} }), placeRulesBin(), 'missing survey for the small outlines')
+assert.deepEqual(placeRulesBin({ '213_278': {} }), placeRulesBin({}), 'missing survey for the small outlines')
 const ROAD = 0, PAVEMENT = 1, GRASS = 2, YARD = 6
 const errors = []
 let probes = 0
