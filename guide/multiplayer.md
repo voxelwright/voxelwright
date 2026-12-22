@@ -69,7 +69,7 @@ sequenceDiagram
   P-->>D: ICE and DTLS, then the three channels open
   P->>D: ctl: hello {proto, pin, name, key, sig, password?}
   Note over D: checks proto, pin, signature, bans, room, password
-  D-->>P: ctl: welcome {you, name, spot, server}
+  D-->>P: ctl: welcome {you, name, spot, got, server}
   P->>D: up: GET /world/stream
   D->>S: GET /world/stream
   S-->>D: frames
@@ -143,7 +143,7 @@ Each connection has its own pools, under the ones the world server keeps for eve
 | Bytes sent a minute (`--up-mb`) | 24 MB |
 | Columns of `/world/tops` a second (`--columns`) | 65,536 |
 | Replies asked for and not read (`--backlog-mb`) | 32 MB, then the connection is closed |
-| A second, by route | 15 asks, 15 `here`, 10 `act` and `pick`, 3 `say`, 12 `drive`, 20 questions, 20 `ctl` messages |
+| A second, by route | 15 asks, 15 `here`, 10 `act` and `pick`, 3 `say`, 12 `drive`, 20 questions, 20 `ctl` messages (`{got}` apart: 200 in 10 seconds) |
 | Streams | 1 at a time, 2 opens in 10 s |
 | Fine looks sent | 4 a minute, 16 MB each |
 | Request bodies | 8 MB |
@@ -151,11 +151,13 @@ Each connection has its own pools, under the ones the world server keeps for eve
 
 A page keeps itself under the `drive` limit. While a stick or trigger is moving, it sends the newest position about nine times a second and never queues the ones between. Letting go, or a jump of half an axis or more, goes out in the same frame. If the server refuses a release or doesn't answer, the page sends it again until it is taken or the driver wants something else. A roll or a jump the door refuses as too fast is asked for again; one that gets no answer is not, since it may have happened. Leaving the car drops whatever was waiting. The timing is in `kits/vehicles/living/drive-pace.ts`, and `node kits/test/drive-pace.mjs` checks it against the door's own numbers. A car in a world of the page's own is still told on every frame.
 
-**A page on a poor line is sent the newest places, and everything else.** Where bodies and people are is not queued with the rest. The newest place of each waits outside the queue until the line owes little (what it can send in 150 ms, and never less than 8 KB), and takes the place of the one that waited. What is said once is always sent, in order: what was built and broken, chat, blows, and the strikes that ride in the same frame as places. A body that comes to rest is told of once, so its last place is kept until it is sent, and one that is taken out leaves none behind. The code is `engine/serve/newest.mjs`, used by the door and by the world's own stream, and `node engine/test/all.mjs --only newest-pose` checks it.
+**A page on a poor line is sent the newest places, and everything else.** Where bodies and people are is not queued with the rest. The newest place of each waits outside the queue while the line is behind, and takes the place of the one that waited. What is said once is always sent, in order: what was built and broken, chat, blows, and the strikes that ride in the same frame as places. A body that comes to rest is told of once, so its last place is kept until it is sent, and one that is taken out leaves none behind. The code is `engine/serve/newest.mjs`, used by the door and by the world's own stream, and `node engine/test/all.mjs --only newest-pose` checks it.
 
-A page gets places about 30 times a second through the door, and about 20 times when its round trip is over 100 ms (`PLACES_EVERY`, `PLACES_FAR`). The transport hides how much it still has to send until its own buffer, 256 KB (`UNSEEN`), is full. On a line of half a megabit that is about four seconds of places. So the door learns that a line is slow only the first time it falls that far behind. It then keeps to 85% of the speed it measured, for a minute at first and for longer each time it happens again, before it tries more.
+A page gets places about 30 times a second through the door (`PLACES_EVERY`). The door knows how far behind its line is because the page says so: at most every 100 ms, and only while more comes, it sends how many bytes of the stream have come (`{got}` on `ctl`). The door keeps when each stretch of bytes went. Places wait while the oldest byte the page has not got is 150 ms older than the quickest that any was confirmed (`Line` in `newest.mjs`). No speed is worked out, and once the page has caught up nothing of it is remembered. A page from before this, which says nothing, gets places when the transport says nothing waits. That comes late, because the transport hides the first 256 KB (`UNSEEN`).
 
-The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.mjs`). The world's server lets go of a reader once 8 MB have gathered for it beyond what it was sent on joining, and the door then tells that page it fell too far behind. Pages ping every 2 s (`engine/page/door.ts`).
+Each frame of places carries the time of the world's step it is of: the second word of its head is the server's clock in ms, its low 32 bits, and never 0. What was held and is sent together carries the time of the newest in it. Pages do not use it yet.
+
+The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.mjs`). The world's server lets go of a reader once 64 MB have gathered for it beyond what it was sent on joining (one ask may be 8 MB, and is told twice at once), and the door then tells that page it fell too far behind. Pages ping every 2 s (`engine/page/door.ts`).
 
 ### Making, and whose things are whose
 
@@ -181,7 +183,7 @@ Three reliable data channels, opened by the page:
 
 | Channel | Carries |
 | --- | --- |
-| `ctl` | JSON. The hello first, answered `{welcome}` or `{refuse: {why, proto?}}`. Then `{ping}` and `{pong, at}` (`at` is the server's time in ms), `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
+| `ctl` | JSON. The hello first, answered `{welcome}` or `{refuse: {why, proto?}}`. Then `{ping}` and `{pong, at}` (`at` is the server's time in ms), `{got: n}` (how many bytes have come on `down`, where the welcome asked with `got: true`), `{unstream: n}`, admin requests `{n, admin}` and `{n, lobby: {op}}` answered `{n, ok}` or `{n, why}`, `{n, may: 'make'}`, `{n, people: true}`, and from the door `{told: {text}}`, `{end: {n, why}}` and `{gone: {why}}`. At most 4 KB a message. |
 | `up` | Requests and their replies. A request is a JSON head `{n, m, p, k}` (number, method, path and query, parts) followed by `k` binary parts. A reply is `{n, s, t, k}` (status, type, parts) and its parts, or `{n, s: 200, stream: true}` for a stream. |
 | `down` | A stream's bytes. Each message is the request's `n` (4 bytes, little-endian) and a piece of the stream. |
 

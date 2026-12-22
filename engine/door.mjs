@@ -39,8 +39,9 @@ const scrypt = promisify(scryptCb)
 const HIGH = 1 << 20, LOW = 256 << 10
 /**
  * What SCTP takes from a channel before the channel says anything waits (libdatachannel's `bufferedAmount` is 0 until
- * it is full). It is the whole process's, so replies on `up` too go in pieces this small: with 64 KiB ones it carries a
- * quarter of what it does with these (measured on clean lines of 60 and 150 ms). 256 KiB is the least it takes.
+ * it is full, 1 MiB of its own choice). A page from before pages said what they have got is only known to be behind once
+ * it is, so it is kept small: 256 KiB is the least it takes. It is the whole process's, so what goes on `up` goes in
+ * pieces that are a small part of it too.
  */
 const UNSEEN = 256 << 10, PIECE = 16 << 10
 setSctpSettings({ sendBufferSize: UNSEEN })
