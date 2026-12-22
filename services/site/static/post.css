@@ -17,13 +17,6 @@
   .post-body h3 { font-size: 1.1875rem; }
   .post-steps { display: flex; justify-content: space-between; gap: 16px; margin-block-start: 40px; padding-block-start: 20px; border-block-start: 1px solid var(--vx-craft-line); }
   .post-steps > .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 118px; min-block-size: 50px; font-size: 0.875rem; }
-  /* a model's words read as not the author's: a callout, in the text face at a smaller size */
-  .post-body > .model-note { display: block; margin-block-start: calc(var(--vx) * 5); }
-  .model-note .vx-callout::before { background: var(--vx-craft-cool-ink); }
-  .model-note .vx-callout { font-size: 0.9375rem; }
-  .model-note .vx-callout > :not(.vx-callout-title, .vx-canvas) { margin: calc(var(--vx) * 2) 0 0; }
-  .model-note .vx-callout-title { font-weight: 400; color: var(--vx-ink-quiet); }
-  .model-note .vx-callout-title strong { color: var(--vx-ink); font-weight: 650; }
   /* an AI session in an article: set apart from the words as code and pictures are */
   .post-body > ai-session { margin-block-start: calc(var(--vx) * 10); }
   .post-body > ai-session + * { margin-block-start: calc(var(--vx) * 10); }

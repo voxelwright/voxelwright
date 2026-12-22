@@ -79,7 +79,7 @@ Posts may use four custom elements, each as its own block. The build fails if a 
 | --- | --- | --- |
 | `engine-scene` | `src`, and `alt` or `poster` | The poster or the alt text with a caption. The twin links the scene data. |
 | `model-compare` | `before`, `after`, and `alt` or `poster` | The same, linking both models. |
-| `model-note` | `model`, `maker`, a body | An aside marked "Not the author's words". The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `model-note` | `model`, `maker`, a body | A quote under the model's name, marked "Not the author's words", in the mark and colour of its maker (OpenAI, Google and Anthropic have their own; any other is grey). The drafts editor shows the same quote; its words are changed in the Markdown view. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
 | `ai-session` | `src`, a file name in the post folder | A session block (below). |
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.

@@ -21,7 +21,7 @@ export const PARTS = {
   page: [null, "page"], navbar: ["navbar", "navbar"], navs: ["navs", "navs"],
   // reading
   prose: ["prose", "prose"], codeBlock: [null, "code-block"], figure: [null, "figure"], table: ["table", "table"],
-  callout: ["callout", "callout"], badge: [null, "badge"],
+  badge: [null, "badge"],
   item: [null, "item"], listGroup: ["list-group", "list-group"],
 };
 // Sheets every page needs whatever its parts: the instrument's fittings and its lit look, and the
