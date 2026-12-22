@@ -386,6 +386,7 @@ fn main() {
             tread_grid: None,
             mask_grid: None,
             decks: vec![],
+            shapes: None,
         };
         verify(&LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap(), &r);
         assert!(!packs.iter().any(|p| p.id == pack.id));
@@ -428,6 +429,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: vec![],
+            shapes: None,
         };
         (r, pack)
     }

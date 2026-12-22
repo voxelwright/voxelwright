@@ -33,7 +33,7 @@ import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, SHADE_EXTRA_BYTES, bounded, materials, type Marcher, type View } from './march.ts'
 import { farHandoverHalfBand } from './march/wgsl-lib.ts'
 import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
-import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, lookaheadOf } from './bay.ts'
+import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, bayFile, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
@@ -45,6 +45,7 @@ import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
+import { ownFar, withoutOwn } from './far-own.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
@@ -1193,7 +1194,7 @@ export function planFarFetches<T extends { band: number; seen: number; bytes: nu
 }
 
 interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; reach?: number; fov?: number; size?: [number, number]; yaw?: number; pitch?: number; heights?: number[] }
-interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
+export interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
 
 // ── The draw loop's list (#974) ──
@@ -1816,6 +1817,13 @@ export async function far(
     const recs = [...listed, cut ? { ...cut, path: new URL(cut.path, new URL(landing!.base, location.href)).href } : null]
     return { key, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: owned.has(key), lastD: 0, lastSeen: 0, anyHeld: false }
   })
+  // A landmark whose faces ship with the page (far-own.ts): one more tile each, drawn over the cells, and the release's
+  // own faces of it left out below (its landing cut is a picture made whole, and keeps them).
+  const ours = ownFar(LOCAL?.bay?.far), ourIds = new Set(ours.map((r) => r.id))
+  for (const r of ours) {
+    const [x, z] = r.tile, recs = Array.from({ length: C + 1 }, (_, k): Rec | null => (k ? null : { path: new URL(bayFile(r.file), location.href).href, bytes: r.bytes, sha256: r.sha256 }))
+    tiles.push({ key: `own-${r.id}`, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: false, lastD: 0, lastSeen: 0, anyHeld: false })
+  }
   const keys = tiles.map((t) => [t.x, t.z])
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
   const anchor = [corner[0] * size, 0, corner[1] * size]
@@ -1836,7 +1844,7 @@ export async function far(
     : null
   const releaseBaseUrl = new URL(base, location.href)
   const packUrlOf = (t: Tile, band: number, rec: Rec): { packUrl: string; relPath: string } | null => {
-    if (!PACKS_ENABLED) return null
+    if (!PACKS_ENABLED || t.key.startsWith('own-')) return null
     const relPath = band === C ? landing?.tiles[t.key]?.path : rec.path
     if (!relPath) return null
     let packUrl: string | null = null
@@ -1949,7 +1957,7 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          const sections = head.sections.map((s) => {
+          const sections = (band < C && !t.key.startsWith('own-') ? withoutOwn(head.sections, faces, ourIds) : head.sections).map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0

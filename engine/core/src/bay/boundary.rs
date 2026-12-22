@@ -503,6 +503,33 @@ pub fn make_base(s: &mut Scratch) {
     make_clipped(s, None);
 }
 
+/// One cell of a column told in quarter cells (`landmarks::quarters`), `was` its own kind: `whole` where they are all
+/// alike and not that, else `row` for each row of them, from and to along x, that is not what the cell already is.
+fn quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, mut row: impl FnMut([i32; 2], i32, i32, Kind), whole: impl FnOnce(Kind)) {
+    let kind = |x: usize, y: usize, z: usize| quarters[z * 4 + x][cy * 4 + y];
+    let first = kind(0, 0, 0);
+    if quarters.iter().all(|column| column[cy * 4..cy * 4 + 4].iter().all(|&k| k == first)) {
+        if first != was {
+            whole(first);
+        }
+        return;
+    }
+    for y in 0..4 {
+        for z in 0..4 {
+            let mut x = 0;
+            while x < 4 {
+                let (from, made) = (x, kind(x, y, z));
+                while x < 4 && kind(x, y, z) == made {
+                    x += 1;
+                }
+                if made != was {
+                    row([from as i32, x as i32], y as i32, z as i32, made);
+                }
+            }
+        }
+    }
+}
+
 /// The non-glass part of a cold blast only needs this sphere. A clipped
 /// sector is temporary and must never enter the whole-sector cache.
 pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
@@ -511,6 +538,12 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut cables = Vec::new();
     let mut tunnel_road = Vec::new();
     let mut tunnel_curbs = Vec::new();
+    // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
+    let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
+    let (mut quarter_rows, mut quarter_whole) = (Vec::new(), Vec::new());
+    // Which of a landmark's shapes come into this sector, by its sort: asked once each.
+    let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
+    let (mut quarter_near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
     let epoch = STATE.with(|st| st.pack_gen.get());
     let origin = crate::world_source::origin().origin_cells;
     let [ox, oy, oz] = origin;
@@ -688,9 +721,43 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                     }
                 }
+                if landmark_quarters && !sector_tunnel {
+                    for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
+                        let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
+                        let width = size as f32 * 0.1;
+                        let which = quarter_some.iter().position(|(sort, _)| *sort == h.sort).unwrap_or_else(|| {
+                            // The sector's middle from this column's, turned into the landmark's frame.
+                            let half = SIDE as f32 * 0.5;
+                            let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
+                            let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                            let mut some = Vec::new();
+                            landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                            quarter_some.push((h.sort, some));
+                            quarter_some.len() - 1
+                        });
+                        let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
+                        let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
+                        for cy in (held.start / 4).max(cy_start as usize)..held.end.div_ceil(4).min(cy_end.max(0) as usize) {
+                            let i = at(cx as usize, cy, cz as usize);
+                            // The ground's cells stay the ground's, and what is no landmark's stays its own.
+                            if s.cells[i] != hero_made[cy] || ground_kind(&c, low_y + ((cy as i32) << k), size).is_some() {
+                                continue;
+                            }
+                            quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
+                                let [x, y, z] = [s.low[0] + cx, s.low[1] + cy as i32, s.low[2] + cz].map(|v| v * 4);
+                                quarter_rows.push(Run { x0: x + sx[0], x1: x + sx[1], y: y + sy, z: z + sz, kind });
+                            }, |kind| quarter_whole.push((i, kind)));
+                        }
+                    }
+                }
             }
         }));
     }));
+    if !quarter_rows.is_empty() && s.sector_fine_runs(&quarter_rows, 2) {
+        for (i, kind) in quarter_whole {
+            s.cells[i] = kind;
+        }
+    }
     if origin != [0, 0, 0] {
         for r in &mut tunnel_road {
             r.x0 -= ox << 2;
@@ -771,7 +838,9 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
     let (k, size) = (s.lod, 1i32 << s.lod);
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
-    if !fine_l0 && !graded_lod {
+    // A landmark's deck is as smooth two levels on: a 40 cm stair across the road ahead is three pixels tall.
+    let decks = s.finer && s.fine_detail && size <= 4;
+    if !fine_l0 && !graded_lod && !decks {
         return;
     }
     let side = SIDE as i32;
@@ -895,6 +964,41 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
                             let below = boundary.and_then(|b| b.below_kind(ucx, ucz));
                             let above = boundary.is_some_and(|b| b.above_filled(ucx, ucz));
                             bridges::grade_slabs_live(&oc.bridges, oc.g, ucx, ucz, low_y, &s.cells, edited, below, above, &mut slabs);
+                        }
+                    }
+                    if decks {
+                        for (h, u, w) in oc.heroes[..oc.hero_n as usize].iter().flatten() {
+                            let Some(top) = landmarks::deck_top_m(h.sort, *u, *w) else { continue };
+                            // The deck's surface in quarter cells, over the ground the column stands on: where the ground
+                            // carries the road its own grading has said.
+                            let top4 = ((h.at[1] as f32 + top * 10.0) * 4.0 / size as f32).round() as i32;
+                            let (y, fill) = (top4.div_euclid(4), top4.rem_euclid(4));
+                            if fill == 0 || y * size <= oc.g + oc.kerb + size || y < low_y || y >= low_y + side {
+                                continue;
+                            }
+                            let ly = (y - low_y) as usize;
+                            let cell_idx = at(ucx, ly, ucz);
+                            let live = s.cells[cell_idx];
+                            // The deck's own cell under a surface, unless a cut has it.
+                            let own = |y: i32| {
+                                let (mid, half) = (y * size, size as f32 * 0.05);
+                                let made = landmarks::kind_at_world(h.sort, *u, (mid - h.at[1]) as f32 * 0.1 + half, (mid - oc.g) as f32 * 0.1 + half, *w, size as f32 * 0.1, h.along);
+                                (made != 0).then_some(made)
+                            };
+                            let under = if ly > 0 {
+                                Some(s.cells[at(ucx, ly - 1, ucz)])
+                            } else {
+                                boundary.and_then(|b| b.below_kind(ucx, ucz)).or_else(|| own(y - 1))
+                            };
+                            let covered = if ly + 1 < SIDE {
+                                s.cells[at(ucx, ly + 1, ucz)] != 0
+                            } else {
+                                boundary.is_some_and(|b| b.above_filled(ucx, ucz)) || own(y + 1).is_some()
+                            };
+                            let kind = if live != 0 { Some(live).filter(|&k| own(y) == Some(k) && under != Some(0)) } else { under.filter(|&k| own(y - 1) == Some(k) && own(y).is_none()) };
+                            if let Some(kind) = kind.filter(|_| !covered) {
+                                slabs.push(crate::scratch::FineSlab { cell: cell_idx as u32, fill: fill as u8, kind });
+                            }
                         }
                     }
                     if graded_lod {

@@ -2639,7 +2639,7 @@ pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             let (up, _) = hero_heights(c, h.at[1], y, size);
-            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, size as f32 * 0.1);
+            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, size as f32 * 0.1, h.along);
             if made != 0 {
                 return made;
             }
@@ -2668,7 +2668,7 @@ pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Ran
             layers.push((h.sort, Default::default()));
             layers.len() - 1
         });
-        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
+        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), h.along, size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
     }
     owned
 }

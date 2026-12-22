@@ -131,7 +131,8 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
     const squares = squaresBytes(marks)
     put('bay/marks-squares.bin', squares)
     put('bay/kerbs.bin', kerbsBytes(kerbsIn(near)))
-    realm = { ...realm, bay: { ...realm.bay, marksSquares: Buffer.from(squares).toString('base64') } }
+    // (Its far model is the landing's cut alone, so no landmark's own far tile either.)
+    realm = { ...realm, bay: { ...realm.bay, far: undefined, marksSquares: Buffer.from(squares).toString('base64') } }
   } finally {
     rmSync(near, { recursive: true, force: true })
   }

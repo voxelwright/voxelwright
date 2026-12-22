@@ -14,7 +14,7 @@
     "at": [37.8197555, -122.4785628],
     "toward": [37.8254996, -122.479234],
     "foot": 0,
-    "step": 16,
+    "step": 8, "far": "own",
     "from": "As #423 (PR 428): Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its place, turn and towers; the bridge district's published figures for spans, heights, cables and truss. The midpoint of US 101 segments 1b5877f0 and 82e8434e traces the north approach to its landing on the B23 terrain in tile 0/182_250."
   },
   {
@@ -77,7 +77,7 @@
     "at": [37.810606, -122.477123],
     "toward": [37.810106, -122.478069],
     "foot": 1.8,
-    "step": 4,
+    "step": 4, "far": "own",
     "from": "Third System brick coastal fort (1861) directly beneath the Golden Gate Bridge's south arch: footprint and elevation from DataSF/Overture Maps (© OpenStreetMap contributors, Overture Maps Foundation) and USGS 3DEP. Rule in engine/core/src/heroes.rs."
   },
   {

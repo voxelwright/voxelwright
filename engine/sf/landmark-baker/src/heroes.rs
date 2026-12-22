@@ -50,7 +50,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
     match sort {
         SALESFORCE => Some([-34.0, 0.0, -34.0, 34.0, 327.0, 34.0]),
         // From the Toll Plaza mouths' far ends (#1120) to the Marin turnaround's closure.
-        GOLDEN_GATE => Some([GG_MOUTH_U - 36.0, -30.0, GT_REACH_W, GT_REACH_U, GG_TOP + 1.0, 116.0]),
+        GOLDEN_GATE => Some([GG_MOUTH_U - 36.0, -30.0, GT_REACH_W, GT_REACH_U, GG_TOP + 6.0, 116.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
         FERRY_BUILDING => Some([-104.0, 0.0, -29.0, 103.0, FB_TOP + 1.0, 33.0]),
@@ -1151,17 +1151,17 @@ fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
 // legs, their setbacks, the four portal struts over the roadway and the bracing under it are as Overture's parts
 // have them (from OpenStreetMap: legs 27.4 m apart, 14 by 8 m at the pier, struts at 111, 151, 185 and 215 m).
 // The concrete pylons, the arch over Fort Point, the anchorages and the approach bents are placed by eye from
-// photographs, not surveyed; the south approach is drawn straight and in truth curves.
-const GG_TOWER: f32 = 640.0;
-const GG_PYLON: f32 = 983.0;
+// photographs, not surveyed. What it is made of is `bridge.rs` (#2325).
+pub(crate) const GG_TOWER: f32 = 640.0;
+pub(crate) const GG_PYLON: f32 = 983.0;
 /// Road contact on the Golden Gate Toll Plaza on the surveyed midpoint of the two US 101 carriageways (#249).
 pub(crate) const GG_SOUTH: f32 = -1316.0;
 /// Road contact in tile 0/182_250 on the mapped midpoint of the two US 101 carriageways.
 pub(crate) const GG_NORTH: f32 = 1413.0;
 const GG_TOP: f32 = 227.0;
 /// The cables, the trusses and the legs' middles: this far either side of the centre line.
-const GG_PLANE: f32 = 13.7;
-const GG_PANEL: f32 = 7.62;
+pub(crate) const GG_PLANE: f32 = 13.7;
+pub(crate) const GG_PANEL: f32 = 7.62;
 
 /// The south anchorage's far face: past it the roadway curves east onto the San Francisco Toll Plaza (#249).
 const GG_ANCHOR_S: f32 = -1150.0;
@@ -1301,7 +1301,7 @@ fn ramp(u: f32, (u0, y0, m0): (f32, f32, f32), (u1, y1, m1): (f32, f32, f32)) ->
 /// past the Marin pylon it eases through the anchorage and up the north approach onto the Marin plateau, and on past the
 /// landing it is the turnaround's deck (#249, #1120). Its grade never turns faster than 1% in 8 m (a crest or a dip
 /// that throws a car at 100 km/h: #712 on the Bay Bridge).
-fn gg_road(u: f32) -> f32 {
+pub(crate) fn gg_road(u: f32) -> f32 {
     let a = u.abs();
     let side = |a: f32| 75.0 - 0.012 * (a - GG_TOWER);
     if a <= GG_TOWER {
@@ -1340,7 +1340,7 @@ pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> 
 
 /// How high a cable's middle is, and how steep it is there: a parabola between the towers, another down each side
 /// span of the same curve (the pull along it is one), then straight down into the anchorage.
-fn gg_cable(u: f32) -> Option<(f32, f32)> {
+pub(crate) fn gg_cable(u: f32) -> Option<(f32, f32)> {
     let a = u.abs();
     if a <= GG_TOWER {
         return Some((81.5 + 143.5 * (a / GG_TOWER) * (a / GG_TOWER), 2.0 * 143.5 * a / (GG_TOWER * GG_TOWER)));
@@ -1355,197 +1355,9 @@ fn member(off: f32, half: f32, s: f32) -> bool {
     off.abs() < half.max(s * 0.55)
 }
 
+/// The bridge without knowing the ground, for its far model: its shapes (`bridge.rs`).
 fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    let orange = kind(STEEL, colour(0, 4));
-    let concrete = kind(CONCRETE, grey(5));
-    if let Some(made) = gt_kind(u, y, w, s, None) {
-        return made;
-    }
-    if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH..GG_NORTH).contains(&u) {
-        return 0;
-    }
-    let w = gg_offset(u, w);
-    let (a, aw) = (u.abs(), w.abs());
-    // ── A tower: its pier, its two legs, the struts between them.
-    let du = a - GG_TOWER;
-    if du.abs() < 30.0 {
-        if y < 13.0 {
-            // The pier: concrete, round-ended, down into the water. Round the south one a fender, a ring of concrete.
-            let past = (aw - 9.4).max(0.0);
-            if du.abs() <= 11.85 && past * past + du * du <= 11.85 * 11.85 {
-                return concrete;
-            }
-            let ring = ((w / 45.0) * (w / 45.0) + (du / 27.5) * (du / 27.5)).sqrt();
-            return if u < 0.0 && y < 5.0 && ring <= 1.0 && ring > 1.0 - (3.0f32.max(s) / 36.0) { concrete } else { 0 };
-        }
-        // A leg draws in at each setback: half its width across the bridge and along it.
-        let (hw, hu): (f32, f32) = if y < 21.0 { (4.95, 8.0) } else if y < 74.0 { (4.0, 7.0) } else if y < 123.0 { (4.0, 6.0) } else if y < 162.0 { (4.0, 5.0) } else if y < 195.0 { (2.85, 5.0) } else { (1.9, 4.0) };
-        let lw = aw - GG_PLANE;
-        if lw.abs() <= hw.max(s * 0.5) && du.abs() <= hu.max(s * 0.5) {
-            // Its faces are ribbed: the cells of riveted plate it is built of show as flutes.
-            let face = (hw - lw.abs()).min(hu - du.abs());
-            let flute = if hw - lw.abs() < hu - du.abs() { line(du, 1.4, 0.7, 0.5, s) } else { line(lw, 1.4, 0.7, 0.5, s) };
-            return if s <= 0.25 && face < 0.2 && flute && y > 21.0 { 0 } else { orange };
-        }
-        let between = GG_PLANE - hw - aw;
-        if between > 0.0 {
-            // Over the roadway four struts, each on stepped brackets; under it two, with crossed braces between.
-            for (foot, head) in [(111.0, 121.0), (151.0, 161.0), (185.0, 193.0), (215.0, 223.0)] {
-                if du.abs() <= 2.9f32.max(s * 0.5) && y >= foot - 4.0 && y < head {
-                    let step = ((foot - y) / 1.0).ceil().max(0.0);
-                    if y >= foot || between < (4.0 - step) * 1.2 {
-                        return if s <= 0.25 && du.abs() > 2.7 && y >= foot && line(w, 1.6, 0.8, 0.6, s) { 0 } else { orange };
-                    }
-                }
-            }
-            if du.abs() <= 2.9f32.max(s * 0.5) && ((24.0..26.0).contains(&y) || (50.0..52.0).contains(&y)) {
-                return orange;
-            }
-            if du.abs() <= 2.0f32.max(s * 0.5) {
-                for (foot, head) in [(26.0, 50.0), (52.0, 67.0)] {
-                    if y >= foot && y < head {
-                        let wide = 2.0 * (GG_PLANE - hw);
-                        let t = (w + wide / 2.0) / wide;
-                        let slope = (head - foot) / wide;
-                        let square = 1.0 / (1.0 + slope * slope).sqrt();
-                        if member((y - foot - (head - foot) * t) * square, 1.0, s) || member((y - head + (head - foot) * t) * square, 1.0, s) {
-                            return orange;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if aw > 23.0 {
-        return 0;
-    }
-    let road = gg_road_at(u, w);
-    let dy = y - road;
-    // ── The pylons: two concrete shafts beside the roadway where each side span ends, and a second pair beyond.
-    let second = if u < 0.0 { 1085.0 } else { 1050.0 };
-    for (at, over) in [(GG_PYLON, 16.0), (second, 12.0)] {
-        if (a - at).abs() <= 4.5 && (14.6..21.4).contains(&aw) && dy < over {
-            // Stepped in at the top, as the towers are.
-            let step = ((dy - (over - 6.0)) / 2.0).ceil().max(0.0);
-            return if (a - at).abs() <= 4.5 - step * 0.8 && aw >= 14.6 + step * 0.4 && aw < 21.4 - step * 0.8 { concrete } else { 0 };
-        }
-    }
-    // ── The cables, and the hangers from them to the truss.
-    if let Some((high, steep)) = gg_cable(u) {
-        if member(aw - GG_PLANE, 0.46, s) {
-            if member((y - high) / (1.0 + steep * steep).sqrt(), 0.46, s) {
-                return orange;
-            }
-            // Keep iconic vertical hangers visible through 1.6 m cells (up to ~800 m) instead of vanishing at 0.8 m;
-            // drop past 1.6 m so distant silhouettes stay clean (#60).
-            let hanger_step = if s <= 0.8 { 15.24 } else { 30.48 };
-            if s <= 1.6 && member(aw - GG_PLANE, 0.16, s) && a < GG_PYLON - 4.0 && du.abs() > 6.0 && y < high && dy > -1.0 && line(u, hanger_step, 0.0, 0.3, s) {
-                return orange;
-            }
-        }
-    }
-    // Art Deco light standards along both sidewalks every 45.72 m (3 hanger bays).
-    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && u > GG_SOUTH + 22.0 && u < GG_NORTH - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
-        if (aw - (GG_PLANE - 0.3)).abs() <= 0.25f32.max(s * 0.5) && dy <= 8.2 {
-            return orange;
-        }
-        if dy >= 7.6 && dy <= 8.5 && aw >= GG_PLANE - 2.0 && aw <= GG_PLANE - 0.1 {
-            return if dy <= 8.0 && aw < GG_PLANE - 1.0 { kind(LAMP, colour(3, 0)) } else { orange };
-        }
-    }
-    if dy > 1.4 || dy < -40.0 && a < 1080.0 {
-        return 0;
-    }
-    // ── Where each approach meets the ground: an abutment of concrete under the roadway, wall to wall, not the open
-    // truss a car on the plaza beside it could see through or drive under (#1120).
-    let abutment = u < GG_SOUTH + GG_ABUTMENT || u > GG_NORTH - GG_ABUTMENT * 0.5;
-    if abutment && dy <= -(0.3f32.max(s)) && dy > -16.0 && aw <= GG_PLANE + 0.5 {
-        return concrete;
-    }
-    // ── The roadway, 6-lane striping, movable yellow/concrete median barrier, sidewalks and truss.
-    if dy <= 0.0 && dy > -(1.0f32.max(s)) && aw <= GG_PLANE + 0.5 {
-        let top = dy > -(0.3f32.max(s));
-        if !top {
-            return orange;
-        }
-        if aw > 10.4 {
-            return concrete;
-        }
-        if s <= 0.4 {
-            // Double yellow center line beside the movable barrier, dashed white 6-lane dividers & solid white shoulders.
-            if (aw - 0.55).abs() < 0.14 {
-                return kind(PLASTER, colour(3, 4));
-            }
-            if ((aw - 3.45).abs() < 0.12 || (aw - 6.75).abs() < 0.12) && u.rem_euclid(10.0) < 3.6 {
-                return kind(PLASTER, WHITE);
-            }
-            if (aw - 10.0).abs() < 0.14 {
-                return kind(PLASTER, WHITE);
-            }
-        }
-        return kind(ASPHALT, OWN);
-    }
-    if dy > 0.0 {
-        // Movable concrete/yellow zipper median barrier along the center of the 6-lane deck.
-        if aw <= 0.32f32.max(s * 0.5) && dy <= 0.78 && s <= 0.8 {
-            return if dy > 0.55 { kind(PLASTER, colour(3, 4)) } else { kind(CONCRETE, grey(3)) };
-        }
-        // Pedestrian/roadway curb barrier & Art Deco rail at each edge.
-        if (aw - 10.55).abs() <= 0.22 && dy <= 0.85 && s <= 0.4 {
-            return orange;
-        }
-        let rail = (aw - GG_PLANE).abs() <= 0.15f32.max(s * 0.5) && dy <= 1.3f32.max(s);
-        return if rail && s <= 1.0 && (s > 0.25 || dy > 1.05 || line(u, 0.6, 0.0, 0.1, s)) { orange } else { 0 };
-    }
-    if dy > -8.2 - s * 0.5 {
-        let within = dy <= -1.0 && dy >= -7.6;
-        if member(aw - GG_PLANE, 0.5, s) {
-            // A truss in each cable's plane: two chords, a post at every panel and a diagonal across each, leaning
-            // one way and then the other.
-            if member(dy + 1.0, 0.5, s) || member(dy + 7.6, 0.5, s) {
-                return orange;
-            }
-            let panel = (u / GG_PANEL).floor();
-            let t = u / GG_PANEL - panel;
-            let across = if panel.rem_euclid(2.0) < 1.0 { t } else { 1.0 - t };
-            if within && (line(u, GG_PANEL, 0.0, 0.6, s) || member((dy + 1.0 + 6.6 * across) * 0.756, 0.3, s)) {
-                return orange;
-            }
-        }
-        if aw < GG_PLANE && s <= 1.6 {
-            // Under the roadway a beam across at every panel, and at the lower chords a strut across with a brace.
-            if line(u, GG_PANEL, 0.0, 0.5, s) && (dy <= -1.0 && dy > -2.6 || member(dy + 7.6, 0.3, s)) {
-                return orange;
-            }
-            let t = (u / GG_PANEL).rem_euclid(2.0);
-            let lean = if t < 1.0 { t } else { 2.0 - t };
-            if s <= 0.8 && member(dy + 7.6, 0.3, s) && member((w + GG_PLANE - 2.0 * GG_PLANE * lean) * 0.268, 0.25, s) {
-                return orange;
-            }
-        }
-    }
-    // ── What carries the roadway past the cables: the arch over Fort Point, the anchorages, the approach bents.
-    let under = dy < -8.0;
-    if u < 0.0 && a > 989.0 && a < 1079.0 && under {
-        let x = (a - 1034.0) / 45.0;
-        let rib = road - 8.6 - 27.0 * x * x;
-        let steep = 2.0 * 27.0 * x / 45.0;
-        if member(aw - 10.5, 0.75, s) && (member((y - rib + 1.5) / (1.0 + steep * steep).sqrt(), 1.5, s) || y > rib && line(a, GG_PANEL, 0.0, 0.6, s)) {
-            return orange;
-        }
-        return 0;
-    }
-    let (block, last) = if u < 0.0 { (1091.0..1150.0, -GG_SOUTH) } else { (1056.0..1110.0, GG_NORTH) };
-    if under && block.contains(&a) && aw <= 20.0 {
-        return concrete;
-    }
-    if under && a >= block.end && a < last {
-        // A bent every five panels: two legs, struts between them.
-        if line(a, 5.0 * GG_PANEL, block.end + 19.0, 1.2, s) && (member(aw - 9.0, 0.6, s) || aw < 9.0 && s <= 0.8 && line(y, 12.0, 6.0, 0.6, s)) {
-            return orange;
-        }
-    }
-    0
+    crate::bridge::kind_at(u, y, w, s, None)
 }
 
 // ── The bridge's two ends as a player meets them (#1120). The Marin end is not built out: past the north landing US 101
@@ -1559,37 +1371,33 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
 // down into the gully, are closed by a row of barriers with a construction fence on it, a barricade and cones.
 
 /// How far the abutments run back from each landing: concrete under the roadway rather than truss.
-const GG_ABUTMENT: f32 = 40.0;
+pub(crate) const GG_ABUTMENT: f32 = 40.0;
 /// 101's line at the north landing (its w at u = GG_NORTH) and which way it runs there, (du, dw) unit: the last
 /// segment of `GG_101`, which `gg_line` carries on past its end.
 pub(crate) const GT_P0W: f32 = -72.0;
 pub(crate) const GT_DIR: (f32, f32) = (0.8, -0.6);
 /// The turning bay: its middle this far along 101 from the landing, the outer barrier's face and the island's.
-const GT_D: f32 = 60.0;
-const GT_RO: f32 = 28.0;
-const GT_RI: f32 = 9.0;
+pub(crate) const GT_D: f32 = 60.0;
+pub(crate) const GT_RO: f32 = 28.0;
+pub(crate) const GT_RI: f32 = 9.0;
 /// A safety barrier: its foot's width, how high its faces stand upright, and its height.
-const GT_BAR: f32 = 0.7;
-const GT_BAR_FACE: f32 = 0.55;
-const GT_BAR_TOP: f32 = 1.15;
-/// How far past the deck's end the deck's kerb barrier (10.55 m out) has flared out into the connector's side barrier,
-/// on the ocean side and on the bay side: each before the bay opens on its side (the landing is square to u, the
-/// connector to 101, so the bay side opens 16 m further along u).
-const GT_FLARE: (f32, f32) = (17.0, 30.0);
+pub(crate) const GT_BAR: f32 = 0.7;
+pub(crate) const GT_BAR_FACE: f32 = 0.55;
+pub(crate) const GT_BAR_TOP: f32 = 1.15;
 /// The closure north of the bay: barricades and cones this far past the outer barrier, this far either side.
-const GT_CLOSE: f32 = 3.0;
-const GT_CLOSE_HALF: f32 = 24.0;
+pub(crate) const GT_CLOSE: f32 = 3.0;
+pub(crate) const GT_CLOSE_HALF: f32 = 24.0;
 /// The landmark's box takes in the bay and its closure.
-const GT_REACH_U: f32 = 1506.0;
+pub(crate) const GT_REACH_U: f32 = 1506.0;
 const GT_REACH_W: f32 = -150.0;
 /// The two mouths at the Toll Plaza: across 101's line at this u, from the deck's rail out this far.
-const GG_MOUTH_U: f32 = -1308.0;
-const GG_MOUTH_OUT: f32 = 44.0;
+pub(crate) const GG_MOUTH_U: f32 = -1308.0;
+pub(crate) const GG_MOUTH_OUT: f32 = 44.0;
 
-const GT_ORANGE: Kind = kind(PLASTER, colour(2, 4));
-const GT_WHITE: Kind = kind(PLASTER, WHITE);
-const GT_JERSEY: Kind = kind(CONCRETE, grey(4));
-const GT_INK: Kind = kind(PLASTER, grey(14));
+pub(crate) const GT_ORANGE: Kind = kind(PLASTER, colour(2, 4));
+pub(crate) const GT_WHITE: Kind = kind(PLASTER, WHITE);
+pub(crate) const GT_JERSEY: Kind = kind(CONCRETE, grey(4));
+pub(crate) const GT_INK: Kind = kind(PLASTER, grey(14));
 
 /// Where a place is in the turnaround's own frame: `a` along 101 from the landing, `o` square to it (towards the bay).
 fn gt_frame(u: f32, w: f32) -> (f32, f32) {
@@ -1597,14 +1405,7 @@ fn gt_frame(u: f32, w: f32) -> (f32, f32) {
     (du * GT_DIR.0 + dw * GT_DIR.1, du * -GT_DIR.1 + dw * GT_DIR.0)
 }
 
-/// How far out the connector's kerb barrier is on the side of `o`: the deck's 10.55 m at its end, flaring out over
-/// `GT_FLARE` to the side barrier's middle, where it ends in it.
-fn gt_kerb(u: f32, o: f32) -> f32 {
-    let flare = if o < 0.0 { GT_FLARE.0 } else { GT_FLARE.1 };
-    10.55 + (GG_PLANE - GT_BAR * 0.5 - 10.55) * smooth01((u - (GG_NORTH - 1.0)) / flare)
-}
-
-fn smooth01(t: f32) -> f32 {
+pub(crate) fn smooth01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -1626,47 +1427,8 @@ fn gt_owns(u: f32, w: f32) -> bool {
     gt_inside(u, a, o) >= -2.0 || ((GT_D + GT_RO..GT_D + GT_RO + GT_CLOSE + 1.5).contains(&a) && o.abs() <= GT_CLOSE_HALF + 1.0)
 }
 
-/// A safety barrier's section: solid `d` from its traffic face's foot line (0 at its outer face, `GT_BAR` at the foot of
-/// its traffic face) at `dy` over the deck. Upright to `GT_BAR_FACE`, then sloping in to its top, as an F-shape is: in
-/// cells a jersey's 25 cm toe and long slope were a stair a wheel went up a cell or two at a time where the barrier
-/// runs across the grid (#1120). Coarse cells hold it where they hold its middle line.
-fn gt_jersey(d: f32, dy: f32, s: f32) -> bool {
-    if dy <= 0.0 || dy > GT_BAR_TOP.max(s) {
-        return false;
-    }
-    let half = if dy < GT_BAR_FACE { GT_BAR * 0.5 } else { GT_BAR * 0.5 - (dy - GT_BAR_FACE) * 0.3 };
-    member(d - GT_BAR * 0.5, half, s)
-}
-
-/// A traffic cone `r` from its middle, `dy` over the ground it stands on: orange with a white collar.
-fn gt_cone(r: f32, dy: f32, s: f32) -> Option<Kind> {
-    if dy <= 0.0 || dy > 0.75 || s > 0.2 {
-        return None;
-    }
-    let base = if dy < 0.04 { 0.24 } else { 0.03 + 0.19 * (1.0 - dy / 0.75) };
-    (r <= base.max(s * 0.5)).then_some(if (0.38..0.52).contains(&dy) { GT_WHITE } else { GT_ORANGE })
-}
-
-/// A striped barricade standing square to its line, `along` from that line, `across` along it from its middle (its posts
-/// every 4 m), `dy` over the ground: three boards on two posts, orange and white in stripes leaning one way.
-fn gt_barricade(along: f32, across: f32, dy: f32, s: f32) -> Option<Kind> {
-    if dy <= 0.0 || dy > 1.6 || s > 0.4 {
-        return None;
-    }
-    let post = (across.rem_euclid(4.0) - 2.0).abs() >= 1.85;
-    if post && member(along, 0.06, s) {
-        return Some(kind(STEEL, grey(6)));
-    }
-    let board = [(0.45, 0.7), (0.85, 1.1), (1.25, 1.5)].iter().any(|&(lo, hi)| dy >= lo && dy < hi);
-    if board && member(along - 0.1, 0.05, s) {
-        let stripe = ((across + dy) / 0.3).floor().rem_euclid(2.0) < 1.0;
-        return Some(if stripe { GT_ORANGE } else { GT_WHITE });
-    }
-    None
-}
-
 /// Five by seven dots of each letter the works signs use.
-const GT_FONT: [(u8, [u8; 7]); 8] = [
+pub(crate) const GT_FONT: [(u8, [u8; 7]); 8] = [
     (b'R', [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11]),
     (b'O', [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]),
     (b'A', [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]),
@@ -1677,159 +1439,12 @@ const GT_FONT: [(u8, [u8; 7]); 8] = [
     (b'E', [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F]),
 ];
 
-/// Whether a dot of `text` is inked: `x` metres right of the line's middle as its reader sees it, `y` down from its top,
-/// in dots `dot` metres with a dot between letters.
-fn gt_lettered(text: &[u8], x: f32, y: f32, dot: f32) -> bool {
-    let wide = text.len() as i32 * 6 - 1;
-    let (col, row) = ((x / dot + wide as f32 * 0.5).floor() as i32, (y / dot).floor() as i32);
-    if !(0..7).contains(&row) || !(0..wide).contains(&col) || col % 6 == 5 {
-        return false;
-    }
-    let Some((_, rows)) = GT_FONT.iter().find(|f| f.0 == text[(col / 6) as usize]) else { return false };
-    rows[row as usize] >> (4 - col % 6) & 1 == 1
-}
-
-/// The island's sign, facing the bridge: ROAD CLOSED in black on works orange, 7.6 m wide on two posts. `along` is from
-/// the island's middle towards Marin, `o` across, `dy` over the deck.
-fn gt_sign(along: f32, o: f32, dy: f32, s: f32) -> Option<Kind> {
-    let face = -2.0;
-    if member(along - face, 0.15, s) && (1.3..4.9).contains(&dy) && o.abs() <= 3.8 {
-        if s <= 0.2 && along < face {
-            let (x, y) = (o, 4.7 - dy);
-            let ink = gt_lettered(b"ROAD", x, y, 0.2) || gt_lettered(b"CLOSED", x, y - 1.8, 0.2);
-            let rim = o.abs() > 3.65 || dy < 1.4 || dy > 4.8;
-            return Some(if ink || rim { GT_INK } else { GT_ORANGE });
-        }
-        return Some(GT_ORANGE);
-    }
-    (dy > 0.0 && dy < 1.3 && member(along - face, 0.08, s) && member(o.abs() - 2.9, 0.08, s)).then_some(kind(STEEL, grey(6)))
-}
-
-/// The turnaround at the Marin end, where (u, w) is in it: its deck (fill down to `ground`, or 6 m where the ground is
-/// not known, for the far model), barriers, island, sign and closure. Some(0) is its air; None, not its place.
-fn gt_kind(u: f32, y: f32, w: f32, s: f32, ground: Option<f32>) -> Option<Kind> {
-    if u < GG_NORTH - 1.0 || u > GT_REACH_U {
-        return None;
-    }
-    let (a, o) = gt_frame(u, w);
-    let inside = gt_inside(u, a, o);
-    let top = gg_road(u);
-    let dy = y - top;
-    if inside < 0.0 {
-        // The closure past the bay stands on the ground, which only the world's cells know.
-        let g = ground?;
-        let along = a - (GT_D + GT_RO + GT_CLOSE);
-        if along.abs() > 2.0 || o.abs() > GT_CLOSE_HALF + 0.5 {
-            return None;
-        }
-        let over = y - g;
-        if let Some(k) = gt_barricade(along, o + GT_CLOSE_HALF, over, s) {
-            return Some(k);
-        }
-        let cone = (along + 1.4).hypot(o - (o / 2.4).round() * 2.4);
-        return gt_cone(cone, over, s).or(Some(0));
-    }
-    let r = (a - GT_D).hypot(o);
-    if dy <= 0.0 {
-        if dy <= -(6.0f32.max(s)) && ground.is_none() {
-            return Some(0);
-        }
-        if dy <= -(0.3f32.max(s)) {
-            return Some(kind(CONCRETE, grey(5)));
-        }
-        // The deck's top: the island's kerb and planting, the connector's sidewalks behind the kerb barrier as on the
-        // bridge, asphalt and its lines elsewhere.
-        if r <= GT_RI {
-            return Some(kind(CONCRETE, grey(5)));
-        }
-        let kerb = gt_kerb(u, o);
-        if a <= GT_D && o.abs() > kerb + 0.22 && o.abs() <= GG_PLANE {
-            return Some(kind(CONCRETE, grey(5)));
-        }
-        if s <= 0.4 {
-            let ring = inside - GT_BAR - 0.6;
-            if a <= GT_D - GT_RI && (o.abs() - 0.55).abs() < 0.14 {
-                return Some(kind(PLASTER, colour(3, 4)));
-            }
-            if (ring.abs() < 0.08 && kerb >= GG_PLANE - GT_BAR) || (r - GT_RI - 1.0).abs() < 0.08 {
-                return Some(GT_WHITE);
-            }
-            if kerb < GG_PLANE - GT_BAR && a <= GT_D && (o.abs() - (kerb - 0.55)).abs() < 0.14 {
-                return Some(GT_WHITE);
-            }
-            if u < GG_NORTH + 12.0 && ((o.abs() - 3.45).abs() < 0.12 || (o.abs() - 6.75).abs() < 0.12) && u.rem_euclid(10.0) < 3.6 {
-                return Some(GT_WHITE);
-            }
-        }
-        return Some(kind(ASPHALT, OWN));
-    }
-    if dy > 6.0 {
-        return Some(0);
-    }
-    // Its barriers: round the edge, round the island, and the deck's kerb barrier flaring out to meet the side ones.
-    if inside <= GT_BAR && gt_jersey(inside, dy, s) {
-        return Some(GT_JERSEY);
-    }
-    if r <= GT_RI {
-        if GT_RI - r <= GT_BAR {
-            return Some(if gt_jersey(GT_RI - r, dy, s) { GT_JERSEY } else { 0 });
-        }
-        if let Some(k) = gt_sign(a - GT_D, o, dy, s) {
-            return Some(k);
-        }
-        // The island's planting, a kerb's height over the deck, and a ring of cones on it round the sign.
-        if dy <= 0.2 {
-            return Some(kind(GRASS, if crate::bay::is_style_c() { colour(6, 5) } else { OWN }));
-        }
-        let ring = GT_RI - GT_BAR - 0.8;
-        let at = (o.atan2(a - GT_D) * ring / 1.6).round() * 1.6 / ring;
-        let cone = (a - GT_D - ring * at.cos()).hypot(o - ring * at.sin());
-        return Some(gt_cone(cone, dy - 0.2, s).unwrap_or(0));
-    }
-    let kerb = gt_kerb(u, o);
-    if a <= GT_D && kerb < GG_PLANE - GT_BAR && (o.abs() - kerb).abs() <= 0.22f32.max(s * 0.5) && dy <= 0.85f32.max(s) && s <= 0.4 {
-        return Some(kind(STEEL, colour(0, 4)));
-    }
-    if a <= GT_D - GT_RI + 0.3 && o.abs() <= 0.32f32.max(s * 0.5) && dy <= 0.78 && s <= 0.8 {
-        return Some(if dy > 0.55 { kind(PLASTER, colour(3, 4)) } else { kind(CONCRETE, grey(3)) });
-    }
-    Some(0)
-}
-
 /// Where (u, w) is against the Toll Plaza mouths' line: along 101 past it (towards Marin), and out from the deck's rail.
 fn gg_mouth_frame(u: f32, w: f32) -> (f32, f32) {
     let (w0, turn) = gg_line(GG_MOUTH_U);
     let long = (1.0 + turn * turn).sqrt();
     let along = ((u - GG_MOUTH_U) + (w - w0) * turn) / long;
     (along, (((w - w0) - (u - GG_MOUTH_U) * turn) / long).abs() - GG_PLANE - 0.2)
-}
-
-/// The two mouths of the tile's old carriageway beside the deck at the Toll Plaza, closed (#1120): a row of jersey
-/// barriers across each from the deck's rail out, a striped barricade behind them and cones before them, standing on
-/// the ground. None where they are not.
-fn gg_mouths(u: f32, y: f32, ground: f32, w: f32, s: f32) -> Option<Kind> {
-    // (Square to 101's line, which turns 31 degrees off u here: the closures reach 30 m along u either way.)
-    if !(GG_MOUTH_U - 34.0..GG_MOUTH_U + 34.0).contains(&u) {
-        return None;
-    }
-    let (along, out) = gg_mouth_frame(u, w);
-    if !(0.0..GG_MOUTH_OUT).contains(&out) || !(-2.5..3.0).contains(&along) {
-        return None;
-    }
-    let dy = y - ground;
-    if along.abs() <= GT_BAR * 0.5 + 0.1 && gt_jersey(along + GT_BAR * 0.5, dy, s) {
-        return Some(GT_JERSEY);
-    }
-    // On the barriers, a construction fence to 2 m: its posts every 3 m, its mesh between them orange, so that the
-    // closure reads from the plaza and stands as high on the embankment's slope as on the level.
-    if s <= 0.4 && member(along, 0.05, s) && dy > 1.0 && dy <= 2.0 {
-        return Some(if line(out, 3.0, 0.0, 0.12, s) { GT_INK } else { GT_ORANGE });
-    }
-    if let Some(k) = gt_barricade(along - 1.9, out, dy, s) {
-        return Some(k);
-    }
-    let cone = (along + 1.6).hypot(out - (out / 3.0).round() * 3.0);
-    gt_cone(cone, dy, s)
 }
 
 /// The Golden Gate's own geometry, for the check that drives it in the world's cells (#1120, test/golden-gate.mjs), so
@@ -1839,9 +1454,9 @@ fn gg_mouths(u: f32, y: f32, ground: f32, w: f32, s: f32) -> Option<Kind> {
 ///   3, 4 the turnaround's frame at (u, w): along 101 from the landing, and across;
 ///   5 how far inside the turnaround's deck (u, w) is: its barriers' outer faces at 0, negative outside;
 ///   6, 7 how far along the Toll Plaza mouths' line (u, w) is, and how far out from the deck's rail;
-///   8 to 17 the numbers the check walks by: the south landing's u, the north landing's, the deck's half width to its
+///   8 to 20 the numbers the check walks by: the south landing's u, the north landing's, the deck's half width to its
 ///   rails, the bay's middle (along), its outer and island radii, a barrier's height, the mouths' reach, the abutment's,
-///   the u where the mouths' line crosses 101's.
+///   the u where the mouths' line crosses 101's, a tower's middle, and its balconies' half length and reach.
 /// Not a number for any other `which`.
 pub fn gg_probe(which: u32, u: f32, w: f32) -> f32 {
     let (a, o) = gt_frame(u, w);
@@ -1865,24 +1480,17 @@ pub fn gg_probe(which: u32, u: f32, w: f32) -> f32 {
         15 => GG_MOUTH_OUT,
         16 => GG_ABUTMENT,
         17 => GG_MOUTH_U,
+        18 => GG_TOWER,
+        19 => crate::bridge::BALCONY_LONG,
+        20 => crate::bridge::BALCONY_OUT,
         _ => f32::NAN,
     }
 }
 
-/// The bridge as the world's cells have it, knowing the ground under each place: the works at either end, then the
-/// span and its approaches, which leave the ground to carry the road wherever it stands as high as the deck.
+/// The bridge as the world's cells have it, knowing the ground under each place: the closures at either end stand on it.
+/// Where the ground is as high as the roadway it carries the road, for the world lays its ground over any landmark.
 fn golden_gate_world(u: f32, y: f32, ground: f32, w: f32, s: f32) -> Kind {
-    if let Some(made) = gt_kind(u, y, w, s, Some(ground)).or_else(|| gg_mouths(u, y, ground, w, s)) {
-        return made;
-    }
-    // Where the ground stands as high as the roadway it carries the road, and the deck and its truss are not drawn into
-    // it; what stands on the roadway (its rails, kerb and median barriers, lamps) still does, so that a car is kept on
-    // the bridge where it meets the ground as it is on the span (#1120: past the landing it drove off onto the plateau).
-    let road = gg_road_at(u, gg_offset(u, w));
-    if (u > GG_ANCHOR_N || u < GG_ANCHOR_S) && ground >= road && y <= road {
-        return 0;
-    }
-    golden_gate(u, y, w, s)
+    crate::bridge::kind_at(u, y, w, s, Some(ground))
 }
 
 // ── The Transamerica Pyramid (Pereira, 1972): 260 m. As Overture's parts have it (from OpenStreetMap): a foot
@@ -2361,7 +1969,8 @@ fn fort_point(u: f32, y: f32, w: f32, s: f32) -> Kind {
     }
     let granite = kind(ROCK, grey(7));
     let granite_trim = kind(CONCRETE, grey(4));
-    let brick = kind(BRICK, colour(0, 4));
+    // (Weathered brick, browner than the bridge over it: in the palette's pure red it was the brightest thing on the shore.)
+    let brick = kind(BRICK, colour(1, 3));
     let brick_dark = kind(BRICK, colour(1, 5));
     let white = kind(PLASTER, WHITE);
     // Granite seawall apron & foundation base (covers full historic footprint including bastion point).
@@ -4500,8 +4109,9 @@ mod tests {
         // The towers stand 227 m over the water, 640 m either side of the middle; the roadway is 78 m up in the
         // middle and 75 m at a tower; under the main span there is only air down to the water.
         for u in [-GG_TOWER, GG_TOWER] {
-            assert_ne!(golden_gate(u, 226.95, GG_PLANE, 0.1), 0);
-            assert_eq!(golden_gate(u, 227.05, GG_PLANE, 0.1), 0);
+            // (Beside the mast of the beacon that stands on it.)
+            assert_ne!(golden_gate(u, 226.95, GG_PLANE + 0.8, 0.1), 0);
+            assert_eq!(golden_gate(u, 227.05, GG_PLANE + 0.8, 0.1), 0);
         }
         assert_eq!(material(golden_gate(0.05, 77.95, 2.05, 0.1)), ASPHALT);
         assert_eq!(golden_gate(0.05, 78.25, 2.05, 0.1), 0);
@@ -4511,7 +4121,8 @@ mod tests {
         assert!((1..600).all(|j| golden_gate(300.05, j as f32 * 0.1 + 0.05, 0.05, 0.1) == 0));
         // Past a quarter of the way along the span, between two hangers, a cable is 119 m up: in every size of cell one cell of it or two
         // stand in its plane there, and that is where they are.
-        for s in [0.1f32, 0.4, 1.6, 6.4, 12.8] {
+        // (No coarser than it is drawn: `REALM_MOST`, and its far model's step.)
+        for s in [0.1f32, 0.4, 0.8, 1.6] {
             let (u, w) = ((327.0 / s).floor() * s + s / 2.0, (GG_PLANE / s).floor() * s + s / 2.0);
             let high = gg_cable(u).unwrap().0;
             let held: Vec<f32> = (0..(230.0 / s) as i32).map(|j| j as f32 * s + s / 2.0).filter(|&y| y > 90.0 && golden_gate(u, y, w, s) != 0).collect();
@@ -5378,7 +4989,9 @@ mod tests {
     fn conservatory_border_tapers_at_the_end_of_the_central_walk() {
         // Put the end of the mapped bed inside one 6.4 m sector of level terrain.
         // Count its emitted cells after the same Bay column pass the renderer uses.
-        use crate::{bay, scratch::Scratch, tree::at};
+        use village_core::{bay, landmarks, scratch::Scratch, tree::at};
+        let job = crate::SF_JOBS.iter().find(|j| j.id == CONSERVATORY).expect("a job for every landmark");
+        assert_eq!(landmarks::load(&crate::bake_landmark(job).encode_lnd1()), 1);
         let ground = bay::ground(0, 0);
         bay::hero(CONSERVATORY, 20, -920, ground + 30, 0);
         let mut sector = Scratch::new();
