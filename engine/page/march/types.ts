@@ -455,7 +455,7 @@ export interface Marcher {
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
   beacons: readonly Beacon[]
-  /** The bridge whose roadway is drawn as smooth as it was built, not in its cells' steps (span.ts, #2325), or null. */
+  /** The bridge whose roadway is drawn as smooth as it was built, not in its cells' steps (span.ts, #2325), and which is lit by night (span-light.ts), or null. */
   span: Span | null
   /** Neon blade signs' light emitters (`Globals.neon`, #429). Up to `NEON_LIGHTS`. */
   neonLights: readonly NeonLight[]

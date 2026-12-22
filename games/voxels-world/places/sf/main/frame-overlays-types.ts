@@ -8,6 +8,7 @@ import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clo
 import type { ShallowWaterWakes } from '../../../../../engine/page/water.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
+import type { SpanGlow } from '../../../../../engine/page/span-glow.ts'
 import type { QualitySpec, QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { CarPlay } from '../../../../../engine/page/carplay.ts'
 import type { CarReflectionQuality } from '../../../../../engine/page/perf-mode.ts'
@@ -154,6 +155,8 @@ export interface OverlayRendererDeps {
   readonly ensureDrivingVfx?: () => void
   readonly getRacingRibbon?: () => RacingRibbonPass | null
   readonly ensureRacingRibbon?: () => void
+  readonly getSpanGlow?: () => SpanGlow | null
+  readonly ensureSpanGlow?: () => void
   readonly getRoosterParticles?: () => GpuParticles | null
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
   readonly ensureShallowWaterWakes?: () => Promise<void> | void

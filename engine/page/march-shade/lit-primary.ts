@@ -1,5 +1,6 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
 import { STEP_WALLS, STYLE_C_HILL } from './common.ts'
+import { BARE_WOOD } from '../march/materials.ts'
 import { STYLE_C, styleCWallWgsl, nightGlowAtWgsl } from '../style.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
@@ -828,7 +829,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
         nightAdd += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
       }
     }${world.options.surveyedWalls ? `
-    if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u)) {
+    if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || (stuff == 10u && ${BARE_WOOD.map((paint) => `ci != ${paint}u`).join(' && ')})) && !spanBare(p)) {
       let s = f32(1u << hit.level);
       let q = (vec3f(fine) + qc * s) * 0.1;
       let fx = select(q.x, q.z, abs(n.x) > abs(n.z)) / 1.6;
@@ -891,6 +892,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     }
     nightAdd += landmarkLamp(p) * clamp(dark * 3.0, 0.0, 1.0);
+    nightAdd += spanLight(p, n, albedo, 1.0) * clamp(dark * 1.25, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
   }
   if (USE_STUDIO_PODIUM) {

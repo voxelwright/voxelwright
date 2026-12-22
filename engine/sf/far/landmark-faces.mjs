@@ -2,9 +2,11 @@
 // tiles are packed from (heroes.mjs) and what a landmark that ships its own far tile is baked from (own.mjs).
 import { place } from '../../page/bay.ts'
 import { materials, palette } from '../../page/march.ts'
+import { FAR_LAMP } from '../../page/far.ts'
 import { landmarkPaint } from '../landmarks.mjs'
 
 const colours = palette(), stuff = materials()
+const LAMP = 15
 const byte = (linear) => Math.max(0, Math.min(255, Math.round(255 * linear ** (1 / 2.2))))
 /** A block of a landmark is at most this many metres a side (a face's place in a block is 11 bits of cells). */
 const BLOCK = 409.6
@@ -66,7 +68,7 @@ export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true
     let top = 0
     for (const [n, f] of merged.entries()) {
       const { x, y, z, long, axis, side, kind } = f
-      const [r, g, bl] = rgb(kind), mirror = stuff[(kind & 15) * 8 + 5] > 0
+      const [r, g, bl] = rgb(kind), mirror = stuff[(kind & 15) * 8 + 5] > 0, lamp = (kind & 15) === LAMP
       // Its windows by the far model's rule where it is glass a building would have (no style: a landmark draws its own).
       const o = n * 5
       let lu = 1, lw = 1, y0, y1, shade = 0
@@ -77,7 +79,7 @@ export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true
       five[o] = (x | (z << 11) | (lu << 22)) >>> 0
       five[o + 1] = (y0 | (y1 << 16)) >>> 0
       five[o + 2] = (lw | (way << 10) | (side << 12) | (shade << 13)) >>> 0
-      five[o + 3] = ((r << 16) | (g << 8) | bl | ((mirror ? 15 : 0) << 24)) >>> 0
+      five[o + 3] = ((r << 16) | (g << 8) | bl | ((lamp ? FAR_LAMP : mirror ? 15 : 0) << 24)) >>> 0
       five[o + 4] = id
       top = Math.max(top, y1)
     }

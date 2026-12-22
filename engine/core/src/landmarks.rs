@@ -1248,6 +1248,11 @@ pub fn night(id: u32) -> Option<[f32; 12]> {
     })
 }
 
+/// `LandmarkShapes::lights` of a loaded pack, one at a time. None past the last, and where a landmark has none.
+pub fn light(id: u32, which: usize) -> Option<f32> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lights().get(which).copied()))
+}
+
 pub fn owns(id: u32, u: f32, y: f32, w: f32) -> bool {
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns(u, y, w)))
 }

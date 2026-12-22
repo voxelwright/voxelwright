@@ -1,5 +1,7 @@
 // What the world's cells are made of: the materials table and the paint, autotile, landmark, neon, leaf and wall WGSL (#1603).
 import { NEON_LIGHTS } from './config.ts'
+import { SPAN_LINE } from './span.ts'
+import { SPAN_LIGHT } from './span-light.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { STYLE_C, styleCWallWgsl } from '../style.ts'
 
@@ -8,7 +10,8 @@ import { STYLE_C, styleCWallWgsl } from '../style.ts'
  * lit spire and its beacon. Whatever is drawn inside a landmark's lit part, cells or the far model's faces, gives
  * off its light: one rule for both, so a landmark is lit one way from across the city and from under it, and no
  * tile is baked again for it. Needs `g`. `p` is a point measured as the eye is (cells), `wide` how many metres a
- * pixel covers there. The answer is light to add, before the weather's share of the dark is taken.
+ * pixel covers there. The answer is light to add, before the weather's share of the dark is taken. With it a lit bridge's
+ * (span-light.ts).
  */
 export const LANDMARK_LIGHT = /* wgsl */ `
 // Radius of the illuminated envelope at a fraction of its height. The corners
@@ -50,7 +53,7 @@ fn landmarkLamp(p: vec3f) -> vec3f {
   }
   return vec3f(0.0);
 }
-`
+${SPAN_LINE}${SPAN_LIGHT}`
 
 /**
  * Neon blade signs' light wash on nearby walls and roofs by night (#429, boards.ts `neon`).
@@ -174,6 +177,9 @@ fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
   return albedo * (glow + lamps) * 0.95;
 }
 `
+
+/** The paints of tree trunks, palm stems and street poles (core/src/bay/query.rs `tree_cell`, bay/street_furniture.py): wood that is no wall. */
+export const BARE_WOOD = [45, 46, 55] as const
 
 /**
  * A wall's windows by night from where its panes are too small to be cells (#450): one rule for the far model's faces

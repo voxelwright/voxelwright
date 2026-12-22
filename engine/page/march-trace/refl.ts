@@ -581,7 +581,8 @@ fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   return hit;
 }
 
-fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
+// given: how much of the local lights its caller adds (span-light.ts).
+fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f {
   let stuff = hit.kind & 15u;
   let m = looks.material[stuff];
   let p = ro + rd * hit.t;
@@ -621,7 +622,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod * (1.0 + 0.40 * nearField);
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, given) * clamp(dark * 1.25, 0.0, 1.0);
     // Distance-capped (< 32 m) near-field night neon blade wash + wet-street streetlamp spill using Globals-bound data
     // (localLights @group(1) @binding(16) is intentionally omitted from envProbeLayout1; cs_refl_trace adds evalLocalLights separately).
     if (hit.t < 320.0) {
@@ -868,10 +869,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   var outReflT = 60000.0;
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
-    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u);
+    let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
+    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
     if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
-      let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
       let hStuff = hitR.kind & 15u;
       let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];
@@ -1068,7 +1069,7 @@ fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
   let fogLvl = envProbeParams.fogInfo.x;
   let fogCol = envProbeParams.fogInfo.yzw;
   if (hitR.t >= 0.0) {
-    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u), safe, hitR.t);
+    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u, 0.0), safe, hitR.t);
     if (fogLvl > 0.01) {
       let fogAmt = 1.0 - exp(-max(hitR.t - 80.0, 0.0) * (0.0006 + 0.0022 * fogLvl) * fogLvl);
       seen = mix(seen, fogCol, clamp(fogAmt, 0.0, 0.92));

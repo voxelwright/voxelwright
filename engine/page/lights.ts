@@ -398,6 +398,10 @@ const TIER: Record<LightQuality, {
 // Pre-allocated flat candidate pool (zero per-frame JS heap allocations).
 const MAX_CANDIDATES = 512
 const MAX_CLUSTER_CANDIDATES = 2048
+/** How far behind the eye a street lamp still counts (cells): its light reaches 215. */
+const LAMP_BEHIND = 220
+/** A lamp given less gloss than this is a dull one on the clustered path too. */
+const DULL = 0.5
 const CAND_STRIDE = 16 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec
 const CLUSTER_CAND_STRIDE = 15 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow
 /** How far behind its lamp a tail light starts (cells: 30 mm), clear of the lens it would light from inside. */
@@ -872,8 +876,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (!inUniform && !inCluster) return
       const ahead = vx * frameFwdX + vy * frameFwdY + vz * frameFwdZ
       const facing = dx * frameFwdX + dy * frameFwdY + dz * frameFwdZ
-      // Allow lights behind the camera if their cone points forward into the view.
-      if (ahead < -50 && (dist > range + 60 || facing < 0.2)) return
+      // A light behind the camera counts if its cone points forward into the view, and a lamp, which shines down, while its
+      // pool may still be seen (as `addStreetLamps` has it): a bridge's went out as one drove out from under it (#2325).
+      if (kind === LIGHT_STREET ? ahead < -LAMP_BEHIND : ahead < -50 && (dist > range + 60 || facing < 0.2)) return
       const inv = 1 / (Math.hypot(dx, dy, dz) || 1)
       const ndx = dx * inv, ndy = dy * inv, ndz = dz * inv
       const inView = ahead > -40 ? 1.0 : 0.45
@@ -883,7 +888,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         pushUniform(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
       }
       if (inCluster) {
-        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, score, kind)
+        // (The clusters keep no gloss of a light's own: a dull one's is what its focus, which it has none of, is under 0.)
+        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus === 0 && spec < DULL ? spec - 1 : focus, shadow, score, kind)
       }
     },
     addVehicle(
@@ -1183,7 +1189,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ
         const d2 = dx * dx + dy * dy + dz * dz
         const ahead = dx * frameFwdX + dy * frameFwdY + dz * frameFwdZ
-        if (ahead < -220) continue
+        if (ahead < -LAMP_BEHIND) continue
         if (meshHeads && frameWet > 0.01 && headCount < MAX_HEADS && d2 <= CLUSTER_REACH * CLUSTER_REACH) {
           if (!headCount) {
             u32.fill(0, BUCKETS, HEADS)

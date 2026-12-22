@@ -135,7 +135,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, select(0.0, 1.0, UNDERWATER && hit.t < 1600.0)) * clamp(dark * 1.25, 0.0, 1.0);
   }
   return col;
 }
@@ -652,6 +652,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen += lamp.rgb;
             reflT = lamp.w;
           }
+        }
+        // The lit bridge, drawn out down the bay (span-light.ts). Near, the trace has met its cells: the brighter of the two.
+        if (NIGHT && isWater && g.weather.z > 0.0) {
+          let lights = spanMirror(p, rd, n) * clamp(g.weather.z * 1.25, 0.0, 1.0);
+          // (A wave that shows the lamps does not show the sky.)
+          seen = select(seen * (1.0 - 0.8 * clamp(lights.r, 0.0, 1.0)) + lights, max(seen, lights), reflT >= 0.0);
         }
         if (glass) {
           add += seen * mirror;

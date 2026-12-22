@@ -326,6 +326,8 @@ let checks = [
   ['landmark-pack', 'node', ['test/landmark-pack.mjs'], false, here, { noCore: true }],
   ['span-deck', 'node', ['test/span-deck.mjs'], false],
   ['span-deck-gpu', 'node', ['test/span-deck.mjs', '--gpu'], true],
+  ['span-light', 'node', ['test/span-light.mjs'], false],
+  ['span-light-gpu', 'node', ['test/span-light.mjs', '--gpu'], true],
   ['far-bay-horizon', 'node', ['test/far-bay-horizon.mjs'], false, here, { noCore: true }],
   ['tile-sharing', 'node', ['test/tile-sharing.mjs'], false],
   ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
