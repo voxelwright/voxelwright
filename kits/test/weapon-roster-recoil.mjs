@@ -118,10 +118,10 @@ console.log('1. Extensible WEAPONS registry & distinct firearm meshes')
       -WEAPON_MESHES.ak47.muzzle[1] < -WEAPON_MESHES.awp.muzzle[1],
     'muzzle lengths scale monotonically (6.7 < Deagle < AK47 < AWP)',
   )
-  // The wheel's picture, the shared wedge and the shooter HUD find a weapon by its shown name, so a rename that misses
+  // The wheel's picture, its bay (#2407) and the shooter HUD find a weapon by its shown name, so a rename that misses
   // one leaves the weapon half there (#1302). The SF tool table moved into the game and is held by
   // games/voxels-world/test/weapon-names.mjs.
-  const byName = ['radial.ts', 'play-hud/weapons.ts', 'hud-shell.ts']
+  const byName = ['weapon-silhouettes.ts', 'weapon-roster.ts', 'hud-shell.ts']
   const tables = byName.map((f) => readFileSync(new URL(`../../engine/page/${f}`, import.meta.url), 'utf8'))
   for (const [id] of expected) {
     const key = new RegExp(`(^|[\\s{[(:])'?${WEAPONS[id].name.replace(/[.]/g, '\\.')}'?\\s*[:,}]`, 'm')
