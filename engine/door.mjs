@@ -48,7 +48,9 @@ setSctpSettings({ sendBufferSize: UNSEEN })
  * A line that loses packets carries less the longer it is (at 1% lost and 150 ms, about half a megabit), and it shows
  * nothing until UNSEEN is full, seconds behind: one longer than FAR, ms there and back, is sent every third, some 20.
  */
-const PLACES_EVERY = 30, PLACES_FAR = 46, FAR = 100
+const PLACES_EVERY = 28, PLACES_FAR = 44, FAR = 100
+/** What is held goes with the world's next step, which has newer; and without it, if none comes for this much longer, ms. */
+const NO_STEP = 10
 /** The longest what is held waits for the line to be looked at again, ms. */
 const WATCHED = 100
 /**
@@ -925,7 +927,7 @@ export function door(o) {
     }
     if (sent && c.drained) c.drained(true)
     // What is still held goes when it may, though the world says nothing more: a body at rest is told of once.
-    if (c.newest?.of.any && !c.again) c.again = setTimeout(() => { c.again = null; flush(c) }, Math.min(WATCHED, Math.max(1, line.wait, c.places - (now - c.placed))))
+    if (c.newest?.of.any && !c.again) c.again = setTimeout(() => { c.again = null; flush(c) }, Math.min(WATCHED, Math.max(1, line.wait, c.places + NO_STEP - (now - c.placed))))
   }
 
   return {

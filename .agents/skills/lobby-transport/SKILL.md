@@ -76,6 +76,12 @@ addresses behind a permission.
   158 (37 ms). Cert: ECDSA P-256, at most 14 days (generated with openssl). With the
   fails-components Node client, pass `requireUnreliable: true`, or a failed QUIC
   handshake falls back to HTTP/2 and rejects later, unhandled.
+- **`bufferedAmount` hides SCTP's own buffer** (December 22, 2026, node-datachannel 0.33.7, Node to Node over a relay
+  of 150 ms with 1% loss): it read 0 with 930 KB unread, because libdatachannel counts only what usrsctp has not
+  taken, and that is 1 MiB by default. `setSctpSettings({ sendBufferSize })` is for the whole process, is read as a
+  connection is made, and is never under the connection's `maxMessageSize` (256 KiB by default). With 256 KiB and
+  pieces of 16 KiB, bulk ran at 25-31 Mbps at 60 ms and 10-11 at 150 ms; with 1 MiB, 34 and 7-9. With 64 KiB, 4 and 2.
+  Nothing here tells a sender what has arrived: only the far end's word could.
 - **Slow reader**: a data channel has no receive backpressure. The host's `bufferedAmount`
   stays at its 1 MiB high-water mark and the reader holds up to 19 MB. A WebTransport stream
   in Chromium pushes back: the host's writes took 8 s for a reader taking 2 MB/s. Safari 27.2
