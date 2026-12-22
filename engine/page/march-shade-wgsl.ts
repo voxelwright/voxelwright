@@ -1309,10 +1309,21 @@ export const STYLE_C_WATER_REFL = {
 /** A WGSL f32 literal. */
 export const wgslF32 = (n: number): string => (Number.isInteger(n) ? `${n}.0` : `${n}`)
 
+/**
+ * Which level faces of the WATER kind are water (#2356). The survey's seawall caps carry the kind too, from just over the
+ * sea to 4.5 m above it, and are concrete. A pool somebody built is marked `POLISHED` (kinds.rs): it is water at any
+ * height, and stiller than the Bay. `over` is in cells over the sea.
+ */
+export const WATER_FACE_WGSL = /* wgsl */ `
+fn builtWater(kind: u32) -> bool { return (kind & 128u) != 0u; }
+fn waterFace(kind: u32, over: f32) -> bool { return over <= 0.5 || over >= 45.0 || builtWater(kind); }
+fn stillWater(kind: u32, n: vec3f) -> vec3f { return select(n, normalize(vec3f(n.x * 0.3, n.y, n.z * 0.3)), builtWater(kind)); }
+`
+
 // Shared Style C Bay water normal, crest height, and footprint-filtered sparkle helper (#1159).
 // Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
 // so both paths trace the exact same perturbed water surface.
-export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `
+export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `${WATER_FACE_WGSL}
 struct StyleCWaterSurface {
   normal: vec3f,
   crest: f32,

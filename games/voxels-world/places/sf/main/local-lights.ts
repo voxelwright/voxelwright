@@ -4,6 +4,7 @@ import { furniture, furnitureView } from '../../../../../engine/page/street-furn
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
+import { landmarkLamps } from '../../../../../engine/page/landmark-lamps.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
 import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 import { type Marcher, type View } from '../../../../../engine/page/march.ts'
@@ -309,6 +310,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
     if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
+    if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
     getPillars()?.syncLocalLights()
     march.localLights.finishFrame()
   }

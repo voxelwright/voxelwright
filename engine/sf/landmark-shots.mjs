@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { chromium } from 'playwright'
 import { plain } from '../player/serve.mjs'
-import { REALM_CHROME, turn } from '../test/kit.mjs'
+import { launchChrome, REALM_CHROME, turn } from '../test/kit.mjs'
+import { mirrorPage } from '../test/lib/mirror.mjs'
 
 const { values } = parseArgs({ options: {
   dist: { type: 'string' }, server: { type: 'string' }, out: { type: 'string' },
@@ -32,8 +32,9 @@ mkdirSync(out, { recursive: true })
 const back = await turn()
 let browser
 try {
-  browser = await chromium.launch(REALM_CHROME)
+  browser = await launchChrome(REALM_CHROME)
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+  await mirrorPage(page)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   // A change to the cell rules can change the picture while every terrain tile keeps its digest.
@@ -55,12 +56,13 @@ try {
     try {
       await page.waitForFunction(() => {
         const e = globalThis.engine
-        return e?.seen?.whole && e.world.stats.wanted === 0 && e.world.stats.stale === 0 && e.far?.whole && e.march.glassReady !== false
+        // By night the shader with lit windows and lamps in it is ready some time after the world is, and until then the day's stands in.
+        return e?.seen?.whole && e.world.stats.wanted === 0 && e.world.stats.stale === 0 && e.far?.whole && e.march.glassReady !== false && e.march.shadeDrawn.wanted
       }, null, { timeout: 180_000, polling: 250 })
     } catch (cause) {
       const state = await page.evaluate(() => {
         const e = globalThis.engine
-        return e ? { seen: e.seen, world: e.world.stats, tiles: e.tiles.tally, far: e.far?.stats, glassReady: e.march.glassReady } : document.body.innerText.slice(0, 500)
+        return e ? { seen: e.seen, world: e.world.stats, tiles: e.tiles.tally, far: e.far?.stats, glassReady: e.march.glassReady, shade: e.march.shadeDrawn } : document.body.innerText.slice(0, 500)
       })
       throw Error(`Capture stalled at ${name}, ${view}: ${JSON.stringify({ state, errors })}`, { cause })
     }
@@ -80,11 +82,12 @@ try {
     }
     pin = release
     runtime = wasm
-    // Headless Vulkan can draw the full world while an OS screenshot contains only the HUD.
-    // Capture the actual presentation canvas after the engine has drawn a frame at full scale.
+    // Headless Vulkan draws the full world while an OS screenshot, and on some cards the canvas itself, holds none of it.
+    // Read the mirror's copy of the presentation canvas (test/lib/mirror.mjs) once a frame at full scale is in it.
     const png = await page.evaluate(async () => {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-      const canvas = document.querySelector('canvas')
+      await globalThis.__vwMirrorFlush()
+      const canvas = document.querySelector('body > canvas[data-hw-overlay=mirror]')
       if (canvas.width !== 1280 || canvas.height !== 720) throw Error(`unexpected canvas size ${canvas.width} × ${canvas.height}`)
       const uri = canvas.toDataURL('image/png')
       const bitmap = await createImageBitmap(await (await fetch(uri)).blob())

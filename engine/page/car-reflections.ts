@@ -16,6 +16,7 @@
 // Strictly erasable TypeScript (Node stripTypeScriptTypes): no enums, namespaces, or parameter properties.
 import { NEAR, shader } from '../probe/gpu.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
 import { NOISE } from './march/wgsl-lib.ts'
 import type { View } from './march.ts'
@@ -324,6 +325,7 @@ ${NOISE}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${ASPHALT_WET_WGSL}
+${WATER_FACE_WGSL}
 
 @group(0) @binding(0) var<uniform> u: CarReflParams;
 
@@ -420,10 +422,8 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
       let rawStuff = packed & 15u;
       let p = u.eyeTanHalf.xyz + rd * hitT;
       let isGlass = crWindowGlass(packed) && (u.srcDims.w & 8u) != 0u;
-      // Exclude dry concrete seawall caps (world y in (sea + 0.5, sea + 45.0), matching march-shade/finish.ts).
-      let waterWorldY = p.y - u.tuning.w;
-      let seawallWater = waterWorldY > 0.5 && waterWorldY < 45.0;
-      let isWater = !isGlass && rawStuff == 5u && !seawallWater && faceIdx == 3u && (u.srcDims.w & 4u) != 0u;
+      // Dry concrete seawall caps carry the kind too (waterFace, as in march-shade/finish.ts).
+      let isWater = !isGlass && rawStuff == 5u && waterFace(packed, p.y - u.tuning.w) && faceIdx == 3u && (u.srcDims.w & 4u) != 0u;
       let canWet = rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u;
       let wetOn = u.weatherDay.y > 0.01 && faceIdx == 3u && canWet;
       if (isGlass || isWater || wetOn) {
