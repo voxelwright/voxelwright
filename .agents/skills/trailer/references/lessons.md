@@ -14,7 +14,7 @@ From the three versions of the San Francisco trailer (December 21, 2026). The le
 | A yellow building looked unfinished | Move the camera. Check walls and roofs in the scouting stills, not in the finished take. |
 | Cars came through a wall | Read where they drive with `d.pos` before filming, and frame the way out. |
 | Fingers were wrong near the lens | Film hands from behind or from over 3 m away. |
-| People sat beside their chairs | `d.sitting = false` until they are right (#2364). |
+| People sat beside their chairs | Fixed in the game (#2364). `d.sitting = false` still leaves them out of a shot. |
 | Notification unreadable on a phone | Draw it 2.5 times its size in the game. |
 | Effects as loud as the song: noise | `s.trim` per shot, `s.duck` on five or six hits only, and look at the table `master` prints. |
 | The one quiet sound was lost | `solo=True` and `s.hush`: everything else goes down 15 dB for it. |

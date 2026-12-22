@@ -44,7 +44,8 @@ return { whole }
 
 - Loading a scene resets the world. Whatever you add with `e.falling.add` yourself, take away through `d.strike.push(() => piece.destroy())`.
 - The street's own cars drive into your set. `d.clear` them before the take, and again in `each` for a long one.
+- A car going into the Bay makes its own splash (#2362), then the shore move takes the player away after about a second. Over water `QUAY.P` counts height from the sea floor: give the camera's height as a number.
 - Names and speech float over people: `d.cast = (p) => ({ ...p, name: undefined, says: undefined })` takes them off.
-- Falling pieces may pass through a car placed by hand (#2363). `e.alive.hit` and `e.alive.kick` on the frame they meet do what the fall should have done.
+- The street's cars, police or not, are hit by falling structures. A piece may still miss a car placed by hand. `e.alive.hit` and `e.alive.kick` on the frame they meet do what the fall should have done.
 - A car stands on its lowest point after `d.lay`. Lay it again after `d.dressed()`.
 - After changing a file in `lib/`, `film.mjs lib` loads it. After a strange state, `film.mjs reopen` loads the page again.
