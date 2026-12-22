@@ -5,10 +5,10 @@
 //
 //   node engine/sf/build.mjs --out dist-sf-play
 //   node scripts/packages.mjs --platforms linux-x64
-//   node services/deploy/assemble.mjs --dev --world-only --realm engine/dist-sf-play
-//   node services/deploy/play-server/bundle.mjs [--out dist-play]
+//   node services/deploy/play-server/bundle.mjs [--realm engine/dist-sf-play] [--out dist-play]
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -35,10 +35,16 @@ export function caddyFile(template, headers) {
 }
 
 function main() {
-  const at = process.argv.indexOf('--out'), out = resolve(repo, at > 0 ? process.argv[at + 1] : 'dist-play')
+  const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
+  const out = arg('out', 'dist-play'), realm = arg('realm', 'engine/dist-sf-play')
   const page = join(repo, 'services/deploy/dist-world-dev'), packages = join(repo, 'dist-packages')
   const commit = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
-  if (!existsSync(join(page, 'index.html'))) throw new Error('no page: node services/deploy/assemble.mjs --dev --world-only')
+  // assemble.mjs reads the personal site whatever it is asked to write. None of it is served here, so it is given an empty one.
+  const site = mkdtempSync(join(tmpdir(), 'voxelwright-no-site-'))
+  try {
+    for (const f of ['index.html', 'blog/index.html', 'lite/index.html']) { mkdirSync(dirname(join(site, f)), { recursive: true }); writeFileSync(join(site, f), '<!doctype html><html><head></head><body></body></html>') }
+    execFileSync(process.execPath, [join(repo, 'services/deploy/assemble.mjs'), '--dev', '--world-only', '--realm', realm, '--site', site], { cwd: repo, stdio: 'inherit' })
+  } finally { rmSync(site, { recursive: true, force: true }) }
   const built = JSON.parse(readFileSync(join(page, 'build.json'), 'utf8')).commit
   if (built && !built.startsWith(commit)) throw new Error(`the page is commit ${built.slice(0, 12)} and this is ${commit}: build it again`)
   rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true })
