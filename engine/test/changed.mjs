@@ -120,6 +120,7 @@ export const RULES = [
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'build-server-regressions', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'portal', 'blocks', 'vehicle-damage-snapshot']],
   [/^engine\/(door|ping|server)\.mjs$/, "a dedicated server's door, its pings and its command line (#526, #2386)", ['arrival', 'door-address', 'ping', 'server-security', 'wire-compat', 'newest-pose', 'door-silent', 'phrase', 'lobby-suite']],
   [/^engine\/(page\/(lobbies[a-z-]*|latency|join-link)\.ts|test\/server-screens\.mjs)$/, "the servers' screens, a friend's link and coming back (#2386)", ['server-screens', 'phrase-links', 'lobby-suite']],
+  [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
   [/^engine\/bay\/entrance_check\.mjs$/, 'entrance preservation across two near-tile bakes', ['entrance-check']],

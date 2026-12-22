@@ -70,7 +70,7 @@ const placeWorld = (from, path) => {
   worldFiles.set(path, from)
 }
 const omitted = path => UNUSED(path) || (!dev && path.startsWith('races/'))
-let realmCommit = null, ownFiles = {}, ownRelease = null, ownReleaseFiles = {}, buildId = '', ownMain = null
+let realmCommit = null, realmProto = null, ownFiles = {}, ownRelease = null, ownReleaseFiles = {}, buildId = '', ownMain = null
 let carried = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 const now = Date.now()
 if (!siteOnly) {
@@ -106,10 +106,12 @@ for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskabl
 }
 // The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
 const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
-realmCommit = (() => {
+const realmTag = (() => {
   const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
-  try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
+  try { return (tag && JSON.parse(tag[1])) || {} } catch { return {} }
 })()
+realmCommit = typeof realmTag.commit === 'string' && realmTag.commit ? realmTag.commit : null
+realmProto = Number.isInteger(realmTag.proto) ? realmTag.proto : null
 // This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
 // and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
 ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
@@ -340,6 +342,8 @@ function assemble(folder, entries, headers, world) {
       commit: realmCommit ?? '',
       main: ownMain,
       ...(ownRelease ? { release: ownRelease } : {}),
+      // What the pages speak to a shared server: play-server/update.mjs keeps the owner's on one they can join.
+      ...(realmProto === null ? {} : { proto: realmProto }),
       builds,
       ...(releases.length ? { releases } : {}),
     }) + '\n')

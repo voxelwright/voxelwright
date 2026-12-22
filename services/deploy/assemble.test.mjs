@@ -808,13 +808,14 @@ test('build.json names the realm page\'s entry script as main, not the first mai
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html><body>Personal</body></html>')
   put('site/blog/index.html', '<html><body>Blog</body></html>')
-  put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"eeeeeeeeeeee"}</script><script type="module" src="../assets/main-zz999999.js"></script></body></html>')
+  put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"eeeeeeeeeeee","proto":7}</script><script type="module" src="../assets/main-zz999999.js"></script></body></html>')
   put('realm/assets/main-aa111111.js', 'console.log("an unused second main bundle")')
   put('realm/assets/main-zz999999.js', 'console.log("entry")')
   put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'], { stdio: 'pipe' })
   const listed = JSON.parse(readFileSync(join(root, 'dist-world-dev', 'build.json'), 'utf8'))
   assert.equal(listed.main, 'assets/main-zz999999.js')
+  assert.equal(listed.proto, 7, 'and the protocol its pages speak, for the servers that follow the site (#2386)')
 })
 
 // #2264: a dev deploy replaces the whole asset set; without carrying the previous live release's `releases/<hash>/`
