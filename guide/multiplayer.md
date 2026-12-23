@@ -253,7 +253,7 @@ A hole, a crater or a cut closes 12 minutes after it was made, once nobody has b
 Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
 
 - someone is within 200 m, or their page was lost there in the last while and may come back;
-- a person, or a body or loose piece still moving, is in it;
+- a person, in passive mode or not, or a body or loose piece still moving is in it;
 - a car is in it or within 1 m, or stands near it under a roof, where it could be shut in;
 - anything burns within 1.6 m of it, for what is put back would burn as well;
 - the hole reaches what someone built or dug, or goes into it.
