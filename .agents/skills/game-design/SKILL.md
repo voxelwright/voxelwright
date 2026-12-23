@@ -172,9 +172,9 @@ Short, design-level facts. The full lists, with every limit, are in `game-mechan
 12. **Design for every kind of player, and make griefing bounded and boring.** Bartle: too many killers drive away
     the achievers they prey on, then leave. Koster: harm "no matter what the facilities". Schell asks: "How can I
     make my game boring to grief?" *Broken:* a world anyone may blast empties of builders. *Spot:* a new shared verb
-    that skips the door's quota or another maker's things (`protectedThing` in `serve.mjs` refuses a stranger's
-    blast, fire or ball that "could damage someone else's thing"). *Does not apply:* a page alone, where the only
-    victim is the one playing.
+    that skips the door's quota or another maker's things (`engine/serve/blast-reach.mjs` refuses a stranger's
+    blast, fire or ball that would reach what someone else has built; a car, whoever's, stops none). *Does not
+    apply:* a page alone, where the only victim is the one playing.
 
 13. **Playable first, kit second; remix with a lineage.** Media Molecule: kit-first left "playable content that
     felt somewhat compromised"; Dreams keeps every remix's genealogy. Gabler: the most replayed prototypes "had some

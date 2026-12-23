@@ -121,6 +121,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--backlog-mb <n>` | 32 | Megabytes of replies a player asked for and has not read, before they are let go |
 | `--things-minute <n>` | 6 | Things one player who is not an admin may make a minute |
 | `--changes-minute <n>` | 30 | Changes to things one such player may make a minute |
+| `--shots <n>` | 4 | Blasts, fires and balls one such player may set off a second; ten seconds' worth may go at once, and a big blast counts as several |
 | `--things <n>` | 40 | Things one such player may have standing |
 | `--cells <n>` | 4000000 | Cells one such player may have standing, all told |
 | `--reach <n>` | 1200 | How far from where they stand (in 10 cm cells) one such player may make or put a thing |

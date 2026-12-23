@@ -6,7 +6,7 @@
 //                   --most 8 [--private] [--password-file f] [--admin-password-file f] [--port 5747] [--ice-ports a-b]
 //                   [--ice-address <ip>[,<ip>]] [--ping-port <n>]
 //                   [--asks 30] [--up-mb 24] [--columns 65536] [--backlog-mb 32]
-//                   [--things-minute 6] [--changes-minute 30] [--things 40] [--cells 4000000] [--reach 1200]
+//                   [--things-minute 6] [--changes-minute 30] [--shots 4] [--things 40] [--cells 4000000] [--reach 1200]
 //                   [--waiting-per-address 2] [--leave-wait 300]
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
 //
@@ -33,7 +33,7 @@ const { values: a } = parseArgs({ options: {
   world: string, port: { type: 'string', default: '5747' }, release: string, 'release-cache': string, arrive: string, reports: string,
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
   'ice-ports': string, 'ice-address': string, 'ping-port': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
-  'leave-wait': string, 'things-minute': string, 'changes-minute': string, things: string, cells: string, reach: string, 'waiting-per-address': string,
+  'leave-wait': string, 'things-minute': string, 'changes-minute': string, shots: string, things: string, cells: string, reach: string, 'waiting-per-address': string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
 const ownCache = a['release-cache'] === undefined
@@ -79,7 +79,7 @@ try {
     ...(a['up-mb'] ? { upMinute: Number(a['up-mb']) << 20 } : {}),
     ...(a.columns ? { columns: Number(a.columns) } : {}),
     ...(a['backlog-mb'] ? { backlog: Number(a['backlog-mb']) << 20 } : {}),
-    ...Object.fromEntries([['things-minute', 'thingsMinute'], ['changes-minute', 'changesMinute'], ['things', 'things'], ['cells', 'cells'], ['reach', 'reach'], ['waiting-per-address', 'waitingPerAddress']].filter(([flag]) => a[flag] !== undefined).map(([flag, key]) => [key, Number(a[flag])])),
+    ...Object.fromEntries([['things-minute', 'thingsMinute'], ['changes-minute', 'changesMinute'], ['shots', 'shots'], ['things', 'things'], ['cells', 'cells'], ['reach', 'reach'], ['waiting-per-address', 'waitingPerAddress']].filter(([flag]) => a[flag] !== undefined).map(([flag, key]) => [key, Number(a[flag])])),
   },
   })
 } catch (e) { console.error(e.message); process.exit(1) }

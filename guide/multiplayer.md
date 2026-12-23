@@ -169,13 +169,20 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 | --- | --- |
 | Things made a minute (`--things-minute`) | 6 |
 | Changes to things a minute (`--changes-minute`) | 30 |
+| Shots a second (`--shots`): blasts, fires and balls | 4, and ten seconds' worth at once |
 | Things standing (`--things`) | 40 |
 | Cells standing, all told (`--cells`) | 4,000,000 |
 | How far from where their page last said they are (`--reach`) | 1,200 cells (120 m) |
 | One thing's side | 256 cells, 96 for a living thing |
 | One thing's record | 40,960 UTF-8 bytes of JSON (controls up to 32,768 UTF-8 bytes, including validated same-origin HMS1/HSK1 descriptors) |
 
-Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Blasts, fire, balls, and picking up, putting down and throwing a thing share the maker's change quota, because the world keeps each for good. Blasts, fire and balls must originate within reach. A blast must clear other makers' recorded cells. Fire, sparks and projectiles can travel, so these asks are refused while another maker has a thing standing. A driver can claim one live vehicle at a time.
+Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Picking up, putting down and throwing a thing count as changes, because the world keeps each for good.
+
+A blast, a fire or a ball counts as a shot, and a big blast as more than one: up to 12 cells in radius it is one, 24 is four, and 40, the most there is, is twelve (`shotCost` in `door.mjs`). They must start within reach.
+
+**Cars stop no blast.** Whatever lives, whoever's it is and wherever it stands, is a body in the street: a blast throws it and hurts it. **What someone else has built is not yours to break.** A blast is refused (403) where it would reach their recorded cells, and so are a fire and a ball. The reach has a margin: sparks and fires are taken to run on 30 cells (3 m) from where they are lit, and a ball is followed along its whole way through the air (`engine/serve/blast-reach.mjs`, checked by `node engine/test/all.mjs --only blast-reach`). The margin is a rule of thumb, not a wall: a fire that finds its way along wood or leaves, or a building brought down beside someone's thing, can still reach it.
+
+A driver can claim one live vehicle at a time.
 
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
 
