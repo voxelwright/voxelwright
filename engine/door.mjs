@@ -95,7 +95,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
  */
 const ROUTES = [
   // Being in the world
-  { m: 'GET', p: '/world/stream', who: 'all', q: ['from'], stream: true, rate: 'stream', why: 'the world as it happens: what is kept, then what is done' },
+  { m: 'GET', p: '/world/stream', who: 'all', q: ['from', 'packed'], stream: true, rate: 'stream', why: 'the world as it happens: what is kept, then what is done' },
   { m: 'POST', p: '/world/here', who: 'all', by: 'here', rate: 'here', why: 'where this page\'s person is, under the name it joined with' },
   { m: 'POST', p: '/world/say', who: 'all', by: 'body', rate: 'say', why: 'talking: heard by whoever is near' },
   { m: 'POST', p: '/world/act', who: 'all', by: 'body', rate: 'act', why: 'doing what a rule offers (playing its game)' },

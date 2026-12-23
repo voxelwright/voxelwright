@@ -549,7 +549,7 @@ const server = createServer((req, res) => {
       const world = await awake(realm)
       if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
       if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
-      if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0)
+      if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')
       if (req.method === 'POST' && route === '/world/ask') return await world.ask(req, res)
       if (req.method === 'POST' && route === '/world/here') return await world.here(req, res)
       if (req.method === 'POST' && route === '/world/act') return await world.act(req, res)

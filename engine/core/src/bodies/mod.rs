@@ -1037,9 +1037,6 @@ impl Body {
             && !(brittle(self.stuff) && self.count < MASONRY_POUR_THRESHOLD)
     }
 
-    /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
-    /// place is. Uses one 3x3 rotation matrix instead of four quaternion rotations (#1496).
-    #[inline]
     /// Whether any of its own cells is inside the box of another body, however either is turned.
     pub(in crate::bodies) fn in_the_box_of(&self, other: &Body) -> bool {
         let [rx, ry, rz] = crate::math::quat_to_inv_rot_mat(other.rot);
@@ -1051,6 +1048,9 @@ impl Body {
         })
     }
 
+    /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
+    /// place is. Uses one 3x3 rotation matrix instead of four quaternion rotations (#1496).
+    #[inline]
     pub fn aabb(&self) -> Aabb {
         let half = [self.size[0] as f32 * 0.5, self.size[1] as f32 * 0.5, self.size[2] as f32 * 0.5];
         let lm = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];
