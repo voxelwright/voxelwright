@@ -1,0 +1,48 @@
+// What a visitor's blast, fire or ball could reach of what others have built (#2447). Living things (a car, whoever's)
+// never stop one: they are bodies in the street, and a blast breaks them. What someone has built stays theirs.
+
+/** How far a fire is taken to run on from where it was lit, cells: what someone built this near one keeps it from being lit. */
+export const FIRE_RUNS = 30
+/** Round a thrown ball's middle, over its own radius: what it breaks as it lands, cells. */
+const BALL_BREAKS = 8
+/** How a ball falls, cells a second a second (the core's), and how long its way is followed: from any height in the city it is down by then. */
+const FALLS = 98, FLIES = 18
+
+/** A thing that lives, or will once the world has done what was asked: its cells are a body, and its box only says where it was made. */
+export const lives = (thing) => !!thing?.controls?.motor
+
+const round = (at, r) => [at[0] - r, at[1] - r, at[2] - r, at[0] + r + 1, at[1] + r + 1, at[2] + r + 1]
+const meets = (a, b) => a[0] < b[3] && b[0] < a[3] && a[1] < b[4] && b[1] < a[4] && a[2] < b[5] && b[2] < a[5]
+
+/** How far from its middle a blast changes cells, with the fire its sparks light, cells. */
+export const blastReaches = (radius, spark) => Math.max(Math.ceil((radius * 44) / 16) + 1, spark ? Math.ceil(radius * 1.5) + FIRE_RUNS : 0)
+
+/**
+ * The boxes (low, then high and one past it) an ask could change cells in: an edit's own, a blast's or a fire's with its
+ * margin, and a ball's way through the air, a tenth of a second to a box. (What stands in a ball's way is not looked at:
+ * something built behind a wall keeps a ball from being thrown at that wall.)
+ */
+export function reachesOf(ask) {
+  if (ask.blast) return [round(ask.blast, blastReaches(ask.radius, ask.spark))]
+  if (ask.ignite) return [round(ask.ignite, ask.radius + FIRE_RUNS)]
+  if (ask.ball) {
+    const { from, speed, radius } = ask.ball, boxes = []
+    const at = (t) => [from[0] + speed[0] * t, from[1] + speed[1] * t - (FALLS * t * t) / 2, from[2] + speed[2] * t]
+    for (let k = 0; k < FLIES * 10; k++) {
+      const a = round(at(k / 10), radius + BALL_BREAKS), b = round(at((k + 1) / 10), radius + BALL_BREAKS)
+      boxes.push(a.map((v, i) => (i < 3 ? Math.min(v, b[i]) : Math.max(v, b[i]))))
+    }
+    return boxes
+  }
+  return ask.box ? [ask.box] : []
+}
+
+/**
+ * Whether an ask of `by` could change what someone else has built: `built` is each made thing as
+ * { by, box, lives }. One whose box is not known is taken to be in reach.
+ */
+export function reachesBuilt(ask, by, built) {
+  const boxes = reachesOf(ask)
+  for (const t of built) if (t.by !== by && !t.lives && (!t.box || boxes.some((b) => meets(b, t.box)))) return true
+  return false
+}
