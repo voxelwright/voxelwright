@@ -358,6 +358,7 @@ let checks = [
   ['character-skin', 'node', ['../kits/test/character-skin.mjs'], false, here, { noCore: true }],
   ['character-gi-probe', 'node', ['../kits/test/character-gi-probe.mjs'], false, here, { noCore: true }],
   ['character-donor', 'node', ['../kits/test/character-donor.mjs'], false, here, { noCore: true }],
+  ['traversal-clips', 'node', ['../kits/test/traversal-clips.mjs'], false, here, { noCore: true }],
   ['rain-cover', 'node', ['test/rain-cover.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['../kits/test/character-motion.mjs'], false, here, { noCore: true }],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],

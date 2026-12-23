@@ -643,7 +643,9 @@
         "Fall Loop",
         "Get Up Supine",
         "Jet Hover",
-        "Jet Cruise"
+        "Jet Cruise",
+        "Wall Climb",
+        "Mantle High"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -690,6 +692,8 @@
         "hitUnarmed": 44,
         "hit": 12,
         "vaultLow": 20,
+        "mantleHigh": 54,
+        "wallClimb": 53,
         "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
@@ -698,9 +702,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5064988,
+      "bytes": 5218144,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T08:50:05.718Z"
+      "updatedAt": "2026-12-23T17:46:49.101Z"
     }
   ]
 }

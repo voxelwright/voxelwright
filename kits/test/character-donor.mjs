@@ -38,6 +38,7 @@ const ALIASES = {
   pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
   pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
   hit: 12, vaultLow: 20, getUpProne: 21, getUpSupine: 50, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
+  wallClimb: 53, mantleHigh: 54,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -436,6 +437,13 @@ function getUpSupine(asset, clip) {
   return `from lying to standing in ${clip.duration.toFixed(2)} s, a hand within ${(hand * 100).toFixed(0)} cm of the floor as the hips leave it`
 }
 
+/** The ways over, onto and off things (#2498) carry their own travel: how far the hips get, on and up, m. Their contacts and speeds are held by `traversal-clips.mjs`. */
+const travels = (on, up) => (asset, clip) => {
+  const { Hips } = track(asset, clip), way = [Hips[0][2] - Hips.at(-1)[2], Hips.at(-1)[1] - Hips[0][1]]
+  for (const [k, [lo, hi]] of [on, up].entries()) assert.ok(way[k] >= lo && way[k] <= hi, `${clip.name}: the hips get ${way[k].toFixed(2)} m ${k ? 'up' : 'on'}, not ${lo} to ${hi}`)
+  return `the hips get ${way[0].toFixed(2)} m on and ${way[1].toFixed(2)} m up`
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
@@ -458,6 +466,8 @@ const GRAFTED = [
   { name: 'Get Up Supine', index: 50, seconds: [1.6, 1.8], does: getUpSupine, lying: true },
   { name: 'Jet Hover', index: 51, seconds: [1.6, 1.75], does: jetHover, airborne: true },
   { name: 'Jet Cruise', index: 52, seconds: [1.9, 2.1], does: jetCruise, airborne: true },
+  { name: 'Wall Climb', index: 53, seconds: [3.5, 3.7], does: travels([4.4, 5], [2.3, 2.6]), airborne: true },
+  { name: 'Mantle High', index: 54, seconds: [2.9, 3.1], does: travels([3.6, 4.6], [1.5, 1.8]), airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */
