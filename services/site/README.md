@@ -101,6 +101,8 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 posts/<slug>/index.md   posts and their files
 site.config.mjs         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
+generator/home-controls.mjs  the front page's settings unit and radio: markup, and the one inlined sheet
+generator/trim-css.mjs  the kit's hardware sheets cut to one page's markup, for CSS that is inlined
 generator/rack.mjs      the blog's shell as rack hardware: header, rail, finish strip, keys, the search and export links
 lib/paths.mjs           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
 lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store

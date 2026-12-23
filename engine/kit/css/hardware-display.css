@@ -1,5 +1,5 @@
 /* ---------- Displays and apertures ----------
-   Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
+   Dark glass let into a plate: a readout, the figures on it, and a scrolling view behind a frame. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-display {
     /* Smoked glass in a machined bezel, the same in every finish: the bezel's upper face turned from the lamp, its
@@ -18,6 +18,10 @@
     box-shadow: var(--vx-sunk);
     border-radius: 4px;
   }
+  /* Seven segments a digit (src/core/seven-segment.js), each a dark lens until it is driven. */
+  .vx-craft-digits { --vx-lamp: #ff9a46; display: block; block-size: 24px; fill: none; stroke: var(--vx-lens-dark); stroke-width: 2.25; stroke-linecap: round; }
+  .vx-craft-digits > g > path:not([data-on]) { opacity: .6; }
+  .vx-craft-digits [data-on] { stroke: var(--vx-lamp); }
 
   /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
   .vx-craft-aperture {
@@ -65,5 +69,5 @@
   }
 
   .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) { outline: 2px solid var(--vx-focus); outline-offset: 1px; }
-  @media (forced-colors: active) { .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
+  @media (forced-colors: active) { .vx-craft-digits, .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
 }

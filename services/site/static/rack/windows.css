@@ -34,7 +34,11 @@
     .find-head > input { font-size: 1rem; }
     .find-list { padding: 0 20px 14px; }
     .find-foot, .vx-craft-option time { display: none; }
-    .export-head { flex-wrap: wrap; }
-    .export > pre { margin-inline: 20px; }
+    /* three formats and a key do not fit one row: Close goes down beside Copy */
+    .export[open] { display: grid; grid-template: auto minmax(8rem, 1fr) auto auto / auto minmax(0, 1fr); gap: 10px; padding: 20px; }
+    .export-head, .export-foot { display: contents; }
+    .export-head > .vx-craft-strip, .export > pre, .export-foot > [role="status"] { grid-column: 1 / -1; margin: 0; }
+    .export-head .vx-craft-seg { flex: 1; min-block-size: 44px; padding-inline: 8px; }
+    .export-head > .vx-craft-key, .export-foot > .vx-craft-key { grid-row: 4; }
   }
 }

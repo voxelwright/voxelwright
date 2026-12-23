@@ -49,6 +49,17 @@ addEventListener("pageshow", (e) => { if (e.persisted) show(); });
 addEventListener("storage", (e) => { if (e.key === HARDWARE_BUILD_KEY || e.key === null) show(); });
 addEventListener("vw:hw-build", () => show());
 
+// ---- on a phone the rail is one row that scrolls: the page you are on is in sight, not off its end
+const rail = document.querySelector(".rack-rail");
+const here = rail?.querySelector("[aria-current]");
+function showHere() {
+  if (!here || rail.scrollWidth <= rail.clientWidth) return;
+  const at = here.getBoundingClientRect(), row = rail.getBoundingClientRect();
+  rail.scrollLeft += at.left + at.width / 2 - row.left - row.width / 2;
+}
+showHere();
+document.fonts?.ready.then(showHere); // the blog's own letters are wider than the ones that stood in for them
+
 // ---- switch sounds: off until asked for, then the build's own switch on every key
 const audio = document.querySelector(".rack-audio");
 const wanted = () => store.get("vx-sound") === "1";
