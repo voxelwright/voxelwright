@@ -48,6 +48,7 @@ import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
 import { takesOf } from './character-takes.ts'
+import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
@@ -1981,7 +1982,15 @@ export function createCharacterRenderer(
     else if (donorSlugs().includes(id)) learnClips(asset.clips, true)
   }
 
+  /** The steps the player's body is moved by (#2498). A body it cannot be fitted to, or a page that has none, plays the pack's own clips. */
+  const motion = motionWear(async () => {
+    const res = await fetch('/characters/player.mot')
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.arrayBuffer()
+  })
+
   function stepBorrow(): void {
+    motion.step(playerAvatarId ? models.get(playerAvatarId) : undefined, models.get(SF_PLAYER_SKIN)?.asset)
     if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
       // A standalone prop or partial rig cannot play full-body donor clips.
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones

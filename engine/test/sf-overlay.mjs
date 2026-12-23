@@ -22,6 +22,8 @@ const STATIC_ASSET_TYPES = {
   '.mp3': (rel) => (rel.startsWith('page/sound/ai/') ? 'audio/mpeg' : null),
   '.woff2': (rel) => (rel.startsWith('kit/fonts/') ? 'font/woff2' : null),
 }
+/** The figures and how they move, which a build copies from `sf/characters/`. */
+const PACK = /^characters\/[a-z0-9-]+\.(chr|mot)$/
 // What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
 const CODE = /\.(m?js|ts|wasm|css|html)$/
 
@@ -81,6 +83,10 @@ export async function overlay(dist, code, opts = {}) {
   const source = (rel) => {
     if (rel === 'page/core.wasm') {
       return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false, rewrite: false } : null
+    }
+    if (PACK.test(rel)) {
+      const file = join(codeDir, 'sf', rel)
+      return existsSync(file) ? { file, type: 'application/octet-stream', strip: false, rewrite: false } : null
     }
     const base = GAME_ROOT.test(rel) ? repo : codeDir
     const ext = extname(rel)
@@ -201,7 +207,7 @@ export async function overlay(dist, code, opts = {}) {
       res.end(body)
       return true
     }
-    if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel))) return false
+    if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel) && !PACK.test(rel))) return false
     const s = source(rel)
     if (!s) return false
     if (s.rewrite) {

@@ -1969,7 +1969,7 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
     for (const shoe of inst.shoes) shoe.on = false
     return null
   }
-  if (!inst.matcher) inst.matcher = createMatcher(worn.index)
+  if (inst.matcher?.index !== worn.index) inst.matcher = createMatcher(worn.index)
   const enters = !inst.matched || teleported, motion = p.footMotion, goal = motion?.goal
   // (Its speed is as the page moves it, eased no more than takes the steps out of it.)
   BOUND.x = p.at[0]; BOUND.z = p.at[2]; BOUND.vx = inst.velX; BOUND.vz = inst.velZ

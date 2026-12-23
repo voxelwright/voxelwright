@@ -17,12 +17,13 @@ import { rotationInto, type MotionSet, type MotionTake } from './motion-set.ts'
 const AHEAD = [0.2, 0.45, 0.8] as const
 /** What a frame is known by: both toes and how they move, how the hips move, and the way at each of `AHEAD` with the facing there. */
 const POSE = 15, SIZE = POSE + AHEAD.length * 4
-/** How much each counts, once each group is scaled by how much it varies in the set. */
-const WEIGHTS = [
-  ...Array(6).fill(0.75), ...Array(6).fill(0.9), 0.6, 0.35, 1,
-  ...AHEAD.flatMap((_, i) => [1, 1, 1.25, 1.25].map((w) => w * (i === 2 ? 0.8 : 1))),
+/** What makes a difference of one in each: how far a toe is off (cells), how differently it goes and the hips go (cells a
+ * second), how far off the way is at each of `AHEAD`, and the facing there. The same whatever a set holds, so that a set
+ * without turns, say, does not make a turn worth everything. */
+const SCALES = [
+  ...Array(6).fill(3), ...Array(6).fill(32), 12, 12, 12,
+  ...AHEAD.flatMap((sec) => [18 * sec, 18 * sec, 0.6, 0.6]),
 ] as readonly number[]
-const GROUPS: readonly (readonly [number, number])[] = [[0, 6], [6, 12], [12, 15], ...AHEAD.flatMap((_, i) => [[POSE + i * 4, POSE + i * 4 + 2], [POSE + i * 4 + 2, POSE + i * 4 + 4]] as [number, number][])]
 
 /** The set as a body's search needs it. */
 export interface MotionIndex {
@@ -138,21 +139,25 @@ export type MotionAsset = CharacterAsset & { readonly motion?: WornMotion }
 export const MOTION_CLIP = 'motion:'
 export const motionOf = (asset: CharacterAsset): WornMotion | undefined => (asset as MotionAsset).motion
 
-/** `asset` with the takes of `set` among its clips, told apart for a search. */
+/** `asset` with `clips`, the takes of `index`'s set on its rig, among its own. */
+export const withMotion = (asset: CharacterAsset, clips: readonly CharacterClip[], index: MotionIndex): MotionAsset =>
+  ({ ...asset, clips: [...asset.clips, ...clips], motion: { first: asset.clips.length, index } }) as MotionAsset
+/** `asset`, of the rig `set` was made for, with its takes: all at once (the page goes a take a frame, `motion-wear.ts`). */
 export function wearMotion(asset: CharacterAsset, set: MotionSet, pose: Sampler): MotionAsset {
-  const clips = clipsOf(asset, set)
-  return { ...asset, clips: [...asset.clips, ...clips], motion: { first: asset.clips.length, index: indexMotion(asset, set, clips, pose) } } as MotionAsset
+  const clips = clipsOf(asset, set), work = indexMotion(asset, set, clips, pose)
+  for (;;) { const { done, value } = work.next(); if (done) return withMotion(asset, clips, value) }
 }
 /** Poses a clip at a time into local places, turns and sizes (`sampleClipPose`). */
 export type Sampler = (asset: CharacterAsset, clip: CharacterClip, time: number, t: Float32Array, r: Float32Array, s: Float32Array) => void
 
-/** Reads what every frame is known by. Some 5 ms a minute of motion, once. */
-export function indexMotion(asset: CharacterAsset, set: MotionSet, clips: readonly CharacterClip[], pose: Sampler): MotionIndex {
+/** Reads what every frame is known by, a take at a step. `size`: how much longer this rig's stride is than the one's the set was made for. */
+export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: readonly CharacterClip[], pose: Sampler, size = 1): Generator<void, MotionIndex> {
   const n = set.frames, nodes = asset.nodes.length, rig = limbRigFor(asset)
   const t = new Float32Array(nodes * 3), r = new Float32Array(nodes * 4), s = new Float32Array(nodes * 3), wm = new Float32Array(nodes * 16)
   const toes = new Float32Array(n * 6), raw = new Float32Array(n * SIZE), takeOf = new Uint16Array(n), open = new Uint8Array(n), goes = new Float32Array(n * 3)
   const from = new Float64Array(3), to = new Float64Array(3), seen = new Float64Array(3)
-  set.takes.forEach((take, k) => {
+  for (const [k, take] of set.takes.entries()) {
+    yield
     for (let i = 0; i < take.count; i++) {
       const f = take.first + i
       pose(asset, clips[k], i / set.fps, t, r, s)
@@ -169,7 +174,7 @@ export function indexMotion(asset: CharacterAsset, set: MotionSet, clips: readon
       const back = take.loop ? i - 1 : a, on = take.loop ? i + 1 : b
       if (back < 0) { rootAt(set, take, i + take.count - 1, from); rootAt(set, take, i + take.count + 1, to) } else { rootAt(set, take, back, from); rootAt(set, take, on, to) }
       seenFrom(from, to, seen)
-      const vx = seen[0] * by, vz = seen[1] * by, turns = seen[2] * by
+      const vx = seen[0] * by * size, vz = seen[1] * by * size, turns = seen[2] * by
       goes[f * 3] = vx; goes[f * 3 + 1] = vz; goes[f * 3 + 2] = turns
       for (let c = 0; c < 6; c++) {
         raw[o + c] = toes[f * 6 + c]
@@ -183,21 +188,11 @@ export function indexMotion(asset: CharacterAsset, set: MotionSet, clips: readon
       AHEAD.forEach((sec, w) => {
         rootAt(set, take, i + sec * set.fps, to)
         seenFrom(from, to, seen)
-        raw.set([seen[0], seen[1], -Math.sin(seen[2]), -Math.cos(seen[2])], o + POSE + w * 4)
+        raw.set([seen[0] * size, seen[1] * size, -Math.sin(seen[2]), -Math.cos(seen[2])], o + POSE + w * 4)
       })
     }
-  })
-  const scale = new Float32Array(SIZE)
-  for (const [a, b] of GROUPS) {
-    let sum = 0
-    for (let d = a; d < b; d++) {
-      let mean = 0, square = 0
-      for (let f = 0; f < n; f++) { const v = raw[f * SIZE + d]; mean += v; square += v * v }
-      sum += square / n - (mean / n) ** 2
-    }
-    const spread = Math.sqrt(sum / (b - a)) || 1
-    for (let d = a; d < b; d++) scale[d] = WEIGHTS[d] / spread
   }
+  const scale = Float32Array.from(SCALES, (v) => 1 / v)
   for (let f = 0; f < n; f++) for (let d = 0; d < SIZE; d++) raw[f * SIZE + d] *= scale[d]
   return { set, features: raw, scale, takeOf, open, goes }
 }
@@ -235,6 +230,7 @@ export interface Matched {
 }
 
 export interface Matcher {
+  readonly index: MotionIndex
   readonly now: Matched
   /** A frame of `dt` seconds of the body's own time. `from`: the pose it has now, when it comes from anything but this. */
   step(dt: number, body: Bound, from?: { pose: PoseNow; yaw: number }): Matched
@@ -284,7 +280,7 @@ export function createMatcher(index: MotionIndex): Matcher {
   }
 
   return {
-    now, cost,
+    index, now, cost,
     step(dt, b, from) {
       if (from || !on) {
         now.yaw = from?.yaw ?? b.yaw; now.offX = now.offZ = 0
