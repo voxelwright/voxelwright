@@ -4,6 +4,7 @@
 //   missing, few files are, and none is the game's;
 // - the city is its still's own picture, tile by tile, on a desk, on a very wide window and on an upright phone (its
 //   towers whole, its crown lit, its edges filled, its glow there), and the links stay on their signs;
+// - with the eggs' videos in the build, a window of the city opens on one and the radio plays;
 // - a sky chosen while it loads is the one it opens in, and is kept; a lost device leaves the still with its links;
 // - `?view=2d`, less motion and no WebGPU keep the still and ask for nothing of the engine;
 // - and voxels.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
@@ -156,6 +157,37 @@ try {
     check(s.live && s.pressed === 'light' && s.sky === 'light', `and the city opens in it (${JSON.stringify(s)})`)
     await page.reload()
     check((await state(page)).still === 'evening', 'and it is kept: the page opens on the evening\'s still')
+    await context.close()
+  }
+
+  // ── What may be found, and the radio (a build with the eggs' videos; without them their keys stay away) ──
+  if (existsSync(join(site, 'eggs/lockers.json')) && /data-egg-media/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
+    const { page, errors, context } = await visit()
+    const card = '[aria-label="The windows that hold something"]'
+    check(await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 }).then(() => true, () => false), 'the key to what is hidden in the city comes with the extras')
+    const count = () => page.evaluate(() => document.querySelector('[data-home=count]').textContent), before = await count()
+    await page.click('[data-home=secrets]')
+    await sleep(800)
+    const squares = await page.locator(`${card} button`).count()
+    put('eggs-card', await shotBuffer(page))
+    // (A window not opened yet is shown where it is; asked again while it is, it opens.)
+    const fresh = await page.locator(`${card} button[data-slot]`).evaluateAll((all) => all.findIndex((b) => b.getAttribute('aria-label').startsWith('Something new')))
+    await page.locator(`${card} button[data-slot="${fresh}"]`).click()
+    await sleep(600)
+    await page.click('[data-home=secrets]')
+    await page.locator(`${card} button[data-slot="${fresh}"]`).click()
+    await sleep(6000)
+    put('eggs-open', await shotBuffer(page))
+    check(squares > 2 && before.startsWith('0/') && (await count()).startsWith('1/'), `a window opens and is counted (${squares} squares, ${before} to ${await count()})`)
+    check(host.asked.some((p) => /^\/eggs\/.*\.(mp4|m4a)$/.test(p)), 'and its video or sound is asked for')
+    await page.keyboard.press('Escape')
+    await sleep(500)
+    await page.click('[data-home=radio]')
+    await sleep(2500)
+    const radio = await page.evaluate(() => [document.querySelector('[data-home=radio]').getAttribute('aria-pressed'), document.querySelector('[data-home=station]').textContent, document.querySelector('[data-home=title]').textContent])
+    put('radio', await shotBuffer(page))
+    check(radio[0] === 'true' && radio[1] && radio[2], `the radio plays (${radio.slice(1).join(', ')})`)
+    check(!errors.length, `and no page error${errors.length ? ` (${errors.join('; ')})` : ''}`)
     await context.close()
   }
 
