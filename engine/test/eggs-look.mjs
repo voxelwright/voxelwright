@@ -68,11 +68,11 @@ async function open(size, o = {}, query = '') {
   await page.waitForFunction(() => globalThis.t)
   return page
 }
-/** What of `root` can be pressed but is under 44 px (the fader: 28), off the screen or covered; what is inside the scrolled grid is scrolled to first. */
+/** What of `root` can be pressed but is under 44 px (the fader: 28), off the screen, covered or wider than what holds it; what is inside the scrolled grid is scrolled to first. */
 const wrong = (page, root) => page.evaluate((root) => [...document.querySelectorAll(`${root}:is(button), ${root} :is(button, input)`)].filter((e) => e.checkVisibility()).flatMap((e) => {
   e.closest('.egg-scroll') && e.scrollIntoView({ block: 'nearest' })
   const r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2), seek = e.closest('.seek') && r.height >= 28 // (one row: the fader shares the keys' 44 px with the title)
-  return (seek || (r.width >= 43.9 && r.height >= 43.9)) && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && hit === e ? [] : [`${e.ariaLabel ?? e.textContent} ${Math.round(r.width)}x${Math.round(r.height)} at ${Math.round(r.x)},${Math.round(r.y)}${hit === e ? '' : ` under ${hit?.className || hit?.tagName}`}`]
+  return (seek || (r.width >= 43.9 && r.height >= 43.9)) && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.contains(hit) && r.right <= (e.closest('.egg-hw')?.getBoundingClientRect().right ?? innerWidth) + .5 && !(e.closest('.yt-recent-list')?.getBoundingClientRect().right < r.right - .5) ? [] : [`${e.ariaLabel ?? e.textContent} ${Math.round(r.width)}x${Math.round(r.height)} at ${Math.round(r.x)},${Math.round(r.y)}${e.contains(hit) ? '' : ` under ${hit?.className || hit?.tagName}`}`]
 }), root)
 const fits = async (page, root, what) => { const w = await wrong(page, root); check(!w.length, `${what}: everything in it large enough to press, on the screen and on top${w.length ? ` (${w.join('; ')})` : ''}`) }
 

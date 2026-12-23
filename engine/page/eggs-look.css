@@ -151,10 +151,10 @@
 #yt-form .yt-go > .vx-craft-cap { grid-auto-flow: column; gap: 5px; padding-inline: 8px; }
 #yt-form .yt-go .egg-icon { inline-size: 15px; block-size: 15px; }
 #yt-form .yt-err { color: #ff9b8a; }
-#yt-form .yt-recents { display: grid; gap: 6px; }
+#yt-form .yt-recents { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 #yt-form .yt-recents-head { display: flex; align-items: center; justify-content: space-between; }
 #yt-form .yt-clear { inline-size: 44px; block-size: 44px; }
-#yt-form .yt-recent-list { display: grid; padding: 3px 0; }
+#yt-form .yt-recent-list { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 0; }
 #yt-form .yt-recent-btn { display: flex; align-items: center; gap: 9px; min-block-size: 44px; padding: 6px 12px; border: 0; background: none; color: inherit; font: inherit; font-size: .8125rem; text-align: start; cursor: pointer; }
 #yt-form .yt-recent-btn + .yt-recent-btn { border-block-start: 1px solid var(--vx-craft-line); }
 #yt-form .yt-recent-btn .egg-icon { flex: none; inline-size: 14px; block-size: 14px; color: var(--vx-craft-accent-ink); }
