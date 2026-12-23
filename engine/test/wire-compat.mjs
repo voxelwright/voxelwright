@@ -126,7 +126,7 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
 
   const asked = [], l = link('/world', { you: 'ada', pin: null, lost() {}, fetch: async (path, o = {}) => { const body = o.body ? JSON.parse(o.body) : null; if (body?.seq) body.seq = 'grows'; asked.push([o.method ?? 'GET', path, body]); return path.includes('/stream') ? new Response(new ReadableStream({})) : new Response('') } })
   l.pick('r', 'i', 'p'); l.act('r', 'i', 'down', [1, 2, 3], [4, 5, 6]); void l.drive('t', 1, 2, 3, 'roll', true, 0.5); void l.ride('t', true)
-  l.here([1, 2, 3], 4, 'Ada', [0, 0, 0, 1], { n: 1, name: 'wave', over: 2 }); l.say('Ada', 'hello'); void l.ask({ thing: { id: 't' } })
+  l.here([1, 2, 3], 4, 'Ada', [0, 0, 0, 1], { n: 1, name: 'wave', over: 2 }, 'style-c'); l.say('Ada', 'hello'); void l.ask({ thing: { id: 't' } })
   l.postMessage({ blast: [1, 2, 3], radius: 4, spark: true }); l.postMessage({ edit: Int32Array.of(1, 2), release: [1, 2, 3] }); l.postMessage({ ignite: [1, 2, 3], radius: 1 }); l.postMessage({ ball: { from: [1, 2, 3], speed: [4, 5, 6], radius: 1, kind: 12 } })
   await settle()
   parts['what a page asks of the world'] = asked

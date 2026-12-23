@@ -130,7 +130,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -222,6 +222,12 @@ The other pages keep the last 16 places of each person and draw them in the past
 A server from before `t` and `n` is still understood: each place then counts from when it was heard, and whoever sits as in a car is taken for carried. Name tags, voices, who may be spoken to, the ground others stand on when a page arrives, and the residents who step round people all go by where a person is drawn. Whether a shot hits is decided by the server, from its own newest place of them (`engine/rules/blows.mjs`), so someone who runs is hit ahead of where they are seen: by 0.7 to 0.95 m at 4.5 m/s. The check holds that to at most 10 cm more than easing to each place as it came would cost. A world with nobody else in it has none of this.
 
 `engine/test/timed-people.mjs` plays a walk, a run, a stop and a corner over seeded lines with delay, jitter and loss, beside the old rule, and holds the pace, the delay and the aim.
+
+### The body someone wears
+
+Everyone is seen in the body they chose ([player-look.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/player-look.ts)). A page says it in `here` as `skin`, the name of the body's file, when it changes and once a second. The server takes only a short lower-case name ([rules/figure.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/figure.mjs)), keeps it, and tells everyone the same way: a telling without `skin` is no word of it, and whoever joins later hears it within a second.
+
+A page draws only a body it has in its own list (`isSkin`), and loads nothing by a name it does not know. Until the body's file has come, and where a page or server from before this says none, the person is in the default body. Bodies are the ones the city's people wear, so each is loaded once however many wear it. On a phone, which keeps eight, the bodies of players near by are kept, and the people of the street go in those already loaded.
 
 ### Where cars are drawn
 
@@ -327,4 +333,4 @@ t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
 await t.done()
 ```
 
-`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.
+`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.
