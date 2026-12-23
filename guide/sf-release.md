@@ -30,7 +30,7 @@ releases/<sha256>/far/<band>/<x>_<z>.far     the far model's faces (FAR1)
 releases/<sha256>/far/landing/<x>_<z>.far    the faces seen from the first view's eye (FAR1)
 ```
 
-`engine/sf/release.py` is the only writer of this layout. A square is a 1 km square of UTM zone 10N named by the kilometres of its south-west corner, for example `551.7_4183.5`.
+`engine/sf/release.py` writes this layout, and `engine/bay/ground_stage.py` a copy of a release with its street ground laid again (#2418). A square is a 1 km square of UTM zone 10N named by the kilometres of its south-west corner, for example `551.7_4183.5`.
 
 ## The pointer
 
