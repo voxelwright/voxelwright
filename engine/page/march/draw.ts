@@ -7,7 +7,7 @@ import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, 
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
 import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline } from './pipelines.ts'
-import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
+import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
@@ -41,7 +41,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.froxelsOwnFog = Boolean(extra?.froxelFogActive)
     st.skyGain[0] = visibleSkyGain
     st.skyGain[1] = reflectedSkyGain
-    st.skyGain[2] = extra?.skyShExposure !== undefined && skyShExposure !== baseSkyExposure && baseSkyExposure > 0 ? skyShExposure / baseSkyExposure : 1.0
+    st.skyGain[2] = getSkyControls().cityGlow * nightWeight(st.day)
     st.skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
   }
   const richRain = st.detailedRain && !st.fastShadeOn
@@ -60,7 +60,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const clusterActiveCount = wantsCluster ? Math.max(st.localLights.clusterCount, st.localLights.clustered?.stats().lightCount ?? 0) : 0
   const hasLocal = !extra?.skipLocalLights && (st.localLights.count > 0 || clusterActiveCount > 0)
   const wantNight = !isReadback && (lightsNow(st) > 0 || st.screen.up > 0 || hasLocal)
-  const wantFar = !wantUnder && !podiumFast && st.farMap[3] > 0
+  const wantFar = !wantUnder && !podiumFast && (st.farMap[3] > 0 || st.oneForm)
   const wantFog = !isReadback && !wantUnder && !podiumFast && st.fog > 0 && !extra?.froxelFogActive
   const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && st.localLights.stats.quality === 'high'
   const wantClusterShade = wantNight && !wantUnder && wantsCluster

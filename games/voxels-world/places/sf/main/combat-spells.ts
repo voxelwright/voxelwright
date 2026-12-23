@@ -90,8 +90,6 @@ import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
 export type { V3 }
 
-declare global { var VW_LANDING: boolean | undefined }
-
 /** How far off a cut looks for what it was drawn across (cells): 102 m, the core's most. */
 export const CLEAVE_REACH = 1024
 export interface LimpEntry {
@@ -648,7 +646,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   const bootPillars = async (): Promise<void> => {
     if (!LOCAL || stageWorkbench) await startPillars()
-    else if (!globalThis.VW_LANDING) void behind('pillars', afterDissolve.then(startPillars))
+    else void behind('pillars', afterDissolve.then(startPillars))
   }
 
   // People struck by a shot, a blast or a car go limp and take their damage (combat-knockback.ts).

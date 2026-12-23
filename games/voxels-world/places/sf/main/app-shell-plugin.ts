@@ -74,7 +74,7 @@ export function buildAppShellPlugin(
       }
 
       if (LOCAL) {
-        const honestBoot = Boolean(!globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+        const honestBoot = Boolean(!env.stageWorkbench && !env.podiumActive)
         if (honestBoot) {
           if (camera.introAsked && !highwayTest(env.query) && !shell.joined && hasSupportedIntroScript(ctx.place)) {
             document.documentElement.dataset.bayRun = ''
@@ -113,7 +113,7 @@ export function buildAppShellPlugin(
             void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => env.pwa.registerSw())
           })
         }
-      } else if (!env.stageWorkbench && !globalThis.VW_LANDING) {
+      } else if (!env.stageWorkbench) {
         void pipelines.firstPicture.then(async () => {
           if (ctx.signal.aborted) return
           await pipelines.runHiddenWarmup()

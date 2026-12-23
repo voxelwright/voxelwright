@@ -1,19 +1,20 @@
 // Does zahynailo.dev's "/" hold everything its first view asks for (#2288)? Reads an assembled folder (deploy/dist,
 // before the upload) or the live origin (after it), the way the page asks:
 //
-// - the landing's code: from the bundle the gate imports, every emitted asset a file names (`./<name>-<hash>.js`,
-//   `.wasm`, `.css`) and theirs, each answering with itself and not the host's 404 page (#1500's stylesheets were
-//   left out of the landing's folder and the settings panel came unstyled);
+// - the page's own files: its stills, its script and its fonts;
+// - the live view's code: from the two modules its record names (`data-view` on <html>, deploy/landing.mjs), every
+//   emitted asset a file names (`./<name>-<hash>.js`, `.wasm`, `.css`) and theirs, each answering with itself and not
+//   the host's 404 page (#1500's stylesheets were left out of the landing's folder and the settings panel came unstyled);
 // - the city: the release's manifest, the far model's landing cut (its pack, or its tiles), and the bay's road marks,
 //   kerbs and landmarks, each asked as page/stored.ts asks, on the page and in every worker alike: the `.br` copy
 //   first, the plain address when there is none. A binary file must answer as its copy (#974 moved the far tiles into
 //   a worker that never saw the landing's own `.gz` copies: every far tile 404'd until the page gave up, ~75 s);
-// - the eggs' lists, when the page has the eggs' media.
+// - the radio's list, and the eggs' lists, when the page has the eggs' media.
 //
 //   node landing-check.mjs <folder>
 //   node landing-check.mjs <https://origin> [<folder just deployed there>]
 //
-// With the folder, a live check first waits until "/" imports that folder's bundle: for some seconds after a deploy
+// With the folder, a live check first waits until "/" names that folder's view: for some seconds after a deploy
 // the edge can still give the page before it, whose assets are gone (a good deploy of 2026-12-22 was rolled back so).
 //
 // Node's own modules only (publish.sh runs it from this folder). Exits 1 on any miss, listing them.
@@ -70,8 +71,8 @@ async function pooled(items, fn, limit = 8) {
   return out
 }
 
-/** The landing bundle a page's gate imports, by its file's name. */
-const entryOf = (page) => /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+/** The live view's record a page names (deploy/landing.mjs), by its address: the code's and the city's names are in it, so another build is another record. */
+const viewOf = (page) => /<html[^>]*\sdata-view="(\/view-[0-9a-f]+\.json)"/.exec(page)?.[1]
 async function frontOf(host) {
   const front = await host.get('/', true)
   return front.status === 200 ? await front.text() : ''
@@ -84,22 +85,32 @@ export async function checkLanding(host, { deployed, tries = 30, wait = 3000 } =
   const note = (ok, what) => { lines.push(`${ok ? 'ok  ' : 'MISS'} ${what}`); if (!ok) misses.push(what) }
   const answers = (a) => a.status === 200 && !/^text\/html/.test(a.type)
 
-  const wanted = deployed && entryOf(await frontOf(deployed))
+  const wanted = deployed && viewOf(await frontOf(deployed))
   let page = await frontOf(host)
-  for (let i = 1; wanted && entryOf(page) !== wanted && i < tries; i++) {
+  for (let i = 1; wanted && viewOf(page) !== wanted && i < tries; i++) {
     await new Promise((ok) => setTimeout(ok, wait))
     page = await frontOf(host)
   }
-  const entry = entryOf(page)
-  note(!!entry, `/ holds the landing and its gate imports its bundle${entry ? ` (${entry})` : ''}`)
-  if (!entry) return { ok: false, lines }
-  if (deployed) note(entry === wanted, `/ is the page just deployed${entry === wanted ? '' : `: it still imports ${entry}, not ${wanted}`}`)
+  const at = viewOf(page)
+  note(!!at, `/ names the live view's record${at ? ` (${at})` : ''}`)
+  if (!at) return { ok: false, lines }
+  if (deployed) note(at === wanted, `/ is the page just deployed${at === wanted ? '' : `: it still names ${at}, not ${wanted}`}`)
   if (misses.length) return { ok: false, lines }
 
+  const own = [...new Set([...page.matchAll(/["'(,\s](\/(?:home|blog|kit|fonts)\/[\w./@-]+\.(?:avif|webp|png|svg|js|css|woff2))/g)].map(([, path]) => path))]
+  const ownMiss = (await pooled(own, async (path) => (answers(await host.get(path)) ? null : path))).filter(Boolean)
+  note(own.some((path) => /\.avif$/.test(path)) && !ownMiss.length, `/ is the still, and every file it names answers: ${own.length}${ownMiss.length ? `; missing ${ownMiss.length}: ${ownMiss.slice(0, 6).join(', ')}` : ''}`)
+
+  const recordAnswer = await host.get(at, true)
+  const record = answers(recordAnswer) ? JSON.parse(await recordAnswer.text()) : null
+  const entries = [record?.script, record?.extras].map((path) => /^\/assets\/([\w.-]+-[0-9a-f]{8}\.js)$/.exec(path ?? '')?.[1])
+  note(!!record?.realm && entries.every(Boolean), `the record holds the realm and names the view's two modules`)
+  if (!record?.realm || !entries.every(Boolean)) return { ok: false, lines }
+
   // ── The code ──
-  const seen = new Set([entry]), missing = []
+  const seen = new Set(entries), missing = []
   // A wave at a time: what a wave's files name is the next one, so the order never depends on who answered first.
-  for (let wave = [entry]; wave.length;) {
+  for (let wave = entries; wave.length;) {
     const got = await pooled(wave, async (file) => {
       const a = await host.get(`/assets/${file}`, file.endsWith('.js'))
       if (!answers(a)) return { miss: `${file} (${a.status} ${a.type})` }
@@ -127,8 +138,7 @@ export async function checkLanding(host, { deployed, tries = 30, wait = 3000 } =
   const pointerAnswer = await host.get('/current.json', true)
   const pointer = answers(pointerAnswer) ? JSON.parse(await pointerAnswer.text()) : null
   note(!!pointer?.manifest, `/current.json names the release${pointer?.manifest ? ` (${pointer.manifest})` : ''}`)
-  const realm = JSON.parse(/<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(page)?.[1] ?? 'null')
-  note(!!realm, 'the page holds the realm\'s record')
+  const realm = record.realm
   if (pointer?.manifest) {
     const rel = pointer.manifest.replace(/\/[^/]+$/, '')
     const how = await stored(pointer.manifest)
@@ -149,7 +159,8 @@ export async function checkLanding(host, { deployed, tries = 30, wait = 3000 } =
     note(h === 'copy', `${path}: ${h}`)
   }
 
-  // ── The eggs' lists ──
+  // ── The radio's list and the eggs' ──
+  note(answers(await host.get('/radio.json')), '/radio.json answers')
   if (/<body[^>]*\sdata-egg-media/.test(page)) {
     for (const path of ['/eggs/lockers.json', '/eggs/memes.json']) note(answers(await host.get(path)), `${path} answers`)
   }

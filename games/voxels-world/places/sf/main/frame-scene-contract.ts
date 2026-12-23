@@ -223,44 +223,6 @@ export interface SceneRenderer {
   renderScenePass(input: ScenePassInput): ScenePassOut
 }
 
-export interface MutableSkyLutParams {
-  sunDir: readonly [number, number, number]
-  rayleighScattering: [number, number, number]
-  horizonWhiten: number
-  horizonWarm: number
-  haze: number
-  cameraAltitudeKm: number
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  cameraTanHalfFovY: number
-  cameraAspect: number
-}
-
-export interface MutableVolCloudsParams {
-  renderSize: readonly [number, number]
-  cameraPosKm: readonly [number, number, number]
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  tanHalfFovY: number
-  aspect: number
-  sunDir: readonly [number, number, number]
-  sunColor: readonly [number, number, number]
-  applySunTransmittance: boolean
-  ambientSky: readonly [number, number, number]
-  ambientGround: readonly [number, number, number]
-  silverLiningG: number
-  coverage: number
-  densityScale: number
-  cloudType: number
-  detailErosion: number
-  time: number
-  strength: number
-  reset: boolean
-  timestampWrites: VolumetricCloudsParams['timestampWrites']
-}
-
 export interface MutableMarchExtra {
   dt: number
   podiumActive: boolean

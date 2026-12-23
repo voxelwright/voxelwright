@@ -1,7 +1,7 @@
 // What the first view costs to open (#708): bytes and requests over the wire until the first picture and until the
 // boards are up, how long that takes, and what the page holds once it is up (JS heap, every WebAssembly memory in
-// the page and its workers, the GPU buffers and textures it made). Measures the realm's first view and the landing
-// (the same view, without the game) the same way, so the two can be set side by side.
+// the page and its workers, the GPU buffers and textures it made). Measures the realm's page, by its `globalThis.engine`;
+// zahynailo.dev's page has none, and test/landing-front.mjs holds it to its requests and its first picture.
 //
 //   node test/landing-weight.mjs --dir <a built folder> [--path /sf/index.html] [--mbit 25] [--latency 40] [--settle 6000] [--shot <png>] [--json <file>]
 //

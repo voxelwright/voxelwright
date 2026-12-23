@@ -53,11 +53,6 @@ import { wireOverlayRenderer } from './main/overlay-wiring.ts'
 import { createGpuRecovery } from './main/gpu-recovery.ts'
 import type { LoadGameplay } from './main/gameplay-loader.ts'
 
-// The landing (#708, landing.ts): zahynailo.dev's front page vs realm bundle. Keep `globalThis.VW_LANDING` spelled in full.
-declare global {
-  var VW_LANDING: boolean | undefined
-}
-
 const query = realmQuery()
 const canvas = document.querySelector('canvas')!
 const laid = { w: canvas.clientWidth, h: canvas.clientHeight }
@@ -311,14 +306,14 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
       const pipelines = gpuSvc.pipelines!
       const camera = camSvc.controller!
 
-      // Tier 2 post-picture split (#840): keep landing/workbench deferred past `nearPicture`, but launch Tier 2
+      // Tier 2 post-picture split (#840): keep workbench deferred past `nearPicture`, but launch Tier 2
       // immediately for playable SF so the Boot P0 gate (#1611) overlaps fleet/UI/collision/shader readiness behind the cover.
-      const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+      const honestBoot = Boolean(LOCAL && !env.stageWorkbench && !env.podiumActive)
       const deferTier2 = !honestBoot && Boolean(
         LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
         && env.query.get('boards') !== 'edit' && !shell.joined && !env.query.has('realm') && !env.query.has('shared'),
       )
-      if (!deferTier2 && !env.stageWorkbench && !globalThis.VW_LANDING) {
+      if (!deferTier2 && !env.stageWorkbench) {
         pipelines.markTier2OverlaysExpected()
       }
       void (async () => {
@@ -345,7 +340,7 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
 
 function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
   const solo = LOCAL && !fromColdStudio && !embedded
-  const playOpening = !globalThis.VW_LANDING && (solo || query.get('intro') === '1') && hasSupportedIntroScript(place)
+  const playOpening = (solo || query.get('intro') === '1') && hasSupportedIntroScript(place)
     && startOpening(query, save.get('intro'), !!save.get('visit'), PUBLIC_RELEASE)
   if (playOpening) query.set('intro', '1')
   else if (query.get('intro') === '1') query.delete('intro')

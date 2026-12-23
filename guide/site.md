@@ -52,8 +52,8 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 | Address | What it is |
 | --- | --- |
-| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) lays the realm's first view over it (see [The realm's first view at /](#the-realm%E2%80%99s-first-view-at-%2F)). |
-| `/lite/` and `/lite.md` | The same front page at its own address: the quick, plain page, unchanged when `/` shows the realm's first view. Listed in `llms.txt` and the sitemap beside `/`. |
+| `/` and `/index.md` | The personal front page (`generator/home.mjs`): the city from Ina Coolbrith Park with the site's links on its signs. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) puts the live city behind it (see [The front page at /](#the-front-page-at-%2F)). |
+| `/lite/` and `/lite.md` | The front page as words (`generator/front.mjs`): the name, one line and the links, with no picture and no script. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
 | `/blog/topics/<slug>/` | A section of the side rail: the posts with any of its tags (`sections` in `site.config.mjs`). |
@@ -72,7 +72,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 Every page route has a Markdown twin at the same address with `.md` in place of the trailing slash: `/blog/hello/` is `/blog/hello.md`, and the base itself is `/blog/index.md`. Each HTML page links its twin with `<link rel="alternate" type="text/markdown">`. Keep that mapping in `lib/paths.mjs` and nowhere else; the dev server and the Worker read it too.
 </Note>
 
-With `base: "/"` the site owns its whole origin instead. Then `/` is the standalone 3D landing (below), and the blog list is `/blog/`. The share cards, some tests and `site/scripts/check-transitions.mjs` build that way.
+With `base: "/"` the site owns its whole origin instead. Then `/` is the older 3D landing (below), and the blog list is `/blog/`. The share cards, some tests and `site/scripts/check-transitions.mjs` build that way.
 
 ## Posts and embeds
 
@@ -157,21 +157,50 @@ Page styles are split by page: `site.css` for the shell and the list, `post.css`
 
 The standalone home page (`base: "/"`, below) is the one page that still draws the kit's voxels. `static/site.js` starts them there. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device. `?view=2d`, reduced motion or no WebGPU keep it plain.
 
-## The realm's first view at /
+## The front page at /
 
-On zahynailo.dev, `/` shows the realm's first view: Ina Coolbrith Park, the PLAY / FREE ROAM and BLOG signs, the lockers and their eggs (the video eggs and the YouTube skyline among them), the radio and the settings gear. It is the SF game page, built by `engine/sf/build.mjs` as a slim bundle of its own (`landing/`, from `games/voxels-world/places/sf/landing.ts`) that leaves the game out: no street life, traffic, kept cars, people, physics, delivery, racing or map. It makes only the cells its still view can see, lets its sector makers go once the view is whole, and keeps only what it holds of the world's pool on the GPU. PLAY opens [voxels.world](https://voxels.world/) in a new tab, and the realm there opens straight on the map (`?first=1` keeps the old first view).
+On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's links on signs in the city: FREE ROAM, BLOG and the four profiles. [generator/home.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/home.mjs) writes the page, and it is whole without a script (#2288):
 
-[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn: on live WebGPU visits it starts `import()` of the landing bundle immediately inside `<head>`. The landing reads the city's files as the realm does: `engine/sf/landing.mjs` writes each file under `releases/` and `bay/` beside its stored Brotli copy (`<file>.br`, a free static asset), and a binary one only as that copy, and `engine/page/stored.ts` asks for the copy and decodes it on the page and in every worker alike (#2288). A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours gets the front page on `DOMContentLoaded` exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
+- **The still.** One AVIF picture of the view, taken by the view itself, fills the window. It is the night the live city opens at; an hour set on the time fader while the city loads shows the still nearest to it. The links lie over its signs by shares of the picture, so they fit at any size.
+- **The fog.** Three banks of CSS fog lie over the still, thin out as the city loads and part round the pointer (`static/home/fog.js`). They are animated only by transforms and opacity. Reduced motion holds them still.
+- **The meter.** While the city comes, a row of lamps in the dock at the bottom left says how far it is (`Loading city`), its next lamp beating. The fog lifts as soon as the city is shown. When the eggs and the radio are in too, the meter says `Ready`, and their keys take its place.
+- **The controls.** A settings unit behind the gear (time, volume, picture quality, window glow, credits) and the radio, both made of the kit's hardware. `static/home/controls.js` works them.
 
-Every deploy of zahynailo.dev runs `services/deploy/landing-check.mjs` on the assembled folder before the upload and on the live origin after it. The check follows every asset the landing's code names, stylesheets included. It then asks for the release's manifest, the far model's landing cut and the bay's marks, kerbs and landmarks as `stored.ts` asks, and checks the eggs' lists. A miss fails the deploy, and after the upload it rolls the Worker back. `engine/test/landing-folder.mjs` checks the same layout without a build.
+`static/home/home.js` then brings in the live city, after the still has painted. It fetches `/view-<hash>.json`, imports the view that file names, and fades the canvas in once the live picture matches the still. Easter eggs and the radio load after that. `?view=2d`, reduced motion, Save-Data, forced colours or no WebGPU keep the still and ask for nothing of the engine. A view that fails, or a lost graphics device, goes back to the still.
 
-The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
+**The sky.** The page is always at night: every visit opens at 21:30, whatever theme the system or the blog has, and there is no switch for it. The time fader moves the sun for that visit only and nothing is kept. The hours and their stills are in `static/home/sky.js`, and the live view opens at `OPENS_AT` in `places/sf/landing/sky.ts`. At night the city lights the sky at the horizon (`cityGlow`, on this page only).
+
+**A press on the city.** With the city live, a press on a sign flies the eye up to it, and a card asks whether to open it in a new tab. Back, or Esc, flies back to the park. PLAY opens the game's tab at once. A press with Ctrl, Shift or the middle button is the browser's own. Until the city is live the signs are plain links. The eye goes at most half of the way and never nearer than 175 m, and its lens does the rest (`fly` in `landing/view.ts`), so the flight needs no more of the city than the park's view has. The links' layer lets every other press through to the canvas: the lit windows and the banner planes are the engine's own (`boards.ts`, `eggs-first.ts`).
+
+**A video on the city.** A video egg plays on the towers' windows and, in the open sky between them, on a swarm of drones (`eggs-sky.ts`, drawn by the view as the game draws it). **Window glow** in the settings says what the windows beside the picture do: Ambient takes its light, EQ moves with its sound, Off dims them. The choice is kept under the game's own name for it (`village.windowEffect`), and the keys are there once the eggs are.
+
+**The live view.** `engine/sf/build.mjs` bundles `games/voxels-world/places/sf/landing/view.ts` into `landing/`, next to the tiles it reads. It is the renderer, the near world, the far model's landing cut, the sky and the signs. It has no street life, traffic, physics, map or tools. The [landing folder](/deploy) reaches the site through [deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs), which copies the files beside the site's and names the view's record on `<html data-view>`. FREE ROAM opens [voxels.world](https://voxels.world/) in a new tab, straight on the map (`?first=1` keeps the first view there).
+
+**One framing.** `engine/page/landing-view.ts` says what a window sees: an upright one the middle of the view, a wider one more to the sides, and past 2500 by 1080 the picture widens from its top. `static/home/home.css` lays out the still the same way.
+
+**Taking the stills again.** Do this after any change to the city, the signs, the sky or the framing that shows in the view:
+
+1. Build the landing: `node engine/sf/build.mjs --out <folder>` (a relative folder is counted from where you run it).
+2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.mjs <folder>/landing`.
+3. Look at them, then commit `services/site/static/home/stills/`. The upright ones are taken as a phone sees the city, whose BLOG sign has bigger letters.
+
+**Checks.**
+
+| Command | What it holds |
+| --- | --- |
+| `node games/voxels-world/test/landing-home.mjs` | Still and live view share a framing and a sky, the signs are in place, and no module of the game is in the view's code |
+| `node engine/test/landing-front.mjs --site <folder>` | In a browser: the still paints first, the live city is the same picture on a desk, a wide window and a phone, the links stay on their signs, the sky is always the night's, the meter, a flight to a sign and its card, a press on a window and on a plane, a video on the windows and the drones, the window glow, a lost device and the plain fallbacks. The whole takes about six minutes; `--only video,youtube` runs the named parts |
+| `npm --prefix services/site run check-home` | The page with no script, and `/lite/` |
+
+Every deploy of zahynailo.dev runs `services/deploy/landing-check.mjs` on the assembled folder before the upload and on the live origin after it. The check follows every asset the view's code names, stylesheets included. It then asks for the release's manifest, the far model's landing cut and the bay's marks, kerbs and landmarks as `stored.ts` asks, and checks the eggs' lists. A miss fails the deploy, and after the upload it rolls the Worker back. `engine/test/landing-folder.mjs` checks the same layout without a build.
+
+**Seeing it here.** `npm --prefix services/site run preview` builds the live city with the eggs' videos into `engine/dist-sf-home/` and serves the page with it at `http://localhost:4321/`; `-- --no-build` serves the last build again. `npm run dev` lays the live view over `/` when `engine/dist-sf/landing/` exists, and says so when only the still will show. `SITE_LANDING=<folder>` names another build, and the server stops if that folder has no live city. `SITE_LANDING=0` turns it off.
 
 ## The older landing
 
 The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
 
-It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and its sign painter draws the park sign on the share cards, over a photograph of the game's city at night (`services/site/scripts/cards/city.webp`).
+It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the front page above is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and its sign painter draws the park sign on the share cards, over a photograph of the game's city at night (`services/site/scripts/cards/city.webp`).
 
 It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/scripts/landing/README.md).
 

@@ -12,8 +12,8 @@ import { createZahynailoWorker } from './zahynailo-worker.mjs'
 
 const siteWorker = createZahynailoWorker()
 const YEAR = 'public, max-age=31536000, immutable'
-const FILES = { '/': 'HOME', '/404': 'LOST', '/assets/l-real-0badf00d.js': 'CODE', '/loader-0badf00d.webp': 'CARD', '/kit/voxelmorphism-0badf00d.css': 'KIT', '/releases/p/a.bin.br': 'SQUEEZED' }
-const MISSING = ['/assets/l-gone-00000000.js', '/releases/p/gone.json', '/loader-gone.webp', '/kit/voxelmorphism-gone.css', '/kit/fonts/gone.woff2', '/gone']
+const FILES = { '/': 'HOME', '/404': 'LOST', '/assets/l-real-0badf00d.js': 'CODE', '/view-0badf00d.json': 'VIEW', '/radio/song-0badf00d.mp3': 'SONG', '/releases/p/a.bin.br': 'SQUEEZED' }
+const MISSING = ['/view-00000000.json', '/assets/l-gone-00000000.js', '/releases/p/gone.json', '/loader-gone.webp', '/kit/voxelmorphism-gone.css', '/kit/fonts/gone.woff2', '/gone']
 const BLOG = ['/blog/', '/blog/index.md', '/blog/feed.xml', '/blog/new/', '/blog/new.md', '/blog/new/hero.jpg', '/blog/tags/ai.md', '/blog/drafts/', '/blog/api/posts', '/blog/site-gone.css', '/blog/vendor/village/kit/shared/chunk-gone.js']
 const RULES = [...LANDING_HEADERS.matchAll(/^(\/\S+)\n {2}Cache-Control: (.+)$/gm)].map(([, path, value]) => [glob(path), value])
 function glob(path) { return new RegExp(`^${path.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`) }
@@ -59,7 +59,7 @@ for (const [name, mode, worker] of [['zahynailo.dev', undefined, siteWorker], ['
 
   test(`${name}: a hashed file that is there keeps its year and runs no Worker`, async () => {
     const { get, ran } = await edge(mode, worker)
-    for (const path of ['/assets/l-real-0badf00d.js', '/loader-0badf00d.webp', '/kit/voxelmorphism-0badf00d.css', '/releases/p/a.bin.br']) {
+    for (const path of ['/assets/l-real-0badf00d.js', '/view-0badf00d.json', '/radio/song-0badf00d.mp3', '/releases/p/a.bin.br']) {
       const r = await get(path)
       assert.equal(r.headers.get('cache-control'), YEAR, path)
       assert.equal(await r.text(), FILES[path], path)

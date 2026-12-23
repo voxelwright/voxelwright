@@ -50,7 +50,6 @@ import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../
 import { M } from '../../../../../engine/page/main/types.ts'
 
 declare global {
-  var VW_LANDING: boolean | undefined
 }
 
 export interface Gameplay {
@@ -264,7 +263,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     return bootTier2(ctx, gameplay)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
-  if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+  if (!stageWorkbench && query.get('shader_warm') !== '0') {
     pipelines.setTier2OverlaysWarm(Promise.allSettled([
       debris.warm?.(),
       smoke.warm?.(),
@@ -294,7 +293,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // Sculpted street cars (#2161, #2239) stream by need on the shared mesh car pass (husk-street.ts).
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.sculpted)
-  const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
+  const honestBoot = Boolean(LOCAL && !stageWorkbench && !getPodiumActive())
   let arrivalGoalCells: readonly [number, number, number] | null = null
   if (honestBoot && arrivalAsked) {
     // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual

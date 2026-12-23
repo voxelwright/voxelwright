@@ -10,12 +10,15 @@ import test from 'node:test'
 import { checkLanding, folderHost, originHost } from './landing-check.mjs'
 
 const REL = 'releases/p'
-function landing(t, { css = true, stored = '.br' } = {}) {
+function landing(t, { css = true, stored = '.br', still = true, extras = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'landing-check-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (path, body) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), body) }
-  put('index.html', `<!doctype html><html data-play="https://voxels.world/"><head><script>{ if (live) { r.classList.add("landing-live"); import("./assets/landing-0badf00d.js") } }</script></head><body data-egg-media><script type="application/json" id="realm">{"packs":{"landing":"packs/landing.pack"}}</script></body></html>`)
-  put('assets/landing-0badf00d.js', `import("./l-chunk-11111111.js");new URL("./realm-ui-22222222.css",import.meta.url)`)
+  put('index.html', `<!doctype html><html data-view="/view-0badf00d0bad.json" data-play="https://voxels.world/"><head></head><body class="home" data-egg-media><picture><source srcset="/home/stills/night-1700.avif 1700w, /home/stills/night-2500.avif 2500w"></picture><script type="module" src="/home/home.js"></script></body></html>`)
+  for (const file of ['stills/night-1700.avif', ...(still ? ['stills/night-2500.avif'] : []), 'home.js']) put(`home/${file}`, 'x')
+  put('view-0badf00d0bad.json', JSON.stringify({ script: '/assets/view-0badf00d.js', extras: '/assets/extras-0badf00e.js', realm: { packs: { landing: 'packs/landing.pack' } } }))
+  put('assets/view-0badf00d.js', `import("./l-chunk-11111111.js")`)
+  if (extras) put('assets/extras-0badf00e.js', `new URL("./realm-ui-22222222.css",import.meta.url)`)
   put('assets/l-chunk-11111111.js', `new Worker(new URL("./far-unpack-33333333.js",import.meta.url));new Worker(new URL(\`./worker-88888888.js\${q}\`,import.meta.url));fetch("./core-44444444.wasm")`)
   put('assets/far-unpack-33333333.js', 'self.onmessage=()=>{}')
   put('assets/core-44444444.wasm', 'wasm')
@@ -24,6 +27,7 @@ function landing(t, { css = true, stored = '.br' } = {}) {
   put('current.json', JSON.stringify({ manifest: `${REL}/manifest.json` }))
   put(`${REL}/manifest.json`, '{"far":{}}')
   for (const path of [`${REL}/packs/landing.pack`, 'bay/marks.bin', 'bay/kerbs.bin', 'bay/landmarks.bin']) put(`${path}${stored}`, 'squeezed')
+  put('radio.json', '{}')
   put('eggs/lockers.json', '[]')
   put('eggs/memes.json', '[]')
   return root
@@ -32,7 +36,7 @@ function landing(t, { css = true, stored = '.br' } = {}) {
 test('a landing holding everything it asks for passes', async (t) => {
   const { ok, lines } = await checkLanding(folderHost(landing(t)))
   assert.ok(ok, lines.join('\n'))
-  assert.match(lines.join('\n'), /6 files, 1 stylesheets/)
+  assert.match(lines.join('\n'), /7 files, 1 stylesheets/)
 })
 
 test('a landing without its stylesheet fails (#1500 left them out of the folder)', async (t) => {
@@ -47,6 +51,15 @@ test('a landing whose city files are .gz copies fails: page/stored.ts asks for .
   const text = lines.join('\n')
   assert.match(text, /MISS the far model's landing cut .*packs\/landing\.pack: no \.br copy/)
   assert.match(text, /MISS bay\/marks\.bin: no \.br copy/)
+})
+
+test('a page whose still is not there fails, and so does a view without its second module', async (t) => {
+  const bare = await checkLanding(folderHost(landing(t, { still: false })))
+  assert.equal(bare.ok, false)
+  assert.match(bare.lines.join('\n'), /MISS \/ is the still.*night-2500\.avif/)
+  const half = await checkLanding(folderHost(landing(t, { extras: false })))
+  assert.equal(half.ok, false)
+  assert.match(half.lines.join('\n'), /MISS every asset .*extras-0badf00e\.js \(404/)
 })
 
 test('a page without the landing fails', async (t) => {
@@ -81,7 +94,7 @@ test('a live origin\'s every body is read or cancelled, a retried answer\'s too 
 // Run 51208339441 (2026-12-22) rolled back a good deploy: the edge still gave the page before it, whose assets were gone.
 test('a live check waits for the page just deployed, and says so when it never comes', async (t) => {
   const folder = folderHost(landing(t))
-  const old = '<script>import("./assets/landing-01d01d00.js")</script>'
+  const old = '<html data-view="/view-01d01d00.json"></html>'
   const edge = (stale) => { let asked = 0; return { name: 'edge', get: async (path, read) => path === '/' && asked++ < stale ? { status: 200, type: 'text/html', text: async () => old } : folder.get(path, read) } }
 
   const soon = await checkLanding(edge(3), { deployed: folder, wait: 1 })
@@ -90,5 +103,5 @@ test('a live check waits for the page just deployed, and says so when it never c
 
   const never = await checkLanding(edge(Infinity), { deployed: folder, tries: 3, wait: 1 })
   assert.equal(never.ok, false)
-  assert.match(never.lines.join('\n'), /MISS \/ is the page just deployed: it still imports landing-01d01d00\.js, not landing-0badf00d\.js/)
+  assert.match(never.lines.join('\n'), /MISS \/ is the page just deployed: it still names \/view-01d01d00\.json, not \/view-0badf00d0bad\.json/)
 })

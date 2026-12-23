@@ -55,7 +55,8 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
     const makeEsbuild = (workerBody) => ({
       async build(opts) {
         if (opts.splitting === false) {
-          return { outputFiles: [{ contents: Buffer.from('export const dsp=1;') }] }
+          // (The sound worklet, and the landing's workers, each built whole as one file.)
+          return { outputFiles: [{ contents: Buffer.from('export const dsp=1;'), text: workerBody }] }
         }
         mkdirSync(opts.outdir, { recursive: true })
         const outputs = {}
@@ -63,12 +64,14 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
           writeFileSync(join(opts.outdir, file), body)
           outputs[join(opts.outdir, file)] = { ...(entryPoint ? { entryPoint } : {}), imports }
         }
-        if (opts.entryPoints.landing) {
+        if (opts.entryPoints.view) {
           writeChunk('l-leaf-AAAAAAAA.js', 'export const w="__VW_ASSET_worker__";')
           writeChunk('l-mid-BBBBBBBB.js', 'import{w}from"./l-leaf-AAAAAAAA.js";export const m=w;')
-          writeChunk('landing-CCCCCCCC.js', 'import{m}from"./l-mid-BBBBBBBB.js";console.log(m);', opts.entryPoints.landing, [
-            { kind: 'import-statement', path: join(opts.outdir, 'l-mid-BBBBBBBB.js') },
-          ])
+          for (const [name, id] of [['view', 'CCCCCCCC'], ['extras', 'DDDDDDDD']]) {
+            writeChunk(`${name}-${id}.js`, `import{m}from"./l-mid-BBBBBBBB.js";console.log("${name}",m);`, opts.entryPoints[name], [
+              { kind: 'import-statement', path: join(opts.outdir, 'l-mid-BBBBBBBB.js') },
+            ])
+          }
           return { metafile: { outputs } }
         }
         writeChunk('worker-11111111.js', workerBody, 'page/worker.ts')
@@ -110,7 +113,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
       }
     }
     assert.notEqual(b1.entryFiles.main, b2.entryFiles.main, 'main entry hash must change when transitive worker changes')
-    assert.notEqual(b1.landingScript, b2.landingScript, 'landing entry hash must change when transitive worker changes')
+    assert.notEqual(b1.landingScript.view, b2.landingScript.view, 'landing entry hash must change when transitive worker changes')
     // Cyclic chunks importing the changed leaf must also get fresh hashes.
     const cyc1 = [...a1.keys()].filter((f) => f.startsWith('c-cyc')).sort()
     const cyc2 = [...a2.keys()].filter((f) => f.startsWith('c-cyc')).sort()
@@ -133,7 +136,7 @@ test('SF loads all four kits after the initial client imports', async t => {
       return build
     } },
   })
-  assert.ok(existsSync(join(out, 'assets', result.landingScript)))
+  assert.ok(existsSync(join(out, 'assets', result.landingScript.view)) && existsSync(join(out, 'assets', result.landingScript.extras)))
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   for (const path of Object.keys(graph.inputs)) {

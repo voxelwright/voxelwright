@@ -48,8 +48,6 @@ import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clouds.ts'
 import { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MIN_SCALE, canvasBudgetFor, legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 export const RATES = [30, 60, 0] as const
 export const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
 
@@ -906,7 +904,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || (march.layeredAsphalt !== undefined && nextLayeredAsphalt !== march.layeredAsphalt)
       || (nextDynShadowsEnabled && (!dynShadows || getDynShadowsSize() !== tierProfile.dynShadowSize))
       || (nextVolCloudsEnabled && !volClouds)
-      || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING && (!froxelFog || froxelFog.dims[0] !== tierProfile.froxelDims[0] || froxelFog.dims[1] !== tierProfile.froxelDims[1] || froxelFog.dims[2] !== tierProfile.froxelDims[2]))
+      || (nextFroxelFogEnabled && !phone && (!froxelFog || froxelFog.dims[0] !== tierProfile.froxelDims[0] || froxelFog.dims[1] !== tierProfile.froxelDims[1] || froxelFog.dims[2] !== tierProfile.froxelDims[2]))
       || (nextGi && !giPass)
       || (nextRestir && !restirPass)
       || (!isEnvProbeSize(probeSizeAsked) && march.envProbeStats?.size !== targetProbeSize)
@@ -915,7 +913,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const needsOpeningPasses = Boolean(
       nextDynShadowsEnabled
       || nextVolCloudsEnabled
-      || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING)
+      || (nextFroxelFogEnabled && !phone)
       || nextGi
       || nextRestir || effects.ambientAir || (phone && (nextWind || nextGroundTrails || nextBrickSurface)),
     )
@@ -961,7 +959,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(tierProfile.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
-      if (getFroxelFogEnabled() && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(tierProfile.froxelDims)
+      if (getFroxelFogEnabled() && !phone && canWarmNow) ensureFroxelFog(tierProfile.froxelDims)
       if (nextGi && !getGiPass() && canWarmNow) ensureGiPass()
       if (nextRestir && !getRestirPass() && canWarmNow) ensureRestirPass()
       return !isEnvProbeSize(probeSizeAsked) ? march.setEnvProbeSize(targetProbeSize) : null

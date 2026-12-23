@@ -24,17 +24,15 @@ import {
 } from '../../../../../engine/page/march.ts'
 import { parsePhase6GiQuery } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
-import { DEFAULT_ATMOSPHERE } from '../../../../../engine/page/sky-lut.ts'
-import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../../../../../engine/page/style.ts'
+import { skyFrame, type SkyInput } from '../../../../../engine/page/sky-frame.ts'
+import { fogBank, getSkyControls } from '../../../../../engine/page/style.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
 import { createUpscaleJitter } from '../../../../../engine/page/taa-config.ts'
 import type { VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
 import { shouldEmitWaterWake, WIND_SLOT_BASE_Y_OFFSET } from '../../../../../engine/page/water.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
-import type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer, MutableSkyLutParams, MutableVolCloudsParams, MutableMarchExtra } from './frame-scene-contract.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
+import type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer, MutableMarchExtra } from './frame-scene-contract.ts'
 
 const ZERO_JITTER: readonly [number, number] = [0, 0]
 
@@ -166,11 +164,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     giOff: false,
     fastShade: false,
   }
-  const cloudPosKmScratch: [number, number, number] = [0, 0, 0]
-  const cloudSunDirScratch: [number, number, number] = [0, 0, 0]
-  const cloudSunColScratch: [number, number, number] = [0, 0, 0]
-  const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
-  const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
   const wireAnchorScratch: [number, number, number] = [0, 0, 0]
   /** The overhead lines tied to their poles, and the `furniture.told` and `furniture.stir` they were last tied and hung for. */
   let wiresStrung: readonly number[] = []
@@ -430,42 +423,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 }
     : undefined
 
-  const skyLutParamsScratch: MutableSkyLutParams = {
-    sunDir: shown.rawSun,
-    horizonWhiten: 0,
-    horizonWarm: 0,
-    rayleighScattering: [DEFAULT_ATMOSPHERE.rayleighScattering[0], DEFAULT_ATMOSPHERE.rayleighScattering[1], DEFAULT_ATMOSPHERE.rayleighScattering[2]],
-    haze: 1.0,
-    cameraAltitudeKm: 0.05,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    cameraTanHalfFovY: 1,
-    cameraAspect: 1,
-  }
-  const volCloudsParamsScratch: MutableVolCloudsParams = {
-    renderSize: [1, 1],
-    cameraPosKm: cloudPosKmScratch,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    tanHalfFovY: 1,
-    aspect: 1,
-    sunDir: cloudSunDirScratch,
-    sunColor: cloudSunColScratch,
-    applySunTransmittance: true,
-    ambientSky: cloudAmbSkyScratch,
-    ambientGround: cloudAmbGndScratch,
-    silverLiningG: 0.72,
-    coverage: 0,
-    densityScale: 7.4,
-    cloudType: 0.78,
-    detailErosion: 0.36,
-    time: 0,
-    strength: 0,
-    reset: false,
-    timestampWrites: undefined,
-  }
   const marchExtraScratch: MutableMarchExtra = {
     dt: 0,
     podiumActive: false,
@@ -511,17 +468,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     pushPos: null,
     forceRefresh: false,
   }
-  const skyControlsScratch = makeSkyControlsScratch()
-  const resolvedSkyScratch: ResolvedSkyExposures = {
-    visibleSkyGain: 1.0,
-    reflectedSkyGain: 1.0,
-    skyShGain: 1.0,
-    aerialGain: 1.0,
-    visibleSkyExposure: DEFAULT_SKY_EXPOSURE,
-    reflectedSkyExposure: DEFAULT_SKY_EXPOSURE,
-    skyShExposure: DEFAULT_SKY_EXPOSURE,
-    aerialExposure: DEFAULT_SKY_EXPOSURE,
-    atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
+  const heaven = skyFrame(shown)
+  const skyInputScratch: SkyInput = {
+    v: { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 1 }, aspect: 1, size: [1, 1], at: pose,
+    camAltKm: 0.05, seconds: 0, fogLvl: 0, fogSky: 0, overcast: 0, dayFade: 0, goldenHaze: 0, bayDawn: false,
   }
   let shadowPiecesThisFrame = false
   let shadowHuskThisFrame = false
@@ -768,7 +718,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const camAltKm = Math.max(0.005, (v.eye[1] / M) * 0.001)
       // Clear-day golden-hour atmospheric Mie haze (#810): desktop/tablet only when sun is low so
       // sunlit street canyons and distant landmarks get shadowed golden depth without midday froxel cost.
-      const goldenHaze = !phone && !globalThis.VW_LANDING
+      const goldenHaze = !phone
         ? march.day * shown.direct * Math.max(0, Math.min(1, (shown.low - 0.14) / 0.56)) * Math.max(0, 1 - Math.max(fogLvl, march.rain, march.cloud))
         : 0
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
@@ -822,129 +772,19 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         out.clusterRan = true
       }
 
-      // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
-      // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
-      const styleFade = Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2))
-      const skyControls = deps.bayDawn?.() ? BAY_DAWN_SKY : fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
-      let skyExposure = DEFAULT_SKY_EXPOSURE
-      let aerialStrength = 0
-      if (skyLutActive && skyLut) {
-        const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
-        // Cap warm Mie haze during fog so foreground glass reflects cool misty coastal slate-blue sky.
-        const atmoHaze = Math.max(skyControls.atmoHazeFloor, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
-        skyLutParamsScratch.sunDir = physSun
-        skyLutParamsScratch.haze = atmoHaze
-        skyLutParamsScratch.horizonWhiten = horizonWhitenAmount(skyControls, styleFade, physSun[1])
-        skyLutParamsScratch.horizonWarm = goldenWarmAmount(skyControls, physSun[1], fogLvl)
-        for (let k = 0; k < 3; k++) skyLutParamsScratch.rayleighScattering[k] = DEFAULT_ATMOSPHERE.rayleighScattering[k] * skyControls.rayleighScale[k]
-        skyLutParamsScratch.cameraAltitudeKm = altQuantKm
-        skyLutParamsScratch.cameraForward = v.forward
-        skyLutParamsScratch.cameraRight = v.right
-        skyLutParamsScratch.cameraUp = v.up
-        skyLutParamsScratch.cameraTanHalfFovY = v.tanHalf
-        skyLutParamsScratch.cameraAspect = aspect
-        skyLut.update(encoder, skyLutParamsScratch)
-        // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
-        // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
-        skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
-        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogSky * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
-      }
-      resolveSkyExposures(skyExposure, skyControls, resolvedSkyScratch)
-
-      // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
+      // 2 and 3. The sky and its clouds (sky-frame.ts), which the front page's view draws too.
+      skyInputScratch.v = v; skyInputScratch.aspect = aspect; skyInputScratch.size = to.size
+      skyInputScratch.at = pose; skyInputScratch.camAltKm = camAltKm; skyInputScratch.seconds = seconds
+      skyInputScratch.fogLvl = fogLvl; skyInputScratch.fogSky = fogSky; skyInputScratch.overcast = overcast; skyInputScratch.dayFade = dayFade
+      skyInputScratch.goldenHaze = froxelFogActive ? goldenHaze : 0
+      skyInputScratch.bayDawn = deps.bayDawn?.() ?? false
+      const { controls: skyControls, exposure: skyExposure, aerialStrength } = heaven.sky(encoder, skyLutActive ? skyLut : null, march, skyInputScratch)
       if (volCloudsActive && volClouds) {
         const volCloudsMax = getVolCloudsMax()
         if (to.size[0] > volCloudsMax[0] || to.size[1] > volCloudsMax[1]) {
           ensureVolCloudsSize(to.size[0], to.size[1])
         }
-        const airCloud = Math.max(0, Math.min(1, march.air.clouds))
-        let cov = airCloud <= 0 ? 0 : 0.49 + 0.07 * airCloud
-        let dens = 7.4
-        let cType = 0.78
-        let erosion = 0.36
-        // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
-        if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
-        // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
-        // By the share of the clear day sky that is left, so golden hour, the Bay's dawn, cloud, fog and rain keep their own.
-        const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / STYLE_C_SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
-        dens += 2.6 * crisp
-        erosion += 0.2 * crisp
-        if (march.cloud > 0) {
-          cov = Math.max(cov, 0.58 + march.cloud * 0.32)
-          dens = Math.max(dens, 7.2 + march.cloud * 2.0)
-          cType = Math.min(cType, 0.78 - march.cloud * 0.46)
-          erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
-        }
-        // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
-        const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
-        if (fogSky > 0) {
-          cov = Math.max(cov, 0.60 + fogSky * 0.26)
-          dens = Math.max(dens, 6.2 + fogSky * 1.8)
-          cType = Math.min(cType, 0.35)
-          erosion = Math.min(erosion, 0.24)
-        }
-        if (march.rain > 0) {
-          cov = Math.max(cov, 0.66 + march.rain * 0.28)
-          dens = Math.max(dens, 6.4 + march.rain * 2.8)
-          cType = Math.min(cType, 0.22)
-          erosion = Math.min(erosion, 0.20)
-        }
-        const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
-        if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
-        // Style C golden hour (C-04, #1160): crisp sculpted clouds with bright gold sun-lit rims and rose-lavender shadow faces.
-        const goldenCloud = goldenWarmAmount(skyControls, physSun[1], fogLvl) * drySky
-        if (goldenCloud > 0) {
-          dens += 3.2 * goldenCloud
-          erosion = Math.min(0.46, erosion + 0.09 * goldenCloud)
-        }
-        cov = Math.min(0.94, cov)
-        const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
-        const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
-        const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogSky * 0.30) * (1.0 - 0.34 * shown.low)
-        cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
-        cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
-        cloudSunColScratch[0] = 3.55 * sunAtten * (1 + 1.05 * goldenCloud)
-        cloudSunColScratch[1] = 3.40 * sunAtten * (1 + 0.65 * goldenCloud)
-        cloudSunColScratch[2] = 3.22 * sunAtten * (1 + 0.04 * goldenCloud)
-        const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
-        const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
-        if (fogAmbBoost > 0) {
-          cloudAmbSkyScratch[0] = 0.34 + 0.20 * fogAmbBoost
-          cloudAmbSkyScratch[1] = 0.42 + 0.18 * fogAmbBoost
-          cloudAmbSkyScratch[2] = 0.54 + 0.14 * fogAmbBoost
-          cloudAmbGndScratch[0] = 0.22 + 0.14 * fogAmbBoost
-          cloudAmbGndScratch[1] = 0.25 + 0.15 * fogAmbBoost
-          cloudAmbGndScratch[2] = 0.30 + 0.16 * fogAmbBoost
-        } else {
-          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low + 0.14 * goldenCloud
-          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low - 0.09 * goldenCloud
-          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low + 0.09 * goldenCloud
-          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low + 0.08 * goldenCloud
-          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low - 0.03 * goldenCloud
-          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low + 0.11 * goldenCloud
-        }
-        volCloudsParamsScratch.renderSize = to.size
-        volCloudsParamsScratch.cameraPosKm = cloudPosKmScratch
-        volCloudsParamsScratch.cameraForward = v.forward
-        volCloudsParamsScratch.cameraRight = v.right
-        volCloudsParamsScratch.cameraUp = v.up
-        volCloudsParamsScratch.tanHalfFovY = v.tanHalf
-        volCloudsParamsScratch.aspect = aspect
-        volCloudsParamsScratch.sunDir = cloudSunDirScratch
-        volCloudsParamsScratch.sunColor = cloudSunColScratch
-        volCloudsParamsScratch.applySunTransmittance = true
-        volCloudsParamsScratch.ambientSky = cloudAmbSkyScratch
-        volCloudsParamsScratch.ambientGround = cloudAmbGndScratch
-        volCloudsParamsScratch.silverLiningG = cloudSilverG
-        volCloudsParamsScratch.coverage = cov
-        volCloudsParamsScratch.densityScale = dens
-        volCloudsParamsScratch.cloudType = cType
-        volCloudsParamsScratch.detailErosion = erosion
-        volCloudsParamsScratch.time = seconds
-        volCloudsParamsScratch.strength = cloudStrength
-        volCloudsParamsScratch.reset = taaReset || state.volCloudsNeedsReset
-        volCloudsParamsScratch.timestampWrites = timedBase ? volCloudsTimingScratch : undefined
-        volClouds.update(encoder, volCloudsParamsScratch)
+        heaven.clouds(encoder, volClouds, march, skyInputScratch, taaReset || state.volCloudsNeedsReset, timedBase ? volCloudsTimingScratch : undefined)
         state.volCloudsNeedsReset = false
         out.volCloudsRan = true
       }
@@ -1218,13 +1058,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.skyLutBlend = skyLutActive ? dayFade : 0.0
       marchExtraScratch.skySunDir = physSun
       marchExtraScratch.skyExposure = skyExposure
-      marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
-      marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
+      marchExtraScratch.visibleSkyGain = heaven.resolved.visibleSkyGain
+      marchExtraScratch.reflectedSkyGain = heaven.resolved.reflectedSkyGain
       marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
       marchExtraScratch.bayWaterStyle = skyControls.bayWaterStyle
       marchExtraScratch.foliageClean = skyControls.foliageClean
-      marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
-      marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
+      marchExtraScratch.skyShExposure = heaven.resolved.skyShExposure
+      marchExtraScratch.aerialExposure = heaven.resolved.aerialExposure
       marchExtraScratch.skyOvercast = overcast
       marchExtraScratch.aerialStrength = aerialStrength
       marchExtraScratch.camAltKm = camAltKm
@@ -1350,7 +1190,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.skyLutActive = skyLutActive
       out.giActive = giActive
       // Forward the decoupled diffuse SH / hero IBL exposure (`skyShExposure`) to overlays (#1042).
-      out.skyExposure = resolvedSkyScratch.skyShExposure
+      out.skyExposure = heaven.resolved.skyShExposure
       out.froxelFogActive = froxelFogActive
       out.lampPhases = lampPhases
       out.aerialStrength = aerialStrength

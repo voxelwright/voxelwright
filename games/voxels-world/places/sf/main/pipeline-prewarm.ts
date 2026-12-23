@@ -96,7 +96,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
    */
   const runHiddenWarmup = (): Promise<HiddenWarmupResult> => {
     if (hiddenWarmupPromise) return hiddenWarmupPromise
-    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || isStopped()) {
+    if (stageWorkbench || query.get('shader_warm') === '0' || isStopped()) {
       hiddenWarmupPromise = Promise.resolve({
         frames: 0,
         coveredEffects: [],
@@ -455,7 +455,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
    * hidden warmup frames do the same.
    */
   const rewarmPasses = (covered?: () => boolean): Promise<unknown> => {
-    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
+    if (stageWorkbench || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
     rewarming = rewarming.then(async () => {
       if (isStopped()) return
       await makeTierPasses()
@@ -470,7 +470,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
   const startBootPrewarm = () => {
     // Overlapped t=0 batched `Promise.all` prewarm for active-tier `'first5m'` passes (parallel with chunk/car downloads,
     // never prewarming `'studio'`, `'lazy'`, `'idle'`, or higher-tier shaders, #1610).
-    if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+    if (!stageWorkbench && query.get('shader_warm') !== '0') {
       const bootTierNow = deps.getActiveTier()
       const bootFeatsNow = deps.getActiveFeatures()
       const bootSpecNow = deps.getActiveSpec()

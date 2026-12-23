@@ -11,10 +11,11 @@
     ".": "./browser/kit/src/index.js",
     "./browser": "./browser.mjs",
     "./hardware-css": "./tools/css.mjs",
+    "./trim-css": "./tools/trim-css.mjs",
     "./hardware-theme": "./src/core/hardware-theme.js",
     "./voxelmorphism.css": "./voxelmorphism.css",
     "./fonts/*": "./fonts/*"
   },
-  "files": ["browser", "browser.mjs", "css", "fonts", "voxelmorphism.css", "SPEC.md", "README.md", "NOTICE", "tools/css.mjs", "src/core/hardware-theme.js"],
+  "files": ["browser", "browser.mjs", "css", "fonts", "voxelmorphism.css", "SPEC.md", "README.md", "NOTICE", "tools/css.mjs", "tools/trim-css.mjs", "src/core/hardware-theme.js"],
   "sideEffects": ["./src/looks/*.js", "./src/core/fonts/*.js"]
 }

@@ -231,8 +231,8 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute) {
       slices.push(() => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined))
     }
-    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING && hasCompute) {
-      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
+    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && hasCompute) {
+      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone
         ? ensureFroxelFog()
         : undefined))
     }
@@ -385,7 +385,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
   const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void> => {
     if (loaderWarmPromise) return loaderWarmPromise
-    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || backgroundWarmStarted || shadersReady || shadersSkipped) {
+    if (!LOCAL || stageWorkbench || isStopped() || backgroundWarmStarted || shadersReady || shadersSkipped) {
       return Promise.resolve()
     }
     if (ctrl.loaderDismissed) {
@@ -507,7 +507,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
   /** The cover may go before behind-loader warmup ran (fallback timer, arrival hold cap): hand off to the background (#1611). */
   const afterLoaderDismissed = () => {
-    if (LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive() && !shadersReady && !loaderWarmActive && !backgroundWarmStarted && !isStopped()) {
+    if (LOCAL && !stageWorkbench && !getPodiumActive() && !shadersReady && !loaderWarmActive && !backgroundWarmStarted && !isStopped()) {
       buildSecondarySlices(true)
       startSecondaryWarmup()
     }

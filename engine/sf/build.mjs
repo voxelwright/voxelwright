@@ -73,7 +73,8 @@ import { PROTO } from '../page/wire.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-const out = resolve(root, arg('out', 'dist-sf'))
+// (A relative --out is taken from where the command is run, as --reuse and --from are.)
+const out = arg('out', null) ? resolve(arg('out')) : join(root, 'dist-sf')
 const VILLAGE = join(homedir(), '.village', 'engine')
 const PUBLICATION = join(VILLAGE, 'bay', '450-accuracy', 'publication')
 // The combined pilot release (far, street life, cars, graphs, names) as the data lane staged it: the pin.
@@ -289,7 +290,7 @@ if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
+  // `landing` adds the landing's bundle (#2288, places/sf/landing/view.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
   ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } }))
@@ -826,7 +827,7 @@ stage('cars and page record')
 // releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
 // the Brotli pass below leaves landing/ alone, and a --fast build's landing has them too.
 if (landingScript) {
-  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
+  const made = writeLanding({ out, realm, scripts: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before Brotli), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
 

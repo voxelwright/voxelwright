@@ -72,7 +72,6 @@ import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { film } from './film.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
@@ -858,7 +857,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const casts = () => { staff.powers = [{ name: inHand?.name ?? 'Fireball' }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
   if (!LOCAL) await ensureSpellsMod()
-  else if (!globalThis.VW_LANDING) void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
+  else void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
   const bindStaffHandlers = (s: Wand) => {

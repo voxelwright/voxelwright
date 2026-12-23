@@ -137,6 +137,8 @@ let checks = [
   ['stored', 'node', ['test/stored.mjs'], false, here],
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
+  // Its still and its live view: one framing, one rule for the sky, and none of the game in its code.
+  ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
@@ -254,6 +256,7 @@ let checks = [
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
+  ['eggs-look', 'node', ['test/eggs-look.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['settings-craft', 'node', ['test/settings-craft.mjs'], false, here, { noCore: true }],
   ['app-shell', 'node', ['../games/voxels-world/test/app-shell.mjs'], false, here, { noCore: true }],
   ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],

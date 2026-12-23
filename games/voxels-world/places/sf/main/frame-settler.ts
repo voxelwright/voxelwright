@@ -9,8 +9,6 @@ import type { BurstResult, FrameLoopDeps, SeenTimestamps } from './frame-loop-co
 import type { createFrameScratch } from './frame-scratch.ts'
 import type { SunRoomStats } from './local-ui.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 type SettlerSampleScratch = ReturnType<typeof createFrameScratch>['settlerSample']
 
 /** Populates `settlerSample` in place and ticks the auto-detect performance settler (zero allocations). */
@@ -46,7 +44,7 @@ export function tickFrameSettler(
   settlerSample.eligible = Boolean(
     choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
     && !navigator.webdriver && !document.hidden
-    && (!first || first.engaged) && !hsm.opaqueCover && !globalThis.VW_LANDING && !podiumActive
+    && (!first || first.engaged) && !hsm.opaqueCover && !podiumActive
     && !hsm.simPaused && !resetInProgress && resetWarmFrames === 0
     // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
     // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
