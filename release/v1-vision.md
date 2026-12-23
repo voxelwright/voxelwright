@@ -343,6 +343,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-22 (Owner, #2415 — Blog posts):** Drafts and posts are saved, published and updated without a redeploy. The posts live in Cloudflare's database (D1) and file storage (R2), with their history and rollback. GitHub keeps the site's code and copies of published posts. Drafts live only in the database, because the repository is public.
 - **2026-12-22 (Owner, #2414 — GPU-drawn HUD by tier):** Min keeps the CSS HUD. Med and above get the WebGPU HUD, weapon wheel included. If the wheel's glass is too heavy on Med it is simplified there, never dropped to CSS. Whether Min could have a simplified glass is still open. The display in the middle of the wheel is to be see-through, as in the designs, not near black.
 - **2026-12-22 (Owner, #2407 — Weapon wheel):** The wheel must look as refined as its mocks, the good weapons must not hide behind half-finished ones, and on a phone none of them may take several taps or a second opening. Built as one weapon per bay: AK47, AWP, Deagle .50, 6.7 Pistol, Fists, Laser, Mac-10, Rocket. The Lightsaber, Cleave, Fireball and both charges join the Torch and Wand on the Experimental page.
 - **2026-12-22 (Owner, #2386):** Friends can play together on voxels.world: a master server on the owner's VPS, a server list in the game with name, password and latency, and links of three words. This lifts multiplayer out of the Release 1 cutline for the project's own server. Listing servers that others host stays closed until the owner opens it.

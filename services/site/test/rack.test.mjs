@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
+import { build, rackPictures } from "../generator/build.mjs";
 import { hero, sections } from "../generator/rack.mjs";
 import { search } from "../static/rack/search.js";
 
@@ -91,7 +91,7 @@ test("with nothing published the blog says so, and no draft's words leave the bu
 });
 
 test("the hero is the owner's picture, or the drawn map while there is none", () => {
-  const html = hero(SITE), there = fs.existsSync(path.join(ROOT, "static/rack/hero.webp"));
+  const html = hero({ ...SITE, rackPictures: rackPictures() }), there = fs.existsSync(path.join(ROOT, "static/rack/hero.webp"));
   assert.equal(/<picture>/.test(html), there);
   assert.equal(/rack-hero-map/.test(html), !there);
   if (!there) assert.doesNotMatch(html, /<img/, "nothing stands in for the picture");

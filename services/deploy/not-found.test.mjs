@@ -8,11 +8,13 @@ import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
 import { LANDING_HEADERS } from './landing.mjs'
 import worldWorker, { securityHeaders } from './worker.mjs'
-import siteWorker from './zahynailo-worker.mjs'
+import { createZahynailoWorker } from './zahynailo-worker.mjs'
 
+const siteWorker = createZahynailoWorker()
 const YEAR = 'public, max-age=31536000, immutable'
 const FILES = { '/': 'HOME', '/404': 'LOST', '/assets/l-real-0badf00d.js': 'CODE', '/loader-0badf00d.webp': 'CARD', '/kit/voxelmorphism-0badf00d.css': 'KIT', '/releases/p/a.bin.br': 'SQUEEZED' }
 const MISSING = ['/assets/l-gone-00000000.js', '/releases/p/gone.json', '/loader-gone.webp', '/kit/voxelmorphism-gone.css', '/kit/fonts/gone.woff2', '/gone']
+const BLOG = ['/blog/', '/blog/index.md', '/blog/feed.xml', '/blog/new/', '/blog/new.md', '/blog/new/hero.jpg', '/blog/tags/ai.md', '/blog/drafts/', '/blog/api/posts', '/blog/site-gone.css', '/blog/vendor/village/kit/shared/chunk-gone.js']
 const RULES = [...LANDING_HEADERS.matchAll(/^(\/\S+)\n {2}Cache-Control: (.+)$/gm)].map(([, path, value]) => [glob(path), value])
 function glob(path) { return new RegExp(`^${path.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`) }
 
@@ -72,4 +74,12 @@ test('the 404 page keeps its own site\'s security headers', async () => {
   assert.equal(site.headers.get('x-frame-options'), 'SAMEORIGIN')
   const world = await (await edge('world', worldWorker)).get('/assets/l-gone-00000000.js')
   for (const [name, value] of Object.entries(securityHeaders())) assert.equal(world.headers.get(name), value, name)
+})
+
+test('zahynailo.dev: the blog, and a file of its own that is gone, run the Worker; one that is there does not (#2415)', async () => {
+  FILES['/blog/site-0badf00d.css'] = 'STYLE'
+  const { get, ran } = await edge(undefined, { fetch: async () => new Response('from the store') })
+  for (const path of BLOG) assert.equal(await (await get(path)).text(), 'from the store', path)
+  assert.deepEqual(ran, BLOG)
+  assert.equal(await (await get('/blog/site-0badf00d.css')).text(), 'STYLE')
 })

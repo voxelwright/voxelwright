@@ -55,7 +55,9 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
 if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
-if (!worldOnly && !existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
+if (!worldOnly && !existsSync(join(site, 'blog', 'vendor', 'shell.json'))) fail(`${relative(repo, site)} holds no blog for the Worker to fill (blog/vendor/shell.json): cd services/site && npm run build`)
+// A page in the build would be sent instead of the store's, and never change.
+if (!worldOnly && existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} was built with posts in it, which belong to the store: cd services/site && npm run build, without --posts`)
 if (!worldOnly && !existsSync(join(realm, 'landing', 'index.html'))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.mjs`)
 
 const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith('bay/')

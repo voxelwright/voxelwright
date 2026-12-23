@@ -45,6 +45,10 @@ publish() (
     fi
   }
   trap finish EXIT
+  # The blog's posts are in a store of their own: without it every post would be gone from the site (blog-db.mjs).
+  if [[ -z "$mode" ]]; then
+    node blog-db.mjs
+  fi
   # zahynailo.dev's "/" is the realm's first view: everything it asks for must be in the folder before it goes (#2288).
   if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'landing-live' "$folder/index.html"; then
     node landing-check.mjs "$folder"
@@ -128,6 +132,18 @@ publish() (
     # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
     if grep -q 'landing-live' "$folder/index.html"; then
       node landing-check.mjs "$origin" "$folder"
+    fi
+    # An empty store answers 503 above; one that lost its published posts still answers, so look for one. After the
+    # landing's check, which waits for the version just deployed. Into a file: `curl | grep -q` fails on a long answer.
+    local attempt listed=
+    for attempt in 1 2 3 4 5; do
+      if curl -sS --max-time 30 -o "notes.$worker.json" "$origin/blog/notes.json" && grep -q '"url"' "notes.$worker.json"; then listed=1; break; fi
+      sleep 3
+    done
+    rm -f "notes.$worker.json"
+    if [[ -z "$listed" ]]; then
+      echo "- $origin/blog/ lists no published post." >> "$GITHUB_STEP_SUMMARY"
+      exit 1
     fi
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"

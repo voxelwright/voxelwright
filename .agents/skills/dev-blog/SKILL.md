@@ -103,9 +103,11 @@ Topic folders inside `dev-blog/` (every milestone subfolder is named `YYYY-MM-DD
      --tags devlog,buildings \
      --upload
    ```
-   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `site/README.md` conventions) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
+   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `site/README.md` conventions; git ignores the folder, never commit it: the repository is public) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
+
+   Then save it as a draft on zahynailo.dev with `npm --prefix services/site run blog -- push <slug>` (needs `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`; without them, leave the folder and say so). `pull <slug>` first when the post is already there. Only the owner can publish.
 6. **Report back concisely.**
-   - List the Drive folder path(s), the included before/after pairs & clips (embedded at full size or keyframe where helpful), the draft post path (`services/site/posts/<slug>/index.md`), and factual bullets ready for the owner to write from.
+   - List the Drive folder path(s), the included before/after pairs & clips (embedded at full size or keyframe where helpful), the draft's address (`https://zahynailo.dev/blog/edit/<slug>/`, or `services/site/posts/<slug>/index.md` if it was not pushed), and factual bullets ready for the owner to write from.
 
 ## Nightly harvest: captures survive worktree and cache cleanup
 

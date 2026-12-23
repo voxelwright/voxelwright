@@ -9,7 +9,7 @@ Cloudflare Workers serve the game at `voxels.world`, the Studio at `https://voxe
 | --- | --- | --- | --- |
 | `voxelwright` | voxels.world, www.voxels.world and both legacy `voxelwright.world` bindings | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, `/api/admin/*`, and any request no file matches |
 | `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1 and, by default, nothing of prod's, and serves `X-Robots-Tag: noindex, nofollow`) |
-| `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | `zahynailo-worker.mjs` for owner-only `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*` (Cloudflare Access gated, GitHub-backed), and for any request no file matches; all public files stay free static assets |
+| `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | `zahynailo-worker.mjs` (entry `zahynailo-entry.mjs`) for the owner-only `/blog/drafts/*`, `/blog/edit/*` and `/blog/api/*` (behind Cloudflare Access) and for the blog's public pages, feeds and post files, all from [the post store](#the-blog-drafts-and-publishing-without-a-deploy); also any request no file matches. Everything else stays free static assets |
 | `voxelwright-studio-paths`, `voxelwright-studio-dev` | `voxels.world/studio/*`, `dev.voxels.world/studio/*` | `deploy/dist-studio` | `studio-worker.mjs` serves mounted Audio endpoints and Studio assets. |
 | `voxelwright-redirects` | Nine legacy game, Studio and Audio Studio hostname routes | — | `legacy-worker.mjs` redirects by hostname. |
 
@@ -37,21 +37,83 @@ flowchart TD
   SP -- "Hub, podium, finish and Audio UI" --> SS[static assets in dist-studio]
 ```
 
-Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, with `runWorkerFirst` sending the configured dynamic paths to Worker code. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. On `zahynailo.dev`, every public file is a static asset (zero Worker invocations); only owner requests to `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*`, and [requests for files that are not there](#missing-files), invoke `zahynailo-worker.mjs` (plus page routes if `negotiateMarkdown: true` is ever enabled).
+Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, with `runWorkerFirst` sending the configured dynamic paths to Worker code. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. On `zahynailo.dev`, the front page and every file the build holds are static assets. Each view of a blog page, list or feed is one Worker call, and so are each picture or clip of a post and each [request for a file that is not there](#missing-files).
 
-### Blog drafts & one-click publish on zahynailo.dev
+### The blog: drafts and publishing without a deploy
 
-`zahynailo-worker.mjs` mounts the owner-only WYSIWYG blog editor at `https://zahynailo.dev/blog/drafts/` and `https://zahynailo.dev/blog/edit/<slug>/`, backed directly by `services/site/posts/` in GitHub `main` so drafts edited with agents in T3 and edits made in the browser stay in sync:
+The posts are not part of the build. They live in a store of their own on Cloudflare: the D1 database `zahynailo-blog` holds the Markdown, the rendered pages and every earlier version, and the R2 bucket `zahynailo-blog-media` holds pictures, clips and models. Saving, publishing and reading need neither GitHub nor a deploy. A deploy is for the site's code and design.
 
-1. Protect `zahynailo.dev/blog/drafts*`, `zahynailo.dev/blog/edit*`, and `zahynailo.dev/blog/api/*` with a Cloudflare Zero Trust Access application allowing only the owner's email.
-2. Configure Worker secrets on `zahynailo`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`, and `GITHUB_TOKEN` (a fine-grained PAT on `voxelwright/voxelwright` with `Contents: Read and write` and `Actions: Read and write`). Optional overrides: `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_POSTS_PREFIX`, `GITHUB_DEPLOY_WORKFLOW`.
-3. Without those secrets, every editor and API route fails closed (`401`/`503`) with `X-Robots-Tag: noindex, nofollow`. Saving a draft commits to `main` with `[skip ci]` (using optimistic `If-Match` SHA conflict checks); clicking **Post** flips `draft: false`, commits to `main`, dispatches `deploy.yml` with `target: site` (building and deploying `zahynailo.dev` only, no game deploy or GitHub Release), and polls deploy status until the post is live.
+`zahynailo-worker.mjs` serves both sides:
+
+- **The owner's editor** at `https://zahynailo.dev/blog/drafts/` and `/blog/edit/<slug>/`, behind Cloudflare Access.
+- **The public blog**: posts, lists, tags, feeds, sitemap, Markdown twins and the posts' files.
+
+**What a post is.** Each save adds a version, which is never changed afterwards. A post points at two of them: the one the editor opens and the one readers see.
+
+| Action | What changes |
+| --- | --- |
+| **Save draft** | The editor's version. Readers see nothing new, also when the post is already published. |
+| **Post**, **Publish changes** | Readers get the editor's version, files included. |
+| **Discard changes** | The editor goes back to the published version. |
+| **Unpublish** | The post and its files answer 404. It stays as a draft. |
+| **History** | View any version, restore it as a draft, or make a version that was published live again. |
+
+A save that started from an older version than the stored one is refused (`If-Match`), so two open editors cannot overwrite each other.
+
+**What readers get.**
+
+1. The owner's browser renders the post on publish with the build's own renderer (`/blog/vendor/publish/render.js`), because colouring code takes more processor time than the Workers Free plan allows a request.
+2. The Worker draws the page around it with the site's own generator and the build's `/blog/vendor/shell.json`, so pages always use the current build's styles.
+3. Pages are kept in Cloudflare's edge cache under the build and a number that grows with every change a reader could notice. A publish, update or unpublish moves the number, so nothing has to be purged. Other readers see it within about five seconds.
+4. If D1 is down, readers keep getting the pages cached under the last number for up to ten minutes. An empty store answers `503`, so it can never pass for a blog.
+
+After a deploy that changes how posts are rendered, the drafts page offers **Refresh**, which renders the published posts again. Their words do not change.
+
+The build holds no post and no page of the blog, so those addresses are [files that are not there](#missing-files), and the Worker answers them from the store. Assembly refuses a build with posts in it, because its pages would be sent instead.
+
+**Copies on GitHub.** After a publish, the Worker writes the post's Markdown to the branch `blog-backup`. An hourly run repeats what GitHub missed, and the drafts page says when a copy is behind. The repository is public, so only published posts go there. Drafts and unpublished changes exist in the database only, and an unpublished post is taken off the branch, though git keeps its history. For a full copy, drafts and files included, see [backups](/backups).
+
+**Settings.**
+
+1. Protect `zahynailo.dev/blog/drafts*`, `zahynailo.dev/blog/edit*` and `zahynailo.dev/blog/api/*` with a Cloudflare Zero Trust Access application that allows only the owner's email.
+2. Set the Worker secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `OWNER_EMAIL`. Without them every editor and API route fails closed (`401`/`503`).
+3. For the copies, set `GITHUB_TOKEN`, a fine-grained token on the repository with `Contents: Read and write`. `GITHUB_BACKUP_REPO` and `GITHUB_BACKUP_BRANCH` name another place. Without a token, only the copies stop.
+4. For agents, make an Access service token, allow it in the application with a **Service Auth** policy, and put its client ID in `ACCESS_SERVICE_TOKEN_CN`. An agent can read and save drafts with [the `blog` script](/site#posts-and-embeds). The Worker refuses it everything that changes what readers see, and script files.
+
+### Moving the posts to the store
+
+Done once, by someone signed in to Cloudflare. Until step 2 is committed, `publish.sh` and `ship.mjs` refuse to deploy zahynailo.dev, because without a store every post would be gone.
+
+1. Turn on R2 in the Cloudflare dashboard. Its checkout is free to start with; the free allowance is 10 GB, and more is billed. The blog uses far less.
+2. Make the database and the bucket, then put the printed `database_id` in `BLOG_DB.id` in `services/deploy/blog-db.mjs`:
+
+   ```sh
+   cd services/deploy
+   npx wrangler login
+   npx wrangler d1 create zahynailo-blog
+   npx wrangler r2 bucket create zahynailo-blog-media
+   ```
+
+3. Bring the posts over. Without `--write` it only lists what it would do. With it, everything is written, read back and compared:
+
+   ```sh
+   npm --prefix services/site run build
+   node services/deploy/blog-import.mjs --remote
+   node services/deploy/blog-import.mjs --remote --write
+   ```
+
+4. Merge, then run the `deploy` workflow with `target: site`. A live check fails, and rolls back, if the blog lists no post.
+5. Open the drafts page, compare a few posts, and publish a small change.
+6. Run step 3 again if a post was saved in the old editor between the import and the deploy. The import adds or updates only posts nothing else has written to.
+7. Remove `services/site/posts/` from `main`. The drafts there stay readable in the public repository's history.
+
+To go back before step 7, roll the Worker back: the earlier version reads the posts from GitHub and its own build. Posts written since stay in the store.
 
 ## Assembly
 
-[assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html` (skipped with `--site-only`), `site/dist/index.html`, `site/dist/blog/index.html` and `engine/dist-sf/landing/index.html` (skipped with `--world-only`) exist.
+[assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html` (skipped with `--site-only`), `site/dist/index.html`, `site/dist/blog/vendor/shell.json` and `engine/dist-sf/landing/index.html` (skipped with `--world-only`) exist.
 
-- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, each under `releases/` and `bay/` beside its stored Brotli copy and a binary one only as that copy, which `engine/page/stored.ts` reads on the page and in its workers; this Worker runs no code, so the copies are plain static assets), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A missing `landing/` folder fails assembly instead of silently publishing the plain front page, and `--site-only` needs only `landing/` from `engine/dist-sf/`. See [the site](/site#the-realm%E2%80%99s-first-view-at-%2F).
+- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog's styles, scripts and shell under `/blog/`, but no posts, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, each under `releases/` and `bay/` beside its stored Brotli copy and a binary one only as that copy, which `engine/page/stored.ts` reads on the page and in its workers; this Worker runs no code, so the copies are plain static assets), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A missing `landing/` folder fails assembly instead of silently publishing the plain front page, and `--site-only` needs only `landing/` from `engine/dist-sf/`. See [the site](/site#the-realm%E2%80%99s-first-view-at-%2F).
 - **`deploy/dist-world`** is the production realm. `--dev` writes the staging realm to **`deploy/dist-world-dev`**, and `--world-only` skips `deploy/dist` and needs no site build. Both lift the realm build’s `sf/` folder to the root. Assembly then:
   - enables the launch rules on production, names the master that servers are found through (`WORLD_MASTER`), and omits street race files from both the public build and its offline inventory in `current.json`. Staging keeps developer controls and race data for testing;
   - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `voxels.world — San Francisco`, a description, the voxel globe favicon, its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
@@ -283,7 +345,7 @@ The dev and production workflows read `SOUND_OVERLAY_TAG` to fetch the pinned re
 To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. The processed bank is in `engine/.recorded-sound/`. Archive its manifest and clips as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the repository's `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md#private-egg-media).
 
 - **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node services/deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
-- **`workflow_dispatch` with `target: site`** (triggered manually or automatically by clicking **Post** / **Unpublish** in the blog editor) runs in the `production` environment, assembles only `dist/` via `node services/deploy/assemble.mjs --site-only`, and calls `bash deploy/publish.sh site` to deploy `zahynailo` (`https://zahynailo.dev`) with live checks (including verifying `/blog/api/posts` fails closed without Access) and rollback. It does not touch `voxels.world` or create a GitHub Release.
+- **`workflow_dispatch` with `target: site`** (triggered manually) runs in the `production` environment, assembles only `dist/` via `node services/deploy/assemble.mjs --site-only`, and calls `bash deploy/publish.sh site` to deploy `zahynailo` (`https://zahynailo.dev`) with live checks (including verifying `/blog/api/posts` fails closed without Access) and rollback. It does not touch `voxels.world` or create a GitHub Release.
 - **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node services/deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).
 
 Both paths share the same cached build pipeline. `site` and `production` stay in one concurrency group (`deploy-production`, `cancel-in-progress: false`) because both publish `zahynailo`, so concurrent runs could put an older build over a newer one. It fetches the private egg media when the `EGG_OVERLAY_TAG` variable names a release. Four things are cached between runs: the finished `engine/dist-sf/landing/` folder (exact-match only with no `restore-keys`, keyed by OS, Node/Rust/Binaryen versions, egg and sound overlay tags, and the hash of `engine/**`, `kits/**`, `games/**`, `services/deploy/data.json`, `services/site/lib/egg-overlay.mjs` and `.github/workflows/deploy.yml`, excluding Markdown and build outputs; `GITHUB_SHA` stays out so unchanged engine commits hit and a reused landing keeps the `realm.commit` that built it), the unpacked egg media (keyed by the release tag), the built core wasm (keyed by the `engine/core/**` hash and the Rust version, so a merge that leaves the core alone skips the Rust install and the release build) and the build-generated Brotli copies under `~/.village/engine/sf/br` (keyed by the pin, pack-grouping scripts and `bay/` generators, with `restore-keys` so unchanged packs are reused on misses). The 1.17 GB data bundle is always fetched from GitHub Releases in parallel with the other tracks rather than cached as a 6 GB directory; `data.mjs fetch` symlinks the release's quality-11 Brotli copies from `~/.village/engine/sf/br-release` so the `sf/br` cache carries only generated packs and `bay/` files, and prunes stale entries so cache size stays bounded. On a `target: site` cache hit for `engine/dist-sf/landing/`, the workflow skips the core cache, Brotli cache, Rust/Binaryen install, engine install, data fetch, core build and realm build, running only the site and deploy tracks before `assemble.mjs --site-only` and `publish.sh site`. On a `site` miss, or on `dev` and `production` runs (which probe the landing cache with `lookup-only: true`), the full realm build runs as before and saves `engine/dist-sf/landing/` when the key is new. The checkout is shallow; only the `release` job fetches history. The workflow's token is read-only, except in the `release` job that runs `release.mjs` after manual production verification passes.
@@ -293,7 +355,7 @@ Before a world Worker deploys, `publish.sh` runs `node services/deploy/migrate.m
 [publish.sh](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
-2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, a friend's link (`/foggy-pelican-trolley`), `/build.json`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev` (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
+2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, a friend's link (`/foggy-pelican-trolley`), `/build.json`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev`, where `/blog/notes.json` must also list a published post (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
 3. For world Workers (`voxelwright` and `voxelwright-dev`), the plain manifest arrives from the Worker with `Content-Encoding: br` and the same length as its `.br` file in the assembled folder, and `<manifest>.br` itself arrives as a static asset (plain bytes, exact `.br` length, no `Content-Encoding` and no Worker `Vary: Accept-Encoding`).
 4. For `zahynailo`, `landing-check.mjs` runs on the assembled `dist/` before the upload and on the live origin after it. On the live origin it first waits, up to about 90 seconds, for `/` to be the page just deployed: the edge can give the page before it for a while, and that page's assets are gone. Every asset the landing's code names must answer as itself, not the 404 page, stylesheets included. The release's manifest, the far model's landing cut and the bay's marks, kerbs and landmarks must answer as `stored.ts` asks for them: the `.br` copy, or the plain file when there is no copy, and a binary file only as its copy. With the eggs' media, `/eggs/lockers.json` and `/eggs/memes.json` must answer too (#2288).
 5. For world Workers, an empty report (`POST /api/feedback` with `{}`) gets `400`, or `429` if the runner has hit the per-address limit, retried briefly. Neither writes anything, and both show the Worker has its `FEEDBACK_DB`; without it the answer is `503` and the game keeps every bug report offline. It does not show that the database accepts writes.

@@ -56,7 +56,7 @@ function stageDeploy(t, prefix) {
   for (const file of DEPLOY_FILES) cpSync(join(here, file), join(root, file), { recursive: true })
   put('site/index.html', FRONT_HTML)
   put('site/lite/index.html', FRONT_HTML)
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   return { root, put }
 }
