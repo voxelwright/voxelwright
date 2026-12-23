@@ -304,6 +304,32 @@ def tile(key):
     return key, int(changed.sum())
 
 
+def mend(heights, baked):
+    """Neighbours share the samples on their edge. Where two still disagree, every tile there goes back to the baked
+    height. `heights` and `baked` give a tile's (n, n) heights by (x, z). Returns the tiles that changed."""
+    touched, again = set(), True
+    while again:
+        again = False
+        for x, z in sorted(heights):
+            for other, ours, theirs in (((x + 1, z), np.s_[:, -1], np.s_[:, 0]), ((x, z + 1), np.s_[-1, :], np.s_[0, :])):
+                if other not in heights:
+                    continue
+                apart = np.flatnonzero(heights[x, z][ours] != heights[other][theirs])
+                for key, side in (((x, z), ours), (other, theirs)):
+                    was = baked(key)[side][apart] if apart.size else apart
+                    if (heights[key][side][apart] != was).any():
+                        heights[key][side][apart] = was
+                        touched.add(key)
+                        again = True
+    return touched
+
+
+def grades(path):
+    with path.open("rb") as f:
+        n = struct.unpack("<16i", f.read(64))[5]
+        return np.frombuffer(f.read(2 * n * n), "<i2").reshape(n, n).copy()
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("out", type=Path)
@@ -336,15 +362,26 @@ def main():
     total = 0
     with ProcessPoolExecutor(args.workers, initializer=start, initargs=(args, kerbs)) as pool:
         for key, count in pool.map(tile, keys, chunksize=2):
-            record(tiles[key])
             total += count
+        address = lambda k: "_".join(map(str, k)) + ".bay"
+        heights = {tuple(map(int, k.split("_"))): grades(args.release / "tiles/0" / (k + ".bay")) for k in tiles}
+        for k in mend(heights, lambda k: grades(args.pinned / "tiles/0" / address(k))):
+            path = args.release / "tiles/0" / address(k)
+            blob = bytearray(path.read_bytes())
+            blob[64:64 + heights[k].nbytes] = heights[k].tobytes()
+            path.unlink()
+            path.write_bytes(blob)
+        for row in tiles.values():
+            record(row)
         squares = [n for n in manifest["graph"] if not args.around or near.intersects(box(*[v * 10 for v in bounds(n)]))]
-        for name, rows in pool.map(road_kerbs, squares):
-            row = manifest["graph"][name]
+        cut = dict(pool.map(road_kerbs, squares))
+        for name, row in manifest["graph"].items():
             path = args.release / row["path"]
             graph = json.loads(path.read_bytes())
-            graph["kerbs"] = rows
-            clip_motorway_kerbs(graph)
+            graph["ground"] = 1  # the build then takes the kerbs from here (sf/kerbs.mjs cityGraphs)
+            if name in cut:
+                graph["kerbs"] = cut[name]
+                clip_motorway_kerbs(graph)
             path.unlink()
             path.write_text(json.dumps(graph, separators=(",", ":")))
             record(row)

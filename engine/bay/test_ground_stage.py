@@ -31,6 +31,16 @@ class Heights(unittest.TestCase):
         self.assertTrue((laid[:, 15:] == 140).all())
         self.assertTrue((laid[:, :10] == 100).all())
 
+    def test_neighbours_that_disagree_go_back_to_the_baked_height(self):
+        """One tile raised the water's edge 5.8 m and the next did not."""
+        baked = {k: np.zeros((5, 5), "<i2") for k in ((0, 0), (1, 0), (0, 1), (1, 1))}
+        now = {k: v.copy() for k, v in baked.items()}
+        now[0, 0][:, 4], now[1, 0][:, 0] = 7, 7  # agreed, and a corner that the two tiles below do not have
+        now[0, 0][2, 4] = 58
+        self.assertEqual(G.mend(now, baked.get), {(0, 0), (1, 0)})
+        self.assertEqual(now[0, 0][:, 4].tolist(), [7, 7, 0, 7, 0])
+        self.assertEqual(now[1, 0][:, 0].tolist(), [7, 7, 0, 7, 0])
+
     def test_a_walk_on_a_hill_climbs_with_its_road(self):
         # A street at 25% whose kerb runs across the grid, with a bank over the back of the walk.
         z, x = np.indices((60, 60))

@@ -152,6 +152,17 @@ test('the full tagged release supplies kerbs even beside an older city cache', t
   assert.throws(() => kerbsIn(dir), /mixed street graph versions/)
 })
 
+test('a release whose ground was cut again supplies its own kerbs (#2418)', t => {
+  // The build took the old kerbs from the cache without a word, and every new sidewalk had the old ragged edge.
+  const root = mkdtempSync(join(tmpdir(), 'kerb-ground-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'graph')
+  mkdirSync(dir)
+  const { lidar } = JSON.parse(readFileSync(new URL('../bay/sf-squares.json', import.meta.url)))
+  for (const square of lidar) writeFileSync(join(dir, square + '.json'), JSON.stringify({ ground: 1 }))
+  assert.equal(cityGraphs(root, 'legacy'), dir)
+})
+
 test('cutting a surveyed island keeps its original winding and only the retained faces', () => {
   // The long south face runs west. Its own vote without the loop would keep
   // the survey's reversed winding, placing the road inside the island.

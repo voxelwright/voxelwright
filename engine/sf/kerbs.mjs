@@ -397,7 +397,8 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
 }
 
 /** The complete tagged release owns its kerb cuts. Historical releases and six-square
- * pilots still need the separate citywide cache for street marks and the landing. */
+ * pilots still need the separate citywide cache for street marks and the landing.
+ * `ground` marks kerbs cut with the ground in the tiles (bay/ground_stage.py). The cache's kerbs would not fit them. */
 export function cityGraphs(releaseDir, fallback) {
   const dir = join(releaseDir, 'graph')
   if (!existsSync(dir)) return fallback
@@ -405,7 +406,8 @@ export function cityGraphs(releaseDir, fallback) {
   const files = new Set(readdirSync(dir))
   const squares = lidar.filter(square => files.has(square + '.json'))
   if (squares.length <= 6) return fallback
-  if (!squares.some(square => JSON.parse(readFileSync(join(dir, square + '.json'))).transportVersion === 1)) return fallback
+  const own = g => g.transportVersion === 1 || g.ground === 1
+  if (!squares.some(square => own(JSON.parse(readFileSync(join(dir, square + '.json')))))) return fallback
   if (squares.length !== lidar.length) throw Error('incomplete city transport survey')
   return dir
 }
