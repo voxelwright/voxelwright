@@ -67,6 +67,8 @@ The game is gone when a server's would be: at once when its socket closes, or af
 
 An origin proves nothing about a program, which can send any. It keeps other sites' pages from using their visitors to host. The limits are what holds against everyone else.
 
+Two homes find each other by asking a STUN server. The page that hosts and a friend who comes in by five words both ask `GET /ice?host=page`, which hands out the `--page-ice` servers. They are kept apart from `--stun` because servers ask plain `GET /ice`, and a server whose own ping port were named there would be asking itself.
+
 Of a page's game the master logs nothing, and nothing is left when it closes. An address is held in memory while it has something open and for its limits, at most a minute and a half after its last request.
 
 ### A page's requests
@@ -79,7 +81,7 @@ Of a page's game the master logs nothing, and nothing is left when it closes. An
 | `GET /lobbies` | `{"lobbies": [{"id", "name", "about", "pin", "players", "most", "locked", "since", "phrase"?, "ping"?}], "next", "hosting"}`: one page of listed lobbies in id order. `since` is Unix seconds. `next` is null on the last page, otherwise pass it as `?after=`. `?limit=` asks for 1 to 200 rows, `?pin=` only one release's lobbies. `hosting` is false on a master with `--hosts-listen`, and the game then offers no way to host. |
 | `GET /lobbies/<id, code or phrase>` | That lobby's record, or 404 (or 429 after too many [wrong words](#limits)). An id finds a listed lobby only. A code or a phrase finds its own lobby, listed or not. All are read case-insensitively. |
 | `POST /lobbies/<id, code or phrase>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server, or it has been passed 4 a second. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
-| `GET /ice` | `{"iceServers": [{"urls": [...]}]}` for `RTCPeerConnection` on both ends, or an empty list when no `--stun` was given |
+| `GET /ice` | `{"iceServers": [{"urls": [...]}]}` for `RTCPeerConnection` on both ends, or an empty list when no `--stun` was given. `GET /ice?host=page` is for a game that [a page hosts](#a-page-that-hosts), at both ends: the `--page-ice` servers, or the same as without it when there are none. |
 
 An unlisted lobby's id answers exactly as an id nobody holds, on every route a page can call. The master reads a join's body as JSON whatever its `Content-Type`, so a page can send `text/plain` and skip the CORS preflight. CORS is open to any origin, without credentials, and exposes `Retry-After`.
 
@@ -130,6 +132,8 @@ A phrase is short because people say it aloud: 24 bits, one of 16.7 million. At 
 
 **Guessing a page's words.** A page's game has no password and is open to whoever has its words, who then also learns the host's address. So it has five of them, 40 bits, and with `--page-origin` wrong ones have a budget of their own beside the lookups: 10 a minute for one address, whether it looks up or joins, of three words or of five. With those gone, every phrase that address asks for answers 429 until its minute is over, right or wrong, since any other answer would tell. Everyone else, and that address's other requests, go on as before. People behind one IPv4 address share its budget. An IPv6 /48 has 64 addresses' worth, so that a rented one is not 65,536 guessers and one guesser on a phone network does not stop the rest.
 
+No count is let go before its minute is over, since that would hand a guesser a new budget. There is room for `--max-tracked-addrs` of them. Filling it takes that many wrong words in one minute from as many addresses, and an IPv6 /48 has 640 of them. With 10,000 (the play server's setting) that is 10,000 IPv4 addresses or 16 whole /48s, and again every minute. While it is full, an address that has no count yet gets **503** for any five words, right or wrong, since it could not be counted. So friends of a page's game may have to wait until the flood ends, a minute at most after it. A server's three words, the list and ids go on for everyone, uncounted, as on a master where no page hosts. Whoever is out of guesses stays out.
+
 With 1,000 games open, finding any one of them takes about 1.1 billion guesses: 209 years from one address, 3 years from a whole /48, 76 days from 1,000 addresses at once. (Three words at 120 a minute would take over two hours.)
 
 **Memory.** An idle game that a page hosts takes about 12 KB in the master, measured with 1,000 of them on Linux, and no thread or timer of its own beyond its socket's. Twice 200 sockets are under 5 MB.
@@ -140,7 +144,7 @@ Use `cf-connecting-ip` with a trusted Cloudflare Tunnel connector that supplies 
 
 ## STUN
 
-`GET /ice` hands out the URLs given with `--stun stun:host:port` (repeatable). There is no default. With none, the list is empty, the master says so at start, and players reach each other only on one network.
+`GET /ice` hands out the URLs given with `--stun stun:host:port` (repeatable). There is no default. With none, the list is empty, the master says so at start, and players reach each other only on one network. `--page-ice` is the same for games that pages host, and only `GET /ice?host=page` shows it.
 
 `--stun-port 3478` makes the master answer STUN Binding requests itself ([master/src/stun.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/stun.rs), RFC 8489), so no third party sees a player's address. It answers Binding requests only, with 32 bytes (IPv4) or 44 (IPv6), at most 300 a minute for an address. It drops everything else and doesn't answer banned addresses. STUN is UDP and doesn't pass through an HTTP proxy: bind it with `--stun-ip` on an address players can reach, and list its public name with `--stun`. When full, it tries to reclaim expired entries at most once a second. It counts addresses in a table of its own, so a flood of forged UDP sources can stop STUN answering new addresses for a minute but never touches HTTP.
 
@@ -148,7 +152,7 @@ There is no TURN relay. A player whose network maps each destination to a new po
 
 ## Configuration
 
-Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/config.rs). `village-master --help` prints the same list. Times are seconds and may be fractions.
+Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/config.rs). `village-master --help` prints the same list. Times are seconds, from 0 to a year, and may be fractions.
 
 | Flag | Default | What |
 | --- | --- | --- |
@@ -162,10 +166,11 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | `--stun-per-minute` | 300 | STUN requests answered a minute for one address |
 | `--phrase-key-file` | none | A secret of 32 bytes or more that phrases are made with. Keep it: with another one, every server has another phrase. |
 | `--page-origin` | none | An origin whose pages may [host a game](#a-page-that-hosts), as a browser sends it. Repeatable. Without it none may. |
+| `--page-ice` | none | A STUN URL for `GET /ice?host=page`, in place of the `--stun` ones. Repeatable. Needs `--page-origin`. |
 | `--max-page-games` | 200 | Games hosted by pages at once, in all |
 | `--max-page-games-per-addr` | 2 | Games hosted by pages at once from one address (four times as many from one IPv6 /48) |
 | `--page-most` | 8 | Most players a game hosted by a page may say it takes |
-| `--wrong-words-per-minute` | 10 | Phrases nobody has that one address may ask for a minute (64 times as many from one IPv6 /48). Counted only with `--page-origin`. |
+| `--wrong-words-per-minute` | 10 | Phrases nobody has that one address may ask for a minute (64 times as many from one IPv6 /48). Counted only with `--page-origin`, and for `--max-tracked-addrs` at once. |
 | `--admin-token-file` | none | The operator's token. Turns on `DELETE /lobbies/<x>` and `POST /bans`. |
 | `--max-lobbies` | 2000 | Lobbies at once, in all (sockets waiting for their hello count) |
 | `--max-lobbies-per-addr` | 4 | Lobbies at once from one address |

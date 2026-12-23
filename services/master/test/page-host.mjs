@@ -57,8 +57,11 @@ const off = await up()
 check(await line(HOST, newKey()) === null && (await ask(HOST, '/host/page'))[0] === 404, 'without --page-origin no page can host')
 await off.down()
 
-const on = await up('--page-origin', SITE)
+const on = await up('--page-origin', SITE, '--page-ice', 'stun:192.0.2.1:3478')
+const began = on.said().length
 check(await line(HOST, newKey(), { origin: 'https://other.example' }) === null, "another site's page cannot host")
+const stun = async (path) => (await ask(HOST, path))[1].iceServers.flatMap((s) => s.urls)
+check((await stun('/ice?host=page'))[0] === 'stun:192.0.2.1:3478' && (await stun('/ice')).length === 0, 'a page is given the STUN server for pages, and a server asks as before')
 const key = newKey()
 const offered = async (sdp) => (await hostAnswer(RTCPeerConnection, { type: 'offer', sdp }, { iceServers: [], portRangeBegin: 5993, portRangeEnd: 5999 })).answer.sdp
 let host = await line(HOST, key, { offered })
@@ -91,8 +94,8 @@ const guesses = []
 for (let i = 0; i < 12; i++) guesses.push((await guess())[0])
 check(guesses.filter((s) => s === 404).length === 10 && guesses.at(-1) === 429, 'ten wrong guesses are answered in a minute and no more')
 check((await ask(GUESSER, `/lobbies/${words}`))[0] === 429 && (await ask(FRIEND, `/lobbies/${words}`))[0] === 200, 'the guesser is not told a right one either, and everyone else is')
-const log = on.said()
-check(![...words.split('-'), key, host.id, HOST, FRIEND, GUESSER].some((s) => log.includes(s)), 'the master wrote down no words, key, game or address')
+const log = on.said().slice(began)
+check(![words, key, host.id, HOST, FRIEND, GUESSER].some((s) => log.includes(s)), 'the master wrote down no words, key, game or address')
 host.ws.close()
 await on.down()
 

@@ -182,9 +182,10 @@ mod tests {
         assert_ne!(said, p.of_page(&[7; 32], 1));
         assert_ne!(said, p.of_page(&[8; 32], 0));
         assert_ne!(said, Phrases::new([2; 32]).of_page(&[7; 32], 0));
-        // The front passes a join's address of at most 64 characters (services/deploy/play-server/front.caddy).
-        let longest = p.words.iter().flatten().map(|w| w.len()).max().unwrap();
-        assert!(PAGE_WORDS * (longest + 1) - 1 <= 64);
+        // The longest there can be, and the front takes 48 (services/deploy/play-server/front.caddy).
+        let longest = |i: usize| p.words[i % 3].iter().map(|w| w.len()).max().unwrap();
+        let most = (0..PAGE_WORDS).map(longest).sum::<usize>() + PAGE_WORDS - 1;
+        assert!(most <= 48, "{most} characters");
     }
 
     #[test]

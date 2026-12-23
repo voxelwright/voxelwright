@@ -134,16 +134,24 @@ pub async fn root(
     })))
 }
 
+/// The STUN servers for a connection. `?host=page` asks for one to a game that a page hosts, from either end.
 pub async fn ice(
     State(st): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     st.charge(caller(&st, &headers, peer)?, Kind::Lookup)?;
-    let servers: Vec<Value> = if st.cfg.stun.is_empty() {
+    let page = query.is_some_and(|q| q.split('&').any(|kv| kv == "host=page"));
+    let urls = if page && !st.cfg.page_ice.is_empty() {
+        &st.cfg.page_ice
+    } else {
+        &st.cfg.stun
+    };
+    let servers: Vec<Value> = if urls.is_empty() {
         vec![]
     } else {
-        vec![json!({ "urls": st.cfg.stun })]
+        vec![json!({ "urls": urls })]
     };
     Ok(Json(json!({ "iceServers": servers })))
 }

@@ -10,7 +10,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{Config, GAMES_PER_48, WRONG_PER_48};
-use crate::phrase::Phrases;
+use crate::phrase::{PAGE_WORDS, Phrases};
 use crate::text;
 
 pub type Shared = Arc<State>;
@@ -29,6 +29,7 @@ pub struct Inner {
     pub listed: usize,
     last_stun_sweep: Option<Instant>,
     last_addr_sweep: Option<Instant>,
+    last_wrong_sweep: Option<Instant>,
     pub codes: HashMap<String, String>,
     /// Ids by phrase.
     pub phrases: HashMap<String, String>,
@@ -41,6 +42,9 @@ pub struct Inner {
     /// STUN requests per address, kept apart so UDP (whose source can be forged)
     /// can never fill the table HTTP admission reads.
     pub stun: HashMap<IpAddr, (Instant, u32)>,
+    /// Phrases asked for that nobody has, per address and per IPv6 /48 (`seek`). Kept apart as well: `addrs` lets
+    /// its oldest go when it is full, and here that would hand a guesser a new budget.
+    wrong: HashMap<IpAddr, (Instant, u32)>,
     pub bans: HashMap<IpAddr, Instant>,
 }
 
@@ -150,8 +154,6 @@ pub struct Addr {
     admin_fails: u32,
     admin_locked_until: Option<Instant>,
     pub lookups: u32,
-    /// Phrases asked for that nobody has.
-    wrong_words: u32,
 }
 
 impl Addr {
@@ -163,7 +165,6 @@ impl Addr {
             self.joins = 0;
             self.lookups = 0;
             self.admin_fails = 0;
-            self.wrong_words = 0;
         }
     }
 
@@ -329,6 +330,7 @@ impl State {
         g.addrs.retain(|_, a| !a.over(now));
         g.bans.retain(|_, until| *until > now);
         g.sweep_stun(now);
+        g.sweep_wrong(now);
     }
 
     /// Whether to answer one STUN request from `addr` (false: over its minute's
@@ -357,17 +359,26 @@ impl State {
     }
 }
 
+/// Forgets the counts whose minute is over, at most once a second.
+fn sweep_counts(
+    counts: &mut HashMap<IpAddr, (Instant, u32)>,
+    last: &mut Option<Instant>,
+    now: Instant,
+) {
+    if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)) {
+        return;
+    }
+    *last = Some(now);
+    counts.retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
+}
+
 impl Inner {
     fn sweep_stun(&mut self, now: Instant) {
-        if self
-            .last_stun_sweep
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
-        {
-            return;
-        }
-        self.last_stun_sweep = Some(now);
-        self.stun
-            .retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
+        sweep_counts(&mut self.stun, &mut self.last_stun_sweep, now);
+    }
+
+    fn sweep_wrong(&mut self, now: Instant) {
+        sweep_counts(&mut self.wrong, &mut self.last_wrong_sweep, now);
     }
 
     fn addr(&mut self, key: IpAddr, most: usize, now: Instant) -> Option<&mut Addr> {
@@ -400,7 +411,6 @@ impl Inner {
             lookups: 0,
             admin_fails: 0,
             admin_locked_until: None,
-            wrong_words: 0,
         }))
     }
 
@@ -447,33 +457,52 @@ impl Inner {
     /// What `find` finds for a caller at `addr`. Where pages host, a phrase nobody has costs the caller one of
     /// its few wrong ones, and with those gone it is told nothing about any phrase until its minute is over: the
     /// answer to a right one would still be an answer.
+    ///
+    /// No count is let go before its minute is over. So with --max-tracked-addrs of them held, whoever has none
+    /// cannot be counted, and hears nothing about a page's five words, right or wrong. A server's three go on as
+    /// where no page hosts: they lead to its password, and its players are not to pay for a flood of guesses.
     pub fn seek(
         &mut self,
         cfg: &Config,
         addr: IpAddr,
         key: &str,
     ) -> Result<Option<String>, Refused> {
-        let found = self.find(key).map(str::to_owned);
         if !cfg.pages_host() || !key.contains('-') {
-            return Ok(found);
+            return Ok(self.find(key).map(str::to_owned));
         }
         let now = Instant::now();
         let each = cfg.wrong_words_per_minute;
         let block = block_key(addr).map(|k| (k, each.saturating_mul(WRONG_PER_48)));
-        let counted = || [Some((addr, each)), block].into_iter().flatten();
-        for (who, most) in counted() {
-            if let Some(a) = self.addrs.get_mut(&who) {
-                a.roll(now);
-                if a.wrong_words >= most {
-                    return Err(Refused::Limit("wrong words a minute"));
-                }
+        let budgets = || [Some((addr, each)), block].into_iter().flatten();
+        for (who, most) in budgets() {
+            let said = match self.wrong.get(&who) {
+                Some((start, n)) if now.duration_since(*start) < MINUTE => *n,
+                _ => 0,
+            };
+            if said >= most {
+                return Err(Refused::Limit("wrong words a minute"));
             }
         }
-        if found.is_none() {
-            for (who, _) in counted() {
-                self.addr(who, cfg.max_tracked_addrs, now)
-                    .ok_or(Refused::Busy)?
-                    .wrong_words += 1;
+        // Room to count a wrong one everywhere it counts, before anything is looked up or counted.
+        let full = |g: &Self| {
+            let new = budgets().filter(|(who, _)| !g.wrong.contains_key(who));
+            g.wrong.len() + new.count() > cfg.max_tracked_addrs
+        };
+        if full(self) {
+            self.sweep_wrong(now);
+        }
+        let counted = !full(self);
+        if !counted && key.split('-').count() == PAGE_WORDS {
+            return Err(Refused::Busy);
+        }
+        let found = self.find(key).map(str::to_owned);
+        if found.is_none() && counted {
+            for (who, _) in budgets() {
+                let (start, n) = self.wrong.entry(who).or_insert((now, 0));
+                if now.duration_since(*start) >= MINUTE {
+                    (*start, *n) = (now, 0);
+                }
+                *n += 1;
             }
         }
         Ok(found)
@@ -526,7 +555,18 @@ impl Inner {
 
     /// The phrase of `key`, taking it from the lobby that already has that key: a server whose
     /// line dropped comes back before its old socket is found silent.
+    ///
+    /// A page keeps the phrase its game has, also a later choice whose first has come free since: whoever has the
+    /// link has that one, and `page_room` counts on the old game being gone.
     pub fn claim(&mut self, phrases: &Phrases, key: &[u8; 32], host: Host) -> Option<String> {
+        if host == Host::Page {
+            let mine = |l: &&Lobby| l.host == Host::Page && l.key.as_ref() == Some(key);
+            if let Some(id) = self.lobbies.values().find(mine).map(|l| l.rec.id.clone()) {
+                let old = self.remove(&id)?;
+                let _ = old.tx.try_send(ToHost::Replaced);
+                return old.rec.phrase;
+            }
+        }
         for turn in 0..=u8::MAX {
             let phrase = match host {
                 Host::Server => phrases.of(key, turn),
@@ -632,17 +672,24 @@ mod tests {
             |st: &Shared| matches!(st.lock().seek(&st.cfg, ip, wrong), Err(Refused::Limit(_)));
         assert!(spent(&st));
         let later = |st: &Shared| {
-            for a in st.lock().addrs.values_mut() {
+            let mut g = st.lock();
+            (g.last_wrong_sweep, g.last_stun_sweep) = (None, None);
+            for a in g.addrs.values_mut() {
                 a.window = a.window.checked_sub(MINUTE).unwrap();
             }
-            st.sweep();
+            for (start, _) in g.wrong.values_mut() {
+                *start = start.checked_sub(MINUTE).unwrap();
+            }
         };
-        // The next minute has its own few. Only what is open is still known: the /48's count is gone.
+        // The next minute has its own few, swept or not.
         later(&st);
-        assert_eq!(st.lock().addrs.len(), 1);
         assert!(!spent(&st) && spent(&st));
-        drop(line);
+        // Only what is open is still known.
         later(&st);
+        st.sweep();
+        assert!(st.lock().wrong.is_empty() && st.lock().addrs.len() == 1);
+        drop(line);
+        st.sweep();
         assert!(st.lock().addrs.is_empty() && st.lock().groups.is_empty());
     }
 }

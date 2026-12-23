@@ -115,8 +115,9 @@ systemctl stop voxelwright-update.timer voxelwright-update.service 2>/dev/null |
 live=$(readlink "$servers/live" 2>/dev/null || true)
 
 for v in PLAY_MASTER_HOST PLAY_HOST PLAY_ADDRESS PLAY_NAME PLAY_ABOUT PLAY_MOST PLAY_PORTS PLAY_PING_PORT PLAY_FRONT PLAY_FRONT_SERVICE PLAY_PAGE_ORIGINS; do printf '%s="%s"\n' "$v" "${!v}"; done > "$etc/env"
-# (The master's own flags for them: none, and no page can host.)
-printf 'PLAY_PAGES="%s"\n' "${PLAY_PAGE_ORIGINS:+--page-origin ${PLAY_PAGE_ORIGINS// / --page-origin }}" >> "$etc/env"
+# (The master's own flags for them: none, and no page can host. Two homes find each other by asking a STUN server, and
+# the game server's ping port is one.)
+printf 'PLAY_PAGES="%s"\n' "${PLAY_PAGE_ORIGINS:+--page-origin ${PLAY_PAGE_ORIGINS// / --page-origin } --page-ice stun:$PLAY_ADDRESS:$PLAY_PING_PORT}" >> "$etc/env"
 install -d -m 0755 "$opt" "$opt/master" "$opt/ops"
 install -d -m 0755 -o vwupdate -g vwupdate "$servers"
 # The game server's folder beside those already there, then the link to it in one step.

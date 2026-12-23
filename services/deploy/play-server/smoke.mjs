@@ -50,7 +50,7 @@ async function local(bundle, page) {
   run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--hosts-listen', '127.0.0.1:6704', '--behind-proxy', 'x-real-ip', '--phrase-key-file', secret('phrase-key', 'a rehearsal has a key of its own, forty characters long')])
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(home, 'key.pem'), '-out', join(home, 'cert.pem')], { stdio: 'ignore' })
   const front = createSecure({ key: readFileSync(join(home, 'key.pem')), cert: readFileSync(join(home, 'cert.pem')) }, (req, res) => {
-    const { pathname } = new URL(req.url, 'http://x'), get = ['GET', 'OPTIONS'].includes(req.method) && /^\/(ice|lobbies(\/.*)?)$/.test(pathname), joins = ['POST', 'OPTIONS'].includes(req.method) && /^\/lobbies\/[A-Za-z0-9-]{1,64}\/join$/.test(pathname)
+    const { pathname } = new URL(req.url, 'http://x'), get = ['GET', 'OPTIONS'].includes(req.method) && /^\/(ice|lobbies(\/.*)?)$/.test(pathname), joins = ['POST', 'OPTIONS'].includes(req.method) && /^\/lobbies\/[A-Za-z0-9-]{1,48}\/join$/.test(pathname)
     if (!get && !joins) return void res.writeHead(404).end()
     req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
   })

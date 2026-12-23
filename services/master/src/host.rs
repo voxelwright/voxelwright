@@ -174,6 +174,22 @@ async fn bye(st: &Shared, sock: &mut WebSocket, code: u16, why: &str) {
     let _ = send(st, sock, close(code, why)).await;
 }
 
+/// A lobby that is up. It goes with this, however its socket's task ends: a panic leaves no lobby behind either.
+struct Up {
+    st: Shared,
+    id: String,
+    code: String,
+}
+
+impl Drop for Up {
+    fn drop(&mut self) {
+        let mut g = self.st.lock();
+        if g.lobbies.get(&self.id).is_some_and(|l| l.code == self.code) {
+            g.remove(&self.id);
+        }
+    }
+}
+
 async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     // The hello, within its time.
     let hello_by = Instant::now() + secs(st.cfg.hello_wait);
@@ -284,6 +300,11 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
             return bye(&st, &mut sock, 4000 + status.as_u16(), &why).await;
         }
     };
+    let up = Up {
+        st: st.clone(),
+        id: id.clone(),
+        code: code.clone(),
+    };
     // Of a page's game nothing is written down, not even that there was one.
     let mut welcome = json!({ "welcome": { "id": id } });
     if !page {
@@ -299,12 +320,7 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     } else {
         "write timed out"
     };
-    {
-        let mut g = st.lock();
-        if g.lobbies.get(&id).is_some_and(|l| l.code == code) {
-            g.remove(&id);
-        }
-    }
+    drop(up);
     if !page {
         eprintln!("lobby {id} gone ({why})");
     }
