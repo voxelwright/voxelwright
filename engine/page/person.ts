@@ -26,6 +26,7 @@ import type { CarEntryPose } from './car-entry.ts'
 import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
+import { CANOPY_SECONDS, FALLING, HUNG, RISE_SECONDS, VAULT_SECONDS, type Doings } from './figure-told.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
@@ -89,9 +90,6 @@ const motorOf = (can: Can, flying: boolean, canopy = false): Motor => {
  * garden wall is none, #2405), while there is `room` for it left under the feet.
  */
 export const CANOPY = { glide: 75, sink: 40, storey: 30, room: 10 }
-/** Hung from it by the hands; and falling free, arms and legs out to the air. */
-const HUNG: Move = { hold: true, keys: [{ t: 0.3, liftL: 2.7, liftR: 2.7, outL: 0.3, outR: 0.3, bendL: 0.45, bendR: 0.45 }] }
-const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, outL: 1.05, outR: 1.05, lean: 0.4 }] }
 /** How far under the body's low corner the feet are when it stands: the leg's reach less how far it is pressed in, less where the leg starts. */
 const LEG = 6 * 0.6 - 0.5
 /** From the body's middle to its side, whichever way it faces (cells). */
@@ -188,6 +186,8 @@ export interface Me {
   readonly canEmote: boolean
   /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only where `canOpenCanopy`. */
   canopy: boolean
+  /** What everyone else in a shared world is told of the body (figure-told.ts), whether or not it is drawn here. */
+  readonly doings: Doings
   /** Whether Space would open a canopy now: on a drop of a storey or more, with room left under the feet (CANOPY). What offers one goes by this. */
   readonly canOpenCanopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
@@ -332,8 +332,8 @@ export function person(o: {
   let downUntil = 0, lying = 0, wasDown = false
   let gettingUpAt = -1, vaultAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false, hasVaultAnim = false
   const struckWay: [number, number, number] = [0, 0, -1]
-  const VAULT_DURATION = 1.15
-  const GETUP_DURATION = 1.65
+  const VAULT_DURATION = VAULT_SECONDS
+  const GETUP_DURATION = RISE_SECONDS
   const STRUCK_DURATION = 0.85
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   let spawnRetryMs = 2500
@@ -848,6 +848,13 @@ export function person(o: {
     get aloft() { return on && off },
     get canopy() { return canopy },
     get canOpenCanopy() { return canOpen() },
+    get doings() {
+      const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
+      return {
+        crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && sinking > 60 && can.fly === 0, canopy: body && canopy,
+        down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
+      }
+    },
     set canopy(to) { if (to) open(); else canopy = false },
     get carry() { return carry },
     set carry(c) { carry = c; if (c) emote(null) },

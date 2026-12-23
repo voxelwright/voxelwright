@@ -934,7 +934,7 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
@@ -2182,6 +2182,8 @@ function handle(said) {
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
+    // What their figure is doing is said with every telling for as long as it does it: none is nothing.
+    p.act = driven.seatOf(here.by) ? undefined : here.act
     // The body they wear, kept until they say another: a page does not say it with every telling.
     if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and

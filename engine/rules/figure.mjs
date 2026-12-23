@@ -5,3 +5,6 @@
 const SKIN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 /** The body someone wears, by the name of its file, or null if it is not one. */
 export const skinTold = (v) => (typeof v === 'string' && v.length <= 40 && SKIN.test(v) ? v : null)
+
+/** What a figure is doing: the same check a page makes of what it is told. */
+export { actTold } from '../page/act.ts'

@@ -22,6 +22,7 @@ import type { BootGateController } from './boot-gate.ts'
 import { goal as homecomingGoal } from '../../../../../engine/page/homecoming.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
+import { friendsFire } from './friends-fire.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
@@ -519,6 +520,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
+    arms: () => combatSpells?.arms() ?? null,
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
       const [x, y, z] = event.at
@@ -692,6 +694,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
+  if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, debris: () => gpuSvc.pipelines?.debris ?? debris, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
       rewind: { get: () => (active ? combatSpells?.rewind ?? null : null), configurable: true, enumerable: true },

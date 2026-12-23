@@ -237,6 +237,25 @@ Everyone is seen in the body they chose ([player-look.ts](https://github.com/vox
 
 A page draws only a body it has in its own list (`isSkin`), and loads nothing by a name it does not know. Until the body's file has come, and where a page or server from before this says none, the person is in the default body. Bodies are the ones the city's people wear, so each is loaded once however many wear it. On a phone, which keeps eight, the bodies of players near by are kept, and the people of the street go in those already loaded.
 
+### What someone is doing
+
+A page tells what its player's figure does in the same `here`, ten times a second, as `act`. Standing or walking with empty hands is no `act` at all, and a weapon carried and not yet fired is only its name (about 20 bytes more). In a fight a telling grows by up to about 65 bytes. The server checks each part ([rules/figure.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/figure.mjs)), leaves out what is not in order and passes the rest on. It judges nothing by it. Each page makes the same check of what it is told ([act.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/act.ts)).
+
+| Part | What it is |
+| --- | --- |
+| `w` | The weapon in the hand, by its name in `weapon-mesh.ts`. A page draws none it does not know. |
+| `a` | While it is raised: how far up it points, and which way round from north, in radians, from the chest to what is aimed at. |
+| `n` | Shots, swings and reloads so far. They only go up, so a lost telling loses none, and one heard twice plays none twice. Left out while all are 0. |
+| `f` | Flags added together: 1 crouched, 2 in the air, 4 falling, 8 under a canopy, 16 lying down, 32 getting up, 64 vaulting, 128 looking at the phone, 256 the blade is lit. |
+
+`f` bit 16 is what the player's own page says. `down` beside it is the world's own word. A figure lies down for either.
+
+[figure-told.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/figure-told.ts) writes `act` and plays it back. The figure is drawn 150 to 300 ms in the past, and what it does is played at that same moment. Shots between two tellings are spread over the time between them, so a rifle at ten a second looks and sounds like ten a second. The aim goes from one telling to the next as the feet do. The clips are the ones the player's own figure plays. The first counts heard of someone are only where counting starts, so nobody who joins hears old shots.
+
+`presence.ts` calls `ondeed` for each shot, swing and reload as it is drawn. In San Francisco `friends-fire.ts` turns a shot into a flash at the barrel, a round along the aim, sparks where it lands, and its sound from there. It breaks nothing and hurts nobody. `engine.folkHere()` lists what is drawn of each person: what they hold, whether it is raised, its pitch, what has been played and the state of the body. `node engine/test/figure.mjs` runs bursts of 10 and 15 shots a second over even and uneven lines, and `node engine/test/together-figures.mjs` does it with two pages.
+
+Not told yet: the laser's beam and the glow of a lit blade.
+
 ### Where cars are drawn
 
 Cars and every other loose body come about 30 times a second, all in the same frames, so how late the line is, is found once for all of them.

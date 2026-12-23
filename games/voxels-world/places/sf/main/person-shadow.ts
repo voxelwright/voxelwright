@@ -19,6 +19,7 @@ import type { presence as presenceFn, seedOf as seedOfFn } from '../../../../../
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { SocialCandidate } from '../../../../../engine/page/social.ts'
+import { actOf, type Arms } from '../../../../../engine/page/figure-told.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { read as readFn } from '../../../../../engine/page/told.ts'
 import type { rehireDelay as rehireDelayFn } from '../../../../../engine/page/worker-recovery.ts'
@@ -59,6 +60,8 @@ export interface PersonShadowDeps {
   readonly wakeBodies: () => void
   readonly getAlive: () => Pick<Living, 'rider' | 'inside'>
   readonly getTelemetry: () => Pick<Recorder, 'event'> | null
+  /** What the weapon in the player's hand is doing, for the others to see. */
+  readonly arms?: () => Arms | null
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
@@ -132,7 +135,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
 
   // Others in a shared world: each person and agent is drawn as the one figure, their name over it (presence.ts).
   // On foot a person is where their feet are, facing the way their body does; flying, where their eye is.
-  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
+  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
     const prevHere = far.onhere

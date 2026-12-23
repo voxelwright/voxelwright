@@ -746,6 +746,7 @@ export async function createCombatTools(
   const rockets: Rocket[] = []
   const sparks: Spark[] = []
   const flashes: Flash[] = []
+  let swings = 0, reloads = 0
   let shots = 0, ricochets = 0, rocketsFired = 0, blasts = 0
   let lastRocketAt = -Infinity
   let lastFullBounceAt = -Infinity
@@ -1127,6 +1128,7 @@ export async function createCombatTools(
     const st = firearmStateOf(fid)
     if (st.reloading || st.mag >= spec.magSize || st.reserve <= 0) return false
     st.reloading = true
+    reloads++
     st.reloadTimer = spec.reloadSec
     st.boltTimer = 0
     st.pendingBoltZoom = 0
@@ -1880,6 +1882,7 @@ export async function createCombatTools(
       reloadProgress: fst && fspec && fst.reloading && fspec.reloadSec > 0 ? clamp(1 - fst.reloadTimer / fspec.reloadSec, 0, 1) : 0,
       boltProgress: fst && fspec && fst.boltTimer > 0 && fspec.boltSec > 0 ? clamp(1 - fst.boltTimer / fspec.boltSec, 0, 1) : 0,
       zoomStage: fst && !fst.reloading ? fst.zoomStage : 0,
+      shots: shots + rocketsFired, swings, reloads,
     }
   }
 
@@ -2124,7 +2127,7 @@ export async function createCombatTools(
         case 'saber':
           if (!down) return
           if (!saberIgnited) ignite(true)
-          if (swingAt < 0) swingAt = now
+          if (swingAt < 0) { swingAt = now; swings++ }
           return
         case 'rocket': if (down) fireRocket(at, dir); return
         case 'laser': if (down) fireLaser(at, dir, 1 / 60); else stopLaser(); return
@@ -2167,7 +2170,7 @@ export async function createCombatTools(
     telemetry: () => telemetryOf(tool),
     reel,
     ignite,
-    swing() { if (swingAt < 0) swingAt = now },
+    swing() { if (swingAt < 0) { swingAt = now; swings++ } },
     fireRifle,
     addTracer(from, to, opts) {
       const a: V3 = [from[0], from[1], from[2]]
