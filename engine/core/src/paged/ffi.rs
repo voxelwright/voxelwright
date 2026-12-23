@@ -29,6 +29,7 @@ pub extern "C" fn paged_open(words: usize) -> u32 {
     if !(super::surface::PALETTE_WORDS..=1 << 28).contains(&words) {
         return 0;
     }
+    super::pristine::open(words);
     PAGES.set(Some(Box::new(Store::new(words))));
     1
 }

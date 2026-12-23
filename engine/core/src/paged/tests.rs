@@ -1844,3 +1844,20 @@ fn a_rubble_floor_follows_writes_and_a_changed_survey() {
     assert_eq!(tile(&store)[at], deep);
     crate::podium::set(false);
 }
+
+#[test]
+fn remembered_sectors_stay_inside_the_devices_share() {
+    pristine::open(1 << 20);
+    let mut s = crate::Scratch::new();
+    for i in 0..400 {
+        pristine::fill(&mut s, Key { x: i % 20, y: 4, z: i / 20, level: 0 });
+        let (_, bytes, most) = pristine::kept();
+        assert!(bytes <= most, "{bytes} bytes kept, {most} allowed");
+    }
+    let (sectors, _, most) = pristine::kept();
+    assert_eq!(most, 2 << 20);
+    assert!((1..400).contains(&sectors), "{sectors} sectors kept: none was let go");
+    // A desktop's arena keeps more, and never past its own ceiling.
+    pristine::open(1 << 28);
+    assert_eq!(pristine::kept(), (0, 0, 24 << 20));
+}

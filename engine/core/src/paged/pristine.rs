@@ -7,8 +7,12 @@ use super::{FastMap, Key, codec::*, mutation::{Image, index}};
 use crate::{Scratch, kinds::FINE, tree::Kind};
 use std::cell::RefCell;
 
-/// The most bytes kept. A tower's sector is mostly air and whole bricks, and takes about 100 KB.
-const MOST: usize = 24 << 20;
+/// The bytes kept: a 32nd of the arena the device opened, so a phone keeps little. A tower's sector is mostly air
+/// and whole bricks, and takes about 100 KB.
+const fn share(arena_words: usize) -> usize {
+    let bytes = arena_words / 8;
+    if bytes < 2 << 20 { 2 << 20 } else if bytes > 24 << 20 { 24 << 20 } else { bytes }
+}
 
 /// All that the answer depends on beside the key.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -63,6 +67,7 @@ struct Pristine {
 }
 
 thread_local! {
+    static MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(share(0)) };
     static PRISTINE: RefCell<Pristine> = Default::default();
 }
 
@@ -118,6 +123,18 @@ impl Kept {
     }
 }
 
+/// A world of this arena opens: whatever another kept is let go.
+pub(super) fn open(arena_words: usize) {
+    MOST.set(share(arena_words));
+    PRISTINE.take();
+}
+
+/// The sectors kept and their bytes, and the most there may be.
+#[cfg(test)]
+pub(super) fn kept() -> (usize, usize, usize) {
+    PRISTINE.with_borrow(|p| (p.sectors.len(), p.bytes, MOST.get()))
+}
+
 /// `crate::fill` without edits, from memory where the same sector was asked for before.
 pub(super) fn fill(s: &mut Scratch, key: Key) {
     PRISTINE.with_borrow_mut(|p| {
@@ -134,7 +151,7 @@ pub(super) fn fill(s: &mut Scratch, key: Key) {
         let kept = Kept { used: p.clock, ..Kept::of(s) };
         p.bytes += kept.bytes;
         p.sectors.insert(id, kept);
-        while p.bytes > MOST && p.sectors.len() > 1 {
+        while p.bytes > MOST.get() && p.sectors.len() > 1 {
             let Some((&old, _)) = p.sectors.iter().min_by_key(|(_, k)| k.used) else { break };
             p.bytes -= p.sectors.remove(&old).map_or(0, |k| k.bytes);
         }
