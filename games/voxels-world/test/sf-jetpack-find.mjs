@@ -59,7 +59,7 @@ try {
    * How many pixels about the middle of the picture, where the look goes, blink as the strobe does: 4 to 8 times in 5 s
    * (it flashes twice every 1.6 s) and dark most of the time. A car going by lights a pixel once or twice, and an edge
    * that flickers does it dozens of times: neither is counted, and `other` says how many of them there were. The strobe
-   * lights about 70; without it 0 to 2 blink so by chance.
+   * lights about 740 in plain sight and 70 behind one of the bridge's ropes; without it 0 to 2 blink so by chance.
    */
   const blinking = (name) => page.evaluate(() => new Promise((done) => {
     const c = document.querySelector('body > canvas[data-hw-overlay="mirror"]'), w = Math.round(c.width * 0.16), h = Math.round(c.height * 0.16), from = performance.now(), frames = []
@@ -85,7 +85,7 @@ try {
   })).then((seen) => { if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from(seen.picture, 'base64')); return seen })
   await page.waitForTimeout(1500)
   const seen = await blinking('strobe')
-  check(seen.pixels >= 20, `its strobe is seen from there (${seen.pixels} pixels blink as it does, ${seen.other} otherwise, ${seen.frames} frames)`)
+  check(seen.pixels >= 200, `its strobe is seen from there (${seen.pixels} pixels blink as it does, ${seen.other} otherwise, ${seen.frames} frames)`)
   await shot('from-the-sidewalk-far')
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
