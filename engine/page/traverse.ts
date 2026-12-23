@@ -83,6 +83,9 @@ const HOP = { least: 5, most: 16, leap: 23 } as const
 export const WALL = { up: 13, down: 16, along: 11, grip: 11, rest: 3 } as const
 const PULL = 98
 
+/** How much quicker than recorded a body pulls itself up onto something, and how fast it sets off from there (cells a second). */
+const PULLS = { pushed: 1.45, idle: 1.2, off: 26 }
+
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const smooth = (u: number) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x) }
 const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
@@ -269,14 +272,18 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
   const lets = falls ? Math.max(take.plant + 0.05, ...take.grips.map((g) => g.to)) : take.land
   return {
     step(dt, asks) {
-      t += dt * (1 + (haste - 1) * (1 - smooth((t - began) / Math.max(0.05, take.plant - began))))
+      // Up to the edge at the pace it came with. Up onto something the recording takes its time: pushed on, it is played quicker.
+      const met = smooth((t - began) / Math.max(0.05, take.plant - began)), pushes = take.past ? 1 : asks.wish ? PULLS.pushed : PULLS.idle
+      t += dt * (haste + (pushes - haste) * met)
       const now = place(t)
       if (dt > 0) speed = now.map((v, a) => (v - was[a]) / dt) as Vec3
       was = now
       if (t >= lets || t >= take.seconds) {
         // On at the pace it came with, the way the player now asks for if that is not back over it.
         const way = asks.wish && asks.wish[0] * into[0] + asks.wish[1] * into[1] > 0.2 ? asks.wish : into
-        const pace = asks.wish ? clamp(Math.max(entry * 0.94, Math.hypot(speed[0], speed[2])), 0, asks.top) : Math.min(entry, 12)
+        // (Over something it keeps its run. Up on something it has stopped, and sets off from there.)
+        const kept = take.past ? entry * 0.94 : Math.min(entry, PULLS.off)
+        const pace = asks.wish ? clamp(Math.max(kept, Math.hypot(speed[0], speed[2])), 0, asks.top) : Math.min(entry, 12)
         return { speed: [way[0] * pace, falls ? speed[1] : 0, way[1] * pace], grounded: !falls, yaw: yawOf(falls ? into : way), feet: falls ? undefined : [now[0], at[1] + floor, now[2]] }
       }
       return { feet: now, yaw: yaw0 + turn * smooth((t - began) / Math.max(0.05, (take.plant - began) * 0.8)), take: name, t, left: hold(false), right: hold(true), speed }

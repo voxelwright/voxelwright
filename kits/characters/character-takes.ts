@@ -21,7 +21,8 @@ function takeOf(asset: CharacterAsset, clip: number, marks: TakeMarks): Take {
   const first = marks.grips.reduce<(typeof marks.grips)[number] | null>((a, g) => (!a || g.from < a.from ? g : a), null)
   let edge: [number, number, number] = [0, 0, 0]
   const handAt = (right: boolean, t: number) => { pose(t); const arm = right ? rig.armR : rig.armL; return arm ? joint(arm[2] * 16) : null }
-  if (first) {
+  if (marks.edge) { pose(0); const at = joint(hips); edge = [at[0] + marks.edge.ahead, marks.edge.rise, at[2]] }
+  else if (first) {
     const hand = handAt(first.right, first.from + 0.05)
     pose(marks.plant)
     if (hand) edge = [hand[0] - 1, hand[1] - palm, joint(hips)[2]]
@@ -38,7 +39,10 @@ function takeOf(asset: CharacterAsset, clip: number, marks: TakeMarks): Take {
     const hand = handAt(g.right, (g.from + g.to) / 2)
     return hand ? [{ ...g, f: Math.max(0.6, hand[0] - edge[0]), r: hand[2] - edge[2] }] : []
   })
-  return { seconds, hz: HZ, way, plant: marks.plant, land: marks.land, depth: marks.depth, floor: -edge[1], past: marks.past, grips }
+  // Up on something, the legs have it again once the hips are nearly as high as a standing body's, and in over the edge.
+  let land = marks.land
+  if (Number.isNaN(land)) { let i = Math.min(count - 1, Math.ceil(marks.plant * HZ)); while (i < count - 1 && !(way[i * 3 + 1] > -3 && way[i * 3] > 1.5)) i++; land = i / HZ }
+  return { seconds, hz: HZ, way, plant: marks.plant, land, depth: marks.depth, floor: -edge[1], past: marks.past, grips }
 }
 
 const known = new WeakMap<CharacterAsset, { clips: number; takes: Takes; all: boolean }>()

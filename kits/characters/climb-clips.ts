@@ -1,14 +1,18 @@
 // Which clip of a figure is which climbing move (#2498), and when its hands and feet are on what.
 import type { CanonicalClipKey, CharacterAsset } from '../../engine/page/character-format.ts'
 import type { TakeName } from '../../engine/page/traverse.ts'
+import { TRAVERSAL_CLIPS, type TraversalClip } from './traversal-clips.ts'
 
 /** When the hands and feet of a clip are on what it was recorded over (seconds into it), and how deep that was (cells). */
 export interface TakeMarks {
   readonly clip: CanonicalClipKey
   /** When the first hand is on the edge, and when the feet are down past it or on top of it. */
   readonly plant: number
+  /** (NaN: as soon as the hips are up on it.) */
   readonly land: number
   readonly depth: number
+  /** Where its edge was: ahead of the hips as the clip starts, and over its floor. Without it, under the first hand to come down. */
+  readonly edge?: { readonly ahead: number; readonly rise: number }
   /** Whether it comes down past what it goes over, not on top of it. */
   readonly past: boolean
   /** Each hand's hold, from and to. */
@@ -18,9 +22,20 @@ export interface TakeMarks {
   readonly loop?: boolean
 }
 
+/** A measured row of the traversal clips, as marks. */
+function marksOf(clip: CanonicalClipKey, c: TraversalClip): TakeMarks {
+  const past = c.landing !== null && c.depth < 9, held = c.handPlant !== null && c.handRelease !== null
+  const grips = held ? [false, true].filter((right) => c.hand === 'both' || right === (c.hand === 'right')).map((right) => ({ right, from: c.handPlant!, to: c.handRelease! })) : []
+  return {
+    clip, past, grips, loop: c.loop, depth: c.depth * 10, plant: c.handPlant ?? c.footOn ?? 0, land: past ? c.landing! : c.height > 0 ? NaN : c.landing ?? c.seconds,
+    ...(c.height > 0 && { edge: { ahead: c.forward * 10, rise: c.height * 10 } }),
+  }
+}
+
 export const TAKES: Partial<Record<TakeName, TakeMarks>> = {
   // `Vault Low Cover`: left hand down at 0.33 s, right from 1.1 s, over something 0.85 m high and 0.8 m deep, down at 1.4 s.
   vaultStep: { clip: 'vaultLow', plant: 0.33, land: 1.4, depth: 7, past: true, to: 1.6, grips: [{ right: false, from: 0.33, to: 1.13 }, { right: true, from: 1.13, to: 1.6 }] },
+  ...Object.fromEntries(Object.entries(TRAVERSAL_CLIPS).map(([key, c]) => [key, marksOf(key as CanonicalClipKey, c)])),
 }
 
 /** Which clip of `asset` is the take called `name`, or -1. */
