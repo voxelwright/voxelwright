@@ -327,4 +327,4 @@ t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
 await t.done()
 ```
 
-`node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.
+`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.
