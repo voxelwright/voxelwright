@@ -54,6 +54,7 @@ export const RULES = [
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
+  [/^engine\/(?:eggs-look\.mjs|page\/eggs-look(?:-css)?\.(?:ts|css))$/, "the eggs' player, line, windows and link form as hardware (#2288)", ['types', 'eggs-look']],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'build-server-regressions', 'podium', ...REALM]],
   [/^engine\/(sf\/check-highway-grades\.mjs|bay\/sf-way-levels\.json)$/, 'highway survey and detector prerequisites', ['highway-grades-options', 'kerbs']],

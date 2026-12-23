@@ -17,6 +17,7 @@
 // afresh each time. Fetched with eggs.ts, once the park is shown.
 import type { View } from './march.ts'
 import { LOCKED, NEW, SEEN, header, table, type Key, type State } from './lockers.ts'
+import { CARD, COUNT, TIP, cell, dress } from './eggs-look.ts'
 import { save } from './save.ts'
 
 /** A locker as sf/lockers.json has it: its egg, its window, where its glass is (cells); for one kept until it is found, what finds it in the city and a word of where. */
@@ -31,8 +32,8 @@ export interface LockersNeeds {
   far: { lockers(words: Uint32Array<ArrayBuffer>): void; lockerHeader(words: Uint32Array<ArrayBuffer>): void }
   /** Where the lockers' key, card and words go: the first view's own layer. */
   layer: HTMLElement
-  /** The corner the key stands in, beside the credits key (first.ts `corner`). */
-  corner: HTMLElement | null
+  /** The corner the key stands in (first.ts `corner`), or null for the layer itself; false where the page has a key of its own (`show`, `found`, `total`, `onTally`), and none is made. */
+  corner: HTMLElement | null | false
   /** What an egg is called, once it has been seen. */
   title(egg: string): string
   /** Starts an egg (eggs.ts `act`). */
@@ -50,52 +51,6 @@ const NEAR = { fine: 9, coarse: 22 }
 /** How long the words stay after a tap (ms), and after a locker shown from the grid. */
 const TAP_WORDS = 2600, SHOWN_WORDS = 4200
 
-const STYLE = /* css */ `
-#egg-tip { position: fixed; left: 0; top: 0; z-index: 7; pointer-events: none; --vx: 3px; display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center;
-  max-inline-size: min(260px, calc(100vw - 24px)); padding: 6px 10px 7px 8px; opacity: 0; translate: var(--x) calc(var(--y) + 4px); transition: opacity 0.14s ease-out, translate 0.18s cubic-bezier(0.23, 1, 0.32, 1); }
-#egg-tip.up { opacity: 1; translate: var(--x) var(--y); }
-#egg-tip b { font: 600 0.9375rem/1.25 var(--vx-font, system-ui); grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#egg-tip span { font: 400 0.8125rem/1.3 var(--vx-font, system-ui); color: var(--vx-ink-quiet); grid-column: 2; }
-#egg-tip i, #egg-windows i, .egg-count i { grid-row: 1 / span 2; inline-size: 12px; block-size: 16px; border-radius: 1px; box-shadow: inset 0 0 0 2px rgb(0 0 0 / 0.55); }
-/* The window's own light, as the city draws it (lockers.ts): a television's flicker, a green lamp, a red safelight. */
-:is(#egg-tip, #egg-windows, .egg-count) i[data-state="new"] { background: #7fa6ff; animation: egg-tv 2.4s steps(1, end) infinite; }
-:is(#egg-tip, #egg-windows, .egg-count) i[data-state="seen"] { background: #4fdc6e; }
-:is(#egg-tip, #egg-windows, .egg-count) i[data-state="locked"] { background: #b7261c; }
-@keyframes egg-tv { 0% { background: #7fa6ff; } 18% { background: #c4d4ff; } 31% { background: #5b7cf0; } 47% { background: #9a86ff; } 58% { background: #b5c8ff; } 74% { background: #f08ad6; } 82% { background: #8fb0ff; } }
-#egg-tip[data-state="new"] b { letter-spacing: 0.12em; }
-
-/* The key: a lit window and how many have been opened, beside the credits key. */
-.egg-count { --vx: 3px; --vx-key-size: var(--vx-key-small); opacity: 0.86; gap: 7px; font-variant-numeric: tabular-nums; }
-.egg-count:is(:hover, :focus-visible, [aria-expanded="true"]) { opacity: 1; }
-.egg-count i { inline-size: 9px; block-size: 12px; flex: none; }
-.egg-count .of { opacity: 0.6; font-weight: 400; }
-.egg-count.more { animation: egg-more 0.5s cubic-bezier(0.23, 1, 0.32, 1); }
-@keyframes egg-more { 30% { scale: 1.12; } }
-
-/* The lockers as a grid: one square a locker, its window's light, its name once seen. */
-#egg-windows { inline-size: min(calc(var(--vx) * 100), calc(100vw - 24px)); max-block-size: min(72vh, 560px); overflow: auto; }
-#egg-windows .legend { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; line-height: 1.35; color: var(--vx-ink-quiet); }
-#egg-windows .legend li { display: grid; grid-template-columns: 12px 1fr; column-gap: 8px; align-items: center; }
-#egg-windows .legend i { block-size: 14px; grid-row: auto; }
-.egg-windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 6px; padding: 8px; border-radius: 2px;
-  background: repeating-linear-gradient(0deg, rgb(0 0 0 / 0.05) 0 1px, transparent 1px 8px), color-mix(in oklab, var(--vx-slate, #9f998a) 55%, #5b5246); }
-.egg-windows button { position: relative; display: grid; place-items: center; aspect-ratio: 3 / 4; padding: 0; border: 0; border-radius: 1px; cursor: pointer;
-  background: #1d2129; box-shadow: inset 0 0 0 2px #2c2a27, 0 1px 0 rgb(255 255 255 / 0.18); font: 700 0.875rem/1 var(--vx-mono, ui-monospace, monospace); color: #10162e; }
-/* (Under the card's id, as the swatches' size is: the window's light fills its square.) */
-#egg-windows .egg-windows button i { position: absolute; inset: 4px; inline-size: auto; block-size: auto; border-radius: 0; box-shadow: none; }
-#egg-windows .egg-windows button i[data-state="seen"] { box-shadow: 0 0 10px #6be38a99; }
-#egg-windows .egg-windows button i[data-state="new"] { box-shadow: 0 0 10px #9cc2ffaa; }
-.egg-windows button span { position: relative; text-shadow: 0 1px 0 rgb(255 255 255 / 0.4); }
-.egg-windows button:focus-visible { outline: 2px solid var(--vx-focus, #174ec6); outline-offset: 2px; }
-.egg-windows button:active { scale: 0.96; }
-@media (hover: hover) { .egg-windows button:hover i { filter: brightness(1.25); } }
-@media (prefers-reduced-motion: reduce) {
-  :is(#egg-tip, #egg-windows, .egg-count) i[data-state="new"] { animation: none; background: #9db8ff; }
-  #egg-tip { transition: opacity 0.14s ease-out; translate: var(--x) var(--y); }
-  .egg-count.more { animation: none; }
-}
-`
-
 export function lockers(o: LockersNeeds) {
   const touch = matchMedia('(pointer: coarse)')
   let list: Locker[] = []
@@ -104,7 +59,7 @@ export function lockers(o: LockersNeeds) {
   const kept = (() => { try { const k = JSON.parse(save.prefs.getItem(KEPT) ?? '{}'); return { seen: new Set<string>(k.seen ?? []), found: new Set<string>(k.found ?? []) } } catch { return { seen: new Set<string>(), found: new Set<string>() } } })()
   const keep = () => { try { save.prefs.setItem(KEPT, JSON.stringify({ seen: [...kept.seen], found: [...kept.found] })) } catch { /* a browser that keeps nothing: afresh next time */ } }
   const stateOf = (l: Locker): State => (l.find && !kept.found.has(l.find) ? LOCKED : kept.seen.has(l.egg) ? SEEN : NEW)
-  const NAMES: Record<State, string> = { [NEW]: 'new', [SEEN]: 'seen', [LOCKED]: 'locked' }
+  const NAMES: Record<State, 'new' | 'seen' | 'locked'> = { [NEW]: 'new', [SEEN]: 'seen', [LOCKED]: 'locked' }
   const opened = () => list.filter((l, i) => state[i] === SEEN).length + (kept.seen.has(o.last.egg) ? 1 : 0)
   const total = () => list.length + 1
 
@@ -145,14 +100,12 @@ export function lockers(o: LockersNeeds) {
   }
 
   // ── The words beside a window ──
-  const style = document.createElement('style')
-  style.textContent = STYLE
-  document.head.append(style)
   const tip = document.createElement('div')
   tip.id = 'egg-tip'
-  tip.className = 'vx-tooltip'
+  tip.className = 'vx-craft-display'
+  dress(tip)
   tip.setAttribute('role', 'status')
-  tip.innerHTML = '<i aria-hidden="true"></i><b></b><span></span>'
+  tip.innerHTML = TIP
   o.layer.append(tip)
   const [tipLight, tipTitle, tipLine] = [tip.querySelector('i')!, tip.querySelector('b')!, tip.querySelector('span')!]
   const verb = () => (touch.matches ? 'Tap' : 'Click')
@@ -222,7 +175,7 @@ export function lockers(o: LockersNeeds) {
     o.open(l.egg)
   }
   /** A thing used in the city (eggs-things.ts): what it finds is unlocked, and new. */
-  const found = (thing: string) => {
+  const find = (thing: string) => {
     if (kept.found.has(thing) || !list.some((l) => l.find === thing)) return 0
     kept.found.add(thing)
     keep()
@@ -232,45 +185,54 @@ export function lockers(o: LockersNeeds) {
 
   /** The key in the corner hops: one more has been opened. */
   const bump = () => {
+    if (!count) return
     count.classList.remove('more')
     void count.offsetWidth
     count.classList.add('more')
   }
 
   // ── The key in the corner, and the lockers as a grid ──
-  const count = document.createElement('button')
-  count.type = 'button'
-  count.className = 'vx-button egg-count'
-  count.setAttribute('popovertarget', 'egg-windows')
-  count.hidden = true
-  count.innerHTML = '<i aria-hidden="true" data-state="new"></i><span><span class="n">0</span><span class="of">/0</span></span>'
+  const count = o.corner === false ? null : document.createElement('button')
+  if (count) {
+    count.type = 'button'
+    count.className = 'vx-craft-key egg-count'
+    count.setAttribute('popovertarget', 'egg-windows')
+    count.setAttribute('aria-expanded', 'false')
+    count.hidden = true
+    count.innerHTML = COUNT
+    const surface = document.createElement('span')
+    dress(surface)
+    surface.append(count)
+    ;(o.corner || o.layer).append(surface)
+  }
   const card = document.createElement('div')
   card.id = 'egg-windows'
-  card.className = 'vx-popover'
+  card.className = 'vx-craft-cheeks'
+  dress(card)
   card.popover = 'auto'
   card.setAttribute('aria-label', 'The windows that hold something')
-  card.innerHTML = `<h3>Lit windows</h3><p class="told"></p>
-    <ul class="legend"><li><i data-state="new"></i>Flickering: something new is on.</li><li><i data-state="seen"></i>Green: you have seen it. Open it again any time.</li><li><i data-state="locked"></i>Red: locked. Find it in the city, then come back.</li></ul>
-    <div class="egg-windows" role="group" aria-label="Every window"></div>`
+  card.innerHTML = CARD
   const told = card.querySelector<HTMLElement>('.told')!, grid = card.querySelector<HTMLElement>('.egg-windows')!
-  card.append(o.last.panel.element)
-  ;(o.corner ?? o.layer).append(count)
+  card.querySelector('.egg-scroll')!.append(o.last.panel.element)
   o.layer.append(card)
-  card.addEventListener('toggle', (e) => { if ((e as ToggleEvent).newState === 'closed') o.last.panel.hide() })
-  // (The kit's voxels for the key, as the credits key has them, unless the page asks for plain keys: first.ts.)
-  type Kit = { adopt(root?: Element): void; refresh(el: Element): void }
-  let kit: Kit | null = null
-  if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: Kit) => { kit = k; k.adopt(count) }).catch(() => {})
+  card.addEventListener('toggle', (e) => {
+    const open = (e as ToggleEvent).newState === 'open'
+    count?.setAttribute('aria-expanded', String(open))
+    if (!open) o.last.panel.hide()
+  })
+  /** Called whenever what `found` or `total` says changes. */
+  let onTally: (() => void) | null = null, tallied = ''
   const tally = () => {
     const n = opened(), all = total()
-    count.hidden = !list.length
-    count.querySelector('.n')!.textContent = String(n)
-    count.querySelector('.of')!.textContent = `/${all}`
-    count.querySelector('i')!.dataset.state = n === all ? 'seen' : 'new'
-    count.setAttribute('aria-label', `Lit windows: ${n} of ${all} opened`)
-    count.title = `${n} of ${all} windows opened`
+    if (count) {
+      count.hidden = !list.length
+      count.querySelector('.n')!.textContent = String(n)
+      count.querySelector('.of')!.textContent = `/${all}`
+      count.querySelector('i')!.dataset.state = n === all ? 'seen' : 'new'
+      count.setAttribute('aria-label', `Lit windows: ${n} of ${all} opened`)
+      count.title = `${n} of ${all} windows opened`
+    }
     told.textContent = n === all ? `Some of the city’s windows hold something. You have opened all ${all}.` : `Some of the city’s windows hold something: ${all} of them. You have opened ${n}.`
-    kit?.refresh(count)
     const last: State = kept.seen.has(o.last.egg) ? SEEN : NEW
     grid.replaceChildren(
       ...list.map((l, i) => {
@@ -282,12 +244,14 @@ export function lockers(o: LockersNeeds) {
       square(last, last === SEEN ? `${o.last.title}: enter a link` : 'Something new: open it', o.last.title),
     )
     grid.lastElementChild!.setAttribute('data-last', '')
+    if (tallied !== `${n}/${all}`) { tallied = `${n}/${all}`; onTally?.() }
   }
   /** One square of the grid, lit by its state; its title is said once seen. */
   const square = (s: State, label: string, title: string) => {
     const b = document.createElement('button')
     b.type = 'button'
-    b.innerHTML = `<i data-state="${NAMES[s]}"></i>${s === SEEN ? '' : `<span>${s === LOCKED ? '' : '?'}</span>`}`
+    b.className = 'vx-craft-key'
+    b.innerHTML = cell(NAMES[s])
     b.setAttribute('aria-label', label)
     b.title = s === SEEN ? title : s === LOCKED ? 'Locked' : '???'
     return b
@@ -313,6 +277,8 @@ export function lockers(o: LockersNeeds) {
     else hold(i, SHOWN_WORDS)
   })
 
+  const show = () => { if (!card.matches(':popover-open')) card.showPopover() }
+
   // ── Every frame: how far they are shown, the header, the words where the window is ──
   /** Whether they are to be shown (the first view up), how far they are, and how far a check holds them (null: as they are). */
   let shownTo = false, shown = 0, forced: number | null = null, lastHead = ''
@@ -329,7 +295,7 @@ export function lockers(o: LockersNeeds) {
     if (held && performance.now() > held.until) held = null
     head()
     words()
-    count.hidden = !list.length || !shownTo
+    if (count) count.hidden = !list.length || !shownTo
   }
 
   const ready = fetch(new URL('eggs/lockers.json', o.base)).then((r) => { if (!r.ok) throw Error(`lockers.json: ${r.status}`); return r.json() as Promise<Locker[]> }).then((l) => { list = l; lay() }).catch((e) => console.warn('the lockers did not load:', e))
@@ -340,20 +306,29 @@ export function lockers(o: LockersNeeds) {
     at,
     hover,
     open,
-    found,
+    /** A thing of the city used (eggs-things.ts): how many lockers that unlocked. */
+    find,
     frame,
     /** The grid opened at its last square, as its key and that square would. */
     showLast() {
-      if (!card.matches(':popover-open')) count.click()
+      show()
       openLast()
     },
+    /** The grid opened, as its key does. */
+    show,
+    /** How many have been opened, of how many there are (the last square among them; until lockers.json has come, only that). */
+    get found() { return opened() },
+    get total() { return total() },
+    /** Called whenever `found` or `total` changes; for a page with a key of its own. */
+    get onTally() { return onTally },
+    set onTally(f: (() => void) | null) { onTally = f },
     /** The grid put away. */
     close() { if (card.matches(':popover-open')) card.hidePopover() },
     /** For the checks: each locker, its state and where it is on the page; which is lit up, and what the words say. */
     get state() {
       return {
         lockers: list.map((l, i) => ({ egg: l.egg, state: NAMES[state[i]], on: onPage(i) })),
-        hot, lit: flashing ?? held?.i ?? hot, shown, opened: opened(), count: count.hidden ? null : count.textContent,
+        hot, lit: flashing ?? held?.i ?? hot, shown, opened: opened(), count: !count || count.hidden ? null : count.textContent,
         words: said !== null ? `${tipTitle.textContent} · ${tipLine.textContent}` : null,
       }
     },

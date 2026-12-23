@@ -163,7 +163,7 @@ console.log('a desk, 1440 x 900')
   check(s.words === 'Locked · Find it in the city: by a ringing payphone', `over a locked one: "${s.words}"`)
   await page.mouse.click(s.lockers[locked].on.x, s.lockers[locked].on.y); await page.waitForTimeout(800)
   check(!(await page.evaluate(() => globalThis.engine.eggs.state.running)), 'a click on it opens nothing')
-  await page.evaluate(() => globalThis.engine.eggs.lockers.found('payphone'))
+  await page.evaluate(() => globalThis.engine.eggs.lockers.find('payphone'))
   s = await lockers(page)
   check(s.lockers[locked].state === 'new', `the payphone used, it is new (${s.lockers[locked].state})`)
 
