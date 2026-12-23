@@ -700,8 +700,23 @@ const worldPos = (inst, node) => {
     assert.notEqual(player.clipAliases[slot], undefined, `style-c resolves combat slot ${slot}`)
   }
   const wheelEmotes = learnEmotes(player.clips).map((e) => e.name)
-  for (const nonEmote of ['crouch idle', 'crouch walk', 'soft landing', 'cower', 'startle', 'film phone', 'yell confront', 'unarmed hit', 'melee punch', 'front kick', 'idle look around', 'idle stretch', 'fall loop']) {
+  for (const nonEmote of ['crouch idle', 'crouch walk', 'soft landing', 'cower', 'startle', 'film phone', 'yell confront', 'unarmed hit', 'melee punch', 'front kick', 'idle look around', 'idle stretch', 'fall loop', 'jet hover', 'jet cruise']) {
     assert.ok(!wheelEmotes.includes(nonEmote), `gameplay clip "${nonEmote}" stays off the emote wheel`)
+  }
+
+  // A lit jetpack hangs its wearer from it, draws them out at cruise and lets them fall when it goes out; a rig without
+  // those clips takes them from the donor.
+  for (const rig of [player, resident]) {
+    const inst = createAnimInstance(rig), named = (slot) => rig.clipAliases[slot], seen = []
+    let t = 0
+    for (let f = 0; f <= 120; f++, t += DT) {
+      const jet = f < 40 ? 0 : f < 80 ? 0.9 : undefined
+      const res = stepCharacterAnim(inst, { at: [0, 300, -f], yaw: 0, seed: 3, walking: 0, aloft: true, jet }, [0, 0, 0], t)
+      if (f === 39 || f === 79 || f === 120) seen.push([res.activeState, res.activeClipIndex])
+    }
+    assert.notEqual(named('jetHover'), undefined, `${rig.name} has the hover`)
+    assert.deepEqual(seen.slice(0, 2), [['jet', named('jetHover')], ['jet', named('jetCruise')]], `${rig.name}: lit, then at cruise`)
+    assert.notEqual(seen[2][0], 'jet', `${rig.name}: out, it is no longer flown`)
   }
 
   // 2. Airborne -> sustained freefall loop -> weighty landing -> running landing beat -> sprint interrupt without replay.

@@ -5,7 +5,7 @@
 //   node games/voxels-world/places/sf/ad-boards/place.mjs --dist <realm build> --check [--settle]
 //
 // After a new release of the city's ground, --check says which boards no longer stand right where they are. --settle then
-// sets the feet of those whose ground only rose or sank, finds a new place for those that cannot stay (where their ad was
+// sets the feet of those whose ground only rose or sank (and lifts a panel that hangs low over a road), finds a new place for those that cannot stay (where their ad was
 // seen, by the same rules), and leaves every other board alone. Ids, ads and shapes stay.
 //
 // A photo tells where the reader was, not where the board stands. So a board's place is searched for beside the road
@@ -28,6 +28,8 @@ const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 
 const dist = resolve(arg('dist') ?? 'engine/dist-sf')
 const { seen, away } = JSON.parse(readFileSync(join(HERE, 'sightings.json'), 'utf8'))
 const NONE = -2147483648, ROAD = 6, PAVED = 7, LEAVES = 13, WATER = 5
+/** How high a panel hangs over a road under it (cells): a bus is 33 high. */
+const CLEAR = 45
 const TOWARD = { N: [0, -1], S: [0, 1], E: [0.7, -0.7], W: [-0.7, 0.7] }
 
 const city = await openCity(dist)
@@ -91,18 +93,19 @@ function bulletin(land, p, sight) {
     // It looks down the road it is read from, and a little at the reader.
     const back = [p[0] - at[0], p[1] - at[1]], far = Math.hypot(...back), n = [back[0] / far - way[0] * 0.8, back[1] / far - way[1] * 0.8]
     const bearing = Math.round(((Math.atan2(n[0], -n[1]) * 180) / Math.PI + 360) % 360)
-    let low = Infinity, high = -Infinity, over = -Infinity
+    let low = Infinity, high = -Infinity, over = -Infinity, road = -Infinity
     if (!under(at, bearing, 'pole', (x, z) => {
       const d = land.deck(x, z), f = land.feet(x, z)
       if (d > NONE + 1) over = Math.max(over, d)
       if (land.top(x, z) === WATER) return false
       low = Math.min(low, f); high = Math.max(high, f)
+      if (land.top(x, z) === ROAD) road = Math.max(road, land.ground(x, z))
       return true
     }, 6)) continue
     if (over > NONE + 1) continue
     const { clear, roof, foot, rise } = footingOf(land, at)
     if (!clear || (roof ? high - low > 34 || low < land.ground(...at) + 20 : rise > 14)) continue
-    const base = Math.max(level + 58, high + (roof ? 16 : 22)), kind = roof ? 'roof' : 'pole'
+    const base = Math.max(level + 58, high + (roof ? 16 : 22), road + CLEAR), kind = roof ? 'roof' : 'pole'
     const post = base - (roof ? low : foot)
     if (base > level + 190 || post > (roof ? 120 : 330)) continue
     // In plain sight: from the photo's point and from 60 m before it, to both ends of the panel and its middle.
@@ -159,19 +162,20 @@ ${all.map(({ cost, ...b }) => `  ${JSON.stringify(b)},`).join('\n')}
 
 /** Where a placed board's foot and base belong on this ground, or why it cannot stand where it is. */
 function standsNow(land, b) {
-  let low = Infinity, high = -Infinity, why = null
+  let low = Infinity, high = -Infinity, road = -Infinity, why = null
   under(b.at, b.bearing, b.kind, (x, z) => {
     const f = land.feet(x, z)
     if (b.kind === 'kiosk' && !flat(land, x, z)) why ??= `not on pavement (${land.top(x, z) === ROAD ? 'on the road' : `material ${land.top(x, z)}, ${f - land.ground(x, z)} over the ground`})`
     if (b.kind !== 'kiosk' && land.deck(x, z) > NONE + 1) why ??= 'over a deck'
     low = Math.min(low, f); high = Math.max(high, f)
+    if (land.top(x, z) === ROAD) road = Math.max(road, land.ground(x, z))
   }, b.kind === 'kiosk' ? 2 : 6)
   if (b.kind === 'kiosk') return { why: why ?? (high - low > 3 ? `on a slope of ${high - low}` : null), foot: low, base: high + 5 }
   const { clear, roof, foot, rise } = footingOf(land, b.at)
   if (!clear) why ??= 'on a road, under a deck or in a tree'
   if (roof !== (b.kind === 'roof')) why ??= roof ? 'its column is in a building' : 'its roof is gone'
   if (!roof && rise > 14) why ??= `its column is on a step of ${rise}`
-  return { why, foot: roof ? low : foot, base: Math.max(b.base, high + (roof ? 16 : 22)) }
+  return { why, foot: roof ? low : foot, base: Math.max(b.base, high + (roof ? 16 : 22), road + CLEAR) }
 }
 const points = seen.map((s) => { const { x, z } = place(...s.at); return { ...s, p: [round(x), round(z)] } })
 const kept = points.filter((s, i) => !points.some((o, j) => j < i && o.ad === s.ad && gap(o.p, s.p) < 1500))
@@ -199,7 +203,7 @@ if (process.argv.includes('--check')) {
     console.log(`${b.id} (${b.kind}, ${b.at}): ${why}${to}`)
   }
   for (const line of sunk) console.log(line)
-  console.log(`${PLACED.length} boards: ${wrong.length} cannot stand where they are, ${sunk.length} have their ground at another height`)
+  console.log(`${PLACED.length} boards: ${wrong.length} cannot stand where they are, ${sunk.length} hang or stand at the wrong height`)
   if (settle && wrong.length + sunk.length) write([...now.values()])
   process.exit((settle ? stuck : wrong.length + sunk.length) ? 1 : 0)
 }

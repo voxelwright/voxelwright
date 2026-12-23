@@ -165,6 +165,8 @@ export interface AiAudio {
   /** Fade the recorded environment beds towards the listener's current surroundings. */
   setAmbience(levels: Partial<Readonly<Record<AmbienceBed, number>>>): void
   ambienceGain(gain: number): void
+  /** The player's jetpack: how hard it burns, how much of the boost is in use, and the speed over cruise's (0 to 1, the boost's is more). Null is out. */
+  jet(flight: { readonly throttle: number; readonly boost: number; readonly speed: number } | null): void
   /** Whether a sample is ready. An available sample is prefetched when first needed. */
   hasSample(cue: string): boolean
   /** Whether the manifest has a sample for this exact cue, independent of decoding. */
@@ -233,6 +235,11 @@ type AmbienceBed = typeof AMBIENCE[number]
 const ambienceBeds: ReadonlySet<string> = new Set(AMBIENCE)
 const isAmbience = (name: BedName): name is AmbienceBed => ambienceBeds.has(name)
 
+/** The jetpack's own (#2451), told all at once by `jet` and let go once it is quiet. */
+const JET_BEDS = ['jet_burn', 'jet_whine', 'jet_wind'] as const
+type JetBed = typeof JET_BEDS[number]
+const jetBeds: ReadonlySet<string> = new Set(JET_BEDS)
+
 type BedName =
   | 'rain'
   | 'wind'
@@ -253,6 +260,7 @@ type BedName =
   | 'police_yelp'
   | 'scooter_motor'
   | 'scooter_roll'
+  | JetBed
   | AmbienceBed
 
 const ALL_BEDS: readonly BedName[] = [
@@ -275,6 +283,7 @@ const ALL_BEDS: readonly BedName[] = [
   'police_yelp',
   'scooter_motor',
   'scooter_roll',
+  ...JET_BEDS,
   ...AMBIENCE,
 ]
 
@@ -543,6 +552,7 @@ export function createAiAudio(
     amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0,
   }
   let ambienceDuck = 1
+  let jetOn = 0, jetThrottle = 0, jetBoost = 0, jetSpeed = 0
   let bedsDirty = false
   let bedsFlushQueued = false
   let recordedBytes: Promise<ArrayBuffer | null> | undefined
@@ -1054,6 +1064,9 @@ export function createAiAudio(
       case 'rain': return clamp(setVals[SET.rain], 0, 1) * 0.36 * ext
       case 'wind': return clamp(setVals[SET.wind], 0, 1) * 0.28 * ext
       case 'fire': return clamp(setVals[SET.fire], 0, 1) * 0.38
+      case 'jet_burn': return jetOn * (0.2 + 0.14 * jetThrottle + 0.16 * jetBoost)
+      case 'jet_whine': return jetOn * (0.13 + 0.05 * jetThrottle)
+      case 'jet_wind': return clamp(jetSpeed, 0, 1.4) ** 2 * 0.26
       case 'surf': return clamp(setVals[SET.surf], 0, 1) * 0.34 * ext
       case 'under': return clamp(setVals[SET.under], 0, 1) * 0.32
       case 'rumble': return clamp(setVals[SET.rumble], 0, 1) * 0.42
@@ -1182,9 +1195,13 @@ export function createAiAudio(
       const target = bedMixGain(name)
       const bed = activeBeds.get(name) ?? (isAi && target > 0.001 ? ensureBed(name) : null)
       if (!bed) continue
-      if (isAmbience(name)) {
+      if (isAmbience(name) || jetBeds.has(name)) {
         const volume = isAi && target > 0.001 ? target : 0
-        setGain(bed, volume, 0.45)
+        setGain(bed, volume, isAmbience(name) ? 0.45 : 0.09)
+        // Its fans wind up and down over an octave; the burner deepens as it idles and tears in the boost.
+        if (name === 'jet_burn') { setRate(bed, 0.8 + 0.2 * jetThrottle + 0.22 * jetBoost, 0.12); setFreq(bed, 1500 + 5000 * jetThrottle + 9000 * jetBoost, 0.1) }
+        else if (name === 'jet_whine') setRate(bed, jetOn ? 0.72 + 0.4 * jetThrottle + 0.2 * jetBoost : 0.45, jetOn ? 0.25 : 0.6)
+        else if (name === 'jet_wind') { setRate(bed, 0.8 + 0.4 * clamp(jetSpeed, 0, 1.4), 0.2); setFreq(bed, 600 + 7000 * clamp(jetSpeed, 0, 1.4), 0.15) }
         if (volume > 0) {
           clearTimeout(bed.release)
           bed.release = undefined
@@ -1614,6 +1631,11 @@ export function createAiAudio(
     ambienceGain(gain) {
       ambienceDuck = clamp(gain, 0, 1)
       scheduleRefreshBeds()
+    },
+    jet(flight) {
+      jetOn = flight ? 1 : 0
+      jetThrottle = clamp(flight?.throttle ?? 0, 0, 1); jetBoost = clamp(flight?.boost ?? 0, 0, 1); jetSpeed = clamp(flight?.speed ?? 0, 0, 1.4)
+      if (flight || JET_BEDS.some((name) => (activeBeds.get(name)?.lastGain ?? 0) > 0)) scheduleRefreshBeds()
     },
     hasCue(cue) { return mode === 'ai' && Boolean(manifest?.sfx[cue]?.files.length) },
     hasSample(cue) {

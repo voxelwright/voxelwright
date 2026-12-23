@@ -34,7 +34,7 @@ export const DEFAULT_ACTIONS = [
   { id: 'jump', label: 'Jump / Parachute', group: 'move', defaultCode: 'Space', scope: 'foot', rebindable: true, pad: 'A', touch: 'Jump' },
   { id: 'crouch', label: 'Descend / Crouch', group: 'move', defaultCode: 'KeyC', scope: 'foot', rebindable: true, pad: 'B', touch: 'Down' },
   { id: 'sprint', label: 'Sprint / Boost', group: 'move', defaultCode: 'ShiftLeft', scope: 'global', rebindable: true, pad: 'L3', touch: 'Boost' },
-  { id: 'fly', label: 'Toggle fly', group: 'move', defaultCode: 'KeyB', scope: 'foot', rebindable: true, pad: 'D-pad ↓', touch: 'Fly' },
+  { id: 'fly', label: 'Jetpack', group: 'move', defaultCode: 'KeyB', scope: 'foot', rebindable: true, pad: 'D-pad ↓', touch: 'Jetpack' },
   { id: 'cameraView', label: 'Switch camera', group: 'move', defaultCode: 'KeyV', scope: 'global', rebindable: true, pad: 'R3', touch: 'View' },
 
   // Tools & Creation

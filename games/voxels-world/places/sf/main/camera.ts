@@ -101,6 +101,8 @@ export interface CameraAndEntryController {
   driveEnergy: number
   driveDrift: number
   setDriveLens(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
+  /** What a jetpack's flight adds to the lens (features/jetpack.ts), beside the driving one: the page sets that to nothing off the wheel. */
+  setFlightLens(fovAdd: number, rollAdd: number, energy: number): void
   lampPhaseOverride: number | null
   spellFov: number
   spellJolt: readonly [number, number, number]
@@ -210,6 +212,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const roll = (Number(query.get('roll') ?? (directLL ? 0 : LOCAL?.roll) ?? 0) * Math.PI) / 180
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
+  let flightFov = 0, flightRoll = 0, flightEnergy = 0
   /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584: a capture pins its strobes); null follows the clock. */
   let lampPhaseOverride: number | null = null
   // The arrival (#711) opens on the map, not the first view.
@@ -354,8 +357,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
 
   // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
   const baseFov = (): number =>
-    (driveFov === 0 && fov > 0 && fov < 180 ? fov
-      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+    (driveFov === 0 && flightFov === 0 && fov > 0 && fov < 180 ? fov
+      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov + flightFov))) + spellFov
 
   /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
   const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
@@ -382,7 +385,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
-    const curRoll = roll + driveRoll + spellJolt[2]
+    const curRoll = roll + driveRoll + flightRoll + spellJolt[2]
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
@@ -483,13 +486,14 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     set driveFov(v: number) { driveFov = v },
     get driveRoll() { return driveRoll },
     set driveRoll(v: number) { driveRoll = v },
-    get driveEnergy() { return driveEnergy },
+    get driveEnergy() { return Math.max(driveEnergy, flightEnergy) },
     set driveEnergy(v: number) { driveEnergy = v },
     get driveDrift() { return driveDrift },
     set driveDrift(v: number) { driveDrift = v },
     setDriveLens(fovAdd: number, rollAdd: number, energy: number, driftBlur = 0) {
       driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur
     },
+    setFlightLens(fovAdd: number, rollAdd: number, energy: number) { flightFov = fovAdd; flightRoll = rollAdd; flightEnergy = energy },
     get lampPhaseOverride() { return lampPhaseOverride },
     set lampPhaseOverride(v: number | null) { lampPhaseOverride = v },
     get spellFov() { return spellFov },

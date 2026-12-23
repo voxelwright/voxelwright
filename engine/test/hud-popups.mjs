@@ -37,7 +37,7 @@ const HARNESS = `<!doctype html>
   const watchers = new Set()
   const tools = ['Hammer', 'Charge', 'Rifle', 'Laser']
   const ui = realmControls({ march: { sun: { angle: 0 }, day: 1, rain: 0, fog: 0, cloud: 0, sky: null }, controls, hour: () => 12, setHour() {}, east: () => 0, tools, tool: () => 0, pickTool() {}, reset() {}, watch: (fn) => watchers.add(fn) })
-  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
+  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
   playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => 0, pickTool() {}, watch: (fn) => watchers.add(fn), engaged: () => true })
   const drive = driveReadout(over.panel('drive-hud'))
   drive.update(163, 5, 0.7, false)

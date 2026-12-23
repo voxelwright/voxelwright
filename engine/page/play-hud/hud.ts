@@ -164,7 +164,7 @@ export function playHud(o: HudOptions): PlayHud {
   const idle = (now: number) => down.size === 0 && now - touched > 5000 && !root.classList.contains('open')
 
   // ── Every frame ──
-  let inside = false, panelWas = false
+  let inside = false, panelWas = false, lit = false
   let aimMetAt = -Infinity
   placeEnterKey()
   o.watch((gap) => {
@@ -173,6 +173,8 @@ export function playHud(o: HudOptions): PlayHud {
     const eng = o.engaged()
     emotes.frame(touchControls.isCoarse)
     if (o.me.emoting && current() >= 0) o.me.emote(null)
+    // What is in hand is put away as the jetpack lights (#2451); it can be taken up again in the air.
+    if (o.me.jet.on !== lit) { lit = o.me.jet.on; if (lit) holster() }
     kit.firstLook()
     if (!eng) return
     const now = performance.now(), touch = touchControls.isCoarse

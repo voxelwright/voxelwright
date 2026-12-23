@@ -39,6 +39,8 @@ export interface WeaponGlbPrimitive {
   /** Triangle list indices. */
   readonly indices: Uint32Array<ArrayBuffer>
   readonly material: WeaponGlbMaterial
+  /** The name of the scene's own node it hangs from, for a thing drawn in parts that move (`WeaponMesh.part`). */
+  readonly part: string
 }
 
 export interface WeaponGlbAsset {
@@ -50,7 +52,11 @@ export interface WeaponGlbAsset {
 }
 
 export interface WeaponMesh {
-  readonly id: WeaponToolName
+  readonly id: WeaponToolName | 'jetpack'
+  /** Only what hangs from this one of the `.glb`'s top nodes is drawn, or all of it. */
+  readonly part?: string
+  /** How brightly what glows in it glows, over what its materials say (1 with none). Changed in place. */
+  glow?: number
   /** URL of the normalized `.glb` served at `/weapons/<id>.glb`, or `null` for retired/procedural entries. */
   readonly glbUrl: string | null
   /** Muzzle / emitter anchor in `handR`-local 10 cm cells (updated in place if a local `.glb` override supplies a different `Muzzle` node). */
@@ -368,14 +374,15 @@ export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset
 
   const binDv = new DataView(binSlice.buffer, binSlice.byteOffset, binSlice.byteLength)
   const nodes = gltf.nodes ?? []
-  const worldMats: Float64Array[] = new Array(nodes.length)
-  const visit = (idx: number, parentMat: Float64Array) => {
+  const worldMats: Float64Array[] = new Array(nodes.length), partOf: string[] = new Array(nodes.length)
+  const visit = (idx: number, parentMat: Float64Array, part?: string) => {
     const n = nodes[idx]
     if (!n) return
     const w = mul4(parentMat, nodeLocalMatrix(n))
     worldMats[idx] = w
+    partOf[idx] = part ?? n.name ?? ''
     if (n.children) {
-      for (const c of n.children) visit(c, w)
+      for (const c of n.children) visit(c, w, partOf[idx])
     }
   }
   const scene = gltf.scenes?.[gltf.scene ?? 0] ?? gltf.scenes?.[0]
@@ -539,7 +546,7 @@ export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset
         metallicRoughnessImage: texSrc(pbr?.metallicRoughnessTexture?.index),
         doubleSided: Boolean(mat?.doubleSided),
       }
-      primitives.push({ vertices: verts, indices, material })
+      primitives.push({ vertices: verts, indices, material, part: partOf[ni] })
       triangles += Math.floor(indices.length / 3)
     }
   }

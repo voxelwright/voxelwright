@@ -33,6 +33,8 @@ const STEPS = [
   ['sf-golden-gate', 'golden-gate'],
   ['sf-anthropic-hq', 'anthropic-hq'],
   ['sf-saved-seat', 'sf-saved-seat'],
+  ['sf-jetpack-find', 'sf-jetpack-find'],
+  ['sf-jetpack-flight', 'jetpack-flight'],
   ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
@@ -86,6 +88,9 @@ if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !==
 if (run.includes('sf-anthropic-hq') && node('test/anthropic-hq.mjs', distArgs) !== 0) process.exit(1)
 // The bench on Tank Hill (#2378): walked up to from three sides, its free place free and nothing before the view.
 if (run.includes('sf-saved-seat') && node('../games/voxels-world/test/sf-saved-seat.mjs', distArgs) !== 0) process.exit(1)
+// The jetpack (#2451): found on the Golden Gate's north tower and kept, and flown at speed over the city with its streets there in time.
+if (run.includes('sf-jetpack-find') && node('../games/voxels-world/test/sf-jetpack-find.mjs', distArgs) !== 0) process.exit(1)
+if (run.includes('sf-jetpack-flight') && node('test/jetpack-flight.mjs', distArgs) !== 0) process.exit(1)
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')

@@ -358,7 +358,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: 1 } : undefined
     return [seated]
   })
-  const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }
+  const onFlyKey = () => { if (!getResetInProgress()) me.fly(); return true }
   let boundFlyCode = actions.codeOf('fly')
   let unbindFly: (() => void) | void = controls.always(boundFlyCode, onFlyKey)
   actions.onChange(() => {

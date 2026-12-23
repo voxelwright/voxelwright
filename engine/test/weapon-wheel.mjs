@@ -40,7 +40,7 @@ const HARNESS = `<!doctype html>
     march: { sun: { angle: 0 }, day: 1, rain: 0, fog: 0, cloud: 0, sky: null }, controls, hour: () => hour, setHour: (h) => { hour = h }, east: () => 0,
     tools, tool: () => tool, pickTool: (i) => { tool = i }, reset: () => {}, watch: (fn) => watchers.add(fn),
   })
-  const me = { canEmote: false, emote: () => true, on: true, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, eye: [0, 0, 0], unseen: true }, standOff: 0, back: 0 }
+  const me = { canEmote: false, emote: () => true, on: true, walk() {}, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, eye: [0, 0, 0], unseen: true }, standOff: 0, back: 0 }
   const wand = { held: false }
   const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, wand, experimental: false })
   window.__hud = hud

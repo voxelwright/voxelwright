@@ -460,7 +460,7 @@ try {
   check(landed && down.y < streetY + 600, `it lands and the canopy is gone (${round(down.y / 10)} m, on its feet: ${!down.aloft})`)
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
-  check(!(await realm.evaluate(() => globalThis.engine.me.on)), 'B flies: the body is taken up')
+  check(await realm.evaluate(() => globalThis.engine.me.on && !globalThis.engine.me.jet.on && !globalThis.engine.me.aloft), 'B lifts nobody who has not found the jetpack')
   await first.context.close()
 
   // ── The host's word ──

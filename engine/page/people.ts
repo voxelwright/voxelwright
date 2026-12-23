@@ -314,6 +314,8 @@ export interface Person {
   time?: number
   /** How far a canopy over them is open, 0 (none) to 1 (`CHUTE`): it fills from folded to whole as it opens. */
   canopy?: number
+  /** While a jetpack carries them: 0 hovering upright to 1 at cruise, lying along the way they fly (#2451). Absent while it is out. */
+  jet?: number
   /** Where their character's palms, left and then right, hold a canopy's risers (cells from `at`; written by character-anim.ts): its lines end there. */
   risers?: Float64Array
   /** Their name, shown over their head, and what they are saying now, under it. Both are text someone typed: drawn as letters, nothing more. */
@@ -329,6 +331,8 @@ export interface Person {
   cabinHalfW?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
+  /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
+  chest?: Float64Array
   /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
   weaponMesh?: WeaponMesh
   /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
@@ -1465,6 +1469,10 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     for (const face of SIDES_2) { place(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
   }
   // What is worn on the trunk is as broad as the trunk is (it was told for a body of the usual breadth).
+  if (p.chest && p.chest.length >= 12) {
+    for (let i = 0; i < 9; i++) p.chest[i] = CHEST[i]
+    for (let a = 0; a < 3; a++) p.chest[9 + a] = CHEST[9 + a] + CHEST[3 + a] * 3.3
+  }
   if (extras !== NO_EXTRAS) { wornOn('hip', HIP, 0, Math.max(1, broad * hips)); wornOn('chest', CHEST, 0, Math.max(1, across / 3.7)) }
   // The head: a neck, a skull narrower at the jaw, a face, ears, hair.
   place(HEAD, CHEST, 0, 4.9, 0)
@@ -1802,6 +1810,8 @@ export interface People {
   /** Who is drawn, until told otherwise. Asked afresh each frame, with the view, so that whoever gives them can leave out those out of sight. */
   from: ((view: View, seconds: number) => readonly Person[])[]
   viewWeapon?: () => WeaponMount | null
+  /** What else is drawn as held things are, each on its own frame: asked once the figures are posed, so it can hang from one of them. */
+  mounts?: () => readonly WeaponMount[]
   /** Packs visible figures, shadows and speech boards and uploads buffers before a render pass begins; returns true when at least one person will draw. */
   prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
@@ -1902,6 +1912,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     readonly gold: GPUBindGroup
     readonly goldBuf: GPUBuffer
     readonly blended: boolean
+    readonly part: string
+    /** What its material glows with by itself, and by how much it was last told to. */
+    readonly emits: readonly [number, number, number]
+    glow: number
   }
   type WeaponGlbCacheEntry =
     | { readonly state: 'ready'; readonly opaque: readonly GpuWeaponPrim[]; readonly blended: readonly GpuWeaponPrim[]; readonly textures: readonly GPUTexture[] }
@@ -2033,7 +2047,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               { binding: 3, resource: defaults.sampler },
             ],
           })
-          const gpuPrim: GpuWeaponPrim = { vbo, ibo, matBuf, indexCount: prim.indices.length, bindGroup: bound(matBuf), gold: bound(goldBuf), goldBuf, blended: m.alphaMode === 'BLEND' }
+          const gpuPrim: GpuWeaponPrim = { vbo, ibo, matBuf, indexCount: prim.indices.length, bindGroup: bound(matBuf), gold: bound(goldBuf), goldBuf, blended: m.alphaMode === 'BLEND', part: prim.part, emits: m.emissiveFactor, glow: 1 }
           if (gpuPrim.blended) blended.push(gpuPrim)
           else opaque.push(gpuPrim)
         }
@@ -2055,11 +2069,24 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     })()
   }
   const weaponInstanceBuffer = device.createBuffer({ label: 'weapon hand frames', size: weaponFrames.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const glowScratch = new Float32Array(3)
+  /** Tells what glows in a mesh how brightly, where that has changed. */
+  const lightUp = (mesh: WeaponMesh) => {
+    const entry = mesh.glow === undefined || !mesh.glbUrl ? undefined : weaponGlbCache.get(mesh.glbUrl), glow = mesh.glow!
+    if (entry?.state !== 'ready') return
+    for (const list of [entry.opaque, entry.blended]) for (const prim of list) {
+      if ((mesh.part !== undefined && prim.part !== mesh.part) || Math.abs(prim.glow - glow) < 0.01 || !(prim.emits[0] + prim.emits[1] + prim.emits[2] > 0)) continue
+      prim.glow = glow
+      for (let i = 0; i < 3; i++) glowScratch[i] = prim.emits[i] * glow
+      device.queue.writeBuffer(prim.matBuf, 32, glowScratch)
+    }
+  }
   const prepareWeapon = (p: Person | WeaponMount, anchor: V3) => {
     const mesh = p.weaponMesh
     if (!mesh || drawnWeapons.length >= weaponFrames.length / 12 || !packWeaponFrame(p, weaponFrames, drawnWeapons.length * 12, anchor)) return
     if (mesh.glbUrl) {
       ensureWeaponGlb(mesh)
+      lightUp(mesh)
     } else if (mesh.vertices.byteLength > 0 && !weaponsVbo.has(mesh)) {
       const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(buffer, 0, mesh.vertices)
@@ -2587,6 +2614,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shadowPeople[so + 5] = p.umbrella ? 1 : 0
         }
       }
+      const mounts = self.mounts?.()
+      if (mounts) for (const mount of mounts) prepareWeapon(mount, anchor)
       for (const [k, rec] of prevPeople) {
         if (rec.seenTick !== personSeenTick) prevPeople.delete(k)
       }
@@ -2674,6 +2703,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
                   activePipe = weaponGlbPass
                 }
                 for (const prim of glbEntry.opaque) {
+                  if (mesh.part !== undefined && prim.part !== mesh.part) continue
                   pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
                   pass.setVertexBuffer(0, prim.vbo)
                   pass.setIndexBuffer(prim.ibo, 'uint32')
@@ -2699,6 +2729,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
               if (glbEntry?.state !== 'ready' || glbEntry.blended.length === 0) continue
               for (const prim of glbEntry.blended) {
+                if (mesh.part !== undefined && prim.part !== mesh.part) continue
                 pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
                 pass.setVertexBuffer(0, prim.vbo)
                 pass.setIndexBuffer(prim.ibo, 'uint32')

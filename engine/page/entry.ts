@@ -387,11 +387,11 @@ export function createEntry(o: EntryNeeds): EntryController {
         e.preventDefault()
         e.stopPropagation()
         walksSkipClickUntil = performance.now() + 450
-        o.me.walk(!o.me.on)
+        o.me.fly()
       })
       walks.addEventListener('click', (e) => {
         if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
-        o.me.walk(!o.me.on)
+        o.me.fly()
       })
       up.before(walks)
       up.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
@@ -405,10 +405,11 @@ export function createEntry(o: EntryNeeds): EntryController {
         ui.kit?.refresh?.(el)
       }
       o.watch(() => {
-        const afoot = o.me.on
+        const afoot = o.me.on && !o.me.jet.on
         const chuteReady = o.me.canOpenCanopy
         legend(up, 'up', afoot ? (chuteReady ? 'Chute' : 'Jump') : 'Up')
-        legend(walks, 'walks', afoot ? 'Fly' : 'Walk')
+        legend(walks, 'walks', afoot ? (o.me.lift === 'jet' ? 'Jetpack' : 'Fly') : o.me.on ? 'Cut' : 'Walk')
+        if (walks) { walks.hidden = afoot && o.me.lift === null; walks.classList.toggle('jet', o.me.lift === 'jet') }
         if (up && up.classList.contains('chute') !== chuteReady) {
           up.classList.toggle('chute', chuteReady)
           ui.kit?.refresh?.(up)
