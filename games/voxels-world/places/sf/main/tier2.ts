@@ -857,7 +857,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     seen, arrivalAsked, stageWorkbench, garagesWanted, localRagdolls: cs.localRagdolls,
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
-    limp: cs.limp, lyingAt: cs.folkRise.lying, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
+    limp: cs.limp, lyingAt: cs.folkRise.lying, cuts, inTheWay: () => inTheWayFn(), everyone: () => others?.everyone() ?? [], lookFaces, facePool,
     askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),

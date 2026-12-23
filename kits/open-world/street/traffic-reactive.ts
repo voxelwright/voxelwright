@@ -237,7 +237,7 @@ export function createTrafficReactive(tc: TrafficShared) {
         }
       }
     }
-    const seed = trafficDriverSeed(car.id)
+    const seed = trafficDriverSeed(car.gid ?? car.id)
     for (let i = tc.ejectedDrivers.length - 1; i >= 0; i--) if (tc.ejectedDrivers[i].seed === seed) tc.ejectedDrivers.splice(i, 1)
     const ol = Math.hypot(outDir[0], outDir[2]) || 1
     const ox = outDir[0] / ol, oz = outDir[2] / ol

@@ -11,7 +11,7 @@ import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
-import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
+import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE, STREET } from './frames.ts'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
 /** What a rule gave someone's figure: a look (wear.ts), and a move by its name or its keys, the `n`th it was given, with what it is aimed at. */
@@ -133,6 +133,9 @@ export interface Link {
   say(name: string, text: string): void
   /** Something someone said, this page's own words among them. What it holds is text someone typed: to be shown, never obeyed. */
   onsaid: ((said: { n: number; by: string; name: string; text: string; at: [number, number, number] }) => void) | null
+  /** SPIKE (#2447): what this page tells the others of the street, and what they told. */
+  street(bytes: Uint8Array): void
+  onstreet: ((by: string, bytes: Uint8Array) => void) | null
   /** Seconds on the world's own clock, which every page of it shares: the town's residents go by it. */
   clock(): number
   /** This page's name in the world: an echo `by` it is its own. */
@@ -223,6 +226,8 @@ export function link(base = '/world', via: Via | null = null): Link {
       extractionListener = listener
       if (extractionState) listener?.(extractionState)
     },
+    street(bytes) { let b = ''; for (const v of bytes) b += String.fromCharCode(v); void fetch(`${base}/street`, { method: 'POST', body: JSON.stringify({ b: btoa(b) }) }).catch(() => {}) },
+    onstreet: null,
     carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
     get base() { return base },
     get streamSignal() { return line.stop.signal },
@@ -285,7 +290,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   }
   const text = new TextDecoder()
   /** A frame, read: JSON for what is JSON, the core's words for the rest. */
-  const read = (kind: number, payload: Uint8Array<ArrayBuffer>): unknown => kind === NOW ? (payload.length >= 8 ? new Float64Array(payload.buffer, 0, 1)[0] : 0) : kind === LOG || kind === STATE ? new Uint32Array(payload.buffer, 0, payload.length / 4) : JSON.parse(text.decode(payload))
+  const read = (kind: number, payload: Uint8Array<ArrayBuffer>): unknown => kind === NOW ? (payload.length >= 8 ? new Float64Array(payload.buffer, 0, 1)[0] : 0) : kind === LOG || kind === STATE ? new Uint32Array(payload.buffer, 0, payload.length / 4) : kind === STREET ? payload : JSON.parse(text.decode(payload))
   /** A frame of the world this page is in, said to the page. */
   const say = (kind: number, data: unknown, n = 0) => {
     if (kind === NOW) { live = true; if (data && sane(data)) behind = data - Date.now(); self.onrealm?.(realm) }
@@ -296,6 +301,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       else if ('minigame' in m) self.onminigame?.(m.minigame)
       else { const command = readDirectorCommand(m.director); if (command) self.ondirector?.(command) }
     }
+    else if (kind === STREET) { const p = data as Uint8Array, n = p[0]; self.onstreet?.(text.decode(p.subarray(1, 1 + n)), p.slice(1 + n)) }
     else if (kind === SAID) self.onsaid?.(data as Parameters<NonNullable<Link['onsaid']>>[0])
     else if (kind === ECHO) {
       const echo = data as Echo
@@ -406,6 +412,7 @@ export function link(base = '/world', via: Via | null = null): Link {
             // the last one, once the destination's history has been replayed.
             if ('core' in m) { l.core = m; continue }
           }
+          if (kind === STREET) continue
           if (kind === STATE || kind === HERE) { if (l.whole) { const last = l.held.findLastIndex((h) => h.kind === kind && (kind === STATE || (h.data as Someone).by === (data as Someone).by)); if (last >= 0) l.held.splice(last, 1) } else continue }
           if (kind === ECHO && (data as Echo).realm) l.realm = changed(l.realm, (data as Echo).realm!)
           l.held.push({ kind, data })

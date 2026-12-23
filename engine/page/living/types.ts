@@ -302,6 +302,7 @@ export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   /** The library model, where known, independent of paint and service names. */
   modelId?: string
+  /** SPIKE (#2447): the id its record in a shared world is to have, and how it stands there: the middle of its underside, and its turn. */ ref?: string; rest?: Controls['rest']
   hero?: VehicleHero
   /** Optional portable HSK1 pack reference preserved across shared/replayed spawns (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain

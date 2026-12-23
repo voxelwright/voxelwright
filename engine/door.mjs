@@ -31,7 +31,7 @@ import { setSctpSettings } from 'node-datachannel'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
-import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
+import { BODIES, ECHO, REPLACED, STATE, STREET } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
 
 const scrypt = promisify(scryptCb)
@@ -98,6 +98,8 @@ const ROUTES = [
   { m: 'POST', p: '/world/act', who: 'all', by: 'body', rate: 'act', why: 'doing what a rule offers (playing its game)' },
   { m: 'POST', p: '/world/pick', who: 'all', by: 'body', rate: 'act', why: 'picking from what a rule shows' },
   { m: 'POST', p: '/world/drive', who: 'all', by: 'drive', rate: 'drive', why: 'riding a living thing: only the one this connection is on' },
+  // SPIKE (#2447): what a page tells the others of the traffic it drives. It goes from here to them, and no further.
+  { m: 'POST', p: '/world/street', who: 'all', rate: 'street', most: 64 << 10, relay: true, why: 'the street\'s cars this page drives, for the pages near it' },
   // Asking about the world: answers, nothing changed
   { m: 'GET', p: '/world/at', who: 'all', q: ['x', 'y', 'z'], rate: 'look', why: 'what a cell is' },
   { m: 'GET', p: '/world/look', who: 'all', q: ['x', 'y', 'z', 'dx', 'dy', 'dz'], rate: 'look', why: 'what a line meets' },
@@ -343,6 +345,7 @@ export function door(o) {
   /** Every connection, welcomed or not; a welcomed one has `you`. */
   const conns = new Set()
   const welcomed = () => [...conns].filter((c) => c.you)
+  const relayed = { messages: 0, bytes: 0 }
   /** Joins answered and not yet let in or closed. */
   const pending = () => [...conns].filter((c) => !c.you)
   /**
@@ -535,7 +538,7 @@ export function door(o) {
       }
       if (stopped) { try { pc.close() } catch { /* already */ } pc = null; unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
       c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Line(), placed: 0, again: null,
-        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), drive: pool(limits.drive), look: pool(limits.look) } }
+        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), street: pool(15), act: pool(limits.act), drive: pool(limits.drive), look: pool(limits.look) } }
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
       c.gone = Promise.withResolvers()
@@ -824,6 +827,13 @@ export function door(o) {
       }
       if (route.rules && json.rule !== undefined && !(json.rule && typeof json.rule.id === 'string' && RULE_ID.test(json.rule.id))) return reply(c, h.n, 400, 'a rule has an id')
     }
+    if (route.relay) {
+      const by = Buffer.from(c.you), bytes = Buffer.from(String(json?.b ?? ''), 'base64'), f = Buffer.alloc(13 + by.length + bytes.length)
+      f.writeUInt32LE(STREET, 0); f.writeUInt32LE(1 + by.length + bytes.length, 8); f[12] = by.length; by.copy(f, 13); bytes.copy(f, 13 + by.length)
+      for (const w of welcomed()) if (w !== c && w.newest?.now) { w.newest.put(f); flush(w) }
+      relayed.messages++; relayed.bytes += bytes.length
+      return reply(c, h.n, 202, '{}')
+    }
     const path = url.pathname + (q.size ? `?${q}` : '')
     if (route.stream) return stream(c, h.n, path)
     c.inflight++
@@ -874,6 +884,7 @@ export function door(o) {
           if (length - at < 12 + size) break
           let frame = room.subarray(at, at + 12 + size)
           at += 12 + size
+          if (kind === 4) c.newest.now = true
           if (kind === BODIES) { try { c.seat = JSON.parse(frame.subarray(12).toString('utf8')).seat?.[c.you] ?? null } catch { /* not ours to read */ } }
           // (One of a person is kept past this turn, so it is a copy: the room is written over.)
           if (REPLACED.has(kind)) { const once = newest.hold(kind, kind === STATE ? frame : Buffer.from(frame)); if (once) put(once); continue }

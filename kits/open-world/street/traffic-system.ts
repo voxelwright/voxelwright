@@ -87,6 +87,7 @@ import { createTrafficDepots } from './traffic-depots.ts'
 import { createTrafficDrive } from './traffic-drive.ts'
 import { createTrafficTransit } from './traffic-transit.ts'
 import { createTrafficReactive } from './traffic-reactive.ts'
+import { createSharedStreet } from './shared-street.ts'
 
 export function createTrafficSystem(
   o: StreetOptions,
@@ -247,6 +248,8 @@ export function createTrafficSystem(
   Object.assign(tc, createTrafficTransit(tc))
   Object.assign(tc, createTrafficReactive(tc))
 
+  if (o.share) tc.shared = createSharedStreet(tc, o.share)
+
   const onEvictSquare = (name: string, rec: SquareRecord, bounds: [number, number, number, number]) => {
     const [sx0, sz0, sx1, sz1] = bounds
     if (craters.length) {
@@ -305,22 +308,26 @@ export function createTrafficSystem(
     if (tc.lastEye && Math.hypot(eye[0] - tc.lastEye[0], eye[2] - tc.lastEye[2]) > 1500) {
       const kept = traffic.filter((c) => (c.racer !== undefined || c.macro !== undefined) && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
       const keptSet = new Set(kept)
+      tc.shared?.leave()
       for (const c of traffic) if (!keptSet.has(c)) freeVehicle(c)
       for (const c of depotCars) freeVehicle(c)
       traffic.length = 0; depotCars.length = 0; traffic.push(...kept)
+      tc.shared?.moved()
       tc.forgetTrams(); holds.clear(); tc.filled = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
     }
     tc.lastEye = [eye[0], eye[1], eye[2]]
     tc.lastView = view
     tc.park(eye, o.hour())
     lap('park')
-    if (roads.size && ready.size && (!tc.filled || simDt > 0)) {
+    tc.shared?.step(simDt, view)
+    if (roads.size && ready.size && (!tc.filled || simDt > 0) && (tc.shared?.mayFill ?? true)) {
       tc.spawn(view, !tc.filled)
       tc.busSpawn(view, !tc.filled, o.clock())
       tc.filled = true
     }
     lap('spawn')
     tc.drive(simDt, view, o.clock())
+    tc.shared?.after(simDt, view)
     lap('drive')
     tc.depotStep(simDt, view)
     lap('depot')
@@ -449,6 +456,7 @@ export function createTrafficSystem(
     onEvictSquare,
     onGraphChanged,
     onRobotaxiModelReady: tc.onRobotaxiModelReady,
+    get shared() { return tc.shared },
     stepFrame,
     hideAllWhenDisabled,
     dropCue: tc.dropCue,

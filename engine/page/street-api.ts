@@ -579,6 +579,11 @@ export interface Car {
   /** How much the bend it is on turned it last frame (radians per cell of road): a sharp one is driven slower. */
   bendRate?: number
 
+  /** SPIKE (#2447): driven by another page of this shared world, and what that page told of it. */
+  told?: import('../../kits/open-world/street/shared-street.ts').Told
+  /** SPIKE (#2447): what every page of the world calls this car. */
+  gid?: number
+
   // Emergency & racing
   emergency?: EmergencyKind
   racer?: number
@@ -813,6 +818,8 @@ export interface Street {
   remove(carId: number): boolean
   where(carId: number, out: Float64Array): boolean
   readonly nearMissCues: readonly PedestrianNearMissCue[]
+  /** SPIKE (#2447). */
+  readonly shared?: import('../../kits/open-world/street/shared-street.ts').SharedStreet
   rng: number
   cable(x: number, z: number): { in: number; near: number } | null
   enabled: boolean
@@ -835,6 +842,10 @@ export interface Street {
 }
 
 export interface StreetOptions {
+  /** SPIKE (#2447): the others in this shared world, and the way to tell them of the traffic. */
+  share?: import('../../kits/open-world/street/shared-street.ts').StreetShare
+  /** SPIKE (#2447): this page's own solver moves nothing (a shared world's does): street cars stay as they are drawn. */
+  bodiless?: boolean
   /** Fault injection for the multilayer route regression check. */
   ignoreRacerLayers?: boolean
   /** Where the life files (`life/index.json`) and the kept vehicles (`cars/index.json`) are. */

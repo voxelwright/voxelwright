@@ -66,7 +66,7 @@ export function createDriverPoses(o: StreetOptions, render: StreetModelsRender, 
       const fr = (p.frame as [number, number, number, number] | undefined) ?? [0, 0, 0, 1]
       fr[0] = q[0]; fr[1] = q[1]; fr[2] = q[2]; fr[3] = q[3]
       p.frame = fr
-      p.seed = trafficDriverSeed(c.id)
+      p.seed = trafficDriverSeed(c.gid ?? c.id)
       p.sfResident = true
       p.sfSpecialist = c.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined
       p.carEntry = undefined

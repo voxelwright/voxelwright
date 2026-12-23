@@ -383,7 +383,7 @@ export function allowed(body) {
 export const MOTOR = { front: [0, 3], grip: [0, 4], power: [0, 2000], top: [0, 1500], steer: [0, 1.2], hover: [0, 200], lift: [0, 600], upright: [0, 60], turns: [0, 12], jump: [0, 300], tough: [10, 2000] }
 export const SIDE_MOST = 256, BODY_SIDE_MOST = 96, OUT = 8
 export const STRANGER_RECORD_MOST = 40960
-export const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain']
+export const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain', 'rest']
 const within = (v, [lo, hi]) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const near3 = (p, size, out) => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
 export function strangerControls(c, body) {

@@ -147,6 +147,8 @@ export function createTrafficWake(tc: TrafficShared) {
     const motor = c.model.motor
     const curThing = vehicleThingOf(c.lifecycle)
     if (isEvicted(c.lifecycle) || curThing || isWaking(c.lifecycle) || !motor) return !!curThing
+    // SPIKE (#2447): in a shared world no page has bodies of its own to wake a street car as.
+    if (tc.o.bodiless) { tc.pending.delete(c); return false }
     const prevInner = unwrapLifecycle(c.lifecycle)
     const wasEntryHeld = isEntryHeld(c.lifecycle)
     const prevToDrive = o2.toDrive ?? vehicleToDriveOf(c.lifecycle)
@@ -281,6 +283,20 @@ export function createTrafficWake(tc: TrafficShared) {
     }
   }
 
+  /** SPIKE (#2447): asks the shared world to make a street car a living thing of its own. Its id is the car's, so of two who take it the world lets one. */
+  const steal = async (c: Car): Promise<import('../../../engine/page/living.ts').Thing | null> => {
+    const m = c.model, motor = m.motor
+    if (!motor || !c.gid) return null
+    const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], c.paint >= 0 ? m.variants[c.paint].body : m.body.palette)
+    const thing = await tc.o.alive.spawn({
+      ref: `street-${c.gid}`, rest: { at: [c.x, c.y, c.z], rot: turnOf(m, c.heading, c.pitch, c.roll ?? 0) as [number, number, number, number] },
+      name: carName(m, c.paint), modelId: m.id, cells: Int32Array.from(body), size: m.size,
+      low: [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + 400, Math.round(c.z - m.size[2] / 2)],
+      motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, ...(isHuskModel(m.id) ? { husk: { id: m.id } } : {}),
+    })
+    return thing.alive ? thing : null
+  }
+
   const sleep = (c: Car) => {
     const thing = vehicleThingOf(c.lifecycle)
     if (!thing) return
@@ -404,7 +420,7 @@ export function createTrafficWake(tc: TrafficShared) {
       })
       for (let k = 0; k < thrownList.length - maxThrown; k++) sleep(thrownList[k])
     }
-    if (!feet || tc.o.alive.riding) return
+    if (!feet || tc.o.alive.riding || tc.o.bodiless) return
     tc.activeFootScratch.length = 0
     for (const l of tc.living) {
       const lt = vehicleThingOf(l.lifecycle)
@@ -457,7 +473,7 @@ export function createTrafficWake(tc: TrafficShared) {
 
   // ── Traffic spawning (PlaceManifest density + policePresence scaling) ──
   return {
-    drivenCar, wakeReady, buildFineParts, wake, sleep, landed,
+    drivenCar, wakeReady, buildFineParts, wake, steal, sleep, landed,
     reachable, passKind, passBy,
   }
 }

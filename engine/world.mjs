@@ -614,6 +614,17 @@ function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
     a.lastPhysBits = physicalBitsOf(a.damage)
   }
   if (!fresh && a.controls.rest) core.living_place(body, ...a.controls.rest.at, ...a.controls.rest.rot)
+  // SPIKE (#2447): a street car that somebody took is born where and how it stood: told as the middle of its underside, and its turn.
+  if (fresh && a.controls.rest && id.startsWith('street-')) {
+    const [w, h, d] = g.size, sum = [0, 0, 0, 0]
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (g.cells[x + w * (z + d * y)]) { sum[0] += x + 0.5; sum[1] += y + 0.5; sum[2] += z + 0.5; sum[3]++ }
+    const v = [sum[0] / sum[3] - w / 2, sum[1] / sum[3], sum[2] / sum[3] - d / 2], [qx, qy, qz, qw] = a.controls.rest.rot
+    const t = [2 * (qy * v[2] - qz * v[1]), 2 * (qz * v[0] - qx * v[2]), 2 * (qx * v[1] - qy * v[0])]
+    const o = [v[0] + qw * t[0] + qy * t[2] - qz * t[1], v[1] + qw * t[1] + qz * t[0] - qx * t[2], v[2] + qw * t[2] + qx * t[1] - qy * t[0]]
+    core.living_place(body, ...a.controls.rest.at.map((p, k) => p + o[k]), qx, qy, qz, qw)
+    const { rest: _, ...controls } = a.controls
+    a.controls = controls
+  }
   parentPort.postMessage({ living: { thing: id, body } })
   nudged = true
   return true

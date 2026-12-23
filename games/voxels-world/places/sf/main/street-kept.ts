@@ -126,6 +126,8 @@ export interface StreetKeptDeps {
   readonly lyingAt: (seed: number) => { readonly at: readonly [number, number, number]; readonly yaw?: number } | null
   readonly cuts: readonly { at: readonly [number, number, number]; radius: number }[]
   readonly inTheWay: () => readonly (readonly [number, number, number])[]
+  /** SPIKE (#2447): everyone else in this shared world, as shown. */
+  readonly everyone: () => readonly { readonly by: string; readonly at: readonly [number, number, number] }[]
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly facePool: SharedLent | null
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
@@ -404,11 +406,24 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   let streetInitPromise: Promise<Street | null> | null = null
-  if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
+  // SPIKE (#2447): `?city=1` a shared street, `?city=own` each page its own (what turning the street on alone would do).
+  const cityAsked = far ? query.get('city') : null, inbox: { by: string; bytes: Uint8Array }[] = []
+  if (far && cityAsked === '1') {
+    // `&citylag=80`: what is told comes that many ms late, and up to half as much again (in order), as over a home line.
+    const lag = Math.max(0, Math.min(2000, Number(query.get('citylag')) || 0)), put = (m: { by: string; bytes: Uint8Array }) => { if (inbox.length < 500) inbox.push(m) }
+    let last = 0
+    far.onstreet = (by, bytes) => { if (!lag) return put({ by, bytes }); last = Math.max(last, performance.now() + lag * (1 + Math.random() * 0.5)); setTimeout(put, last - performance.now(), { by, bytes }) }
+  }
+  if (LOCAL?.street && lively && (!far || cityAsked) && !globalThis.VW_LANDING) {
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
+    // SPIKE (#2447): a street car somebody took is a thing of the world from the moment the world says it lives.
+    if (far && cityAsked === '1') {
+      const was = far.onliving
+      far.onliving = (l) => { was?.(l); const m = /^street-(\d+)$/.exec(l.thing); if (m && l.body) streetLife?.shared?.gone(Number(m[1])) }
+    }
     // Load street life dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
     streetInitPromise = behind('street life', afterDissolve.then(() => deps.loadStreet()).then(({ street: streetOf }) => {
       const junctionsFile = streetCfg.junctions
@@ -416,6 +431,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         ignoreRacerLayers: introPlant('layerblind'),
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
         place: deps.place ?? undefined,
+        ...(far ? { bodiless: true } : {}),
+        ...(far && cityAsked === '1' ? { share: { me: far.me, now: () => far.clock(), others: () => deps.everyone(), send: (bytes: Uint8Array) => far.street(bytes), inbox } } : {}),
         noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), lying: (seed) => deps.lyingAt(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,

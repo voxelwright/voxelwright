@@ -1109,7 +1109,7 @@ export function living(o: LivingOptions): Living {
       const motor = withCurb(asked.motor, asked.modelId ?? asked.husk?.id), making = motor === asked.motor ? asked : { ...asked, motor }
       if (o.world) {
         // In a shared world it is made as any thing is, its record and its cells together, and its controls with them: the world brings it to life.
-        const ref = `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)
+        const ref = making.ref ?? `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)
         hoped.set(ref, done)
         const timeout = setTimeout(() => { none() }, 10_000)
         const none = () => { if (!hoped.delete(ref)) return; clearTimeout(timeout); done({ ...making, id: 0, alive: false }) }
@@ -1154,6 +1154,7 @@ export function living(o: LivingOptions): Living {
             ...(husk ? { husk } : {}),
             ...(making.powertrain ? { powertrain: making.powertrain } : {}),
             ...(making.plate === null ? { plate: null } : {}),
+            ...(making.rest ? { rest: making.rest } : {}),
           }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
         }, () => none())

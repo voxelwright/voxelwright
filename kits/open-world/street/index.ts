@@ -381,6 +381,7 @@ export function street(o: StreetOptions): Street {
     release: trafficSys.release,
     remove: trafficSys.remove,
     get nearMissCues() { return trafficSys.nearMissCues },
+    get shared() { return trafficSys.shared },
     get rng() { return trafficSys.rng },
     set rng(v: number) { trafficSys.rng = v },
     cable: trafficSys.cable,

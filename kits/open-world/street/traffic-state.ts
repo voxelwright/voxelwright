@@ -98,6 +98,8 @@ export interface Mover {
 }
 
 export interface TrafficShared {
+  /** SPIKE (#2447): the traffic other pages drive. */
+  shared: import('./shared-street.ts').SharedStreet | undefined
   o: StreetOptions
   placeConfig: StreetPlaceConfig
   vehicles: VehicleTable
@@ -292,6 +294,7 @@ export interface TrafficShared {
   wakeReady: (c: Car, inside: boolean) => boolean
   buildFineParts: (m: Model, paint: number, parts: readonly { l: Look; i: number }[], looksArr: readonly FineCells[], outside: ReadonlySet<number>) => Fine[]
   wake: (c: Car, o2: Waking) => Promise<boolean>
+  steal: (c: Car) => Promise<Thing | null>
   sleep: (c: Car) => void
   landed: (view: View) => void
   reachable: (feet: readonly number[] | null) => void
@@ -483,6 +486,7 @@ export function createTrafficShared(
   }
 
   const tc: TrafficShared = {
+    shared: undefined,
     o, placeConfig, vehicles, world, models, hooks, sideSign,
     simTimeNow: () => hooks.getSimTime(),
     simMs: () => hooks.getSimTime() * 1000,
@@ -532,7 +536,7 @@ export function createTrafficShared(
     choose: () => null, alongLine: () => null, exitOf: () => null, settleAhead: () => {}, nextOf: () => null, place: () => {}, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
-    wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
+    wakeReady: () => false, buildFineParts: () => [], wake: async () => false, steal: async () => null,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
     passBy: () => {}, spawn: () => {}, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),

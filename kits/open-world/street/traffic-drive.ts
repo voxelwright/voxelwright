@@ -591,6 +591,7 @@ export function createTrafficDrive(tc: TrafficShared) {
 
     for (let i = tc.traffic.length - 1; i >= 0; i--) {
       const c = tc.traffic[i], r = c.road!
+      if (c.told) continue
       if (isRetiring(c.lifecycle)) {
         const dRet = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
         if (dRet > TRAFFIC_RETIRE || tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
@@ -1397,7 +1398,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
       const vehicleStall = !rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
-      if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && tc.unseen(c.x, c.z, view)) || (c.stuck! > 10 && tc.unseen(c.x, c.z, view))) {
+      if ((d > TRAFFIC_RETIRE && (tc.shared?.unseenByOthers(c.x, c.z) ?? true)) || (!c.next && c.s! >= c.road!.len - 12 && tc.unseen(c.x, c.z, view)) || (c.stuck! > 10 && tc.unseen(c.x, c.z, view))) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
       }
       if (tc.racing?.line && c.racer === undefined && !c.macro && (c.gridS ?? 0) > RACE_GRIDLOCK_S && tc.marshalled(c.x, c.z)) {

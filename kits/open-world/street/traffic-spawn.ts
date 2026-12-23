@@ -580,6 +580,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
   const limit = (r: Road) => (r.highway === 'motorway' ? 240 : r.highway === 'motorway_link' ? 140 : r.flags & 4 ? SLOW : r.lanes >= 2 ? FAST : ORDINARY)
 
   const unseen = (x: number, z: number, view: View) => {
+    if (tc.shared && !tc.shared.unseenByOthers(x, z)) return false
     const dx = x - view.eye[0], dz = z - view.eye[2], d = Math.hypot(dx, dz)
     if (d > 1500) return true
     const ahead = (dx * view.forward[0] + dz * view.forward[2]) / (Math.hypot(view.forward[0], view.forward[2]) || 1)
@@ -807,7 +808,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (sg <= -25 || (by <= -1_000_000 && tc.o.land.feet_at(Math.round(tc.P.x), Math.round(tc.P.z)) - sg > 30)) continue
       const spawnY = by > -1_000_000 ? by : sg + 1
       const d = Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2])
-      if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
+      if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view))) || (any && tc.shared && !tc.shared.unseenByOthers(tc.P.x, tc.P.z))) continue
       const nearSlots = tc.allVehicleGrid.queryRadius(tc.P.x, tc.P.z, 150, tc.vehSlotScratch)
       let laneCrowd = false
       for (let k = 0; k < nearSlots; k++) {
@@ -906,7 +907,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, tc.P)
         const d = Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2])
-        if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
+        if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view))) || (any && tc.shared && !tc.shared.unseenByOthers(tc.P.x, tc.P.z))) continue
         if (!open(on.r)) continue
         if (tc.traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - tc.P.x, c.z - tc.P.z) < p.apart / 2)) continue
         if (tc.traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
