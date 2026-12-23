@@ -248,7 +248,7 @@ try {
       const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
       const heads = [...sky.querySelectorAll('.part.screen .res-dynamic .r-title, .part.screen .res-upscale h3, .part.screen .res-sharpness h3, .part.screen .blur-amount h3, .part.screen .fps-limit h3')].filter(shown).map((el) => el.textContent.trim())
       const groups = [...sky.querySelectorAll('.part.screen .res-dynamic, .part.screen .res-upscale, .part.screen .res-sharpness, .part.screen .blur-amount, .part.screen .fps-limit')].filter(shown).map((el) => el.getBoundingClientRect())
-      const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
+      const gaps = groups.flatMap((a, i) => groups.slice(i + 1).map((b) => Math.round(Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom))))
       return { heads, gaps }
     })
     check(screenLay.heads.join('|') === 'Dynamic resolution|Upscaling|Sharpness|Motion blur|FPS limit', `${size}: Screen groups ordered cleanly (${screenLay.heads.join(', ')})`)
