@@ -133,7 +133,7 @@ type PlayEngine = StudioEngineHandle & {
 const HUD_CONTROLS = [
   '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
   '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
-  '#realm .egg-line', '#realm .lobbies', '#realm .wheel .slot', '#realm .stick.on',
+  '#realm .egg-line', '#realm .wheel .slot', '#realm .stick.on',
   '#first .credits', '#first .corner a',
   '[data-panel="wand-take"] button', '[data-panel="living"] button', '[data-panel="living"] .vx-recess', '[data-panel="living"] .dt-wheel',
   '[data-panel="drive-hud"]', '[data-panel="radio-yt"]', '[data-panel="studio"] .vw-studio-pill',

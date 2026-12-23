@@ -217,8 +217,16 @@ try {
     await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=mirrors]').click())
     await p.evaluate(() => window.__finishApply())
 
-    await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())
-    check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom' && !document.querySelector('#realm .esc-applying')?.hidden), `${size}: toggling GI off keeps Custom and shows applying notice immediately`)
+    // A phone never runs global illumination, so its switch is off, locked and says so (#2436): shadows is pressed there.
+    const giSwitch = await p.evaluate(() => {
+      const el = document.querySelector('#realm input.gfx-feature[data-feature=gi]'), note = el.closest('label').querySelector('.gfx-note')
+      return { on: el.checked, locked: el.disabled, note: note.hidden ? '' : note.textContent }
+    })
+    const giSaid = size === 'phone' ? { on: false, locked: true, note: 'Not on phones' } : { on: true, locked: false, note: '' }
+    check(JSON.stringify(giSwitch) === JSON.stringify(giSaid), `${size}: the GI switch says what the renderer does (${JSON.stringify(giSwitch)})`)
+    const pressed = size === 'phone' ? 'shadows' : 'gi'
+    await p.evaluate((key) => document.querySelector(`#realm input.gfx-feature[data-feature=${key}]`).click(), pressed)
+    check(await p.evaluate((key) => window.__features()[key] === false && window.__choice.setup === 'custom' && !document.querySelector('#realm .esc-applying')?.hidden, pressed), `${size}: toggling ${pressed} off keeps Custom and shows applying notice immediately`)
     await p.evaluate(() => window.__finishApply())
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=ultra]').click())
     await p.evaluate(() => window.__finishApply())

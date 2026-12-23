@@ -212,6 +212,8 @@ const thereAndBack = async (options, phone) => {
   const panelKey = async () => {
     const fold = await realm.evaluate(() => { const r = document.querySelector('#realm .fold').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })
     await press(...fold); await page.waitForTimeout(500)
+    // (An entry of Experimental settings, #2436: switched on as a player would have it.)
+    await realm.evaluate(() => { const i = document.querySelector('#realm input.acc-experimental-settings'); if (!i.checked) i.click() })
     const home = await realm.evaluate(() => { const b = document.querySelector('#realm .home'), r = b?.getBoundingClientRect(); return b && b.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? { at: [r.x + r.width / 2, r.y + r.height / 2], size: [Math.round(r.width), Math.round(r.height)], words: b.textContent.trim() } : null })
     await page.screenshot({ path: join(shots, `back-panel-${size}.png`) })
     if (home) await press(...home.at)

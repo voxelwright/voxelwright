@@ -19,6 +19,7 @@ import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
 import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
+import { EXPERIMENTAL_ENTRY } from './hud-shell.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
 import { sampleElevation } from './nav-data.ts'
@@ -364,7 +365,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     let backBtn = foot?.querySelector<HTMLButtonElement>('button.home') ?? null
     if (foot && !backBtn) {
       backBtn = Object.assign(document.createElement('button'), {
-        className: 'vx-button home vx-hw-key',
+        className: `vx-button home vx-hw-key ${EXPERIMENTAL_ENTRY}`,
         type: 'button',
         textContent: 'Back to the view',
         title: 'Back to the first view (`)',

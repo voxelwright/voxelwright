@@ -148,7 +148,7 @@ export function tabKeyMarkup(t: (typeof SETTINGS_TABS)[number], selected: boolea
  * click target, and `input.checked` stays the state). The paddle and its pip move with `input:checked`; the words say
  * which side is on, so colour is never the only sign. Drawn by CSS, not the kit's voxels.
  */
-export const SLIDE_TOGGLE = '<span class="vx-slide-toggle esc-slide" aria-hidden="true"><span class="vx-slide-toggle-paddle"><i class="vx-led-pip"></i></span></span><span class="esc-onoff" aria-hidden="true"><b class="on">On</b><b class="off">Off</b></span>'
+export const SLIDE_TOGGLE = '<span class="vx-slide-toggle esc-slide" aria-hidden="true"><span class="vx-slide-toggle-paddle"><i class="vx-led-pip"></i></span></span><span class="esc-onoff" aria-hidden="true"><b class="off">Off</b><b class="on">On</b></span>'
 
 /** A labelled switch row: copy on the left, the slide toggle on the right. `cls` names the input for the panel's wiring. */
 export function switchRowMarkup(o: { cls: string; title: string; note?: string; checked: boolean; rowClass?: string; hint?: string }): string {
@@ -440,7 +440,7 @@ export function craftHeaderMarkup(enclosure: string): string {
   const b = badgeFor(enclosure)
   return `<div class="esc-hdr">
           <div class="esc-title">
-            <span class="esc-brand">Voxelwright / <strong>Settings</strong></span>
+            <span class="esc-brand">Voxels.World</span>
             <button class="esc-badge" type="button" data-esc-nav="finish" aria-label="Hardware build: ${b.long}. Open Finish &amp; Fittings" title="Finish &amp; Fittings: change the enclosure, keycaps and lighting"><span class="esc-badge-long">${b.long}</span><span class="esc-badge-short">${b.short}</span><i class="esc-badge-led" aria-hidden="true"></i></button>
           </div>
           <span class="esc-leds" aria-hidden="true"><i class="vx-led-pip power" data-on></i><i class="vx-led-pip busy"></i><i class="vx-vents"></i></span>
@@ -718,9 +718,9 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
 #realm-sky .esc-brand {
   font: 700 13px/1.1 var(--vx-font);
   letter-spacing: 0.04em;
+  text-transform: none;
   color: var(--vx-hw-ink);
 }
-#realm-sky .esc-brand strong { font-weight: 700; color: inherit; }
 #realm-sky .esc-badge {
   position: relative;
   display: inline-flex;
@@ -1147,7 +1147,6 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
       box-shadow: 0 1px #71decb64, 0 -2px 3px #6dbdad35;
     }
     #realm-sky .esc-brand { font: 620 17px/1.15 var(--vx-craft-font); letter-spacing: -.009em; position: relative; top: .5px; }
-    #realm-sky .esc-brand strong { font-weight: inherit; }
     #realm-sky .esc-badge {
       font: 400 11px/1 var(--vx-craft-font); letter-spacing: -.017em; min-height: 20px;
       padding: 3px 7px; background: #0003;
@@ -1342,7 +1341,6 @@ html:not(.first) #realm-sky[data-esc-translucent][data-vx-gpu] .esc-brand { colo
   }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-hdr { gap: 6px; padding-bottom: 7px; }
   html:not(.first) #realm-sky .esc-brand { font-size: 11px; font-weight: 550; letter-spacing: .01em; }
-  html:not(.first) #realm-sky .esc-brand strong { font-weight: inherit; }
   html:not(.first) #realm-sky .esc-studio { padding-inline: 8px; font-size: 12px; }
   html:not(.first) #realm-sky .esc-badge { font: 400 10px/1 var(--vx-craft-font); min-block-size: 19px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { padding: 2px; gap: 5px; }

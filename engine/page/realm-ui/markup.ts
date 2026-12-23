@@ -8,7 +8,7 @@ import {
   pctText, savedEnclosure, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
 } from "../settings-console.ts"
 import { offlineMarkup } from "../offline-ui.ts"
-import { loadShowSpeedo, loadSpeedUnit, motionBlurLevelOf, type ShooterPrefs, type UiAccessPrefs } from "../hud-shell.ts"
+import { EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, loadShowSpeedo, loadSpeedUnit, motionBlurLevelOf, type ShooterPrefs, type UiAccessPrefs } from "../hud-shell.ts"
 import type { AudioPrefs } from "../sound/audio-prefs.ts"
 import {
   TABS, VISION_OPTIONS, clock, realmCaptureActions, realmGraphicsMarkup, realmLookOptions, realmPostFx,
@@ -22,11 +22,12 @@ interface InitialSettings {
   shooterPrefs: ShooterPrefs
   experimentalTools: boolean
   experimentalDriverCam: boolean
+  experimentalSettings: boolean
   initAudio: AudioPrefs
 }
 
 export function mountRealm(page: RealmPage, initial: InitialSettings) {
-  const { currentFinish, uiAccess, shooterPrefs, experimentalTools, experimentalDriverCam, initAudio } = initial
+  const { currentFinish, uiAccess, shooterPrefs, experimentalTools, experimentalDriverCam, experimentalSettings, initAudio } = initial
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -34,6 +35,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
 
   const root = document.createElement('div')
   root.id = 'realm'
+  root.toggleAttribute(EXPERIMENTAL_ATTR, experimentalSettings)
   const gfx = realmGraphicsMarkup(page.graphics?.presets ?? [])
   const captures = realmCaptureActions(page)
   const postFxList = realmPostFx(page)
@@ -42,7 +44,6 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
   const scalePct = Math.round(uiAccess.scale * 100)
 
   root.innerHTML = /* html */ `
-    ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <div class="esc-backdrop" aria-hidden="true" hidden></div>
     <section class="vx-deck sky" id="realm-sky" data-vx-hw="panel" data-vx-rails role="dialog" aria-modal="false" aria-label="Settings console">
@@ -203,6 +204,11 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
               <div class="esc-field esc-experimental">
                 <div class="esc-field-hdr"><h2>Experimental</h2></div>
                 <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Experimental settings</strong><small>Show Servers, Depth of field and Back to the view in this menu</small></span>
+                  <input type="checkbox" role="switch" class="acc-experimental-settings"${experimentalSettings ? ' checked' : ''}>
+                  ${SLIDE_TOGGLE}
+                </label>
+                <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Add a second page to the weapon wheel: saber, Cleave, spells, wand and charges</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
                   ${SLIDE_TOGGLE}
@@ -329,11 +335,11 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                 <div class="sys-grid">
                   ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; connected music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}
                   ${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}
-                  ${page.servers ? '<button class="vx-button esc-servers" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers…</button>' : ''}
+                  ${page.servers ? '<button class="vx-button esc-servers ' + EXPERIMENTAL_ENTRY + '" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers…</button>' : ''}
                   ${page.invite ? '<button class="vx-button esc-servers" type="button" aria-haspopup="dialog" title="The server you are in (F7)">Invite friends…</button>' : ''}
                   ${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}
                   ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report bug…</button>' : ''}
-                  ${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}
+                  ${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxels.World for fullscreen and offline play">Install app</button>' : ''}
                 </div>
               </div>` : ''}
 
@@ -406,7 +412,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
   if (postFxHost) {
     for (const effect of postFxList) {
       const label = document.createElement('label')
-      label.className = 'vx-toggle'
+      label.className = effect.experimental ? `vx-toggle ${EXPERIMENTAL_ENTRY}` : 'vx-toggle'
       const copy = document.createElement('span')
       copy.className = 'esc-toggle-copy'
       const title = document.createElement('strong')
@@ -416,6 +422,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
       toggle.type = 'checkbox'
       toggle.setAttribute('role', 'switch')
       toggle.checked = effect.checked
+      toggle.dataset.effect = effect.id
       toggle.disabled = effect.disabled
       toggle.addEventListener('change', () => effect.change?.(toggle.checked))
       label.append(copy, toggle)

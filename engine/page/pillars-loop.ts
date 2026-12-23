@@ -1256,7 +1256,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     photo: () => { void captureCinemaPhoto() },
     sharePhoto: async () => {
       if (!lastPhoto || photoBusy) { hud.notice(photoBusy ? 'Still rendering your photo.' : 'Take a cinema photo first.'); return }
-      const result = await shareGame({ files: [lastPhoto], title: 'Voxelwright', text: 'My cinema photo', url: new URL('/', location.href).href })
+      const result = await shareGame({ files: [lastPhoto], title: 'Voxels.World', text: 'My cinema photo', url: new URL('/', location.href).href })
       if (result === 'fallback') hud.notice('Share the PNG from your downloads.')
     },
     snapshot: () => openSnapshots(),
