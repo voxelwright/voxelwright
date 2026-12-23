@@ -267,36 +267,17 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
     return [minX, maxX, minZ, maxZ] as const
   })
 
+  const at = { x: 0, z: 0, tx: 1, tz: 0 }
   const sampleFlat = (l: L, left: number): Float32Array => {
     const tt = timetableAt(l, left)
     const maxSec = Math.max(0, Math.ceil((tt.length - 1) * step))
     const flat = new Float32Array(maxSec * 4)
-    const { p, cum } = l
-    const n = cum.length
-    const lastSeg = Math.max(0, n - 2)
-    let segIdx = 0
     for (let dt = 0; dt < maxSec; dt++) {
       const f = dt / step, i = Math.floor(f)
       if (i + 1 >= tt.length) break
-      const s = tt[i] + (tt[i + 1] - tt[i]) * (f - i)
-      let lo: number, hi: number, frac: number
-      if (s <= 0 || n < 2) {
-        lo = 0; hi = Math.min(1, n - 1); frac = 0
-      } else if (s >= cum[n - 1]) {
-        lo = lastSeg; hi = n - 1; frac = 1
-      } else {
-        while (segIdx < lastSeg && cum[segIdx + 1] <= s) segIdx++
-        while (segIdx > 0 && cum[segIdx] > s) segIdx--
-        lo = segIdx; hi = segIdx + 1
-        frac = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo])
-      }
-      const dx = p[2 * hi] - p[2 * lo], dz = p[2 * hi + 1] - p[2 * lo + 1]
-      const len = Math.hypot(dx, dz) || 1
+      railPose(l.p, l.cum, tt[i] + (tt[i + 1] - tt[i]) * (f - i), RAIL_HALF_BASE.cable, at)
       const o = dt * 4
-      flat[o] = p[2 * lo] + dx * frac
-      flat[o + 1] = p[2 * lo + 1] + dz * frac
-      flat[o + 2] = dx / len
-      flat[o + 3] = dz / len
+      flat[o] = at.x; flat[o + 1] = at.z; flat[o + 2] = at.tx; flat[o + 3] = at.tz
     }
     return flat
   }
@@ -433,6 +414,48 @@ export function along(
   into.z = p[2 * lo + 1] + (p[2 * hi + 1] - p[2 * lo + 1]) * f
   segTangent(p, lo, into)
   return lo
+}
+
+/**
+ * Half the distance between the two wheel sets of what runs on rails, in cells: a cable car's trucks stand 3.90 m apart
+ * and a streetcar's 6.93 m (`wheelbaseMeters`, sculpted-car-manifest.ts). kits/test/rail-corners.mjs holds them together.
+ */
+export const RAIL_HALF_BASE = { cable: 19.5, tram: 34.7 } as const
+
+/**
+ * A rail line without a first or last piece that doubles back on the way. The map's California line opens with two metres
+ * of the track behind it, and a car set off facing backwards and turned about on its spot.
+ */
+export function withoutSpurs(flat: readonly number[]): readonly number[] {
+  const back = (a: number, b: number, c: number) =>
+    (flat[b] - flat[a]) * (flat[c] - flat[b]) + (flat[b + 1] - flat[a + 1]) * (flat[c + 1] - flat[b + 1]) < 0
+  const n = flat.length
+  if (n < 8) return flat
+  const from = back(0, 2, 4) ? 2 : 0, to = back(n - 6, n - 4, n - 2) ? n - 2 : n
+  return from || to < n ? flat.slice(from, to) : flat
+}
+
+const railEnd = { x: 0, z: 0, tx: 1, tz: 0 }
+/** As `along`, and straight on past either end of the line. */
+const alongBeyond = (p: ArrayLike<number>, cum: ArrayLike<number>, s: number, into: { x: number; z: number; tx: number; tz: number }) => {
+  along(p, cum, s, into)
+  const past = s < 0 ? s : Math.max(0, s - cum[cum.length - 1])
+  into.x += into.tx * past; into.z += into.tz * past
+}
+
+/**
+ * How a car on rails stands at `s`: a wheel set on the line `half` cells before and behind, the body between them and
+ * facing from one to the other. Set by its middle alone it turned about that middle, its ends a metre off the rails in a
+ * bend, and jumped to a new heading at every point of the line.
+ */
+export function railPose(p: ArrayLike<number>, cum: ArrayLike<number>, s: number, half: number, into: { x: number; z: number; tx: number; tz: number }): void {
+  alongBeyond(p, cum, s - half, railEnd)
+  const bx = railEnd.x, bz = railEnd.z
+  alongBeyond(p, cum, s + half, railEnd)
+  const dx = railEnd.x - bx, dz = railEnd.z - bz, l = Math.hypot(dx, dz)
+  // (Where a line doubles back on itself the wheel sets would meet: there the line's own direction is the only one.)
+  if (l < half) { along(p, cum, s, into); return }
+  into.x = bx + dx / 2; into.z = bz + dz / 2; into.tx = dx / l; into.tz = dz / l
 }
 
 export function segTangent(p: ArrayLike<number>, i: number, into: { tx: number; tz: number }): void {
