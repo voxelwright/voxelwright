@@ -23,6 +23,18 @@ export interface StreetPanels {
   fascias?: ReadonlyMap<string, number>
 }
 
+/**
+ * The rooms drawn behind the glass (shop-shading.ts `shopRoom`): 0 bottles behind a counter, 1 a salon's mirrors and
+ * chair, 2 a grocer's tins and fruit, 3 a bakery's loaves and cakes, 4 a gift shop's vases, 5 a bookshop's shelves.
+ */
+const ROOM_OF: Readonly<Record<string, number>> = {
+  salon: 1, grocery: 2, corner_store: 2, supermarket: 2, market: 2, pharmacy: 2, bakery: 3, coffee: 3, ice_cream: 3,
+  boutique: 4, florist: 4, books: 5,
+}
+/** The room of the shop whose sign hangs over the window; one with no name in the directory has any of them but a salon. */
+export const roomOf = (category: string | undefined, seed: number) =>
+  category === undefined ? [0, 2, 3, 4, 5][(hashStr(`${seed}`) >>> 7) % 5] : ROOM_OF[category] ?? 0
+
 export function shopJoinery(
   land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean, tenantTrim = SHOP_WINDOWS,
@@ -234,6 +246,7 @@ export function shopJoinery(
       if (score < cost) { slot = j; cost = score }
     }
     let reserved: string | undefined
+    const room = roomOf(signs[slot]?.category, seed)
     let fabric = runs[i + RUN.glass]
     if (slot >= 0 && (!tenantTrim || h >= 10.3)) {
       const s = signs[slot]
@@ -261,7 +274,7 @@ export function shopJoinery(
       panels.push(wallX(u, d), y + v, wallZ(u, d), -material, rx * w, 0, rz * w, 1,
         nx * slope, height, nz * slope, 0)
       normal(height, slope, 830)
-      panels.push(width, material >= 6 ? fabric : seed, canopy, 0)
+      panels.push(width, material >= 6 ? fabric : seed, canopy, material === 1 ? room : 0)
     }
     // A located door and its two lights already occupy the voxel wall.
     // Keep the fascia and canopy, but never draw a second door at one end.

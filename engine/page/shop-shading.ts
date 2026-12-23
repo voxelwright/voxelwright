@@ -11,7 +11,63 @@ fn shopHash(x: f32) -> f32 {
 // Reflections and displays move independently of their glass.
 var<private> rejectPaneHistory: bool = false;
 
-fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
+// What stands on one shelf, 6 cells tall, by the shop's trade (shop-joinery.ts
+// ROOM_OF). Returns the paint, or a negative red where the back wall shows.
+fn shopStock(trade: u32, x: f32, fy: f32, row: f32, seed: f32) -> vec3f {
+  let lamp = vec3f(1.0,0.56,0.22);
+  let wide = array<f32,6>(1.9, 1.7, 2.7, 3.3, 5.2, 0.85)[trade];
+  let bin = (x + 0.55 * row) / wide;
+  let fx = abs(fract(bin) - 0.5);
+  let pick = shopHash(floor(bin) + row * 41.0 + seed);
+  let hue = shopHash(pick * 97.0 + 5.0);
+  switch (trade) {
+    case 2u: {
+      // Tins and cartons, each with a pale label.
+      if (fy > 2.6 + pick * 2.4 || fx > 0.45) { return vec3f(-1.0); }
+      var tin = mix(vec3f(0.62,0.05,0.03), vec3f(0.03,0.26,0.20), step(0.35,hue));
+      tin = mix(tin, vec3f(0.70,0.40,0.04), step(0.70,hue));
+      return select(tin, vec3f(0.80,0.70,0.50), fy > 1.1 && fy < 2.1 && fx < 0.33) * (1.0 - 0.7 * fx);
+    }
+    case 3u: {
+      // Loaves and buns on trays, scored across the top.
+      let bun = length(vec2f(fx * wide / 1.45, (fy - 0.5) / (1.5 + pick)));
+      if (bun > 1.0) { return vec3f(-1.0); }
+      return mix(vec3f(0.66,0.33,0.10), vec3f(0.38,0.15,0.04), max(hue * 0.7, smoothstep(0.55,1.0,bun)))
+        * select(1.0, 1.45, abs(fract(fx * 3.0) - 0.5) < 0.10 && fy > 1.2);
+    }
+    case 4u: {
+      // One thing to a niche: a vase, a jar or a figure on a stand, in porcelain, jade or red.
+      let h = fy / (3.6 + pick);
+      let side = fx * wide;
+      if (h > 1.0) { return vec3f(-1.0); }
+      let body = select(0.35 + 1.2 * sin(clamp(h * 3.6, 0.0, 3.0)), 0.5 + 0.8 * (1.0 - h), hue > 0.72);
+      if (fy < 0.6 && side < 1.5) { return vec3f(0.06,0.03,0.02); }
+      if (side > body) { return vec3f(-1.0); }
+      var glaze = mix(vec3f(0.62,0.68,0.72), vec3f(0.05,0.36,0.22), step(0.34,hue));
+      glaze = mix(glaze, vec3f(0.60,0.05,0.03), step(0.72,hue));
+      let band = hue < 0.34 && abs(fract(h * 4.0) - 0.5) < 0.16;
+      return select(glaze, vec3f(0.03,0.10,0.42), band) * (1.15 - 0.5 * side);
+    }
+    case 5u: {
+      // Books, spine out.
+      if (fy > 3.6 + pick * 1.6 || fx > 0.46) { return vec3f(-1.0); }
+      let cloth = array<vec3f,5>(vec3f(0.36,0.05,0.04), vec3f(0.04,0.14,0.28), vec3f(0.05,0.20,0.10),
+        vec3f(0.55,0.42,0.22), vec3f(0.10,0.07,0.06))[u32(hue * 5.0)];
+      return select(cloth, lamp * 0.8, abs(fy - 2.9) < 0.18);
+    }
+    default: {
+      // Bottles with their necks and labels; small ones by a salon's mirrors.
+      let top = select(3.3, 1.6, trade == 1u) + pick * select(2.1, 1.0, trade == 1u);
+      if (fy > top || fx > select(0.37, 0.14, fy > top - 0.9)) { return vec3f(-1.0); }
+      if (fy > 1.4 && fy < 2.6 && trade == 0u) { return lamp * (0.3 + pick) * (1.0 - fx); }
+      let glass = select(mix(vec3f(0.045,0.19,0.096), vec3f(0.59,0.14,0.04), pick),
+        mix(vec3f(0.70,0.62,0.55), vec3f(0.62,0.12,0.26), pick), trade == 1u);
+      return glass * (1.0 - fx);
+    }
+  }
+}
+
+fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32, trade: u32) -> vec3f {
   let night = 1.0 - day;
   let lamp = vec3f(1.0,0.56,0.22);
   let bay = floor(seed) % 4.0;
@@ -28,22 +84,25 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   var room = mix(vec3f(0.52,0.29,0.135), vec3f(0.16,0.32,0.29), select(0.0, 1.0, bay == 2.0));
   if (y > 29.0) { room = wood * 0.4; }
   if (y < 3.0) { room = vec3f(0.12,0.08,0.07); }
-  // Recessed shelves with distinct bottles, necks, labels and under-shelf lighting.
   let unit = fract((x + seed) / 19.0);
-  if (y > 4.0 && y < 22.0 && unit < 0.90) {
+  let mx = abs(unit - 0.47) * 19.0;
+  if (trade == 1u && mx < 6.4 && y > 9.6 && y < 24.0) {
+    // A salon's mirror in a ring of bulbs, the room's own dusk in it.
+    let rim = min(6.4 - mx, min(y - 9.6, 24.0 - y));
+    room = mix(vec3f(0.10,0.15,0.17), vec3f(0.34,0.40,0.40), smoothstep(-3.0, 3.0, mx - (y - 16.0) * 0.7));
+    if (rim < 1.1) {
+      let bulb = abs(fract((mx + y) / 2.2) - 0.5) * 2.2;
+      room = vec3f(0.40,0.30,0.22) + vec3f(1.9,1.45,0.95) * smoothstep(0.75, 0.35, bulb);
+    }
+  } else if (y > 4.0 && y < 22.0 && unit < 0.90) {
     let row = floor((y - 4.0) / 6.0);
     let fy = (y - 4.0) % 6.0;
-    let bin = (x + 0.55 * row) / 1.9;
-    let fx = abs(fract(bin) - 0.5);
-    let pick = shopHash(floor(bin) + row * 41.0 + seed);
-    let top = 3.3 + pick * 2.1;
     room *= 0.17 + 0.41 * smoothstep(0.0, 6.0, fy);
     if (fy < 0.55 || unit < 0.035) {
       room = wood * select(0.45, 1.5, fy < 0.14);
-    } else if (fy < top && fx < select(0.37, 0.14, fy > top - 0.9)) {
-      room = mix(vec3f(0.045,0.19,0.096), vec3f(0.59,0.14,0.04), pick);
-      if (fy > 1.4 && fy < 2.6) { room = lamp * (0.3 + pick); }
-      room *= 1.0 - fx;
+    } else {
+      let stock = shopStock(trade, x, fy, row, seed);
+      if (stock.x >= 0.0) { room = stock; }
     }
   }
   room *= (0.45 + light) * (0.48 + night * 0.72) * mix(1.0, 0.60, smoothstep(0.0, 4.0, around));
@@ -70,7 +129,36 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   let u = box.x - w * 0.66;
   let v = box.y - 7.0;
   if (side > 3.5 && v >= 0.0) {
-    if (bay < 2.0) {
+    if (trade == 1u) {
+      // A padded chair on its chrome post, turned to the mirrors.
+      let red = mix(vec3f(0.30,0.03,0.04), vec3f(0.05,0.16,0.18), step(0.5, shopHash(seed + 7.0)));
+      let seat = vec2f(abs(u), v);
+      if (seat.x < 2.7 && v > 2.6 && v < 4.2) { room = red * (1.5 - 0.3 * abs(v - 3.6)); }
+      else if (seat.x < 2.2 && v >= 4.2 && v < 9.6) { room = red * (1.25 - 0.25 * abs(fract(u * 0.7) - 0.5)); }
+      else if (seat.x < 1.2 && v >= 9.9 && v < 11.3) { room = red * 1.2; }
+      else if (seat.x > 2.5 && seat.x < 3.2 && v > 4.4 && v < 5.6) { room = vec3f(0.55,0.56,0.58); }
+      else if (seat.x < 0.4 && v <= 2.6) { room = vec3f(0.42,0.43,0.45); }
+    } else if (trade == 3u) {
+      // A lit glass case of cakes, two shelves high.
+      if (abs(u) < 9.0 && v < 7.0) {
+        let shelf = v % 3.4;
+        let cake = fract(u / 2.6 + floor(v / 3.4) * 0.5) - 0.5;
+        let kind = shopHash(floor(u / 2.6 + floor(v / 3.4) * 0.5) + seed);
+        room = vec3f(0.52,0.34,0.17) * 0.8;
+        if (shelf < 0.35 || abs(u) > 8.7 || v > 6.7) { room = vec3f(0.72,0.55,0.30); }
+        else if (abs(cake) < 0.36 && shelf < 1.5 + kind) {
+          room = mix(vec3f(0.85,0.70,0.48), mix(vec3f(0.30,0.11,0.04), vec3f(0.75,0.16,0.14), step(0.6,kind)), step(0.95, shelf));
+        }
+      }
+    } else if (trade == 5u) {
+      // A low table with books piled on it.
+      if (abs(u) < 7.0 && v < 1.2) { room = wood * 1.6; }
+      let pile = floor(u / 2.8);
+      if (abs(u) < 6.6 && v >= 1.2 && v < 2.2 + 2.6 * shopHash(pile + seed) && fract(u / 2.8) > 0.1) {
+        let k = shopHash(floor(v / 0.55) + pile * 13.0);
+        room = mix(vec3f(0.50,0.10,0.06), vec3f(0.08,0.22,0.36), k) * select(1.0, 0.45, fract(v / 0.55) < 0.2);
+      }
+    } else if (trade == 4u || (trade == 0u && bay >= 2.0) || (trade != 2u && bay < 2.0)) {
       if (abs(u) < 2.0 + v * 0.19 && v < 3.3) { room = wood * select(1.0,2.2,v > 2.7); }
       if (v > 3.3 && v < 10.4 && abs(u) < 5.5) {
         let leaf = floor(atan2(u, v - 3.0) * 4.0);
@@ -293,7 +381,7 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let viewRay = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let ray = vec2f(dot(viewRay.xz, vec2f(i.norm.z,-i.norm.x)),viewRay.y) / max(0.15,abs(dot(viewRay,i.norm)));
   rejectPaneHistory = true;
-  var glass = shopRoom(vec2f(x,y), ray, w, seed, day);
+  var glass = shopRoom(vec2f(x,y), ray, w, seed, day, u32(i.uvRect.w));
   glass *= 0.50 + 0.50 * smoothstep(0.0,1.25,min(border - 0.5,abs(y - 24.5)));
   if (transom) { glass = glass * 0.45 + night * vec3f(0.46,0.21,0.057); }
   if (door) { glass *= 0.54; }
