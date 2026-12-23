@@ -8,7 +8,6 @@ triangles it may have and how big its maps are. Writes OUT_DIR/NAME.npz and NAME
 A garment's colours are named, not painted: every texel belongs to one of the part's `palette` entries, and the picture gives only the
 small light and dark in it. So edges between panels are as sharp as the map, and another colourway is another palette.
 """
-import json
 import os
 import sys
 import time
@@ -17,7 +16,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 import fit
 from bake import Pictures, Surface, dense_normals, faced
-from mesh import (Body, Caster, Texels, bleed, compact, linear, neighbours, open_sky, pieces, reduce, save, skin, smooth, split, srgb, step,
+from mesh import (Body, Caster, Texels, bleed, compact, linear, neighbours, open_sky, person, pieces, reduce, save, skin, smooth, split, srgb, step,
                   turned_to, unit, unwrap, vnormals)
 
 
@@ -28,10 +27,10 @@ def log(*a):
 class Garment(Surface):
     """A scan fitted on the body, with what is needed to bake from it."""
 
-    def __init__(self, person, name, spec, body):
-        d = np.load(f"{person['scans']}/{spec.get('scan', name)}.npz")
+    def __init__(self, who, name, spec, body):
+        d = np.load(f"{who['scans']}/{spec.get('scan', name)}.npz")
         self.scan, self.f, self.c = d['v'], d['f'], d['c'].astype(np.float32) / 255
-        self.fit = fit.load(person['scans'], spec.get('scan', name), spec, body, self.scan[::40])
+        self.fit = fit.load(who['scans'], spec.get('scan', name), spec, body, self.scan[::40])
         self.v, self.sleeve = self.fit(self.scan)
         self.v = self.v.astype(np.float32)
 
@@ -121,9 +120,9 @@ def classes(D, hit, spec, tx):
     return names, cls
 
 
-def build(person, name, spec, body):
-    out = person['out']
-    D = Garment(person, name, spec, body)
+def build(who, name, spec, body):
+    out = who['out']
+    D = Garment(who, name, spec, body)
     log(name, len(D.f), 'triangles of scan on the body', D.v.min(0).round(3), D.v.max(0).round(3))
     # The body, a little thinner than itself so that no tight place looks like a hole.
     worn = Caster(body.v - vnormals(body.v, body.f) * .012, body.f) if spec['kind'] in ('top', 'bottom') else None
@@ -144,7 +143,7 @@ def build(person, name, spec, body):
     deep = open_sky(D.carry(D.v, hit), hn, [D.cast], rays=40, lift=8e-4, reach=.05)
     deep = cv2.GaussianBlur(tx.picture(deep, 1.0), (0, 0), 1.0).ravel()[tx.at]
     names, cls = classes(D, hit, spec, tx)
-    parts = Pictures(f"{person['scans']}/views-{spec.get('scan', name)}", D.scan)
+    parts = Pictures(f"{who['scans']}/views-{spec.get('scan', name)}", D.scan)
     pic, seen = parts.sample(at, flat)
     seen[(turned < 0).ravel()] = 0
     log('pictures cover', round(float((seen > .05).mean()), 3))
@@ -305,15 +304,12 @@ def legs(body, v, f, rounds=4):
 
 
 def main(path, out, *names):
-    person = json.load(open(path))
-    here = os.path.dirname(os.path.abspath(path))
-    for k in ('body', 'scans'):
-        person[k] = os.path.normpath(os.path.join(here, person[k]))
+    who = person(path)
     os.makedirs(out, exist_ok=True)
-    person['out'] = out
-    body = Body(person['body'])
-    for n in names:
-        build(person, n, person['parts'][n], body)
+    who['out'] = out
+    body = Body(who['body'])
+    for n in names or who['parts']:
+        build(who, n, who['parts'][n], body)
 
 
 if __name__ == '__main__':

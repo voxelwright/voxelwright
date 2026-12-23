@@ -41,7 +41,7 @@ def main(spec, out):
     os.makedirs(out, exist_ok=True)
     pics = {}
     for k, v in s['views'].items():
-        im = keyed(os.path.join(os.path.dirname(os.path.abspath(spec)), s.get('dir', '.'), v['file']))
+        im = keyed(os.path.join(os.path.dirname(os.path.abspath(spec)), os.path.expanduser(s.get('dir', '.')), v['file']))
         y1, y2 = v['marks']
         if 'cut' in s:
             im[int(round(y1 + (y2 - y1) * s['cut'])):, :, 3] = 0

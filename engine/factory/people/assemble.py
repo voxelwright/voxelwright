@@ -10,12 +10,11 @@ The skeleton is the rig's own 34 joints by name, then a joint for every finger b
 whose turn it takes. Metres, Y up, facing +Z, standing in the rig's rest pose.
 """
 import json
-import os
 import struct
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
-from mesh import Body, Caster, compact, neighbours, open_sky, smooth, split, tangents, unit
+from mesh import Body, Caster, compact, neighbours, open_sky, person, smooth, split, tangents, unit
 
 SLOTS = ('head', 'body', 'hair', 'under', 'top', 'bottom', 'shoes')
 OPEN = ('under', 'top')  # one sheet of cloth, seen from inside at the neck and the hem; knit edges have a lining of their own
@@ -152,14 +151,13 @@ def skeleton(body):
 
 
 def main(path, folder, out, *swaps):
-    person = json.load(open(path))
-    here = os.path.dirname(os.path.abspath(path))
-    body = Body(os.path.normpath(os.path.join(here, person['body'])))
+    who = person(path)
+    body = Body(who['body'])
     swaps = dict(s.split('=') for s in swaps)
     if set(swaps) - set(SLOTS):
         raise SystemExit(f"no such slot: {', '.join(set(swaps) - set(SLOTS))}; there are {', '.join(SLOTS)}")
     parts = []
-    for name in person['wears']:
+    for name in who['wears']:
         p = load(folder, name)
         if p['slot'] not in swaps:
             parts.append(p)
@@ -218,7 +216,7 @@ def main(path, folder, out, *swaps):
             images.append(dict(name=f'{s}_{k}', bufferView=g.raw(open(f'{folder}/{s}_{k}.png', 'rb').read()), mimeType='image/png'))
     nodes, roots, ibm = skeleton(body)
     ibm = g.put(ibm, 5126, 'MAT4')
-    name = person['name']
+    name = who['name']
     size = g.write(out, dict(asset=dict(version='2.0', generator='voxelwright people'), scene=0, scenes=[dict(nodes=roots + [len(nodes)])],
                              nodes=nodes + [dict(name=name, mesh=0, skin=0)], meshes=[dict(name=name, primitives=prims)],
                              skins=[dict(joints=list(range(len(nodes))), inverseBindMatrices=ibm)], materials=mats,

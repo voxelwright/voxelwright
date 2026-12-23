@@ -15,6 +15,14 @@ from trimesh.ray.ray_pyembree import RayMeshIntersector
 
 
 
+def person(path):
+    """A person's file, with the folders it names made whole: `~` is home, anything else is beside the file."""
+    p, here = json.load(open(path)), os.path.dirname(os.path.abspath(path))
+    for k in ('body', 'scans'):
+        p[k] = os.path.normpath(os.path.join(here, os.path.expanduser(p[k])))
+    return p
+
+
 def unit(a):
     return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-20)
 

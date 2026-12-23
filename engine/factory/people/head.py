@@ -7,7 +7,6 @@ tone of the skin. Writes OUT_DIR/{head,hands,eyes,lashes}.npz and skin_{base,nor
 
 Every person made this way has the same triangles on the same sheet, so one map can be laid over another: a scar, make-up, another beard.
 """
-import json
 import os
 import sys
 import time
@@ -15,7 +14,7 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 from bake import Pictures, Surface, faced
-from mesh import Body, Caster, Texels, bleed, compact, linear, open_sky, save, smooth, split, srgb, step, unit, vnormals
+from mesh import Body, Caster, Texels, bleed, compact, linear, open_sky, person, save, smooth, split, srgb, step, unit, vnormals
 
 LUMA = np.float32([.2126, .7152, .0722])
 TOLERANCE = .0004   # a quad of the base mesh is drawn in four where it would stand further off the wrap than this
@@ -190,16 +189,14 @@ def surround(x, k, s):
 
 
 def main(path, out):
-    person = json.load(open(path))
-    here = os.path.dirname(os.path.abspath(path))
-    at = lambda p: os.path.normpath(os.path.join(here, p))
-    spec, folder = person['head'], at(person['scans'])
-    body = Body(at(person['body']))
+    who = person(path)
+    spec, folder = who['head'], who['scans']
+    body = Body(who['body'])
     size = spec['size']
     os.makedirs(out, exist_ok=True)
     W, T = np.load(f"{folder}/{spec['wrap']}"), np.load(f"{folder}/{spec['template']}")
     v, L = W['v'].astype(float), len(T['f'])
-    raw = np.load(at(person['body']) + '/body.npz', allow_pickle=True)
+    raw = np.load(who['body'] + '/body.npz', allow_pickle=True)
     uv0 = raw['uv'].reshape(-1, 4, 2)[np.nonzero(raw['faces4'].max(1) < 13380)[0]].astype(float)
     uv = corners(T, uv0, body)
     # The scan's neck ends where the pictures did; under the collar it only has to be smooth.
@@ -217,7 +214,7 @@ def main(path, out):
     log('head', len(f), 'triangles from', len(pick), 'quads;', int(face[pick].sum()), 'of them in the face')
     v, f, within = compact(v, f, W['inside'].astype(float))
     # Hands: the base body's own.
-    old = np.load(at(person['body']) + '/parts/hands.npz')
+    old = np.load(who['body'] + '/parts/hands.npz')
     hf = np.vstack([old['f'][:, [0, 1, 2]], old['f'][:, [0, 2, 3]]])
     hu = np.vstack([old['uvc'][:, [0, 1, 2]], old['uvc'][:, [0, 2, 3]]])
     hv, hsrc = old['v'].astype(float), old['src']
@@ -240,8 +237,8 @@ def main(path, out):
     for (n, i), q in zip(groups, placed):
         (u if n == 'head' else hu)[i] = q
     eye_at, eye_r = placed[-1].reshape(-1, 2)[0], EYE / 2 * scale
-    B = bake_head(person, spec, folder, W, T, v, f, u, size, within)
-    H = bake_hands(at, spec, hv, hf, hu, old, size, B['tone'])
+    B = bake_head(spec, folder, W, T, v, f, u, size, within)
+    H = bake_hands(folder, spec, hv, hf, hu, old, size, B['tone'])
     E = paint_eye(spec, size, eye_at, eye_r)
     base, normal, orm, cover = [np.zeros((size, size, 3), np.float32) for _ in range(3)] + [np.zeros((size, size), bool)]
     normal[..., 2] = 1
@@ -277,7 +274,7 @@ def weights_head(body, v):
     return w
 
 
-def bake_head(person, spec, folder, W, T, v, f, uv, size, within):
+def bake_head(spec, folder, W, T, v, f, uv, size, within):
     d = np.load(f"{folder}/{spec['scan']}.npz")
     M = W['to']
     s = np.cbrt(np.linalg.det(M[:3, :3]))
@@ -562,7 +559,7 @@ def lid_mask(marks, p):
     return np.maximum(*(ringed(marks, UPPER[s] + LOWER[s], p, .0025, .005) for s in (1, -1)))
 
 
-def bake_hands(at, spec, v, f, uv, old, size, tone):
+def bake_hands(folder, spec, v, f, uv, old, size, tone):
     """The base body's own painted hands, brought to the tone of the face."""
     V, F, U, src = split(v, f, uv)
     n = vnormals(v, f)
@@ -570,7 +567,7 @@ def bake_hands(at, spec, v, f, uv, old, size, tone):
     from_ = np.vstack([old['uvc'][:, [0, 1, 2]], old['uvc'][:, [0, 2, 3]]])[tx.t]
     # split() keeps each triangle's corners in order.
     s = np.einsum('ij,ijk->ik', tx.w, from_)
-    im = cv2.imread(at(spec['hands']))[..., 2::-1].astype(np.float32) / 255
+    im = cv2.imread(os.path.join(folder, spec['hands']))[..., 2::-1].astype(np.float32) / 255
     h = linear(im)
     look = lambda a: np.concatenate([cv2.remap(a, np.float32(s[i:i + 30000, :1] * a.shape[1] - .5), np.float32((1 - s[i:i + 30000, 1:]) * a.shape[0] - .5), cv2.INTER_CUBIC).reshape(-1, *a.shape[2:]) for i in range(0, len(s), 30000)])
     c = np.maximum(look(h), .002)

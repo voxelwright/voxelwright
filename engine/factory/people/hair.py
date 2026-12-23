@@ -6,8 +6,6 @@ Runs after head.py. What stands off the bald head becomes the shell; the clipped
 runs is read from the clumps themselves and kept at every vertex (`flow`), so the shader's highlight crosses the strands it sees.
 Writes OUT_DIR/hair.npz and hair_{base,normal,orm}.png; the base has an alpha.
 """
-import json
-import os
 import sys
 import cv2
 import numpy as np
@@ -15,7 +13,7 @@ from scipy.spatial import cKDTree
 from bake import Pictures
 from garment import Garment, light, log
 from head import LUMA, bumped, scalp_mask, texel
-from mesh import Body, Caster, Texels, bleed, linear, open_sky, save, smooth, split, srgb, step, unit, unwrap, vnormals
+from mesh import Body, Caster, Texels, bleed, linear, open_sky, person, save, smooth, split, srgb, step, unit, unwrap, vnormals
 
 SHEET = .80  # of the square for the shell; the strip beside it holds the loose locks
 LOCKS = 6
@@ -184,11 +182,9 @@ def locks(v, f, n, run, off, spec, rng):
 
 
 def main(path, out):
-    person = json.load(open(path))
-    here = os.path.dirname(os.path.abspath(path))
-    folder = os.path.normpath(os.path.join(here, person['scans']))
-    spec = {**person['head']['hair'], **person.get('hair', {})}
-    body = Body(os.path.normpath(os.path.join(here, person['body'])))
+    who = person(path)
+    folder, spec = who['scans'], {**who['head']['hair'], **who.get('hair', {})}
+    body = Body(who['body'])
     head = np.load(f'{out}/head.npz')
     size, rng = spec.get('size', 1024), np.random.default_rng(11)
     D = Hair(folder, spec, head)
