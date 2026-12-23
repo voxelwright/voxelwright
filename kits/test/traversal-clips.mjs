@@ -135,6 +135,18 @@ for (const [key, row] of Object.entries(TRAVERSAL_CLIPS)) {
 assert.equal(pack.clips[pack.clipAliases.vaultLow].name, 'Vault Low Cover')
 ok('the vault over low cover is still the old take')
 
+// From the hang a body climbs, hops or stays, and a hop ends in a hang on the ledge it caught: one pose, so the clips join.
+{
+  const hang = track(pack.clips[index('ledgeHang')]), edge = TRAVERSAL_CLIPS.ledgeHang.forward
+  const off = (key, end, rise) => {
+    const J = track(pack.clips[index(key)]), way = TRAVERSAL_CLIPS[key].forward - edge, i = end ? J.Hips.length - 1 : 0
+    return Math.max(...JOINTS.map((j) => Math.hypot(J[j][i][0] - hang[j][0][0], J[j][i][1] - rise - hang[j][0][1], J[j][i][2] - way - hang[j][0][2])))
+  }
+  const worst = Math.max(off('ledgeClimb', false, 0), off('ledgeHop', false, 0), off('ledgeHop', true, TRAVERSAL_CLIPS.ledgeHop.rise))
+  assert.ok(worst < 0.04, `a joint is ${(worst * 100).toFixed(1)} cm away from the hang where another ledge clip meets it`)
+  ok(`the climb and the hop start in the hang, and the hop ends in it, within ${(worst * 100).toFixed(1)} cm`)
+}
+
 // The check itself: a row that is a little out, or an obstacle a little nearer, is refused.
 {
   const row = TRAVERSAL_CLIPS.wallClimb, clip = pack.clips[index('wallClimb')]
