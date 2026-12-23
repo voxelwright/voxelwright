@@ -8,9 +8,12 @@ import { computeCarEntryAnchors, createCarEntryController, doorOpenRad, seatsWit
 import { CLIMB_SECONDS, climbFeet, climbHips } from '../../../engine/page/car-climb.ts'
 import { carDoorsTold, carWayTold } from '../../../engine/page/car-told.ts'
 import { drawnEntering, enterCar, leaveCar } from '../../../engine/page/car-seat-actor.ts'
+import { DOWN, OUT } from '../../../engine/page/act.ts'
 import { actions } from '../../../engine/page/actions.ts'
+import { traceFirearmImpact } from '../../../engine/page/ray-hit.ts'
 import { getSculptedCarManifest } from '../../../engine/page/sculpted-car-manifest.ts'
 import { sculptedDriverCabin, sculptedSeatPlaces, sculptedSteeringGripLocal } from '../../../engine/page/sculpted-car-rig.ts'
+import { friendsHit, shootable } from '../places/sf/main/friends-hit.ts'
 import { createCarEntryRuntime } from '../places/sf/main/car-entry-runtime.ts'
 import { createAnimInstance, stepCharacterAnim } from '../../../kits/characters/character-anim.ts'
 import { borrowClips, MIRRORED_CLIPS } from '../../../kits/characters/character-borrow.ts'
@@ -371,6 +374,60 @@ console.log('\n6. On another page, by ten tellings a second')
   shuts('another car'); shuts('gone')
   ok('a door let go of on the way to another car, or by one who leaves the city, shuts')
 
+  // Shot down on the way: from the first telling of it they lie where the world has them, whatever they were about, and climb nowhere.
+  // (Getting out is shown as getting in, backwards; `c`: the telling still says which door as well.)
+  const falls = (seat, side, out, phase, c) => {
+    const car = target(shipped('saloon', true)), doors = carDoorsTold(() => car, groundAt), stand = beside(car, side, seat), sat = seatAt(car, seat, seat === 'driver' ? 'left' : side)
+    const person = {}, riding = out || seat !== 'driver' ? 'saloon-1' : undefined
+    const frame = (act, at, rides) => { Object.assign(person, { at, yaw: 0, seed: 1 }); doors.step(DT); return doors.wear('ada', person, act, at, rides, DT) }
+    if (out) for (let f = 0; f < 10; f++) frame(undefined, sat, riding)
+    let t = 0
+    while (t < 0.3 || (person.carEntry?.phase ?? 'approach') !== phase) { t += DT; assert.ok(t < 8, `${seat} by the ${side}: never at ${phase}`); assert.equal(frame({ c: carWayTold('saloon-1', seat, side, out, t) }, out ? stand : [stand[0] - 12, GROUND, stand[2]], out ? undefined : riding), true, `${seat} by the ${side}, ${out ? 'out' : 'in'}: over at ${t.toFixed(1)} s, before ${phase}`) }
+    const lies = [stand[0] - 3, GROUND, stand[2]]
+    for (let f = 0; f < FPS * 2; f++) {
+      assert.equal(frame({ f: DOWN | OUT, ...(c && f < 12 ? { c: carWayTold('saloon-1', seat, side, out, t + f * DT) } : {}) }, lies, undefined), false, `${phase}, ${f} frames on: still climbing`)
+      assert.deepEqual([person.at, person.carEntry], [lies, undefined], `${phase}, ${f} frames on`)
+    }
+    assert.ok(Math.max(0, ...Object.values(car.state.doors)) === 0, `${phase}: the door is let go of, and shuts`)
+  }
+  let fell = 0
+  for (const [seat, side, out, phases] of [['driver', 'left', false, ['approach', 'open', 'enter']], ['driver', 'right', false, ['climb']], ['front', 'right', false, ['approach', 'open', 'enter']], ['front', 'right', true, ['enter', 'open']]]) for (const phase of phases) for (const c of [false, true]) { falls(seat, side, out, phase, c); fell++ }
+  ok(`somebody shot down on the way in or out lies there at once: ${fell} ways of it`)
+
+  // A passenger has the seat before they are at its door. Until they are in, a shot meets them where they are drawn, and is said to be at them there, as of now; then in the car.
+  {
+    globalThis.document ??= { querySelector: () => null }; globalThis.location ??= { search: '' }; globalThis.addEventListener ??= () => {}
+    const { presence } = await import('../../../engine/page/presence.ts')
+    let clock = 1_800_000_000_000
+    const far = { me: 'viewer', here() {}, say() {}, clock: () => clock / 1000 }, folk = { from: [] }, every = globalThis.setInterval, mono = performance.now, born = clock
+    globalThis.setInterval = () => 0; performance.now = () => clock - born + 1000
+    const others = presence(far, folk, { line: {}, heard() {} }, () => ({ at: [0, 0, 0], yaw: 0 }), new Set())
+    globalThis.setInterval = every
+    const car = target(shipped('saloon', true)), stand = beside(car, 'right', 'front'), from = [stand[0] - 20, GROUND, stand[2] + 40], seat = seatAt(car, 'front', 'right')
+    others.cars = carDoorsTold(() => car, groundAt)
+    const friends = friendsHit({ far, aimed: others.aimed, thing: (id) => (id === 5 ? 'saloon-1' : undefined), clear: () => true, mark() {}, now: () => clock }), count = {}
+    let n = 0
+    for (let f = 0; f < FPS * 7; f++, clock += 1000 / FPS) {
+      const t = (f - FPS) / FPS
+      if (f % 6 === 0) far.onhere({ by: 'bram', name: 'Bram', seat: false, yaw: 0, t: clock - 50, n: ++n, at: t >= 0 ? seat : from, ...(t >= 0 ? { riding: 'saloon-1', sits: 'front', move: { n: 1, name: 'drive', since: clock } } : {}), ...(t >= 0 && t < 3.2 ? { act: { c: carWayTold('saloon-1', 'front', 'right', false, t) } } : {}) })
+      const [drawn] = folk.from[0](null, f * DT), [aim] = others.aimed(), phase = drawn.carEntry?.phase ?? (drawn.inCar ? 'sits' : 'walks')
+      if (t < 0.2) continue
+      count[phase] = (count[phase] ?? 0) + 1
+      const eye = [drawn.at[0], GROUND + 13, drawn.at[2] + 300], down = [0, 0, -1], met = traceFirearmImpact(eye, down, 1000, { worldKind: () => 0 }, shootable([], [aim]))
+      if (phase === 'walks' || phase === 'open') {
+        assert.deepEqual([aim.at, aim.riding], [drawn.at, undefined], phase)
+        assert.ok(met?.npcSeed === drawn.seed && friends.round(1, eye, down, met)?.[0] === 'bram', `${phase}: a round meets them`)
+        assert.ok(clock - aim.seen <= 101, `${phase}: seen ${(clock - aim.seen).toFixed(0)} ms ago`)
+      } else {
+        assert.equal(aim.riding, 'saloon-1', phase)
+        if (phase === 'sits') { assert.equal(met, null, 'in the car it is the car that is met'); assert.ok(distance(aim.at, seat) < 0.01); assert.equal(friends.round(1, [seat[0], seat[1] + 5, seat[2] + 60], down, { pos: [seat[0], seat[1] + 5, seat[2] + 8], bodyId: 5 })?.[0], 'bram') }
+      }
+    }
+    performance.now = mono
+    assert.ok(count.walks > 30 && count.open > 30 && count.enter > 30 && count.sits > 30, JSON.stringify(count))
+    ok(`a passenger is shot at where they are drawn: walking to the door (${count.walks} frames), opening it (${count.open}), and in the car after`)
+  }
+
   // A page can say it is getting out of any car: only the one they sat in, and only beside it, has a door that opens for them.
   const gets = ({ sat, far = 0, ago = 0.1 }) => {
     const car = target(shipped('saloon')), doors = carDoorsTold(() => car, groundAt), stand = beside(car, 'right', 'front'), at = [stand[0] + far, stand[1], stand[2]]
@@ -401,7 +458,7 @@ console.log('\n7. A passenger on their way to a seat that is kept for them')
   const game = () => {
     const thing = { ref: 'saloon-1', alive: true, controls: 'drive', motor: { front: 0 } }, car = { ...target(shipped('saloon')), owner: thing }
     const feet = beside(car, 'right', 'front').map((v, k) => v + [-14, 0, 14][k]), pose = { x: feet[0] / 10, y: (GROUND + 16.5) / 10, z: feet[2] / 10, yaw: 0, pitch: 0 }
-    const me = { on: true, feet: { at: feet, yaw: 0, speed: 0 }, isDown: false, carEntryPose: null, view: 'head', walk() {}, standAt() {} }
+    const me = { on: true, feet: { at: feet, yaw: 0, speed: 0 }, isDown: false, carEntryPose: null, view: 'head', walk() {}, stood: null, standAt(at) { me.stood = [...at] } }
     const health = { health: 100 }, held = new Set(), log = []
     const input = { held: (code) => held.has(code), stick: [0, 0], turn: () => [0, 0], push: () => () => {}, onPointerEscape: () => () => {} }
     const run = createCarEntryRuntime({ getMe: () => me, getAlive: () => ({ riding: null, company: () => [] }), getStreetLife: () => ({ carAt: () => false, entryTargetForThing: () => car }), input, pose, playerHealth: health, kind: (_x, y) => (y < GROUND ? 1 : 0), groundUnder: () => GROUND })
@@ -435,6 +492,25 @@ console.log('\n7. A passenger on their way to a seat that is kept for them')
     assert.equal(lost.run.lostSeat('saloon-1'), false)
   }
   ok('the seat lost on the way: they stop, stand outside, and the door shuts')
+
+  // Nothing left, wherever that is on the way: the body lies where it was seen, and not up to 9.5 m off where they set out.
+  const lay = {}
+  for (const phase of ['approach', 'open', 'enter']) {
+    const shot = game(), from = [...shot.me.feet.at]
+    shot.take()
+    let was = null
+    for (let i = 0; i < 9 * FPS && (shot.run.controller.phase !== phase || (phase === 'approach' && i < FPS / 2)); i++) { shot.run.frame(DT); was = [...shot.me.carEntryPose.at] }
+    assert.equal(shot.run.controller.phase, phase)
+    shot.me.stood = null; shot.health.health = 0
+    shot.run.frame(DT)
+    const door = beside(shot.car, 'right', 'front'), at = shot.me.stood
+    assert.ok(!shot.run.active && shot.me.carEntryPose === null && at, `${phase}: they are put somewhere`)
+    if (phase === 'approach' || phase === 'open') assert.ok(distance(at, was) < 1.5, `${phase}: ${distance(at, was).toFixed(1)} cells from where they were seen`)
+    else assert.ok(distance(at, door) < 8 && Math.abs(at[1] - GROUND) < 0.1, `${phase}: ${distance(at, door).toFixed(1)} cells from the door they went in by`)
+    lay[phase] = distance(at, from)
+  }
+  assert.ok(lay.approach > 3 && lay.open > 15, JSON.stringify(lay))
+  ok(`shot down on the way, they lie where they were seen: ${Object.entries(lay).map(([k, v]) => `${k} ${(v / 10).toFixed(1)} m`).join(', ')} from where they set out`)
 
   const code = actions.codeOf('vehicle'), pad = game()
   pad.held.add(code); pad.take()

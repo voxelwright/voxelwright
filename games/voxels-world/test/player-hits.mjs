@@ -15,9 +15,10 @@ import { personTrack } from '../../../engine/page/person-track.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { WEAPONS } from '../../../kits/combat/combat-tools.ts'
 import { hits as hitting } from '../../../engine/rules/hits.mjs'
-import { honestPlaces, TRAVEL_EVERY } from '../../../engine/rules/honest-place.mjs'
-import { passives } from '../../../engine/rules/passive.mjs'
-import { markHeard } from '../../../engine/rules/sampled.mjs'
+import { harm as harms } from '../../../engine/rules/harm.mjs'
+import { honestPlaces } from '../../../engine/rules/honest-place.mjs'
+import { FRESH, FRESH_AGAIN, passives } from '../../../engine/rules/passive.mjs'
+import { mark, markHeard } from '../../../engine/rules/sampled.mjs'
 import { BLADE_HIT, HIT_OLDEST, hitCost, HITS_MOST, hitsTold, HURTS, LASER, LASER_HIT, ROUND, speedFor } from '../../../engine/rules/shots.mjs'
 import { friendsHit, shootable } from '../places/sf/main/friends-hit.ts'
 import { weaponPose } from '../../../engine/page/weapon-pose.ts'
@@ -61,19 +62,19 @@ const says = [], cheap = []
 // ── The table ──
 /** A world with a wall at x = 100, from the ground to 40, and people who stand or walk in it, told ten times a second. */
 function world({ wall = false, passive = passives(), held = new Set() } = {}) {
-  const folk = new Map(), hurt = [], granted = [], looked = { cells: 0 }
+  const folk = new Map(), hurt = [], looked = { cells: 0 }
   const judge = hitting({
     folk, solid: (x, y, z) => { looked.cells++; return y < 0 || (wall && x >= 100 && x < 102 && y < 40 && z > -60) },
     honest: (by) => !held.has(by), may: (a, b, now) => passive.mayHurt(a, b, now), woke: (by, now) => passive.arrived(by, now, true),
     strikes: (a, b, now) => { if (!passive.mayHurt(a, b, now)) return false; passive.hurt(a, b, now); return true },
-    hurt: (whom, cost, by) => hurt.push({ whom, cost, by }), granted: (by) => granted.push(by),
+    hurt: (whom, cost, by) => hurt.push({ whom, cost, by }),
   })
   const at = (by, x, z, t, y = 0) => {
     const p = folk.get(by) ?? folk.set(by, { by, seat: false }).get(by)
     p.at = [x, y, z]; p.yaw = 0
     markHeard(p, t, t); judge.seen(p)
   }
-  return { folk, judge, hurt, granted, at, passive, looked }
+  return { folk, judge, hurt, at, passive, looked }
 }
 const NOW = 1_700_000_000_000
 /** Ada at x = 0 and Bram at x = 200 who runs along z at 45 cells a second, for two seconds up to NOW. */
@@ -130,6 +131,24 @@ const shot = (ago = 200, more = {}) => { const { beside = 0, from = [0, 13, 0], 
   }
   one('a blade that does not reach', 'beside', shot(200, { weapon: BLADE_HIT }))
   assert.equal(one('the laser', '', shot(200, { weapon: LASER_HIT, much: 0.25 })).hurt[0].cost, 15)
+  // A passenger has their seat before they are at its door: they are hit on their way there, as well as in it, for as long as they say so.
+  {
+    const way = ({ from = 60, until = 0, sits = true } = {}) => {
+      const w = world()
+      for (let t = -2000; t <= 0; t += 100) {
+        w.at('ada', 0, 0, NOW + t); w.at('bram', 200, 0, NOW + t)
+        if (sits && t > -1200) { const p = w.folk.get('bram'); p.riding = 'saloon'; mark(p, NOW + t, 'saloon'); w.judge.seen(p); if (t <= until) w.judge.walks(p, [200, 0, from + t * 0.045], NOW + t) }
+      }
+      return w
+    }, at = (z, up = 13) => hit({ from: [0, 13, 0], way: unit([200, up - 13, z]), fired: NOW - 50, behind: 150 })
+    one('a passenger on the way to the door', '', at(60 - 9), { w: way() })
+    one('a metre and a half beside them there', 'beside', at(60 - 9 + 15), { w: way() })
+    one('over their head there', 'beside', at(60 - 9, 40), { w: way() })
+    one('at the seat that is theirs', '', at(0, 8), { w: way() })
+    one('on the way, by one who says that he walks far from his seat', 'beside', at(200 - 9), { w: way({ from: 200 }) })
+    one('on the way, once he sits', 'beside', at(60 - 9 - 0.7 * 45), { w: way({ until: -700 }) })
+    one('at a passenger down on the way', 'down', at(60 - 9), { w: way(), before: (w) => w.judge.says('bram', true, NOW - 10) })
+  }
   // Two people down each other: both had fired before either knew.
   { const w = scene(), back = hit({ whom: 'ada', from: [200, 13, 0], way: [-1, 0, 0], fired: NOW - 50, behind: 150 })
     assert.deepEqual(w.judge.judge('ada', [shot()], NOW), ['']); w.judge.says('bram', true, NOW)
@@ -332,24 +351,42 @@ says.push(`600 ms ${(100 * slow.landed / slow.fired).toFixed(1)}%`)
 assert.equal(actOf({ out: true, down: true }, null).f, DOWN | OUT, 'a page from before this sees one who is down')
 assert.deepEqual(actTold({ f: DOWN | OUT }), { f: DOWN | OUT })
 {
-  const w = scene()
-  w.judge.says('ada', true, NOW); assert.deepEqual(w.granted, [], 'nobody hit them: the way is theirs only as ever')
-  w.judge.judge('ada', [shot()], NOW); w.judge.says('bram', true, NOW + 500); w.judge.says('bram', true, NOW + 600)
-  assert.deepEqual(w.granted, ['bram'], 'once')
-  w.judge.says('bram', false, NOW + 9000); assert.equal(w.judge.out('bram'), false)
-  const places = honestPlaces(), tell = (t, x, travel) => places.heard('bram', { from: undefined, to: [x, 0, 0], now: t, travel })[0]
-  let t = 0; for (; t < 20_000; t += 100) tell(t, 0, 1)
-  assert.equal(tell(t, 5000, 2), 5000, 'a travel of their own')
-  for (let k = 0; k < 30; k++) tell(t += 100, 5000, 2)
-  assert.equal(tell(t += 100, 20_000, 3), 5000, 'and no other so soon')
-  for (let k = 0; k < 5; k++) tell(t += 100, 5000, 3)
-  places.granted('bram', t + 60_000)
-  assert.equal(tell(t += 100, 20_000, 4), 20_000, 'but to the hospital, yes')
-  assert.equal(places.honest('bram', t), false, 'nobody there is near anything yet')
-  for (let k = 0; k < 5; k++) tell(t += 100, 20_000, 4)
-  assert.equal(tell(t += 100, 0, 5), 20_000, 'once')
-  assert.equal(tell(t + TRAVEL_EVERY, 0, 6), 0)
-  places.granted('nobody', 1)
+  // The world's own judge, places and hits, as world.mjs has them together: Ada at 0 and Bram at 200, who say where they are ten times a second.
+  let t = NOW
+  const folk = new Map(), alive = new Map(), places = honestPlaces()
+  const harm = harms({ core: () => ({}), folk, alive, driver: () => null, ghostOf: () => 0, tell: () => {}, home: (by) => places.excused(by, t) })
+  const judge = hitting({ folk, solid: (x, y) => y < 0, honest: (by) => places.honest(by, t), may: harm.may, strikes: harm.strikes, hurt: () => {}, woke: harm.woke })
+  const page = { ada: { x: 0, travel: 1 }, bram: { x: 200, travel: 1 } }
+  const goes = (ms) => { for (const end = t + ms; t < end;) { t += 100; for (const by in page) { const p = folk.get(by) ?? folk.set(by, { by, seat: false, yaw: 0 }).get(by), me = page[by]; p.at = [...places.heard(by, { from: p.at, to: [me.x, 0, 0], now: t, travel: me.travel })]; p.act = me.out ? { f: DOWN | OUT } : undefined; markHeard(p, t, t); judge.seen(p); judge.says(by, !!me.out, t) } harm.step(t) } }
+  const jumps = (by, x) => { page[by].x = x; page[by].travel++ }, at = (by) => folk.get(by).at[0]
+  const shoots = (by = 'ada', whom = 'bram') => { const from = [at(by), 13, 0], way = [Math.sign(at(whom) - at(by)), 0, 0]; return judge.judge(by, [hit({ whom, from, way, fired: t, seen: t - 100 })], t)[0] }
+  /** Bram is knocked out by whatever `by` does, lies `ms`, and is at the hospital, 5 km off, or `back` in the street. */
+  const falls = (by, ms, x) => { by?.(); page.bram.out = true; goes(ms); page.bram.out = false; jumps('bram', x); goes(200) }
+  goes(31_000)
+  // Alone at fault: the way to the hospital is not the travel that is theirs, and they are safe there.
+  falls(null, 1500, 50_000)
+  assert.equal(at('bram'), 50_000, 'the hospital has him'); assert.equal(harm.safe('bram', t), true, 'and he is safe there')
+  jumps('bram', 200); goes(200)
+  assert.equal(at('bram'), 200, 'and back at once by the map: that is his own'); jumps('bram', 50_000); goes(200); assert.equal(at('bram'), 200, 'once')
+  page.bram.x = 200; goes(FRESH_AGAIN + 5000)
+  // Shot: twice within twenty seconds, and safe both times, though he had travelled just before.
+  jumps('ada', 30); goes(4000); jumps('bram', 400); goes(3500)
+  assert.equal(shoots(), '')
+  falls(null, 1500, 50_000)
+  assert.equal(at('bram'), 50_000); assert.equal(harm.safe('bram', t), true)
+  // Their page fades in for three seconds more. Safe all that while, and for five after.
+  goes(2800); assert.equal(harm.safe('bram', t), true); harm.ask({ by: 'bram', back: true }, t); const woke = t
+  goes(FRESH - 200); assert.equal(harm.safe('bram', t), true, 'five seconds from when he can walk'); goes(300); assert.equal(harm.safe('bram', t), false, `and no more (${t - woke} ms)`)
+  harm.ask({ by: 'bram', back: true }, t); assert.equal(harm.safe('bram', t), false, 'nor by asking again')
+  jumps('ada', 49_800); goes(3500)
+  assert.equal(shoots(), '', 'Ada has come after him')
+  harm.ask({ by: 'bram', back: true }, t); assert.equal(harm.safe('bram', t), false, 'hurt and not knocked out, he is not safe by saying that he is back')
+  falls(null, 1500, 60_000)
+  assert.ok(t - woke < FRESH_AGAIN, 'all within twenty seconds'); assert.equal(harm.safe('bram', t), true, 'knocked out again, he is safe again')
+  // To be down for a moment is no knock-out.
+  goes(FRESH + 100); jumps('ada', 59_800); goes(16_000)
+  assert.equal(shoots(), ''); falls(null, 300, 60_000); assert.equal(harm.safe('bram', t), true, 'long after the last time, any fall does'); goes(FRESH)
+  assert.equal(shoots(), ''); falls(null, 300, 60_000); assert.equal(harm.safe('bram', t), false, 'but one who is down for a moment was not knocked out')
 }
 
 // ── A real server ──
@@ -411,7 +448,8 @@ try {
   bram.act = undefined; bram.at = [610, 170, 4072]
   const seen = () => [...told].findLast((m) => m.by === 'bram')
   await wait(3500)
-  const [ground] = (await (await fetch(`${server.url}/world/tops?x0=610&z0=4072&x1=611&z1=4073&y=400`)).json()).high
+  const top = async (x, z) => (await (await fetch(`${server.url}/world/tops?x0=${x}&z0=${z}&x1=${x + 1}&z1=${z + 1}&y=400`)).json()).high[0]
+  const ground = await top(610, 4072), dora = person('dora', [610, ground, 4192])
   const came = await post('/world/valet', { by: 'bram', id: 'valet-test0001', ...car('saloon'), spots: [[610, ground, 4072, 0], [670, ground, 4072, 0], [730, ground, 4072, 0]] })
   assert.equal(came, 202, 'his car comes')
   assert.ok(await post('/world/drive', { by: 'bram', id: 'valet-test0001', on: true }) < 300, 'and he gets in')
@@ -419,10 +457,21 @@ try {
   const seat = seen()
   assert.equal(seat.riding, 'valet-test0001')
   ada.at = [seat.at[0] - 40, seat.at[1] + 60, seat.at[2] - 40]
+  { const x = Math.round(seat.at[0]), z = Math.round(seat.at[2]) + 40; dora.at = [x, await top(x, z), z] }
   await wait(3500)
   const down = (more) => { const s = seen().at; return { from: [ada.at[0], ada.at[1] + 13, ada.at[2]], to: [s[0], s[1] + 6, s[2]], ...more } }
   await lands('at the wheel of a car that stands', 1, down())
   await lands('2 m beside it', 0, down({ to: [seat.at[0] + 20, seat.at[1] + 6, seat.at[2] - 20] }))
+  // Dora takes the seat beside him and walks to its door: she is hit there, as she says she is on the way, and no longer after.
+  assert.ok(await post('/world/drive', { by: 'dora', id: 'valet-test0001', on: true, seat: 'front' }) < 300, 'dora has the seat')
+  dora.act = { c: ['valet-test0001', 1, 1, 0, 3] }; await wait(500)
+  const doraAt = (at) => down({ to: [at[0], at[1] + 9, at[2]], hit: { whom: 'dora' } })
+  assert.equal([...told].findLast((m) => m.by === 'dora').riding, 'valet-test0001')
+  await lands('at a passenger on the way to the door', 1, doraAt(dora.at))
+  await lands('1.5 m beside her', 0, doraAt([dora.at[0] + 15, dora.at[1], dora.at[2] - 15]))
+  dora.act = undefined; await wait(1200)
+  await lands('there, once she sits', 0, doraAt(dora.at))
+  assert.ok(await post('/world/drive', { by: 'dora', id: 'valet-test0001', on: false }) < 300)
   // Going: he is hit where he is seen, as of then, and not where he was two seconds before, though a page says that it is so.
   const goes = setInterval(() => void post('/world/drive', { by: 'bram', id: 'valet-test0001', go: 1, turn: 0, rise: 0 }).catch(() => {}), 100); people.push(goes)
   await wait(2500)
@@ -434,6 +483,11 @@ try {
   assert.ok(way > 40, `and is still going (${way.toFixed(0)} cells more)`)
   await lands('at the wheel of a car that goes', 1, down({ hit: { seen: now.t } }))
   await lands('at where he was a second before', 0, { from: [ada.at[0], ada.at[1] + 13, ada.at[2]], to: [then.at[0], then.at[1] + 6, then.at[2]] })
+  // Shot down there, he is not out of his seat yet: that he is down is told of him all the same, with the way out he may be on.
+  bram.act = { f: DOWN | OUT, w: 'laser' }; await wait(300)
+  assert.deepEqual([seen().riding, seen().act], ['valet-test0001', { f: DOWN | OUT }], 'down at the wheel')
+  await lands('at one who is down at the wheel', 0, down())
+  bram.act = undefined
   clearInterval(goes)
   // Back from the hospital: nobody has him first who waits there, from the moment he is up, and for no longer than he should be.
   ada.at = [0, y, 0]

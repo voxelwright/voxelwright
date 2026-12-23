@@ -34,22 +34,26 @@ const SLACK = 200
 const ANY = 70
 /** Places of a person kept, for how long (ms), and how long they may have gone on as they went since the last (ms). */
 const KEPT = 24, KEEPS = 1500, ON = 200
-/** A blow from a player this long before they went down is what downed them, and how long after it the way to the hospital is theirs (ms). */
-const DOWNED_BY = 10_000, WAY_BACK = 90_000
+/** Whoever has a seat and is on their way to its door is no further from it than this (cells: the walk there is 9.5 m), and there for as long as this after they last said so (ms). */
+const TO_DOOR = 130, AT_DOOR = 500
+/** A blow from a player this long before they went down is what downed them; and nobody who was is up sooner than this (ms: a second and a bit on their own page). */
+const DOWNED_BY = 10_000, LAY = 1000
 
 /**
  * `folk`: everyone with a body, by name. `solid(x, y, z)`: whether a cell of the world is. `honest(by)`: whether where
  * they are may be gone by (rules/honest-place.mjs). `may(a, b, now)`: whether `a` can hurt `b`; `strikes`: the same, asked
- * last, for it is then done (rules/harm.mjs). `lies(p)`: whether they are on the ground. `hurt(whom, cost, by, way)`: it hit. `granted(by, ms)`: they may go far once in that time.
- * `woke(by)`: one who was down is on their feet, wherever that is.
+ * last, for it is then done (rules/harm.mjs). `lies(p)`: whether they are on the ground. `hurt(whom, cost, by, way)`: it hit.
+ * `woke(by, now, downed)`: one who was down is on their feet, wherever that is, and whether a player had knocked them out (rules/harm.mjs).
  */
-export function hits({ folk, solid, honest, may, strikes, hurt, granted = () => {}, woke = () => {}, lies = () => false }) {
+export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {}, lies = () => false }) {
   /** Each player's last places: {t, x, y, z, rides}, oldest first. */
   const trails = new Map()
+  /** The same of those who have a seat already and are walking to its door, by their own word. */
+  const walking = new Map()
   /** By person and weapon: from when on the next hit is due. */
   const due = new Map()
-  /** Who is down, since when; and when a player last hurt someone. */
-  const outs = new Map(), hurtAt = new Map()
+  /** Who is down, since when; which of them a player knocked out; and when a player last hurt someone. */
+  const outs = new Map(), downed = new Set(), hurtAt = new Map()
   const player = (by) => { const p = folk.get(by); return p && !p.rule && !p.seat && p.at ? p : null }
 
   /** Where they were at `t`, into `to`: between two places, or on as they went for a little. */
@@ -134,8 +138,10 @@ export function hits({ folk, solid, honest, may, strikes, hurt, granted = () => 
     if (!may(by, whom, now)) return { why: 'spared' }
     const at = [0, 0, 0, 0], far = hitFar(weapon), then = Math.max(seen, old)
     let near = Infinity, along = 0, over = 0, wide = WIDE, feet = 0
-    for (let t = then - NEAR_THEN; t <= then + NEAR_THEN; t += 10) {
-      there(trail, t, at)
+    // (A passenger has their seat before they are at the door: they are hit in it, or on foot on the way there.)
+    const steps = walking.get(whom), ways = steps && then - steps[steps.length - 1].t < AT_DOOR ? [trail, steps] : [trail]
+    for (const places of ways) for (let t = then - NEAR_THEN; t <= then + NEAR_THEN; t += 10) {
+      there(places, t, at)
       const how = at[3] ? SITTING : lies(p) ? LYING : 0, [d, s, h] = passes(from, way, far, at, how)
       if (d - (how || WIDE) < near - wide) { near = d; along = s; over = h; wide = how || WIDE; feet = at[1] }
     }
@@ -161,15 +167,24 @@ export function hits({ folk, solid, honest, may, strikes, hurt, granted = () => 
       trail.push({ t: s.t, n: s.n, x: s.x, y: s.y, z: s.z, rides: !!s.riding })
       while (trail.length > 2 && (trail.length > KEPT || s.t - trail[1].t > KEEPS)) trail.shift()
     },
+    /** Someone who has a seat says that they are at `at` (their feet) on their way to it. */
+    walks(p, at, t) {
+      if (!p.at || Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2]) > TO_DOOR) return
+      const trail = walking.get(p.by) ?? walking.set(p.by, []).get(p.by), last = trail[trail.length - 1]
+      if (last && (t <= last.t || t - last.t > KEEPS)) trail.length = 0
+      trail.push({ t, n: 0, x: at[0], y: at[1], z: at[2], rides: false })
+      if (trail.length > KEPT) trail.shift()
+    },
     /** What someone's page says of them: whether they are down for good, not just floored. */
     says(by, out, now) {
-      if (!out) { if (outs.delete(by)) woke(by, now); return }
-      if (outs.has(by)) return
+      const since = outs.get(by)
+      if (!out) { if (since !== undefined) { outs.delete(by); woke(by, now, downed.delete(by) && now - since >= LAY) } return }
+      if (since !== undefined) return
       outs.set(by, now)
-      if (now - (hurtAt.get(by) ?? -Infinity) < DOWNED_BY) granted(by, WAY_BACK)
+      if (now - (hurtAt.get(by) ?? -Infinity) < DOWNED_BY) downed.add(by)
     },
     out: (by) => outs.has(by),
-    left(by) { for (const m of [trails, due, outs, hurtAt]) m.delete(by) },
+    left(by) { for (const m of [trails, walking, due, outs, downed, hurtAt]) m.delete(by) },
     /** A blow of a player's that is not told here (a blast's, a car's). */
     struck(by, now) { hurtAt.set(by, now) },
     /** Someone's hits (`hitsTold`), judged and done. Answers what became of each: '' for one that hit. */

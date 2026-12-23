@@ -1916,9 +1916,7 @@ const THROWN = '(thrown)'
 const hits = hitting({
   folk, solid: (x, y, z) => core.world_solid(x, y, z) !== 0, honest: (by) => places.honest(by, performance.now()),
   may: (a, b, now) => harm.may(a, b, now), strikes: (a, b, now) => harm.strikes(a, b, now), lies: (p) => p.down > simNow() || ((p.act?.f ?? 0) & DOWN) !== 0,
-  granted: (by, ms) => places.granted(by, performance.now() + ms),
-  // (At once, by what the world itself hears, and not when their page has faded in again and asks: whoever waits at the hospital does not have them first.)
-  woke: (by, now) => harm.judge.arrived(by, now, true),
+  woke: (by, now, downed) => harm.woke(by, now, downed),
   hurt: (whom, cost, by, way) => { const p = folk.get(whom), from = folk.get(by).at, now = Date.now(); parentPort.postMessage({ blow: { by: whom, hit: { damage: { kind: 'weapon', speed: speedFor(cost) }, from: { x: from[0], z: from[2] } } } }); if (!(now - p.struck?.t < 400)) blow.reel(p, [way[0], 0, way[2]], now) },
 })
 /** Whose doing it is when a player is hurt, and whether it reaches them (#2447, rules/harm.mjs): passive mode. */
@@ -2307,6 +2305,7 @@ function handle(said) {
     if (driven.seatOf(here.by)) { Object.assign(p, { name: here.name, last: Date.now() }); if (here.judged) places.carried(here.by, p.at ?? told, heard, here.travel) }
     else Object.assign(p, { name: here.name, at: here.judged ? [...places.heard(here.by, { from: old?.at, to: told, now: heard, travel: here.travel, rate: body.rate })] : told, yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
+    else if (here.act?.c && !here.act.c[3]) hits.walks(p, told, Date.now())
     // What their figure is doing is said with every telling for as long as it does it: none is nothing.
     // (In a seat, only how they get to it, for a passenger has theirs before the door is open; and that they are down: they are not out of it yet.)
     const f = (here.act?.f ?? 0) & (DOWN | OUT)
