@@ -1912,6 +1912,38 @@ impl Ground {
         free
     }
 
+    /// What stands ahead of a body on foot (`engine/page/traverse.ts`, #2498): `lanes` rows of `steps` columns, a cell apart
+    /// along the unit way `(dx, dz)` from `(x, z)`, the rows `gap` cells apart with the first the furthest to the left. Each
+    /// column is three words, bit `n` set where the cell `y0 + n` stands: what the eye's ray takes for solid, so neither
+    /// water nor leaves. Empty when more is asked for than one look needs, or for a place that is no number.
+    pub fn world_columns(&mut self, from: [f64; 2], y0: i32, way: [f64; 2], steps: usize, lanes: usize, gap: f64, out: &mut Vec<u32>) {
+        out.clear();
+        let ([x, z], [dx, dz]) = (from, way);
+        if ![x, z, dx, dz, gap].iter().all(|v| v.is_finite()) || y0.checked_add(96).is_none() || steps.saturating_mul(lanes) > 1024 {
+            return;
+        }
+        out.reserve(steps * lanes * 3);
+        let mut last = [i32::MAX; 2];
+        for lane in 0..lanes {
+            let aside = (lane as f64 - (lanes as f64 - 1.0) / 2.0) * gap;
+            for step in 0..steps {
+                let at = [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32];
+                if at == last {
+                    out.extend_from_within(out.len() - 3..);
+                    continue;
+                }
+                last = at;
+                for word in 0..3 {
+                    let mut bits = 0;
+                    for bit in 0..32 {
+                        bits |= (self.eye_stands(at[0], y0 + word * 32 + bit, at[1]) as u32) << bit;
+                    }
+                    out.push(bits);
+                }
+            }
+        }
+    }
+
     /// Single-call axis-aligned voxel raycast for vehicle acoustics (`engine/page/sound/vehicle-probe.ts`).
     /// Marches from `(sx, sy, sz)` along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`) for `1..=max_cells` cells.
     /// Returns `(material << 16) | cell` for the first non-air cell (`material = kind & 15 != 0`), or `0` if clear.
@@ -2093,6 +2125,47 @@ mod tests {
             !ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
             "concrete wall must block world_los"
         );
+    }
+
+    #[test]
+    fn world_columns_says_what_stands_ahead() {
+        let mut ground = Ground::new();
+        // High over everything of the city's own: a slab to stand on.
+        let floor = 5000;
+        // A wall 9 high from 10 to 12 cells east, with a gap under its top, and nothing beside it to the right.
+        let mut runs: Vec<Run> = (90..=110).map(|z| Run { x0: 90, x1: 130, y: floor - 1, z, kind: kind(BRICK, OWN) }).collect();
+        for z in 96..=101 {
+            for y in floor..floor + 9 {
+                if y != floor + 5 {
+                    runs.push(Run { x0: 110, x1: 112, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+        }
+        ground.push(Edit::Runs(runs), false, None);
+        let mut out = Vec::new();
+        ground.world_columns([100.5, 100.5], floor - 10, [1.0, 0.0], 16, 3, 2.0, &mut out);
+        assert_eq!(out.len(), 3 * 16 * 3);
+        let column = |lane: usize, step: usize| &out[(lane * 16 + step) * 3..][..3];
+        let ground_only = column(1, 0)[0];
+        assert_eq!(ground_only >> 10 & 1, 0, "nothing stands on the floor here");
+        assert_eq!(ground_only >> 9 & 1, 1, "the floor stands");
+        for step in 0..16 {
+            let wall = if (10..12).contains(&step) { 0b1_1101_1111 << 10 } else { 0 };
+            // Facing east the right hand is to the south: lanes at z 98.5, 100.5 and 102.5.
+            assert_eq!(column(0, step)[0] & !0x3ff, wall, "left lane, step {step}");
+            assert_eq!(column(1, step)[0] & !0x3ff, wall, "middle lane, step {step}");
+            assert_eq!(column(2, step)[0] & !0x3ff, 0, "right lane, step {step}");
+        }
+        // Cells asked one at a time say the same.
+        for (n, step) in [(0, 10), (15, 11), (19, 10), (40, 3)] {
+            assert_eq!(column(1, step)[n / 32] >> (n % 32) & 1 == 1, ground.eye_stands(100 + step as i32, floor - 10 + n as i32, 100));
+        }
+        ground.world_columns([f64::NAN, 0.0], 0, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], 0, [1.0, 0.0], 1025, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], i32::MAX - 5, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

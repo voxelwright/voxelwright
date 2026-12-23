@@ -44,7 +44,7 @@ export interface PersonShadowDeps {
   readonly far: Link | null
   readonly mover: { postMessage(ask: Ask): void }
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'feet_at'>
+  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'feet_at'>
   readonly getInner: () => object
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
@@ -252,6 +252,10 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     clearWay: (hx, hy, hz, ox, oy, oz) => {
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
+    },
+    columns: (x, y0, z, dx, dz, steps, lanes, gap) => {
+      const at = core.world_columns?.(x, y0, z, dx, dz, steps, lanes, gap)
+      return at ? new Uint32Array(core.memory.buffer, at, steps * lanes * 3) : null
     },
     send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask),
     wake: () => { if (!far) wakeBodies() },

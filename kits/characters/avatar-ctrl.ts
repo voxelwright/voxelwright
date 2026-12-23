@@ -15,6 +15,8 @@ const HIDE_OWN_WHILE_LOADING_MS = 12_000
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
 
+const NO_TAKES = {}
+
 const EMPTY_STATS: CharacterRendererStats = {
   loadedModels: [],
   playerAvatar: null,
@@ -54,6 +56,8 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const { me, hud, canvas, query, resetTaa } = deps
   let { device, march, folk } = deps
   let renderer: CharacterRenderer | null = null
+  // What the body it wears can climb by (#2498): more as the clips it is lent arrive.
+  me.takes = () => renderer?.playerTakes() ?? NO_TAKES
   let rendererPromise: Promise<CharacterRenderer> | null = null
   let savedPlayerAvatar: { nameOrUrl: string; opts?: { force?: boolean } } | null = null
   let savedNpcDefault: string | null = null
@@ -85,10 +89,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     return rendererPromise
   }
 
-  const syncVaultAbility = (info: CharacterModelInfo | null) => {
-    me.hasVaultAnim = Boolean(info && info.clipAliases.vaultLow !== undefined)
-  }
-
   /** Puts on the body the player picked (#2447), one at a time: someone stepping through the chooser gets the one they stop at, not a queue of every one they passed. */
   let changing = false
   const wearPicked = async () => {
@@ -116,14 +116,12 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const r = await ensureRenderer()
       const info = await r.setPlayerAvatar(nameOrUrl, opts)
       if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
-      syncVaultAbility(info)
       resetTaa()
       return info
     },
     clear() {
       savedPlayerAvatar = null
       useDefault = false
-      syncVaultAbility(null)
       if (!renderer) return
       void renderer.setPlayerAvatar(null)
       renderer.setClipOverride(null)
@@ -175,7 +173,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       if (equip) {
         useDefault = false
         await r.setPlayerAvatar(info.id)
-        syncVaultAbility(info)
       }
       resetTaa()
       hud.notice(`Equipped ${info.name} (${info.triangles.toLocaleString()} tris, ${info.clips.length} clips)`, 3500)
@@ -264,7 +261,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       if (opts.equip !== false) {
         useDefault = false
         await r.setPlayerAvatar(info.id)
-        syncVaultAbility(info)
       }
       resetTaa()
       hud.notice(`Imported & equipped ${info.name} (${info.triangles.toLocaleString()} tris, ${info.clips.length} clips)`, 4000)
@@ -276,7 +272,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     unload(id) {
       if (!id || renderer?.stats().playerAvatar === id) {
         savedPlayerAvatar = null
-        syncVaultAbility(null)
       }
       renderer?.unload(id)
       resetTaa()
@@ -301,7 +296,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
       if (savedPlayerAvatar) {
         const info = await r.setPlayerAvatar(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts).catch(() => null)
-        syncVaultAbility(info)
       }
       resetTaa()
     },

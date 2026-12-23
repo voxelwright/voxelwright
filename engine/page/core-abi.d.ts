@@ -84,6 +84,7 @@ export interface CoreBrowserExports {
   world_stops(x: number, y: number, z: number): number
   world_los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
   world_clear_way(hx: number, hy: number, hz: number, ox: number, oy: number, oz: number): number
+  world_columns(x: number, y0: number, z: number, dx: number, dz: number, steps: number, lanes: number, gap: number): number
   world_axis_hit(sx: number, sy: number, sz: number, axis: number, step: number, max_cells: number): number
   world_solid_box(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number
   world_under(x: number, y: number, z: number, depth: number): number

@@ -194,11 +194,11 @@ try {
   // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
   const init = await page.evaluate(() => ({
     charsNull: globalThis.engine.folk.characters === null,
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
     loaded: globalThis.engine.avatar.status().loadedModels.length,
   }))
   check(init.charsNull && init.loaded === 0, 'zero-cost default: no GPU character renderer allocated before use')
-  check(init.hasVault === false, 'voxel figure has hasVaultAnim === false (Regression 4)')
+  check(init.hasVault === false, 'voxel figure has takes().vaultStep === false (Regression 4)')
 
   const voxelShot = await shotBuffer(page)
 
@@ -207,7 +207,7 @@ try {
   const redInfo = await page.evaluate(async (bytes) => {
     const file = new File([new Uint8Array(bytes)], 'test-hero.chr', { type: 'application/octet-stream' })
     const info = await globalThis.engine.avatar.loadFile(file, { equip: true })
-    return { id: info.id, tris: info.triangles, clips: info.clips, hasVault: globalThis.engine.me.hasVaultAnim }
+    return { id: info.id, tris: info.triangles, clips: info.clips, hasVault: !!globalThis.engine.me.takes().vaultStep }
   }, redChr)
   await waitFrames(page, 6)
   const redStats = await page.evaluate(() => globalThis.engine.avatar.status())
@@ -215,7 +215,7 @@ try {
   const vsVoxel = await countChangedPixels(page, voxelShot, redShot)
   check(redStats.drawnInstances === 1 && redStats.drawnTriangles === 24, `real WebGPU skinned draw ran (${redStats.drawnInstances} inst, ${redStats.drawnTriangles} tris)`)
   check(vsVoxel.changed > 80, `skinned avatar visibly changed rendered RGB pixels vs voxel figure (${vsVoxel.changed} px)`)
-  check(redInfo.hasVault === true, 'hasVaultAnim flips true when equipped avatar includes Vault Low Cover')
+  check(redInfo.hasVault === true, 'takes().vaultStep flips true when equipped avatar includes Vault Low Cover')
 
   // 3. Bug 2 regression: hot-swap the SAME slug ("test-hero") with a bright blue model without page reload
   const blueChr = packSyntheticChr({ color: [0.08, 0.25, 0.98, 1], withVault: false })
@@ -226,7 +226,7 @@ try {
   await waitFrames(page, 6)
   const blueState = await page.evaluate(() => ({
     st: globalThis.engine.avatar.status(),
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
   }))
   const blueShot = await shotBuffer(page)
   const vsRed = await countChangedPixels(page, redShot, blueShot)
@@ -234,7 +234,7 @@ try {
     blueState.st.loadedModels.length === 1 && vsRed.changed > 80 && vsRed.avgDR < -20 && vsRed.avgDB > 20,
     `re-importing same slug replaces GPU model in place (${vsRed.changed} px shifted red->blue: dR=${vsRed.avgDR.toFixed(0)}, dB=${vsRed.avgDB.toFixed(0)}, ${blueState.st.loadedModels.length} model cached)`,
   )
-  check(blueState.hasVault === false, 'hasVaultAnim updates to false when replacement avatar lacks Vault Low Cover')
+  check(blueState.hasVault === false, 'takes().vaultStep updates to false when replacement avatar lacks Vault Low Cover')
 
   // Finish a boot-time download after another character was explicitly equipped.
   // Use the real loader and GPU model so the check catches a stale renderer assignment.
@@ -294,12 +294,12 @@ try {
   }, corruptChr)
   check(corruptResult.rejected && corruptResult.scopeErr === null && corruptResult.drawn === 1, 'corrupt texture upload rejects cleanly without dangling WebGPU error scopes or breaking rendering')
 
-  // 6. Clearing avatar resets hasVaultAnim & stops skinned draws
+  // 6. Clearing avatar resets takes().vaultStep & stops skinned draws
   await page.evaluate(() => globalThis.engine.avatar.clear())
   await waitFrames(page, 4)
   const cleared = await page.evaluate(() => ({
     drawn: globalThis.engine.avatar.status().drawnInstances,
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
   }))
   check(cleared.drawn === 0 && cleared.hasVault === false, 'avatar.clear() restores voxel figure cleanly')
 

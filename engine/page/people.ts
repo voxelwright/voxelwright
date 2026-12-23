@@ -28,6 +28,7 @@ import {
   type WeaponMount,
 } from './weapon-mesh.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import type { Hold, TakeName } from './traverse.ts'
 import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
@@ -356,7 +357,9 @@ export interface Person {
   moveName?: string
   /** Live weapon equip/aim/fire/swap state (`combat-spells.ts`) for skinned combat animations and held-prop visibility. */
   weaponAnim?: PersonWeaponAnim
-  /** Active low-cover vault animation progress (`person.ts` `vault()`). */
+  /** What the player's own body is climbing or going over (traverse.ts, #2498): the clip, how far into it, and where each hand holds (world cells). `at` is then where its feet would be if it stood. */
+  climbing?: { readonly take: TakeName; readonly t: number; readonly left: Hold | null; readonly right: Hold | null }
+  /** Somebody else's vault, as a shared world tells it (`figure-told.ts`). */
   vaulting?: { readonly t: number; readonly duration: number }
   /** Getting up off the ground (`person.ts`). `on`: how they lay; then the take ends standing where the body is (`character-rise.ts`). */
   gettingUp?: { readonly t: number; readonly duration: number; readonly on?: 'prone' | 'supine'; readonly lie?: readonly [number, number, number, number] }

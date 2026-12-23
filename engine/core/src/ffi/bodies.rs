@@ -515,6 +515,18 @@ pub extern "C" fn world_clear_way(hx: f64, hy: f64, hz: f64, ox: f64, oy: f64, o
     })
 }
 
+/// What stands ahead of a body on foot (`Ground::world_columns`): three words a column, `lanes` rows of `steps` columns.
+/// Null when it is asked for more than 1,024 columns, for none, or from nowhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_columns(x: f64, y0: i32, z: f64, dx: f64, dz: f64, steps: u32, lanes: u32, gap: f64) -> *const u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let mut out = std::mem::take(&mut i.columns);
+        moving(i).ground.world_columns([x, z], y0, [dx, dz], steps as usize, lanes as usize, gap, &mut out);
+        i.columns = out;
+        if i.columns.is_empty() { std::ptr::null() } else { i.columns.as_ptr() }
+    })
+}
+
 /// Fast single-call axis-aligned voxel probe matching `engine/page/sound/vehicle-probe.ts`.
 /// Returns `(material << 16) | cell` for the first non-air voxel along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`), or `0`.
 #[unsafe(no_mangle)]

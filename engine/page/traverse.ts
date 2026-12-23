@@ -1,0 +1,558 @@
+// Going over, up and across what stands in the way on foot (#2498).
+//
+// The body's legs and its fall are the core's (person.ts). For as long as a move lasts the way it goes is this file's:
+// it reads the cells ahead (`world_columns`), picks a move that fits them, and takes the body along that move's own
+// recorded way, bent so that the hands meet the real edge and the feet the real floor. What it looks like is the
+// recording's (`Take`); here is only where the body is, how far into the recording it is, and what each hand holds.
+//
+// Lengths are cells, times seconds. A move is told in its edge's own frame: `f` into the wall, `u` up from the edge's
+// top, `r` to the right. The body's place is where its feet would be if it stood (its hips less how high they stand).
+
+export type Vec3 = [number, number, number]
+/** What the core says stands ahead: three words a column (`world_columns`), or null where it cannot say. */
+export type Columns = (x: number, y0: number, z: number, dx: number, dz: number, steps: number, lanes: number, gap: number) => Uint32Array | null
+
+export type TakeName =
+  | 'vaultSpeed' | 'vaultKong' | 'vaultStep' | 'mantleRun' | 'mantleHigh' | 'wallClimb'
+  | 'ledgeHang' | 'ledgeClimb' | 'ledgeHop' | 'shimmyL' | 'shimmyR' | 'wallUp'
+  | 'dropRoll' | 'landHeavy' | 'leap' | 'slide' | 'hoodSlide'
+
+/** One hand's hold in a recording: which, from when to when, and where over the edge (`f`, `r`). */
+export interface Grip { readonly right: boolean; readonly from: number; readonly to: number; readonly f: number; readonly r: number }
+/** A recording as the page needs it: the way the body goes in it, and when it touches what. */
+export interface Take {
+  readonly seconds: number
+  readonly hz: number
+  /** `f, u, r` of the body's place at each sample, from the edge it was recorded at (a move with no edge: from where it starts). */
+  readonly way: Float32Array
+  /** When the first hand is on the edge, and when the feet are down past it. */
+  readonly plant: number
+  readonly land: number
+  /** How deep what it was recorded over is, and where the floor it was recorded on lies from its edge (`u`, below 0). */
+  readonly depth: number
+  readonly floor: number
+  /** Whether it comes down past what it goes over, not on top of it. */
+  readonly past: boolean
+  readonly grips: readonly Grip[]
+}
+export type Takes = Partial<Record<TakeName, Take>>
+
+/** What a hand is on: a place in the world, and how much of the hand is there (0 to 1). */
+export interface Hold { readonly at: Vec3; readonly weight: number }
+/** The body for one frame of a move. */
+export interface Posed {
+  readonly feet: Vec3
+  readonly yaw: number
+  readonly take: TakeName
+  /** How far into the recording it is (seconds). */
+  readonly t: number
+  readonly left: Hold | null
+  readonly right: Hold | null
+  readonly speed: Vec3
+}
+/** How a move lets the body go: how fast, whether its feet are on something, which way it then faces, and where its feet are (left out: where they were). */
+export interface Ends { readonly speed: Vec3; readonly grounded: boolean; readonly yaw: number; readonly feet?: Vec3 }
+
+export interface Asks {
+  /** The body's place, how fast it goes, and which way it faces (0 north, a quarter turn east). */
+  readonly feet: Readonly<Vec3>
+  readonly speed: Readonly<Vec3>
+  readonly yaw: number
+  /** Which way the player asks to go along the ground (a unit way), or null for nowhere. */
+  readonly wish: readonly [number, number] | null
+  readonly jump: boolean
+  readonly pressed: boolean
+  readonly crouch: boolean
+  readonly off: boolean
+  /** The fastest the legs take it. */
+  readonly top: number
+}
+
+const STEPS = 48, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
+/** What the legs step up by themselves, and what a standing body needs over its feet. */
+const STEP_UP = 4, STANDS = 18
+/** The heights of what each move goes over or onto (over the feet). */
+export const REACH = { hop: 7.5, vault: 13, mantle: 20.5, climb: 32 } as const
+/** The deepest thing gone over without a foot on it, and how much room its top needs over it. */
+const VAULT_DEEP = 9, TUCKED = 11
+/** Where the body hangs from its hands: how far its place is under them, and how far out from the face. */
+export const HANGS = { under: 20.5, out: 3.6 } as const
+/** How far up a hand finds the next hold: by itself, and when the player leaps for it. */
+const HOP = { least: 5, most: 16, leap: 23 } as const
+/** Hand over hand on a bare wall, and along it (cells a second); how long bare hands hold there (seconds), and how fast a ledge rests them. */
+export const WALL = { up: 13, down: 16, along: 11, grip: 11, rest: 3 } as const
+const PULL = 98
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+const smooth = (u: number) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x) }
+const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
+const yawOf = (way: readonly [number, number]) => Math.atan2(way[0], -way[1])
+
+/** The cells ahead of a body, as one look at them found them. Heights are from the floor its feet are on. */
+export class Section {
+  private readonly bits = new Uint32Array(STEPS * LANES * 3)
+  private base = 0
+  x = 0; z = 0; floor = 0; dx = 0; dz = -1
+  /** Looks from `at` along a unit way. False where nothing can be said. */
+  look(columns: Columns, at: readonly number[], dx: number, dz: number, base = -DOWN): boolean {
+    this.x = at[0]; this.z = at[2]; this.floor = Math.round(at[1]); this.dx = dx; this.dz = dz; this.base = base
+    const found = columns(at[0], this.floor + base, at[2], dx, dz, STEPS, LANES, 1)
+    if (!found || found.length < this.bits.length) return false
+    this.bits.set(found.subarray(0, this.bits.length))
+    return true
+  }
+  solid(lane: number, step: number, h: number): boolean {
+    const n = h - this.base
+    if (n < 0 || n >= ROWS || step < 0 || step >= STEPS || lane < 0 || lane >= LANES) return false
+    return (this.bits[(lane * STEPS + step) * 3 + (n >> 5)] >>> (n & 31) & 1) === 1
+  }
+  /** Whether nothing stands from `lo` up to (not with) `hi`. */
+  clear(lane: number, step: number, lo: number, hi: number): boolean {
+    for (let h = lo; h < hi; h++) if (this.solid(lane, step, h)) return false
+    return true
+  }
+  /** The top of the first thing met going down from `from` to `to`, or NaN. Inside something, NaN as well. */
+  top(lane: number, step: number, from: number, to: number): number {
+    if (this.solid(lane, step, from)) return NaN
+    for (let h = from; h > to; h--) if (this.solid(lane, step, h - 1)) return h
+    return NaN
+  }
+  /** A place `step` ahead and `aside` to the right, `h` over the floor. */
+  place(step: number, aside: number, h: number): Vec3 {
+    return [this.x + this.dx * step - this.dz * aside, this.floor + h, this.z + this.dz * step + this.dx * aside]
+  }
+}
+
+/** Something in the way: its near top edge, and what is past it. */
+export interface Edge {
+  /** Its near face, how high its top is over the feet, and how deep that top is before it ends. */
+  readonly ahead: number
+  readonly rise: number
+  readonly depth: number
+  /** How high the floor past it is over the feet, or NaN: something taller stands there, or nothing is known. */
+  readonly beyond: number
+  /** How much room is over its top (up to a standing body's). */
+  readonly room: number
+  /** The edge itself in the world, and the way square into the face. */
+  readonly at: Vec3
+  readonly into: [number, number]
+}
+/** Where the floor falls away: how far ahead, and by how much (Infinity past what the look sees). */
+export interface Drop { readonly ahead: number; readonly fall: number }
+
+/** The way square into the face that stands `ahead`, from how far off it is in the lanes to each side. */
+function square(s: Section, ahead: number, h: number): [number, number] | null {
+  let n = 0, sx = 0, sy = 0, sxy = 0, sxx = 0
+  for (let lane = 0; lane < LANES; lane++) {
+    let at = -1
+    for (let step = Math.max(0, ahead - 9); step <= ahead + 9; step++) if (s.solid(lane, step, h)) { at = step; break }
+    if (at < 0) continue
+    const x = lane - MIDDLE
+    n++; sx += x; sy += at; sxy += x * at; sxx += x * x
+  }
+  if (n < 4) return null
+  const m = (n * sxy - sx * sy) / (n * sxx - sx * sx), long = Math.hypot(1, m)
+  // Into the face: the way looked, less how much further off it is to the right.
+  return [(s.dx + s.dz * m) / long, (s.dz - s.dx * m) / long]
+}
+
+/** The first thing ahead that a step does not take, or where the floor ends before it: whichever comes first. */
+export function readAhead(s: Section, reach = STEPS - 1): { edges: Edge[]; drop: Drop | null } {
+  let ground = 0
+  for (let step = 1; step <= reach; step++) {
+    if (!s.clear(MIDDLE, step, ground + STEP_UP, ground + 17)) return { edges: edgesAt(s, step, ground), drop: null }
+    const top = s.top(MIDDLE, step, ground + STEP_UP, -DOWN)
+    if (Number.isNaN(top) || top < ground - STEP_UP) {
+      // (A crack or a grate narrower than a foot is no end of the floor.)
+      const past = s.top(MIDDLE, step + 3, ground + STEP_UP, -DOWN)
+      if (past >= ground - STEP_UP) continue
+      return { edges: [], drop: { ahead: step, fall: Number.isNaN(top) ? Infinity : ground - top } }
+    }
+    ground = top
+  }
+  return { edges: [], drop: null }
+}
+
+/** Every top the face at `step` has within a climber's reach, lowest first. */
+function edgesAt(s: Section, step: number, ground: number): Edge[] {
+  const edges: Edge[] = []
+  for (let h = ground + STEP_UP; h <= ground + REACH.climb; h++) {
+    // (An edge may lie a little behind the first thing met: a sill over a kerb, a rounded wall.)
+    let at = -1
+    for (let i = 0; i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
+    if (at < 0 || !s.clear(MIDDLE, at, h, h + 5) || !s.clear(MIDDLE, at - 1, h - 1, h + 5)) continue
+    let depth = 1, level = h
+    while (at + depth < STEPS - 6) {
+      const top = s.top(MIDDLE, at + depth, level + 3, level - 4)
+      if (Number.isNaN(top)) break
+      level = top; depth++
+    }
+    let room = STANDS
+    for (let i = 0; i < Math.min(depth, 6); i++) for (let up = 0; up < room; up++) if (s.solid(MIDDLE, at + i, h + up + (i ? 3 : 0))) room = up
+    const past = at + depth, blocked = s.solid(MIDDLE, past, level + 3)
+    const beyond = blocked ? NaN : s.top(MIDDLE, Math.min(STEPS - 1, past + 3), level + 2, -DOWN)
+    const into = square(s, at, h - 1)
+    if (!into) continue
+    edges.push({ ahead: at, rise: h, depth, beyond, room, at: s.place(at, 0, h), into })
+    h += 4
+  }
+  return edges
+}
+
+/** Whether the body has room for it over an edge `wide` lanes to each side, from `lo` over the top, as far as `to` past the face. */
+function roomOver(s: Section, edge: Edge, lo: number, hi: number, to: number, wide = 2): boolean {
+  for (let lane = MIDDLE - wide; lane <= MIDDLE + wide; lane++) for (let step = Math.max(0, edge.ahead - 1); step <= Math.min(STEPS - 1, edge.ahead + to); step++) if (!s.clear(lane, step, edge.rise + lo, edge.rise + hi)) return false
+  return true
+}
+
+/** The recording's place at `t`: `f`, `u`, `r` from its edge. */
+export function wayAt(take: Take, t: number): Vec3 {
+  const n = take.way.length / 3, x = clamp(t * take.hz, 0, n - 1), i = Math.min(n - 2, Math.floor(x)), k = x - i, w = take.way
+  return [0, 1, 2].map((a) => w[i * 3 + a] + (w[i * 3 + 3 + a] - w[i * 3 + a]) * k) as Vec3
+}
+
+/** Which recording takes a body going `speed` over or onto an edge, best first. */
+export function movesFor(edge: Edge, speed: number): TakeName[] {
+  const { rise, depth, beyond, room } = edge
+  if (rise <= STEP_UP) return []
+  const over = Number.isFinite(beyond) || (Number.isNaN(beyond) && room >= STANDS && depth <= VAULT_DEEP)
+  if (over && depth <= VAULT_DEEP && rise <= REACH.vault && rise >= 5 && room >= TUCKED) {
+    // (Every other wall is taken with both hands, by where it stands, so that a row of them is not one move over and over.)
+    const both = (Math.floor(edge.at[0] / 40) + Math.floor(edge.at[2] / 40)) % 2 === 0
+    if (speed >= 42) return both ? ['vaultKong', 'vaultSpeed', 'vaultStep'] : ['vaultSpeed', 'vaultKong', 'vaultStep']
+    return ['vaultStep', 'vaultSpeed']
+  }
+  if (over && depth > VAULT_DEEP && depth <= 22 && rise >= 7 && rise <= REACH.vault && speed >= 45 && room >= 12) return ['hoodSlide', 'mantleRun']
+  // Onto it: it has to be stood on.
+  if (room < STANDS || (depth < 4 && Number.isNaN(beyond))) return []
+  if (rise <= REACH.vault) return ['mantleRun', 'mantleHigh']
+  if (rise <= REACH.mantle) return ['mantleHigh', 'wallClimb']
+  return rise <= REACH.climb ? ['wallClimb', 'mantleHigh'] : []
+}
+
+interface Move { step(dt: number, asks: Asks): Posed | Ends }
+export const isEnd = (p: Posed | Ends): p is Ends => 'grounded' in p
+
+/** Goes along a recording over a real edge. */
+function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
+  const { into, at } = edge, right: [number, number] = [-into[1], into[0]]
+  const dx = asks.feet[0] - at[0], dz = asks.feet[2] - at[2]
+  const from: Vec3 = [dx * into[0] + dz * into[1], asks.feet[1] - at[1], dx * right[0] + dz * right[1]]
+  // Set off as near to the edge as the body already is, and no later than leaves the hands time to get there.
+  const last = Math.max(0, take.plant - 0.12)
+  let t = 0
+  while (t < last && wayAt(take, t)[0] < from[0]) t += 1 / 120
+  const began = t, first = wayAt(take, t), off = from.map((v, a) => v - first[a]) as Vec3
+  const entry = Math.hypot(asks.speed[0], asks.speed[2])
+  const own = Math.hypot(...[0, 2].map((a) => (wayAt(take, t + 0.05)[a] - wayAt(take, t)[a]) / 0.05))
+  const haste = clamp(entry / Math.max(own, 12), 0.8, 1.3)
+  // The floor it comes down on, from the edge: the recording is lifted or let down by what this one differs from its own.
+  const floor = take.past ? edge.beyond - edge.rise : 0, lower = take.past ? floor - take.floor : 0
+  const deeper = take.past ? Math.max(0, edge.depth - take.depth) : 0
+  // Further down past it than the recording lands, the body is let go into the air: the fall is the core's.
+  const falls = take.past && !(lower >= -5)
+  const yaw0 = asks.yaw, turn = wrap(yawOf(into) - yaw0)
+  const place = (t: number): Vec3 => {
+    const w = wayAt(take, t), back = 1 - smooth((t - began) / Math.max(0.05, take.plant - began)), on = smooth((t - take.plant) / Math.max(0.05, take.land - take.plant))
+    const f = w[0] + off[0] * back + deeper * on, u = w[1] + off[1] * back + (falls ? 0 : lower * on), r = w[2] + off[2] * back
+    return [at[0] + into[0] * f + right[0] * r, at[1] + u, at[2] + into[1] * f + right[1] * r]
+  }
+  const hold = (hand: boolean): Hold | null => {
+    for (const g of take.grips) {
+      if (g.right !== hand) continue
+      const weight = smooth((t - g.from + 0.12) / 0.12) * smooth((g.to + 0.1 - t) / 0.1)
+      if (weight > 0) return { at: [at[0] + into[0] * g.f + right[0] * g.r, at[1], at[2] + into[1] * g.f + right[1] * g.r], weight }
+    }
+    return null
+  }
+  let was = place(t), speed: Vec3 = [...asks.speed]
+  const lets = falls ? Math.max(take.plant + 0.05, ...take.grips.map((g) => g.to)) : take.land
+  return {
+    step(dt, asks) {
+      t += dt * (1 + (haste - 1) * (1 - smooth((t - began) / Math.max(0.05, take.plant - began))))
+      const now = place(t)
+      if (dt > 0) speed = now.map((v, a) => (v - was[a]) / dt) as Vec3
+      was = now
+      if (t >= lets || t >= take.seconds) {
+        // On at the pace it came with, the way the player now asks for if that is not back over it.
+        const way = asks.wish && asks.wish[0] * into[0] + asks.wish[1] * into[1] > 0.2 ? asks.wish : into
+        const pace = asks.wish ? clamp(Math.max(entry * 0.94, Math.hypot(speed[0], speed[2])), 0, asks.top) : Math.min(entry, 12)
+        return { speed: [way[0] * pace, falls ? speed[1] : 0, way[1] * pace], grounded: !falls, yaw: yawOf(falls ? into : way), feet: falls ? undefined : [now[0], at[1] + floor, now[2]] }
+      }
+      return { feet: now, yaw: yaw0 + turn * smooth((t - began) / Math.max(0.05, (take.plant - began) * 0.8)), take: name, t, left: hold(false), right: hold(true), speed }
+    },
+  }
+}
+
+/** Through the air from one place to another, the recording spread over the flight. */
+function flight(name: TakeName, take: Take | undefined, from: Readonly<Vec3>, to: Vec3, up: number, yaw0: number): Move {
+  // The time it takes to come down to there, having gone up at `up`.
+  const fall = from[1] - to[1], seconds = (up + Math.sqrt(Math.max(0, up * up + 2 * PULL * fall))) / PULL
+  const along: [number, number] = [(to[0] - from[0]) / seconds, (to[2] - from[2]) / seconds], turn = wrap(yawOf(along) - yaw0)
+  let t = 0
+  return {
+    step(dt, asks) {
+      t += dt
+      const speed: Vec3 = [along[0], up - PULL * t, along[1]]
+      if (t >= seconds) {
+        const pace = asks.wish ? Math.min(asks.top, Math.hypot(...along)) : 20, long = Math.hypot(...along) || 1
+        return { speed: [along[0] / long * pace, 0, along[1] / long * pace], grounded: true, yaw: yaw0 + turn, feet: to }
+      }
+      const at: Vec3 = [from[0] + along[0] * t, from[1] + up * t - PULL / 2 * t * t, from[2] + along[1] * t]
+      return { feet: at, yaw: yaw0 + turn * smooth(t / 0.15), take: name, t: take ? take.plant + (take.land - take.plant) * (t / seconds) : t, left: null, right: null, speed }
+    },
+  }
+}
+
+/** Where a leap over a drop comes down: the near edge of the next floor within the body's leap, and how fast it goes up. */
+export function landing(s: Section, drop: Drop, speed: number, jump: number): { to: Vec3; up: number } | null {
+  let best: { to: Vec3; up: number } | null = null
+  for (const up of [jump * 0.8, jump, jump * 1.15]) {
+    for (let step = drop.ahead + 4; step < STEPS - 4; step++) {
+      // (Higher than a jump's own height is caught by the hands, not the feet.)
+      const h = s.top(MIDDLE, step, Math.floor(up * up / (2 * PULL)) - 1, -DOWN)
+      if (Number.isNaN(h) || h < -30) continue
+      if (![-2, 0, 2].every((a) => Math.abs(s.top(MIDDLE + a, step + 3, h + 4, h - 5) - h) <= 4)) continue
+      if (!s.clear(MIDDLE, step + 3, h + 4, h + STANDS)) continue
+      const to = step + 4, seconds = (up + Math.sqrt(Math.max(0, up * up - 2 * PULL * h))) / PULL, needs = to / seconds
+      if (needs > Math.max(speed, 30) * 1.18 || needs < speed * 0.55) break
+      best = { to: s.place(to, 0, h), up }
+      return best
+    }
+  }
+  return best
+}
+
+/** Along the ground on a recording that keeps to it: a roll, a slide. */
+function along(name: TakeName, take: Take, asks: Asks, floorAt: (x: number, y: number, z: number) => number, out: number): Move {
+  const way: [number, number] = [Math.sin(asks.yaw), -Math.cos(asks.yaw)], entry = Math.hypot(asks.speed[0], asks.speed[2])
+  let t = 0
+  const at: Vec3 = [...asks.feet], base = wayAt(take, 0), own = (wayAt(take, take.seconds)[0] - base[0]) / take.seconds, rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
+  return {
+    step(dt, asks) {
+      const f = wayAt(take, t)[0]
+      t += dt
+      const go = (wayAt(take, t)[0] - f) * rate
+      const x = at[0] + way[0] * go, z = at[2] + way[1] * go, floor = floorAt(x, at[1] + STEP_UP, z)
+      if (Number.isNaN(floor)) return { speed: [way[0] * entry * 0.8, 0, way[1] * entry * 0.8], grounded: false, yaw: asks.yaw }
+      at[0] = x; at[2] = z
+      at[1] += clamp(floor - at[1], -40 * dt, 30 * dt)
+      if (t >= take.land) { const pace = asks.wish ? clamp(out * entry, 0, asks.top) : 10; return { speed: [way[0] * pace, 0, way[1] * pace], grounded: true, yaw: yawOf(way) } }
+      return { feet: [...at], yaw: yawOf(way), take: name, t, left: null, right: null, speed: [way[0] * go / Math.max(dt, 1e-4), 0, way[1] * go / Math.max(dt, 1e-4)] }
+    },
+  }
+}
+
+/** A hold on a wall: how far its lip stands from where the look began, how high it is over it, and whether its top can be stood on. */
+interface Holds { readonly step: number; readonly h: number; readonly aside: number; readonly stands: boolean }
+
+/** On a wall by the hands: hanging from a ledge, hopping to the next, hand over hand where there is none. */
+function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, number], ledge: boolean, asks: Asks, begin: (edge: Edge, name: TakeName) => Move | null): Move {
+  let into = into0, hands: Vec3 = [...face], held = ledge, grip: number = WALL.grip, t = 0, phase = 0
+  let hop: { from: Vec3; to: Vec3; out: number; t: number; seconds: number; ledge: boolean } | null = null
+  const section = new Section(), right = (): [number, number] => [-into[1], into[0]]
+  const placeOf = (h: Vec3): Vec3 => [h[0] - into[0] * HANGS.out, h[1] - HANGS.under, h[2] - into[1] * HANGS.out]
+  // Drawn in from where it came: the body gets to its place on the wall over a fifth of a second.
+  const came = placeOf(hands), off = asks.feet.map((v, a) => v - came[a]) as Vec3, yaw0 = asks.yaw
+  let since = 0, was: Vec3 = [...asks.feet], speed: Vec3 = [...asks.speed], next = 0
+  // The pull up onto its top, once that has begun: it ends as that ends.
+  let onto: Move | null = null
+  /** The face in front of the hands now: how far off it is `h` over them. */
+  const look = () => section.look(columns, [hands[0] - into[0] * 12, hands[1], hands[2] - into[1] * 12], into[0], into[1], -30)
+  const faceAt = (h: number, lane = MIDDLE): number => { for (let i = 2; i < 24; i++) if (section.solid(lane, i, h)) return i; return NaN }
+  const holdsOver = (most: number): Holds | null => {
+    let best: Holds | null = null
+    for (let h = HOP.least; h <= most; h++) for (const aside of [0, -2, 2, -4, 4]) for (let i = 3; i < 23; i++) {
+      const lane = MIDDLE + aside
+      if (!section.solid(lane, i, h - 1) || section.solid(lane, i - 1, h - 1) || !section.clear(lane, i, h, h + 3) || !section.clear(lane, i - 1, h, h + 3)) continue
+      // The way there goes round the outside of it, never up through it.
+      let through = false
+      for (let up = 0; up < h - 1; up++) if (section.solid(lane, Math.min(i, 12) - 5, up)) through = true
+      if (through) continue
+      const stands = section.clear(lane, i + 2, h + 3, h + STANDS) && section.clear(lane, i + 5, h + 3, h + STANDS) && !Number.isNaN(section.top(lane, i + 3, h + 3, h - 4))
+      const found = { step: i, h, aside, stands }
+      // The top of the wall is what they are after; short of it, the furthest a hand gets, straight up before aside.
+      if (!best || (stands && !best.stands) || (stands === best.stands && h - Math.abs(aside) > best.h - Math.abs(best.aside))) best = found
+      break
+    }
+    return best
+  }
+  const goTo = (to: Holds, leap: boolean) => {
+    const target = section.place(to.step, to.aside, to.h), far = Math.hypot(target[0] - hands[0], target[1] - hands[1], target[2] - hands[2])
+    hop = { from: [...hands], to: target, out: Math.max(0, 12 - to.step), t: 0, seconds: (leap ? 0.42 : 0.5) + far * 0.012, ledge: true }
+  }
+  return {
+    step(dt, asks) {
+      if (onto) return onto.step(dt, asks)
+      since += dt; t += dt
+      const ends = (speed: Vec3, yaw = yawOf(into)): Ends => ({ speed, grounded: false, yaw })
+      if (asks.crouch) return ends([-into[0] * 6, -10, -into[1] * 6])
+      const wish = asks.wish, up = wish ? wish[0] * into[0] + wish[1] * into[1] : 0, side = wish ? wish[0] * right()[0] + wish[1] * right()[1] : 0
+      // Away from the wall and Space: off it, turned round, to whatever stands opposite.
+      if (asks.pressed && up < -0.3 && wish) return ends([wish[0] * 48, 40, wish[1] * 48], yawOf(wish))
+      let take: TakeName = 'ledgeHang', clip = t
+      if (hop) {
+        hop.t += dt
+        const u = Math.min(1, hop.t / hop.seconds), k = smooth(clamp((u - 0.18) / 0.62, 0, 1)), arc = Math.sin(Math.PI * k)
+        for (let a = 0; a < 3; a++) hands[a] = hop.from[a] + (hop.to[a] - hop.from[a]) * k
+        hands[0] -= into[0] * arc * hop.out * 0.4; hands[2] -= into[1] * arc * hop.out * 0.4
+        take = 'ledgeHop'; clip = u * (takes.ledgeHop?.seconds ?? 0.8)
+        if (u >= 1) { hands = [...hop.to]; held = hop.ledge; hop = null; t = 0; next = since + 0.06 }
+      } else if (since > 0.16 && since >= next && look()) {
+        const going = asks.jump || up > 0.35
+        const best = going ? holdsOver(asks.pressed ? HOP.leap : HOP.most) : null
+        const over: Holds | null = held ? { step: 12, h: 0, aside: 0, stands: section.clear(MIDDLE, 14, 3, STANDS) && section.clear(MIDDLE, 17, 3, STANDS) && !Number.isNaN(section.top(MIDDLE, 15, 3, -4)) } : null
+        if (going && over?.stands && takes.ledgeClimb) {
+          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, at: [...hands], into }
+          const move = begin(edge, 'ledgeClimb')
+          if (move) { onto = move; return move.step(dt, asks) }
+        }
+        if (going && best) goTo(best, asks.pressed)
+        else {
+          // Hand over hand: along the face as it is, however it turns.
+          const vy = held && !going ? (up < -0.35 ? -WALL.down : 0) : up > 0.35 || asks.jump ? WALL.up : up < -0.35 ? -WALL.down : 0
+          const vx = Math.abs(side) > 0.35 ? Math.sign(side) * WALL.along : 0
+          const lane = MIDDLE + Math.sign(vx) * 3
+          let open = !vx || !Number.isNaN(faceAt(-3, lane))
+          if (held && vx) open = [-1, 0, 1].some((h) => section.solid(lane, 12, h - 1) || section.solid(lane, 13, h - 1)) && section.clear(lane, 11, 0, 3)
+          if (vx && open) { hands[0] += right()[0] * vx * dt; hands[2] += right()[1] * vx * dt; take = vx > 0 ? 'shimmyR' : 'shimmyL' }
+          if (vy) { hands[1] += vy * dt; held = false; take = 'wallUp' }
+          if (vx || vy) phase += Math.hypot(vx && open ? vx : 0, vy) * dt
+          if (!held) {
+            const at = faceAt(0), low = faceAt(-9), near = Math.min(Number.isNaN(at) ? 99 : at, Number.isNaN(low) ? 99 : low + 1)
+            if (near === 99) return ends([into[0] * 4, 0, into[1] * 4])
+            const by = clamp((near - 12) * Math.min(1, dt * 12), -30 * dt, 30 * dt)
+            hands[0] += into[0] * by; hands[2] += into[1] * by
+            if (section.solid(MIDDLE, 9, 3) && vy > 0) hands[1] -= vy * dt
+          }
+          const turned = square(section, 12, -3)
+          if (turned && turned[0] * into[0] + turned[1] * into[1] > 0.8) { const k = Math.min(1, dt * 6), x = into[0] + (turned[0] - into[0]) * k, z = into[1] + (turned[1] - into[1]) * k, long = Math.hypot(x, z); into = [x / long, z / long] }
+          if (take !== 'ledgeHang') clip = phase / 7
+        }
+      }
+      grip = held ? Math.min(WALL.grip, grip + dt * WALL.grip / WALL.rest) : grip - dt
+      if (grip <= 0) return ends([-into[0] * 4, 0, -into[1] * 4])
+      const k = 1 - smooth(since / 0.2), own = placeOf(hands), feet = own.map((v, a) => v + off[a] * k) as Vec3
+      if (dt > 0) speed = feet.map((v, a) => (v - was[a]) / dt) as Vec3
+      was = feet
+      const r = right(), hand = (s: number): Hold => {
+        // On a bare wall each hand stays where it took hold and is moved by turns; on a ledge both are on its lip.
+        const lift = held || take === 'ledgeHang' ? 0 : 3.2 * Math.sin((phase / 7 + (s > 0 ? 0 : 0.5)) * Math.PI * 2)
+        return { at: [hands[0] + r[0] * 2 * s + into[0], hands[1] + (held ? 0 : lift), hands[2] + r[1] * 2 * s + into[1]], weight: smooth(since / 0.16) * (hop && take === 'ledgeHop' ? 1 - Math.sin(Math.PI * clamp(hop.t / hop.seconds, 0, 1)) : 1) }
+      }
+      return { feet, yaw: yaw0 + wrap(yawOf(into) - yaw0) * smooth(since / 0.2), take, t: clip, left: hand(-1), right: hand(1), speed }
+    },
+  }
+}
+export interface Traverse {
+  /** What move it is in, or null: the legs have the body. */
+  readonly doing: TakeName | null
+  /** Whether a held Space waits for something ahead: nothing else is to be made of the press. */
+  readonly waits: boolean
+  /** A frame. What the body does, how it was let go, or null where its legs still have it. */
+  step(dt: number, asks: Asks): Posed | Ends | null
+  /** Lets go of whatever it is doing: struck, or somebody else has the body. */
+  drop(): void
+  /** Comes down from a height: a roll where it goes on, else down on its hands. False where there is no recording of it. */
+  lands(asks: Asks, impact: number): boolean
+}
+export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number }): Traverse {
+  const section = new Section()
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0
+  const floorAt = (x: number, y: number, z: number) => {
+    const found = o.columns(x, Math.floor(y) - 64, z, 1, 0, 1, 1, 1)
+    if (!found) return NaN
+    for (let n = 64; n >= 0; n--) if (found[n >> 5] >>> (n & 31) & 1) return Math.floor(y) - 64 + n + 1
+    return NaN
+  }
+  const pick = (names: TakeName[]): [TakeName, Take] | null => { const takes = o.takes(); for (const n of names) { const t = takes[n]; if (t) return [n, t] } return null }
+  const begin = (edge: Edge, name: TakeName, asks: Asks): Move | null => { const take = o.takes()[name]; return take ? overEdge(name, take, edge, asks) : null }
+  const climb = (edge: Vec3, into: [number, number], ledge: boolean, asks: Asks) => onWall(o.columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
+  /** What a body on its feet does about what is ahead, if it is near enough; `waits` where it soon will be. */
+  const fromGround = (asks: Asks): Move | null => {
+    const speed = Math.hypot(asks.speed[0], asks.speed[2]), way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
+    if (!section.look(o.columns, asks.feet, way[0], way[1])) return null
+    const { edges, drop } = readAhead(section)
+    const soon = Math.max(12, speed * 0.65)
+    if (drop) {
+      if (!asks.jump || speed < 25) return null
+      // The leap is from the last step there is.
+      if (drop.ahead > Math.max(3, speed * 0.07)) { waits = drop.ahead < soon; return null }
+      const to = landing(section, drop, speed, o.jump())
+      return to ? flight('leap', o.takes().leap, asks.feet, to.to, to.up, asks.yaw) : null
+    }
+    const facing = edges[0] ? edges[0].into[0] * way[0] + edges[0].into[1] * way[1] : 0
+    if (!edges.length || facing < 0.6) return null
+    // A low thing is stepped up onto at a run without being asked.
+    const wanted = asks.jump || (speed > 22 && !!asks.wish && edges[0].rise <= REACH.hop && facing > 0.8)
+    if (!wanted) return null
+    for (const edge of edges) {
+      const picked = pick(movesFor(edge, speed))
+      if (!picked) continue
+      const [name, take] = picked, lets = name.startsWith('vault') || name === 'hoodSlide'
+      if (lets ? !roomOver(section, edge, 1, TUCKED, edge.depth + 4) : !roomOver(section, edge, 3, STANDS, 4)) continue
+      // (`f` of its first sample is how far off it sets out; slower, it needs less of a run.)
+      const starts = -wayAt(take, 0)[0] * clamp(speed / 45, 0.35, 1)
+      if (edge.ahead - 0.5 > Math.max(starts, 5)) { waits = edge.ahead < Math.max(soon, starts + 8); return null }
+      doing = name
+      return overEdge(name, take, edge, asks)
+    }
+    if (!asks.jump) return null
+    // Taller than one move: onto it by the hands, on the best hold there is or on the wall itself.
+    const wall = section.clear(MIDDLE, Math.max(0, edges[0].ahead - 4), 17, 30)
+    if (!wall) return null
+    if (edges[0].ahead > 8) { waits = edges[0].ahead < soon; return null }
+    let hold: Edge | null = null
+    for (const e of edges) if (e.rise >= 17 && e.rise <= 31) hold = e
+    const [ix, iz] = edges[0].into
+    return hold ? climb([...hold.at], hold.into, true, asks) : climb([edges[0].at[0], asks.feet[1] + 25, edges[0].at[2]], [ix, iz], false, asks)
+  }
+  /** A tall bare face has no edge in it at all: what stands ahead of the chest and goes on over the head. */
+  const bareWall = (asks: Asks): Move | null => {
+    const speed = Math.hypot(asks.speed[0], asks.speed[2])
+    let ahead = -1
+    for (let i = 1; i < 40 && ahead < 0; i++) if (section.solid(MIDDLE, i, 12) && section.solid(MIDDLE, i, 22)) ahead = i
+    if (ahead < 0 || !section.clear(MIDDLE, Math.max(0, ahead - 4), 17, 30)) return null
+    if (ahead > 8) { waits = waits || ahead < Math.max(12, speed * 0.65); return null }
+    const into = square(section, ahead, 12)
+    if (!into || into[0] * section.dx + into[1] * section.dz < 0.6) return null
+    return climb([asks.feet[0] + section.dx * ahead, asks.feet[1] + 25, asks.feet[2] + section.dz * ahead], into, false, asks)
+  }
+  /** Off its feet: an edge the hands can reach is caught. */
+  const fromAir = (asks: Asks): Move | null => {
+    if (!asks.jump || airFor < 0.12 || asks.speed[1] > 18) return null
+    const way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
+    if (!section.look(o.columns, asks.feet, way[0], way[1])) return null
+    let best: { step: number; h: number } | null = null
+    for (let h = 24; h >= 2 && !best; h--) for (let i = 1; i <= 8; i++) if (section.solid(MIDDLE, i, h - 1)) { if (!section.solid(MIDDLE, i - 1, h - 1) && section.clear(MIDDLE, i, h, h + 4)) best = { step: i, h }; break }
+    if (!best) return null
+    const into = square(section, best.step, best.h - 1)
+    if (!into || into[0] * way[0] + into[1] * way[1] < 0.5) return null
+    const at = section.place(best.step, 0, best.h), stands = section.clear(MIDDLE, best.step + 2, best.h + 3, best.h + STANDS) && !Number.isNaN(section.top(MIDDLE, best.step + 3, best.h + 3, best.h - 4))
+    const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, at, into }
+    const picked = stands && best.h < 17 ? pick(best.h < 10 ? ['mantleRun', 'mantleHigh'] : ['mantleHigh', 'wallClimb']) : null
+    if (picked) { doing = picked[0]; return overEdge(picked[0], picked[1], edge, asks) }
+    return best.h >= 10 ? climb(at, into, true, asks) : null
+  }
+  return {
+    get doing() { return move ? doing : null },
+    get waits() { return waits },
+    step(dt, asks) {
+      waits = false
+      airFor = asks.off ? airFor + dt : 0
+      if (!move) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
+      if (!move) { doing = null; return null }
+      const out = move.step(dt, asks)
+      if (isEnd(out)) { move = null; doing = null; airFor = 0 } else doing = out.take
+      return out
+    },
+    drop() { move = null; doing = null; waits = false },
+    lands(asks, impact) {
+      const takes = o.takes(), pace = Math.hypot(asks.speed[0], asks.speed[2])
+      const name: TakeName = asks.wish && pace > 18 ? 'dropRoll' : 'landHeavy', take = takes[name]
+      if (move || !take || impact < 68) return false
+      move = along(name, take, asks, floorAt, 0.9); doing = name
+      return true
+    },
+  }
+}

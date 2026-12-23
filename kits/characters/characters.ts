@@ -47,6 +47,7 @@ import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
+import { takesOf } from './character-takes.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
@@ -495,6 +496,7 @@ interface QueuedDraw {
   readonly far: number
 }
 
+const NO_TAKES = {}
 import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
@@ -2054,6 +2056,11 @@ export function createCharacterRenderer(
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
     },
+    playerTakes() {
+      const model = playerAvatarId ? models.get(playerAvatarId) : undefined
+      return model ? takesOf(model.asset) : NO_TAKES
+    },
+
     async setNpcDefaultAvatar(nameOrUrl, opts) {
       if (!nameOrUrl) {
         npcDefaultId = null
@@ -2190,7 +2197,7 @@ export function createCharacterRenderer(
         inst.ragdollOn ||
         Boolean(p.inCar) !== inst.wasInCar ||
         hasPendingTeleport(inst, p) ||
-        Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
+        Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.climbing || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
         Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
         inst.inertializer.active ||
         inst.inertializer.pending ||

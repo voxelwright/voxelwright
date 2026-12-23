@@ -809,6 +809,15 @@ function restOf(asset: CharacterAsset, clip: CharacterClip, end: number): Rest {
   return rest
 }
 
+/** Holds a posed take by its hips where a standing body has them, whatever way the take went (`ClipChoice.centred`). */
+function centreHips(asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array): void {
+  const { hips } = asset.bones
+  if (hips < 0) return
+  forwardKinematics(asset, t, r, s, wm)
+  const o = hips * 16 + 12
+  translateNodeModel(asset, wm, t, hips, -wm[o], asset.bounds.standHipYCells - wm[o + 1], -wm[o + 2])
+}
+
 function restAtEnd(asset: CharacterAsset, clip: CharacterClip, end: number, t: Float32Array, r: Float32Array): void {
   const { q, t: by } = restOf(asset, clip, end), h = asset.bones.hips, v = new Float64Array(3)
   qrot(q, 0, t[h * 3], t[h * 3 + 1], t[h * 3 + 2], v)
@@ -1577,7 +1586,7 @@ function adjustPose(
   teleported: boolean,
 ): void {
   const asset = inst.asset
-  if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || p.struck?.pronePhase !== undefined || (p.down ?? 0) > 0.05) {
+  if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.climbing || p.gettingUp || p.struck?.pronePhase !== undefined || (p.down ?? 0) > 0.05) {
     inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
     inst.slopeGX = 0; inst.slopeGZ = 0
     return
@@ -2631,7 +2640,7 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
   inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
   if (!p.gettingUp?.on) inst.letDown.since = Infinity
-  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || isAimingFacing(p)) {
+  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing || isAimingFacing(p)) {
     inst.facing = target
     inst.hasFacing = true
     inst.lookAhead = 0
@@ -2722,6 +2731,11 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
     inst.grade = 0
+  } else if (p.climbing) {
+    // (Its hips are the recording's, up and over: no slope, no jump, and no landing out of it.)
+    inst.loco.velY = 0
+    inst.loco.jumpedUp = false
+    inst.grade = 0
   } else if (!p.aloft) {
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
@@ -2798,7 +2812,7 @@ function advanceIdleFidget(
   const calmIdle =
     (f1 !== undefined || f2 !== undefined) &&
     !teleported && !override?.clip && !p.aloft && !p.crouching && !p.inCar && !p.carEntry &&
-    !p.ragdollPose?.limbs?.length && !p.vaulting && !p.gettingUp && !p.struck && (p.down ?? 0) <= 0.05 &&
+    !p.ragdollPose?.limbs?.length && !p.vaulting && !p.climbing && !p.gettingUp && !p.struck && (p.down ?? 0) <= 0.05 &&
     !p.move && !p.moveName && !p.weaponAnim?.tool && (p.reading ?? 0) <= 0.05 && (p.filming ?? 0) <= 0.15 &&
     (p.flinch ?? 0) <= 0.28 && (p.walking ?? 0) <= 0.12 && !(p.footMotion && p.footMotion.measured > 1) &&
     (loco.landingRem ?? 0) <= 0
@@ -3222,6 +3236,7 @@ export function stepCharacterAnim(
   advanceIdleFidget(inst, p, dt, teleported, override)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
   const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
+  const climbs = (plan.state === 'climb') !== (inst.activeState === 'climb')
   inst.activeState = plan.state
   const want = plan.base
   // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
@@ -3240,7 +3255,7 @@ export function stepCharacterAnim(
     const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (isCarEnter(asset, inst.activeClip)
       || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carOpenRight || inst.activeClip === asset.clipAliases.carPull)
     // (Out of a car they stand beside it on both feet, facing it: off into a run from there is stepped round as well.)
-    const fromStanding = leftCarMotion || inst.activeClip === asset.clipAliases.idle ||
+    const fromStanding = leftCarMotion || climbs || inst.activeClip === asset.clipAliases.idle ||
       inst.activeClip === asset.clipAliases.idleFidget1 ||
       inst.activeClip === asset.clipAliases.idleFidget2
     const match = freeStep && (pivot || fromStanding)
@@ -3257,6 +3272,7 @@ export function stepCharacterAnim(
       drivenTarget: want.drivenTime !== undefined,
       midBlend,
       leftCarMotion,
+      climbs,
       planDuration: match ? STEP_BLEND : plan.blendDuration,
     })
 
@@ -3267,6 +3283,8 @@ export function stepCharacterAnim(
     } else if (decision.mode === 'inertialize') {
       const stop = freeMotion && want.clip === asset.clipAliases.idle && isGaitClip(asset, inst.activeClip)
       snapshotPose(inst, stop ? 2 * decision.duration : decision.duration, null, decision.blendModel)
+      // (At a run on both sides of it: what they leave goes on as it went, or the body is dragged back to where it left it.)
+      if (climbs && !override?.clip) for (let k = 0; k < 3; k++) inst.snapGoes[k] = inst.outGoes[k]
       if (stop) inst.inertializer.followThrough = asset.upperBodyMask
       inst.prevClip = -1
       inst.blendElapsed = inst.blendDuration
@@ -3342,6 +3360,7 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.localR)
+    if (want.centred) centreHips(asset, inst.localT, inst.localR, inst.localS, inst.worldMats)
     if (want.restsAtEnd && !override?.clip) restAtEnd(asset, activeClipObj, inst.activeMaxTime, inst.localT, inst.localR)
     if (!override?.clip && inst.activeClip === asset.clipAliases.drive) {
       if (p.carEntry?.phase === 'climb') restArms(inst, 1 - (p.carEntry.climb?.u ?? 0), inst.localR)
@@ -3495,7 +3514,7 @@ export function stepCharacterAnim(
     !override?.paused &&
     inst.prevClip < 0 &&
     upperAlpha === 1 &&
-    want.drivenTime === undefined &&
+    (want.drivenTime === undefined || want.centred) &&
     inst.activeRate !== 0
   ) {
     const eps = 1 / 60
@@ -3503,6 +3522,7 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
+    if (want.centred) centreHips(asset, inst.blendT, inst.blendR, inst.blendS, inst.worldMats)
     if (!stance && spineNode >= 0 && upperClipObj) {
       const nextUpperT = inst.upperRate !== 0
         ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
@@ -3650,7 +3670,10 @@ export function stepCharacterAnim(
     if (phase !== undefined && phase < 0.57 && inst.activeClip === asset.clipAliases.getUpProne) groundLanding(inst, phase)
     if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
     const grip = p.carEntry?.grip, climb = p.carEntry?.climb
-    if (climb) {
+    if (p.climbing) {
+      const m = inst.model, { left, right } = p.climbing
+      for (const hand of [left, right]) if (hand) reachForGrip(inst, hand === right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)
+    } else if (climb) {
       const m = inst.model
       climbOver(inst, climb)
       for (const right of [true, false]) {

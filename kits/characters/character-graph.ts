@@ -42,6 +42,9 @@ const STARTLE_EXIT_BLEND = 0.35
 /** Blend (seconds) out of a rise off the ground, let go with the knees still bent: any shorter and a runner springs upright. */
 const RISE_EXIT_BLEND = 0.35
 
+/** Blend (seconds) into and out of a climbing move: there before its hands are on the edge. */
+const CLIMB_BLEND_SECONDS = 0.18
+
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
 export const RUN_REF_PACE = 37.0
@@ -53,8 +56,8 @@ export const SPRINT_REF_PACE = 61.0
  */
 export const RUN_ENTER_PACE = 24
 const RUN_EXIT_PACE = 20
-const SPRINT_ENTER_PACE = 38
-const SPRINT_EXIT_PACE = 34
+const SPRINT_ENTER_PACE = 50
+const SPRINT_EXIT_PACE = 45
 
 /** Gameplay end-clamp fractions for non-looping Mixamo clips that loop back to their start pose at the very end. */
 const VAULT_END_FRAC = 0.68
@@ -68,6 +71,7 @@ const MAX_INERTIAL_SCALE_VEL = 4
 const CURB_PENETRATION_SLACK = 0.08
 
 export type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
+import { takeClip, takeTime } from './climb-clips.ts'
 import type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
 
 export interface ClipChoice {
@@ -80,6 +84,8 @@ export interface ClipChoice {
   readonly maxTime?: number
   /** Pin hips horizontal XZ translation to frame 0 so physics capsule owns horizontal movement (e.g. Vault). */
   readonly pinHipsXZ?: boolean
+  /** Drawn about its hips, which are kept where a standing body's are: the page moves the body the way the clip's own hips go (#2498). */
+  readonly centred?: boolean
   /** The whole take turned and moved so that it ends (at `maxTime`) where idle stands: one that travels hands over in place. */
   readonly restsAtEnd?: boolean
   /** Incrementing token (e.g. `fireSeq` or transition start) forcing an immediate restart when the same clip re-fires. */
@@ -104,6 +110,7 @@ export type AnimStateId =
   | 'struckCatch'
   | 'struck'
   | 'carEntry'
+  | 'climb'
   | 'vault'
   | 'getUp'
   | 'knockdownFall'
@@ -640,6 +647,22 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     },
   },
   {
+    id: 'climb',
+    blendDuration: CLIMB_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      const c = person.climbing, clip = c ? takeClip(asset, c.take) : -1
+      if (!c || clip < 0) return null
+      return {
+        state: 'climb',
+        base: { clip, loop: false, rate: 1, drivenTime: takeTime(asset, c.take, c.t), centred: true },
+        upper: null,
+        blendDuration: CLIMB_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
     id: 'vault',
     blendDuration: CLIP_BLEND_SECONDS,
     transitionMode: 'inertialize',
@@ -1167,12 +1190,14 @@ export function resolveTransitionDecision(args: {
   readonly drivenTarget: boolean
   readonly midBlend: boolean
   readonly leftCarMotion: boolean
+  /** Onto a climbing move, or off one: the body is put where its hands and feet say, not where a stride has it. */
+  readonly climbs?: boolean
   readonly planDuration: number
 }): TransitionDecision {
   if (args.snapImmediate) {
     return { mode: 'immediate', duration: 0, blendModel: false }
   }
-  if (args.leftCarMotion) {
+  if (args.leftCarMotion || (args.climbs && !args.hasOverride)) {
     return { mode: 'inertialize', duration: args.planDuration, blendModel: true }
   }
   if (args.hasOverride) {
