@@ -1,6 +1,6 @@
 // The portraits a player picks their body from (#2447, page/face-chooser.ts), in plain Node:
 //   - every body in player-look.ts `SKINS` has one, as a small see-through webp of the one size, and there is none for
-//     a body that is gone (`node sf/face-portraits.mjs` draws them);
+//     a body that is gone (`node ../kits/characters/face-portraits.mjs` draws them);
 //   - the arrows, Home and End step the list, round its ends, and no other key does.
 //
 //   node test/face-chooser.mjs
@@ -15,7 +15,7 @@ const { faceKey, faceMarkup, faceUrl, stepped } = await import('../page/face-cho
 
 const FOLDER = join(here, 'page', 'faces'), KB = 11
 const missing = SKINS.filter((s) => !existsSync(join(FOLDER, `${s.slug}.webp`))).map((s) => s.slug)
-assert.deepEqual(missing, [], `no portrait of ${missing.join(', ')}: draw it with \`node engine/sf/face-portraits.mjs ${missing.join(' ')}\``)
+assert.deepEqual(missing, [], `no portrait of ${missing.join(', ')}: draw it with \`node kits/characters/face-portraits.mjs ${missing.join(' ')}\``)
 assert.deepEqual(readdirSync(FOLDER).sort(), SKINS.map((s) => `${s.slug}.webp`).sort(), 'and none of a body nobody can wear')
 /** The size of an extended webp and whether it has alpha (RIFF, then VP8X). */
 const read = (file) => { const b = readFileSync(file); assert.equal(b.toString('latin1', 0, 4) + b.toString('latin1', 8, 16), 'RIFFWEBPVP8X', file); return { bytes: b.length, alpha: (b[20] & 16) !== 0, size: [b.readUIntLE(24, 3) + 1, b.readUIntLE(27, 3) + 1] } }

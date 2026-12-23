@@ -3,16 +3,16 @@
 // their backdrop. Written where the chooser loads them (page/faces/<slug>.webp, face-chooser.ts); test/face-chooser.mjs
 // fails when a body has none, and names this command.
 //
-//   node engine/sf/face-portraits.mjs [slug ...] [--out <dir>] [--sheet <file.png>]     # needs a GPU and `magick`
+//   node kits/characters/face-portraits.mjs [slug ...] [--out <dir>] [--sheet <file.png>]     # needs a GPU and `magick`
 //
-// On a machine that shares its GPU: node engine/heavy.mjs submit gpu --label faces -- node engine/sf/face-portraits.mjs
+// On a machine that shares its GPU: node engine/heavy.mjs submit gpu --label faces -- node kits/characters/face-portraits.mjs
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { arg, chrome, here, serve } from '../test/kit.mjs'
-import { SF_PLAYER_SKIN } from '../page/sf-resident-roster.ts'
-import { FACES } from '../page/driver.ts'
+import { arg, chrome, here, serve } from '../../engine/test/kit.mjs'
+import { SF_PLAYER_SKIN } from '../../engine/page/sf-resident-roster.ts'
+import { FACES } from '../../engine/page/driver.ts'
 
 /** A portrait's own pixels: twice what the card shows it at on a phone, and a little over a 1080p desk's. */
 const SIZE = [240, 280]

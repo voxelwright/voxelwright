@@ -4,7 +4,7 @@
 // glass, the name, and what steps them.
 //
 // It is one stop for Tab: the glass has the focus and the arrows (Home and End too) step it, as a dial would. The two
-// keys are for a pointer, a finger and a pad. The portraits are sf/face-portraits.mjs's, and none is fetched before a
+// keys are for a pointer, a finger and a pad. The portraits are kits/characters/face-portraits.mjs's, and none is fetched before a
 // chooser is seen: then the one worn, and after it the one on either side, so that a step shows at once.
 import { mySkin, onSkin, setSkin, SKINS } from './player-look.ts'
 
