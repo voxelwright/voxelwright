@@ -10,6 +10,8 @@ const { ada, bram } = t, both = [ada, bram]
 /** What a page has of a box of cells, as text to be compared: each cell's kind. */
 const cells = (p, [x, y, z], r) => p.eval((e, at, r) => { const s = []; for (let y = -r; y <= r; y++) for (let z = -r; z <= r; z++) for (let x = -r; x <= r; x++) s.push(e.kind(at[0] + x, at[1] + y, at[2] + z)); return s.join() }, [x, y, z], r)
 const differ = (a, b) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i]), 0) }
+/** What the cells that are not the same were and are, and where the first of them is. */
+const which = (a, b, [x, y, z], r) => { const p = a.split(','), q = b.split(','), n = {}, w = 2 * r + 1; let first = null; p.forEach((k, i) => { if (k === q[i]) return; const way = `${k}>${q[i]}`; n[way] = (n[way] ?? 0) + 1; first ??= [x - r + i % w, y - r + Math.floor(i / w / w), z - r + Math.floor(i / w) % w] }); return `${Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => `${k} x${v}`).join(' ')} from ${first}` }
 const until = async (f, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(250)) { const v = await f(); if (v) return v } return null }
 const fires = async (p, ms) => { const { width, height } = p.page.viewportSize(); await p.page.mouse.move(width / 2, height / 2); await p.page.mouse.down(); await t.wait(ms); await p.page.mouse.up() }
 const take = (p, i) => p.eval((e, i) => void e.pickTool(i), i)
@@ -82,7 +84,8 @@ try {
     for (const [i, who] of both.entries()) await who.eval((e, q) => Object.assign(e.pose, { yaw: q.yaw, pitch: q.pitch }), p.pose[i])
     await aims(cleo, p.at)
     await drawn([...both, cleo])
-    const off = await Promise.all([...both, cleo].map(async (who) => differ(p.was, await cells(who, p.at, p.r))))
+    const now = await Promise.all([...both, cleo].map((who) => cells(who, p.at, p.r))), off = now.map((c) => differ(p.was, c))
+    if (off[0]) console.log(`       ${which(p.was, now[0], p.at, p.r)}`)
     t.check(off.every((n) => n === 0), `the ${name} is gone, cell by cell, for Ada, for Bram and for Cleo who joins only now (${off.join(', ')} of ${p.hurt} cells are not as they were)`)
     await t.shots(`${name}-3-mended`)
   }
