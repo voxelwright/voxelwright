@@ -106,6 +106,9 @@ const DEEPEST = 0.15
 /** A loop's last frame is its first again, up to the way it has travelled, m. */
 const SEAM = 0.03
 
+/** How far to the side of straight on a take may end, m, and a hundredth of the way it goes. */
+const SIDE = 0.06
+
 /** What is wrong with a row, as sentences: none when it says what its clip does. */
 export function faults(row, clip) {
   const is = measure(row, clip), wrong = []
@@ -115,6 +118,8 @@ export function faults(row, clip) {
   if (row.low && !(is.low && row.low.every((t, i) => Math.abs(t - is.low[i]) <= 0.05))) wrong.push(`low is ${row.low} in the table and ${is.low} in the clip`)
   for (const field of ['foot', 'landingFoot']) if (row[field] !== is[field]) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   if (row.rise) { const H = track(clip).Hips, up = H.at(-1)[1] - H[0][1]; if (Math.abs(up - row.rise) > 0.03) wrong.push(`rise is ${row.rise} in the table and ${up.toFixed(2)} in the clip`) }
+  if (row.name.includes('Shimmy')) { const H = track(clip).Hips; if (Math.abs(H.at(-1)[2]) > 0.02) wrong.push('it leaves the wall as it goes along') }
+  else { const H = track(clip).Hips, side = H.at(-1)[0]; if (Math.abs(side) > SIDE + 0.01 * Math.abs(H.at(-1)[2])) wrong.push(`it ends ${(side * 100).toFixed(0)} cm to the left of where it was heading`) }
   const deep = depthIn(row, clip)
   if (deep > DEEPEST) wrong.push(`a leg or the trunk goes ${(deep * 100).toFixed(0)} cm into the obstacle`)
   if (row.loop) {
@@ -148,6 +153,12 @@ ok('the vault over low cover is still the old take')
   const worst = Math.max(off('ledgeClimb', false, 0), off('ledgeHop', false, 0), off('ledgeHop', true, TRAVERSAL_CLIPS.ledgeHop.rise))
   assert.ok(worst < 0.04, `a joint is ${(worst * 100).toFixed(1)} cm away from the hang where another ledge clip meets it`)
   ok(`the climb and the hop start in the hang, and the hop ends in it, within ${(worst * 100).toFixed(1)} cm`)
+}
+
+{
+  const [l, r] = ['shimmyL', 'shimmyR'].map((key) => track(pack.clips[index(key)]).Hips.at(-1)[0])
+  assert.ok(l > 0.4 && l < 0.6 && r < -0.4 && r > -0.6, `the shimmies go ${l.toFixed(2)} m left and ${(-r).toFixed(2)} m right, not about half a metre each`)
+  ok(`the shimmies go ${l.toFixed(2)} m left and ${(-r).toFixed(2)} m right a round`)
 }
 
 // The check itself: a row that is a little out, or an obstacle a little nearer, is refused.
