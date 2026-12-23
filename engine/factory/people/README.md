@@ -52,7 +52,7 @@ node engine/factory/people/make.mjs …/person.json WORK --only jacket-night,tro
 ### Another jacket
 
 1. Three pictures of the garment alone (front, their left side, back) on plain green, held out the way a person would wear it with the arms a little away. Put two heights that are the same two places in each picture into a view file (`player-one/jacket.json` is one).
-2. `python views.py puffer.json SCANS/views-puffer`, then `scan.py SCANS/views-puffer SCANS/puffer.npz` in the local 3D model's environment (`engine/heavy.mjs ml`, about 5 minutes and 14 GB of the card).
+2. `python views.py` turns that file and its pictures into `views-puffer` beside the scans, then `scan.py` turns `views-puffer` into `puffer.npz` in the local 3D model's environment (`engine/heavy.mjs ml`, about 5 minutes and 14 GB of the card).
 3. An entry in `parts`: `kind` (`top`, `bottom` or `shoe`), `slot`, `metres` (what one mark is), `top` (where the first mark sits), `triangles`, `size` of its maps, and the palette.
 4. `make.mjs --only puffer --wear top=puffer`.
 

@@ -13,20 +13,28 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url)), ENGINE = resolve(HERE, '../..')
-const args = process.argv.slice(2), value = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? '' : args[i + 1] ?? '' }
-const [file, work] = args
-if (!file || !work || file.startsWith('--') || work.startsWith('--')) {
+const { values: ask, positionals: [file, work] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    only: { type: 'string', default: '', description: 'the parts to build again' },
+    wear: { type: 'string', default: '', description: 'another part in a slot' },
+    name: { type: 'string', default: '', description: 'what the pack is called' },
+    ship: { type: 'boolean', default: false, description: 'write the pack into engine/sf/characters/' },
+  },
+})
+if (!file || !work) {
   console.error('node engine/factory/people/make.mjs PERSON.json WORK_DIR [--only PART,...] [--wear SLOT=PART,...] [--name NAME] [--ship]')
   process.exit(2)
 }
 const who = JSON.parse(readFileSync(file, 'utf8')), py = process.env.VW_PEOPLE_PY ?? join(homedir(), '.village/engine/player-2498/.venv/bin/python')
 if (!existsSync(py)) throw new Error(`no Python at ${py}: set VW_PEOPLE_PY (engine/factory/people/README.md says what it needs)`)
 const garments = Object.keys(who.parts), all = ['head', 'hair', ...garments]
-const wear = value('wear').split(',').filter(Boolean), changed = new Map(wear.map((w) => w.split('=')))
+const wear = ask.wear.split(',').filter(Boolean), changed = new Map(wear.map((w) => w.split('=')))
 const worn = ['head', 'hair', ...garments.filter((g) => who.wears.includes(g) || [...changed.values()].includes(g))]
-const only = value('only') === 'none' ? [] : value('only') ? value('only').split(',') : worn
+const only = ask.only === 'none' ? [] : ask.only ? ask.only.split(',') : worn
 for (const p of only) if (!all.includes(p)) throw new Error(`${file} has no part "${p}"; it has ${all.join(', ')}`)
 mkdirSync(join(work, 'pack'), { recursive: true })
 
@@ -41,6 +49,6 @@ if (only.includes('hair')) queued('hair', 5000, [join(HERE, 'hair.py'), file, wo
 const clothes = only.filter((p) => garments.includes(p))
 if (clothes.length) queued('clothes', 4000, [join(HERE, 'garment.py'), file, work, ...clothes])
 
-const name = value('name') || who.name, glb = join(work, `${name}.glb`)
+const name = ask.name || who.name, glb = join(work, `${name}.glb`)
 run(py, [join(HERE, 'assemble.py'), file, work, glb, ...wear])
-run(process.execPath, [join(ENGINE, 'sf/character-dress.mjs'), glb, '--rig', join(ENGINE, 'sf/characters/style-c.chr'), '--name', name, ...(args.includes('--ship') ? ['--ship'] : ['--out-dir', join(work, 'pack')])])
+run(process.execPath, [join(ENGINE, 'sf/character-dress.mjs'), glb, '--rig', join(ENGINE, 'sf/characters/style-c.chr'), '--name', name, ...(ask.ship ? ['--ship'] : ['--out-dir', join(work, 'pack')])])
