@@ -2,9 +2,9 @@
 // it takes it, and that it neither goes through anything nor is left hanging in the air. The moves here are drawn with a
 // ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
-import { createDecks } from '../page/decks.ts'
-import { Section, movesFor, readAhead } from '../page/traverse.ts'
-import { RULED, course, onCar, outline } from '../../kits/test/motion/course.mjs'
+import { createDecks } from '../../engine/page/decks.ts'
+import { Section, movesFor, readAhead } from '../../engine/page/traverse.ts'
+import { RULED, course, onCar, outline } from './motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */

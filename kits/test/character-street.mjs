@@ -109,8 +109,9 @@ function slide(fps) {
   for (const [degrees, strength] of [[5, 0.7], [10, 1], [-20, 1], [30, 0.7]]) {
     const step = street(fps, { wall: true, asset: matched })
     let prev, travel = 0, slip = 0
-    // At a shallow angle the slide is only 18 cm/s. Give it a full stride.
-    const seconds = degrees === 5 ? 10 : 2
+    // At a shallow angle the slide is only 18 cm/s. Give it a full stride. (From the second second on, the turn along the wall and the walk after it:
+    // the turn by itself, on two shoes set down anew, was 22 to 62 in a hundred by the frame rate, and the whole of it 47 at the most.)
+    const seconds = degrees === 5 ? 10 : 4
     for (let i = 0; i < seconds * fps; i++) {
       const f = step(strength, degrees * Math.PI / 180)
       if (i >= fps) {
