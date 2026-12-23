@@ -42,7 +42,7 @@ function slugFromName(name: string): string {
 }
 
 /** Who has the recorded man's breath (`world_effort`). Anyone else climbs without one until there is a recording for them. */
-const MEN: ReadonlySet<string> = new Set([SF_PLAYER_SKIN, 'player-one'])
+const MEN: ReadonlySet<string> = new Set([SF_PLAYER_SKIN, 'style-c'])
 
 function safeQuerySlug(query: URLSearchParams, paramName: string): string | null {
   const raw = query.get(paramName)?.trim() ?? ''

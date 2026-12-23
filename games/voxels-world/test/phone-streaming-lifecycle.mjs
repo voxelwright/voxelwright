@@ -330,7 +330,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       `evicted character models destroy GPU textures & buffers (destroyedTextures=${st.destroyedTextures}, destroyedBuffers=${st.destroyedBuffers})`)
     check(st.liveGpuBytes <= 35 * MB,
       `live character GPU VRAM plateaus <= 35 MB on phone (got ${(st.liveGpuBytes / MB).toFixed(2)} MB vs >140 MB uncapped)`)
-    // The clip donor (`style-c`, #1279) is fetched besides the streamed skins; it is pinned, so nothing loads twice.
+    // The clip donor (`player-one`, #1279) is fetched besides the streamed skins; it is pinned, so nothing loads twice.
     check(detachedCount === fetchedBuffers.length && fetchedBuffers.length >= chrFiles.length,
       `fetched .chr ArrayBuffers detached immediately after parse (${detachedCount}/${fetchedBuffers.length})`)
     check(new Set(fetchedPacks).size === fetchedPacks.length,
@@ -341,35 +341,35 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     // A missing take is optional. Hold its response body open while both
     // the primary avatar and the next resident use the phone's upload slot.
     const { parseCharacterPack, writeCharacterPack } = await import('../../../engine/page/character-format.ts')
-    const bytes = readFileSync(join(charDir, 'style-c.chr'))
+    const bytes = readFileSync(join(charDir, 'player-one.chr'))
     const shipped = () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
     const pack = parseCharacterPack(shipped())
     const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) }).buffer
     const serve = globalThis.fetch
     const requests = []
     globalThis.fetch = async (url, opts) => {
-      if (url.endsWith('/style-c.chr?shipped=1')) {
+      if (url.endsWith('/player-one.chr?shipped=1')) {
         return { ok: true, arrayBuffer: () => new Promise(finish => requests.push({ finish, signal: opts.signal })) }
       }
-      if (url.endsWith('/style-c.chr')) return { ok: true, arrayBuffer: async () => legacy.slice(0) }
+      if (url.endsWith('/player-one.chr')) return { ok: true, arrayBuffer: async () => legacy.slice(0) }
       return serve(url)
     }
     const nextTurn = () => new Promise(resolve => setImmediate(resolve))
     const drop = async (buffer = legacy.slice(0)) => {
       const before = requests.length
-      await renderer.loadBuffer('style-c', buffer)
+      await renderer.loadBuffer('player-one', buffer)
       await nextTurn()
       assert.equal(requests.length, before + 1, 'a new supplement started for this drop')
       const request = requests[before]
       assert.equal(request.signal.aborted, false)
       return request
     }
-    const base = renderer.setPlayerAvatar('style-c')
+    const base = renderer.setPlayerAvatar('player-one')
     const residentLoad = renderer.load('resident-05-dog-walker')
     await nextTurn()
     assert.equal(requests.length, 1, 'supplement body requested')
     const pending = renderer.stats()
-    check(pending.playerAvatar === 'style-c' && pending.loadedModels.length === 2,
+    check(pending.playerAvatar === 'player-one' && pending.loadedModels.length === 2,
       'a stalled donor download allows the base avatar and the next phone resident to load')
     const residentHasDoor = () => renderer.stats().loadedModels.find(m => m.id === 'resident-05-dog-walker')?.clipAliases.carEnter !== undefined
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
@@ -377,7 +377,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     requests[0].finish(shipped())
     const [baseInfo] = await Promise.all([base, residentLoad])
     await nextTurn()
-    const info = () => renderer.stats().loadedModels.find(m => m.id === 'style-c')
+    const info = () => renderer.stats().loadedModels.find(m => m.id === 'player-one')
     check(baseInfo.clipAliases.carEnter === undefined && info()?.clipAliases.carEnter !== undefined,
       'the late take reaches the already equipped rig')
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
@@ -390,7 +390,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     check(renderer.claim(falling) === 'skinned', 'the displaced driver stays drawn before learning the prone take')
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
     assert.equal(residentHasDoor(), false)
-    await renderer.loadBuffer('style-c', shipped())
+    await renderer.loadBuffer('player-one', shipped())
     assert.ok(incomplete.signal.aborted)
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20+f) / 60)
     check(residentHasDoor(), 'a complete replacement donor gives an existing resident the missing door take')
@@ -418,11 +418,11 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       assert.ok(bytes.byteLength > 0 && info()?.clipAliases.carEnter === undefined)
       let oldClip
       if (replace && globalThis.gc) {
-        assert.equal(renderer.claim({ avatar: 'style-c', at: [0,0,0], seed: 78, yaw: 0 }), 'skinned')
+        assert.equal(renderer.claim({ avatar: 'player-one', at: [0,0,0], seed: 78, yaw: 0 }), 'skinned')
         oldClip = new WeakRef(renderer.animOf(78).asset.clips[0])
       }
-      if (replace) await renderer.loadBuffer('style-c', legacy.slice(0))
-      else renderer.unload('style-c')
+      if (replace) await renderer.loadBuffer('player-one', legacy.slice(0))
+      else renderer.unload('player-one')
       check(bytes.byteLength === 0, `queued donor detached immediately on ${replace ? 'replacement' : 'unload'}`)
       if (oldClip) {
         renderer.beginFrame([0, 0, 0], 1)

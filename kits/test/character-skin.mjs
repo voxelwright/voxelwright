@@ -805,7 +805,7 @@ if (existsSync(shippedManifest)) {
   assert.equal(base.toString('ascii', 12, 16), 'VP8 ')
   for (const offset of [26, 28]) assert.ok((base.readUInt16LE(offset) & 0x3fff) >= 2048, 'keep the player colour map at source resolution')
   assert.equal(asset.triangleCount, entry.triangles)
-  const authored = characterSurface({ ...asset, materials: [{ ...asset.materials[0], metallicRoughnessImage: 1 }] })
+  const authored = characterSurface({ ...asset, materialIds: undefined, materials: [{ ...asset.materials[0], metallicRoughnessImage: 1 }] })
   assert.ok(authored.every((x, i) => i % 4 === 0 || x === 0), 'an authored roughness map opts out of the painted fallback')
   ok(`the player character ${SF_PLAYER_SKIN} ships with ${asset.clips.length} clips and stays off the street roster`)
 }

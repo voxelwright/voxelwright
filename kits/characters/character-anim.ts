@@ -370,6 +370,8 @@ interface HeldShoe {
   on: boolean; x: number; z: number; byX: number; byZ: number
   /** Put back under the body by a short step (`SHUFFLES`): how far into it (0 to 1, 0 for none), and how far off it was. */
   step: number; fromX: number; fromZ: number
+  /** The step is a catch on the run (`CATCHES`): the leg could give no more. */
+  quick: boolean
 }
 
 /**
@@ -522,7 +524,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }],
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
     lastSidearmCarry: false,
@@ -1967,7 +1969,7 @@ const MATCH_BLEND = 0.24, MATCH_ENTERS = 0.3
  * from where the recording has it (world cells). */
 const COMES_BACK = 8, HELD_MOST = 2.2
 /** Standing, a shoe further than this from where the body has it (cells: what it stood on went off under it) is picked up and put back, one after the other. */
-const SHUFFLES = { off: 0.7, seconds: 0.3, lift: 0.5 } as const
+const SHUFFLES = { off: 0.7, seconds: 0.3, lift: 0.5 } as const, CREEPS = { off: 0.3, seconds: 0.18, lift: 0.4 } as const, CATCHES = { seconds: 0.13, lift: 0.7 } as const
 const POSE_NOW = new Float32Array(POSE_SIZE), TOE_AT = new Float64Array(3)
 const BOUND = { x: 0, z: 0, vx: 0, vz: 0, goalX: 0, goalZ: 0, yaw: 0, quick: 150 }
 
@@ -1991,8 +1993,15 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
   BOUND.x = p.at[0]; BOUND.z = p.at[2]; BOUND.vx = inst.velX; BOUND.vz = inst.velZ
   BOUND.goalX = goal ? goal[0] : inst.velX; BOUND.goalZ = goal ? goal[1] : inst.velZ
   // Held up by a wall it is going nowhere, whatever it is asked.
-  if (limitedByGround(inst.loco)) { BOUND.goalX = inst.velX; BOUND.goalZ = inst.velZ }
-  BOUND.yaw = p.yaw; BOUND.quick = motion?.quick ?? 150
+  // Slid along it, it walks the way it goes, not the way it is pushed, or its shoes would skate. Hardly moving, it stands.
+  BOUND.yaw = p.yaw
+  if (limitedByGround(inst.loco)) {
+    const slides = heldUp(inst)
+    BOUND.goalX = inst.velX; BOUND.goalZ = inst.velZ
+    if (slides === 'creeps') BOUND.goalX = BOUND.goalZ = BOUND.vx = BOUND.vz = 0
+    else if (slides) BOUND.yaw = Math.atan2(inst.velX, -inst.velZ)
+  }
+  BOUND.quick = motion?.quick ?? 150
   let from: { pose: Float32Array; yaw: number } | undefined
   if (enters) {
     const yaw = inst.hasFacing ? inst.facing : p.yaw
@@ -2008,6 +2017,14 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
   }
   return { clip: worn.first + now.take, rate: now.rate, loop: take.loop, drivenTime: now.time, restartToken: now.cuts }
 }
+
+/** What a wall leaves a body that keeps being pushed at it: to walk along it, to creep, or neither yet (it may only be setting off). */
+function heldUp(inst: CharacterAnimInstance): 'walks' | 'creeps' | null {
+  if ((inst.loco.limitedFor ?? 0) < HELD_UP.after) return null
+  return Math.hypot(inst.velX, inst.velZ) < HELD_UP.creeps ? 'creeps' : 'walks'
+}
+/** Seconds of less than was asked before it is a wall's doing, and the speed (cells a second) that is no walk. */
+const HELD_UP = { after: 0.4, creeps: 6 }
 
 /** A shoe up for less than this (seconds) has not been up: a recording gone over to can have it a frame off the ground. */
 const SHOE_UP = 0.09
@@ -2045,7 +2062,8 @@ function keepToes(inst: CharacterAnimInstance, anchor: readonly number[], dt: nu
  * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. */
 function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number): void {
   const rig = limbRigFor(inst.asset), wm = inst.worldMats, scale = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
-  const stands = (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
+  const creeps = heldUp(inst) === 'creeps', by = creeps ? CREEPS : SHUFFLES
+  const stands = creeps || (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
   let moved = false
   for (const k of [0, 1] as const) {
     const leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, shoe = inst.shoes[k]
@@ -2053,21 +2071,23 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     drawnAtNode(inst, toe, anchor, TOE_AT)
     let lift = 0
     const carries = !!(contacts & (k ? Contact.rightHeel | Contact.rightBall : Contact.leftHeel | Contact.leftBall))
-    if (carries && shoe.on && !shoe.step && stands && !inst.shoes[1 - k].step && Math.hypot(shoe.byX, shoe.byZ) > SHUFFLES.off) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
-    if (shoe.step && carries && stands) {
-      shoe.step = Math.min(1, shoe.step + dt / SHUFFLES.seconds)
+    if (carries && shoe.on && !shoe.step && stands && !inst.shoes[1 - k].step && Math.hypot(shoe.byX, shoe.byZ) > by.off) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    if (shoe.step && carries && (stands || shoe.quick)) {
+      const how = shoe.quick ? CATCHES : by
+      shoe.step = Math.min(1, shoe.step + dt / how.seconds)
       const left = 1 - smoothstep01(shoe.step)
       shoe.byX = shoe.fromX * left; shoe.byZ = shoe.fromZ * left
-      lift = SHUFFLES.lift * Math.sin(Math.PI * shoe.step)
+      lift = how.lift * Math.sin(Math.PI * shoe.step)
       shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ
-      if (shoe.step === 1) shoe.step = 0
+      if (shoe.step === 1) { shoe.step = 0; shoe.quick = false }
     } else if (carries) {
-      shoe.step = 0
+      shoe.step = 0; shoe.quick = false
       if (!shoe.on) { shoe.on = true; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
       shoe.byX = shoe.x - TOE_AT[0]; shoe.byZ = shoe.z - TOE_AT[2]
       const far = Math.hypot(shoe.byX, shoe.byZ)
-      if (far > HELD_MOST) { shoe.byX *= HELD_MOST / far; shoe.byZ *= HELD_MOST / far; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
-    } else { shoe.on = false; shoe.step = 0; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
+      // (Left further behind than a leg can give, as the body turns off it, it is picked up and put down again: held on to, it was dragged.)
+      if (far > HELD_MOST) { shoe.step = 1e-6; shoe.quick = true; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    } else { shoe.on = false; shoe.step = 0; shoe.quick = false; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
     if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
     const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
     const toX = wm[f] - wm[h] + x, toZ = wm[f+2] - wm[h+2] + z, reach = reachOf(wm, leg, toX, toZ)

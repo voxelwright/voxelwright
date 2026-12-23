@@ -961,6 +961,36 @@ interface CharGpuState {
   giProbeBuf: GPUBuffer
 }
 
+/** A pack drawn from one of its own lighter levels: that level is the whole mesh, and vertices it does not use are gone (#2498). */
+export function lighterMesh(asset: CharacterAsset, level = 0): CharacterAsset {
+  const from = asset.levels?.[level]
+  if (!from) return asset
+  const to = new Int32Array(asset.vertexCount).fill(-1)
+  let n = 0
+  const moved = (from: Uint32Array): Uint32Array<ArrayBuffer> => {
+    const out = new Uint32Array(from.length)
+    for (let i = 0; i < out.length; i++) {
+      const v = from[i]
+      if (to[v] < 0) to[v] = n++
+      out[i] = to[v]
+    }
+    return out
+  }
+  const indices = moved(from.indices), levels = asset.levels!.slice(level + 1).map((l) => ({ ...l, indices: moved(l.indices) }))
+  const pick = <T extends Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>>(a: T, wide: number, out: T): T => {
+    for (let v = 0; v < to.length; v++) if (to[v] >= 0) for (let k = 0; k < wide; k++) out[to[v] * wide + k] = a[v * wide + k]
+    return out
+  }
+  return {
+    ...asset, indices, primitives: from.primitives, triangleCount: from.triangleCount, levels, vertexCount: n,
+    staticVertices: pick(asset.staticVertices, CHR_STATIC_FLOATS, new Float32Array(n * CHR_STATIC_FLOATS)),
+    skinJoints: pick(asset.skinJoints, 4, new Uint16Array(n * 4)),
+    skinWeights: pick(asset.skinWeights, 4, new Uint16Array(n * 4)),
+    ...(asset.ao ? { ao: pick(asset.ao, 1, new Uint8Array(n)) } : {}),
+    ...(asset.materialIds ? { materialIds: pick(asset.materialIds, 1, new Uint8Array(n)) } : {}),
+  }
+}
+
 /** The AO stream's spare bytes: exposed skin, head and painted masks for a painted pack, a surface id for one that has them. */
 export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer> {
   const surface = new Uint8Array(asset.vertexCount * 4)
@@ -1625,8 +1655,10 @@ export function createCharacterRenderer(
   async function uploadAsset(id: string, asset: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
     const t0 = performance.now()
     const g = await ensureGpu()
-    const hasAo = Boolean(asset.ao)
     const texCap = maxTexSide()
+    // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
+    if (Number.isFinite(texCap)) asset = lighterMesh(asset)
+    const hasAo = Boolean(asset.ao)
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1674,7 +1706,10 @@ export function createCharacterRenderer(
     try {
       for (const [key, spec] of neededImageSlots) {
         const img = asset.images[spec.imgIdx]
-        const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, texCap)
+        // Where textures are capped (phones), a body in several sets of them keeps its colours at the cap and takes
+        // its folds and gloss at half of it: fifteen maps would otherwise cost five times a painted pack's (#2498).
+        const side = asset.materials.length > 1 && !spec.srgb ? texCap / 2 : texCap
+        const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, side)
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
           createdTextures.push(tex)
@@ -2549,9 +2584,11 @@ export function createCharacterRenderer(
         }
         for (let pi = 0; pi < mesh.primitives.length; pi++) {
           const prim = mesh.primitives[pi]
-          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
-          // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
-          if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue
+          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (lace) would cast its whole
+          // quad; it casts nothing instead. Hair (#2498) does cast: its cards lie on the head, and without them a
+          // shadow is bald. Their cut ends are finer than the map's texels.
+          const mat = m.asset.materials[prim.materialIndex] ?? m.asset.materials[0]
+          if (mat?.alphaMode !== 'OPAQUE' && !(m.asset.materialIds && mat?.name === 'hair')) continue
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }

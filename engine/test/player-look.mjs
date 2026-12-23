@@ -11,7 +11,8 @@ const { SKINS, chosenSkin, isSkin, mySkin, onSkin, setSkin, skinOf } = await imp
 
 assert.equal(new Set(SKINS.map((s) => s.name)).size, SKINS.length, 'every body has a name of its own')
 for (const s of SKINS) assert.ok(existsSync(join(here, '..', 'engine/sf/characters', `${s.slug}.chr`)), `${s.slug} is a file of the realm`)
-assert.ok(!isSkin('../../secret') && !isSkin(null) && isSkin('style-c'))
+assert.ok(!isSkin('../../secret') && !isSkin(null) && isSkin('player-one'))
+assert.ok(!isSkin('style-c'), 'the body he had before (#2498) is worn by nobody: a choice of it goes to the first')
 
 const store = (pref, avatar) => ({ prefs: { getItem: () => pref }, get: () => avatar ? { avatar } : null })
 const [first, second, third] = SKINS.map((s) => s.slug)

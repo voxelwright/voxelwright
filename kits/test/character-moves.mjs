@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { file, player } from './motion/cast.mjs'
 import { START, FLOOR, course, onCar } from './motion/course.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
+import { limbRigFor } from '../characters/character-ik.ts'
 import { takesOf } from '../characters/character-takes.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
@@ -118,6 +119,40 @@ ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >
       const r = skates(cars, board(then))
       ok(`${what} on a car, ${how}`, r.up > 9 && r.goes < pace && r.most < road.most + 0.35, `shoes slip ${(r.most * 10).toFixed(1)} cm (on the road ${(road.most * 10).toFixed(1)}), legs at ${r.goes.toFixed(1)} cells/s: ${r.clips}`)
     }
+  }
+}
+// Turned aside or right about on the run, at points all through the stride: the shoe that carries it stays put, the legs keep
+// near their own sides (a cut aside is run with one across the other), nothing snaps, and the body is soon on its new way.
+{
+  const rig = limbRigFor(asset)
+  const turns = (sprint, after, way) => {
+    const c = course({ asset }), shift = sprint ? ['ShiftLeft'] : [], held = [null, null], was = [null, null]
+    const out = { slip: 0, fast: 0, apart: Infinity, sink: 0, round: Infinity, most: 0 }
+    let s
+    for (let i = 0; i < Math.round((after + 1.5) * 60); i++) {
+      const t = i / 60
+      s = c.step(t < after ? ['KeyW', ...shift] : [...way, ...shift])
+      const { inst } = s, w = inst.worldMats, at = (n) => [w[n * 16 + 12], w[n * 16 + 13], w[n * 16 + 14]]
+      if (t < after - 0.1) { out.most = Math.max(out.most, Math.hypot(inst.velX, inst.velZ)); continue }
+      const [hipL, , ankL] = rig.legL.map(at), [hipR, , ankR] = rig.legR.map(at), ax = hipL[0] - hipR[0], az = hipL[2] - hipR[2]
+      out.apart = Math.min(out.apart, ((ankL[0] - ankR[0]) * ax + (ankL[2] - ankR[2]) * az) / Math.hypot(ax, az))
+      for (const k of [0, 1]) {
+        const p = [...inst.toesAt.subarray(k * 3, k * 3 + 3)], on = inst.matched && inst.matcher.now.contacts & (k ? 12 : 3) && !inst.shoes[k].step
+        if (was[k]) out.fast = Math.max(out.fast, 60 * Math.hypot(...p.map((v, a) => v - was[k][a])))
+        was[k] = p
+        if (!on) held[k] = null
+        else if (!held[k]) held[k] = p
+        else out.slip = Math.max(out.slip, Math.hypot(p[0] - held[k][0], p[2] - held[k][2]))
+      }
+      const gx = way.includes('KeyD') ? 1 : way.includes('KeyA') ? -1 : 0, gz = way.includes('KeyS') ? 1 : 0, long = Math.hypot(gx, gz)
+      if (t > after && out.round === Infinity && (inst.velX * gx + inst.velZ * gz) / long > 0.7 * Math.min(37, out.most)) out.round = t - after
+    }
+    return out
+  }
+  for (const sprint of [false, true]) for (const [how, way] of [['aside', ['KeyD']], ['half back', ['KeyA', 'KeyS']], ['right about', ['KeyS']]]) {
+    const all = Array.from({ length: 6 }, (_, k) => turns(sprint, 2 + k * 0.11, way)), worst = (key, pick = Math.max) => pick(...all.map((r) => r[key]))
+    const slip = worst('slip') * 10, fast = worst('fast') / 10, apart = worst('apart', Math.min) * 10, round = worst('round')
+    ok(`${sprint ? 'sprinting' : 'at a jog'}, turned ${how}`, slip < 24 && fast < 25 && apart > -23 && round < (how === 'aside' ? 0.35 : 1), `a shoe slips ${slip.toFixed(1)} cm, goes at ${fast.toFixed(1)} m/s, ankles ${apart.toFixed(1)} cm apart or more, on its way in ${round.toFixed(2)} s`)
   }
 }
 console.log(`character-moves: ${checks} checks passed`)

@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../../engine/page/character-format.ts'
 import { followerRig, poseFollowers } from '../../engine/page/character-followers.ts'
+import { lighterMesh } from '../characters/characters.ts'
 import { reclip } from '../../engine/sf/character-dress.mjs'
 
 const DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
@@ -67,6 +68,19 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   const size = statSync(join(DIR, 'player-one.chr')).size
   assert.ok(size < 12e6, `${size} bytes, under 12 MB`)
   ok(`${body.triangleCount} / ${mid} / ${far} triangles in ${(size / 1e6).toFixed(1)} MB`)
+
+  // What a phone draws near: the second level as a mesh of its own, the same triangles over fewer vertices.
+  const light = lighterMesh(body), from = body.levels[0].indices
+  assert.equal(light.triangleCount, mid); assert.equal(light.levels.length, body.levels.length - 1); assert.deepEqual(light.levels.map((l) => l.triangleCount), [far])
+  for (let i = 0; i < from.length; i++) {
+    const a = from[i], b = light.indices[i]
+    for (let k = 0; k < CHR_STATIC_FLOATS; k++) if (light.staticVertices[b * CHR_STATIC_FLOATS + k] !== body.staticVertices[a * CHR_STATIC_FLOATS + k]) assert.fail(`corner ${i} moved`)
+    for (let k = 0; k < 4; k++) if (light.skinJoints[b * 4 + k] !== body.skinJoints[a * 4 + k] || light.skinWeights[b * 4 + k] !== body.skinWeights[a * 4 + k]) assert.fail(`corner ${i} hangs on other joints`)
+    if (light.materialIds[b] !== body.materialIds[a] || light.ao[b] !== body.ao[a]) assert.fail(`corner ${i} is made of something else`)
+  }
+  assert.ok(light.vertexCount < body.vertexCount * 0.5, `${light.vertexCount} of ${body.vertexCount} vertices are left`)
+  assert.equal(lighterMesh(rig), rig, 'a pack with no levels stays as it is')
+  ok(`a phone draws ${mid} triangles over ${light.vertexCount} vertices, each corner as it was`)
 }
 
 // ── The format ──

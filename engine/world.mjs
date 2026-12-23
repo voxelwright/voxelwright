@@ -937,7 +937,7 @@ function simNow() {
 }
 // The donor packs (sfDonorSkins), each named in full: the server's packaging (scripts/packages.mjs) ships what it can read here.
 const DONOR_PACKS = {
-  'style-c': new URL('./sf/characters/style-c.chr', import.meta.url),
+  'player-one': new URL('./sf/characters/player-one.chr', import.meta.url),
   'npc-s03-doorsmash-rider': new URL('./sf/characters/npc-s03-doorsmash-rider.chr', import.meta.url),
   'resident-01-tech-founder': new URL('./sf/characters/resident-01-tech-founder.chr', import.meta.url),
 }
