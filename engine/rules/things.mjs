@@ -134,7 +134,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     }
     if (thing && p && alive.has(thing) && seats.get(by)?.thing !== thing) {
       seats.set(by, { thing, rule, name: p.name, ...sit(thing, as) })
-      p.riding = thing
+      p.riding = thing; p.lostRide = undefined
       p.follow = undefined; p.goal = null; p.path = undefined
       happen('ride', { by: p.by, name: p.name, thing, on: true })
     }
@@ -475,8 +475,19 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     /** What the radio of the car someone drives plays (car-seats.mjs `radioOf`): the driver's page says it, and it goes with where they are. */
     radio: (by) => seats.get(by)?.radio,
     tunes(by, thing, radio) { const s = seats.get(by), p = folk.get(by); if (!p || s?.thing !== thing || s.as !== 'driver') return; s.radio = radio; tell(p) },
-    /** Whether someone's word on what a thing does is to be taken: only a passenger's is not. Nobody named: the door has asked already. */
-    steers: (by, thing) => { const s = by === undefined ? undefined : seats.get(by); return s?.thing !== thing || s.as === 'driver' || !!s.rule },
+    /** A silent page still rides on its own screen. It may return to that exact place, even at speed. */
+    resume(by, thing, as, now) {
+      const a = alive.get(thing), seat = a && seatNamed(a.controls, as)
+      if (!seat || !folk.has(by) || seats.has(by) || taken(thing, seat.n) || (as === 'driver' && drivenByOther(thing, by))) return false
+      ride(by, thing, undefined, now, as)
+      return true
+    },
+    /** A page can steer only from the wheel. Local scripts may drive an unclaimed thing without a person. */
+    steers: (by, thing) => {
+      const s = seats.get(by)
+      if (s) return s.thing === thing && (s.as === 'driver' || !!s.rule)
+      return !folk.has(by) && !drivenByOther(thing, by)
+    },
     /** Who a rule has seated on what, by person: for the pages of those at a page, which get them on. */
     seated: () => Object.fromEntries([...seats].filter(([by, s]) => s.rule && folk.get(by) && !folk.get(by).rule).map(([by, s]) => [by, s.thing])),
     /** Ten times a second: whoever rides is where their thing is, sitting, facing as it faces. */

@@ -33,7 +33,7 @@ import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
-import { SEATS } from './rules/car-seats.mjs'
+import { PAGE_STAYS, SEATS } from './rules/car-seats.mjs'
 import { shotsCost } from './rules/shots.mjs'
 import { colourOf } from './rules/player-colour.mjs'
 
@@ -227,7 +227,9 @@ const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \
  * has put it on (`seat`). A seat is one connection's; only the one at the wheel says what the thing does.
  */
 export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
-  const claims = (w) => (w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
+  const now = Date.now(), quiet = (w) => now - (w.hereAt ?? w.last) > PAGE_STAYS * 1000
+  const claims = (w) => (!quiet(w) && w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
+  if (quiet(c) && on === undefined) return 'you are not at the wheel'
   if (c.boarding) return 'that seat is claimed'
   if (on === undefined && c.riding === id && (c.sits ?? 'driver') !== 'driver') return 'you are not at the wheel of that: a passenger does not steer'
   if (on !== false && peers.some((w) => w !== c && claims(w))) return 'that seat is claimed'
@@ -833,7 +835,7 @@ export function door(o) {
     if (c.inflight >= INFLIGHT_MOST) return reply(c, h.n, 429, 'too many requests under way')
     if (json) {
       if (route.by) json.by = c.you
-      if (route.by === 'here') { json.name = c.name; json.stranger = !c.admin }
+      if (route.by === 'here') { c.hereAt = Date.now(); json.name = c.name; json.stranger = !c.admin }
       if (route.by === 'drive') {
         if (typeof json.id !== 'string' || !ID.test(json.id)) return reply(c, h.n, 400, 'what a thing is told is {id, go, turn, rise}')
         if (json.seat !== undefined && !SEATS.includes(json.seat)) return reply(c, h.n, 400, `a seat is one of ${SEATS.join(', ')}`)
@@ -872,7 +874,11 @@ export function door(o) {
         if (!has.held) bytes = Buffer.from('{}')
       }
       if (route.by === 'drive') {
-        if (r.ok && json.on === true) { c.riding = json.id; c.sits = json.seat ?? 'driver' }
+        if (r.ok && json.on === true) {
+          c.riding = json.id; c.sits = json.seat ?? 'driver'
+          // The world granted the seat. A connection that fell silent can no longer claim it on return.
+          for (const w of welcomed()) if (w !== c && w.riding === c.riding && (w.sits ?? 'driver') === c.sits) w.riding = w.sits = null
+        }
         // A dismantled vehicle no longer has a seat to leave. (One who sits in it and was refused another of its seats keeps their own.)
         if ((r.ok && json.on === false) || (r.status === 409 && !(json.on === true && /seat/.test(bytes.toString('utf8'))))) {
           if (c.riding === json.id) c.riding = null

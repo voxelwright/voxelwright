@@ -41,6 +41,7 @@ import {
   VEHICLE_DENT_SPEED,
   worldHitToVehicleLocal,
 } from './page/vehicle-damage.ts'
+import { PAGE_STAYS } from './rules/car-seats.mjs'
 import { things as livingThings } from './rules/things.mjs'
 import { IN_FLIGHT, shooting } from './rules/shooting.mjs'
 import { LASER_FAR, placeOf, ROUND } from './rules/shots.mjs'
@@ -862,7 +863,7 @@ const TALL = 18, EYES = 16, PACE = 13, CLIMB = 2, DROP = 30
 /** How far off someone is told of (cells), and how far a voice carries. */
 const NEAR = 400, EARSHOT = 300
 /** Seconds after its last request that a seat's body is gone, and a page's after it last said where it was. */
-const SEAT_STAYS = 180, PAGE_STAYS = 5
+const SEAT_STAYS = 180
 /**
  * Seconds a page that has gone is still kept a place: a page loaded again is the same person (page/link.ts keeps its
  * id), but it is silent for longer than PAGE_STAYS while it loads, and what a rule gave them (flight, a coat) and
@@ -952,7 +953,7 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
@@ -1558,9 +1559,9 @@ setInterval(() => {
       folk.delete(p.by); p.gone = true
       // A returning page keeps its belongings (AWAY_KEPT), but the wheel is free now.
       // Tell passengers too: the figure fades on its own, the list of riders needs 'gone'.
-      if (p.seat) leaveHeld(p)
-      else away.set(p.by, { t: now, at: p.at, look: p.look })
       const ridden = driven.seatOf(p.by)
+      if (p.seat) leaveHeld(p)
+      else away.set(p.by, { t: now, at: p.at, look: p.look, ridden, seat: driven.passenger(p.by) ?? 'driver' })
       if (ridden) driven.rides(p.by, ridden, false, now)
       tell(p)
       continue
@@ -2229,6 +2230,8 @@ function handle(said) {
   if (said.valet) return reply({ id, ...valetDoes(said.valet) })
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
   if (drive?.on !== undefined) {
+    // A real exit (including the door closing) cancels the place saved over a brief silence.
+    if (!drive.on && away.get(drive.by)?.ridden === drive.id) away.get(drive.by).ridden = null
     const err = driven.rides(drive.by, drive.id, drive.on, Date.now(), drive.seat)
     if (!err && drive.on) rode(alive.get(drive.id))
     if (id !== undefined) parentPort.postMessage({ id, error: err })
@@ -2236,7 +2239,7 @@ function handle(said) {
   }
   if (drive?.radio) return driven.tunes(drive.by, drive.id, drive.radio)
   // (A passenger does not steer, whatever their page says.)
-  if (drive && (driven.held(drive.id) || !driven.steers(drive.by, drive.id))) return
+  if (drive && (driven.held(drive.id) || away.has(drive.by) || !driven.steers(drive.by, drive.id))) return
   if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? NaN, NaN); nudged = true } return }
   // A world started again: each thing that lived gets up where it last slept.
   if (revive) return live(revive.id, revive.controls, revive.rows, false, text(revive.name ?? '', 40))
@@ -2261,6 +2264,12 @@ function handle(said) {
     // Someone back after their page loaded again: how a rule had them look is theirs still (if that rule is still here), and their page is told what their body can do.
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
+    if (back?.ridden) {
+      Object.assign(p, { at: back.at, yaw: here.yaw, name: here.name })
+      folk.set(here.by, p)
+      if (driven.resume(here.by, back.ridden, back.seat, Date.now())) mark(p, steppedAt, back.ridden)
+      else p.lostRide = back.ridden
+    }
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
     // A stranger's page is taken at its word no further than anybody can go (rules/honest-place.mjs): else they stay where they were.
     const told = [here.at[0], here.at[1] - EYES - 0.5, here.at[2]]

@@ -159,6 +159,11 @@ try {
     await present('dee') // The same page back before its five seconds are up.
     await wait(2700)
     check(!told.get('dee')?.gone && (await wheel('cai')).status === 409, 'a brief interruption keeps the driver in place')
+    await wait(3300)
+    check(told.get('dee')?.gone, 'after six seconds the driver has gone')
+    await present('dee')
+    check(await until(() => !told.get('dee')?.gone && told.get('dee')?.riding === next.id, 1500) &&
+      (await wheel('cai')).status === 409, 'the returning driver gets the unclaimed wheel back')
     const from = told.get('cai').at
     for (let i = 0; i < 7; i++) {
       await post('drive', { by: 'dee', id: next.id, go: -1 })
@@ -176,6 +181,12 @@ try {
       return Math.abs(travelled() - was) < 1
     }, 10_000), 'without a driver the car comes to rest')
     check(told.get('cai')?.sits === 'front' && (await wheel('cai')).status === 202, 'the passenger can take the wheel')
+    await present('dee')
+    check(await until(() => told.get('dee')?.lostRide === next.id && !told.get('dee').riding, 2000),
+      'after a takeover the returning driver hears that the seat was taken')
+    const parked = travelled()
+    for (let i = 0; i < 7; i++) { await post('drive', { by: 'dee', id: next.id, go: 1 }); await wait(150) }
+    check(Math.abs(travelled() - parked) < 2 && (await wheel('dee')).status === 409, 'the old driver cannot move the car')
   } finally { clearInterval(stay); await reader.cancel(); await hearing }
   await post('drive', { by: 'cai', id: next.id, on: false })
   check((await post('ask', { by: 'ada', gone: second.id })).status === 409, 'nobody takes the valet\'s cars out of the world by hand')
