@@ -305,12 +305,13 @@ def build_case():
     # A stripe round it, and feet.
     for sx in (-1, 1): put('Body', 'stripe', box((0.004, D - 0.05, 0.06), (sx * (W / 2 + 0.0005), 0, H * 0.24)), ACCENT)
     put('Body', 'stripe', box((W - 0.05, 0.004, 0.06), (0, D / 2 + 0.0005, H * 0.24)), ACCENT)
-    # The strobe: a mast at the back corner, a cage and a lens.
-    mx, my = W / 2 - 0.05, D / 2 - 0.05
-    put('Body', 'mast', lathe([(0.016, 0), (0.016, 0.02), (0.008, 0.026), (0.008, 0.40), (0.030, 0.405), (0.030, 0.425), (0, 0.425)], 16), STEEL, at=(mx, my, H))
+    # The strobe: a mast of three draws at the back corner, a cage and a lens. It stands half a metre over the balcony's
+    # handrail (landmark-baker/src/bridge.rs `railing`, 1.35 m), or whoever comes along the sidewalk has the rail before the light.
+    mx, my, UP = W / 2 - 0.05, D / 2 - 0.05, 0.55
+    put('Body', 'mast', lathe([(0.016, 0), (0.016, 0.02), (0.012, 0.026), (0.012, 0.34), (0.0145, 0.345), (0.0145, 0.365), (0.0095, 0.37), (0.0095, 0.66), (0.012, 0.665), (0.012, 0.685), (0.007, 0.69), (0.007, 0.40 + UP), (0.030, 0.405 + UP), (0.030, 0.425 + UP), (0, 0.425 + UP)], 16), STEEL, at=(mx, my, H))
     for k in range(4):
-        t = TAU * k / 4; put('Body', 'cage', tube([(math.cos(t) * 0.031, math.sin(t) * 0.031, 0.42), (math.cos(t) * 0.036, math.sin(t) * 0.036, 0.47), (math.cos(t) * 0.022, math.sin(t) * 0.022, 0.515), (0, 0, 0.525)], 0.0026, 6), GRAPHITE, at=(mx, my, H))
-    put('Lamp', 'lens', lathe([(0.026, 0.425), (0.028, 0.45), (0.025, 0.48), (0.014, 0.500), (0, 0.505)], 20), BEACON, at=(mx, my, H))
+        t = TAU * k / 4; put('Body', 'cage', tube([(math.cos(t) * 0.031, math.sin(t) * 0.031, 0.42 + UP), (math.cos(t) * 0.036, math.sin(t) * 0.036, 0.47 + UP), (math.cos(t) * 0.022, math.sin(t) * 0.022, 0.515 + UP), (0, 0, 0.525 + UP)], 0.0026, 6), GRAPHITE, at=(mx, my, H))
+    put('Lamp', 'lens', lathe([(r, z + UP) for r, z in ((0.026, 0.425), (0.028, 0.45), (0.025, 0.48), (0.014, 0.500), (0, 0.505))], 20), BEACON, at=(mx, my, H))
 
 
 def build_pack():

@@ -247,12 +247,12 @@ export function createPostOverlayFx(
     day: number; rain: number; fog: number; speedKmh: number
     aeroAnchors: readonly (readonly [number, number, number])[] | null
     carForward: readonly [number, number, number] | null
-    cornerLoad: number; exhausts: DrivingVfxExhaust[]
+    cornerLoad: number; vapour: { readonly strength: number; readonly wide: number } | null; exhausts: DrivingVfxExhaust[]
     lowTier: boolean; reducedMotion: boolean; ndcJitter: readonly [number, number]
   } = {
     view: null, target: null, dt: 0, worldRate: 1, time: 0,
     day: 1, rain: 0, fog: 0, speedKmh: 0,
-    aeroAnchors: null, carForward: null, cornerLoad: 0, exhausts: drivingExhaustScratch,
+    aeroAnchors: null, carForward: null, cornerLoad: 0, vapour: null, exhausts: drivingExhaustScratch,
     lowTier: false, reducedMotion: false, ndcJitter: NDC_ZERO,
   }
   const racingRibbonInputScratch: {
@@ -552,6 +552,7 @@ export function createPostOverlayFx(
           drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? jet?.tips ?? null
           drivingVfxInputScratch.carForward = dv?.forward ?? jet?.ahead ?? null
           drivingVfxInputScratch.cornerLoad = dv?.slip ?? jet?.bank ?? 0
+          drivingVfxInputScratch.vapour = jet?.vapour ?? null
           drivingVfxInputScratch.lowTier = drivingVfxLowTier
           drivingVfxInputScratch.reducedMotion = reducedMotionNow
           drivingVfxInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO

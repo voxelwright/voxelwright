@@ -62,6 +62,8 @@ export interface DrivingVfxInput {
   readonly carForward?: readonly [number, number, number] | null
   /** Lateral slip / cornering load in `[0, 1]` amplifying spoiler tip condensation. */
   readonly cornerLoad?: number
+  /** What is no car says how strong (0 to 1) and how many times as wide its trails are; else the speed and the weather do. */
+  readonly vapour?: { readonly strength: number; readonly wide: number } | null
   /** Active nitrous or downshift backfire plumes this frame. */
   readonly exhausts?: readonly DrivingVfxExhaust[]
   /** True on Mobile / Low tiers: skips aero condensation vortices cleanly. */
@@ -517,7 +519,8 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
         liveBackfires++
       }
 
-      const vortexStrength = computeAeroVortexStrength(
+      const vapour = input.vapour ?? null
+      const vortexStrength = vapour ? (input.lowTier || input.reducedMotion ? 0 : Math.max(0, Math.min(1, vapour.strength))) : computeAeroVortexStrength(
         input.speedKmh,
         input.rain,
         input.fog,
@@ -605,7 +608,7 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
           const nodes = trailCount[t]
           if (nodes < 2) continue
           const isSpoiler = t >= 2
-          const baseRadius = isSpoiler ? 0.38 : 0.28
+          const baseRadius = (isSpoiler ? 0.38 : 0.28) * (vapour?.wide ?? 1)
           const alpha = isSpoiler ? 0.72 : 0.56
           for (let n = 0; n < nodes - 1; n++) {
             const o0 = baseOff + n * 3

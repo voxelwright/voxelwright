@@ -53,6 +53,8 @@ export interface JetPlumes {
   readonly boosting: boolean
   readonly kmh: number
   readonly bank: number
+  /** How strong the trails are (0 to 1), and how many times as wide as a car's. */
+  readonly vapour: { readonly strength: number; readonly wide: number }
 }
 
 export interface JetpackFeature extends Feature<'jetpack', JetpackInit> {
@@ -70,7 +72,9 @@ let init: JetpackInit | null = null
 let fov = 0, roll = 0, energy = 0
 let pack: JetpackPack | null = null
 let worn = false, owed = 0, spray = 0, ring = 0, boosted = false
-const plume = { mouths: [[0, 0, 0], [0, 0, 0]] as readonly [V3, V3], along: [0, -1, 0] as V3, ahead: [0, 0, -1] as V3, tips: [] as V3[], length: 0, wide: FLAME_WIDE, strength: 0, boosting: false, kmh: 0, bank: 0 }
+/** The trails' strength at cruise, what the boost and a hard turn add, and their width over a car's: it is all there is to see of the speed over open water. */
+const VAPOUR = { cruise: 0.55, boost: 0.35, turn: 0.35, wide: 1.7, boostWide: 1 }
+const plume = { mouths: [[0, 0, 0], [0, 0, 0]] as readonly [V3, V3], along: [0, -1, 0] as V3, ahead: [0, 0, -1] as V3, tips: [] as V3[], length: 0, wide: FLAME_WIDE, strength: 0, boosting: false, kmh: 0, bank: 0, vapour: { strength: 0, wide: 1 } }
 
 /** What the jets throw up from what they blow at. */
 function throwUp(dt: number) {
@@ -156,6 +160,8 @@ export const jetpackFeature: JetpackFeature = {
     plume.boosting = jet.boosting > 0.3
     plume.kmh = speed * 0.36
     plume.bank = Math.abs(jet.bank)
+    plume.vapour.strength = jet.cruising * (VAPOUR.cruise + VAPOUR.boost * jet.boosting + VAPOUR.turn * plume.bank)
+    plume.vapour.wide = VAPOUR.wide + VAPOUR.boostWide * jet.boosting
     return plume
   },
   wear() { worn = true },

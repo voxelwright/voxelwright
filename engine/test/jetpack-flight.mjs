@@ -74,13 +74,15 @@ try {
     const off = stood.feet ? Math.hypot(stood.feet[0] - way.from[0], stood.feet[2] - way.from[1]) : Infinity
     check(off < 5 && !stood.aloft && Math.abs(stood.feet[1] - way.stand) < 2, `it starts standing where the way does (${stood.feet?.map((v) => v.toFixed(1))}, ${off.toFixed(1)} m off)`)
     await page.evaluate(({ line, over }) => {
-      const e = globalThis.engine, S = (globalThis.__jet = { rows: [], events: [], gaps: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
+      const e = globalThis.engine, S = (globalThis.__jet = { rows: [], events: [], gaps: [], long: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
       const was = e.me.onJet
       e.me.onJet = (event, speed) => { was?.(event, speed); S.events.push({ event, speed, t: (performance.now() - S.t0) / 1000, at: e.me.feet?.at.map((v) => Math.round(v) / 10) }) }
       e.watch(() => {
         if (!S.on) return
         const now = performance.now(), f = e.me.feet
         if (S.last) S.gaps.push(now - S.last)
+        // (The laps read at a frame's start are those of the frame before it.)
+        if (S.last && now - S.last > 80) S.long.push({ t: (now - S.t0) / 1000, ms: now - S.last, gpu: Math.max(e.gpuMs ?? 0, e.totalGpuMs ?? 0), laps: Object.fromEntries(Object.entries(e.laps ?? {}).filter(([, v]) => v >= 4).map(([k, v]) => [k, Math.round(v)])) })
         const dt = S.last ? (now - S.last) / 1000 : 0
         S.last = now
         if (!f) return
@@ -122,7 +124,7 @@ try {
     await page.waitForTimeout((way.boost[1] - way.boost[0]) * 1000)
     await page.keyboard.up('ShiftLeft')
     await page.waitForTimeout((way.seconds - way.boost[1]) * 1000)
-    const got = await page.evaluate(() => { const S = globalThis.__jet; S.on = false; return { rows: S.rows, events: S.events, gaps: S.gaps, on: globalThis.engine.me.jet.on } })
+    const got = await page.evaluate(() => { const S = globalThis.__jet; S.on = false; return { rows: S.rows, events: S.events, gaps: S.gaps, long: S.long, on: globalThis.engine.me.jet.on, stalls: (globalThis.engine.recorder?.anomalies ?? []).filter((a) => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + S.t0).map((a) => a.detail) } })
     await page.keyboard.up('KeyW')
     shooting = false
     await camera
@@ -134,6 +136,8 @@ try {
     report.push({ way: way.name, ...got })
     console.log(`  whole ahead at speed (m, worst twentieth / median): 10 cm ${share(l0, 0.05)?.toFixed(0)}/${share(l0, 0.5)?.toFixed(0)}, 20 cm ${share(fast.map((r) => r.whole[1]), 0.05)?.toFixed(0)}/${share(fast.map((r) => r.whole[1]), 0.5)?.toFixed(0)}, 40 cm ${share(fast.map((r) => r.whole[2]), 0.05)?.toFixed(0)}/${share(fast.map((r) => r.whole[2]), 0.5)?.toFixed(0)}`)
     console.log(`  frames: median ${share(got.gaps, 0.5)?.toFixed(1)} ms, worst twentieth ${share(got.gaps, 0.95)?.toFixed(1)} ms, longest ${Math.max(...got.gaps).toFixed(0)} ms (${got.gaps.length})`)
+    for (const l of got.long) console.log(`  a frame of ${l.ms.toFixed(0)} ms at ${l.t.toFixed(1)} s: GPU ${l.gpu.toFixed(0)} ms, laps ${Object.entries(l.laps).map(([k, v]) => `${k} ${v}`).join(', ') || 'all under 4 ms'}`)
+    for (const d of got.stalls) console.log(`  the recorder of ${Math.round(d.gapMs ?? d.gap_ms ?? 0)} ms: ${JSON.stringify(d.culprits ?? d.culprit ?? d.blame ?? d).slice(0, 400)}`)
     check(cruising > JET.cruise / 10 * 0.96, `it cruises at ${cruising.toFixed(0)} m/s (${(cruising * 3.6).toFixed(0)} km/h)`)
     check(top > JET.boost / 10 * 0.95, `and boosts to ${top.toFixed(0)} m/s (${(top * 3.6).toFixed(0)} km/h)`)
     check(!blows.length && got.on, `nothing is run into (${JSON.stringify(blows.slice(0, 4))})`)

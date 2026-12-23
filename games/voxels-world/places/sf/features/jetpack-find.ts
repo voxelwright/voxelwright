@@ -29,7 +29,7 @@ export const CASE = { back: 7.53, out: 16.5 } as const
 /** The pack's own place in the case from the case's foot (m): its nozzles on the foam, its straps through the back. */
 const STANDS = { up: 0.5, back: 0.272 } as const
 /** The strobe's lens from the case's foot, and how wide it is (m). */
-const LENS: Readonly<V3> = [0.32, 1.385, -0.15], LENS_WIDE = 0.056
+const LENS: Readonly<V3> = [0.32, 1.935, -0.15], LENS_WIDE = 0.056
 /**
  * The strobe flashes twice, then waits: `FLASH` seconds each, the second `AGAIN` after the first, every `EVERY`. From far
  * off its lens is drawn as wide as `SEEN` of the distance, about three pixels, or it would be lost between them.
@@ -102,8 +102,8 @@ let init: JetpackFindInit | null = null
 let pack: JetpackPack | null = null
 let there = false, off = Infinity, time = 0, stepped = 0
 let offered: (() => void) | null = null, keyed = ''
-/** Set by taking it, until it is lit the first time: then its keys are said. */
-let teach = false
+/** Set by taking it, until it is lit the first time: then its keys are said, in place of what `yours` said. */
+let teach = false, yours: (() => void) | null = null
 let minutes = 0, told: 0 | 1 | 2 = 0, kept = 0
 const chest = new Float64Array(12), shown: WeaponMount[] = []
 const body = { weaponMesh: { id: 'jetpack' as const, glbUrl: CASE_GLB, part: 'Body', glow: 1, muzzle: [0, 0, 0] as V3, vertices: new Float32Array(0) }, handR: new Float64Array(12) }
@@ -134,7 +134,7 @@ function take() {
   o.click(at)
   o.smoke.steam(at, 6)
   const device = o.input.device === 'pad' ? 'pad' : o.input.device === 'touch' ? 'touch' : 'keyboard'
-  o.hud.notice(`The jetpack is yours to keep. ${device === 'touch' ? 'Tap Jetpack' : `Press ${actions.glyph('fly', device)}`} to light it.`, 9000)
+  yours = o.hud.notice(`The jetpack is yours to keep. ${device === 'touch' ? 'Tap Jetpack' : `Press ${actions.glyph('fly', device)}`} to light it.`, 9000) ?? null
   o.told?.('found', Math.round(minutes))
 }
 
@@ -178,7 +178,7 @@ export const jetpackFindFeature: JetpackFindFeature = {
   get place() { return init?.place ?? null },
   get there() { return there },
   init(o) {
-    init = o; pack = createPack(); there = !jetpackFound(); teach = false; time = stepped = 0; off = Infinity
+    init = o; pack = createPack(); there = !jetpackFound(); teach = false; yours = null; time = stepped = 0; off = Infinity
     ;({ minutes, told } = hunt()); kept = minutes
     stand(body.handR)
     // The chest it hangs from: the wearer's back is the case's front.
@@ -193,8 +193,9 @@ export const jetpackFindFeature: JetpackFindFeature = {
     if (off < DRAWN) offer(); else if (keyed) withdraw()
     if (teach && me.jet.on) {
       teach = false
+      yours?.(); yours = null
       const pad = input.device === 'pad', say = (id: 'moveForward' | 'sprint' | 'jump' | 'crouch') => actions.glyph(id, pad ? 'pad' : 'keyboard')
-      hud.notice(input.device === 'touch' ? 'Push forward to fly where you look. Let go to hover.' : `${say('moveForward')} flies where you look, ${say('sprint')} boosts. ${say('jump')} and ${say('crouch')} go up and down. Let go to hover.`, 9000)
+      hud.notice(input.device === 'touch' ? 'Push forward to fly where you look. Let go to hover.' : `${say('moveForward')} flies where you look, ${say('sprint')} boosts. ${say('jump')} and ${say('crouch')}: up and down.`, 9000)
     }
     mention(dt)
   },

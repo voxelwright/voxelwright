@@ -26,7 +26,7 @@ const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, '--disabl
 try {
   const context = await browser.newContext({ ...PROFILES.desktop, bypassCSP: true })
   await context.addInitScript(() => { try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'high', autoDetect: false })) } catch { /* the page detects */ } })
-  if (shots) await mirrorPage(context)
+  await mirrorPage(context)
   const page = await context.newPage(), errors = []
   page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)))
   /** Opens the city with the player at `from` (m), looking along `look`. */
@@ -53,7 +53,27 @@ try {
   await stand(far, from(far))
   const stood = await state()
   check(!stood.aloft && Math.abs(stood.feet[1] - onDeck(TOWER - 100, WALK)[1]) < 0.6, `one stands on the bridge (${stood.feet})`)
-  for (let i = 0; i < 4 && shots; i++) { await shot('from-the-roadway'); await page.waitForTimeout(270) }
+  // Its strobe: about the middle of the picture, where the look goes, something small burns brighter than it did and goes out again, twice every 1.6 s.
+  await page.waitForTimeout(1500)
+  const seen = await page.evaluate(() => new Promise((done) => {
+    const c = document.querySelector('body > canvas[data-hw-overlay="mirror"]'), w = Math.round(c.width * 0.16), h = Math.round(c.height * 0.16), from = performance.now(), frames = []
+    const paper = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
+    const look = () => {
+      paper.drawImage(c, (c.width - w) / 2, (c.height - h) / 2, w, h, 0, 0, w, h)
+      frames.push(paper.getImageData(0, 0, w, h).data)
+      if (performance.now() - from < 5000) return requestAnimationFrame(look)
+      const least = new Uint8Array(w * h).fill(255), light = (d, i) => (d[i * 4] + d[i * 4 + 1]) / 2
+      for (const d of frames) for (let i = 0; i < least.length; i++) least[i] = Math.min(least[i], light(d, i))
+      const lit = frames.map((d) => { let n = 0; for (let i = 0; i < least.length; i++) if (light(d, i) - least[i] > 70) n++; return n })
+      const best = lit.indexOf(Math.max(...lit)), out = document.createElement('canvas')
+      out.width = w; out.height = h; out.getContext('2d').putImageData(new ImageData(frames[best], w, h), 0, 0)
+      done({ frames: frames.length, most: lit[best], flashes: lit.filter((n, i) => n >= 4 && !(lit[i - 1] >= 4)).length, picture: out.toDataURL().split(',')[1] })
+    }
+    look()
+  }))
+  if (shots) writeFileSync(join(shots, 'strobe.png'), Buffer.from(seen.picture, 'base64'))
+  check(seen.most >= 4 && seen.flashes >= 2, `its strobe is seen from there (${seen.most} pixels at most, ${seen.flashes} flashes in 5 s, ${seen.frames} frames)`)
+  await shot('from-the-sidewalk-far')
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
   const without = await state()
