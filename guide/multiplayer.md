@@ -354,6 +354,17 @@ Everyone in the car hears one radio (`engine/page/sound/car-radio.ts`). While so
 
 `node engine/test/car-seats.mjs` checks the rules, and `node engine/test/together-seats.mjs` a ride of two (`--three` adds one who looks on).
 
+`node engine/test/together-evening.mjs` tries changing the radio station, meeting a late passenger and calling another car while that passenger stays in the first. Run one outing at a time, or combine `--map --bail --crash --roll --close` in that order. Pass `--out <directory>` for the pictures from all pages and `--built` to reuse the same game build.
+
+| Flag | What to look for |
+| --- | --- |
+| `--doors`, `--close` | Tap and hold at each door, or close the driver's page and take over. |
+| `--drive`, `--solo` | Compare seat positions and frame intervals on the same hill with and without a passenger. The pair also tries leaving a moving car. Use `--bail` for the moving exit alone. |
+| `--crash`, `--roll` | Drive at a wall or a ramp under one side of the car. Check the speed and orientation before judging the result. |
+| `--phone`, `--map` | Call, enter and exit by touch, then try the maps and tree deliveries. Use `--map` for Go to them alone. |
+| `--trees` | Call twelve cars near trees and compare the street and fire counts. |
+| `--three` | A third friend tries each rear seat, gets out and fires at the car. |
+
 ### Pages and servers of different builds
 
 A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with what to do, and its own number (`proto`) beside it: an older page is told to reload, and a newer one that the server is about to update.

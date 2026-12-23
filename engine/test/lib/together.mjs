@@ -101,7 +101,9 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
     page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) console.log(`    ${name}: ${m.text().slice(0, 300)}`) })
     // (The browser's own question before a server list the address names is asked for: this visitor says yes.)
     page.on('dialog', (d) => void d.accept())
-    await page.goto(`${site.url}/sf/index.html?lobbies=1&master=${encodeURIComponent(MASTER)}&lobby=${code}&name=${encodeURIComponent(name)}&first=0&fire=0&sound=0${query}`)
+    const options = new URLSearchParams(asked)
+    for (const key of ['sound', 'fire']) if (!options.has(key)) options.set(key, '0')
+    await page.goto(`${site.url}/sf/index.html?lobbies=1&master=${encodeURIComponent(MASTER)}&lobby=${code}&name=${encodeURIComponent(name)}&first=0&${options}`)
     await page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { timeout: 120_000, polling: 250 }).catch(async (e) => { await page.screenshot({ path: join(out, `${name}-not-in.png`) }).catch(() => {}); throw e })
     await page.waitForFunction(() => globalThis.engine.arrival?.state && globalThis.engine.arrival.state !== 'waiting' && globalThis.engine.seen?.near > 0 && !document.querySelector('#loading')?.checkVisibility(), null, { timeout: 180_000, polling: 250 })
     const p = {
@@ -118,10 +120,10 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
       /** Looks at someone, by where this page shows them. */
       lookAt: (who, pitch = -0.1) => page.evaluate(([who, pitch]) => { const e = globalThis.engine, o = e.folkHere().find((f) => f.name === who); if (!o) return false; Object.assign(e.pose, { yaw: Math.atan2(o.at[0] - e.pose.x * 10, -(o.at[2] - e.pose.z * 10)), pitch }); return true }, [who, pitch]),
       /** Set down on their feet at a place (cells). */
-      put: async (x, z, yaw = 0) => {
+      put: async (x, z, yaw = 0, limit = 120_000) => {
         await page.evaluate(([x, z, yaw]) => { const e = globalThis.engine; e.me.walk(false); Object.assign(e.pose, { x: x / 10, y: e.ground(x / 10, z / 10) + 3, z: z / 10, yaw, pitch: -0.15 }) }, [x, z, yaw])
         await page.waitForTimeout(1200)
-        await still(page, { limit: 120_000 }).catch(() => console.log(`    ${name}: the ground was still coming after 2 minutes`))
+        await still(page, { limit }).catch(() => console.log(`    ${name}: the ground was still coming after ${limit / 1000} s`))
         await page.evaluate(() => globalThis.engine.me.walk(true))
         await page.waitForFunction(() => globalThis.engine.me.feet, null, { timeout: 15_000 })
       },
