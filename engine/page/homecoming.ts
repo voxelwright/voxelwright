@@ -39,15 +39,15 @@ export interface Start {
   name: string
   /** The car waiting there, and where (cells, facing 0 north). `y` is not read: the road's top is found there. */
   car: NonNullable<Goal['car']>
-  /** The hour and rain it opens in, unless the address says its own (`hour`, `rain`). */
-  sky: { hour: number; rain: number }
+  /** The hour, rain, haze and clouds it opens in, by their names in the address, where any of them wins over it. */
+  sky: { hour: number; rain: number; haze: number; clouds: number }
 }
 /** By Powell on Clay St, looking down the hill past Stockton and Grant to the Pyramid. */
 export const STARTS: Readonly<Record<string, Start>> = {
   clay: {
-    x: 51996, z: 66896.4, yaw: 1.36, name: 'Chinatown',
-    car: { kind: { from: 'summon', model: 'toro_furia_60', color: 'Red' }, left: { x: 520_050, y: 0, z: 668_925, yaw: 1.407 } },
-    sky: { hour: 18.4, rain: 0.7 },
+    x: 51997.1, z: 66890.9, yaw: 1.36, name: 'Chinatown',
+    car: { kind: { from: 'summon', model: 'toro_furia_60', color: 'Red' }, left: { x: 520_024, y: 0, z: 668_919, yaw: 1.407 } },
+    sky: { hour: 18.4, rain: 0.7, haze: 0.12, clouds: 0.5 },
   },
 }
 /** Ways in that say themselves where the visit begins: a start asked for beside one of them is not used. */

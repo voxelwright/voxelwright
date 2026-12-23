@@ -48,7 +48,7 @@ console.log('a start asked for by name (#2504)')
     const dx = s.car.left.x / 10 - s.x, dz = s.car.left.z / 10 - s.z, far = Math.hypot(dx, dz)
     const ahead = (dx * Math.sin(s.yaw) - dz * Math.cos(s.yaw)) / far
     check(far >= 3 && far <= 12 && ahead > 0.5, `${name}: the car is a few steps off (${far.toFixed(1)} m) and in the view they arrive to`)
-    check(s.sky.hour >= 0 && s.sky.hour < 24 && s.sky.rain >= 0 && s.sky.rain <= 1, `${name}: opens at a real hour and rain (${s.sky.hour}, ${s.sky.rain})`)
+    check(s.sky.hour >= 0 && s.sky.hour < 24 && [s.sky.rain, s.sky.haze, s.sky.clouds].every((v) => v >= 0 && v <= 1), `${name}: opens in a real sky (${JSON.stringify(s.sky)})`)
   }
 }
 

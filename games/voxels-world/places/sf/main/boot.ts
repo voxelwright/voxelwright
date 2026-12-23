@@ -1182,13 +1182,10 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   const opening = startJoin({ hud: deps.over, input: deps.controls }) ? openGpuAndCore() : null
   opening?.catch(() => {})
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
-  // `?start=` (#2504) opens in the hour and rain its place was chosen in; an hour or rain in the address wins, and a
-  // world joined has its host's sky.
+  // `?start=` (#2504) opens in the sky its place was chosen in; what the address says of the sky wins, and a world
+  // joined has its host's.
   const start = lobby.joined ? null : startAsked(deps.query)
-  if (start) {
-    if (!deps.query.has('hour')) deps.query.set('hour', String(start.sky.hour))
-    if (!deps.query.has('rain')) deps.query.set('rain', String(start.sky.rain))
-  }
+  if (start) for (const [name, value] of Object.entries(start.sky)) if (!deps.query.has(name)) deps.query.set(name, String(value))
   loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')
   const { gpu, innerInit } = await (opening ?? openGpuAndCore())
   let bootLost = false
