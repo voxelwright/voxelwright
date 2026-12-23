@@ -62,6 +62,7 @@ import { cappedVerticalFovDeg, loadSavedFov } from '../../../../../engine/page/f
 import { compileSlotsFor, initPipelineRegistry, isWebKit, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
 import { checkpoint } from '../../../../../engine/page/driver.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
+import { startAsked } from '../../../../../engine/page/homecoming.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import { readPlaceArrivalExt, readPlaceRoutesExt } from '../../../../../engine/runtime/place-loader.ts'
 import { setSunSide } from '../../../../../engine/page/sun.ts'
@@ -1181,6 +1182,13 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   const opening = startJoin({ hud: deps.over, input: deps.controls }) ? openGpuAndCore() : null
   opening?.catch(() => {})
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
+  // `?start=` (#2504) opens in the hour and rain its place was chosen in; an hour or rain in the address wins, and a
+  // world joined has its host's sky.
+  const start = lobby.joined ? null : startAsked(deps.query)
+  if (start) {
+    if (!deps.query.has('hour')) deps.query.set('hour', String(start.sky.hour))
+    if (!deps.query.has('rain')) deps.query.set('rain', String(start.sky.rain))
+  }
   loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')
   const { gpu, innerInit } = await (opening ?? openGpuAndCore())
   let bootLost = false

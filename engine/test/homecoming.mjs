@@ -5,7 +5,7 @@
 // The page check (test/sf-arrival.mjs) runs it in San Francisco.
 //
 //   node test/homecoming.mjs
-import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, SWOOP_CLEAR, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, swoopBend } from '../page/homecoming.ts'
+import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, STARTS, SWOOP_CLEAR, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, startAsked, swoopBend } from '../page/homecoming.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -32,6 +32,24 @@ console.log('goal')
   check(goal({ ...place, x: NaN }, null, 'sf').from === 'first', 'a place that is not a number is not used')
   const street = goal(place, { ...summonCar, car: { from: 'street', model: 'suv', paint: 2, name: 'red Richter K3', coat: 3000 } }, 'sf')
   check(street.car?.kind.from === 'street' && street.car.kind.coat === 3000, 'a street car (the K3) comes along in its paint')
+}
+
+console.log('a start asked for by name (#2504)')
+{
+  const ask = (q) => startAsked(new URLSearchParams(q)), clay = STARTS.clay
+  check(ask('start=clay') === clay && ask('start=clay&hour=13&rain=0') === clay, 'the address names it, with an hour and rain of its own or without')
+  check(['', 'start=', 'start=nowhere', 'start=toString', 'start=__proto__'].every((q) => ask(q) === null), 'no name, or one that is not a start, is none')
+  check(['intro=1', 'delivery=1', 'arrival=0', 'first=0', 'first=1', 'll=37.8,-122.4', 'at=1,2,3', 'scenario=rush-hour-rain-night'].every((q) => ask(`start=clay&${q}`) === null), 'another way in beside it (the intro, a delivery, a place, a scenario) goes first')
+  const g = goal(place, summonCar, 'sf', () => true, clay)
+  check(g.from === 'start' && g.x === clay.x && g.z === clay.z && g.yaw === clay.yaw && g.car === clay.car, 'it comes before a saved place and car, with its own car')
+  check(goal(place, summonCar, 'sf', (x) => x !== clay.x * 10, clay).from === 'saved', 'a release without that street: the saved place as before')
+  check(goal(null, null, 'sf').from === 'first' && goal(null, null, 'sf', () => true, null).x === FIRST_PLACE.x, 'a first visit that asks for none still lands at North Beach')
+  for (const [name, s] of Object.entries(STARTS)) {
+    const dx = s.car.left.x / 10 - s.x, dz = s.car.left.z / 10 - s.z, far = Math.hypot(dx, dz)
+    const ahead = (dx * Math.sin(s.yaw) - dz * Math.cos(s.yaw)) / far
+    check(far >= 3 && far <= 12 && ahead > 0.5, `${name}: the car is a few steps off (${far.toFixed(1)} m) and in the view they arrive to`)
+    check(s.sky.hour >= 0 && s.sky.hour < 24 && s.sky.rain >= 0 && s.sky.rain <= 1, `${name}: opens at a real hour and rain (${s.sky.hour}, ${s.sky.rain})`)
+  }
 }
 
 console.log('drops')
@@ -122,6 +140,14 @@ console.log('wiring')
   check(log.slice(-2).join() === 'claim,unclaim', 'an arrival cancelled before landing gives the seat back')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
+  log.length = 0
+  const begun = homecoming({ ...needs, start: STARTS.clay })
+  check(begun.arrival.goal.exact === true && begun.arrival.goal.yaw === STARTS.clay.yaw && begun.arrival.goal.pin === 'Chinatown' && begun.arrival.goal.sub === 'San Francisco', 'a start is stood on exactly, facing its own way, under its own name')
+  check(begun.arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 }) === null && !log.includes('claim'), 'on their feet there: no bench is looked for')
+  check(begun.arrived.car === 'asked' && !begun.arrival.playable(), 'the loader waits for its car')
+  begun.arrival.ready({ at: [STARTS.clay.x * 10, 570, STARTS.clay.z * 10], yaw: STARTS.clay.yaw })
+  await new Promise((r) => setTimeout(r, 0))
+  check(begun.arrived.car === 'parked' && log[0].startsWith('restore summon') && begun.arrival.playable(), 'its car is made and parked before they are down')
   const noRestore = homecoming({ ...needs, restore: undefined })
   check(noRestore.arrived.car === 'none' && noRestore.arrival.playable(), 'a saved car without a restore hook never leaves arrival.playable() permanently false (#1071)')
 }
