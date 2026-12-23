@@ -66,6 +66,16 @@ export function createWorldMap(s: MapShared) {
   }
 
   const renderFastTravelButton = () => {
+    // Another player (#2447): set down beside them where they are now, not where the route was last worked out to.
+    const friend = s.destMeta?.friend, why = friend ? s.opts.goTo?.why(friend) ?? null : null
+    s.wmVisitBtn.disabled = why !== null
+    if (friend) {
+      s.wmVisitBtn.innerHTML = `<span class="wm-visit-ico" aria-hidden="true">${uiIconSvg('bolt', 14)}</span><span>GO TO THEM</span>`
+      s.wmVisitBtn.title = why ?? 'Be set down beside them (Space)'
+      s.wmVisitBtn.setAttribute('aria-label', 'Go to them')
+      s.wmVisitBtn.hidden = !s.opts.goTo
+      return
+    }
     s.wmVisitBtn.innerHTML = `<span class="wm-visit-ico" aria-hidden="true">${uiIconSvg('bolt', 14)}</span><span>FAST TRAVEL</span>`
     s.wmVisitBtn.title = 'Fast travel to destination (Space)'
     s.wmVisitBtn.setAttribute('aria-label', 'Fast Travel')
@@ -152,6 +162,7 @@ export function createWorldMap(s: MapShared) {
       s.wmVisitBtn.textContent = 'Play here'
       s.wmVisitBtn.title = 'Play here (Enter)'
       s.wmVisitBtn.setAttribute('aria-label', `Play here, ${s.entryTarget.name}`)
+      s.wmVisitBtn.disabled = false
       s.wmVisitBtn.hidden = false
       s.wmRouteCard.hidden = false
       s.wmQjPill.hidden = true
@@ -168,11 +179,13 @@ export function createWorldMap(s: MapShared) {
     }
     const rem = s.progress ? s.progress.remainingM : s.route.totalM
     const statusText = formatRouteStatus(rem)
-    const det = resolveDestinationDetails({
+    const face = s.friends?.face(s.destMeta?.friend)
+    const det = face ? { subtitle: face.sub, icon: 'tree' as const, accent: face.colour, tags: [] } : resolveDestinationDetails({
       name: s.destination.name,
       ...(s.destMeta ?? {}),
     })
-    const key = `${s.destination.name}|${statusText}|${det.subtitle}|${det.icon}|${det.accent}|${det.tags.map((t) => t.label).join(',')}|${s.opts.onVisit ? 1 : 0}|${s.sheetState}`
+    const why = face && s.destMeta?.friend ? s.opts.goTo?.why(s.destMeta.friend) ?? '' : ''
+    const key = `${why}|${s.destination.name}|${statusText}|${det.subtitle}|${det.icon}|${det.accent}|${det.tags.map((t) => t.label).join(',')}|${s.opts.onVisit ? 1 : 0}|${s.sheetState}`
     if (key !== lastCardKey) {
       lastCardKey = key
       s.wmRouteName.textContent = s.destination.name
@@ -180,7 +193,7 @@ export function createWorldMap(s: MapShared) {
       s.wmRouteSub.textContent = det.subtitle
       s.wmRouteSub.hidden = !det.subtitle
       s.wmRouteBadge.style.setProperty('--badge-col', det.accent)
-      s.wmRouteBadge.innerHTML = iconSvg(det.icon, 20)
+      s.wmRouteBadge.innerHTML = face ? face.icon : iconSvg(det.icon, 20)
       s.wmServiceTags.replaceChildren()
       for (const tag of det.tags) {
         const chip = document.createElement('span')
@@ -509,6 +522,7 @@ export function createWorldMap(s: MapShared) {
       confirmEntryStart()
       return
     }
+    if (s.destMeta?.friend) { s.friends?.go(s.destMeta.friend); return }
     if (!s.destination || !s.opts.onVisit) return
     const { x, z, name } = s.destination
     const snap: MapCameraSnapshot = { cx: s.wmCam.cx, cz: s.wmCam.cz, yaw: s.wmCam.yaw, tilt: s.wmCam.tilt, span: s.wmCam.span, extrude: s.wmCam.extrude }
@@ -672,6 +686,7 @@ export function createWorldMap(s: MapShared) {
       if (s.categoryPillsDirty || s.readShiftActive() !== s.lastRenderedShift) s.rebuildCategoryPills()
       rebuildQuickJumpSheet()
       syncRouteCard()
+      s.friends?.sync()
       if (isWorstData() && !s.searchOpen && !s.searchCommitted) {
         s.wmHoverPill.textContent = WORST_DATA.street
         s.wmHoverPill.hidden = false
@@ -690,6 +705,7 @@ export function createWorldMap(s: MapShared) {
       s.wmRoot.focus({ preventScroll: true })
     } else {
       s.wmHeld.clear()
+      s.friends?.pick(null)
       s.wmSearchInput.blur()
       s.wmHoverPill.hidden = true
       s.wmRoot.classList.remove('open', 'kbd-open')
@@ -777,6 +793,9 @@ export function createWorldMap(s: MapShared) {
     if (s.searchOpen && !s.searchCommitted && s.wmSearchInput.value.trim() === '') {
       s.closeSearch(false)
     }
+    // Another player or the player's own car is over everything else on the map, so a tap there is theirs (#2447).
+    if (s.friends?.tap(px, py)) return
+    s.friends?.pick(null)
     // Check if user clicked an active search result pin or cluster badge first!
     if (s.renderedClusters.length > 0) {
       let bestCl: PinClusterItem | null = null, bestD = 24
@@ -953,7 +972,13 @@ export function createWorldMap(s: MapShared) {
         if (d < bestCl) { bestCl = d; hitCl = cl }
       }
       s.hoveredCluster = hitCl
-      if (hitCl) {
+      const mark = s.friends?.under(px, py)
+      if (mark) {
+        s.hoveredPlace = null
+        s.hoveredSearchPoiId = null
+        s.wmStage.style.cursor = 'pointer'
+        s.hoveredText = mark.by === null ? 'Your car · Click to route' : `${mark.name} · Click to route or go to them`
+      } else if (hitCl) {
         s.hoveredPlace = null
         s.hoveredSearchPoiId = hitCl.kind === 'single' ? hitCl.lead.poi.id : null
         s.wmStage.style.cursor = 'pointer'

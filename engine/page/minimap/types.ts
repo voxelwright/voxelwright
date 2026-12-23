@@ -6,6 +6,8 @@ import type { SheetSnap } from "../world-map-ui.ts"
 import type { PlacesPayload } from "../places-data.ts"
 import type { Input } from "../input.ts"
 import type { Hud } from "../hud.ts"
+import type { MapCar, MapPerson } from "./people.ts"
+export type { MapCar, MapPerson } from "./people.ts"
 
 export interface MapDiveState {
   cam: MapCamera
@@ -86,6 +88,15 @@ export interface MapSystemOptions {
    * with a glyph, kept at the corner map's edge when off it, named on the full map.
    */
   markers?: () => readonly MapMarker[]
+  /**
+   * The other players as they are drawn now (#2447), marked on both maps in their own colour. Read each frame: nobody else
+   * here is an empty list, and then nothing about the maps changes.
+   */
+  people?: () => readonly MapPerson[]
+  /** The player's own car where it stands, once they have got out of it; null while they drive it, or have none. */
+  myCar?: () => MapCar | null
+  /** Setting the player down beside another: why it cannot be done now, in words for the player, or null; and doing it, from the map's camera. */
+  goTo?: { why(by: string): string | null; go(by: string, cam: MapCameraSnapshot): void }
   /** Optional DoorSmash delivery shift predicate; when active, prepends the dynamic DoorSmash filter chip (#1340). */
   shiftActive?: () => boolean
 }
@@ -105,6 +116,8 @@ export type DestMeta = {
   /** A drop-off with its own physical trigger keeps guiding past the curb. */
   manualArrival?: boolean
   isDoorSmash?: boolean
+  /** Another player (`MapPerson.by`): the route goes on to wherever they go (friends.ts). */
+  friend?: string
 }
 
 export interface MapSystem {
@@ -151,6 +164,12 @@ export interface MapSystem {
   setMode(mode: '2d' | '3d'): void
   setDestination(x: number, z: number, name?: string, meta?: DestMeta): GpsRoute | null
   clearDestination(): void
+  /** Another player chosen on the full map, as a tap on their mark does; null lets go of them. */
+  pickFriend(by: string | null): void
+  /** Starts the route that follows them (`Route to them`); false if they are not here. */
+  routeToFriend(by: string): boolean
+  /** Where the last drawn corner map has each mark, CSS px from its own top left, and the full map's marks and names: for checks. */
+  readonly marks: { readonly corner: readonly CornerMark[]; readonly full: readonly FullMark[] }
   /** Sets an ordered multi-stop GPS route (Apple Maps / Google Maps style) with numbered pins & reorder UI. */
   setWaypoints(stops: readonly MapWaypoint[], opts?: { onReorder?: (stops: MapWaypoint[]) => void }): MultiStopRoute | null
   /** Reorders an active multi-stop GPS queue and recomputes the route immediately. */
@@ -182,5 +201,10 @@ export interface StreetLabel {
   tier: number
 }
 
+
+/** A mark as it was last drawn on the corner map: a player by their id, or the player's own car (`by` null). */
+export interface CornerMark { by: string | null; x: number; y: number; rim: boolean; out: number; turn: number }
+/** A mark on the full map with its name's place there. */
+export interface FullMark { by: string | null; name: string; x: number; y: number; box: readonly [number, number, number, number] }
 
 export const TOAST_MS = 2600

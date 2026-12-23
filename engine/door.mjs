@@ -35,6 +35,7 @@ import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
 import { SEATS } from './rules/car-seats.mjs'
 import { shotsCost } from './rules/shots.mjs'
+import { colourOf } from './rules/player-colour.mjs'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -655,8 +656,8 @@ export function door(o) {
     if (!Number.isInteger(m.n)) return
     if (m.admin !== undefined) return tell(c, { n: m.n, ...(await becomeAdmin(c, m.admin)) })
     if (m.may === 'make') { const why = mayMake(c); return tell(c, { n: m.n, ...(why ? { why } : { ok: true }) }) }
-    // Who is here, for anyone let in: names as the server made them, and which is the asker. No ids, no addresses (an admin's `who` has the ids).
-    if (m.people === true) return tell(c, { n: m.n, ok: true, people: welcomed().map((w) => ({ name: w.name, ...(w === c ? { me: true } : {}) })) })
+    // Who is here, for anyone let in: names as the server made them, and which is the asker. No ids, no addresses (an admin's `who` has the ids); the colour is the one they have on the map.
+    if (m.people === true) return tell(c, { n: m.n, ok: true, people: welcomed().map((w) => ({ name: w.name, colour: colourOf(w.you), ...(w === c ? { me: true } : {}) })) })
     if (m.lobby && typeof m.lobby === 'object') return tell(c, { n: m.n, ...(await op(c, m.lobby)) })
   }
   async function greet(c, h) {

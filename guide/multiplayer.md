@@ -409,7 +409,7 @@ Where a visitor stands on arrival is dealt by `spot`, the lowest number nobody h
 | `rename` | Sets the name and about |
 | `sky` | Sets the hour (`hour`, 0 to 24), the minutes a day takes (`day`, 0 to stand still, else 5 or more) and the weather (`weather`: `auto`, `clear`, `overcast`, `fog`, `rain`) for everyone, any of them. Answers with the sky as it is. |
 
-Anyone let in may ask who is here (`{n, people: true}`): names only, no ids. What an admin changes is kept in `<world>.door.json` (mode 600) with the bans and the HMAC secret. A flag given at start wins over what is kept. A file that is there but can't be read stops the server, so its bans are never written over.
+Anyone let in may ask who is here (`{n, people: true}`): names and colours only, no ids. What an admin changes is kept in `<world>.door.json` (mode 600) with the bans and the HMAC secret. A flag given at start wins over what is kept. A file that is there but can't be read stops the server, so its bans are never written over.
 
 Bans are easy to get around. A new key (cleared storage, a private window) is someone new. Another network gets around an address ban, and an address ban also shuts out everyone behind that address. Banned addresses are kept as HMACs under the secret in the same file, which keeps them from being read at a glance, not from being found.
 
@@ -433,6 +433,21 @@ cd engine && npm run lobby
 ```
 
 It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/stream-opening.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/server-screens.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 71 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+
+### Friends on the map
+
+In a shared city the minimap marks every other player with an arrow in their own colour, turned the way they face, or a car while they are in one. Someone further off than the map shows sits on its rim as a drop that points the way to them. The full map names them, in the city and in a row above the categories, with your own car in the row too.
+
+Choosing someone, by mouse, touch, keys or a controller, offers two things:
+
+- **Route to them** draws the GPS line to where they are. It is worked out again when they have moved more than 25 m, at most every 2 seconds, and ends within 8 m of them.
+- **Go to them** sets you down on your feet 2.5 to 12 m from them, on pavement where there is some, with the arrival's own swoop. The button says why when it can't: you are in a car, falling, knocked down, chased by the police, or with them already.
+
+Fast Travel in a shared city works the same way and lands you on your feet.
+
+A player's colour is one of eight, worked out from the id the server gives them ([player-colour.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/player-colour.mjs)). It is the same on the maps, in the name over their head and in the list of who is here, so two players can share one. Names are cut to length and drawn as text. Alone, no list is read and only your own car is marked.
+
+`node games/voxels-world/test/map-people.mjs` checks the sums without a browser: where a mark goes on the rim, which way it turns, how names are kept apart, and where someone may be set down. `node engine/test/together-map.mjs` plays it with two players, one of them on a phone's page (`--hour 22` for night).
 
 ### Several players on one machine
 

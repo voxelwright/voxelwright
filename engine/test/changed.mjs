@@ -136,6 +136,7 @@ export const RULES = [
   [/^engine\/(serve\/sky\.mjs|page\/(world-sky|shared-sky)\.ts|test\/(world-sky|together-sky)\.mjs)$/, 'the one sky of a shared city (#2447)', ['types', 'world-sky', 'together-sky']],
   [/^(engine\/rules\/car-seats\.mjs|kits\/vehicles\/living\/seats\.ts|engine\/test\/(car|together)-seats\.mjs)$/, 'who sits where in a car, and riding together (#2447)', ['types', 'car-seats', 'enter-vehicle', 'server-security', 'host-timing', 'together-seats']],
   [/^engine\/(rules\/valet\.mjs|serve\/valet\.mjs|page\/(summon|living\/(parked|rims))\.ts|test\/(shared|together)-valet\.mjs)$/, 'the valet, alone and in a shared world (#2447)', ['types', 'shared-valet', 'together-valet', 'valet-drive']],
+  [/^(engine\/(page\/minimap\/(people|friends)\.ts|rules\/player-colour\.mjs|test\/together-map\.mjs)|games\/voxels-world\/(places\/sf\/main\/map-people\.ts|test\/map-people\.mjs))$/, 'other players and the player\'s own car on the maps (#2447)', ['types', 'map-people', 'together-map']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
