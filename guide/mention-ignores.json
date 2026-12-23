@@ -18,6 +18,9 @@
   ".agents/skills/game-hud/SKILL.md": {
     "boxes/": "Private HUD measurement captures."
   },
+  ".agents/skills/game-sound/SKILL.md": {
+    "page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
+  },
   ".agents/skills/rust-wasm-core/SKILL.md": {
     "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs.",
     "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
