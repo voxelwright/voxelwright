@@ -163,6 +163,7 @@ ok('a slid, floating, sunk, snapped or hurried take is refused')
     'a loop that goes nowhere': (t) => { Object.assign(t.takes[0], { loop: true, wrap: [0, null, 0] }) },
     'a million million frames a second': (t) => { t.fps = 1e12 },
     'no frames a second': (t) => { t.fps = 0 },
+    'no takes': (t) => { t.takes = [] },
     'no joints': (t) => { t.joints = [] },
   }
   for (const [what, spoil] of Object.entries(bad)) { const t = table(); spoil(t); assert.throws(() => parseMotionSet(made(t)), /^Error: motion set/, what) }

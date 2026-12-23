@@ -17,6 +17,8 @@ function run({ seconds = 4, fps = 60, keys, can = null, ...o }) {
   return { heard: c.heard, rows, did, busy, end: rows.at(-1), high: Math.max(...rows.map((r) => r.at[1])) }
 }
 /** The furthest the body's place goes in one frame, and whether it ever stands inside a block. */
+/** Whether their chest was ever in one of the blocks (its middle: from 1.1 to 1.5 m over their feet). */
+const within = (rows, blocks) => rows.find((r) => blocks.some(([x0, y0, z0, x1, y1, z1]) => r.at[0] > x0 && r.at[0] < x1 && r.at[2] > z0 + 0.6 && r.at[2] < z1 - 0.6 && r.at[1] + 15 > y0 + 0.6 && r.at[1] + 11 < y1 - 0.6))
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
 
@@ -109,6 +111,24 @@ for (const own of [false, true]) {
     assert.ok(!fence.rows.some((s) => s.at[2] >= 130 && s.at[1] < 39), 'is not vaulted into the wall')
     assert.ok(smooth(fence.rows) < 2.4 * 60 / fps, 'and nobody is thrown back from it')
   }
+  // Two fences, the second somewhat higher: over both or stopped, not into the second. With the moves as recorded too.
+  for (const takes of [RULED, true]) for (const fps of own ? [60] : [30, 144]) for (const behind of [7, 10, 14, 18, 45]) {
+    const blocks = [[-100, 0, 120, 100, 13, 123], [-100, 0, 120 + behind, 100, 14, 122 + behind]], r = go({ takes, fps, seconds: 3, blocks, keys: space(100, 115) })
+    assert.ok(!within(r.rows, blocks), `two fences ${behind} cells apart at ${fps} Hz: ${r.did} went through one at ${within(r.rows, blocks)?.at.map((v) => v.toFixed(1))}`)
+    if (behind > 40) assert.ok(/^vault/.test(r.did[0]), `one with room to come down before the next is vaulted (${r.did})`)
+  }
+  {
+    // Shelves over one another with no room between them: they hang there or get past, and do not let go and catch it again without end.
+    let worst = 0, all = 0
+    for (const takes of own ? [RULED] : [RULED, true]) for (const fps of own ? [60] : [20, 144]) for (const [low, high] of [[82, 86], [82, 78], [84, 84], [86, 80], [86, 86]]) for (const gap of [6, 10, 14]) {
+      const blocks = [[-100, 0, 90, 100, 90, 200], [-60, 23, low, 60, 25, 90], [-60, 25 + gap, high, 60, 27 + gap, high === 86 && low === 82 ? 88 : 90]], what = `shelves out to ${low} and ${high}, ${gap} apart, at ${fps} Hz`
+      const r = go({ takes, fps, seconds: 8, blocks, keys: (s) => (s.at[1] > 88 ? [] : ['KeyW', 'Space']) }), lost = r.rows.filter((s, i) => i && !s.take && r.rows[i - 1].take).length
+      worst = Math.max(worst, lost); all++
+      assert.ok(!within(r.rows, blocks), `${what}: inside one at ${within(r.rows, blocks)?.at.map((v) => v.toFixed(1))}`)
+      assert.ok(lost <= 4, `${what}: they let go ${lost} times`)
+    }
+    console.log(`  ${all} walls with two shelves: never in one, and let go of ${worst} times at the most`)
+  }
   {
     // Where a rule makes everything fall faster a leap does too, and still comes down where it said.
     const heavy = go({ can: { fall: 3 }, floor: 100, blocks: [[-60, -30, 125, 60, 0, 300]], keys: space(60, 104) }), usual = go({ floor: 100, blocks: [[-60, -30, 125, 60, 0, 300]], keys: space(60, 104) })
@@ -163,6 +183,17 @@ for (const own of [false, true]) {
     say('a ledge taken away from under their hands', r)
     assert.ok(gone, 'they hung from it')
     assert.ok(!r.end.take && r.end.at[1] < 11.5, 'and fell when it went')
+  }
+  {
+    // The same with a wall behind it that stays: that is no ledge, and bare hands tire of it.
+    let gone = 0
+    const ledge = [-60, 28, 88, 60, 30, 90]
+    const r = go({ seconds: 18, blocks: [[-60, 0, 90, 60, 90, 200], ledge], keys: (s, c) => {
+      if (!gone && s.t > 3 && s.take === 'ledgeHang') { gone = s.t; c.put([ledge], 0) }
+      return s.take === 'ledgeHang' || gone ? [] : ['KeyW', 'Space']
+    } })
+    say('a ledge taken away from before a wall', r)
+    assert.ok(gone && !r.end.take && Math.abs(r.end.at[1]) < 1.5, 'they hold on to the wall for as long as hands do, and are down')
   }
   {
     // Off a roof 5 m up in a slide: it falls, and lands once.

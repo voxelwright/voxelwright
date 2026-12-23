@@ -46,7 +46,7 @@ export interface MotionSet {
 const whole = (v: unknown, least: number, most: number): boolean => Number.isInteger(v) && (v as number) >= least && (v as number) <= most
 /** A table that asks for frames the file has not got, or for no end of them, is refused before anything is made of it. */
 function check({ fps, frames, joints, takes }: Pick<MotionSet, 'fps' | 'frames' | 'joints' | 'takes'>): void {
-  if (!Number.isFinite(fps) || fps < 1 || fps > 240 || !whole(frames, 1, 1 << 24) || !Array.isArray(joints) || !whole(joints.length, 1, 256) || !Array.isArray(takes)) throw new Error('motion set: its table is not one')
+  if (!Number.isFinite(fps) || fps < 1 || fps > 240 || !whole(frames, 1, 1 << 24) || !Array.isArray(joints) || !whole(joints.length, 1, 256) || !Array.isArray(takes) || !takes.length) throw new Error('motion set: its table is not one')
   let all = 0
   for (const t of takes) {
     if (!t || typeof t.name !== 'string' || !Array.isArray(t.tags)) throw new Error('motion set: a take with no name or tags')
