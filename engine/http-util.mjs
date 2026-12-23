@@ -29,6 +29,7 @@ export const MIME_TYPES = {
   '.bin': 'application/octet-stream',
   '.hms': 'application/octet-stream',
   '.chr': 'application/octet-stream',
+  '.mot': 'application/octet-stream',
   '.vlod': 'application/octet-stream',
   '.pack': 'application/octet-stream',
   '.glb': 'model/gltf-binary',

@@ -32,7 +32,7 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
         send(res, 200, JSON.stringify({ version: 1, characters }), MIME_TYPES['.json'])
         return true
       }
-      if (!/^[a-z0-9._-]{1,96}\.(chr|glb)$/i.test(rel)) { send(res, 403, 'invalid character file'); return true }
+      if (!/^[a-z0-9._-]{1,96}\.(chr|glb|mot)$/i.test(rel)) { send(res, 403, 'invalid character file'); return true }
       // A local avatar can predate new motion clips. The renderer can still
       // borrow those clips from the shipped rig without replacing the avatar.
       const dirs = url.searchParams.get('shipped') === '1' ? [SHIPPED_CHARACTERS_DIR] : [LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR]

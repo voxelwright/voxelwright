@@ -1,0 +1,1188 @@
+{
+ "version": 1,
+ "note": "Speeds and metres in constraints are the generator's own body's, which has longer legs. rate, rest, from, to and loop: see build-motion.mjs.",
+ "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+ "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+ "kind": "generated",
+ "steps": 100,
+ "guidance": [2, 2],
+ "changes": ["fitted on the Style C rig, legs 0.865 as long", "played faster as the speed grows, for the shorter legs, and faster still while starting, stopping or turning", "loops closed over ten frames", "soles set on the ground and held while they carry"],
+ "takes": [
+  {
+   "name": "idle",
+   "tags": ["idle", "steady"],
+   "raw": "b-idle_05",
+   "rawSha256": "37873420f36e480ad05706c690a20a6c56bfeb6a6e4d069999253633260b3228",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 52,
+   "to": 152,
+   "loop": true,
+   "prompt": "A person stands still in a relaxed upright posture with loose arms at their sides, breathing calmly.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [0, 0, 0, 0, 0],
+     "end": [0, 0],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 7,
+   "sample": 5,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "idle-b",
+   "tags": ["idle", "steady"],
+   "raw": "b-idle_10",
+   "rawSha256": "e943d08fc61d2433c44771bdeae163d25d2311d3572bd4e8a946f537dd10bc73",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 25,
+   "to": 153,
+   "loop": true,
+   "prompt": "A person stands still in a relaxed upright posture with loose arms at their sides, breathing calmly.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [0, 0, 0, 0, 0],
+     "end": [0, 0],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 7,
+   "sample": 10,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "idle-breath",
+   "tags": ["idle", "steady", "tired"],
+   "raw": "b-breath2_02",
+   "rawSha256": "3e6e4b847bca4b2638e4aed1248320245932ee939e00306f34e90668a25bab73",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 45,
+   "to": 147,
+   "loop": true,
+   "prompt": "A person stands bent forward with hands on their knees, breathing heavily after running, then straightens up.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [0, 0, 0, 0, 0],
+     "end": [0, 0],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 7,
+   "sample": 2,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "walk",
+   "mirror": "walk-mirror",
+   "tags": ["walk", "steady"],
+   "raw": "s-walk-16_08",
+   "rawSha256": "7d77011d3160ee753d97f76972f380859e1481924bfaa71d9172cd1b4dd87927",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 24,
+   "to": 162,
+   "loop": true,
+   "prompt": "A person walks forward at a relaxed steady pace with an upright posture and loosely swinging arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [1.62, 1.62, 1.62, 1.62, 1.62],
+     "end": [0, 9.67],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 17,
+   "sample": 8,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "walk-b",
+   "mirror": "walk-b-mirror",
+   "tags": ["walk", "steady"],
+   "raw": "s-walk-16_07",
+   "rawSha256": "3b7449a304594a5fdb47eced7ebfb64fe55a6e2cfe4db38cb5367670323ef420",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 40,
+   "to": 147,
+   "loop": true,
+   "prompt": "A person walks forward at a relaxed steady pace with an upright posture and loosely swinging arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [1.62, 1.62, 1.62, 1.62, 1.62],
+     "end": [0, 9.67],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 17,
+   "sample": 7,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "jog",
+   "mirror": "jog-mirror",
+   "tags": ["jog", "steady"],
+   "raw": "s-run-41_05",
+   "rawSha256": "1f2a3288fc3fc00d9903e9f4798c6809d5aa57904f437f77fc2bcc38f15d2865",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 38,
+   "to": 90,
+   "loop": true,
+   "prompt": "A person runs forward fast with an upright posture, long strides and a full arm swing.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [4.1, 4.1, 4.1, 4.1, 4.1],
+     "end": [0, 24.46],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 17,
+   "sample": 5,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "jog-b",
+   "mirror": "jog-b-mirror",
+   "tags": ["jog", "steady"],
+   "raw": "s-run-41_00",
+   "rawSha256": "e66b1258c2355a0c50ca29f29a0c60167b7c06a720650efc0fcd04a63f83a730",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 19,
+   "to": 68,
+   "loop": true,
+   "prompt": "A person runs forward fast with an upright posture, long strides and a full arm swing.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [4.1, 4.1, 4.1, 4.1, 4.1],
+     "end": [0, 24.46],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 17,
+   "sample": 0,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "jog-c",
+   "mirror": "jog-c-mirror",
+   "tags": ["jog", "steady"],
+   "raw": "s-run-41_13",
+   "rawSha256": "c822037a070c08e082c81acc686fa7d5a90aa3af224ec5a29e0ef4497ae450db",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 24,
+   "to": 68,
+   "loop": true,
+   "prompt": "A person runs forward fast with an upright posture, long strides and a full arm swing.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 180,
+     "speed": [4.1, 4.1, 4.1, 4.1, 4.1],
+     "end": [0, 24.46],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 17,
+   "sample": 13,
+   "seconds": 6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "jog-tired",
+   "mirror": "jog-tired-mirror",
+   "tags": ["jog", "steady", "tired"],
+   "raw": "b-tired_04",
+   "rawSha256": "a3313d4e01e3ef5a4049f706b867f175d4b37595149b220668d7755457f13e0a",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 20,
+   "to": 91,
+   "loop": true,
+   "prompt": "A tired person jogs forward slowly and heavily, out of breath, with drooping shoulders and low arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 126,
+     "speed": [3, 3, 3, 3, 3],
+     "end": [0, 12.5],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 7,
+   "sample": 4,
+   "seconds": 4.2,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "run",
+   "mirror": "run-mirror",
+   "tags": ["run", "steady"],
+   "raw": "q-sprint-50_00",
+   "rawSha256": "de727e57880d10ae0f1aad6cf69bc1590ded823f325686bf5068f8f03c307012",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 11,
+   "to": 41,
+   "loop": true,
+   "prompt": "A person sprints forward as fast as they can with high knees, long strides and powerful pumping arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 78,
+     "speed": [5, 5, 5, 5, 5],
+     "end": [0, 12.83],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 0,
+   "seconds": 2.6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "run-b",
+   "mirror": "run-b-mirror",
+   "tags": ["run", "steady"],
+   "raw": "q-run-50_14",
+   "rawSha256": "0883b64d885108aa3b8d891d9c11c828abc11bdf2b69ac0990956ec0aa048d04",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 14,
+   "to": 45,
+   "loop": true,
+   "prompt": "A person runs forward fast with an upright posture, long strides and a full arm swing.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 78,
+     "speed": [5, 5, 5, 5, 5],
+     "end": [0, 12.83],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 14,
+   "seconds": 2.6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "run-c",
+   "mirror": "run-c-mirror",
+   "tags": ["run", "steady"],
+   "raw": "q-sprint-50_01",
+   "rawSha256": "875bdafd005da54a0dfaa23bf49c9b980399802a128a9399ef8fadb6b7778e85",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 15,
+   "to": 48,
+   "loop": true,
+   "prompt": "A person sprints forward as fast as they can with high knees, long strides and powerful pumping arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 78,
+     "speed": [5, 5, 5, 5, 5],
+     "end": [0, 12.83],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 1,
+   "seconds": 2.6,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "sprint",
+   "mirror": "sprint-mirror",
+   "tags": ["sprint", "steady"],
+   "raw": "q-sprint-60_15",
+   "rawSha256": "dd716238fe4b7fe78eda798ca6f7fffa109b2275390e0ba929da1f998bf7029a",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 10,
+   "to": 38,
+   "loop": true,
+   "prompt": "A person sprints forward as fast as they can with high knees, long strides and powerful pumping arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 65,
+     "speed": [6, 6, 6, 6, 6],
+     "end": [0, 12.8],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 15,
+   "seconds": 2.17,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "sprint-b",
+   "mirror": "sprint-b-mirror",
+   "tags": ["sprint", "steady"],
+   "raw": "q-run-60_10",
+   "rawSha256": "f0dec2b8d8c450da0b5317bab9c38993f41df5944771612150cadb4c4e15d4ef",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 10,
+   "to": 38,
+   "loop": true,
+   "prompt": "A person runs forward fast with an upright posture, long strides and a full arm swing.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 65,
+     "speed": [6, 6, 6, 6, 6],
+     "end": [0, 12.8],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 10,
+   "seconds": 2.17,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "sprint-c",
+   "mirror": "sprint-c-mirror",
+   "tags": ["sprint", "steady"],
+   "raw": "q-sprint-60_01",
+   "rawSha256": "fe904e860501d90765684e5a65120c6a3c93852756ab041890435e40a1bca602",
+   "rate": [
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 14,
+   "to": 38,
+   "loop": true,
+   "prompt": "A person sprints forward as fast as they can with high knees, long strides and powerful pumping arms.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 65,
+     "speed": [6, 6, 6, 6, 6],
+     "end": [0, 12.8],
+     "turnDegrees": 0
+    }
+   ],
+   "seed": 5,
+   "sample": 1,
+   "seconds": 2.17,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-walk",
+   "mirror": "start-walk-mirror",
+   "tags": ["start", "walk"],
+   "raw": "start-walk_06",
+   "rawSha256": "f0196ee4ac901a5ccedfe1aa0f66323d0f886b438ba9361592d55bb08b758beb",
+   "rate": [
+    [0.12, 1.08],
+    [0.213, 1.404],
+    [1.092, 1.404],
+    [1.235, 1.242],
+    [1.291, 1.188],
+    [1.42, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 72,
+   "prompt": "A person standing relaxed starts walking forward.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 75,
+     "speed": [0, 1.32, 1.6, 1.61, 1.61],
+     "end": [0, 3.2],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 74,
+     "pose": "s-walk-16_08 frame 82"
+    }
+   ],
+   "seed": 17,
+   "sample": 6,
+   "seconds": 2.5,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-walk-b",
+   "mirror": "start-walk-b-mirror",
+   "tags": ["start", "walk"],
+   "raw": "start-walk_04",
+   "rawSha256": "b7bfe4d259fdfe954cf97b0e474ca629ad32a1db75eeeaea1fb70f9a17694a61",
+   "rate": [
+    [0.12, 1.08],
+    [0.213, 1.404],
+    [1.092, 1.404],
+    [1.235, 1.242],
+    [1.291, 1.188],
+    [1.42, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 73,
+   "prompt": "A person standing relaxed starts walking forward.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 75,
+     "speed": [0, 1.32, 1.6, 1.61, 1.61],
+     "end": [0, 3.2],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 74,
+     "pose": "s-walk-16_08 frame 67"
+    }
+   ],
+   "seed": 17,
+   "sample": 4,
+   "seconds": 2.5,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-jog",
+   "mirror": "start-jog-mirror",
+   "tags": ["start", "jog"],
+   "raw": "start-jog_07",
+   "rawSha256": "9c476b0064a83b4d1994407ed3dd88de6c225db13c46e7e431093a779836e2d7",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 76,
+   "prompt": "A person standing relaxed starts jogging forward.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [0, 3.12, 3.92, 3.96, 3.96],
+     "end": [0, 8.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "s-run-41_05 frame 45"
+    }
+   ],
+   "seed": 17,
+   "sample": 7,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-jog-b",
+   "mirror": "start-jog-b-mirror",
+   "tags": ["start", "jog"],
+   "raw": "start-jog_13",
+   "rawSha256": "0a1f7ed6b532f293466f0e889053be07f8f84506774f649207c96664ebdff5f1",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 76,
+   "prompt": "A person standing relaxed starts jogging forward.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [0, 3.12, 3.92, 3.96, 3.96],
+     "end": [0, 8.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "s-run-41_05 frame 45"
+    }
+   ],
+   "seed": 17,
+   "sample": 13,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-jog-c",
+   "mirror": "start-jog-c-mirror",
+   "tags": ["start", "jog"],
+   "raw": "start-jog_03",
+   "rawSha256": "6ca36e08ac9d7a0ad8129384e48ee2eea6c226faa474ade7007d8ea20298604a",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 76,
+   "prompt": "A person standing relaxed starts jogging forward.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [0, 3.12, 3.92, 3.96, 3.96],
+     "end": [0, 8.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "s-run-41_05 frame 59"
+    }
+   ],
+   "seed": 17,
+   "sample": 3,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-sprint",
+   "mirror": "start-sprint-mirror",
+   "tags": ["start", "sprint"],
+   "raw": "start-sprint_06",
+   "rawSha256": "56ce8093c8c9c011bc74bcd22c140779077d32a5e922d67b4e9d5e57e1cf5432",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.688],
+    [4.8, 1.688],
+    [5.333, 1.519],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 63,
+   "prompt": "A person standing relaxed explodes into a sprint forward, driving off one leg.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 90,
+     "speed": [0, 4.55, 5.74, 5.94, 5.99],
+     "end": [0, 13.95],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 89,
+     "pose": "q-sprint-60_15 frame 35"
+    }
+   ],
+   "seed": 17,
+   "sample": 6,
+   "seconds": 3,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-sprint-b",
+   "mirror": "start-sprint-b-mirror",
+   "tags": ["start", "sprint"],
+   "raw": "start-sprint_13",
+   "rawSha256": "fa56925eba509b91a2bb68da1ec4e9f8369f5a155bc0c7cec8306c6aa50faacb",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.688],
+    [4.8, 1.688],
+    [5.333, 1.519],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 63,
+   "prompt": "A person standing relaxed explodes into a sprint forward, driving off one leg.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 90,
+     "speed": [0, 4.55, 5.74, 5.94, 5.99],
+     "end": [0, 13.95],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 89,
+     "pose": "q-sprint-60_15 frame 20"
+    }
+   ],
+   "seed": 17,
+   "sample": 13,
+   "seconds": 3,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "start-sprint-c",
+   "mirror": "start-sprint-c-mirror",
+   "tags": ["start", "sprint"],
+   "raw": "start-sprint_01",
+   "rawSha256": "bc79cc7042e570ecdad77112cb7a12847cc8535cbe04119483d90a3aa237f929",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.553],
+    [5.217, 1.553],
+    [5.581, 1.451],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "rest": 12,
+   "from": 4,
+   "to": 64,
+   "prompt": "A person standing relaxed explodes into a sprint forward, driving off one leg.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 90,
+     "speed": [0, 4.55, 5.74, 5.94, 5.99],
+     "end": [0, 13.95],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "b-idle_05 frame 60"
+    },
+    {
+     "type": "fullbody",
+     "frame": 89,
+     "pose": "q-sprint-60_15 frame 25"
+    }
+   ],
+   "seed": 17,
+   "sample": 1,
+   "seconds": 3,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-walk",
+   "mirror": "stop-walk-mirror",
+   "tags": ["stop", "walk"],
+   "raw": "stop-walk_01",
+   "rawSha256": "a5827af1a08a16acffe358299068490d2b7d6941bd72dec810fb1124cb0adf50",
+   "rate": [
+    [0.12, 1.08],
+    [0.213, 1.404],
+    [1.092, 1.404],
+    [1.235, 1.242],
+    [1.291, 1.188],
+    [1.42, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 4,
+   "to": 62,
+   "prompt": "A person walking forward comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [1.61, 1.61, 0.61, 0, 0],
+     "end": [0, 2.08],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-walk-16_08 frame 67"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 1,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-walk-b",
+   "mirror": "stop-walk-b-mirror",
+   "tags": ["stop", "walk"],
+   "raw": "stop-walk_05",
+   "rawSha256": "7bc5e2e3b754d7d654dc3bfca544297dd934d879f28f2be346dd5c1578f01897",
+   "rate": [
+    [0.12, 1.08],
+    [0.213, 1.404],
+    [1.092, 1.404],
+    [1.235, 1.242],
+    [1.291, 1.188],
+    [1.42, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 4,
+   "to": 62,
+   "prompt": "A person walking forward comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [1.61, 1.61, 0.61, 0, 0],
+     "end": [0, 2.08],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-walk-16_08 frame 67"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 5,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-walk-c",
+   "mirror": "stop-walk-c-mirror",
+   "tags": ["stop", "walk"],
+   "raw": "stop-walk_03",
+   "rawSha256": "c4459c0a7f1d6a18dd9c15c3d722f86f3f58b00551d73ba3f2f4f9bfcbc51550",
+   "rate": [
+    [0.12, 1.08],
+    [0.213, 1.404],
+    [1.092, 1.404],
+    [1.235, 1.242],
+    [1.291, 1.188],
+    [1.42, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 4,
+   "to": 62,
+   "prompt": "A person walking forward comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 82,
+     "speed": [1.61, 1.61, 0.61, 0, 0],
+     "end": [0, 2.08],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-walk-16_08 frame 82"
+    },
+    {
+     "type": "fullbody",
+     "frame": 81,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 3,
+   "seconds": 2.73,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-jog",
+   "mirror": "stop-jog-mirror",
+   "tags": ["stop", "jog"],
+   "raw": "stop-jog_12",
+   "rawSha256": "3c934da516943ae81f7cba864bfa3787fe8b87d03bce70ede4551c86a43af10a",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 4,
+   "to": 65,
+   "prompt": "A person jogging forward slows down, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 88,
+     "speed": [3.96, 3.96, 1.7, 0, 0],
+     "end": [0, 5.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-run-41_05 frame 45"
+    },
+    {
+     "type": "fullbody",
+     "frame": 87,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 12,
+   "seconds": 2.93,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-jog-b",
+   "mirror": "stop-jog-b-mirror",
+   "tags": ["stop", "jog"],
+   "raw": "stop-jog_05",
+   "rawSha256": "89600d9290f5eacb0238f218667aa985dcb528b1559a11dba1af716ece2609b1",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 4,
+   "to": 65,
+   "prompt": "A person jogging forward slows down, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 88,
+     "speed": [3.96, 3.96, 1.7, 0, 0],
+     "end": [0, 5.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-run-41_05 frame 50"
+    },
+    {
+     "type": "fullbody",
+     "frame": 87,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 5,
+   "seconds": 2.93,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-jog-c",
+   "mirror": "stop-jog-c-mirror",
+   "tags": ["stop", "jog"],
+   "raw": "stop-jog_14",
+   "rawSha256": "65c0f91e5fe917bc6718b25fcf6a010fd33328967cabc326937fc4c79e4425b8",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.62],
+    [2.3, 1.62],
+    [2.76, 1.35],
+    [3.136, 1.188],
+    [3.45, 1.08],
+    [4.1, 1.08],
+    [6, 1.35]
+   ],
+   "from": 6,
+   "to": 65,
+   "prompt": "A person jogging forward slows down, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 88,
+     "speed": [3.96, 3.96, 1.7, 0, 0],
+     "end": [0, 5.56],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "s-run-41_05 frame 54"
+    },
+    {
+     "type": "fullbody",
+     "frame": 87,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 14,
+   "seconds": 2.93,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-sprint",
+   "mirror": "stop-sprint-mirror",
+   "tags": ["stop", "sprint"],
+   "raw": "stop-sprint_05",
+   "rawSha256": "9d9c43e92bd2be7ef83cb5313f68e9f537536441ef7517af12f02dbd73920025",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.688],
+    [4.8, 1.688],
+    [5.333, 1.519],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "from": 6,
+   "to": 62,
+   "prompt": "A person sprinting forward brakes hard with a few short steps, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 100,
+     "speed": [6, 6, 3.52, 0, 0],
+     "end": [0, 10.14],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "q-sprint-60_15 frame 25"
+    },
+    {
+     "type": "fullbody",
+     "frame": 99,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 5,
+   "seconds": 3.33,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-sprint-b",
+   "mirror": "stop-sprint-b-mirror",
+   "tags": ["stop", "sprint"],
+   "raw": "stop-sprint_03",
+   "rawSha256": "eb6d82b401f43ed8d976594116f317a9933b1e929be84d6302107f7cd738c0d4",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.688],
+    [4.8, 1.688],
+    [5.333, 1.519],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "from": 6,
+   "to": 62,
+   "prompt": "A person sprinting forward brakes hard with a few short steps, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 100,
+     "speed": [6, 6, 3.52, 0, 0],
+     "end": [0, 10.14],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "q-sprint-60_15 frame 35"
+    },
+    {
+     "type": "fullbody",
+     "frame": 99,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 3,
+   "seconds": 3.33,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  },
+  {
+   "name": "stop-sprint-c",
+   "mirror": "stop-sprint-c-mirror",
+   "tags": ["stop", "sprint"],
+   "raw": "stop-sprint_15",
+   "rawSha256": "4dac1920144abecb86ebb6694ab08ea9bbb81df83897e51fa091a00a14e88c8f",
+   "rate": [
+    [0.12, 1.08],
+    [0.45, 1.688],
+    [4.8, 1.688],
+    [5.333, 1.519],
+    [5.455, 1.485],
+    [6, 1.35]
+   ],
+   "from": 6,
+   "to": 62,
+   "prompt": "A person sprinting forward brakes hard with a few short steps, comes to a stop and stands relaxed.",
+   "constraints": [
+    {
+     "type": "root2d",
+     "frames": 100,
+     "speed": [6, 6, 3.52, 0, 0],
+     "end": [0, 10.14],
+     "turnDegrees": 0
+    },
+    {
+     "type": "fullbody",
+     "frame": 0,
+     "pose": "q-sprint-60_15 frame 35"
+    },
+    {
+     "type": "fullbody",
+     "frame": 99,
+     "pose": "b-idle_05 frame 60"
+    }
+   ],
+   "seed": 17,
+   "sample": 15,
+   "seconds": 3.33,
+   "date": "2026-12-23",
+   "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs."
+  }
+ ]
+}
