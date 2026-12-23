@@ -18,7 +18,7 @@ const fires = async (p, ms) => { const { width, height } = p.page.viewportSize()
 /** Looks at a place (cells), a few times over: the eye rides behind the shoulder and moves as the head turns. */
 const aims = async (p, to, times = 8) => { for (let i = 0; i < times; i++) { await p.eval((e, to) => { const v = e.view().eye, d = to.map((c, i) => c + 0.5 - v[i]); Object.assign(e.pose, { yaw: Math.atan2(d[0], -d[2]), pitch: Math.atan2(d[1], Math.hypot(d[0], d[2])) }) }, to); await t.wait(60) } }
 /** How one's page has the other: where, whether passive, how much of a ghost, whether they lie on the ground. */
-const sees = (p, who) => p.eval((e, who) => { const o = e.folkHere().find((f) => f.name === who); return o && { at: [...o.at], passive: o.passive, ghost: o.ghost, down: o.doing.down, riding: o.riding ?? null, wears: o.wears } }, who)
+const sees = (p, who) => p.eval((e, who) => { const o = e.folkHere().find((f) => f.name === who); return o && { at: [...o.at], passive: o.passive, ends: o.ends, ghost: o.ghost, down: o.doing.down, riding: o.riding ?? null, wears: o.wears } }, who)
 const OUT = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : tmpdir()
 const chest = async () => { const o = await sees(ada, 'Bram'); return [o.at[0], o.at[1] + 9, o.at[2]] }
 const isDown = () => bram.eval((e) => !!e.me.isDown)
@@ -55,6 +55,27 @@ const strip = async (name, pngs, px = 240, high = 300) => {
   await page.screenshot({ path }); await context.close()
   console.log(`  picture ${path}`)
 }
+
+/**
+ * How much of a body is drawn, from three pictures of one place: with it as a ghost, with it whole, and with nobody there.
+ * A solid figure is 1 and one that is not there 0. Of the pixels (within `px` by `high` round the middle, `x` right of it) that the whole one changes.
+ */
+const shows = async (pngs, { px = 240, high = 300, x = 0 } = {}) => ada.page.evaluate(async ([pngs, px, high, x]) => {
+  const [ghost, whole, none] = await Promise.all(pngs.map(async (png) => {
+    const p = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(p.width, p.height), g = c.getContext('2d', { willReadFrequently: true })
+    g.drawImage(p, 0, 0)
+    return g.getImageData((p.width - px) / 2 + x, (p.height - high) / 2, px, high).data
+  }))
+  let some = 0, all = 0, n = 0
+  for (let i = 0; i < whole.length; i += 4) {
+    const d = [0, 1, 2].map((k) => whole[i + k] - none[i + k]), long = d[0] ** 2 + d[1] ** 2 + d[2] ** 2
+    if (long < 3 * 24 ** 2) continue
+    n++; all += long; some += [0, 1, 2].reduce((s, k) => s + d[k] * (ghost[i + k] - none[i + k]), 0)
+  }
+  return { of: n, share: n ? some / all : null }
+}, [pngs.map((b) => b.toString('base64')), px, high, x])
+/** Whether it is a ghost that is drawn: neither whole (nor nearly) nor missing. */
+const seenThrough = ({ of, share }, least = 400) => of >= least && share > 0.25 && share < 0.88
 
 /** How much a pixel changes from one picture to the next, on the average and out of 255, in upright bands of the middle (from, to: pixels right of it). */
 const flicker = async (pngs, bands) => ada.page.evaluate(async ([pngs, bands]) => {
@@ -125,8 +146,10 @@ try {
   // Nobody makes another passive: written into the ask, Bram's id is Ada's own by the door.
   if (!night) {
     await ada.page.evaluate((by) => globalThis.engine.lobby.fetch('/world/passive', { method: 'POST', body: JSON.stringify({ by, on: false }) }).then((r) => r.status), bram.by)
-    await t.wait(1500)
-    t.check((await sees(ada, 'Bram')).passive, 'Ada cannot take it off him by writing his name in')
+    // (Leaving it, he would be passive for ten seconds more: that he has not so much as begun to is what counts.)
+    let kept = true
+    for (const end = Date.now() + 2000; Date.now() < end; await t.wait(60)) { const him = await sees(ada, 'Bram'); kept &&= him.passive && !him.ends }
+    t.check(kept, 'Ada cannot take it off him by writing his name in')
   }
 
   // ── What Ada sees ──
@@ -165,6 +188,21 @@ try {
     const round = []
     for (let i = 0; i < 4; i++) { await pair(24, 0, east + Math.PI + i * Math.PI / 2); await t.wait(1200); await aims(ada, await mids()); await t.wait(500); round.push(await ada.picture()) }
     await strip(`${at}round`, round, 420, 500)
+    // One place, and in it the ghost, then the same body whole, then nobody.
+    {
+      const [x, z] = beside(24, 0), y = await floor(x, z), look = [x, y + 9, z], stood = []
+      extras.clear(); await t.wait(6000)
+      for (const by of ['Cleo', 'Dee', null]) {
+        if (by) { stands(by, [x, y, z], east + Math.PI); if (by === 'Cleo') { await until(async () => !!(await sees(ada, by))?.wears, 8000); await goes(by, true); await until(async () => await amount(by) === 1, 8000) } else await until(async () => !!(await sees(ada, by))?.wears, 8000) }
+        await aims(ada, look); await t.wait(1200); stood.push(await ada.picture())
+        extras.clear(); await until(async () => !by || !(await sees(ada, by)), 9000)
+      }
+      await strip(`${at}through`, stood, 240, 300)
+      const is = await shows(stood, { px: 60, high: 200 })
+      t.check(seenThrough(is), `a ghost is seen through, and is there: ${is.share?.toFixed(2)} of the whole body over ${is.of} pixels`)
+      await pair(24, 0, east + Math.PI); await until(async () => (await sees(ada, 'Cleo'))?.wears && (await sees(ada, 'Dee'))?.wears, 8000); await goes('Cleo', true); await until(async () => await amount('Cleo') === 1, 8000)
+      await aims(ada, await mids()); await t.wait(500)
+    }
     const steady = []
     for (let i = 0; i < 8; i++) steady.push(await ada.picture())
     const [ghost, whole] = await flicker(steady, [[-150, 0], [0, 150]])
@@ -254,7 +292,19 @@ try {
       if (await until(() => bram.eval((e) => !!e.alive.riding), 12_000)) {
         const [x, , z] = (await its(ada)).at
         await ada.put(x - 60, z - 45, east); await aims(ada, (await its(ada)).at); await t.wait(1500)
-        await strip('car-whole', [await ada.picture()], 400, 240)
+        // One place, and in it his car whole, then as the ghost he is again, then nothing. And her rounds, which do mark it when he is not one.
+        const spot = (await its(ada)).at, whole = await ada.picture(), turns = async () => { await bram.press('KeyK'); await until(() => row.isVisible(), 5000); await row.click(); await bram.press('Escape') }
+        await turns()
+        t.check(await until(async () => (await its(ada))?.ghost === 1, 8000), 'passive again at its wheel, he takes the car with him')
+        await aims(ada, spot); await t.wait(800); const thin = await ada.picture()
+        await bram.hold('KeyW', 3000); await aims(ada, spot); await t.wait(1500); const none = await ada.picture()
+        await strip('car-through', [thin, whole, none], 400, 240)
+        const is = await shows([thin, whole, none], { px: 240, high: 60 })
+        t.check(seenThrough(is), `his car is seen through, and is there: ${is.share?.toFixed(2)} of the whole one over ${is.of} pixels`)
+        await turns(); await until(async () => !(await sees(ada, 'Bram')).passive, 14_000)
+        { const [x, , z] = (await its(ada)).at; await ada.put(x - 60, z - 45, east) }
+        await take(ada, 3); await aims(ada, (await its(ada)).at); await fires(ada, 1500)
+        t.check(await until(async () => hurts((await its(ada))?.damage) > 0, 4000), 'and her rounds mark it, once he is not passive')
         await bram.press('KeyF'); await until(() => bram.eval((e) => !e.alive.riding), 12_000)
       }
       const down = await rocket(420)
