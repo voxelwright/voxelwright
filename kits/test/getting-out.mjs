@@ -349,7 +349,9 @@ for (const view of ['behind', 'head']) for (const fps of [30, 60]) {
   for (let i = 0; i < fps; i++) { me.frame(1 / fps); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now; if (me.back > 0) seen++ }
   const walk = asks.find((a) => a.walk)?.walk, face = walk?.heading ?? 0
   const goes = walk && [Math.cos(face) * walk.go - Math.sin(face) * walk.side, Math.sin(face) * walk.go + Math.cos(face) * walk.side]
-  check(goes && Math.hypot(goes[0] - aside[0], goes[1] - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
+  // (It is wound up to: from standing it is slow in its first step, and the way is right from there on.)
+  const pace = goes ? Math.hypot(...goes) : 0
+  check(pace > 0.02 && Math.hypot(goes[0] / pace - aside[0], goes[1] / pace - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
   check(Math.max(...steps) < 3.2 * 0.35, `${view}, ${fps} fps: the eye comes in by ${Math.max(...steps).toFixed(2)} m a frame at the most`)
   if (view === 'head') check(seen > 0 && me.back === 0 && steps.at(-1) < 1e-6, `${view}, ${fps} fps: and it ends in the head`)
 }

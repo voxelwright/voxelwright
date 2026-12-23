@@ -6,6 +6,8 @@ import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../en
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
 import { enterRank, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { swingDoor, waysIn } from '../../../engine/page/car-doors.ts'
+import { bandOf, outOfBand } from '../../../engine/page/decks.ts'
+import { outlineOf } from './drawn-cars.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
@@ -55,6 +57,16 @@ import { type Mover, type TrafficShared } from './traffic-state.ts'
 const MET_FROM = 20
 
 const CONTACT_BAND = 1
+
+/** What somebody on foot steps up by themselves (cells): what of a car is no higher is stood on, and stops nobody. */
+const FOOT_STEP = 4
+/** Turns a rectangle in a model's own axes into one along its way and across it, to the right: by which way its front is. */
+function sidesOf(front: number, rect: [number, number, number, number]): void {
+  const [x0, x1, z0, z1] = rect
+  if (front === 1) { rect[0] = -x1; rect[1] = -x0; rect[2] = -z1; rect[3] = -z0 }
+  else if (front === 2) { rect[0] = -z1; rect[1] = -z0; rect[2] = x0; rect[3] = x1 }
+  else if (front !== 0) { rect[0] = z0; rect[1] = z1; rect[2] = -x1; rect[3] = -x0 }
+}
 
 export function createTrafficReactive(tc: TrafficShared) {
   const {
@@ -836,10 +848,10 @@ export function createTrafficReactive(tc: TrafficShared) {
   }
 
   // ── Square eviction hook (called from world-graph.ts) ──
+  const footBand: [number, number, number, number] = [0, 0, 0, 0], footOut: [number, number] = [0, 0]
   const pushOutFoot: Street['pushOutFoot'] = (x, y, z, radius = 3.0, out) => {
     if (!tc.hooks.isEnabled() || radius <= 0) return null
     let px = x, pz = z, hitSpeed = 0
-    const r2 = radius * radius
     const pushCar = (c: Car) => {
       if (isEvicted(c.lifecycle)) return
       const th = vehicleThingOf(c.lifecycle)
@@ -848,34 +860,23 @@ export function createTrafficReactive(tc: TrafficShared) {
         const w = tc.o.alive.where(th)
         if (w && w.at[1] - c.y <= SKY / 2) return
       }
-      if (y >= c.y + c.model.size[1] - 2.5 || y + 17 <= c.y + 1) return
       const maxHalf = Math.max(c.model.long, c.model.wide) * 0.5 + radius + 2
+      if (y >= c.y + c.model.size[1] + maxHalf || y + 17 + maxHalf <= c.y) return
       const dx = px - c.x, dz = pz - c.z
       if (Math.abs(dx) > maxHalf || Math.abs(dz) > maxHalf) return
       const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
       const rx = -hz, rz = hx
-      const hl = c.model.long * 0.5, hw = c.model.wide * 0.5
-      const lx = dx * hx + dz * hz, lz = dx * rx + dz * rz
-      const cx = lx < -hl ? -hl : lx > hl ? hl : lx
-      const cz = lz < -hw ? -hw : lz > hw ? hw : lz
-      const ex = lx - cx, ez = lz - cz
-      const d2 = ex * ex + ez * ez
-      if (d2 >= r2) return
-      let nlx = 0, nlz = 0, pen = 0
-      if (d2 > 1e-8) {
-        const d = Math.sqrt(d2)
-        pen = radius - d
-        nlx = ex / d; nlz = ez / d
-      } else {
-        const dFront = hl - lx, dBack = lx + hl, dRight = hw - lz, dLeft = lz + hw
-        if (dFront <= dBack && dFront <= dRight && dFront <= dLeft) { nlx = 1; pen = dFront + radius }
-        else if (dBack <= dRight && dBack <= dLeft) { nlx = -1; pen = dBack + radius }
-        else if (dRight <= dLeft) { nlz = 1; pen = dRight + radius }
-        else { nlz = -1; pen = dLeft + radius }
-      }
-      px += (nlx * hx + nlz * rx) * pen
-      pz += (nlx * hz + nlz * rz) * pen
-      hitSpeed = Math.max(hitSpeed, c.v * nlx)
+      // How high the feet are over the road the car stands on, there: up a street its nose is higher than its middle.
+      const along = dx * hx + dz * hz, over = y - c.y - along * Math.tan(c.pitch)
+      // What of it stands between what they step up and the top of their head.
+      const band = bandOf(outlineOf(c.model), over + FOOT_STEP, over + 17, footBand)
+      if (!band) return
+      sidesOf(c.model.front, band)
+      if (!outOfBand(band, along, dx * rx + dz * rz, radius, footOut)) return
+      const [outX, outZ] = footOut
+      px += outX * hx + outZ * rx
+      pz += outX * hz + outZ * rz
+      hitSpeed = Math.max(hitSpeed, c.v * outX / (Math.hypot(outX, outZ) || 1))
     }
     tc.ensureAllVehicleGrid()
     const nSlots = tc.allVehicleGrid.queryRadius(x, z, radius + 90, tc.vehSlotScratch)

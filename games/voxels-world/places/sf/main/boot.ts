@@ -248,7 +248,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   const optionalQueries = new Set([
     'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
-    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_axis_hit', 'world_ped_blocked',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_columns', 'world_axis_hit', 'world_ped_blocked',
   ])
   const core = Object.defineProperties(
     {},

@@ -28,6 +28,8 @@ import {
   type WeaponMount,
 } from './weapon-mesh.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import type { Carried } from './decks.ts'
+import type { Hold, TakeName } from './traverse.ts'
 import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
@@ -283,7 +285,11 @@ export interface Person {
   /** How fast it is going, cells a second: the feet stay where they are put at that pace. Left out, it is taken from `running`, which cannot tell a fast run from a faster one. */
   pace?: number
   /** Speeds in cells per simulation second. The local motor can run at a different rate from the animation clock. */
-  footMotion?: { readonly requested: number; readonly measured: number; readonly timeScale?: number }
+  footMotion?: {
+    readonly requested: number; readonly measured: number; readonly timeScale?: number
+    /** Which way and how fast it is asked to go, along the world's x and z, and how quickly its speed can change (cells a second squared). */
+    readonly goal?: readonly [number, number]; readonly quick?: number
+  }
   /** What it is doing with its limbs (moves.ts): the move, how many seconds into it, and where it is aimed (the world's cells), if it is aimed. Laid over the walk or the standing. */
   move?: Doing
   /** The move it was in before this one, still running: this one takes over from it without a jump. */
@@ -356,12 +362,16 @@ export interface Person {
   moveName?: string
   /** Live weapon equip/aim/fire/swap state (`combat-spells.ts`) for skinned combat animations and held-prop visibility. */
   weaponAnim?: PersonWeaponAnim
-  /** Active low-cover vault animation progress (`person.ts` `vault()`). */
+  /** What the player's own body is climbing or going over (traverse.ts, #2498): the clip, how far into it, and where each hand holds (world cells). `at` is then where its feet would be if it stood. */
+  climbing?: { readonly take: TakeName; readonly t: number; readonly left: Hold | null; readonly right: Hold | null }
+  /** Somebody else's vault, as a shared world tells it (`figure-told.ts`). */
   vaulting?: { readonly t: number; readonly duration: number }
   /** Getting up off the ground (`person.ts`). `on`: how they lay; then the take ends standing where the body is (`character-rise.ts`). */
   gettingUp?: { readonly t: number; readonly duration: number; readonly on?: 'prone' | 'supine'; readonly lie?: readonly [number, number, number, number] }
   /** Active physical car-entry clip playback (`car-entry.ts`, #1279). */
   carEntry?: PersonCarEntryAnim
+  /** How far what it stands on has carried it so far, a car's roof say (decks.ts, #2498): its own going is what is left. */
+  carried?: Readonly<Carried>
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */
@@ -1111,6 +1121,17 @@ const GIVE = 0.16
 const smooth = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
 /** What `smooth` was given, from what it gave (0 to 1). */
 const unsmooth = (v: number) => 0.5 - Math.sin(Math.asin(1 - 2 * Math.max(0, Math.min(1, v))) / 3)
+/** How fast legs bring a body behind the eye up to a run with `far` still to go to the speed asked for, and to a lesser one or a stand
+ * with `far` over (cells a second, a second): as a runner's own feet do in the recordings, the last of it slower than the first.
+ * Turned back on itself it plants a foot (`COMES_BACK`). The motion set's search foresees the body by the same. Aiming, or in the
+ * head, it has all of its grip (`FOOTING`, person.ts). */
+export const setsOff = (far: number): number => Math.min(125, 40 + far * 4)
+export const pullsUp = (far: number): number => 70 + far * 0.75
+export const COMES_BACK = 118
+/** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
+export const CORNERS = 215
+/** Above what speed it swings round like that, and up to how much of a turn (radians): more than that it plants a foot and comes back. */
+export const BENDS = { from: 20, most: 1.9 } as const
 /** How long a pair of steps is at a pace (cells a second): a walker's 14.4 cells, a runner's up to seven metres. Whoever moves a figure gives distance over this as `stride`. */
 export const strideAt = (pace: number) => STRIDE + Math.max(0, Math.min(56, (pace - 16) * 0.5))
 /** How much of a run a pace is, 0 a walk to 1 a run. */

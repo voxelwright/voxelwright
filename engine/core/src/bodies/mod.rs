@@ -538,7 +538,21 @@ pub struct Ground {
     pub(crate) charged: bool,
     /// The boxes of the edits made since the water last asked (water.rs): what flows goes by what stands.
     pub(crate) latest: std::collections::VecDeque<([i32; 3], [i32; 3])>,
+    /// Unedited Bay columns `world_columns` read lately. Empty until the first look.
+    columns: Vec<(Option<ColumnKey>, [u32; 4])>,
 }
+
+/// Which column of the unedited Bay it is, and of which loaded packs: 128 cells up from `low`.
+#[derive(Clone, Copy, PartialEq)]
+struct ColumnKey {
+    x: i32,
+    z: i32,
+    low: i32,
+    packs: u32,
+    origin: [i32; 3],
+}
+/// How many columns `Ground::columns` keeps: some four looks of 72 steps and three lanes. A power of two.
+const COLUMNS_KEPT: usize = 1024;
 
 /// The box an edit can change (high corner exclusive). A blast reaches as far as the weakest material gives: under three radii.
 /// Whatever numbers the edit holds, the box is worked out without running over: it stops at the ends of the numbers.
@@ -1684,6 +1698,8 @@ const RAGDOLL_RETIRE: f32 = 30.0;
 /// How far round a ragdoll's box (cells) a vehicle is one its bones may meet, and how fast (cells a second) a car under
 /// one at rest may move before it wakes (#704).
 const RAGDOLL_CAR_REACH: f32 = 4.0;
+/// How far under a figure's body what its feet may stand on is looked for (cells).
+const FIGURE_REACH: f32 = 7.0;
 const RAGDOLL_CAR_STIRS: f32 = 2.0;
 
 pub struct ActiveRagdoll {
@@ -1826,8 +1842,11 @@ pub struct Bodies {
     owed: f32,
     /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
     ragdoll_owed: f32,
-    /// The cars the page draws near a ragdoll, solid to its bones though nothing here steps them (drawn.rs, #1405).
+    /// The cars the page draws near a ragdoll, solid to its bones and under its feet though nothing here steps them (drawn.rs, #1405).
     drawn: drawn::DrawnCars,
+    /// Which of those are not in the solver as well (`step_drawn`), and what heavy things a figure is beside: kept to use again.
+    drawn_alone: Vec<usize>,
+    deck_things: Vec<usize>,
     /// Fixed 60 Hz accumulator for per-step queue budgets (`far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
     queue_owed: f32,
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
@@ -2266,6 +2285,8 @@ impl Bodies {
             owed: 0.0,
             ragdoll_owed: 0.0,
             drawn: drawn::DrawnCars::default(),
+            drawn_alone: Vec::new(),
+            deck_things: Vec::new(),
             queue_owed: 0.0,
             support_owed: 0.0,
             support_waited: 0,

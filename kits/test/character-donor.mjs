@@ -38,6 +38,7 @@ const ALIASES = {
   pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
   pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
   hit: 12, vaultLow: 20, getUpProne: 21, getUpSupine: 50, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
+  wallClimb: 53, mantleHigh: 54, ledgeClimb: 55, ledgeHop: 56, vaultStep: 57, ledgeHang: 58, wallUp: 59, vaultSpeed: 60, mantleRun: 61, vaultKong: 62, dropRoll: 63, landHeavy: 64, slide: 65, hoodSlide: 66, shimmyL: 67, shimmyR: 68, leap: 69,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -436,6 +437,13 @@ function getUpSupine(asset, clip) {
   return `from lying to standing in ${clip.duration.toFixed(2)} s, a hand within ${(hand * 100).toFixed(0)} cm of the floor as the hips leave it`
 }
 
+/** The ways over, onto and off things (#2498) carry their own travel: how far the hips get, on and up, m. Their contacts and speeds are held by `traversal-clips.mjs`. */
+const travels = (on, up) => (asset, clip) => {
+  const { Hips } = track(asset, clip), way = [Hips[0][2] - Hips.at(-1)[2], Hips.at(-1)[1] - Hips[0][1]]
+  for (const [k, [lo, hi]] of [on, up].entries()) assert.ok(way[k] >= lo && way[k] <= hi, `${clip.name}: the hips get ${way[k].toFixed(2)} m ${k ? 'up' : 'on'}, not ${lo} to ${hi}`)
+  return `the hips get ${way[0].toFixed(2)} m on and ${way[1].toFixed(2)} m up`
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
@@ -458,6 +466,23 @@ const GRAFTED = [
   { name: 'Get Up Supine', index: 50, seconds: [1.6, 1.8], does: getUpSupine, lying: true },
   { name: 'Jet Hover', index: 51, seconds: [1.6, 1.75], does: jetHover, airborne: true },
   { name: 'Jet Cruise', index: 52, seconds: [1.9, 2.1], does: jetCruise, airborne: true },
+  { name: 'Wall Climb', index: 53, seconds: [3.5, 3.7], does: travels([4.4, 5], [2.3, 2.6]), airborne: true },
+  { name: 'Mantle High', index: 54, seconds: [2.9, 3.1], does: travels([3.6, 4.6], [1.5, 1.8]), airborne: true },
+  { name: 'Ledge Climb Up', index: 55, seconds: [2.5, 2.7], does: travels([0.3, 1.2], [1.7, 2]), airborne: true },
+  { name: 'Ledge Hop Up', index: 56, seconds: [0.9, 1], does: travels([-0.05, 0.05], [0.88, 0.92]), airborne: true },
+  { name: 'Vault Step', index: 57, seconds: [1.9, 2.1], does: travels([4.8, 6], [-0.1, 0.1]), airborne: true },
+  { name: 'Ledge Hang', index: 58, seconds: [2.1, 2.3], does: travels([-0.01, 0.01], [-0.01, 0.01]), airborne: true },
+  { name: 'Wall Up', index: 59, seconds: [1.4, 1.6], does: travels([-0.05, 0.05], [0.8, 0.95]), airborne: true },
+  { name: 'Vault Speed', index: 60, seconds: [1.1, 1.4], does: travels([6, 7], [-0.1, 0.15]), airborne: true },
+  { name: 'Mantle Run', index: 61, seconds: [1.3, 1.5], does: travels([5.5, 7], [0.9, 1.2]), airborne: true },
+  { name: 'Vault Kong', index: 62, seconds: [1.2, 1.5], does: travels([7, 8.5], [-0.1, 0.15]), airborne: true },
+  { name: 'Drop Roll', index: 63, seconds: [2, 2.2], does: travels([7, 10], [-2.7, -2.3]), airborne: true },
+  { name: 'Land Heavy', index: 64, seconds: [1.8, 2], does: travels([-0.1, 0.3], [-2.3, -1.7]), airborne: true },
+  { name: 'Slide', index: 65, seconds: [1.8, 2.1], does: travels([8, 12], [-0.15, 0.15]), airborne: true },
+  { name: 'Hood Slide', index: 66, seconds: [1.4, 1.7], does: travels([5.5, 6.5], [-0.15, 0.15]), airborne: true },
+  { name: 'Ledge Shimmy Left', index: 67, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
+  { name: 'Ledge Shimmy Right', index: 68, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
+  { name: 'Running Leap', index: 69, seconds: [1.4, 1.6], does: travels([8, 11], [-0.15, 0.15]), airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */

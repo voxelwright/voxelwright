@@ -33,8 +33,8 @@ assert.ok(raw.length >= 20, `expected the shipped roster, found ${raw.length} pa
 // As the street has them: every pack lent the clips it lacks (character-borrow.ts).
 const packs = raw.map((a) => borrowClips(a, donors))
 const byName = new Map(packs.map((a) => [a.name, a]))
-const player = byName.get('style-c')
-assert.ok(player, 'style-c ships')
+const player = byName.get('player-one')
+assert.ok(player, 'player-one ships')
 
 const FPS = 60, DT = 1 / FPS
 const deg = (r) => (r * 180) / Math.PI
@@ -353,7 +353,9 @@ check(() => {
     const rest = span(), joints = bindJoints(asset)
     const hands = [rig.armL, rig.armR].map(([, elbow, hand]) => {
       const index = asset.nodes.findIndex(node => node.parent === hand && /handindex1$/i.test(node.name))
-      const knuckles = skinOf(asset, asset.jointNodes.indexOf(index))
+      // On a pack with whole hands the finger's skin hangs on the joint that follows the rig's (#2498).
+      const joint = asset.jointNodes.indexOf(index), shown = asset.followers?.find(f => f.source === joint)?.joint ?? joint
+      const knuckles = skinOf(asset, shown)
       assert.ok(knuckles.length, asset.name + ' has skinned knuckles')
       const angle = palette => {
         const wrist = local(inst, hand)
@@ -621,7 +623,7 @@ check(() => {
 })
 check(() => {
   // #1078: `Person` allows one explicit foot elevation with no sampler; the other foot keeps the body's height.
-  const asset = byName.get('style-c')
+  const asset = byName.get('player-one')
   for (const [given, other] of [['L', 'R'], ['R', 'L']]) {
     const inst = createAnimInstance(asset)
     stepCharacterAnim(inst, { at: [100.5, 0, 100.5], yaw: 0, seed: 1, [`footGround${given}`]: 1 }, [0, 0, 0], 0)
@@ -715,7 +717,7 @@ check(() => {
   }
 
   let worstWalk = 0
-  for (const name of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+  for (const name of ['player-one', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
     const a = byName.get(name)
     worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-low', 99.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
     worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-high', 100.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
@@ -770,7 +772,7 @@ const gaitSwitchCheck = (asset, label) => {
 }
 check(() => {
   let total = 0, worst = 0
-  for (const name of ['style-c', 'npc-s01-sfpd-patrol', 'resident-03-marina-runner', 'resident-10-chinatown-elder']) {
+  for (const name of ['player-one', 'npc-s01-sfpd-patrol', 'resident-03-marina-runner', 'resident-10-chinatown-elder']) {
     const a = byName.get(name)
     if (!a) continue
     const r = gaitSwitchCheck(a, name)
@@ -1037,7 +1039,7 @@ check(() => {
 // ── #1131: a push reels the body; hands below the chin, neck straight ──
 check(() => {
   let worstHand = -Infinity, worstNeck = 0, where = ''
-  for (const name of ['style-c', 'resident-04-fidi-executive', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+  for (const name of ['player-one', 'resident-04-fidi-executive', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
     const asset = byName.get(name)
     const rig = limbRigFor(asset)
     const chest = rig.spine[rig.spine.length - 1]
@@ -1475,7 +1477,7 @@ check(() => {
       asset = lent
     }
     for (let f = 0; f < 30; f++) frame('wave')
-    assert.equal(playing(asset, 'wave', 0), 'Wave (from style-c)', `${rig.name}: told to wave`)
+    assert.equal(playing(asset, 'wave', 0), 'Wave (from player-one)', `${rig.name}: told to wave`)
     assert.equal(bakes, 1, `${rig.name}: one clip asked for, one baked`)
     assert.equal(asset.clips.length, rig.clips.length + 1, `${rig.name}: nothing else came with it`)
     // Nowhere: one look, no bake, no error, and it stands as it stood.
@@ -1489,12 +1491,12 @@ check(() => {
     assert.equal(looks, 2, `${rig.name}: looked for again once the donors change`)
     // Played once, it is over.
     frame('shrug')
-    assert.equal(playing(asset, 'shrug', 0), 'Shrug (from style-c)')
+    assert.equal(playing(asset, 'shrug', 0), 'Shrug (from player-one)')
     assert.equal(playing(asset, 'shrug', 5), idle, `${rig.name}: a clip played once does not hold its last frame`)
     // A fixed slot lent afterwards keeps the names lent before it.
     const armed = borrowClips(asset, from)
     assert.ok(armed.clips.length > asset.clips.length)
-    assert.equal(playing(armed, 'wave', 0), 'Wave (from style-c)', `${rig.name}: still waves after more slots are lent`)
+    assert.equal(playing(armed, 'wave', 0), 'Wave (from player-one)', `${rig.name}: still waves after more slots are lent`)
   }
   const before = rigs.reduce((n, a) => n + bytes(a), 0)
   const one = bytes(named.reduce((a, c) => lendClip(a, from, c.name), rigs[0])) - bytes(rigs[0])
@@ -1528,7 +1530,7 @@ check(() => {
 check(() => {
   learnEmotes(donors[0].clips)
   const clipOf = (asset, moveName) => asset.clips[chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, moveName, move: { move: moveOf(moveName), t: 0 } }).base.clip].name
-  const style = byName.get('style-c')
+  const style = byName.get('player-one')
   assert.equal(clipOf(style, 'fire'), clipOf(style, 'point'), 'a move no clip is called stands as it stood')
   assert.doesNotMatch(clipOf(style, 'fire'), /Pistol/, '"fire" is a move of the cell figure, not part of a gun clip\'s name')
   assert.equal(clipOf(style, 'drive'), 'Driving')
@@ -1549,7 +1551,7 @@ check(() => {
 // #1968: a move played once shows the frame its own age says, not the frame of a clock the drawing started.
 check(() => {
   learnEmotes(donors[0].clips)
-  const name = 'vault low cover', move = moveOf(name), rig = byName.get('style-c')
+  const name = 'vault low cover', move = moveOf(name), rig = byName.get('player-one')
   const long = rig.clips.find((c) => c.name === 'Vault Low Cover').duration
   for (const walking of [0, 1]) {
     const inst = createAnimInstance(rig)
@@ -1623,7 +1625,7 @@ check(() => {
     models.set(slugs[0], model(donors[0]))
     borrow.donorsChanged(models.values())
     for (let f = 0; f < 3; f++) { askClip(one.asks, one.asset, 'wave'); step(one.id) }
-    assert.ok(one.asset.clips.some((c) => c.name === 'Wave (from style-c)'), 'asked again once it is here')
+    assert.ok(one.asset.clips.some((c) => c.name === 'Wave (from player-one)'), 'asked again once it is here')
   }
   { // A second donor that comes late has what the first did not.
     const { models, one, step } = page(slugs.slice(0, 1))

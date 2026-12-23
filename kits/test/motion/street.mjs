@@ -4,13 +4,18 @@ import { file, player } from './cast.mjs'
 import { lowest, shoeVertices } from './skin.mjs'
 import { rows } from '../../../engine/page/edits.ts'
 import { numbers } from '../../../engine/page/living.ts'
-import { BODY, ON_FOOT, person } from '../../../engine/page/person.ts'
+import { BODY, ON_FOOT, PACES, paceOf, person } from '../../../engine/page/person.ts'
 import { read } from '../../../engine/page/told.ts'
 import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../../characters/character-anim.ts'
 import { limbRigFor } from '../../characters/character-ik.ts'
 
 globalThis.matchMedia ??= () => ({ matches: false })
 const wasm = new WebAssembly.Module(file('page/core.wasm'))
+
+/** As fast as a stick takes a body without its sprint (cells a second). */
+export const JOGS = ON_FOOT.top * PACES.jog
+/** How far a stick is pushed for a pace of `strength` times 45 cells a second, or for a jog where that is faster. */
+const pushFor = (strength) => { let by = 0; while (by < 1 && ON_FOOT.top * paceOf(by) < Math.min(JOGS, strength * 45) - 1e-6) by += 0.001; return Math.min(1, by) }
 
 /** `slope`: how much the drawn road climbs a cell toward yaw 0, `relief`: how far its surface stands out of that plane, as
  * paint, ruts and patches do, `kerb`: the x from which the ground stands a cell higher, and `skip`: how high over it the
@@ -61,8 +66,9 @@ export function street(fps, { wall = false, carry = false, asset = player, own =
   }
   return (strength, yaw = 0, late = false, bodyRate = 1) => {
     me.clock = bodyRate
-    stick[0] = strength * Math.sin(yaw)
-    stick[1] = -strength * Math.cos(yaw)
+    const by = pushFor(strength)
+    stick[0] = by * Math.sin(yaw)
+    stick[1] = -by * Math.cos(yaw)
     me.frame(dt)
     const t = frame++ / fps
     const p = from[0](null, t)[0]

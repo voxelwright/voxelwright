@@ -184,6 +184,7 @@ impl Ground {
             asked: 0,
             charged: false,
             latest: std::collections::VecDeque::new(),
+            columns: Vec::new(),
         }
     }
 

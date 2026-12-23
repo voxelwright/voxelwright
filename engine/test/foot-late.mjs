@@ -19,7 +19,7 @@ const { read } = await import('../page/told.ts')
 const engine = new URL('..', import.meta.url).pathname
 const wasm = await WebAssembly.compile(readFileSync(join(engine, 'page/core.wasm')))
 const hud = { panel: stub, cue: () => ({ remove() {} }), card() {}, notice() {} }
-const DT = 1 / 55, RUN = 45
+const DT = 1 / 55, RUN = 70
 
 /**
  * Someone put down in the street at (x, z), facing `yaw`, who holds W and Shift throughout. The step asked at `holdAt`

@@ -27,6 +27,8 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
 - `kits/characters/character-borrow.ts` (`borrowClips`, `retargetClip`, `BORROWED_CLIPS`) samples donor clips at `30` fps and retargets each bone delta in model space (`world * bindWorld^-1`, hips path scaled by `standHipYCells` ratio) onto the 21 other packs at runtime.
 - Adding a clip once to `style-c.chr` and listing its `CanonicalClipKey` in `BORROWED_CLIPS` fills that slot for each eligible pack that does not already carry its own clip for that key, except where the rig cannot wear it (`canBorrow` in `character-borrow.ts`: a pack whose wrist joints are outside its hands is never lent `phoneRead`, #1293; every shipped pack passes since the bodega clerk was re-rigged, #1319). Packs that already embed a clip for an existing slot (for example `npc-s01-sfpd-patrol`'s `walk` alias in `engine/sf/characters/manifest.json`) keep their own clip unless those packs are also re-packed or that slot is removed from them. `stepBorrow` in `kits/characters/characters.ts` lends missing slots, including `carOpen`, `carPull` and `carEnter` (#1279), onto every loaded pack, player avatars included; only `style-c`, the primary donor, is skipped while it is the selected player.
 - **A clip with no slot is lent by name (#1968).** Pack it and any rig can play it: the first body given a `moveName` its own rig cannot answer asks for it (`clipAsks` in `character-borrow.ts`), `stepLoans` (same file, called each frame by `characters.ts`) bakes that one clip from a loaded donor within its one bake a frame, the player's rig first, and the name finds it from then on. `style-c` is asked first, and nothing is asked until it has loaded or failed. The name is the clip's whole name or a canonical key (any case), the same for playing and borrowing: part of a name matches nothing. A rule may name any clip of a donor (`sfDonorSkins`), and a rig remembers at most `CLIP_ASKS_MOST` names. A name no donor has is looked for once and leaves the body idle. Only a rig that asked holds the clip: about 20 KB a second of clip, against some 130 MB if a hundred 3 s clips were baked on every rig up front. So give a clip a slot in `BORROWED_CLIPS` only when the graph has to choose it.
+- **The player's steps are not the donor's clips (#2498).** On foot the player plays `engine/sf/characters/player.mot` by motion matching (`kits/characters/motion-match.ts`), made by `engine/sf/motion/build-motion.mjs` from `sources.json`. After a change run `node kits/test/motion-set.mjs` (each take: sliding, floating, snapping), `node kits/test/motion-lab.mjs` and `node kits/test/character-moves.mjs` (the player run by keys over blocks). The street and every action still use the donor's.
+- **A take that touches the world has a row** in `kits/characters/traversal-clips.ts`: when each hand and shoe is on what, and the size of what it was recorded over, measured from the packed clip. `engine/page/traverse.ts` bends the body's way to the real edge from those numbers, so a row that is off puts hands in the air. `node kits/test/traversal-clips.mjs` measures every row again, and `--reclip` puts a new clip on `player-one`.
 - **Falling into a ragdoll** starts from the drawn pose (#1405). `segmentsOf` in `kits/characters/character-ragdoll.ts` is the inverse of `applyRagdollPose`: change one and you change the other. Then run `node kits/test/character-fall.mjs`.
 - **Getting up from a ragdoll** is a take fitted to the body, never the solver's own stand-up, which floats (#1405). `placeRise` in `kits/characters/character-rise.ts` places it, for anybody. If you change either get-up clip, its part or its length, run `node kits/test/character-rise.mjs`: it holds the numbers in `RISES` to the clip and measures floating, sinking and jumps on every rig.
 - **Emotes** are the donor's clips that read as no slot but `wave`, `cheer`, `clap` or `dance` (`emotesOf` in `engine/page/emotes.ts`). A newly packed one is on the emote wheel with nothing else to do. Its `TABLE` gives a better name, makes one go round (`loop`) or keeps one off (`off`): check the wheel after packing a clip that is no emote and reads as no slot. A clip's name as a move is at most 40 letters, digits, spaces and the marks in `CLIP_NAME` (`engine/page/moves.ts`).
@@ -120,6 +122,22 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.
    - Add the key to `BORROWED_CLIPS` in `kits/characters/character-borrow.ts` so all 21 other packs borrow it at runtime.
    - Wire playback in `kits/characters/character-anim.ts` and verify in `kits/test/character-skin.mjs`.
+
+## Put a modelled body on the rig
+
+A body modelled for the game (#2498, `engine/sf/characters/player-one.chr`) is not packed with `character-pack.mjs`, which welds, decimates and brings the file's own skeleton. `engine/sf/character-dress.mjs` puts it on a rig pack:
+
+```sh
+node engine/sf/character-dress.mjs body.glb --rig engine/sf/characters/style-c.chr --name player-one --ship   # --tex 1024 for a phone's set
+node engine/sf/character-dress.mjs --reclip engine/sf/characters/player-one.chr                               # after a clip was added to style-c
+node kits/test/character-dress.mjs
+```
+
+- The GLB stands in the rig's rest pose with the rig's joints by name. Any joint more than 1 mm off is refused. Skeleton, inverse binds, size and clips are copied from the rig pack.
+- Joints the rig lacks come after its own. One whose GLB node has `extras: { follows: "mixamorigLeftHandIndex1", gain: 1 }` takes that joint's turn after every pose (`engine/page/character-followers.ts`), so clips, grips and falls still know only the 34. Give it rest axes like its source's: length along Y, the bend about X.
+- A material's last word names its surface (`jacket:nylon`, from `SURFACES` in `character-format.ts`). It is stored per vertex and reaches the shader as `in.surface.y * 255`. Materials that share their images become one draw.
+- Two lighter levels (25,000 and 8,000 triangles) share the vertices. Hair cards are dropped whole. Tiers 1 and 2 draw them, and the shadow map draws the first.
+- Normals and tangents are kept as the normal maps were made for them: never recompute them.
 
 ## Add a clip to the donor pack
 

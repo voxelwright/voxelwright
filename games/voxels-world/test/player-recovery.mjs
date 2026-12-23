@@ -456,6 +456,20 @@ for (const hit of [
   }
 })
 
+test('a roll takes a fall of two storeys, some of a higher one and none of a deadly one', () => {
+  const left = (hit) => { const body = new PlayerHealth(() => {}, () => false); body.damage({ kind: 'fall', ...hit }, { x: 0, z: 0 }); return body.health }
+  equal(left({ speed: 110, rolls: true }), 100)
+  ok(left({ speed: 110 }) < 85)
+  let was = 0
+  for (let speed = 60; speed < 220; speed += 5) {
+    const spared = left({ speed, rolls: true }) - left({ speed })
+    ok(spared >= 0, `a roll at ${speed} costs ${-spared} more than none`)
+    if (speed > 115) ok(spared <= was, `at ${speed} a roll spares ${spared}, and ${was} of a slower fall`)
+    was = spared
+  }
+  equal(left({ speed: 220, rolls: true }), 0)
+})
+
 test('damage is ignored during living recovery, and ordinary movement stays harmless', () => {
   let blocked = true
   const body = new PlayerHealth(() => { throw new Error('unexpected death') }, () => blocked)
@@ -465,6 +479,7 @@ test('damage is ignored during living recovery, and ordinary movement stays harm
   equal(body.damage({ kind: 'fall', speed: 40 }, at), false)
   const jumpSpeed = jumpSpeedOf({ jump: 300 })
   equal(body.damage({ kind: 'fall', speed: jumpSpeed + 2, jumpSpeed }, at), false)
+  equal(body.damage({ kind: 'fall', speed: 110, rolls: true }, at), false)
   equal(body.damage({ kind: 'explosion', radius: 16, distance: 51 }, at), false)
   equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
   const after = body.health
@@ -506,7 +521,7 @@ test('every collision producer says whether the player was seated, and tier2 pas
   const calls = [...source('../../kits/open-world/street/traffic-reactive.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
   deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'true', 'false'])
   // Each handler's own blow: the first `playerHealth.damage` after its name, in whatever it is wrapped.
-  const wired = source('../../games/voxels-world/places/sf/main/tier2.ts').split(/on(?:Player)?Collision: \(speed, at, inVehicle\) =>/).slice(1)
+  const wired = source('../../games/voxels-world/places/sf/main/tier2.ts').split(/on(?:Player)?Collision: \(speed, at, inVehicle(?:, driven)?\) =>/).slice(1)
     .map((body) => body.match(/playerHealth\.damage\(.*/)?.[0] ?? 'no blow')
   equal(wired.length, 2)
   for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)

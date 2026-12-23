@@ -30,7 +30,8 @@ export function emotesOf(clips: readonly { readonly name: string }[]): Emote[] {
   const out: Emote[] = [], had = new Set<string>()
   for (const { name } of clips) {
     const id = key(name), row = Object.hasOwn(TABLE, id) ? TABLE[id] : undefined
-    if (had.has(id) || row?.off || !moveOf(id)) continue
+    // (The steps of a motion set, kits/characters/motion-match.ts, are nobody's to ask for.)
+    if (had.has(id) || row?.off || id.startsWith('motion:') || !moveOf(id)) continue
     if (!row && Object.keys(resolveClipAliases([{ name }])).some((k) => !SAID.has(k as CanonicalClipKey))) continue
     had.add(id)
     out.push({ name: id, label: row?.label ?? words(name) })

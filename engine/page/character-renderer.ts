@@ -8,6 +8,7 @@ import type { GhostDraw } from './ghost-look.ts'
 import type { VoxelGIPass } from './gi.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Person } from './people.ts'
+import type { Takes } from './traverse.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 
 export interface CharacterClipOverride {
@@ -79,6 +80,10 @@ export interface CharacterRenderer {
   loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
   /** Sets the local player's avatar (pass `null` to return to the voxel figure). */
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** The recordings the player's body can climb by (traverse.ts): none for the voxel figure. */
+  playerTakes(): Takes
+  /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */
+  playerTreads(): number
   /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
   setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
   /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */

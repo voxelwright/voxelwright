@@ -351,7 +351,14 @@ fn step_walker_inner(
             }
             (far <= foot.reach).then_some((far, cell))
         });
-        let Some((far, hit_cell)) = hit else {
+        // The top of a car, where that is over the ground (decks.rs). It goes, and whoever stands on it goes with it.
+        let deck = foot.deck.take().filter(|d| frame.is_none() && hit.is_none_or(|(far, _)| d.far < far));
+        foot.deck = deck;
+        let under = deck.map_or([0.0; 3], |d| d.vel);
+        if deck.is_some() {
+            surface = None;
+        }
+        let Some((far, hit_cell)) = deck.map(|d| (d.far, [0; 3])).or(hit) else {
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
             foot.road = f32::NAN;
             foot.surf = 1.0;
@@ -385,7 +392,7 @@ fn step_walker_inner(
         let weight = mass * G * live.fall.max(0.05);
         let spring = weight / (n * SAG * foot.reach);
         let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
-        let v_up = dot(b.speed_at(r), up);
+        let v_up = dot(sub(b.speed_at(r), under), up);
         let press = (spring * foot.pressed - damp * v_up).clamp(0.0, weight * 4.0 / n);
         if n_pushes < pushes.len() {
             pushes[n_pushes] = (r, scale(up, press * h));
@@ -399,7 +406,7 @@ fn step_walker_inner(
         if legs {
             // At the height of its middle: a person who stops does not pitch over their own feet.
             let at = sub(foot_at, scale(down, h_cg));
-            let v = b.speed_at(at);
+            let v = sub(b.speed_at(at), under);
             let vh = [v[0], 0.0, v[2]];
             let v_mag = (vh[0] * vh[0] + vh[2] * vh[2]).sqrt();
             let s_mag = (stride[0] * stride[0] + stride[2] * stride[2]).sqrt();

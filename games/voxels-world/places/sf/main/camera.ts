@@ -7,7 +7,7 @@ import type { Explore } from '../../../../../engine/page/explore.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
 import { firstView, type First } from '../../../../../engine/page/first.ts'
 import { veil } from '../../../../../engine/page/homecoming.ts'
-import { scopeZoomFovDeg } from '../../../../../engine/page/hud-shell.ts'
+import { isReducedMotion, scopeZoomFovDeg } from '../../../../../engine/page/hud-shell.ts'
 import { cappedVerticalFovDeg } from '../../../../../engine/page/fov.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
@@ -30,6 +30,8 @@ export interface ArrivePose {
 
 export interface CameraPose extends Pose {
   tilt?: [number, number, number, number]
+  /** On foot (person.ts): how much wider the lens opens (degrees), and how far it rolls (radians). */
+  lens?: { wide: number; roll: number }
 }
 
 export interface CameraShot {
@@ -356,8 +358,9 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const recoilKickRad: [number, number] = [0, 0]
 
   // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
+  const footWide = (): number => (pose.lens && !isReducedMotion() ? pose.lens.wide : 0)
   const baseFov = (): number =>
-    (driveFov === 0 && flightFov === 0 && fov > 0 && fov < 180 ? fov
+    footWide() + (driveFov === 0 && flightFov === 0 && fov > 0 && fov < 180 ? fov
       : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov + flightFov))) + spellFov
 
   /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
@@ -385,7 +388,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
-    const curRoll = roll + driveRoll + flightRoll + spellJolt[2]
+    const curRoll = roll + driveRoll + flightRoll + spellJolt[2] + (pose.lens && !isReducedMotion() ? pose.lens.roll : 0)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb

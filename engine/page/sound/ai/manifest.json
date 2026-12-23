@@ -1877,6 +1877,192 @@
       "packTakes": [
         "b07fa359"
       ]
+    },
+    "world_run": {
+      "files": [
+        "sfx/world_run_0-d3772166b08a47e4.mp3",
+        "sfx/world_run_1-f5f1be656da2377d.mp3",
+        "sfx/world_run_2-615fb2e0c6acffb2.mp3",
+        "sfx/world_run_3-4c65e4ac06628cf6.mp3",
+        "sfx/world_run_4-ccefa049db182e31.mp3",
+        "sfx/world_run_5-38a91217ed72dea4.mp3"
+      ],
+      "duration": 0.34,
+      "source": "nox",
+      "packTakes": [
+        "1ac5fdf5",
+        "dc05a894",
+        "08a9de5a",
+        "f5da8d58",
+        "bd89f5c8",
+        "85062779"
+      ]
+    },
+    "world_run_soft": {
+      "files": [
+        "sfx/world_run_soft_0-a06e0a6dfb73208e.mp3",
+        "sfx/world_run_soft_1-bcacfbb5691af4b3.mp3",
+        "sfx/world_run_soft_2-32f8e0eb48d99a25.mp3",
+        "sfx/world_run_soft_3-f2a25288618a75af.mp3"
+      ],
+      "duration": 0.313,
+      "source": "nox",
+      "packTakes": [
+        "239b118f",
+        "25bf9897",
+        "dbaf2161",
+        "3abc490c"
+      ]
+    },
+    "world_run_loose": {
+      "files": [
+        "sfx/world_run_loose_0-ac94f0d245d0a78d.mp3",
+        "sfx/world_run_loose_1-7f22b28bbffa09ed.mp3",
+        "sfx/world_run_loose_2-34de72628a88b877.mp3",
+        "sfx/world_run_loose_3-df1543cc029b1364.mp3"
+      ],
+      "duration": 0.34,
+      "source": "nox",
+      "packTakes": [
+        "73e94920",
+        "42994663",
+        "418366ee",
+        "a8b074b3"
+      ]
+    },
+    "world_run_grass": {
+      "files": [
+        "sfx/world_run_grass_0-75bcd84bcfac25f9.mp3",
+        "sfx/world_run_grass_1-63b4af9ebcf987f5.mp3",
+        "sfx/world_run_grass_2-bee3939a3044dfdc.mp3",
+        "sfx/world_run_grass_3-e61c77e196c2d1a9.mp3"
+      ],
+      "duration": 0.36,
+      "source": "nox",
+      "packTakes": [
+        "aca849fe",
+        "b8615a0d",
+        "f753c104",
+        "c55dbe29"
+      ]
+    },
+    "world_run_wood": {
+      "files": [
+        "sfx/world_run_wood_0-29ba7d4455ab3694.mp3",
+        "sfx/world_run_wood_1-5c42cae38e16fbc0.mp3",
+        "sfx/world_run_wood_2-86c9d8f05216d3ed.mp3",
+        "sfx/world_run_wood_3-54c17bfe778bda37.mp3"
+      ],
+      "duration": 0.34,
+      "source": "nox",
+      "packTakes": [
+        "9e24f209",
+        "32e16fb5",
+        "68f90fb5",
+        "b824af63"
+      ]
+    },
+    "world_run_metal": {
+      "files": [
+        "sfx/world_run_metal_0-4806df620272ef5f.mp3",
+        "sfx/world_run_metal_1-b47b93ef5eb89057.mp3",
+        "sfx/world_run_metal_2-7ad33bba44f51c75.mp3",
+        "sfx/world_run_metal_3-1c3c8a03c19d333e.mp3"
+      ],
+      "duration": 0.34,
+      "source": "nox",
+      "packTakes": [
+        "b1dbdf4a",
+        "9723c054",
+        "e48b29ab",
+        "fb291ff3"
+      ]
+    },
+    "world_grab": {
+      "files": [
+        "sfx/world_grab_0-a194206f7efcca18.mp3",
+        "sfx/world_grab_1-2cb5e408f5f3d377.mp3",
+        "sfx/world_grab_2-a0b616c18ce3c5e7.mp3",
+        "sfx/world_grab_3-2a79524a32834a5b.mp3"
+      ],
+      "duration": 0.24,
+      "source": "nox",
+      "packTakes": [
+        "4fcf4b80",
+        "bf3a7f87",
+        "2f4f2a8e",
+        "8a634f4c"
+      ]
+    },
+    "world_scuff": {
+      "files": [
+        "sfx/world_scuff_0-3876b9333d25c77f.mp3",
+        "sfx/world_scuff_1-8066480b9e8d5d52.mp3",
+        "sfx/world_scuff_2-628b947ef2ce72d8.mp3",
+        "sfx/world_scuff_3-8072f5acd51aea40.mp3",
+        "sfx/world_scuff_4-ddf6cfbb9ef978dd.mp3"
+      ],
+      "duration": 0.34,
+      "source": "nox",
+      "packTakes": [
+        "208ed8d1",
+        "0d1271de",
+        "858bac45",
+        "ee6b670d",
+        "4ba3b818"
+      ]
+    },
+    "world_slide": {
+      "files": [
+        "sfx/world_slide_0-9424ec2b8abd38c8.mp3",
+        "sfx/world_slide_1-221e194ed9aaec7b.mp3",
+        "sfx/world_slide_2-f634c543ec98e8a4.mp3",
+        "sfx/world_slide_3-854109e25d9d56ce.mp3",
+        "sfx/world_slide_4-f21cb2ad71b4e1db.mp3"
+      ],
+      "duration": 0.46,
+      "source": "nox",
+      "packTakes": [
+        "300c96a4",
+        "b228aec5",
+        "80c96e8a",
+        "d9e82f7b",
+        "a93df986"
+      ]
+    },
+    "world_cloth": {
+      "files": [
+        "sfx/world_cloth_0-f3438b178a0acd84.mp3",
+        "sfx/world_cloth_1-79b5478e78b10360.mp3",
+        "sfx/world_cloth_2-d8cc2b492d5419d9.mp3",
+        "sfx/world_cloth_3-55402ced2d37cf41.mp3"
+      ],
+      "duration": 0.6,
+      "source": "nox",
+      "packTakes": [
+        "f11b3731",
+        "f11b3731",
+        "f11b3731",
+        "f11b3731"
+      ]
+    },
+    "world_effort": {
+      "files": [
+        "sfx/world_effort_0-676003be724b29cf.mp3",
+        "sfx/world_effort_1-9d98f48bc755c3a3.mp3",
+        "sfx/world_effort_2-513a67688de28ced.mp3",
+        "sfx/world_effort_3-a9e53b1d34215977.mp3",
+        "sfx/world_effort_4-2fc005cfb3956d1e.mp3"
+      ],
+      "duration": 0.296,
+      "source": "nox",
+      "packTakes": [
+        "317981b2",
+        "088dd846",
+        "e262296d",
+        "84e70892",
+        "5865979d"
+      ]
     }
   },
   "stations": [

@@ -187,6 +187,10 @@ Changes: trimmed; resampled to 30 frames a second; turned to face forward; root 
 The Get Up Supine clip of the donor character pack (`engine/sf/characters/style-c.chr`) is recorded motion from [Mixamo](https://www.mixamo.com/) (Adobe): "Get Up A", seconds 2.5 to 5.6. Changes: trimmed; played faster in three parts; resampled to 30 frames a second; retargeted to the game's rig. The record, with what was read of the terms, is in `engine/sf/characters/clip-sources.json`.
 
 <!-- sketchfab-weapons:start -->
+## The player's body: MakeHuman base mesh and skin (CC0)
+
+The player character `engine/sf/characters/player-one.chr` starts from the [MakeHuman](http://www.makehumancommunity.org/) base mesh and its shape targets, through [MPFB 2.0.18](https://github.com/makehumancommunity/mpfb2), and its skin starts from the "young lightskinned male" texture of the MakeHuman system assets. Both are released under [CC0](https://creativecommons.org/publicdomain/zero/1.0/): no credit is asked, and it is given gladly. Changed: the body fitted to the game's rig, the face and the skin reworked. The clothes, shoes, hair, eyes and all their textures are our own. The motion is the donor pack's, credited above.
+
 ## 3D weapon models (Sketchfab)
 
 Third-party 3D weapon meshes imported via `engine/sf/sketchfab-fetch.mjs` into `engine/sf/weapons/`. Each mesh is normalized to canonical glTF 2.0 weapon space (meters, `+Y` up, `-Z` forward, grip origin), pruned of floating detached animation props when present, stripped of baked locomotion bob clips, and capped to 1024 px textures.

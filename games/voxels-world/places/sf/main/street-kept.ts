@@ -7,6 +7,7 @@ import { bayFile, DEVICE, holds, ON as BAY_ON, placesData, STREAM } from '../../
 import { names as streets } from '../bay.ts'
 import { boardsHere, planesHere } from '../../../../../engine/page/boards-gate.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
+import { livingDecks } from '../../../../../engine/page/decks.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Explore } from '../../../../../engine/page/explore.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
@@ -231,6 +232,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     out[2] = (car?.[2] ?? 0) + prop[2]
     return out
   }
+  // The cars round somebody on foot, to climb, stand on and ride (#2498): the street's own and those that live.
+  me.decks = (x, z, reach, out) => livingDecks(alive, x, z, reach, out, streetLife?.decks(x, z, reach, out) ?? 0)
   const lively = !!LOCAL?.street && query.get('street') !== '0'
   const storesWanted = !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0'
 

@@ -364,6 +364,7 @@ impl Bodies {
         let max_steps = budget.steps;
         let mut rest_budget = self.rest_budget;
         let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
+        self.step_drawn(world_dt);
         while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);

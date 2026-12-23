@@ -543,6 +543,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
+      // (A hand or a shoe on a wall leaves no track, and is no fall.)
+      if (event.kind !== 'step' && event.kind !== 'land') return
       const [x, y, z] = event.at
       const gt = pipelines.groundTrails
       if (gt) {
@@ -560,7 +562,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       if (event.kind !== 'land') return
       // The Bay already owns water recovery. The bed under the water is not a fatal landing.
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
-      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
+      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can), rolls: event.rolls }, { x, z })
     },
     setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })

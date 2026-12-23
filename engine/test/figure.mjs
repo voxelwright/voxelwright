@@ -24,6 +24,19 @@ assert.ok(JSON.stringify({ act: said }).length < 70, 'armed, a telling grew by m
 for (const bad of [undefined, null, 7, 'ak47', [], {}, { f: 0 }, { f: -1 }, { f: 1.5 }, { f: 2 ** 16 }, { w: '' }, { w: '../x' }, { w: 'a'.repeat(17) }, { w: ['ak47'] }, { a: [0, 0], n: [1, 1, 1] }]) assert.equal(actTold(bad), null, `${JSON.stringify(bad)} was taken for something done`)
 for (const a of [[0], [0, 0, 0], [NaN, 0], [0, Infinity], ['0', 0], [0, 1e9], { 0: 0, 1: 0, length: 2 }]) assert.deepEqual(actTold({ w: 'ak47', a }), { w: 'ak47' }, `${JSON.stringify(a)} was taken for an aim`)
 for (const n of [[1, 2], [1, 2, -1], [1, 2, 0.5], [1, 2, 2 ** 31], ['1', 2, 3]]) assert.deepEqual(actTold({ w: 'ak47', n }), { w: 'ak47' }, `${JSON.stringify(n)} was taken for counts`)
+// Going up a wall is told as which recording and how far into it, and played at the pace it goes (#2498).
+{
+  const up = (t) => actOf({ ...REST, vaulting: true, climbing: { take: 'wallClimb', t } }, null)
+  assert.deepEqual(up(0.734), { f: IS.vault, m: [5, 73] })
+  assert.deepEqual(actTold(JSON.parse(JSON.stringify(up(0.734)))), up(0.734), 'the server changed what a page says of a climb')
+  for (const m of [[5], [64, 0], [-1, 0], [5, 6001], [5, 0.5], ['5', 1], [0, 1, 2]]) assert.equal(actTold({ m }), null, `${JSON.stringify(m)} was taken for a climb`)
+  const acts = figureActs(), person = { at: [0, 0, 0], yaw: 0 }, seen = []
+  let heard = 0
+  for (let f = 0; f < 120; f++) { for (; heard * 100 < f * 1000 / 60 + 150; heard++) acts.hear(heard < 15 ? up(heard / 10) : undefined, 1000 + heard * 100); acts.step(1000 + f * 1000 / 60, 1 / 60); acts.wear(person, 1 / 60, false); seen.push(person.climbing?.t) }
+  const gone = seen.findIndex((t) => t === undefined), steps = seen.slice(1, gone).map((t, i) => t - seen[i])
+  assert.ok(gone > 88 && gone < 93, `the climb was drawn for ${gone} frames, and lasted 90`)
+  assert.ok(steps.every((s) => s > 0.01 && s < 0.024), `a climb drawn in steps of ${Math.min(...steps).toFixed(3)} to ${Math.max(...steps).toFixed(3)} s a frame`)
+}
 const door = ['saloon-ab12cd', 2, 0, 1, 14]
 assert.deepEqual(actOf(REST, null, door), { c: door })
 assert.deepEqual(actTold(JSON.parse(JSON.stringify({ c: door }))), { c: door }, 'the server changed what a page says of a car’s door')

@@ -126,12 +126,12 @@ function makeFakePersonRig(input) {
   // Spawn body in core -> asleep (`bodies: 0`) once settled.
   me.heard(
     { figure: 1, spawned: 1, bodies: 0 },
-    { figures: [{ id: 1, com: [0, 8, 0] }], moves: [{ id: 1, pos: [100, 12, 200] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
+    { figures: [{ id: 1, com: [0, 8, 0] }], moves: [{ id: 1, pos: [100, 12, 200], rot: [0, 0, 0, 1] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
   )
   const ackAsleep = () => {
     me.heard(
       { step: 1, bodies: 0 },
-      { figures: [], moves: [{ id: 1, pos: [100, 12, 200] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
+      { figures: [], moves: [{ id: 1, pos: [100, 12, 200], rot: [0, 0, 0, 1] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
     )
   }
   // Step 1.5s idle so `since >= 1` and body is asleep (`awake = false`).

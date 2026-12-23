@@ -62,6 +62,8 @@ export interface Scene {
   axisHit?: (sx: number, sy: number, sz: number, axis: number, step: number, maxCells: number) => number
   /** Whether the person at this page is currently riding a vehicle (suppresses walking footsteps). */
   riding?(): boolean
+  /** Whose voice the player's body has, where that is known: an effort is heard in it. */
+  voice?(): 'man' | null
   /** Whether the listener is sitting inside an enclosed vehicle cabin (warms cabin acoustics and softens exterior weather). */
   inside?(): boolean
   cabinSeal?(): number
