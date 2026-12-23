@@ -16,7 +16,7 @@ import { sfPackedRoster, SF_PLAYER_SKIN } from '../../../engine/page/sf-resident
 
 const identity = { name: 'Nova Tide', avatar: FACES[2] }
 const driver = { ...identity, starter: 'hoshi_wrt' }
-const playing = record => startOpening(new URLSearchParams(), record, true, true)
+const playing = record => startOpening(new URLSearchParams(), record, true, true, true)
 function disk() {
   const state = new Map(), writes = []
   const storage = {
