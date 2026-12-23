@@ -12,6 +12,7 @@ import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
 import { radioOf } from '../rules/car-seats.mjs'
+import { leapt } from '../rules/honest-place.mjs'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
 import { shotQueue, type Shot, type Shots } from './fired.ts'
 import { shotsTold } from '../rules/shots.mjs'
@@ -149,6 +150,8 @@ export interface Link {
   valet(ask: Record<string, unknown>): Promise<string | null>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, the emote its body is doing for as long as it does it, the body it wears, now and then, and what its figure is doing, if anything. */
   here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }, skin?: string, act?: Act): void
+  /** How often the world did not take the place this page said, for no one goes that fast (rules/honest-place.mjs), and where it has this page's person meanwhile (their eyes; null once it takes what is said again). */
+  readonly refused: { times: number; at: readonly number[] | null }
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
   /** Where a living thing is drawn, by its record's id, if it is drawn by the times told of it: whoever rides it is drawn on it (presence.ts). Set by whoever draws the things. */
@@ -219,6 +222,8 @@ export function link(base = '/world', via: Via | null = null): Link {
   // Through a door every request goes over its channels; a page the world's own server served asks it straight.
   const fetch = via ? via.fetch : globalThis.fetch.bind(globalThis)
   let live = false, numbered = 0
+  /** Where this page last said its person is, and when. How often they have gone far at once: from the clock, so that a page loaded again says another number. */
+  let said: { at: readonly number[]; t: number } | null = null, journeys = Date.now()
   let extractionState: ExtractionState | undefined
   let extractionListener: Link['onextraction']
   /** What is offered, as last said, and who hears it. */
@@ -286,11 +291,23 @@ export function link(base = '/world', via: Via | null = null): Link {
       // (A server from before there was a valet answers 404. What a server says is shown to the player as text, and no more than a line of it.)
       return r.status === 404 ? 'This server has no valet yet.' : (r.status === 409 || r.status === 429) ? (await r.text().catch(() => '')).slice(0, 120) || 'Valet can’t come right now.' : 'Valet can’t come right now. Try again.'
     }, () => 'Valet can’t come right now. Try again.'),
+    refused: { times: 0, at: null },
     here(at, yaw, name, frame, emote, skin, act) {
       // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
       // (And in ms that a clock set meanwhile does not bend: the world goes by how far apart two are, rules/sampled.mjs.)
       numbered = Math.max(Math.round(performance.timeOrigin + performance.now()), numbered + 1)
-      void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame, emote, skin, act, seq: numbered }) }).catch(() => {})
+      // Set down elsewhere, by whatever it was (a trip by the map, a recovery, an arrival): that is said, or it would not be believed.
+      const now = performance.now()
+      if (said && leapt(said.at, at, (now - said.t) / 1000)) journeys++
+      said = { at: [at[0], at[1], at[2]], t: now }
+      const travel = journeys
+      void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame, emote, skin, act, seq: numbered, travel }) }).then(async (r) => {
+        const has = r.ok ? await r.json() as { held?: boolean; at?: readonly number[] } : null
+        if (!has) return
+        self.refused.at = has.held && Array.isArray(has.at) ? has.at : null
+        // Held after all (a line that stood still for long): they are there, so they went there, and the world hears it said as travel.
+        if (has.held) { self.refused.times++; if (travel === journeys) journeys++ }
+      }).catch(() => {})
     },
     // A page's body is its own to place, so the world has it as a page's; to speak it takes a seat's voice under the page's name.
     say(name, text) {

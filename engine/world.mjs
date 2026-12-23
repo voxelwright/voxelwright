@@ -48,6 +48,7 @@ import { valet } from './rules/valet.mjs'
 import { parked } from './page/living/parked.ts'
 import { sight } from './rules/sight.mjs'
 import { mark, markHeard, placed, leftOver } from './rules/sampled.mjs'
+import { honestPlaces } from './rules/honest-place.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
 import { learnEmotes } from './page/emotes.ts'
@@ -900,6 +901,8 @@ let moveNumbered = 0
 const moveNumber = () => (moveNumbered = Math.max(Date.now(), moveNumbered + 1))
 /** How far (ms) a page's numbering of its tellings may run ahead of the time passed here since the first one heard. */
 const SEQ_AHEAD = 10000
+/** How far each stranger's word of where they are is taken (rules/honest-place.mjs). `places.honest(by, performance.now())`: whether their nearness to something may be gone by. */
+const places = honestPlaces()
 /** What a body is doing with its limbs (page/moves.ts), as pages are told it: its name, or its keys when it has none (those once a second and when it changes, not with every step), when it began and what it is aimed at. */
 const doing = (p, now) => {
   // A rule's move first; else the emote someone at a page chose for themselves (#1968), told in the same form.
@@ -2237,6 +2240,8 @@ function handle(said) {
   if (asks) return parentPort.postMessage({ id, ...seat(asks) })
   // A page's own body: its eyes are where its view is.
   if (here) {
+    // (Answered once it has been heard, or not, with where the world has them: the door goes by it, and their page hears if it is held.)
+    if (id !== undefined) queueMicrotask(() => { const p = folk.get(here.by); parentPort.postMessage({ id, at: p?.at && !p.seat ? [p.at[0], p.at[1] + EYES + 0.5, p.at[2]] : null, held: places.held(here.by) }) })
     const old = folk.get(here.by)
     if (old?.seat) return
     // Each telling is a request of its own and can overtake another, so the page numbers them by its clock. One no newer
@@ -2252,8 +2257,10 @@ function handle(said) {
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
-    if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
-    else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
+    // A stranger's page is taken at its word no further than anybody can go (rules/honest-place.mjs): else they stay where they were.
+    const told = [here.at[0], here.at[1] - EYES - 0.5, here.at[2]]
+    if (driven.seatOf(here.by)) { Object.assign(p, { name: here.name, last: Date.now() }); if (here.judged) places.carried(here.by, p.at ?? told, heard, here.travel) }
+    else Object.assign(p, { name: here.name, at: here.judged ? [...places.heard(here.by, { from: old?.at, to: told, now: heard, travel: here.travel, rate: body.rate })] : told, yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
     // What their figure is doing is said with every telling for as long as it does it: none is nothing.
     p.act = driven.seatOf(here.by) ? undefined : here.act

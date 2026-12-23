@@ -131,7 +131,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), drive only what they ride, from the driver's seat (`drive`), and have a car of their own brought or mended (`valet`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are (believed [as far as anybody can go](#how-far-a-place-is-believed)), which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), drive only what they ride, from the driver's seat (`drive`), and have a car of their own brought or mended (`valet`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -162,6 +162,24 @@ Each frame of places carries the time of the world's step it is of: the second w
 
 The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.mjs`). The world's server lets go of a reader once 64 MB have gathered for it beyond what it was sent on joining (one ask may be 8 MB, and is told twice at once), and the door then tells that page it fell too far behind. Pages ping every 2 s (`engine/page/door.ts`).
 
+### How far a place is believed
+
+What may be built or boarded goes by how near someone is, and their own page says where they are. So the world holds a stranger's word to how fast anybody can really go here ([engine/rules/honest-place.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/honest-place.mjs), which lists each speed and where it is set). Each person has a bucket for each way they move. It fills with time, and a telling further off than what is in it is not taken.
+
+| | Fills at | Holds |
+| --- | --- | --- |
+| Along the ground | 90 m/s (a jetpack's boost is 78, the fastest car's 84) | 190 m |
+| Up | 95 m/s | 220 m |
+| Down | 160 m/s (a fall from 1,200 m ends at 153) | 370 m |
+
+What it holds is for a line that stood still: the tellings of 2.3 s may come all at once.
+
+- **Going far at once is said.** Each telling carries `travel`, a number the page changes when its person is set down elsewhere: by the map, by the hospital or the police, by loading the page again. The page finds this out from its own last two tellings, so nothing that moves a player has to say it. The world grants it once in 10 s, and the first arrival is free.
+- **Held.** A place that is not taken leaves the person where they were for everyone. The answer to `here` says where that is (`{at, held: true}`), and the door measures `--reach` from there. The player is not moved. Their page says `travel` next, so someone whose line stood still for longer is back in step at the next telling. If they had travelled in the last 10 s, it is when those are over at the latest. `engine.refused` on a page counts these.
+- **Nearness.** For 3 s after an arrival or a travel, and while someone is held, `places.honest(by, now)` in `engine/world.mjs` is false. Whatever grants something for being near should ask it. Nothing does yet.
+- **Not judged:** admins, pages of a world with no door, and whoever the world moves itself. A rider is where the world has their car.
+- A page from before this says no `travel`: a far jump of its is taken for one. While the eye comes down from the map, a page says its person is where they last stood.
+
 ### Making, and whose things are whose
 
 For anyone who is not an admin, the door puts `as` on each ask, and the world server (`stranger` in `serve.mjs`) holds the ask to it. Another person's thing is not theirs to take out, change, remake, bring to life or pick up. The door counts by `you`, so joining again starts nothing afresh.
@@ -173,7 +191,7 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 | Shots a second (`--shots`): blasts, fires and balls | 4, and ten seconds' worth at once |
 | Things standing (`--things`) | 40 |
 | Cells standing, all told (`--cells`) | 4,000,000 |
-| How far from where their page last said they are (`--reach`) | 1,200 cells (120 m) |
+| How far from where the world has them (`--reach`) | 1,200 cells (120 m) |
 | One thing's side | 256 cells, 96 for a living thing |
 | One thing's record | 40,960 UTF-8 bytes of JSON (controls up to 32,768 UTF-8 bytes, including validated same-origin HMS1/HSK1 descriptors) |
 
