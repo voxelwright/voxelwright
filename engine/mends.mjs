@@ -124,7 +124,7 @@ export class Mends {
   done(place, left = []) {
     const stay = new Set(left)
     for (const k of place.keys) if (!stay.has(this.#at.get(k).box)) { this.#at.delete(k); place.keys.delete(k) }
-    if (stay.size) place.box = left.reduce(grow, none()); else this.#places.delete(place)
+    if (stay.size) { place.box = left.reduce(grow, none()); place.tries = 0 } else this.#places.delete(place)
     this.mended++
   }
 }
@@ -150,15 +150,15 @@ export function mending({ minutes, since, post, people, putBack, spent, busy, fa
         place.why = ''
         const built = await new Promise((resolve) => { answer = { n: ++asked, resolve }; post({ mends: { ask: place.box, n: asked } }) })
         const changed = () => busy() || place.rev !== rev
-        const { why, left } = await putBack(boxes, { built, may: () => (changed() ? 'it was changed' : seen(place, NEAR) ? SEEN : ''), gone: busy })
+        const { why, left, stays } = await putBack(boxes, { built, may: () => (changed() ? 'it was changed' : seen(place, NEAR) ? SEEN : ''), gone: busy })
         if (place.rev < 0) continue
         // (Somebody came by: that is no reason to wait longer the next time.)
         if (why === SEEN) place.tries = 0
         if (why || changed()) { places.later(place, clock(), why || 'it was changed'); continue }
         places.done(place, left)
         post({ mends: { mended: boxes.filter((b) => !left.includes(b)) } })
-        // A hole in what someone built is no more mended than it was.
-        if (left.length) places.later(place, clock(), 'it lies in what someone built')
+        // What is in someone's way is no more mended than it was.
+        if (left.length) places.later(place, clock(), stays)
         await new Promise((r) => setTimeout(r, 30))
       }
     } finally { at = false }

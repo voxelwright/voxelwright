@@ -11,6 +11,7 @@ import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.mjs'
 import { Mends, NEAR, Touched, mending } from '../mends.mjs'
 import { puttingBack } from '../put-back.mjs'
 import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.mjs'
+import { folded } from '../serve/fold.mjs'
 import { mended, shorter } from '../serve/mended.mjs'
 import { ROUND, WAVE } from '../rules/shots.mjs'
 import { serve } from './kit.mjs'
@@ -54,7 +55,46 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   check(why === '' && boxes.length > 3 && differ(cells(bare, all), cells(c, all)) === 0 && differ(cells(bare, all), cells(late, all)) === 0, `a hole through ${boxes.length} sectors is put back, for who saw it and for who hears of it later`)
   check((await back.putBack(boxes, { built: [[720, Y - 5, 4090, 730, Y, 4100]] })).why === '', 'a place that is as it was needs nothing')
   put(c, hole)
-  check((await back.putBack(boxes, { built: [[720, Y - 5, 4090, 730, Y, 4100]] })).why === 'it reaches what someone built' && differ(cells(late, all), cells(c, all)) > 50_000, 'one that reaches what someone built is left as it is, all of it')
+  // One crate against it: the two sectors it touches stay, and no other does.
+  const crate = [720, Y - 5, 4090, 730, Y, 4100], { why: went, left, stays } = await back.putBack(boxes, { built: [crate] }), near = (b) => meets(crate.map((v, a) => (a < 3 ? v - 1 : v + 1)), b)
+  check(went === '' && stays === 'it reaches what someone built' && left.length === 2 && left.every(near) && boxes.every((b) => (differ(cells(bare, b), cells(c, b)) > 0) === left.includes(b)), `of a hole that reaches what someone built only the sectors that touch it stay (${left.length} of ${boxes.length}; ${went || stays})`)
+}
+
+// ── What stays, and what need not ────────────────────────────────────────
+{
+  const bare = await fresh(), Y = bare.ground_at(700, 4060)
+  /** A world with these boxes emptied, put back round what people built and cars there: which of its cells are not as they were made, by box. */
+  const tried = async (holes, { built = [], lives = [] }) => {
+    const c = await fresh(), rows = holes.flatMap(([x0, y0, z0, x1, y1, z1]) => Array.from({ length: (y1 - y0) * (z1 - z0) }, (_, k) => [x0, x1, y0 + Math.floor(k / (z1 - z0)), z0 + k % (z1 - z0), 0])), w = [1, rows.length, ...rows.sort((a, b) => a[2] - b[2]).flat()]
+    put(c, w)
+    if (holes.some((b) => cells(c, b).some((k) => k))) throw new Error('a hole is not empty')
+    const back = puttingBack({ core: () => c, post: () => {}, edit: (e) => put(c, e), told: () => {}, lives: () => lives }), boxes = [...new Touched().words(w).boxes.values()].sort((a, b) => a[1] - b[1])
+    const is = await back.putBack(boxes, { built }), off = (b) => differ(cells(bare, b), cells(c, b))
+    return { ...is, c, off, again: () => back.putBack(boxes) }
+  }
+  const car = (at) => ({ at, reach: 25, wide: 10, tall: 14, top: at[1] + 22 }), CRATER = [690, Y - 6, 4060, 706, Y + 1, 4076]
+  {
+    // Somebody's crate stands where the foot of a tree was: the tree is not put back without it, up in the air. The crater in the same street is.
+    const TREE = [616, 158, 4007, 652, 214, 4030], CRATE = [636, 158, 4014, 639, 164, 4018], crown = TREE.with(1, 186)
+    const t = await tried([TREE, CRATER], { built: [CRATE] }), made = cells(bare, crown).filter((k) => k).length, is = cells(t.c, crown).filter((k) => k).length
+    check(made > 1000 && is === 0 && t.why === '' && t.off(CRATER) === 0, `the crown of a tree is not put back over a foot that is left (${is} of its ${made} cells hang there), and a crater near by is (${t.off(CRATER)} cells are not; ${t.why || t.stays})`)
+    check((await t.again()).why === '' && t.off(TREE) === 0, 'and once the crate has gone the tree stands again')
+  }
+  {
+    // A car parked at the kerb under a tree, 3 m from a crater.
+    const under = [640, 166, 4018], t = await tried([CRATER], { lives: [car(under)] }), roof = Array.from({ length: 60 }, (_, k) => bare.world_kind(under[0], under[1] + 10 + k, under[2])).filter((k) => (k & 15) === 13).length
+    check(roof > 0 && t.why === '' && !t.left.length && t.off(CRATER) === 0, `a car parked under a tree leaves the street to be mended (${t.why || t.stays || 'nothing'} in the way; ${roof} cells of leaves over it)`)
+  }
+  {
+    // One drove into a house through its front, and one stands in a crater.
+    const FRONT = [530, 158, 3996, 590, 186, 4002], inside = car([560, 165, 3960]), HOLE = [820, bare.ground_at(840, 4040) - 8, 4020, 860, bare.ground_at(840, 4040) + 1, 4060]
+    const t = await tried([FRONT, CRATER], { lives: [inside] }), front = t.off(FRONT)
+    check(t.why === '' && front > 1000 && t.off(CRATER) === 0 && t.stays === 'a car would be shut in', `a car that went into a house by its broken front is not shut in there, and the street is mended (${front} cells of the front are open; ${t.stays})`)
+    const out = await tried([FRONT, CRATER], { lives: [car([560, 165, 4060])] })
+    check(out.why === '' && out.off(FRONT) === 0, `and the front is put back when the car is out in the street (${out.stays && out.left.length ? out.stays : 'nothing stays'})`)
+    const pit = await tried([HOLE, CRATER], { lives: [car([840, bare.ground_at(840, 4040), 4040])] })
+    check(pit.why === '' && pit.off(HOLE) > 1000 && pit.off(CRATER) === 0, `a car that stands in a crater keeps that one open and no other (${pit.stays})`)
+  }
 }
 
 // ── While it is put back ─────────────────────────────────────────────────
@@ -150,8 +190,8 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   let seed = 7
   const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n }
   const X = 700, Z = 4060, bare = await fresh(), Y = bare.ground_at(X, Z), all = [X - 70, Y - 40, Z - 70, X + 150, Y + 60, Z + 70]
-  let wrong = 0, cut = 0, was = 0, now = 0
-  const rounds = 40
+  let wrong = 0, cut = 0, was = 0, now = 0, astray = 0, both = 0
+  const rounds = 40, by = mkdtempSync(join(tmpdir(), 'server-mends-')), kept_ = join(by, 'log')
   for (let round = 0; round < rounds; round++) {
     const c = await fresh(), log = [], mended = [], mends = new Mends({ after: 0 })
     const say = (kind, payload) => log.push(frame(kind, log.length, payload))
@@ -185,10 +225,20 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
     const d = await fresh()
     for (const f of r.value) if (f) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) put(d, k.edit) }
     if (differ(cells(c, all), cells(d, all))) wrong++
+    // The same by a fold that takes out what waits (serve/fold.mjs), on its own thread.
+    if (round < 12) {
+      writeFileSync(kept_, Buffer.concat(log))
+      const made = await folded({ core: bytes, file: kept_, bytes: statSync(kept_).size, count: log.length, own: [], mended }).done, e = await fresh()
+      for (const f of made.frames) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) put(e, k.edit) }
+      if (differ(cells(c, all), cells(e, all)) || made.frames.some((f) => f.includes('"heal"'))) astray++
+      rmSync(made.into); both++
+    }
     if (r.value.some((f, i) => f !== log[i])) cut++
     was += log.reduce((n, f) => n + f.length, 0); now += r.value.reduce((n, f) => n + (f?.length ?? 0), 0)
   }
   check(wrong === 0 && cut > rounds / 2, `${rounds} made-up histories, some of it mended, come to the same cells when they are made shorter (${wrong} did not; ${cut} were cut, ${was} bytes to ${now})`)
+  check(both > 8 && astray === 0, `and so do ${both} of them when they are folded with what was mended taken out in the same go (${astray} did not)`)
+  rmSync(by, { recursive: true, force: true })
   // Someone else takes frames out of the file as well (a car of the valet that went), before it is made shorter and right in the middle of it.
   const dir = mkdtempSync(join(tmpdir(), 'server-mends-')), file = join(dir, 'log'), log = [], c = await fresh()
   const say = (ask) => { log.push(frame(ECHO, log.length, Buffer.from(JSON.stringify(ask)))); const k = kept(ECHO, log.at(-1).subarray(12)); if (k?.edit) put(c, k.edit) }
@@ -207,7 +257,7 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   for (const end = Date.now() + 9000; short.busy && Date.now() < end;) await sleep(50)
   const d = await fresh()
   for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) put(d, k.edit) }
-  check(!short.busy && rested === 1 && middle > 0 && gone === 2 && log.length === 2 && log.every((f, i) => f.readUInt32LE(4) === i) && readFileSync(file).equals(Buffer.concat(log)) && differ(cells(c, all), cells(d, all)) === 0, `frames taken out by someone else meanwhile are out, and what was done after the mending is in (${log.length} frames)`)
+  check(!short.busy && rested > 0 && middle > 0 && gone === 2 && log.length === 2 && log.every((f, i) => f.readUInt32LE(4) === i) && readFileSync(file).equals(Buffer.concat(log)) && differ(cells(c, all), cells(d, all)) === 0, `frames taken out by someone else meanwhile are out, and what was done after the mending is in (${log.length} frames)`)
   // Let go of while it is at work: nothing is done to the file after that, and nothing is left beside it.
   const stood = readFileSync(file), many = log.length + 1
   let closing = null

@@ -66,7 +66,7 @@ function history(n) {
   const c = await core(), tail = (f) => String(f.subarray(12))
   const said = (l) => l.filter((f) => f.readUInt32LE(0) === LOG).flatMap((f) => { const w = Array.from(new Uint32Array(f.buffer.slice(f.byteOffset + 28, f.byteOffset + f.length))), out = []; for (let i = 0; i < w.length; i += 2 + w[i + 1]) out.push(w.slice(i, i + 2 + w[i + 1])); return out })
   const felled = (l) => said(l).filter(([tag]) => tag === FELLED).join(), told = (l) => { const bodies = new Map(); let seen = 0; for (const [tag, , id, n] of said(l)) { if (tag === BORN) bodies.set(id, n); else if (tag === GONE || tag === BROKE) bodies.delete(id); else if (tag === DUST) seen++ } return { bodies, seen } }
-  let wrong = 0, order = 0, bodies = 0, frames = 0, left = 0, again = 0
+  let wrong = 0, order = 0, bodies = 0, frames = 0, left = 0, again = 0, healed = 0, heals = 0
   for (let k = 0; k < 12; k++) {
     const { log: was, gone } = history(160), made = fold(c, was, (i) => gone.has(i)), folded = made.map((m) => m.frame)
     const a = await cells(was, BOX), b = await cells(folded, BOX)
@@ -83,11 +83,18 @@ function history(n) {
     const alive = (l) => JSON.stringify([...told(l).bodies].sort((a, b) => a[0] - b[0]))
     if (alive(was) !== alive(folded)) bodies++
     if (alive(was.filter((_, i) => !gone.has(i))) !== alive(made.filter((m) => !gone.has(m.was)).map((m) => m.frame))) bodies++
+    // Where the world mends itself, cells it put back are told as an ask of its own: folded like any other.
+    const mends = was.flatMap((f, i) => { const rows = f.readUInt32LE(0) === LOG && !gone.has(i) && i % 3 === 0 && kept(LOG, f.subarray(12))?.edit; return rows && rows[1] ? [f, echo({ by: 'the world', edit: [1, 1, ...rows.subarray(2, 6), GLASS], box: round([[...rows.subarray(2, 6)]]), heal: 'ground' })] : [f] })
+    const [as, of, not] = [mends, fold(c, mends, undefined, true).map((m) => m.frame), fold(c, mends).map((m) => m.frame)], told_ = (l) => l.filter((f) => f.includes('"heal"')).length, cell = await cells(as, BOX)
+    for (const l of [of, not]) { const is = await cells(l, BOX); healed += cell.filter((v, i) => v !== is[i]).length }
+    if (told_(of) || told_(not) !== told_(as)) healed++
+    heals += told_(as)
     frames += was.length; left += folded.length
   }
   check(wrong === 0, `12 histories at random leave the same cells folded as done one by one (${wrong} wrong)`)
   check(again === 0, `and folded twice, and with a car's own frames taken out (${again} wrong)`)
   check(order === 0, `asks, things and what else is said beside the rows stay as they were and in order, and dust is not told again (${frames} frames, ${left} left)`)
+  check(healed === 0 && heals > 100, `cells that mending put back are folded where it mends, and stay as they were told where not (${heals} asks; ${healed} wrong)`)
   check(bodies === 0, `whoever joins has the same bodies about (${bodies} wrong)`)
   // A car that broke is said to have before its wreck is born of it, and a door of it may be cut again long after: whoever joins needs the car's look for both.
   const [born, broke, clip] = [(id) => [BORN, 2, id, 1], (id) => [BROKE, 1, id], (id, of) => [SKIN_CLIP, 2, id, of]], brief = (l) => fold(c, l.map((r) => log(...r))).flatMap((m) => said([m.frame])).map(([tag, , ...ids]) => `${tag}:${tag === SKIN_CLIP ? ids.join('<') : ids[0]}`).join(' ')

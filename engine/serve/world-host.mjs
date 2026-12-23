@@ -22,6 +22,7 @@ import {
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
 import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.mjs"
+import { framesIn, rewrite, setAside } from "./world-file.mjs"
 import { grow, none, shapeOf } from "../cell-boxes.mjs"
 import { mendable, mended, nearTo, theirs } from "./mended.mjs"
 
@@ -130,17 +131,17 @@ function open(of) {
   }
   sweep(worldFile)
   if (existsSync(worldFile)) {
-    const all = readFileSync(worldFile)
-    for (let at = 0; at + 12 <= all.length;) {
-      const kind = all.readUInt32LE(at), size = all.readUInt32LE(at + 8)
-      if (at + 12 + size > all.length) break
-      let k = kept(kind, all.subarray(at + 12, at + 12 + size))
+    const all = readFileSync(worldFile), bad = []
+    for (const { kind, is, bad: some } of framesIn(all)) {
+      if (some) { bad.push(some); continue }
+      let k = is
       if (k?.ask && VALET_ID.test(k.ask.thing?.id ?? k.ask.gone ?? '')) k = null
       if (k) { if (k.edit) thread.postMessage({ replay: k.edit, built: k.ask?.built, loose: mendable(k.ask) }); if (k.ask) note(k.ask, log.length); log.push(frame(kind, log.length, k.payload)) }
-      at += 12 + size
     }
+    // (Before the file is written anew, which leaves it out.)
+    if (bad.length) console.error(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${setAside(worldFile, all, bad)}`)
   }
-  writeFileSync(worldFile, Buffer.concat(log))
+  rewrite(worldFile, Buffer.concat(log))
   let logBytes = log.reduce((n, f) => n + f.length, 0)
   // Things that lived (#245: a record whose controls have a motor) get up again where they last slept: bodies are
   // not kept, and the edit that took their cells out is.
@@ -250,22 +251,23 @@ function open(of) {
     folding.unref()
   }
   async function foldNow() {
-    // (What was mended goes out of the file first: how much of it was before a mending is not known once it is folded.)
-    if (closing || down || shorter?.busy) return false
+    // (While it is being made shorter by what was mended it is about to be another file. What waits for that goes out of it here.)
+    if (closing || down || shorter?.running) return false
     const began = performance.now(), turn = shortened, count = log.length, bytes = logBytes
-    const work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, count, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])) })
+    const lent = shorter?.lend(), work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, count, mended: lent?.boxes, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])) })
     stopFold = work.stop
     try {
       // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither.)
       const made = await work.done.catch((e) => { if (turn === shortened) throw e })
-      if (!made || closing || down || turn !== shortened || shorter?.waitsFor(count)) return false
+      if (!made || closing || down || turn !== shortened) return false
       const { frames, was } = made, now = new Map()
       was.forEach((old, i) => { if (old >= 0) { now.set(old, i); const car = frameOf.get(log[old]); if (car) frameOf.set(frames[i], car) } if (made.packs[i]) packs.set(frames[i], made.packs[i]) })
       // What was done meanwhile goes behind it, and it takes the old one's place, all at once.
       const kept = frames.length, tail = log.slice(count).map((f, i) => renumbered(f, kept + i))
       install(made, Buffer.concat(tail), worldFile)
+      lent?.took()
       relog([...frames, ...tail], (at) => (at < count ? now.get(at) : at - count + kept), (n) => n - count + kept)
-    } finally { stopFold = null; rmSync(work.into, { force: true }) }
+    } finally { stopFold = null; rmSync(work.into, { force: true }); shorter?.on(0) }
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was folded: ${count} frames, ${bytes} bytes, and now ${log.length}, ${logBytes} bytes, in ${(performance.now() - began).toFixed(0)} ms`)
     return true
   }
@@ -290,9 +292,9 @@ function open(of) {
     for (const f of next) log.push(f)
     logBytes = log.reduce((n, f) => n + f.length, 0)
   }
-  /** The file made shorter by what has been mended (one that was to be folded meanwhile is, straight after), and whether the world's process has places it has not yet tried to mend. */
+  /** The file made shorter by what has been mended (if it is to be folded as well, that is done in between), and whether the world's process has places it has not yet tried to mend. */
   const shorter = mends && mended({
-    log, file: worldFile, own: (f) => frameOf.has(f), renumbered, relog, turn: () => shortened,
+    log, file: worldFile, own: (f) => frameOf.has(f), renumbered, relog, turn: () => shortened, folding: () => !!stopFold,
     became: (f, out) => { const car = frameOf.get(f); if (car) frameOf.set(out, car) },
     rested() { if (stopFold) return; clearTimeout(folding); folding = null; foldSoon(0) },
     say: (what) => console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${what}`),

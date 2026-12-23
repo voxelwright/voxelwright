@@ -2145,7 +2145,7 @@ function tops([x0, z0, x1, z1], from) {
 const LIVING_KIND = 1
 /**
  * Where each living thing is now: its middle (`at`), how far its box reaches from it across the ground (`reach`),
- * its top, and `over(x, z)`: whether a column is under its box as it is turned now, with a cell to spare round it.
+ * half its width (`wide`), its height (`tall`), its top, and `over(x, z)`: whether a column is under its box as it is turned now, with a cell to spare round it.
  */
 function livesNow() {
   return [...alive.values()].filter((a) => (a.pose ?? a.born) && a.size).map(({ pose, born, size }) => {
@@ -2153,7 +2153,7 @@ function livesNow() {
     // The body's own x and z axes, as it is turned now (a quaternion's first and third columns), on the ground.
     const ax = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qz - qw * qy)], az = [2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy)]
     const hx = size[0] / 2 + 1, hz = size[2] / 2 + 1
-    return { at, reach: Math.hypot(hx, hz), top: at[1] + Math.max(...size) / 2, over: (x, z) => { const dx = x - at[0], dz = z - at[2]; return Math.abs(dx * ax[0] + dz * ax[1]) <= hx && Math.abs(dx * az[0] + dz * az[1]) <= hz } }
+    return { at, reach: Math.hypot(hx, hz), wide: Math.round(Math.min(hx, hz)) - 1, tall: size[1], top: at[1] + Math.max(...size) / 2, over: (x, z) => { const dx = x - at[0], dz = z - at[2]; return Math.abs(dx * ax[0] + dz * ax[1]) <= hx && Math.abs(dx * az[0] + dz * az[1]) <= hz } }
   })
 }
 function handle(said) {

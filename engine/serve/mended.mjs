@@ -5,11 +5,12 @@
 // before need be done again, and a cell keeps either all that was ever done to it or nothing. What has to stay whole
 // (what someone built, or a blast that reaches past the place) keeps all that was done to the cells it reaches.
 
-import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { boxesOfEdit, contains, grow, meets, none, sectorsOf, wider, within, without } from '../cell-boxes.mjs'
 import { SEEN, OF_BODY, abouts, shorterOf } from './fold.mjs'
 import { ECHO, frame } from './protocol.mjs'
+import { takePlace } from './world-file.mjs'
 
 /** Tags of the core's records (bodies/mod.rs): cells, and a lamp that came down. */
 const EDIT = 1, EDIT_BOXES = 15, DISPLAY_CUT = 17, FELLED = 18
@@ -134,9 +135,10 @@ export function* shorter(log, mended, parts = new WeakMap(), own = () => false) 
  * Keeps a world's file short as its places are mended. `log`: its frames; `file`: where they are kept; `own(f)`: whether a
  * frame goes whole one day; `renumbered(f, n)`: it as the nth; `became(f, out)`: that one is another now; `relog(next,
  * where, first)`: has the log be other frames, as world-host.mjs says; `turn()`: how often it has been; `rested()`: this
- * is done for now.
+ * is done for now; `folding()`: the file is being folded, and nothing is begun till that is done (`on`). A fold may begin
+ * whenever this is not at work itself (`running`), and sees to what waits by then as well (`lend`).
  */
-export function mended({ log, file, own, renumbered, became, relog, turn, rested, say }) {
+export function mended({ log, file, own, renumbered, became, relog, turn, rested, folding = () => false, say }) {
   const parts = new WeakMap(), part = shorterOf(file)
   let going = null, waits = [], taken = [], timer = null, due = 0, last = -Infinity, ahead = 0, running = false, closed = false, runs = 0, tookMs = 0, longestMs = 0
   const now = () => Date.now() + ahead
@@ -144,13 +146,13 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
   /** What was taken up waits again, as before. */
   const back = () => { rmSync(part, { force: true }); waits.unshift(...taken); taken = [] }
   function plan() {
-    if (closed || running || !waits.length) return
+    if (closed || running || !waits.length || folding()) return
     // (Asked again, it is not put off: a street where one place after another is mended would never have its turn.)
     const at = Math.max(Date.now() + SOON, last + APART - ahead)
     if (timer && at >= due) return
     clearTimeout(timer)
     due = at
-    timer = setTimeout(() => { timer = null; running = true; going = run().then((done) => { if (!done) last = -Infinity }, (e) => { back(); console.error(`the world's file was not made shorter: ${e.stack ?? e}`) }).finally(() => { running = false; going = null; if (!closed && !waits.length) rested(); plan() }) }, at - Date.now())
+    timer = setTimeout(() => { timer = null; if (folding()) return; running = true; going = run().then((done) => { if (!done) last = -Infinity }, (e) => { back(); console.error(`the world's file was not made shorter: ${e.stack ?? e}`) }).finally(() => { running = false; going = null; if (!closed) rested(); plan() }) }, at - Date.now())
     timer.unref?.()
   }
   /** Makes the file shorter; false if that is to be done over, for the world has stopped or someone else has made the log another meanwhile. */
@@ -197,8 +199,8 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     if (over()) return false
     // From here at once. (What was done since the last of it was seen onto the disk is next to nothing.)
     const t0 = performance.now(), tail = log.slice(done).map((f, k) => numbered(f, next.length + k))
-    if (tail.length) { const fd = openSync(part, 'a'); try { writeFileSync(fd, Buffer.concat(tail)); fsyncSync(fd) } finally { closeSync(fd) } next.push(...tail) }
-    renameSync(part, file)
+    takePlace(part, file, Buffer.concat(tail))
+    next.push(...tail)
     taken = []
     relog(next, (i) => (i < count ? places[i] : i - count + behind), (n) => n - count + behind)
     longestMs = Math.max(longestMs, performance.now() - t0)
@@ -211,11 +213,12 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     done(boxes) { for (const box of boxes) waits.push({ box, upto: log.length }); plan() },
     /** The log is other frames now; `first(n)`: how many of them the first n of the old ones are. */
     renumbered(first) { const of = new Map(); for (const w of [...waits, ...taken]) { if (!of.has(w.upto)) of.set(w.upto, first(w.upto)); w.upto = of.get(w.upto) } },
-    /** Whether a place waits that was mended before the log was `count` frames: how much of those was before it is not known once they are made into others. */
-    waitsFor: (count) => waits.some((w) => w.upto < count) || taken.some((w) => w.upto < count),
-    /** The clock this waits by is moved on. */
+    /** What waits now, for a fold that begins: how much of the log was before a mending is not known once it is folded, so the fold takes it out. `took()`: it has, and is the log now. */
+    lend() { const lent = new Set(waits); return { boxes: waits.map(({ box, upto }) => ({ box, upto })), took() { waits = waits.filter((w) => !lent.has(w)) } } },
+    /** The clock this waits by is moved on; or what it waited for (`folding`) is over. */
     on(ms) { ahead += ms; plan() },
     get busy() { return running || waits.length > 0 },
+    get running() { return running },
     get stats() { return { runs, tookMs: Number(tookMs.toFixed(1)), longestMs: Number(longestMs.toFixed(1)), frames: log.length } },
     /** Lets go of it: answers once nothing more is done to the file, or to any beside it. */
     async close() { closed = true; clearTimeout(timer); await going },

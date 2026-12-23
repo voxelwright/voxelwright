@@ -608,6 +608,7 @@ let checks = [
   ['build-tools', 'node', ['test/build-tools.mjs'], false],
   ['anchor-zones', 'node', ['test/anchor-zones.mjs'], false],
   ['world-fold', 'node', ['test/world-fold.mjs'], false],
+  ['world-file', 'node', ['test/world-file.mjs'], false],
   ['fine', 'node', ['test/fine.mjs'], true],
   ['helper', 'node', ['test/helper.mjs'], true],
   ['kept', 'node', ['test/kept.mjs'], true],

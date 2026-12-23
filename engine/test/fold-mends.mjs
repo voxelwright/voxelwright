@@ -3,8 +3,8 @@
 // (serve/mended.mjs). Each has the log be other frames under the other.
 //
 // On the real server, with a field burnt before it started, somebody standing in it, and holes blown far from there:
-//  - a fold that was under way when the file was made shorter is dropped, and tried again;
-//  - none begins while a mended place waits to go out of the file, and the next begins straight after;
+//  - the file isn't made shorter by what was mended while a fold is under way, and is straight after;
+//  - a fold begins though a mended place waits to go out of the file, and takes it out;
 //  - a place mended while a fold is under way still goes, and a hole blown there again after that does not go with it;
 //  - a page that was there from the start, through all of it, has the same cells as one that joins at the end;
 //  - every file that takes the world's place is on the disk first;
@@ -29,8 +29,8 @@ const cells = (c, [x0, y0, z0, x1, y1, z1]) => { const out = []; for (let y = y0
 const differ = (a, b) => a.reduce((n, k, i) => n + (k !== b[i]), 0)
 
 const dir = mkdtempSync(join(tmpdir(), 'fold-mends-')), file = join(dir, 'world.log'), begun = join(dir, 'begun'), go = join(dir, 'go'), hold = join(dir, 'hold.mjs'), sure = join(dir, 'sure')
-// Every fold says that it has begun, and what comes of it is heard once `go` is there. And of every file that mending puts
-// in the place of the world's it is said whether all of it had been seen onto the disk.
+// Every fold says that it has begun, and what comes of it is heard once `go` is there. And of every file that
+// takes the place of the world's it is said whether all of it had been seen onto the disk.
 writeFileSync(hold, `
 import fs, { appendFileSync, existsSync, fstatSync, statSync } from 'node:fs'
 import later from 'node:fs/promises'
@@ -41,7 +41,7 @@ threads.Worker = class extends Real {
   constructor(url, how) { super(url, how); if (how?.workerData?.folds) { appendFileSync(${JSON.stringify(begun)}, 'x'); this.held = new Promise((r) => { const t = setInterval(() => { if (existsSync(${JSON.stringify(go)})) { clearInterval(t); r() } }, 20) }) } }
   on(event, f) { return super.on(event, this.held ? (...a) => void this.held.then(() => f(...a)) : f) }
 }
-const { openSync, fsyncSync, renameSync } = fs, { open } = later, ours = (path) => String(path).endsWith('.shorter'), at = new Map(), size = new Map()
+const { openSync, fsyncSync, renameSync } = fs, { open } = later, ours = (path) => String(path).startsWith(${JSON.stringify(`${file}.`)}) && /\\.(shorter|part|fold-[^.]*)$/.test(path) && !String(path).includes('.json'), at = new Map(), size = new Map()
 later.open = async (path, ...how) => { const h = await open(path, ...how); if (ours(path)) { const sync = h.sync.bind(h); h.sync = async () => { await sync(); size.set(path, (await h.stat()).size) } } return h }
 fs.openSync = (path, ...how) => { const fd = openSync(path, ...how); at.set(fd, path); return fd }
 fs.fsyncSync = (fd) => { fsyncSync(fd); size.set(at.get(fd), fstatSync(fd).size) }
@@ -77,6 +77,8 @@ const kindAt = async (x, y, z) => (await ask(`/world/at?x=${x}&y=${y}&z=${z}`)).
 const open = async ({ blast }) => (await Promise.all(ROUND.map(async (d) => { const c = blast.map((v, a) => v + d[a]); return await kindAt(...c) !== bare.world_kind(...c) }))).some(Boolean)
 /** Until every hole there is has been mended: all but the field, where somebody stands. */
 let had = 0
+/** How often the file has a hole's blast. */
+const kept_ = ({ blast }) => readFileSync(file, 'latin1').split(`"blast":[${blast}]`).length - 1
 const mended = async (what) => { had = (await until(`${what} is mended`, async () => { const s = await stands(); return s.mended > had && s.places === 1 && s })).mended }
 /** The world as a page makes it: one that joins now, up to "now"; or, `on`, one that stays (`page.c`, and how often a frame's number skipped one, which no page can go on from). */
 async function joined(on = null) {
@@ -101,41 +103,46 @@ try {
   await here()
   await until('the first fold begins', () => folds() === 1)
   await stands(61_000)
-  // The file is made shorter while a fold is under way.
+  // One is mended while the fold is under way.
   await dig(A)
   await mended('the first hole')
-  await until('it is out of the file', async () => { const s = await stands(); return s.places === 1 && s.file.runs === 1 && s })
-  // The next time is a minute off. A place mended now waits for it, and so do folds.
+  await sleep(2500)
+  const waits = (await stands()).file
+  writeFileSync(go, '')
+  const after = await until('the fold is done', async () => { const { file: f } = await stands(); return f.frames < waits.frames && f }, 10_000).catch(() => null)
+  check(waits.runs === 0 && after?.frames * 5 < waits.frames, `a place mended while a fold is under way waits, and the fold is still good (${waits.frames} frames, now ${after?.frames})`)
+  check(await until('it is out of the file', async () => (await stands()).file.runs === 1 && !kept_(A), 5000).catch(() => false), 'and it goes out of the file straight after')
+  // The next time is a minute off, and much is built meanwhile.
+  rmSync(go)
   await dig(B)
   await mended('the second hole')
-  writeFileSync(go, '')
-  await sleep(1000)
-  const dropped = await stands()
-  check(dropped.file.runs === 1 && dropped.file.frames >= burnt.length, `a fold under way when the file was made shorter is dropped (${dropped.file.frames} frames)`)
-  rmSync(go)
-  await sleep(11_000)
-  check(folds() === 1, `none begins while a mended place waits to go out of the file (${folds() - 1} did)`)
-  await stands(61_000)
-  await until('the file is made shorter again', async () => (await stands()).file.runs === 2)
-  const soon = await until('a fold begins', () => folds() === 2, 5000).catch(() => false)
-  check(soon, 'and one does straight after')
-  // One is mended while that fold is under way; and once it is done, dug again with somebody beside it.
+  const stood = (await stands()).file
+  for (let k = 0; k < 18; k++) {
+    const rows = []
+    for (let n = 0; n < 6000; n++) { const x = X + SIDE + 40 + n % 300, z = Z + k * 20 + Math.floor(n / 300); rows.push([x, x + 1, bare.feet_at(x, z), z, 8]) }
+    rows.sort((a, b) => a[2] - b[2])
+    const [x, , y, z] = rows[0], edit = [1, rows.length, ...rows.flat()]
+    await ask('/world/ask', { by: 'ada', edit, release: [x, y + 400, z] })
+    put(want, edit)
+  }
+  const begins = await until('a fold begins', () => folds() === 2, 15_000).catch(() => false)
+  check(begins && kept_(B) && (await stands()).file.runs === 1, `one begins though a mended place waits to go out of the file (${stood.bytes} bytes, now ${(await stands()).file.bytes})`)
+  // Two more are mended while that is under way; and once it is done, one is dug again with somebody beside it.
   await dig(C)
   await mended('the third hole')
   await dig(D)
   await mended('the fourth hole')
-  const before = (await stands()).file
   writeFileSync(go, '')
-  const after = await until('the fold is done', async () => { const { file: f } = await stands(); return f.frames < before.frames && f }, 10_000).catch(() => null)
-  check(after?.frames * 5 < before.frames && after.runs === 2, `with one that waits, a fold under way since before it was mended is still good (${before.frames} frames, now ${after?.frames})`)
+  const out = await until('the second hole is out of the file', () => !kept_(B), 10_000).catch(() => false), again = await stands()
+  check(out && again.file.runs === 1 && kept_(C) === 1 && kept_(D) === 1, `the fold takes that out as well, and what was mended since it began waits (${[A, B, C, D].map(kept_)} blasts in it)`)
   people.set('ada', C.at)
   await here()
   await dig(C)
   await until('the third hole is dug again', () => open(C))
-  const again = await stands()
   await stands(61_000)
-  const last = await until('the file is made shorter once more', async () => { const { file: f } = await stands(); return f.runs > again.file.runs && f })
-  check(again.file.runs === 2 && last.frames < again.file.frames, `and what waited goes out of the folded file (${again.file.frames} frames, now ${last.frames})`)
+  const last = await until('the file is made shorter again', async () => { const { file: f } = await stands(); return f.runs > again.file.runs && f })
+  // (What was done where a hole is open stays, all of it: the blast that was mended there too.)
+  check(kept_(C) === 2 && !kept_(D), `and goes out of the folded file, and the hole dug again does not (${[A, B, C, D].map(kept_)} blasts in it)`)
   const live = await Promise.all([A, B, C, D].map(open))
   check(live.join() === 'false,false,true,false', `the hole dug again is open, and no other (${live.join()})`)
   const page = await joined(), said = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page.c, b))), crater = cells(page.c, AGAIN)
@@ -144,7 +151,7 @@ try {
   const both = [STREET, ON, AGAIN, FIELD].map((b) => differ(cells(stayed.c, b), cells(page.c, b)))
   check(both.join() === '0,0,0,0' && !stayed.skipped && stayed.frames > page.frames, `and so has one that was there all along (${both.join(', ')} not; ${stayed.frames} frames told to it, ${stayed.skipped} numbers skipped, and ${page.frames} to the one that joined)`)
   const disk = readFileSync(sure, 'utf8')
-  check(disk.length === last.runs && !disk.includes('n'), `every file mending made was on the disk before it took the world's place (${disk})`)
+  check(disk.length === last.runs + 3 && !disk.includes('n'), `every file that took the world's place was on the disk before: at the start, of two folds and of ${last.runs} mendings (${disk})`)
   server.stop(); await sleep(1500)
   server = await serve('/dev/null', ['--world', file, '--mends', '0'])
   const page2 = await joined(), left = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b))).concat(differ(crater, cells(page2.c, AGAIN)))
