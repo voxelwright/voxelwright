@@ -236,7 +236,7 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
   for (const p of prims) {
     const m = json.materials[p.material], pbr = m.pbrMetallicRoughness ?? {}
     const made = {
-      baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1], metallicFactor: pbr.metallicFactor ?? 1, roughnessFactor: pbr.roughnessFactor ?? 1, emissiveFactor: m.emissiveFactor ?? [0, 0, 0],
+      baseColorFactor: pbr.baseColorFactor ?? [1, 1, 1, 1], metallicFactor: pbr.metallicFactor ?? 1, roughnessFactor: pbr.roughnessFactor ?? 1, emissiveFactor: m.emissiveFactor ?? [0, 0, 0],
       baseColorImage: texImage(pbr.baseColorTexture), normalImage: texImage(m.normalTexture), metallicRoughnessImage: texImage(pbr.metallicRoughnessTexture), emissiveImage: texImage(m.emissiveTexture),
       alphaMode: m.alphaMode ?? 'OPAQUE', alphaCutoff: m.alphaCutoff ?? 0.5, doubleSided: Boolean(m.doubleSided),
       ...(m.occlusionTexture ? { occlusionImage: texImage(m.occlusionTexture) } : {}),

@@ -56,6 +56,9 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   const have = new Set([...seen].map((id) => SURFACES[id]))
   for (const s of ['skin', 'eye', 'hair', 'nylon', 'cotton', 'rib', 'cargo', 'rubber', 'metal']) assert.ok(have.has(s), `the body has ${s}`)
   for (const m of body.materials) for (const k of ['baseColorImage', 'normalImage', 'metallicRoughnessImage', 'occlusionImage']) assert.ok(m[k] >= 0, `${m.name} has a ${k}`)
+  // The renderer reads these fields off every material without asking; a pack without one parses, and then cannot be uploaded.
+  const shape = (v) => (Array.isArray(v) ? `${v.length} numbers` : typeof v)
+  for (const m of body.materials) for (const [k, v] of Object.entries(rig.materials[0])) assert.equal(shape(m[k]), shape(v), `${m.name} has the renderer's "${k}"`)
   ok(`${have.size} surfaces told apart by vertex, ${body.materials.length} draws, colour, normal and occlusion/roughness/metal maps on each`)
 
   assert.ok(body.triangleCount >= 60_000 && body.triangleCount <= 90_000, `${body.triangleCount} triangles near (60,000 to 90,000)`)
