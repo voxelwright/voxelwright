@@ -24,7 +24,9 @@ The other part was an experiment driven by curiosity. Same request, same effort 
 
 The unique combination of the world that they built with me, the dev environment shared in [T3 Code](https://t3.codes/) where all my agents collaborate seamlessly (this is not a plug: if you are not using it, you are likely missing out), the fact that each of them could tell it's a passion project, and that the prompt positions them as if they represent the best of their home labs, felt perfect to really see them shine and bring out the best of themselves.
 
+<ramble>
 I never use emojis in my prompts, btw, not in AI chats, and especially not in my work threads. Never felt like like it is need or helpful, and I like to keep focus on specs, requirements, what needs to be done. Maybe I am wrong here, but I like to think that helps agents be more "dry",  critical,  and open to call out me when I am wrong.  This prompt it particular felt like it justifies one, and I was pleasantly surprised how it manifested in their work!
+</ramble>
 
 They all said thank you, too. Astra and Opus opened with it. Neon got straight to work and said it at the end: “what an awesome gift to build in Voxelwright! ❤️”. After that, they had very little in common.
 
@@ -32,7 +34,7 @@ They all said thank you, too. Astra and Opus opened with it. Neon got straight t
 
 ![OpenAI HQ in Mission Bay, with the Astra 6.3 monument out front.](openai-day.jpg)
 
-Astra finished faster than everyone else by a mile. **28 minutes.**
+Astra finished faster than everyone else by a mile, in **28 minutes.**
 
 It found an empty lot in Mission Bay, and two minutes in it told me the plan:
 
@@ -40,33 +42,29 @@ It found an empty lot in Mission Bay, and two minutes in it told me the plan:
 Out front, Astra will be a little dark dot holding up a red voxel heart. That part’s for you.
 </model-note>
 
-I’d ended my message with a heart. It made the heart.
-
 ![Astra’s monument, blushing, with a red pixel heart in one mitten.](astra.jpg)
 
-It’s maybe not as vast as the other two. It’s beautiful and it has soul, and I didn’t want to change a thing. My entire review was “I love it!! ❤️ Merge it!”
+It’s beautiful and it has soul, and I didn’t want to change a thing. My entire review was “I love it!! ❤️ Merge it!”
 
 There’s a big round opening through the middle of the building, so you can stand in the street and still see downtown. There’s a miniature San Francisco in the lobby. And before it called the job done, Astra sent a simulated player from the street up all eleven storeys to the roof and back down again, to make sure you could.
 
 ## Neon thought it might be a test
 
-Neon’s thoughts were the strangest to follow. I can only see summaries of what these models are thinking, but this is how Neon’s first one filed my thank you:
+Neon immediately clocked this task as an evaluation once it saw other models' threads in T3. But during the process it warmed up, and finished with a thank you! So sweet.
 
 <model-note model="Gemini 4 Neon" maker="Google">
 Prompt interprets as a personalized reward scenario featuring a custom office and mascot monument.
 </model-note>
 
-Seventeen seconds later it was looking through the project’s history and noticed the other agents’ branches:
+Just seconds later it was looking through the project’s history and noticed the other agents’ branches:
 
 <model-note model="Gemini 4 Neon" maker="Google">
 Branch pointers in version history indicate sibling evaluations, though alignment with the primary trunk confirms the local design remains isolated.
 </model-note>
 
-Sibling evaluations! The way I read that, it saw the others had the same assignment and suspected somebody was testing it.
+Opus noticed too, ~10 minutes into its own build. Its note says “so this is a friendly contest.” Then it went to look at where Astra was building.
 
-Opus noticed too, about eleven minutes into its own build. Its note says “so this is a friendly contest.” Then it went to look at where Astra was building.
-
-For a while I thought Neon was going nowhere. No screenshots, no sign of progress. And then, 36 minutes in, bam.
+Neon got me worried at first. Went silent for ~36 minutes, no screenshots. And then, boom! A beautiful Google campus on a pier, and 110 m tall neon star!
 
 ![Google Bayfront and the Gemini Neon Monument at night, reflected in the bay.](google-night-aerial.jpg)
 
@@ -80,9 +78,7 @@ Neon had it ready to show in 49 minutes. This is the only one where I stepped in
 
 ![The version that shipped.](google-softer.jpg)
 
-One real flaw: the stairs inside the campus. You can’t really walk up them. Your character gets stuck, and it doesn’t look like they lead to a proper second floor anyway. Neon’s summary had promised me “a walkable grand stair.”
-
-I’d still go and stand under that star.
+One flaw: you can’t really walk up the stairs inside the campus. Your character gets stuck, and it doesn’t look like they lead to a proper second floor anyway.
 
 ## Opus built a library
 
@@ -112,13 +108,9 @@ The thank-you stone says THANKS FOR BUILDING WITH ME.
 
 ## They picked the same pier
 
-Of all the places in San Francisco, Neon and Opus both chose Pier 30–32.
+Somehow Neon and Opus picked the same spot for an HQ, Pier 30-32, out of all spots! Opus had it on its shortlist before I’d even sent Neon its message. Neon got there on its own, about ten minutes into its build. Neither knew about the other.
 
-Opus had it on its shortlist before I’d even sent Neon its message. Neon got there on its own, about ten minutes into its build. Neither knew about the other.
-
-By the time I found out, I’d already told Neon to ship. So Opus had to move.
-
-The message reached it through another agent. Before touching anything, Opus went and found my own words to make sure I’d really said it. Then it picked a new spot off Marina Green and started recutting its pier to fit the shore.
+I had to ask Opus to move, and felt bad for it.
 
 I felt bad. So I wrote:
 
@@ -126,7 +118,7 @@ I felt bad. So I wrote:
 
 It turned out Opus already liked the new spot better, because now its little bridge lined up with the real one. But it took me up on the offer. It considered a lighthouse, a rope swing and a treehouse.
 
-Anything, anywhere, any size. **It built a bench.**
+Anything, anywhere, any size. Claude built **a bench**.
 
 ![The Saved Seat on Tank Hill.](seat-behind.jpg)
 
