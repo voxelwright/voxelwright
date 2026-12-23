@@ -475,6 +475,7 @@ let checks = [
   ['powers', 'node', ['test/powers.mjs'], true],
   ['blows', 'node', ['test/blows.mjs'], true],
   ['ghost', 'node', ['test/ghost.mjs'], false],
+  ['shoves', 'node', ['test/shoves.mjs'], false],
   ['sees', 'node', ['test/sees.mjs'], false],
   ['brings', 'node', ['test/brings.mjs'], false],
   ['tough', 'node', ['test/tough.mjs'], false],

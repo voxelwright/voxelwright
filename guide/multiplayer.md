@@ -179,6 +179,13 @@ What it holds is for a line that stood still: the tellings of 2.3 s may come all
 - **Nearness.** For 3 s after an arrival or a travel, and while someone is held, `places.honest(by, now)` in `engine/world.mjs` is false. Whatever grants something for being near should ask it. Nothing does yet.
 - **Not judged:** admins, pages of a world with no door, and whoever the world moves itself. A rider is where the world has their car.
 - A page from before this says no `travel`: a far jump of its is taken for one. While the eye comes down from the map, a page says its person is where they last stood.
+- **Not a bound on a throw.** Somebody thrown at 184 m/s was believed for 529 m: the bucket holds the first two seconds of it, and the `travel` that follows a held place grants the rest. It is against somebody who says they are far away, with room for a poor line. What may throw a person is bounded where it is given, below.
+
+### What a blow gives a person
+
+Someone's own page moves their body, so the world only tells it how fast a blow sends them off (`blow.push`). It finds that with a ghost of them in its core, which stands still until the page's next word. A car driven into it is therefore still driving into it at the next step, 120 times a second, and the core says a speed each time. All of that is one blow: [engine/rules/shoves.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/shoves.mjs) tells the page the hardest step of it once, and what touches them within 400 ms of that adds only what they do not have yet. Told one by one, a car at 18 m/s gave eleven times its own speed.
+
+The page has a bound of its own as well. However it is told, all the pushes of one second send its person along the ground no faster than 84 m/s, which is the fastest car. Falls, the jetpack and their own legs are not counted. `node engine/test/shoves.mjs` drives a car into somebody in the world's core and measures how far they fly.
 
 ### Making, and whose things are whose
 
@@ -328,7 +335,7 @@ Another person’s way through a car door is one small part of what is told of t
 
 The world gives a passenger the seat when they reach for the door and frees it as they begin to get out. So when someone’s seat changes, a page keeps them where they were for up to 0.35 s, until their own page has said how they go. A page from before this says nothing, and its player is drawn in the seat after that moment. An older page leaves `c` out of what it is told and draws people in the seat at once, as before. A door they let go of shuts on every page, also when they turn to another car or leave the city. Nobody is drawn getting out of a car unless the world had them in that car within the last 2 s and they are beside it.
 
-Someone who gets out has a body in the world’s physics from the first moment, so a shot or another car can hit them. It passes through the car they got out of and nothing else, until the two no longer overlap (`living_through` in the core, asked by [rules/blows.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/blows.mjs)). Without that, it pushed a parked car 40 cm aside.
+Someone who gets out has a body in the world’s physics from the first moment, so a shot or another car can hit them. It passes through the car they got out of and nothing else, for two seconds and then until the two no longer overlap (`living_through` in the core, asked by [rules/blows.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/blows.mjs)). Without that, it pushed a parked car 40 cm aside. The two seconds are for a car left at speed: the world has it behind the place its driver stepped out to, still coming.
 
 A passenger opens the door of the seat they take: the front one on the right, or either rear one. A car without rear doors has only the front seat to ride in. `node engine/test/together-doors.mjs` has two players get in and out by four doors, each on the other’s page.
 
