@@ -21,6 +21,7 @@
 // The module touches no `document`, `window` or `location` at import time. Everything it reads is injected, so
 // `node test/app-shell.mjs` drives it in plain Node. Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { LOAD_STRIP_CSS, stripLit, stripSegments } from './load-strip.ts'
 import type { KeyGate } from './key-gate.ts'
 
 // ── Routes ──
@@ -669,12 +670,11 @@ export function createAppShell(env: ShellEnv): AppShell {
 
 // ── The transition strip (#1367, reference 43) ──
 //
-// A compact hardware module in the bottom-right corner: where you are leaving, chevron LEDs, where you are going; a
-// recessed segmented LED bar beside an amber readout; and a sculpted Cancel key with a carved ESC in its top-left
-// corner (no ESC on touch). It wears the player's Finish & Fittings build. The pack telemetry (WARM IN VRAM,
+// The load strip (load-strip.ts, which the realm's loader wears too) in the bottom-right corner: where you are leaving,
+// chevron LEDs, where you are going; a segmented LED bar beside an amber readout; and a Cancel key with ESC etched in
+// its corner (no ESC on touch). It wears the player's Finish & Fittings build. The pack telemetry (WARM IN VRAM,
 // RELEASED, STREAMING DELTA) is drawn only when the Debug telemetry is on.
 
-export const STRIP_SEGMENTS = 24
 export const STRIP_CHEVRONS = 10
 
 export interface StripView {
@@ -700,7 +700,7 @@ export function stripView(s: ShellStatus, o: { telemetry: boolean; touch: boolea
     fromLabel: returning ? to : from,
     toLabel: returning ? from : to,
     percent: s.percent,
-    lit: Math.round(STRIP_SEGMENTS * s.percent / 100),
+    lit: stripLit(s.percent),
     cancellable: s.cancellable,
     returning,
     telemetry: o.telemetry ? [...s.packs].map(([pack, st]) => ({ pack, state: PACK_STATE_TEXT[st] })) : null,
@@ -711,113 +711,60 @@ export function stripView(s: ShellStatus, o: { telemetry: boolean; touch: boolea
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 export function stripMarkup(v: StripView): string {
-  const segs = Array.from({ length: STRIP_SEGMENTS }, (_, i) => `<i${i < v.lit ? ' data-on' : ''}></i>`).join('')
   const chevrons = Array.from({ length: STRIP_CHEVRONS }, () => '<i></i>').join('')
-  const legend = v.touch ? '' : '<kbd class="vx-shell-legend" aria-hidden="true">ESC</kbd>'
+  const legend = v.touch ? '' : '<span class="vx-shell-legend vx-craft-corner" aria-hidden="true">ESC</span>'
   const telemetry = v.telemetry
     ? `<dl class="vx-shell-telemetry" data-shell-telemetry>${v.telemetry.map(t => `<dt>${esc(t.pack)}</dt><dd>${esc(t.state)}</dd>`).join('')}</dl>`
     : ''
-  return `<div class="vx-shell-route">
-    <span class="vx-shell-from vx-oled">${esc(v.fromLabel)}</span>
-    <span class="vx-shell-chevrons" aria-hidden="true">${chevrons}</span>
-    <span class="vx-shell-to vx-oled">${esc(v.toLabel)}</span>
+  return `<div class="vx-load vx-craft-module"><div class="vx-load-row">
+    <span class="vx-shell-from vx-load-glass vx-craft-display">${esc(v.fromLabel)}</span>
+    <span class="vx-shell-chevrons vx-load-glass vx-craft-display" aria-hidden="true">${chevrons}</span>
+    <span class="vx-shell-to vx-load-glass vx-craft-display">${esc(v.toLabel)}</span>
   </div>
-  <div class="vx-shell-meter">
-    <span class="vx-shell-bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v.percent}">${segs}</span>
-    <output class="vx-shell-pct vx-oled">${v.percent}%</output>
-    <button class="vx-hw-key vx-shell-cancel" type="button" aria-keyshortcuts="Escape"${v.cancellable ? '' : ' disabled'}>${legend}<span>Cancel</span></button>
-  </div>${telemetry}`
+  <div class="vx-load-row">
+    <span class="vx-load-bar vx-craft-meter" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v.percent}">${stripSegments(v.lit)}</span>
+    <output class="vx-load-pct vx-load-glass vx-craft-display">${v.percent}%</output>
+  </div>
+  <button class="vx-shell-cancel vx-load-key vx-craft-key" type="button" aria-keyshortcuts="Escape"${v.cancellable ? '' : ' disabled'}><span class="vx-craft-cap">${legend}<span class="vx-craft-legend">Cancel</span></span></button>${telemetry}</div>`
 }
 
-export const SHELL_STRIP_CSS = `
+export const SHELL_STRIP_CSS = `${LOAD_STRIP_CSS}
 .vx-shell-strip {
   position: fixed;
   inset-block-end: max(16px, env(safe-area-inset-bottom));
   inset-inline-end: max(16px, env(safe-area-inset-right));
   z-index: 2147483000;
-  inline-size: min(440px, calc(100vw - 32px));
-  box-sizing: border-box;
-  display: grid;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 7px;
-  background: var(--vx-craft-case, #1d1c1b);
-  color: var(--vx-craft-ink, #f4f6fa);
-  font: 600 11px/1 'JetBrains Mono', ui-monospace, monospace;
-  letter-spacing: 0.06em;
-  box-shadow: inset 0 1px 0 var(--vx-craft-bevel, #ffffff24), inset 0 -2px 0 #0007, 0 0 0 1px #0009, 0 8px 22px #000a;
+  inline-size: min(480px, calc(100vw - 32px));
 }
-.vx-shell-strip[data-esc-translucent] { background: color-mix(in srgb, var(--vx-craft-case, #1d1c1b) 78%, transparent); backdrop-filter: blur(10px); }
-.vx-shell-route { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; }
-.vx-shell-strip .vx-oled {
-  padding: 6px 9px;
-  border-radius: 4px;
-  background: #0b0b0c;
-  box-shadow: inset 0 2px 4px #000d, 0 1px 0 var(--vx-craft-bevel, #ffffff1c);
-  white-space: nowrap;
-}
-.vx-shell-from, .vx-shell-to { color: #ffb347; text-shadow: 0 0 6px #ff8a1f66; }
-.vx-shell-chevrons {
-  display: flex; justify-content: center; gap: 2px; min-inline-size: 0; overflow: hidden;
-  padding: 6px; border-radius: 4px; background: #0b0b0c; box-shadow: inset 0 2px 4px #000d;
-}
+.vx-load .vx-shell-chevrons { flex: 1; min-inline-size: 0; flex-wrap: wrap; place-content: flex-start center; gap: 20px 2px; padding: 7px 6px; overflow: hidden; } /* whole chevrons only: the rest wrap out of sight */
 .vx-shell-chevrons > i {
-  inline-size: 7px; block-size: 10px; flex: none;
+  position: relative; inline-size: 7px; block-size: 10px; flex: none;
   clip-path: polygon(0 0, 45% 0, 100% 50%, 45% 100%, 0 100%, 55% 50%);
   background: #3a1a10;
-  animation: vx-shell-chevron 1.1s linear infinite;
 }
-.vx-shell-strip[data-returning] .vx-shell-chevrons { transform: scaleX(-1); }
-${Array.from({ length: STRIP_CHEVRONS }, (_, i) => `.vx-shell-chevrons > i:nth-child(${i + 1}) { animation-delay: ${(i * 0.09).toFixed(2)}s; }`).join('\n')}
-@keyframes vx-shell-chevron { 0%, 40% { background: #ff5a1f; box-shadow: 0 0 6px #ff5a1f; } 70%, 100% { background: #3a1a10; box-shadow: none; } }
-.vx-shell-meter { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; }
-.vx-shell-bar {
-  display: grid; grid-template-columns: repeat(${STRIP_SEGMENTS}, 1fr); gap: 2px;
-  block-size: 22px; padding: 4px; border-radius: 4px;
-  background: #0b0b0c; box-shadow: inset 0 2px 5px #000e, 0 1px 0 var(--vx-craft-bevel, #ffffff1c);
-}
-.vx-shell-bar > i { border-radius: 1px; background: #241612; box-shadow: inset 0 1px 0 #ffffff0a; }
-${Array.from({ length: STRIP_SEGMENTS }, (_, i) => {
-  const t = i / (STRIP_SEGMENTS - 1)
-  const r = 255, g = Math.round(64 + t * 120), b = Math.round(24 + t * 20)
-  return `.vx-shell-bar > i:nth-child(${i + 1})[data-on] { background: rgb(${r} ${g} ${b}); box-shadow: 0 0 5px rgb(${r} ${g} ${b} / 0.7); }`
-}).join('\n')}
-.vx-shell-pct { min-inline-size: 4.2ch; text-align: end; font-size: 17px; color: #ffb347; text-shadow: 0 0 8px #ff8a1f88; }
-.vx-shell-cancel {
-  position: relative; display: inline-flex; align-items: center;
-  min-block-size: 34px; padding: 8px 12px 6px 24px; border: 0; border-radius: 5px;
-  background: var(--vx-craft-cap, linear-gradient(180deg, #2a2f3a, #191d24));
-  color: var(--vx-craft-cap-ink, #f4f6fa);
-  font: 600 12px/1 'Space Grotesk', system-ui, sans-serif; letter-spacing: 0.02em; cursor: pointer;
-  box-shadow: inset 0 1px #ffffff2e, inset 0 -2px #0006, 0 3px 0 var(--vx-craft-skirt, #101014), 0 4px 6px #0008;
-}
-.vx-shell-cancel:active:not(:disabled) { transform: translateY(2px); box-shadow: inset 0 1px #ffffff2e, inset 0 -1px #0006, 0 1px 0 var(--vx-craft-skirt, #101014); }
-.vx-shell-cancel:disabled { opacity: 0.45; cursor: default; }
-.vx-shell-cancel:focus-visible { outline: 2px solid #f4f7fa; outline-offset: 2px; }
-.vx-shell-legend {
-  position: absolute; inset-block-start: 4px; inset-inline-start: 6px;
-  font: 600 7.5px/1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.04em;
-  color: color-mix(in srgb, var(--vx-craft-cap-ink, #f4f6fa) 65%, transparent);
-  background: none; border: 0; box-shadow: none; padding: 0;
-}
+.vx-shell-chevrons > i::after { content: ''; position: absolute; inset: 0; background: #ff5a1f; animation: vx-shell-chevron 1.1s linear infinite; }
+.vx-shell-strip[data-returning] .vx-shell-chevrons > i { transform: scaleX(-1); }
+.vx-shell-strip[data-returning] .vx-shell-chevrons { flex-direction: row-reverse; }
+${Array.from({ length: STRIP_CHEVRONS }, (_, i) => `.vx-shell-chevrons > i:nth-child(${i + 1})::after { animation-delay: ${(i * 0.09).toFixed(2)}s; }`).join('\n')}
+@keyframes vx-shell-chevron { 0%, 40% { opacity: 1; } 70%, 100% { opacity: 0; } }
 .vx-shell-telemetry {
+  grid-column: 1 / -1;
   display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; padding: 6px 8px;
-  border-radius: 4px; background: #0b0b0c; box-shadow: inset 0 2px 4px #000d; font-size: 9.5px;
+  border-radius: 4px; background: #0b0b0c; font-size: 9.5px;
 }
 .vx-shell-telemetry dt { color: #8f96a3; }
 .vx-shell-telemetry dd { margin: 0; color: #5ef0a0; }
 @media (pointer: coarse) {
-  .vx-shell-legend { display: none; }
-  .vx-shell-cancel { padding-inline-start: 12px; min-block-size: 36px; }
-  .vx-shell-cancel::before { content: ''; position: absolute; inset: -6px; }
+  .vx-shell-legend.vx-craft-corner { display: none; }
 }
 @media (max-width: 520px) {
-  .vx-shell-strip { inline-size: calc(100vw - 32px); }
-  .vx-shell-route { grid-template-columns: 1fr auto 1fr; }
-  .vx-shell-from, .vx-shell-to { overflow: hidden; text-overflow: ellipsis; }
+  /* both names whole: the route has the first row to itself, and the key stands beside the bar */
+  .vx-shell-strip .vx-load-row:first-child { grid-column: 1 / -1; }
+  .vx-shell-strip .vx-load-row { align-items: center; }
+  .vx-shell-strip .vx-load-key { grid-area: 2 / 2 / 3 / 3; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .vx-shell-chevrons > i { animation: none; background: #ff5a1f; }
+  .vx-shell-chevrons > i::after { animation: none; }
 }
 `
 
@@ -849,8 +796,6 @@ export interface TransitionStrip {
   element(): StripElement | null
   dispose(): void
 }
-
-const TRANSLUCENT = ['smoke-poly', 'jade-poly', 'purple-poly']
 
 /**
  * The strip on a page: shown while a transition runs, gone when it ends. Esc and the Cancel key call `cancel` while
@@ -890,9 +835,7 @@ export function createTransitionStrip(o: {
     root.setAttribute('data-vx-surface', 'hardware')
     root.setAttribute('role', 'status')
     root.setAttribute('aria-live', 'polite')
-    let build: { enclosure?: unknown } | null = null
-    try { build = applyHardwareBuild(root, loadHardwareBuild(o.storage ?? undefined)) } catch { build = null }
-    root.toggleAttribute('data-esc-translucent', TRANSLUCENT.includes(String(build?.enclosure ?? '')))
+    try { applyHardwareBuild(root, loadHardwareBuild(o.storage ?? undefined)) } catch { /* the standard finish */ }
     root.addEventListener('click', onClick as (e: never) => void)
     o.win.addEventListener('keydown', onKey as (e: never) => void, true)
     o.doc.body?.append(root)

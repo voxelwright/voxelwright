@@ -37,6 +37,7 @@ import { answerPings } from '../ping.mjs'
 import { plain } from '../player/serve.mjs'
 import { mirrorPage } from './lib/mirror.mjs'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
+import { loaderMarkup } from '../sf/loading-page.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -78,7 +79,7 @@ globalThis.pages = () => browser.contexts()
 const picture = backdrop ? `data:image/png;base64,${readFileSync(backdrop).toString('base64')}` : ''
 const consoled = [], errors = [], dialogs = [], requests = []
 /** The page a friend's link opens, with nothing of the game in it but the join and the console. Its `bench` is what the game would have made of it. */
-const LOADER = readFileSync(join(here, 'page', 'loading.html'), 'utf8').replaceAll('{{name}}', 'San Francisco')
+const LOADER = loaderMarkup(readFileSync(join(here, 'page', 'loading.html'), 'utf8')).replaceAll('{{name}}', 'San Francisco')
 const html = (master, { loader = false, ...realm } = {}) => `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>html,body{height:100%;margin:0;background:#7f95a8 ${picture ? `url(${picture}) center/cover` : ''}}</style>
 <script type="application/json" id="realm">${JSON.stringify({ name: 'San Francisco', id: 'sf', rules: { lobbies: { master } }, ...realm })}</script>
 <body>${loader ? LOADER : ''}<script type="module">
@@ -356,12 +357,12 @@ if (!['join', 'game'].includes(only)) {
     await p.keyboard.press('Escape')
     await p.waitForFunction(() => !document.querySelector('#lobbies').open)
     await p.evaluate(() => { window.heard = [] })
-    await p.waitForSelector('#loading .reaction button', { timeout: 8000 })
-    await p.locator('#loading .reaction button').focus()
+    await p.evaluate(() => { window.skipped = 0; villageLoading.step('skyline'); villageLoading.onSkipShaders(() => window.skipped++); villageLoading.shaderProgress(1, 9) })
+    await p.locator('#loading .skip button').focus()
     await p.keyboard.press('Enter')
-    const light = await p.locator('#loading .reaction button').getAttribute('data-light')
+    const skipped = await p.evaluate(() => window.skipped)
     await p.keyboard.press('r'); await p.keyboard.press('w')
-    check(light === 'wait' && (await p.evaluate(() => window.heard.length)) === 0, `the console shut, the loader's own key works and the city hears none (${light}; ${await p.evaluate(() => window.heard.join())})`)
+    check(skipped === 1 && (await p.evaluate(() => window.heard.length)) === 0, `the console shut, the loader's own key works and the city hears none (${skipped}; ${await p.evaluate(() => window.heard.join())})`)
     await p.evaluate(() => { window.old = true; bench.list() })
     await p.waitForFunction(() => document.activeElement?.matches('#lobbies .rows input:checked'))
     await p.keyboard.press('Enter')

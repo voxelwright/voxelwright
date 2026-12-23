@@ -213,7 +213,7 @@ test('failed loader stops its reel and ignores late boot stages', async () => {
     style: {}, dataset: {},
     setAttribute: (name, value) => attrs.set(name, value), removeAttribute: (name) => attrs.delete(name),
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
-    append() {}, getAnimations: () => [], querySelector: () => el,
+    children: [], append() {}, getAnimations: () => [], querySelector: () => el,
   }
   const removed = []
   const document = {

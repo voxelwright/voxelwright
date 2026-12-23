@@ -1,18 +1,21 @@
 <!-- The loader (#450, #710): what a realm's page shows from its first byte until the visitor can use it. sf/build.mjs
-     puts it in the realm's page, with the realm's name and its postcards (sf/loading-page.mjs). It owes the page's code
+     puts it in the realm's page, with the realm's name, its postcards and its strip (sf/loading-page.mjs). It owes the page's code
      nothing, so it is there while that code comes.
 
      Postcards: the game at its best, moments staged and taken in the engine (a slide over the Bay, a wet night on
      Columbus, a shopfront going up), each panned slowly and dissolved boldly into the next (sf/loading-postcards.mjs),
      wide and upright each with its own. The pans are the compositor's own, so they go on while the page is busy; each
      card is asked for once the one before it has come, and only the first on a link that asks to save data. Without
-     motion wanted they stand still and cross-fade. A build with no postcards shows its card on the dark alone.
+     motion wanted they stand still and cross-fade. A build with no postcards shows its strip on the dark alone.
+
+     The strip: the hardware module that also shows the trip between the game and the Studio (page/load-strip.ts), in the
+     player's own finish. An upright window has it along the bottom edge and the reel ends above it, so no picture is
+     covered; a wide one has it in the bottom-right corner.
 
      main.ts tells it through page/loading.ts: step(stage) as each ends, stageProgress(share) during one, done(), when
      the reel dissolves into the live picture, and fail() (the page's own words are then shown over it, and it dims). -->
-<link rel="preload" href="../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-  @font-face { font-family: "Vox Zakon Loader"; src: url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2") format("woff2"); font-display: swap; }
+  /*strip*/
   /* Over everything of the page's own (its controls are 2 to 40), under the site's notice (50). */
   #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: pan-y; background: #120f12; }
   /* A reel of layers under the card, on the dark of a dusk. */
@@ -20,23 +23,29 @@
   #loading .reel { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
   #loading .reel > * { position: absolute; left: 0; top: 0; opacity: 0; transform-origin: 0 0; will-change: transform, opacity; user-select: none; -webkit-user-select: none; pointer-events: none; }
   #loading.failed .reel { filter: brightness(0.38) saturate(0.6); transition: filter 0.4s ease-out; }
-  #loading .bar { height: 5px; background: #090b10; box-shadow: inset 0 1px 2px #000, 0 1px #ffffff30; overflow: hidden; }
-  #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
-  #loading .readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 500 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #d5dae1; }
-  #loading .percent { font-size: 18px; color: #f4f1ea; }
-  #loading .timer { position: relative; margin-left: auto; display: inline-flex; align-items: center; }
+  /* The strip, in the corner of a wide window. */
+  #loading .card { position: absolute; z-index: 1; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); width: min(480px, calc(100vw - 32px)); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; }
+  #loading .job { flex: 1; min-width: 0; }
+  #loading .job p { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; line-height: 18px; letter-spacing: 0; text-transform: none; }
+  /* A phone has no room for both the city and what is being done. */
+  @media (max-width: 520px) { #loading h1 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); } }
+  #loading .readout .percent { font-size: 14px; }
+  #loading .readout .eta:empty { display: none; }
   #loading .digits { display: flex; overflow: hidden; height: 18px; line-height: 18px; white-space: pre; }
   #loading .digits span { align-self: start; }
-  #loading .digits + .elapsed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #loading .job { min-height: 2.7em; overflow-wrap: anywhere; font: 500 14px/1.35 system-ui, sans-serif; }
-  #loading .compile { color: #cfd6df; font-size: 13px; }
+  #loading .digits + .elapsed, #loading .skip span.note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #loading .skip { display: contents; }
+  #loading .skip[hidden] { display: none; }
+  /* An upright window: the strip is the bottom edge, and the picture stops where it starts. */
+  @media (orientation: portrait) {
+    #loading { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+    #loading .reel { position: relative; inset: auto; }
+    #loading .card { position: relative; right: auto; bottom: auto; width: auto; animation: none; }
+    #loading .vx-load { border-width: 1px 0 0; border-radius: 0; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
-  #loading .card { position: absolute; grid-template-columns: minmax(0, 1fr); left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; width: 360px; max-height: calc(100dvh - 2 * max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom))); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 12px 14px 13px; border-radius: 6px; border: 1px solid #ffffff35; background: rgba(12, 16, 22, 0.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
-  #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
-  #loading p { margin: 0; font-variant-numeric: tabular-nums; }
-  #loading .timer::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
-  /* A reel and its card dissolve as one. Fading the card sooner exposes the bright picture underneath. */
+  /* A reel and its strip dissolve as one. Fading the strip sooner exposes the bright picture underneath. */
   /* The page's own words (z-index 20) say what went wrong: over the picture, darkened for them. */
   #loading.failed { z-index: 19; cursor: default; }
   #loading.failed .card { display: none; }
@@ -44,13 +53,6 @@
   .vw-fail { position: fixed; inset: 0; z-index: 46; box-sizing: border-box; margin: auto; height: fit-content; width: min(26rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; display: grid; gap: 10px; padding: 22px 22px 18px; border-radius: 14px; background: rgba(12, 16, 22, 0.82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 12px 40px rgba(8, 12, 18, 0.45), 0 0 0 200vmax rgba(6, 9, 13, 0.4); font: 400 16px/1.45 -apple-system, system-ui, sans-serif; text-align: left; animation: loading-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   dialog.vw-fail { border: 0; max-width: none; max-height: calc(100dvh - 32px); }
   dialog.vw-fail::backdrop { background: transparent; }
-  #loading .card { box-sizing: border-box; max-inline-size: min(360px, calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right)))); }
-  #loading .skip span { flex: 1 1 160px; }
-  #loading .skip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; font: 400 12px/1.35 -apple-system, system-ui, sans-serif; color: rgba(207, 214, 223, 0.88); }
-  #loading .skip[hidden] { display: none; }
-  #loading .reaction button, #loading .skip button { min-height: 44px; padding: 0 14px; border: 1px solid rgba(232, 236, 241, 0.22); border-radius: 10px; font: 600 13px/1 -apple-system, system-ui, sans-serif; color: #e8ecf1; background: rgba(232, 236, 241, 0.14); cursor: pointer; touch-action: manipulation; transition: background 0.15s ease-out; }
-  #loading .reaction button:hover, #loading .skip button:hover { background: rgba(232, 236, 241, 0.22); }
-  #loading .reaction button:focus-visible, #loading .skip button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
   .vw-fail h2 { margin: 0 0 4px; font: 400 21px/1.3 "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; }
   .vw-fail p { margin: 0; color: #cfd6df; }
   .vw-fail .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -61,32 +63,21 @@
   .vw-fail a { color: #a9d0ff; text-underline-offset: 3px; }
   @media (max-width: 420px) { .vw-fail .keys button { flex: 1 1 100%; } }
   @keyframes loading-in { from { opacity: 0; translate: 0 8px; } }
-  #loading .reaction { justify-self: start; }
-  #loading .reaction button { min-width: 174px; border-radius: 4px; background: linear-gradient(#262c36, #191d24); box-shadow: inset 0 1px #ffffff18, 0 2px #07090d; font-weight: 500; }
-  #loading .reaction button:active { translate: 0 1px; box-shadow: inset 0 2px 4px #0008; }
-  #loading .reaction button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 10px; border-radius: 50%; background: #121419; box-shadow: 0 1px #ffffff40, inset 0 2px 3px #000; }
-  #loading .reaction [data-light=wait]::before { background: #ff4f24; box-shadow: 0 0 6px #ff4f24; }
-  #loading .reaction [data-light=go]::before { background: #2ee578; box-shadow: 0 0 6px #2ee578; }
-  @keyframes loading-breathe { from { opacity: 0.45; } to { opacity: 1; } }
-  @media (max-height: 440px) { #loading .card { gap: 5px; padding-block: 12px 8px; } }
-  @media (max-height: 440px) and (min-width: 640px) {
-    #loading .card { width: 512px; max-inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right))); grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
-    #loading .card > * { grid-column: 1; }
-    #loading .card > .reaction { grid-area: 1 / 2 / 6 / 3; align-self: end; }
-    #loading .card > .skip { grid-column: 1 / -1; }
-  }
-  @media (prefers-reduced-motion: reduce) { #loading .timer::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (prefers-reduced-motion: reduce) { #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
 <div id="loading" tabindex="-1">
   <div class="reel" aria-hidden="true"></div>
-  <div class="card">
-    <h1>{{name}}</h1>
-    <div class="job"><p></p><div class="compile"></div></div>
-    <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="timer"><span class="elapsed"></span></span></div>
-    <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
-    <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
-  </div>
+  <div class="card" data-vx-surface="hardware"><div class="vx-load vx-craft-module">
+    <div class="vx-load-row">
+      <h1 class="vx-load-glass vx-craft-display">{{name}}</h1>
+      <div class="job vx-load-glass vx-craft-display"><p></p><span class="timer"><span class="elapsed"></span></span></div>
+    </div>
+    <div class="vx-load-row">
+      <div class="bar vx-load-bar vx-craft-meter" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><!--segments--></div>
+      <div class="readout vx-load-glass vx-craft-display"><span class="eta"></span><b class="percent"></b></div>
+    </div>
+    <div class="skip" hidden><button class="vx-load-key vx-craft-key" type="button" aria-describedby="loading-skip-note" title="May stutter briefly while graphics finish warming"><span class="vx-craft-cap"><span class="vx-craft-legend">Skip</span></span></button><span class="note" id="loading-skip-note">May stutter briefly while graphics finish warming</span></div>
+  </div></div>
 </div>
 <script>
 (() => {
@@ -98,9 +89,19 @@
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
   const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.28], ['fleet', 'Fleet meshes', 0.08], ['shaders', 'Shaders & warmup', 0.22], ['handoff', 'Opening the city', 0.20]]
   const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
-  const root = document.getElementById('loading'), reel = root.querySelector('.reel'), card = root.querySelector('p'), meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
+  const root = document.getElementById('loading'), reel = root.querySelector('.reel'), strip = root.querySelector('.card'), card = root.querySelector('p'), meter = root.querySelector('.bar'), leds = [...meter.children], skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   const asked = new URLSearchParams(location.search)
+
+  // The strip wears the finish the player built (kit/src/core/hardware-theme.js, which is not here yet). A choice the kit
+  // does not know matches none of its rules, so it shows as the standard finish.
+  {
+    let build = null
+    try { build = JSON.parse(localStorage.getItem('vw.hwBuild')) } catch {}
+    const wear = (part, choice, standard) => strip.setAttribute(`data-vx-${part}`, typeof choice === 'string' ? choice : standard)
+    wear('enclosure', build?.enclosure, 'graphite-walnut')
+    wear('keycap-material', build?.keycapMaterial, 'sculpted-pbt')
+  }
 
   const started = performance.now()
   let hiddenAt = document.hidden ? started : null
@@ -120,7 +121,6 @@
   const hold = (e) => {
     if (e.target instanceof Element && e.target.closest('#lobbies[open]')) return
     e.stopImmediatePropagation()
-    if (e.repeat && e.target === play) e.preventDefault()
   }
   for (const type of ['keydown', 'wheel']) addEventListener(type, hold, { capture: true })
   // Nor can the keyboard reach what is under it: focus that lands on anything not itself on top at its middle (under the
@@ -151,10 +151,11 @@
   const thrifty = !!navigator.connection && (navigator.connection.saveData || /(^|-)2g$/.test(navigator.connection.effectiveType || ''))
   /** Each card's time on top, and how long the next takes to dissolve over it. */
   const SLOT = 7000, CROSS = 1400
-  /** Where a card lies for a pan point [x, y, zoom]: as large as covers the window, times the zoom, with its point (x, y) (shares of its width and height) as near the window's middle as covering it allows. */
+  /** Where a card lies for a pan point [x, y, zoom]: as large as covers the reel, times the zoom, with its point (x, y) (shares of its width and height) as near the reel's middle as covering it allows. */
   const lay = (size, [x, y, z]) => {
-    const s = Math.max(innerWidth / size[0], innerHeight / size[1]) * z, w = size[0] * s, h = size[1] * s
-    const left = Math.min(0, Math.max(innerWidth - w, innerWidth / 2 - x * w)), up = Math.min(0, Math.max(innerHeight - h, innerHeight / 2 - y * h))
+    const across = reel.clientWidth, down = reel.clientHeight
+    const s = Math.max(across / size[0], down / size[1]) * z, w = size[0] * s, h = size[1] * s
+    const left = Math.min(0, Math.max(across - w, across / 2 - x * w)), up = Math.min(0, Math.max(down - h, down / 2 - y * h))
     return `translate(${left.toFixed(1)}px, ${up.toFixed(1)}px) scale(${s.toFixed(5)})`
   }
   /** A card asked for and decoded. Each asks for the one after it once it is on top, so the cards never take the link from the page's own bytes more than one at a time. */
@@ -217,9 +218,8 @@
   if (POSTCARDS) { cards(); addEventListener('resize', reframe) }
 
   const percent = root.querySelector('.percent'), eta = root.querySelector('.eta'), elapsed = root.querySelector('.elapsed')
-  const compile = root.querySelector('.compile'), jobs = new Set()
-  // A burst of short compiles costs at most one paint. Keep the longest
-  // running active name visible when other work finishes out of order.
+  const jobs = new Set()
+  // A burst of short compiles costs at most one paint.
   let compileFrame = 0
   const schedule = () => {
     if (!compileFrame && !finishing && !over && !failed) compileFrame = requestAnimationFrame(() => { compileFrame = 0; mark() })
@@ -256,34 +256,11 @@
     digits.append(':')
     column(6, 10000)
     column(10, 1000)
-    digits.append(' elapsed')
   }
   const stopClock = () => {
     for (const tick of ticks) tick.cancel()
     digits.remove()
   }
-
-  // Opt-in, one timer per start. No assets, frame loop or separate input handler.
-  const reaction = root.querySelector('.reaction'), play = reaction.querySelector('button')
-  let lightTimer, greenAt = 0
-  const resetLight = (text) => {
-    clearTimeout(lightTimer)
-    greenAt = 0
-    play.dataset.light = ''
-    play.textContent = text
-  }
-  play.addEventListener('click', () => {
-    if (finishing || failed || over) return
-    if (play.dataset.light === 'wait') return resetLight('Too soon · Try again')
-    if (play.dataset.light === 'go') return resetLight(`${Math.round(performance.now() - greenAt)} ms · Try again`)
-    play.dataset.light = 'wait'
-    play.textContent = 'Wait for GO…'
-    lightTimer = setTimeout(() => {
-      play.dataset.light = 'go'
-      play.textContent = 'GO! Press now'
-      greenAt = performance.now()
-    }, 900 + Math.random() * 1600)
-  })
 
   // Durations are independent of the bar weights. First-visit ranges (seconds)
   // come from local SF launches at 25–200 Mbit/s (#1808). Use the median of
@@ -361,18 +338,16 @@
     const now = performance.now(), seconds = (now - started) / 1000
     const fraction = goal(), value = Math.floor(fraction * 100 + 1e-8)
     const stalled = !finishing && now - lastWork >= (testTimeout > 0 ? testTimeout : timeout)
-    reaction.hidden = seconds < 2 || !!finishing
     const estimate = finishing ? '' : stalled ? 'Waiting' : forecast(now)
     write(eta, estimate)
     if (seconds >= 6000 && digits.isConnected) stopClock()
     write(elapsed, clock(Math.floor(seconds)).padStart(5, '0') + ' elapsed')
     write(percent, value + '%')
-    const job = jobs.values().next().value
-    write(compile, job ? 'Compiling shader · ' + job.label.split(/[/:]| \(/, 1)[0] : '')
-    const text = finishing ? 'Ready' : [value + '%', card.textContent, compile.textContent, estimate].filter(Boolean).join(', ')
+    const text = finishing ? 'Ready' : [value + '%', card.textContent, estimate].filter(Boolean).join(', ')
     meter.setAttribute('aria-valuenow', String(value))
     meter.setAttribute('aria-valuetext', text)
-    bar.style.transform = `scaleX(${value / 100})`
+    const lit = Math.round(leds.length * value / 100)
+    leds.forEach((led, i) => led.toggleAttribute('data-on', i < lit))
   }
   mark()
   const heartbeat = setInterval(mark, 1000)
@@ -381,7 +356,6 @@
     if (document.hidden) {
       interrupted = true
       hiddenAt = now
-      resetLight('Play a reaction test')
     } else if (hiddenAt !== null) {
       // Only the elapsed clock includes time away. Work can still report
       // progress in a hidden tab, so clamp each timestamp to the return.
@@ -400,7 +374,6 @@
     stopClock()
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
-    clearTimeout(lightTimer)
     // Hold the reel on its last frame for the dissolve into the map.
     clearTimeout(ticking)
     removeEventListener('resize', reframe)
@@ -493,7 +466,11 @@
       stop(); free()
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
-      root.classList.add('failed'); meter.removeAttribute('aria-valuenow'); meter.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
+      root.classList.add('failed')
+      // The strip has gone and the reel has its room too: the picture on top covers that as well.
+      const top = slides?.[onTop] ?? leaving
+      if (top) { for (const x of top.img.getAnimations()) if (x.id === 'pan') x.cancel(); top.img.style.transform = lay(top.size, top.pan[0]) }
+      meter.removeAttribute('aria-valuenow'); meter.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
     },
   }
 })()

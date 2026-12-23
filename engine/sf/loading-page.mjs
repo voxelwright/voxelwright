@@ -4,9 +4,16 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
+import { hardwareCssFor } from '../kit/tools/css.mjs'
+import { LOAD_STRIP_CSS, STRIP_PARTS, stripSegments } from '../page/load-strip.ts'
 
 /** `stem-<first 12 of its sha-256>.ext`, for bytes named by what they are. */
 const named = (stem, bytes, ext) => `${stem}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}${ext}`
+
+/** loading.html with its strip put in: the kit's parts it wears, their layout (page/load-strip.ts) and the bar's LEDs. */
+export const loaderMarkup = (html) => html
+  .replace('/*strip*/', () => hardwareCssFor(STRIP_PARTS, LOAD_STRIP_CSS) + LOAD_STRIP_CSS)
+  .replace('<!--segments-->', () => stripSegments())
 
 /**
  * The loader's markup for the realm `name`, its files `put` (path under the build, bytes) beside the page in `sf/`.
@@ -29,16 +36,7 @@ export const loaderPage = ({ root, name, release, put, say = console.log }) => {
     say(`  loader: ${postcards.wide.length} postcards, ${Object.keys(postcards).join(' and ')}, ${(carried / 1048576).toFixed(2)} MB in all`)
   }
   const escaped = name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-  // Inline the 4 KB Vox Zakon display font as a data URI so the loading card renders on byte 0 with zero FOIT/RTT.
-  const zakonPath = join(root, 'kit/fonts/vox-zakon/vox-zakon-400-normal.woff2')
-  const zakonData = existsSync(zakonPath) ? `data:font/woff2;base64,${readFileSync(zakonPath).toString('base64')}` : null
-  let html = readFileSync(join(root, 'page/loading.html'), 'utf8')
-  if (zakonData) {
-    html = html
-      .replace(/<link rel="preload" href="\.\.\/kit\/fonts\/vox-zakon\/vox-zakon-400-normal\.woff2"[^>]*>\n?/, '')
-      .replace('url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2")', `url("${zakonData}")`)
-  }
-  return html
+  return loaderMarkup(readFileSync(join(root, 'page/loading.html'), 'utf8'))
     .replaceAll('{{name}}', () => escaped)
     .replace('/*postcards*/null', () => JSON.stringify(postcards))
 }
