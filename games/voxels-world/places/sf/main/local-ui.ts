@@ -341,6 +341,8 @@ export interface LocalRealmUiDeps {
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
+  /** Given once in a page that came in without the first view: makes the controller for trips from the map, the first time one is asked for. */
+  readonly onTrips?: (make: () => Promise<EntryController | null>) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
@@ -441,7 +443,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getSetDownGen, nextSetDownGen, nextFrame, setDown,
     getStreetLife,
     getNeighborhood, decodeKept,
-    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl,
+    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl, onTrips,
     createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
@@ -800,12 +802,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
 
     // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
-    if (!(first && !first.engaged)) arrivalDropped()
-    else if (arrivalAsked || boardsWanted) {
-      void Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+    const makeEntry = (first: First, tripsOnly: boolean) => Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
-        entryCtrl = createEntry({
-          first,
+        return { within, ctrl: createEntry({
+          first, tripsOnly,
           input: controls,
           canvas,
           pose,
@@ -861,7 +861,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             return STREAM ? underfoot(getInner(), x, z) : Promise.resolve(true)
           },
           day: () => march.day,
-        })
+        }) }
+    })
+    if (first?.engaged && far) onTrips?.(() => makeEntry(first, true).then(({ ctrl }) => ctrl))
+    if (!(first && !first.engaged)) arrivalDropped()
+    else if (arrivalAsked || boardsWanted) {
+      void makeEntry(first, false).then(({ ctrl, within }) => {
+        entryCtrl = ctrl
         onEntryCtrl?.(entryCtrl)
         const nextWay = entryCtrl.explore
         setWay(nextWay)

@@ -18,7 +18,7 @@ self.onmessage = (e: MessageEvent<SignAsk>) => {
     let fit: [number, number] | undefined
     if ('words' in m) paintWords(pen, m.w, m.h, m.words.text, m.words.style, m.words.aspect)
     else if ('sign' in m) { pen.setTransform(m.w / SLOT_W, 0, 0, m.h / SLOT_H, 0, 0); paintSign(pen, m.sign) }
-    else if ('plate' in m) fit = paintPlate(pen, m.w, m.h, m.plate.name, m.plate.says)
+    else if ('plate' in m) fit = paintPlate(pen, m.w, m.h, m.plate.name, m.plate.says, m.plate.colour)
     else if ('ad' in m) paintAd(pen, m.w, m.h, m.ad)
     else {
       const mark = MARKS[m.logo.mark]

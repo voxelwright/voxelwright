@@ -12,6 +12,7 @@ import { FRAME_MOST } from './link.ts'
 import { isPhrase } from './join-link.ts'
 import { doorClock, sane } from './door-clock.ts'
 import type { SkyAsk } from './world-sky.ts'
+import { COLOURS } from '../rules/player-colour.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, plain, signed, unlike } from './wire.ts'
 
 export interface Door {
@@ -30,7 +31,7 @@ export interface Door {
   /** Whether this page may make a thing now, as the server says (only admins build there, or too many made this minute): why not, or null. Asked before any model is. */
   may(): Promise<string | null>
   /** Who is here now, as the server names them (the lobby's panel, lobbies.ts): `me` marks this page. Empty when the server did not answer. */
-  people(): Promise<{ name: string; me: boolean }[]>
+  people(): Promise<{ name: string; me: boolean; /** Theirs on the map (rules/player-colour.mjs); a server that says none, or no such colour, gives none. */ colour?: string }[]>
   /** The server's time now, ms (door-clock.ts), or null while it has not said: a server of an older build never does. */
   time(): number | null
   /** The stream to the world broke and will not mend: the door is closed, and `ongone` told why. */
@@ -324,7 +325,7 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
   }
   // Not known is not allowed: a page that cannot ask makes nothing.
   const may = async () => { const a = await ask({ may: 'make' }); return a.ok === true ? null : plain(a.why ?? 'the server did not say', 200) }
-  const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: plain((p as { name?: unknown })?.name, 30), me: (p as { me?: unknown })?.me === true })) : [] }
+  const people = async () => { const a = await ask({ people: true }); return Array.isArray(a.people) ? (a.people as unknown[]).slice(0, 256).map((p) => ({ name: plain((p as { name?: unknown })?.name, 30), me: (p as { me?: unknown })?.me === true, colour: COLOURS.find((c) => c === (p as { colour?: unknown })?.colour) })) : [] }
   const self: Door = { you, name, pin, spot, server, fetch, may, people, lobby, time: clock.now, ongone: null, ontold: null, lost: (why) => end(`The world's stream broke: ${why}`, true) }
   // A ping every two seconds; nothing back for eight and the server is taken for gone (a killed host says nothing).
   // Each has a number, and when it went is kept here: a host says which it answers, never when it was asked.

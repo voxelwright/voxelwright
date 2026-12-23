@@ -147,6 +147,7 @@ let checks = [
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
+  ['map-people', 'node', ['../games/voxels-world/test/map-people.mjs'], false, here, { noCore: true }],
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['driving-hud', 'node', ['test/driving-hud.mjs'], false, here, { noCore: true }],
   ['onfoot-radial-craft', 'node', ['test/onfoot-radial-craft.mjs'], false, here, { noCore: true }],
@@ -501,6 +502,7 @@ let checks = [
   ['car-seats', 'node', ['--test', 'test/car-seats.mjs'], false, here, { noCore: true }],
   ['together-seats', 'node', ['test/together-seats.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with three players' }],
   ['together-unlocks', 'node', ['test/together-unlocks.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-map', 'node', ['test/together-map.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],

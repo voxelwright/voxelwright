@@ -4,7 +4,7 @@ import { actions } from '../../../../../engine/page/actions.ts'
 import { ON as BAY_ON, STREAM, mapData, placesData, releasePlacesData, underfoot } from '../../../../../engine/page/bay.ts'
 import type { CarPlayFeature } from '../../../../../engine/page/features/carplay.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
-import type { EntryController } from '../../../../../engine/page/entry.ts'
+import type { Arrival, EntryController } from '../../../../../engine/page/entry.ts'
 import type { First } from '../../../../../engine/page/first.ts'
 import type { AdBoardsFeature } from '../features/ad-boards.ts'
 import type { AutoStoresFeature } from '../features/auto-stores.ts'
@@ -17,7 +17,9 @@ import { LOCAL } from '../../../../../engine/page/local.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { Living } from '../../../../../engine/page/living.ts'
 import { MIRRORS, type Marcher } from '../../../../../engine/page/march.ts'
-import type { MapSystem, MapSystemOptions } from '../../../../../engine/page/minimap.ts'
+import type { MapCameraSnapshot, MapSystem, MapSystemOptions } from '../../../../../engine/page/minimap.ts'
+import { mapName } from '../../../../../engine/page/minimap/people.ts'
+import type { MapPeople } from './map-people.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { PlacesPayload } from '../../../src/neighborhood.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
@@ -75,6 +77,8 @@ export interface MapNavDeps {
   readonly getEars: () => { readonly radio: { readonly state: RadioState } } | null
   readonly getHour: () => number | null
   readonly getPillars: () => Pick<PillarsLoop, 'cameraFeed'> | null
+  /** Who else is here and the player's own car, for both maps (map-people.ts). */
+  readonly people: MapPeople
   readonly getFlags: () => number
   readonly setFlags: (flags: number) => void
   readonly onMapSys?: (mapSys: MapSystem) => void
@@ -85,6 +89,8 @@ export interface MapNavController {
   readonly cachedPlaces: PlacesPayload | null
   readonly visiting: number
   entryCtrl: EntryController | null
+  /** Makes the controller for trips where the page has none of the first view's own (a shared city): used the first time one is asked for. */
+  makeTrips: (() => Promise<EntryController | null>) | null
   ensurePlacesPayload(): Promise<PlacesPayload | null>
   ensureMapSystem(): Promise<MapSystem | null>
   ensureMap(): Promise<boolean>
@@ -101,7 +107,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     getRacing, getPoliceFeat, getGaragesFeat, getStoresFeat, getAdBoardsFeat, getPaused, getCleave,
     getResetTeardown, getResetGen, getResetInProgress, getTelemetry,
     getLoaderDismissed, getEars, getHour,
-    getPillars, getFlags, setFlags, onMapSys,
+    getPillars, getFlags, setFlags, onMapSys, people,
   } = deps
 
   let mapSys: MapSystem | null = null
@@ -109,6 +115,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
   let entryCtrl: EntryController | null = null
+  let makeTrips: (() => Promise<EntryController | null>) | null = null
   /** Trips from the map under way (`onVisit`): the Cleave is held over while any is (#332). */
   let visiting = 0
   let sfMapPromise: Promise<boolean> | null = null
@@ -136,6 +143,24 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
 
   let navDataMod: typeof import('../../../../../engine/page/nav-data.ts') | null = null
   let mapSysPromise: Promise<MapSystem | null> | null = null
+  /** A trip from the map: the arrival's drops down to a street place (entry.ts), on foot; without it the eye is put over the place. */
+  const trip = async (x: number, z: number, name: string, cam: MapCameraSnapshot, spot?: Arrival['spot']) => {
+    // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
+    // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
+    getCleave()?.clear()
+    visiting++
+    try {
+      const teardown = getResetTeardown()
+      if (teardown) await teardown
+      getTelemetry()?.noteTeleport({ reason: 'visit' })
+      if (!entryCtrl && makeTrips) {
+        const make = makeTrips
+        entryCtrl = await make().catch((e: unknown) => { console.warn('trips from the map could not be made ready:', e); return null })
+      }
+      if (entryCtrl) await entryCtrl.visit(x, z, name, cam, spot)
+      else await classicVisit(x, z, name)
+    } finally { visiting-- }
+  }
   const ensureMapSystem = (): Promise<MapSystem | null> => {
     if (mapSys) return Promise.resolve(mapSys)
     return (mapSysPromise ??= Promise.all([import('../../../../../engine/page/minimap.ts'), import('../../../../../engine/page/nav-data.ts')]).then(([{ createMapSystem }, navMod]) => {
@@ -167,18 +192,15 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
         },
         onEngage: () => { void ensureMap() },
         onOpen: () => { entryCtrl?.cancelDive() },
-        onVisit: async (x, z, name, cam) => {
-          // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
-          // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
-          getCleave()?.clear()
-          visiting++
-          try {
-            const teardown = getResetTeardown()
-            if (teardown) await teardown
-            getTelemetry()?.noteTeleport({ reason: 'visit' })
-            if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
-            else await classicVisit(x, z, name)
-          } finally { visiting-- }
+        onVisit: (x, z, name, cam) => trip(x, z, name, cam),
+        people: people.people,
+        myCar: people.myCar,
+        goTo: {
+          why: (by) => visiting ? 'You are already on your way' : people.why(by),
+          go: (by, cam) => {
+            const who = people.people().find((p) => p.by === by)
+            if (who) void trip(who.x, who.z, mapName(who.name, 24), cam, (_stand, ground) => people.spot(by, ground))
+          },
         },
       })
       if (cachedPlaces) mapSys.setPlacesData(cachedPlaces)
@@ -250,6 +272,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
   }
 
   watchers.add((gap) => {
+    people.step(gap / 1000)
     mapSys?.frame(gap / 1000)
     if (!BAY_ON && townCenter && navDataMod && Math.hypot(pose.x - townCenter[0], pose.z - townCenter[1]) > 650) {
       townCenter = [pose.x, pose.z]
@@ -282,6 +305,8 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     get visiting() { return visiting },
     get entryCtrl() { return entryCtrl },
     set entryCtrl(ctrl: EntryController | null) { entryCtrl = ctrl },
+    get makeTrips() { return makeTrips },
+    set makeTrips(make: (() => Promise<EntryController | null>) | null) { makeTrips = make },
     ensurePlacesPayload,
     ensureMapSystem,
     ensureMap,

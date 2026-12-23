@@ -28,7 +28,7 @@ export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind'
 export type SignWork =
   | { words: { text: string; style: WordsStyle; aspect: number } }
   | { sign: SignFace }
-  | { plate: { name: string; says: string } }
+  | { plate: { name: string; says: string; colour?: string } }
   | { logo: { mark: string; legs: number; seen?: readonly [number, number] } }
   | { ad: AdArt }
 /** A picture to paint, `w` x `h` pixels. */
@@ -43,7 +43,7 @@ export interface Plate { bitmap: ImageBitmap; wide: number; tall: number }
 export interface SignPainter {
   paint(job: SignJob): Promise<ImageBitmap>
   /** A person's plate, with its size within the picture (measured in the worker). */
-  plate(job: { w: number; h: number; plate: { name: string; says: string } }): Promise<Plate>
+  plate(job: { w: number; h: number; plate: { name: string; says: string; colour?: string } }): Promise<Plate>
 }
 
 let shared: SignPainter | null = null
@@ -134,7 +134,7 @@ const PLATE_NAME = '600 30px -apple-system, system-ui, sans-serif'
  * with pale letters, centred at the picture's foot, the words in at most two lines cut with an ellipsis where they
  * are longer (measured in the font they are drawn in). Returns how wide and tall the plate is.
  */
-export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h: number, name: string, says: string): [number, number] {
+export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h: number, name: string, says: string, colour?: string): [number, number] {
   pen.clearRect(0, 0, w, h)
   pen.textBaseline = 'middle'; pen.textAlign = 'center'
   const sayFont = name ? '500 30px -apple-system, system-ui, sans-serif' : '600 28px -apple-system, system-ui, sans-serif'
@@ -158,7 +158,7 @@ export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h:
   pen.fillStyle = lines.length ? 'rgba(14, 18, 24, 0.88)' : 'rgba(14, 18, 24, 0.62)'
   pen.beginPath(); pen.roundRect(left, top, wide, tall, 14); pen.fill()
   if (name) {
-    pen.fillStyle = lines.length ? '#9aa6b4' : '#d9dee5'
+    pen.fillStyle = colour ?? (lines.length ? '#9aa6b4' : '#d9dee5')
     pen.font = PLATE_NAME
     pen.fillText(name, w / 2, top + 23)
     pen.fillStyle = '#d9dee5'

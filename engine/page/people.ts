@@ -247,6 +247,8 @@ export interface PersonCarEntryAnim {
 
 export interface Person {
   ragdollPose?: RagdollRenderPose
+  /** A player's own colour, which their name is written in (rules/player-colour.mjs). */
+  colour?: string
   /** Where the feet are. */
   at: readonly [number, number, number]
   /** Which way they face: 0 is north (-z), a quarter turn is east. */
@@ -927,8 +929,8 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
       if (last.size > 4 * o.slots) for (const [who, key] of last) if (!kept.has(key)) last.delete(who)
     },
     /** The plate the person `seed` shows now: their name and words if those have come, else their last if it is still in its slot. */
-    want(seed: number, name: string, says: string): PlateSlot | null {
-      const key = `${name}\n${says}`
+    want(seed: number, name: string, says: string, colour?: string): PlateSlot | null {
+      const key = `${name}\n${says}\n${colour ?? ''}`
       let k = kept.get(key)
       if (!k && asked < o.asks) {
         const slot = slotFor()
@@ -936,7 +938,7 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
           asked++
           const mine: Kept = k = { slot, wide: 0, tall: 0, used: frame, state: 'asked' }
           kept.set(key, mine)
-          o.painter.plate({ w: o.size[0], h: o.size[1], plate: { name, says } }).then(({ bitmap, wide, tall }) => {
+          o.painter.plate({ w: o.size[0], h: o.size[1], plate: { name, says, colour } }).then(({ bitmap, wide, tall }) => {
             if (kept.get(key) !== mine) { bitmap.close(); return }
             if (frame - mine.used > 1) { bitmap.close(); kept.delete(key); free.push(mine.slot); return }
             o.upload(bitmap, mine.slot)
@@ -2557,7 +2559,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
-          const w = plates.want(p.seed, p.name ?? '', p.says ?? '')
+          const w = plates.want(p.seed, p.name ?? '', p.says ?? '', p.colour)
           if (w) {
             const o = named++ * 12
             const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high

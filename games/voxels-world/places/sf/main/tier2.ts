@@ -28,6 +28,7 @@ import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
 import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
+import { createMapPeople } from './map-people.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
@@ -590,6 +591,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getTelemetry: () => worldUi.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
+    people: createMapPeople({
+      everyone: () => others?.everyone() ?? null, alive, me, pose,
+      keptCar: () => localUi?.carSummon.car ?? null,
+      busy: () => playerHealth.health <= 0 ? 'Get back on your feet first' : playFeat?.police?.active ? 'Not while the police are after you' : racingNow() ? 'Not during a race' : null,
+    }),
   })
   Object.defineProperty(worldUi, 'mapSys', { get: () => mapNav.mapSys, configurable: true, enumerable: true })
 
@@ -983,6 +989,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
+    onTrips: (make) => { mapNav.makeTrips = make },
     createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
     place: ctx.place,
