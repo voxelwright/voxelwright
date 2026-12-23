@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { here, serve } from './kit.mjs'
 import { valetAsk, VALET_MOST } from '../serve/valet.mjs'
+import { HERE } from '../serve/protocol.mjs'
 import { meet, valet } from '../rules/valet.mjs'
 import { parked } from '../page/living/parked.ts'
 
@@ -128,6 +129,54 @@ try {
   await wait(400)
   const beside = await post('drive', { by: 'cai', id: next.id, on: true, seat: 'front' }), byFriend = await post('valet', { by: 'cai', mend: next.id })
   check(beside.status < 300 && byFriend.status === 409, `a friend gets in beside her, and leaves the mending to her (${beside.status} ${beside.text.slice(0, 80)}, ${byFriend.status})`)
+  // A page at the wheel falls silent. Follow the very same HERE messages the passenger uses
+  // to decide whether to offer the wheel. The server accepting a move alone is not enough.
+  await post('drive', { by: 'ada', id: next.id, on: false })
+  const told = new Map(), reader = (await fetch(`${server.url}/world/stream?from=1000000`)).body.getReader()
+  const hearing = (async () => {
+    let buf = Buffer.alloc(0)
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return
+      buf = Buffer.concat([buf, value])
+      while (buf.length >= 12 && buf.length >= 12 + buf.readUInt32LE(8)) {
+        const end = 12 + buf.readUInt32LE(8)
+        if (buf.readUInt32LE(0) === HERE) {
+          const who = JSON.parse(buf.subarray(12, end))
+          told.set(who.by, who)
+        }
+        buf = buf.subarray(end)
+      }
+    }
+  })()
+  const present = (by) => post('here', { by, name: by, at: [x, y + 18, z - 14], yaw: 0, seq: Date.now() })
+  const wheel = (by) => post('drive', { by, id: next.id, on: true, seat: 'driver' })
+  const stay = setInterval(() => void present('cai'), 400)
+  try {
+    await present('dee')
+    check((await wheel('dee')).status === 202 && await until(() => told.get('dee')?.riding === next.id), 'the passenger hears who drives')
+    await wait(3000)
+    await present('dee') // The same page back before its five seconds are up.
+    await wait(2700)
+    check(!told.get('dee')?.gone && (await wheel('cai')).status === 409, 'a brief interruption keeps the driver in place')
+    const from = told.get('cai').at
+    for (let i = 0; i < 7; i++) {
+      await post('drive', { by: 'dee', id: next.id, go: -1 })
+      await present('dee')
+      await wait(150)
+    }
+    const travelled = () => Math.hypot(...told.get('cai').at.map((v, i) => v - from[i]))
+    const start = travelled()
+    await wait(1000)
+    check(start > 2 && travelled() > start + 2, 'the driver drops at speed and the car rolls on')
+    check(await until(() => told.get('dee')?.gone, 5500), 'the passenger hears that the driver has gone')
+    check(await until(async () => {
+      const was = travelled()
+      await wait(1000)
+      return Math.abs(travelled() - was) < 1
+    }, 10_000), 'without a driver the car comes to rest')
+    check(told.get('cai')?.sits === 'front' && (await wheel('cai')).status === 202, 'the passenger can take the wheel')
+  } finally { clearInterval(stay); await reader.cancel(); await hearing }
   await post('drive', { by: 'cai', id: next.id, on: false })
   check((await post('ask', { by: 'ada', gone: second.id })).status === 409, 'nobody takes the valet\'s cars out of the world by hand')
   for (let i = 0; i < 3; i++) await post('valet', asked('bram', 'suv', spots))

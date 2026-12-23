@@ -1556,8 +1556,13 @@ setInterval(() => {
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
-      // A seat is gone at once; a page is kept its place for a while (AWAY_KEPT).
-      if (p.seat) { leaveHeld(p); tell(p) } else away.set(p.by, { t: now, at: p.at, look: p.look })
+      // A returning page keeps its belongings (AWAY_KEPT), but the wheel is free now.
+      // Tell passengers too: the figure fades on its own, the list of riders needs 'gone'.
+      if (p.seat) leaveHeld(p)
+      else away.set(p.by, { t: now, at: p.at, look: p.look })
+      const ridden = driven.seatOf(p.by)
+      if (ridden) driven.rides(p.by, ridden, false, now)
+      tell(p)
       continue
     }
     if (!p.seat) continue
