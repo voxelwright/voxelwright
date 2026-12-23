@@ -10,7 +10,7 @@ import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
 import type { Living, Making, Thing } from './living.ts'
-import { parked, type Spot } from './living/parked.ts'
+import { parked, roadUnder, STEEPEST, type Spot } from './living/parked.ts'
 import { BRONZE_WHEELS } from './living/rims.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street-api.ts'
@@ -92,6 +92,11 @@ export interface Front { x: number; z: number; nx: number; nz: number }
 export interface Shown { thing: Thing; at: { x: number; y: number; z: number; yaw: number } }
 export { BRONZE_WHEELS }
 
+/** A place found for a car, and whether the street there is steep: a flatter one about as near is taken before it. */
+interface Found extends Spot { steep: boolean }
+/** Rise over run up to which a street is not steep, and how much further off a flatter place may be to be taken before a steep one (cells). */
+const FLAT = 1 / 5.5, FLATTER = 60
+
 export const defaultCar: CarChoice = { model: 'saloon', color: 'Red' }
 
 const noModels: readonly string[] = []
@@ -142,13 +147,14 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     }
   }
 
+  const solid = (x: number, y: number, z: number) => opts.land.world_kind(x, y, z) !== 0
   const isAsphalt = (px: number, pz: number) => (opts.land.top_at(Math.round(px), Math.round(pz)) & 15) === 6
 
   /**
    * Verifies that `(cx, cz)` oriented along `heading` (radians: front at cos, 0, sin) sits on open street-level
    * asphalt — never on a building roof or inside an overhang, tree, pole, or another living vehicle.
    */
-  const spotAt = (cx: number, cz: number, heading: number, size: readonly [number, number, number], goes: Thing | null = active): { x: number; y: number; z: number; heading: number } | null => {
+  const spotAt = (cx: number, cz: number, heading: number, size: readonly [number, number, number], goes: Thing | null = active): Found | null => {
     const ix = Math.round(cx), iz = Math.round(cz)
     if (!isAsphalt(ix, iz)) return null
     const g0 = opts.land.ground_at(ix, iz)
@@ -194,9 +200,14 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         if (opts.land.world_kind(rpx, g + y, rpz)) return null
       }
     }
-    // Keep grade drivable (up to ~18% for SF hills).
-    if (maxG - minG > (halfL * 2) / 5.5) return null
-    return { x: Math.round(cx), y: maxG, z: Math.round(cz), heading }
+    const steep = maxG - minG > halfL * 2 * FLAT
+    if (steep) {
+      // On a steep street the car stands along it (#2496): up or down the way it points and hardly across it, on one
+      // even slope as steep as the city's streets are. Not over the crest, and not half on a wall.
+      const rise = roadUnder(solid, size, 0, { x: ix, y: maxG, z: iz, heading })?.rise
+      if (!rise || Math.abs(rise[0] * fx + rise[1] * fz) > STEEPEST || Math.abs(rise[0] * rx + rise[1] * rz) > FLAT) return null
+    }
+    return { x: Math.round(cx), y: maxG, z: Math.round(cz), heading, steep }
   }
 
   /** Steps from a road centerline toward the right/left kerb to park cleanly beside the road, or uses the lane if narrow. */
@@ -221,6 +232,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   const findStreetSpots = async (most: number, ox: number, oz: number, size: readonly [number, number, number], ahead?: number, goes: Thing | null = active) => {
     const found: Spot[] = [], apart = size[0] + 12
     const full = (hit: Spot | null) => { if (hit && !found.some((f) => Math.hypot(f.x - hit.x, f.z - hit.z) < apart)) found.push(hit); return found.length >= most }
+    // Places come nearest first. A steep one waits until those `FLATTER` further off have been looked at.
+    const steeps: { hit: Found; until: number }[] = []
+    const due = (far: number) => { while (steeps.length && steeps[0].until <= far) if (full(steeps.shift()!.hit)) return true; return false }
+    const offer = (hit: Found | null, far: number) => { if (!hit?.steep) return full(hit); steeps.push({ hit, until: far + FLATTER }); return false }
     const MAX_R = 600 // 60 m in 10 cm cells
     const candidates: { x: number; z: number; heading: number; far: number }[] = []
 
@@ -266,17 +281,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // Sort nearest first, slightly preferring 4..60 m so the car lands beside the player rather than on their feet; with
     // `ahead`, a kerb behind the player counts as 6 m further than it is (#711: the car is in the view they arrive to).
     const behind = (c: { x: number; z: number }) => (ahead !== undefined && (c.x - ox) * Math.cos(ahead) + (c.z - oz) * Math.sin(ahead) < 0 ? 60 : 0)
-    candidates.sort((a, b) => Math.abs(a.far - 55) + behind(a) - (Math.abs(b.far - 55) + behind(b)))
+    const off = (c: { x: number; z: number; far: number }) => Math.abs(c.far - 55) + behind(c)
+    candidates.sort((a, b) => off(a) - off(b))
     for (const c of candidates) {
+      if (due(off(c))) return found
       if (found.some((f) => Math.hypot(f.x - c.x, f.z - c.z) < apart / 2)) continue
-      if (full(tryRoadPoint(c.x, c.z, c.heading, size, goes))) return found
+      if (offer(tryRoadPoint(c.x, c.z, c.heading, size, goes), off(c))) return found
     }
 
-    if (found.length) return found
+    if (due(Infinity) || found.length) return found
 
     // 3. Universal radial asphalt spiral within 5..60 m (works in /city and anywhere without way metadata).
     const dirs = [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4]
     for (let rad = 50; rad <= MAX_R; rad += 20) {
+      if (due(rad)) return found
       const steps = rad < 140 ? 16 : 24
       for (let i = 0; i < steps; i++) {
         const a = (i * Math.PI * 2) / steps
@@ -293,22 +311,25 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
           }
           if (run > bestRun) { bestRun = run; bestH = h }
         }
-        if (full(tryRoadPoint(px, pz, bestH, size, goes))) return found
+        if (offer(tryRoadPoint(px, pz, bestH, size, goes), rad)) return found
       }
     }
+    due(Infinity)
     return found
   }
 
   /** A clear place along a shop front, broadside to it: nearest its door first, and no further out than 9 m. */
   const frontSpot = (f: Front, size: readonly [number, number, number]) => {
     const heading = Math.atan2(f.nx, -f.nz)
+    let steep: Found | null = null
     for (const along of [0, 40, -40, 70, -70, 100, -100]) {
       for (let out = 30; out <= 90; out += 10) {
         const hit = spotAt(f.x + f.nx * out - f.nz * along, f.z + f.nz * out + f.nx * along, heading, size, null)
-        if (hit) return hit
+        if (hit && !hit.steep) return hit
+        steep ??= hit
       }
     }
-    return null
+    return steep
   }
 
   // Every car is a release record now (#2239): the procedural coupe and kart sculptors are retired, so a model the
@@ -356,7 +377,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return mass > 0 ? [cx / mass, cy / mass, cz / mass] : [sx / 2, sy * 0.42, sz / 2]
   }
 
-  /** Spawns a car's data high in open sky, then places it rotated at wheel-rest equilibrium over `spot` (`spot.y` is top solid cell, floor top is `spot.y + 1`). */
+  /** Spawns a car's data high in open sky, then places it rotated at wheel-rest equilibrium over `spot` (`spot.y` is top solid cell, floor top is `spot.y + 1`), along the road where that slopes. */
   const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }, stopped?: () => SummonFailure | null) => {
     const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), Math.round(spot.y) + SKY, Math.round(spot.z - data.size[2] / 2)]
     // The player's car of a model is one car however often it is sent for, so it keeps its license plate; a car only
@@ -364,7 +385,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const thing = await opts.alive.spawn({ plate: `own:${data.husk?.id ?? data.modelId ?? data.name}`, ...data, low })
     if (!thing.alive) return null
     if (stopped?.()) { opts.alive.vanish(thing); return null }
-    const stands = parked(data.size, opts.alive.where(thing)?.com ?? bodyCom(data), thing.motor, spot)
+    const road = roadUnder(solid, data.size, thing.motor.front, spot)
+    const stands = parked(data.size, opts.alive.where(thing)?.com ?? bodyCom(data), thing.motor, { ...spot, road })
     opts.alive.place(thing, stands.at, stands.rot)
     return thing
   }

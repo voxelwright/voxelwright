@@ -2,7 +2,9 @@
 // the places their page found that is free here and now, so two who ask at once both get theirs; the one they had
 // before goes as the new one comes, unless somebody sits in it: then it is a street car, and goes a while after it is
 // left. A car whose person has gone, or that nobody has touched for long with nobody near, goes too. Its cells are
-// never in the world (it is a body from the start), so a car that goes leaves the street as it was.
+// never in the world (it is a body from the start), so a car that goes leaves the street as it was. On a hill it stands
+// along the road (page/living/parked.ts), by the world's own ground: the page says where, not how it lies there (#2496).
+import { roadUnder } from '../page/living/parked.ts'
 
 /** How far from a person their car may be set down, and how near someone must be for a car nobody touches to stay (cells). */
 export const REACH = 750, NEAR = 1000
@@ -37,11 +39,13 @@ export function valet({ alive, folk, riders, seatOf, pose, solid, raise, take, l
     const p = pose(ask, spot), box = flat(p.at, p.rot, ask.size, 4)
     for (const [id, a] of alive) { const at = a.pose ?? a.born; if (at && !going.has(id) && meet(box, flat(at.at, at.rot, a.size))) return false }
     for (const f of folk.values()) if (Math.abs(f.at[1] - spot.y) < 40 && under(box, f.at[0], f.at[2], 5)) return false
-    // Nothing of the city in it, and a street under it: five places along it and three across.
+    // Nothing of the city in it, and a street under it: five places along it and three across, each by the road's height there.
+    const { y: middle, rise } = spot.road ?? { y: spot.y, rise: [0, 0] }
     for (let i = -2; i <= 2; i++) for (let k = -1; k <= 1; k++) {
       const [u, v] = [(i / 2) * ask.size[0] / 2, k * ask.size[2] / 2], x = Math.floor(spot.x + box.ways[0][0] * u + box.ways[1][0] * v), z = Math.floor(spot.z + box.ways[0][1] * u + box.ways[1][1] * v)
-      for (let y = 6; y <= ask.size[1] + 2; y += 3) if (solid(x, spot.y + y, z)) return false
-      if (![-12, -9, -6, -3, -2, -1, 0, 1, 2, 3, 4, 5].some((y) => solid(x, spot.y + y, z))) return false
+      const road = Math.round(middle + rise[0] * (x - spot.x) + rise[1] * (z - spot.z))
+      for (let y = 6; y <= ask.size[1] + 2; y += 3) if (solid(x, road + y, z)) return false
+      if (![-12, -9, -6, -3, -2, -1, 0, 1, 2, 3, 4, 5].some((y) => solid(x, road + y, z))) return false
     }
     return true
   }
@@ -56,7 +60,12 @@ export function valet({ alive, folk, riders, seatOf, pose, solid, raise, take, l
       const lately = (came.get(ask.by) ?? []).filter((t) => now - t < 60_000)
       if (lately.length >= minute) return no(`Valet needs a break. Try again in ${Math.ceil((60_000 - now + lately[0]) / 1000)} s.`, 429)
       const mine = [...cars].filter(([, c]) => !c.loose && c.by === ask.by).map(([id]) => id), going = new Set(mine.filter((id) => !riders(id)))
-      const spot = ask.spots.find((s) => Math.hypot(s.x - p.at[0], s.z - p.at[2]) <= REACH && Math.abs(s.y - p.at[1]) <= REACH && free(s, ask, going))
+      let spot = null
+      for (const s of ask.spots) {
+        if (Math.hypot(s.x - p.at[0], s.z - p.at[2]) > REACH || Math.abs(s.y - p.at[1]) > REACH) continue
+        const lies = { ...s, road: roadUnder(solid, ask.size, ask.controls.motor.front, s) }
+        if (free(lies, ask, going)) { spot = lies; break }
+      }
       if (!spot) return no('No space nearby. Try a clearer street.')
       if (!raise(ask, spot)) return no('Couldn’t park here. Try another spot.')
       for (const id of mine) if (going.has(id)) { cars.delete(id); take(id) } else cars.get(id).loose = true

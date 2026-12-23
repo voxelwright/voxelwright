@@ -41,7 +41,7 @@ check([null, 'x', 7, [], {}, { by: 'ada', mend: 7 }].every((v) => typeof valetAs
   const alive = new Map(), folk = new Map(), seats = new Map(), size = [46, 16, 22], motor = car('saloon').controls.motor
   const riders = (id) => [...seats.values()].includes(id), pose = (ask, spot) => parked(size, size.map((v) => v / 2), motor, spot)
   const v = valet({ alive, folk, riders, seatOf: (by) => seats.get(by) ?? null, pose, solid: (x, y, z) => y <= 0 || (x > 900 && x < 940 && y < 40), take: (id) => alive.delete(id), raise: (ask, spot) => { alive.set(ask.id, { size, pose: pose(ask, spot) }); return true }, left: 10, idle: 30, minute: 4 })
-  const at = (x, z = 0) => ({ x, y: 0, z, heading: 0 }), ask = (by, id, ...spots) => ({ by, id: `valet-${id}`, size, spots })
+  const at = (x, z = 0) => ({ x, y: 0, z, heading: 0 }), ask = (by, id, ...spots) => ({ by, id: `valet-${id}`, size, controls: { motor }, spots })
   let now = 1_000_000
   check(v.bring(ask('ada', 'a1', at(50)), now).error, 'someone the world does not know gets no car')
   folk.set('ada', { at: [0, 1, 0] }); folk.set('bram', { at: [20, 1, 0] })
