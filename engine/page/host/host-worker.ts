@@ -55,12 +55,13 @@ const router = (world) => (address, init = {}) => new Promise((done, no) => {
   const said = init.body === undefined ? null : Buffer.from(init.body)
   const req = { method, headers: { 'content-length': String(said?.length ?? 0) }, async *[Symbol.asyncIterator]() { if (said?.length) yield said } }
   const go = async () => {
-    if (method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0)
+    if (method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')
     if (method === 'GET' && route === '/world/ground') return world.ground(res)
-    if (method === 'POST' && ['ask', 'here', 'act', 'pick', 'drive'].includes(route.slice(7))) return world[route.slice(7)](req, res)
+    if (method === 'POST' && ['ask', 'here', 'act', 'pick', 'drive', 'valet', 'passive'].includes(route.slice(7))) return world[route.slice(7)](req, res)
     if (method === 'POST' && route === '/world/say') return world.seat('say', await world.body(req, 2048), res)
     if (method === 'GET' && ['at', 'look', 'tops', 'things', 'rules'].includes(route.slice(7))) return world[route.slice(7)](url, res)
     if (method === 'GET' && route === '/world/realm') return world.realm(res)
+    if (route === '/world/sky') return world.sky(req, res)
     return send(res, 404, 'not here')
   }
   go().catch((e) => { console.error(`${route}: ${e.stack ?? e}`); try { send(res, 500, 'the world could not do that') } catch { /* said */ } })
@@ -96,7 +97,7 @@ async function begin(o) {
     HOME: 'home', getActiveBuild: () => build, getPlugins: () => [], pluginsDir: '', fineDir: '', ground, GROUND_WAIT: 3000, TILES_MOST: 16, MOST: o.most ?? 8,
     anchorsFor: () => null, anchorsFile: (f) => `${f}.anchors.json`, replace, send, HEADERS: {}, BODY_MOST: 8 << 20,
     guide: () => '', groundWord: () => ({ release: ground.release, pointer: null, arrive: ground.arrive }),
-    pluggedList: () => frame(PLUGGED, 0, Buffer.from('{"list":[]}')), plugged: new Map(), forgetStage: () => {}, staged: new Map(), STAGE_TTL: 60_000,
+    pluggedList: () => frame(PLUGGED, 0, Buffer.from('{"list":[]}')), plugged: new Map(), forgetStage: () => {}, staged: new Map(), STAGE_TTL: 60_000, skyAsked: true,
   })
   const world = open({ id: 'home', file: 'hosted/world.log', record: { name: '', about: '' } })
   // (The world's Worker has its copies: nothing here needs the big ones again.)

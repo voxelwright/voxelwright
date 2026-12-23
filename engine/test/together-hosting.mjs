@@ -66,6 +66,8 @@ async function cost(p, what, seconds = 8) {
   const after = threads(p.pid), busy = Object.entries(after).map(([t, [name, n]]) => [name, Math.round((n - (before[t]?.[1] ?? 0)) / seconds)]).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 9).map(([n, c]) => `${n} ${c}`).join(', ')
   note(`cost ${what}`, { busy, ...f, pss: pss(p.pid), ...(world ? { worldWasmMB: world.wasm, worldTicks: world.ticks, worldP50: +world.p50.toFixed(1), worldP99: +world.p99.toFixed(1), worldWorst: +world.worst.toFixed(1) } : {}) })
 }
+/** What the host's lines to its friends carry in all, headers too, KB a second. */
+const carried = async (p, seconds = 6) => { const now = () => p.page.evaluate(async () => { const out = { sends: 0, hears: 0, friends: 0 }; for (const pc of globalThis.hosting.peers.values()) for (const s of (await pc.getStats()).values()) if (s.type === 'candidate-pair' && s.nominated) { out.sends += s.bytesSent; out.hears += s.bytesReceived; out.friends++ } return out }), a = await now(); await wait(seconds * 1000); const b = await now(); return { friends: b.friends, sends: +((b.sends - a.sends) / seconds / 1024).toFixed(1), hears: +((b.hears - a.hears) / seconds / 1024).toFixed(1) } }
 const feet = (p) => p.page.evaluate(() => { const f = globalThis.engine.me.feet; return f && { at: [...f.at], yaw: f.yaw } })
 const base = `lobbies=1&master=${encodeURIComponent(MASTER)}`
 
@@ -150,6 +152,7 @@ note('question to the world and back, host, ms', await trip(ada))
 note('question to the world and back, friend, ms', await trip(bram))
 
 // ── One hole, in both ──
+const holesAt = []
 for (const [maker, other] of [[bram, ada], [ada, bram]]) {
   await maker.page.evaluate(() => { const e = globalThis.engine; Object.assign(e.pose, { yaw: e.pose.yaw + 1.2, pitch: -0.35 }) }); await wait(700)
   const hole = await maker.page.evaluate(async () => { const e = globalThis.engine, v = e.view(); for (let d = 12; d < 400; d += 0.5) { const p = v.eye.map((x, a) => Math.round(x + v.forward[a] * d)); if (e.kind(...p)) { const at = p.map((x, a) => Math.round(x + v.forward[a] * 2)); return { at, kind: e.kind(...at) } } } return null })
@@ -158,29 +161,42 @@ for (const [maker, other] of [[bram, ada], [ada, bram]]) {
   const gone = (p) => p.page.waitForFunction((at) => globalThis.engine.kind(...at) === 0, hole.at, { timeout: 10_000, polling: 10 }).then(() => Date.now() - t, () => null)
   const [mine, theirs] = await Promise.all([gone(maker), gone(other)])
   check(hole.kind && same === hole.kind && mine !== null && theirs !== null, `${maker.name}'s hole at ${hole.at} (it was ${hole.kind}, and ${same} for ${other.name}) is in both: ${mine} ms and ${theirs} ms after`)
+  if (hole) holesAt.push(hole.at)
   if (struck) note(`${maker.name}'s blast`, { at: struck.at, ms: struck.t })
 }
 await wait(2500)
 await shot('hole')
 await wait(1500)
 await cost(ada, 'hosting, one friend’s page beside it (one GPU draws both)')
+note('upload with one friend, KB/s: standing', await carried(ada))
+{ const go = (async () => { for (let i = 0; i < 3; i++) for (const k of ['KeyW', 'KeyS']) { await bram.page.keyboard.down(k); await wait(900); await bram.page.keyboard.up(k) } })(); note('upload with one friend, KB/s: the friend walking', await carried(ada, 5)); await go }
 note('friend page, memory MB', pss(bram.pid))
-await bram.context.close()
+// Two more, who walk and ask, with no picture of their own: three friends.
+const { wire } = await import('./lobby.mjs'), pin = JSON.parse(readFileSync(join(BUILD, 'sf/current.json'), 'utf8')).release, beat = [], extra = []; stops.push(() => beat.forEach(clearInterval))
+const walker = async (i, f) => { const t = Date.now(), w = await wire(`Bot${i}`, { master: MASTER, lobby: at.lobby.code, pin, stops }); if (w.why) { check(false, `bot ${i}: ${w.why}`); return null } w.inAt = Date.now() - t; void w.fetch('/world/stream?from=0'); let a = i * 0.8; beat.push(setInterval(() => { a += 0.02; void w.fetch('/world/here', { method: 'POST', body: { at: [f[0] + Math.cos(a) * (30 + i * 12), f[1], f[2] + Math.sin(a) * (30 + i * 12)], yaw: a, pitch: 0, feet: true } }) }, 100)); return w }
+for (const i of [0, 1]) { const w = await walker(i, (await feet(ada)).at); if (w) extra.push(w) }
+await wait(4000)
+note('two more let in after, ms', extra.map((w) => w.inAt))
+await cost(ada, 'hosting, three friends (one with a page on the same GPU)')
+note('upload with three friends, KB/s', await carried(ada))
+for (const t of beat.splice(0)) clearInterval(t)
+await wait(300); for (const w of extra) w.close()
+// What a friend's page holds of the city, for when its host is gone: kept in the tab, which draws nothing meanwhile.
+const copy = await bram.page.evaluate(() => { const e = globalThis.engine, edits = e.world.done().map((x) => ({ edit: [...x.words], box: [...(x.box ?? [])] })), f = e.me.feet; const text = JSON.stringify({ edits, at: [...f.at], yaw: f.yaw }); sessionStorage.setItem('hosting.left', text); return { edits: edits.length, bytes: text.length } })
+const theirs = await ada.page.evaluate(() => globalThis.engine.world.done().map((x) => [...x.words].join()).join('|')), his = await bram.page.evaluate(() => globalThis.engine.world.done().map((x) => [...x.words].join()).join('|'))
+check(theirs === his, `the friend's page holds all that was done to the city, in the same order (${copy.edits} edits, ${copy.bytes} bytes)`)
+const cells = await ada.page.evaluate((at) => { const out = []; for (const [cx, cy, cz] of at) for (let x = -14; x <= 14; x += 2) for (let y = -14; y <= 14; y += 2) for (let z = -14; z <= 14; z += 2) out.push([cx + x, cy + y, cz + z, globalThis.engine.kind(cx + x, cy + y, cz + z)]); return out }, holesAt)
+await bram.page.goto('about:blank')
 await wait(1500)
 
 // ── More friends: seven who walk and ask, with no picture of their own ──
 const bots = Number(arg('bots', '7')); globalThis.bots = []
 if (bots) {
-  const { wire } = await import('./lobby.mjs'), pin = JSON.parse(readFileSync(join(BUILD, 'sf/current.json'), 'utf8')).release, f = (await feet(ada)).at, here = []
-  const beat = []; stops.push(() => beat.forEach(clearInterval))
+  const f = (await feet(ada)).at, here = []
   for (let i = 0; i < bots; i++) {
-    const w = await wire(`Bot${i}`, { master: MASTER, lobby: at.lobby.code, pin, stops })
-    if (w.why) { check(false, `bot ${i}: ${w.why}`); break }
+    const w = await walker(i + 2, f); if (!w) break
     here.push(w); globalThis.bots.push(w)
-    void w.fetch('/world/stream?from=0')
-    let a = i * 0.8
-    beat.push(setInterval(() => { a += 0.02; void w.fetch('/world/here', { method: 'POST', body: { at: [f[0] + Math.cos(a) * (30 + i * 12), f[1], f[2] + Math.sin(a) * (30 + i * 12)], yaw: a, pitch: 0, feet: true } }) }, 100))
-    if (i === 0 || i === bots - 1) { await wait(5000); await cost(ada, `hosting, ${i + 1} walking friend${i ? 's' : ''}`) }
+    if ([0, 2, bots - 1].includes(i)) { await wait(5000); await cost(ada, `hosting, ${i + 1} walking friend${i ? 's' : ''}, no other page`); note(`upload, ${i + 1} walking, KB/s`, await carried(ada)) }
   }
   note('friends here', here.length)
   await ada.page.screenshot({ path: join(OUT, 'seven-ada.png') })
@@ -189,7 +205,8 @@ const stood = await ada.page.evaluate(() => { const e = globalThis.engine; retur
 note('world log and door', await ada.page.evaluate(() => new Promise((r) => { const w = globalThis.hosting.worker; w.addEventListener('message', (e) => { if (e.data.stats) r(e.data.stats) }); w.postMessage({ stats: true }) })))
 // ── The host's tab goes and comes again: the same words, the same city ──
 const holes = await ada.page.evaluate(() => globalThis.engine.world.done().length)
-for (const b of globalThis.bots ?? []) b.close()
+for (const t of beat.splice(0)) clearInterval(t)
+await wait(300); for (const b of globalThis.bots ?? []) b.close()
 ada = await open('Ada', `${base}&host=keep`, { from: ada })
 await ada.page.waitForFunction(() => globalThis.hosting?.lobby, null, { timeout: 60_000, polling: 50 })
 const next = await ada.page.evaluate(() => ({ at: globalThis.hosting.at, lobby: globalThis.hosting.lobby, kept: globalThis.hosting.kept }))
@@ -198,6 +215,15 @@ await playing(ada); await wait(3000)
 { const same = await ada.page.evaluate((near) => near.filter(([x, y, z, k]) => (globalThis.engine.kind(x, y, z) === 0) === (k === 0)).length, alone.near)
   check(same / alone.near.length > 0.97, `and the hole made alone (${same} of ${alone.near.length} cells), and ${await ada.page.evaluate(() => globalThis.engine.world.done().length)} edits of ${holes}`) }
 await ada.context.close()
+await wait(2000)
+// ── The host is gone: the friend goes on from their own copy ──
+const heir = await open('Bram', `${base}&host=keep`, { from: bram })
+await heir.page.waitForFunction(() => globalThis.hosting?.lobby, null, { timeout: 60_000, polling: 50 })
+note('the friend hosts from their copy: a link after, s', await heir.page.evaluate((t) => (globalThis.hosting.at.link - t) / 1000, heir.asked))
+await playing(heir); await wait(3000); note('and plays after, s', (heir.played - heir.asked) / 1000)
+{ const same = await heir.page.evaluate((c) => c.filter(([x, y, z, k]) => (globalThis.engine.kind(x, y, z) === 0) === (k === 0)).length, [...cells, ...alone.near]), all = cells.length + alone.near.length
+  check(same / all > 0.97, `all three holes are in the city the friend goes on with (${same} of ${all} cells)`); await heir.page.screenshot({ path: join(OUT, 'heir.png') }) }
+await heir.context.close()
 await wait(2000)
 // ── Alone at the same place, in a page as new, for what hosting is measured against ──
 const solo = await open('Solo', base)

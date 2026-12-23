@@ -13,6 +13,7 @@ export async function buildHost({ root, out, esbuild, bare = null }) {
       b.onResolve({ filter: /^node:/ }, () => ({ path: at('node.ts') }))
       b.onResolve({ filter: /^node-datachannel/ }, () => ({ path: at('peer.ts') }))
       b.onResolve({ filter: /^\.\/ground\.mjs$/ }, () => ({ path: at('ground.ts') }))
+      b.onResolve({ filter: /^\.\/fold\.mjs$/ }, () => ({ path: at('fold.ts') }))
       b.onLoad({ filter: /\.mjs$/ }, (a) => {
         let text = readFileSync(a.path, 'utf8')
         text = text.replace(/readFileSync\(new URL\((['"])(\.[^'"]+)\1, import\.meta\.url\), (['"])utf8\3\)/g, (_, _q, rel) => JSON.stringify(readFileSync(resolve(dirname(a.path), rel), 'utf8')))

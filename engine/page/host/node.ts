@@ -94,6 +94,7 @@ export const writeFileSync = (p, v) => store(named(p), Buffer.from(v))
 export const appendFileSync = (p, v) => { if (kept.has(named(p))) return keep(named(p), (h) => h.write(v, { at: h.getSize() })); store(named(p), Buffer.concat([files.get(named(p)) ?? Buffer.alloc(0), Buffer.from(v)])) }
 export const renameSync = (a, b) => { const v = files.get(named(a)) ?? missing(a); files.delete(named(a)); store(named(b), v) }
 export const unlinkSync = (p) => void files.delete(named(p))
+export const rmSync = unlinkSync
 export const mkdirSync = () => {}
 export const readdirSync = () => []
 export const statSync = (p) => ({ size: (files.get(named(p)) ?? missing(p)).length, birthtimeMs: 0, isDirectory: () => false })

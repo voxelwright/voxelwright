@@ -12,7 +12,7 @@ setInterval(() => {
   const now = performance.now(); late.push(now - last); last = now
   if (now - told < 1000) return
   late.sort((a, b) => a - b)
-  says.postMessage({ wasm: cores.reduce((n, m) => n + m.buffer.byteLength, 0), ticks: late.length, p50: late[late.length >> 1], p99: late[Math.floor(late.length * 0.99)], worst: late.at(-1) })
+  says.postMessage({ at: performance.timeOrigin + now, wasm: cores.reduce((n, m) => n + m.buffer.byteLength, 0), ticks: late.length, p50: late[late.length >> 1], p99: late[Math.floor(late.length * 0.99)], worst: late.at(-1) })
   late = []; told = now
 }, 16)
 self.addEventListener('message', async (e) => {
