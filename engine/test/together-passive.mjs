@@ -112,11 +112,13 @@ try {
   t.check(await until(() => row.isVisible(), 5000), 'the quick menu has a row for it')
   await t.shots(`${at}menu`, [bram])
   if (await row.isVisible()) await row.click()
+  // (Looked for from now on: the line stands for five seconds, and the pictures below can take longer.)
+  const told = until(() => reads(bram, "players can.t hurt you"), 8000)
   t.check(await until(async () => (await sees(ada, 'Bram'))?.passive, 8000), 'he picks it, and Ada\'s page is told')
   await t.wait(400); const passing = [await ada.picture()]
   for (let i = 0; i < 3; i++) { await t.wait(450); passing.push(await ada.picture()) }
   await strip(`${at}passage`, passing)
-  t.check(await reads(bram, "players can.t hurt you"), 'his page says so')
+  t.check(await told, 'his page says so')
   await t.shots(`${at}menu-on`, [bram])
   await bram.press('Escape')
   t.check(await until(async () => (await sees(ada, 'Bram')).ghost === 1), 'and he is a ghost two seconds later')
