@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { arg, start } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.mjs'
 import { STAGE, STAGE_IMPORTS } from './lib/glass-stage.mjs'
-import { HARDWARE_OPTIONS } from '../kit/src/core/hardware-theme.js'
+import { HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 
 const shots = arg('shots', null)
 if (shots) mkdirSync(shots, { recursive: true })
@@ -32,6 +32,8 @@ const HARNESS = `<!doctype html><html class="plain mm-headed riding driving away
 <script type="module">
   import { driveReadout } from '/page/living.ts'
   import { createPoliceHud } from '/games/voxels-world/src/police-ui.ts'
+  import { applyHudEnclosure } from '/page/hud-shell.ts'
+  import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY } from '/kit/src/core/hardware-theme.js'
   import { runBanner } from '/games/voxels-world/places/sf/north-beach-ui.ts'
   ${STAGE_IMPORTS}
   const html = document.documentElement, one = (s) => document.querySelector(s), no = () => {}
@@ -51,9 +53,11 @@ const HARNESS = `<!doctype html><html class="plain mm-headed riding driving away
   window.__box = (s) => { const r = one(s).getBoundingClientRect(); return { left: r.left, top: r.top, right: innerWidth - r.right, bottom: innerHeight - r.bottom, x: r.x, y: r.y, w: r.width, h: r.height } }
   /** The words themselves, not the box that holds them. */
   window.__words = (s) => { const e = one(s), range = document.createRange(); range.selectNodeContents(e); const r = (e.textContent.trim() ? range : e).getBoundingClientRect(); return [r.x, r.y + r.height * 0.15, Math.max(2, r.width), Math.max(2, r.height * 0.7)] }
-  window.__wear = async (enclosure, finish) => {
-    for (const e of [html, ...document.querySelectorAll('[data-vx-surface="hardware"]')]) { if (enclosure) e.dataset.vxEnclosure = enclosure; else delete e.dataset.vxEnclosure }
-    if (finish) html.dataset.vxFinish = finish; else delete html.dataset.vxFinish
+  /** A build picked in Settings, by the page's own road: saved, then told to the HUD. */
+  applyHudEnclosure(html, '')
+  window.__wear = async (build) => {
+    if (build) localStorage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(build)); else localStorage.removeItem(HARDWARE_BUILD_KEY)
+    dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
     await __wait(280)
   }
   window.__look = (s) => { const e = one(s), c = getComputedStyle(e); return { gpu: !!e.closest('[data-vx-gpu]'), background: c.backgroundColor, image: c.backgroundImage, blur: c.backdropFilter, ink: (e instanceof SVGElement ? c.fill : c.color).match(/[\\d.]+/g).map(Number) } }
@@ -62,6 +66,7 @@ const HARNESS = `<!doctype html><html class="plain mm-headed riding driving away
 
 const PODS = { health: '.ph-health', stars: '.ph-wanted', minimap: '.mm-housing', offer: '.vx-event-banner', dial: '.dh-bezel' }
 const SAID = { street: '.mm-words', offer: '.vx-event-banner-title', terms: '.vx-event-banner-detail', speed: '.dh-spd', unit: '.dh-unit', gear: '.dh-gear', figure: '.tc-num', redline: '.tc-num.red', health: '.ph-health-ic' }
+const KEYS = { yes: '[data-panel="north-beach"] .vx-hw-key[data-vx-kind="main"]', later: '[data-panel="north-beach"] .vx-hw-key:not([data-vx-kind])' }
 
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
 if (shots) await mirrorPage(context)
@@ -119,11 +124,15 @@ try {
   check(bare > 0.3 && (first < 0.12 || !marked), `the stars come up in their housing: their first frame has the pass's glass or still the page's (street ${bare.toFixed(3)}, first frame ${first.toFixed(3)}, ${marked ? 'the pass has it' : 'the page has it'})`)
 
   // ── Read over anything ──
+  // (In every build Settings can pick, with the slim finish the page reads off it: Ceramic's own words are dark.)
   // (The gear, the speed and its unit are written in the dial's dark pocket, which the page lays over the glass.)
   const pocket = (await look('.tc-bay')).ink, INSET = ['speed', 'unit', 'gear']
   const said = await page.evaluate((said) => Object.fromEntries(Object.entries(said).map(([k, s]) => { return [k, __words(s)] })), SAID)
-  const finishes = [...HARDWARE_OPTIONS.enclosure.map((id) => [id, () => page.evaluate((id) => __wear(id), id)]),
-    ['Opal', () => page.evaluate(() => __wear(null, 'opal'))]]
+  const finishes = [...Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, () => page.evaluate((b) => __wear(b), build)]),
+    // (The Studio picks caps apart from the enclosure: dark ones in ceramic, pale ones in smoke.)
+    ['ceramic with dark caps', () => page.evaluate(() => __wear({ enclosure: 'glazed-ceramic', keycapMaterial: 'sculpted-pbt' }))],
+    ['smoke with pale caps', () => page.evaluate(() => __wear({ enclosure: 'smoke-poly', keycapMaterial: 'ridgeline-pbt' }))],
+    ['no build', () => page.evaluate(() => __wear(null))]]
   for (const [id, wear] of finishes) {
     await wear()
     // (A finish worn for the first time may have to build its pipelines: the page's own housings stand in meanwhile.)
@@ -142,6 +151,14 @@ try {
       }
       worst.push([name, least])
     }
+    // The keys' words on their caps, which may be pale: off the cap's middle tone.
+    const keys = []
+    for (const [name, sel] of Object.entries(KEYS)) {
+      const seen = await frame({ field: [0.3, 0.3, 0.3], read: (await page.evaluate((s) => __words(s), sel)).map(Math.round) })
+      const cap = lum(seen).sort((a, b) => a - b), under = cap[cap.length >> 1], text = lum({ w: 1, h: 1, rgb: (await look(sel)).ink })[0]
+      keys.push([name, (Math.max(text, under) + 0.05) / (Math.min(text, under) + 0.05)])
+    }
+    check(keys.every(([, v]) => v >= 4.5), `${id}: a strip's keys read off their caps (${keys.map(([n, v]) => `${n} ${v.toFixed(1)}`).join(', ')})`)
     check(worst.every(([, v]) => v >= 4.5), `${id}: all it says stands 4.5:1 off its glass, over a white street and over lamps (${worst.map(([n, v]) => `${n} ${v.toFixed(1)}`).join(', ')})`)
   }
 
@@ -155,7 +172,7 @@ try {
     ['on the lowest tier', () => page.evaluate(() => __low(true)), () => page.evaluate(() => __low(false)), false],
   ]) {
     for (const enclosure of [null, 'jade-poly']) {
-      await page.evaluate((e) => __wear(e), enclosure)
+      await page.evaluate((e) => __wear(e && { enclosure: e }), enclosure)
       await on()
       await frame({ settle: 2 })
       const faults = []

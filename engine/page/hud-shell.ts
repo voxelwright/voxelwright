@@ -1,7 +1,7 @@
 // Five-region non-overlapping HUD shell, declarative ModeDescriptor registry, popLayout notice exit,
 // comfort/accessibility preferences, and shared `?data=worst` stress fixture (#812).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
-import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, resolveHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { save, type StorageLike } from './save.ts'
 
 /** The 5 mutually non-overlapping HUD regions over the live picture. */
@@ -842,30 +842,39 @@ export const slimFinishOf = (enclosure: string | null): SlimFinish => enclosure 
  * finish picked on the blog comes on the link here (`takeFinish`, #2436).
  */
 export function hudEnclosure(search = '', storage?: Pick<Storage, 'getItem'> | null): string | null {
+  return hudBuild(search, storage)?.enclosure ?? null
+}
+
+type HudBuild = { enclosure: string; keycapMaterial: string }
+function hudBuild(search: string, storage?: Pick<Storage, 'getItem'> | null): HudBuild | null {
   const preview = new URLSearchParams(search).get('hw')
-  if (preview && Object.hasOwn(HARDWARE_PRESETS, preview)) return (HARDWARE_PRESETS as Record<string, { build: { enclosure: string } }>)[preview].build.enclosure
+  if (preview && Object.hasOwn(HARDWARE_PRESETS, preview)) return (HARDWARE_PRESETS as Record<string, { build: HudBuild }>)[preview].build
   try {
     // (Inside the try: where storage is blocked, merely reading `localStorage` throws a SecurityError.)
     const store = storage === undefined ? (typeof localStorage === 'object' ? localStorage : null) : storage
     const saved = JSON.parse(store?.getItem(HARDWARE_BUILD_KEY) ?? 'null') as { enclosure?: unknown } | null
-    return typeof saved?.enclosure === 'string' && HUD_ENCLOSURES.includes(saved.enclosure) ? saved.enclosure : null
+    return typeof saved?.enclosure === 'string' && HUD_ENCLOSURES.includes(saved.enclosure) ? resolveHardwareBuild(saved) as HudBuild : null
   } catch {
     return null
   }
 }
 
+/** The keycap materials light enough to be cut with dark words. Caps and enclosure are chosen apart in the Studio. */
+const LIGHT_CAPS: readonly string[] = ['ridgeline-pbt', 'glazed-ceramic']
+
 /**
  * Sets `data-vx-enclosure` on `root` (the page's `<html>`) from {@link hudEnclosure}, or takes it away, with the slim
- * finish that suits it in `data-vx-finish`, and keeps both so: a build saved in this tab (Settings) or in another (the
+ * finish that suits it in `data-vx-finish` and whether its keycaps are `light` or `dark` in `data-vx-caps`, and keeps them so: a build saved in this tab (Settings) or in another (the
  * studio's Finish & Fittings) reaches the HUD at once, through `HARDWARE_BUILD_EVENT` and the `storage` event.
  * Returns what it set.
  */
 export function applyHudEnclosure(root: HTMLElement, search = typeof location === 'object' ? location.search : '', events: Pick<EventTarget, 'addEventListener'> | null = typeof addEventListener === 'function' ? globalThis : null, storage?: Pick<Storage, 'getItem'> | null): string | null {
   const set = () => {
-    const enclosure = hudEnclosure(search, storage)
+    const build = hudBuild(search, storage), enclosure = build?.enclosure ?? null
     if (enclosure) root.setAttribute('data-vx-enclosure', enclosure)
     else root.removeAttribute('data-vx-enclosure')
     root.setAttribute('data-vx-finish', slimFinishOf(enclosure))
+    root.setAttribute('data-vx-caps', build && LIGHT_CAPS.includes(build.keycapMaterial) ? 'light' : 'dark')
     return enclosure
   }
   events?.addEventListener(HARDWARE_BUILD_EVENT, set)

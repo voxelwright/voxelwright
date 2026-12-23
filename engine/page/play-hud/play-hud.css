@@ -43,7 +43,7 @@ html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #r
   --vx-hw-ink: #f4f1ea;
   --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
   --vx-hw-cap-ink: #f4f1ea;
-  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-accent-ink: #ff7b48;
   --vx-hw-stunt-ink: #3ee8a0;
   --vx-ink: var(--vx-hw-ink);
   --vx-ink-quiet: var(--vx-hw-ink-dim);
@@ -54,9 +54,14 @@ html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #r
 html[data-hud][data-vx-finish="opal"] :is([data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) {
   --vx-hw-ink: #f4f1ea;
   --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
-  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-accent-ink: #ff7b48;
   --vx-hw-stunt-ink: #3ee8a0;
 }
+
+/* Drawn by the hardware pass, a strip's keys are the caps of the build, not the slim finish's: their words follow the cap
+   (Bay Mist's are pale under a walnut finish's light ink, #2437). */
+html[data-vx-caps] :is([data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])[data-vx-gpu="1"] .vx-hw-key { --vx-hw-cap-ink: #eef2f5; }
+html[data-vx-caps="light"] :is([data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])[data-vx-gpu="1"] .vx-hw-key { --vx-hw-cap-ink: #171b19; }
 
 /* The Make composer is a display: its words are light in every finish, so its well stays dark. */
 html[data-vx-finish="opal"] #ask.open #ask-row { background: #17191c; }
