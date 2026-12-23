@@ -127,6 +127,26 @@ class Banks(unittest.TestCase):
         self.assertFalse(steep[:, :15].any())
         self.assertTrue(steep[3:-3, 16:].all())
 
+    def test_old_kerbs_round_a_hillside_do_not_pave_it(self):
+        """Below Telegraph Hill the kerbs of a street's full planned width enclose trees beside the lane."""
+        height = np.broadcast_to(100 + 3 * np.arange(40)[:, None], (40, 40))
+        road, away = np.full((40, 40), ROAD), CLEAR.copy()
+        away[:, 20:] = True
+        bank, steep = G.banks(height, road, CLEAR, away)
+        self.assertFalse(bank[:, :20].any())
+        self.assertTrue(bank[3:-3, 20:].all())
+        self.assertFalse(G.banks(height // 3, road, CLEAR, away)[0].any())
+        self.assertTrue((classes(1, road, bank=bank)[3:-3, 20:] == 2).all())
+        self.assertTrue((classes(0, road, bank=bank) == 0).all())  # what was baked as road stays road
+
+    def test_stairs_beside_a_lane_are_not_paved_over(self):
+        """The stairs up Telegraph Hill lie between kerbs drawn for a street, 14 m from the lane."""
+        road, away, cls = np.full((40, 40), ROAD), CLEAR.copy(), np.full((40, 40), 65, np.uint8)
+        away[:, 20:] = True
+        ground = G.climbed(road, cls, away)
+        self.assertTrue((ground[:, :20] == ROAD).all() and (ground[:, 20:] == STEPS).all())
+        self.assertTrue((G.climbed(road, cls * 0, away) == ROAD).all())
+
     def test_a_garden_wall_leaves_the_yard_and_a_hillside_does_not(self):
         wall = np.broadcast_to(np.where(np.arange(40) < 20, 100, 125), (40, 40))
         hill = np.broadcast_to(100 + 8 * np.arange(40), (40, 40))

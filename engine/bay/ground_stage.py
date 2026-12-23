@@ -35,6 +35,7 @@ BAY = Path.home() / ".village/engine/bay"
 ASPHALT, PAVEMENT, GRASS, STAIR = np.uint8([0, 1, 2, 64])
 STEEP = 0.2  # nobody paves open ground this steep without steps
 BANK = 0.5  # no street, sidewalk or yard climbs like this. The city's steepest street is near 0.3
+ASIDE = 60  # cells past its lanes that a street may still be paved on a slope. Beyond, old kerbs enclose a hillside
 WIDE = 5  # metres from the road where a sidewalk ends and a slope counts as open ground
 CROSS = 0.02  # a walk's fall towards its kerb
 LEVEL = 1  # cells a walk may stand off its road's grade before it is laid again
@@ -189,13 +190,14 @@ def slope(height):
     return np.hypot(z, x)
 
 
-def banks(height, ground, still):
+def banks(height, ground, still, astray=False):
     """Samples too steep for what the survey or the bake calls them, and open ground too steep to pave. On a lot
-    only a broad slope counts: a garden wall is steep too, and both its sides are still yard."""
+    only a broad slope counts: a garden wall is steep too, and both its sides are still yard. `astray` marks what lies
+    well away from every lane. Kerbs drawn for a street's whole width enclose hillsides there that nobody paved."""
     climb = slope(height)
     away = distance_transform_edt(ground != ROAD) if (ground == ROAD).any() else np.full(ground.shape, np.inf)
     loose = (ground == OPEN) | ((ground == WALK) & (away > WIDE))
-    bank = climb > BANK
+    bank = climb > np.where((ground == ROAD) & astray, STEEP, BANK)
     bank &= (ground > 0) | binary_opening(bank, np.ones((5, 5)))
     return bank & ~still, loose & (climb > STEEP) & ~still
 
@@ -230,6 +232,11 @@ def around(a, b):
             there = np.s_[j0 - dz * n:j1 - dz * n + 1, i0 - dx * n:i1 - dx * n + 1]
             height[here], steps[here] = other[0][there], other[1][there]
     return height, steps
+
+
+def climbed(ground, cls, astray):
+    """Stairs that the bake has well away from every lane stay, though a street's old kerbs run round them."""
+    return np.where((ground == ROAD) & ((cls & STAIR) > 0) & astray, STEPS, ground).astype(np.uint8)
 
 
 def resurface(cls, tint, ground, leaf, seen, held, bank, steep):
@@ -277,6 +284,13 @@ def under(x0, z0, wide, step):
     return mask(shapely.union_all(over), x0, z0, wide, step) if over else np.zeros((wide, wide), bool)
 
 
+def astray(x0, z0, wide, step):
+    """Samples further than ASIDE from every street's lanes."""
+    area = box(x0, z0, x0 + wide * step, z0 + wide * step)
+    near = [line.buffer(half + ASIDE) for line, half, _ in (CITY.roads[i] for i in CITY.road_tree.query(area.buffer(ASIDE)))]
+    return ~mask(shapely.union_all(near), x0, z0, wide, step)
+
+
 def outside(x0, z0, wide, step):
     """Samples beyond the squares with a survey. The city's far ground has roads there and no kerbs or lots."""
     x, z = [origin + step * np.arange(wide) + step / 2 for origin in (x0, z0)]
@@ -308,7 +322,8 @@ def tile(key):
     metres, still = CITY.raster(gx, gz, 2 * n)[::2, ::2], (under(gx, gz, 2 * n, 5) | outside(gx, gz, 2 * n, 5))[::2, ::2] | steps
     laid = relay(height, metres, still)
     j, i = [((origin + 5 * np.arange(wide) - start) // 10).clip(0, n - 1) for origin, start in ((z0, gz), (x0, gx))]
-    bank, steep = [a[np.ix_(j, i)] for a in banks(laid, metres, still)]
+    bank, steep = [a[np.ix_(j, i)] for a in banks(laid, metres, still, astray(gx, gz, n, 10))]
+    ground = climbed(ground, cls, astray(x0, z0, wide, 5))
     out, paint, changed = resurface(cls, tint, ground, leaf, seen, held, bank, steep)
     inner = np.s_[REACH:n - REACH, REACH:n - REACH]
     height, laid = height[inner], laid[inner]
