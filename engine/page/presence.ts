@@ -18,6 +18,8 @@ import { runningAt, strideAt } from './people.ts'
 import { personTrack, type PersonTrack } from './person-track.ts'
 import { moveOf, NAMED, type Move } from './moves.ts'
 import { save } from './save.ts'
+import { colourOf, seedOf } from '../rules/player-colour.mjs'
+export { colourOf, seedOf }
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; /** Where they are drawn, from the places told (person-track.ts). */ track: PersonTrack; /** What they do, as it is played (figure-told.ts). */ acts: FigureActs; /** What people.ts is given of them: one object for as long as they are here, filled in anew each frame. */ person: Person; /** The body they say they wear, once it is known for one there is: the player's default until then. */ skin: string; now: Doing; then: Doing; struck: NonNullable<Person['struck']>; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
@@ -41,13 +43,6 @@ export interface Here {
   /** Their own colour (`#rrggbb`), for a mark on the map, their name and their place in a list: the same on every page. */
   readonly colour: string
 }
-/** Colours that stand apart from each other on the map, by night and by day. */
-const COLOURS = ['#ff9f1c', '#2ec4b6', '#e71d73', '#9bdb4d', '#4cc9f0', '#f7d002', '#b388ff', '#ff6b6b'] as const
-export const colourOf = (by: string): string => COLOURS[(seedOf(by) >>> 0) % COLOURS.length]
-
-/** A number of its own for a name, so that a name always looks the same person. */
-export const seedOf = (name: string) => { let h = 2166136261; for (const ch of name) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h | 0 }
-
 /** Whether this realm draws players by bodies of their own (player-look.ts): the city does, the game's own page and a view of its world alike. */
 const BODIES = !!(LOCAL?.playerAvatar || WORLD?.release)
 
@@ -117,10 +112,18 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   hud.line.onsubmit = say
 
   const shown: Person[] = []
-  let last = performance.now()
+  let last = performance.now(), drawn = last
+  const plays = (by: string, o: Other) => !by.includes('/') && !o.who.seat && o.who.was === undefined
+  /** While nobody is drawn (the full map is over the picture), they go on moving for whoever reads `everyone`: by the places told alone, as what carries them is not moved on either. */
+  const goOn = () => {
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000)
+    if (now - drawn < 150 || now - last < 4) return
+    last = now
+    for (const [by, o] of others) if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by) } else o.track.draw(far.clock() * 1000, dt)
+  }
   folk.from.push((_view, seconds) => {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000), clock = far.clock()
-    last = now
+    last = drawn = now
     shown.length = 0
     for (const [by, o] of others) {
       // A page says where it is ten times a second and a seat at least once: unheard of for five, they have gone.
@@ -158,7 +161,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       person.avatar = BODIES && o.who.was === undefined ? o.skin : undefined
       person.stride = o.stride; person.walking = o.walking; person.running = runningAt(o.pace); person.pace = o.pace
       person.down = o.down; person.flinch = o.flinch; person.glance = o.glance; person.struck = struck
-      person.time = seconds; person.name = o.who.name; person.look = o.who.look
+      person.time = seconds; person.name = o.who.name; person.colour = plays(by, o) ? colourOf(by) : undefined; person.look = o.who.look
       // Asked to think (#264), it shows that it has heard and is about to speak: dots that come and go, until its words do.
       person.says = o.who.thinking ? DOTS[Math.floor(now / 350) % 3] : now < o.until ? o.says : ''
       person.move = doing; person.moveName = o.who.move?.name; person.was = was
@@ -171,6 +174,6 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   })
   const stood: [number, number, number][] = []
   const here: Here[] = []
-  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, player: !by.includes('/') && !o.who.seat && o.who.was === undefined, colour: colourOf(by) }); return here } }
+  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { goOn(); here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, player: plays(by, o), colour: colourOf(by) }); return here } }
   return self
 }

@@ -20,6 +20,7 @@ import type { DeliveryFeature } from '../features/delivery.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { HeistFeature } from '../features/heist.ts'
 import type { PoliceFeature } from '../features/police.ts'
+import type { AdBoardsFeature, AdBoardsInit } from '../features/ad-boards.ts'
 import type { SfPursuitBreakersFeature } from '../features/pursuit-breakers.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { First } from '../../../../../engine/page/first.ts'
@@ -169,6 +170,8 @@ export interface PlayFeaturesDeps {
   readonly cuts?: { at: [number, number, number]; radius: number }[]
   readonly registerRegion?: (spec: NonNullable<Ask['regionRegister']>) => Promise<number>
   readonly registerBreakaway?: (spec: NonNullable<Ask['breakawayRegister']>) => Promise<number>
+  /** The pictures on the city's AI billboards: where they draw, and how the city is seen in the frame. */
+  readonly signs?: Pick<AdBoardsInit, 'passes' | 'strike' | 'small' | 'reach' | 'cell' | 'day' | 'dull' | 'faced' | 'drawn'>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
   readonly nearPicture: Promise<void>
@@ -189,6 +192,7 @@ export interface PlayFeaturesController {
   readonly autoStores: AutoStoresFeature | null
   readonly police: PoliceFeature | null
   readonly pursuitBreakers: SfPursuitBreakersFeature | null
+  readonly adBoards: AdBoardsFeature | null
   readonly heist: HeistFeature | null
   readonly ready: Promise<void>
   ensurePlayFeatures(): Promise<void>
@@ -297,6 +301,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
   let pursuitBreakersFeat: SfPursuitBreakersFeature | null = null
+  let adBoardsFeat: AdBoardsFeature | null = null
   let storesFeat: AutoStoresFeature | null = null
   let heistFeat: HeistFeature | null = null
   let garagesOpen: string[] = []
@@ -357,10 +362,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
     soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
+    // (The city plays on without its billboards.)
+    soloStreet && deps.signs && query.get('ads') !== '0' ? import('../features/ad-boards.ts').catch((e: unknown) => { console.warn('the AI billboards did not load:', e); return null }) : Promise.resolve(null),
     // (Without its code there is no heist; the phone, the garages and the rest still start.)
     heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]).catch((e: unknown) => { console.warn('the Marconi heist did not load:', e); return null }) : Promise.resolve(null),
     BAY_ON && !stageWorkbench ? import('../features/saved-seat.ts').then(async m => ({ feature: m.savedSeatFeature, at: await m.savedSeatAt() })) : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, heistMods, savedSeat]) => {
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, adBoardsMod, heistMods, savedSeat]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -638,7 +645,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     const phone = phoneOs
     installValet = () => {
       if (phone.apps.some(app => app.id === 'garage')) return
-      phone.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history, carSummon))
+      phone.registerApp(createGarageApp(garageChoice, summonCarNow, () => alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history, carSummon))
     }
     if (!onboarding || checkpoint(save)?.stage === 'handoff') installValet()
     const deliveryCtrl = del.ctrl!
@@ -990,6 +997,21 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       pursuitBreakersFeat = pb
       resetting.add(() => pb.reset())
     }
+    if (adBoardsMod && deps.signs) {
+      const ab = features.registerAndStart(adBoardsMod.adBoardsFeature, {
+        ...deps.signs, device, format: sceneFormat,
+        lay: layCells,
+        retained: laidStill,
+        kind: (x, y, z) => core.world_kind(x, y, z),
+        done: () => activeWorld().editCount,
+        editsSince: (from) => activeWorld().editsSince(from),
+        suspended: () => deps.getPodiumActive() || deps.getResetInProgress(),
+        notice: (text, ms) => over.notice(text, ms),
+        told: (what, id) => deps.getTelemetry()?.event('ad-board', { what, id }),
+      })
+      adBoardsFeat = ab
+      resetting.add(() => ab.reset())
+    }
     if (heistMods && garagesFeat && policeFeat && phoneOs) {
       const [{ heistFeature }, { wallet }] = heistMods
       const g = garagesFeat, police = policeFeat
@@ -1058,6 +1080,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
     get pursuitBreakers() { return pursuitBreakersFeat },
+    get adBoards() { return adBoardsFeat },
     get heist() { return heistFeat },
     carSummon,
   })
@@ -1289,6 +1312,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
     get pursuitBreakers() { return pursuitBreakersFeat },
+    get adBoards() { return adBoardsFeat },
     get heist() { return heistFeat },
     ready,
     ensurePlayFeatures,

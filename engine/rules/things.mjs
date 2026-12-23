@@ -459,6 +459,15 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       ride(by, thing, undefined, now, as)
       return ''
     },
+    /** Whether anyone sits in a thing. */
+    ridden: (id) => [...seats.values()].some((s) => s.thing === id),
+    /** Sets a thing upright where it is, a little above the ground, facing as it faced. */
+    level(id) {
+      const a = alive.get(id)
+      if (!a?.pose) return
+      const base = FRONTS[a.controls.motor.front] ?? FRONTS[0], f = turned(a.pose.rot, base), half = (Math.atan2(-f[2], f[0]) - Math.atan2(-base[2], base[0])) / 2
+      place(a, [a.pose.at[0], a.pose.at[1] + 6, a.pose.at[2]], [0, Math.sin(half), 0, Math.cos(half)])
+    },
     /** What someone rides, if they ride. */
     seatOf: (by) => seats.get(by)?.thing ?? null,
     /** The name of the seat they are in, if it is not the driver's: told with where they are. */

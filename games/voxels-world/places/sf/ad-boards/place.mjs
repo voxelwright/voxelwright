@@ -1,0 +1,173 @@
+// Finds where the AI billboards stand (#2450): reads where the galleries saw each ad (sightings.json) and the built city,
+// and writes placed.ts, which is what the game reads and what counts. Run it by hand when a sighting is added:
+//
+//   node games/voxels-world/places/sf/ad-boards/place.mjs --dist <realm build> [--dry]
+//
+// A photo tells where the reader was, not where the board stands. So a board's place is searched for beside the road
+// ahead of that point: open ground for its column or a roof for its legs, no road or deck through it, its whole panel
+// over what is under it, in plain sight from the photo's point and some way before it, and not on top of another board.
+// An ad at the kerb gets a poster on the nearest pavement. Ads seen only out of town take the backs of the city's boards.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { openCity } from '../../../../../engine/test/lib/city.mjs'
+import { place } from '../../../../../engine/runtime/utm.ts'
+import { PANEL, frameOf } from './board.ts'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? null : process.argv[i + 1] }
+const dist = resolve(arg('dist') ?? 'engine/dist-sf')
+const { seen, away } = JSON.parse(readFileSync(join(HERE, 'sightings.json'), 'utf8'))
+const NONE = -2147483648, ROAD = 6, PAVED = 7, LEAVES = 13, WATER = 5
+const TOWARD = { N: [0, -1], S: [0, 1], E: [0.7, -0.7], W: [-0.7, 0.7] }
+
+const city = await openCity(dist)
+/** The city round a box, with its bridges and kerbs, and what a column of it holds. */
+async function open(box) {
+  const api = await city.world([], box)
+  for (const [file, call] of [['kerbs.bin', 'bay_kerbs'], ['bridges.bin', 'bay_bridges']]) {
+    const bytes = readFileSync(join(dist, 'bay', file)), room = api.bay_room(bytes.length)
+    new Uint8Array(api.memory.buffer, room, bytes.length).set(bytes)
+    if (api[call](bytes.length) < 0) throw Error(`${file}: this core does not read it`)
+  }
+  const deck = (x, z) => Math.max(api.bay_bridge_y(x, z, 1), api.bay_bridge_y(x, z, 2), api.bay_bridge_y(x, z, 3))
+  return { ground: (x, z) => api.ground_at(x, z), feet: (x, z) => api.feet_at(x, z), top: (x, z) => api.top_at(x, z) & 15, deck }
+}
+const round = (v) => Math.round(v)
+/** Over the ground a board's panel and walkways cover, `each(x, z)`; false as soon as one is. */
+function under(at, bearing, kind, each, margin = 0) {
+  const { wide, deep } = PANEL[kind], { normal, right } = frameOf(bearing), out = deep / 2 + (kind === 'kiosk' ? 1 : 11) + margin, half = wide / 2 + margin
+  for (let u = -half; u <= half; u += 3) for (let w = -out; w <= out; w += 3) if (each(round(at[0] + right[0] * u + normal[0] * w), round(at[1] + right[1] * u + normal[1] * w)) === false) return false
+  return true
+}
+
+/** The way the road runs at `p`: the long axis of the road's cells round it, turned the way the reader drove. */
+function wayOf(land, p, on, heading) {
+  let xx = 0, xz = 0, zz = 0
+  for (let i = -500; i <= 500; i += 10) for (let j = -500; j <= 500; j += 10) if (i * i + j * j < 250000 && on(p[0] + i, p[1] + j)) { xx += i * i; xz += i * j; zz += j * j }
+  const a = 0.5 * Math.atan2(2 * xz, xx - zz), way = [Math.cos(a), Math.sin(a)], toward = TOWARD[heading] ?? [0, -1]
+  return way[0] * toward[0] + way[1] * toward[1] < 0 ? [-way[0], -way[1]] : way
+}
+
+const boards = [], used = new Map()
+const named = (ad) => { const n = (used.get(ad) ?? 0) + 1; used.set(ad, n); return n > 1 ? `${ad}-${n}` : ad }
+const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+function bulletin(land, p, sight) {
+  const deckHere = land.deck(...p), onDeck = deckHere > NONE + 1
+  const level = onDeck ? deckHere : land.ground(...p)
+  const on = onDeck ? (x, z) => land.deck(x, z) > NONE + 1 : (x, z) => land.top(x, z) === ROAD
+  const ways = sight.heading ? [wayOf(land, p, on, sight.heading)] : (([a, b]) => [[a, b], [-a, -b]])(wayOf(land, p, on))
+  let best = null
+  for (const way of ways) for (let along = 250; along <= 1900; along += 50) for (let aside = -760; aside <= 760; aside += 30) {
+    if (Math.abs(aside) < 110 || Math.atan2(Math.abs(aside), along) > 0.75) continue
+    const at = [round(p[0] + way[0] * along - way[1] * aside), round(p[1] + way[1] * along + way[0] * aside)]
+    if (boards.some((b) => b.kind !== 'kiosk' && gap(b.at, at) < 330)) continue
+    // It looks down the road it is read from, and a little at the reader.
+    const back = [p[0] - at[0], p[1] - at[1]], far = Math.hypot(...back), n = [back[0] / far - way[0] * 0.8, back[1] / far - way[1] * 0.8]
+    const bearing = Math.round(((Math.atan2(n[0], -n[1]) * 180) / Math.PI + 360) % 360)
+    let low = Infinity, high = -Infinity, over = -Infinity
+    if (!under(at, bearing, 'pole', (x, z) => {
+      const d = land.deck(x, z), f = land.feet(x, z)
+      if (d > NONE + 1) over = Math.max(over, d)
+      if (land.top(x, z) === WATER) return false
+      low = Math.min(low, f); high = Math.max(high, f)
+      return true
+    }, 6)) continue
+    // Its column, or its legs: on open ground or on one flat roof, never on a road.
+    let clear = true, roof = false
+    const footing = []
+    for (let i = -9; i <= 9; i += 3) for (let j = -9; j <= 9; j += 3) {
+      const x = at[0] + i, z = at[1] + j, f = land.feet(x, z), g = land.ground(x, z)
+      if (land.deck(x, z) > NONE + 1 || (f - g < 20 && (land.top(x, z) === ROAD || land.top(x, z) === LEAVES))) clear = false
+      if (f - g >= 20) roof = true
+      footing.push(f)
+    }
+    if (!clear || over > NONE + 1) continue
+    const foot = Math.min(...footing)
+    if (roof && (high - low > 34 || low < land.ground(...at) + 20)) continue
+    if (!roof && Math.max(...footing) - foot > 14) continue
+    const base = Math.max(level + 58, high + (roof ? 16 : 22)), kind = roof ? 'roof' : 'pole'
+    const post = base - (roof ? low : foot)
+    if (base > level + 190 || post > (roof ? 120 : 330)) continue
+    // In plain sight: from the photo's point and from 60 m before it, to both ends of the panel and its middle.
+    const { right } = frameOf(bearing)
+    let hidden = 0
+    for (const before of [0, 600]) for (const u of [-64, 0, 64]) {
+      const from = [p[0] - way[0] * before, p[1] - way[1] * before], to = [at[0] + right[0] * u, at[1] + right[1] * u], eye = (on(round(from[0]), round(from[1])) && onDeck ? land.deck(round(from[0]), round(from[1])) : level) + 14
+      const steps = Math.ceil(gap(from, to) / 12)
+      for (let k = 1; k < steps; k++) {
+        const t = k / steps, x = round(from[0] + (to[0] - from[0]) * t), z = round(from[1] + (to[1] - from[1]) * t), y = eye + (base + 10 - eye) * t, d = land.deck(x, z)
+        if (land.feet(x, z) > y || (d > NONE + 1 && Math.abs(d - y) < 12)) { hidden++; break }
+      }
+    }
+    if (hidden > 2) continue
+    const crowd = boards.reduce((s, b) => s + (b.kind === 'kiosk' ? 0 : Math.max(0, 520 - gap(b.at, at)) * 0.35), 0)
+    const cost = Math.abs(along - 900) * 0.25 + Math.abs(aside) * 0.3 + post * 0.35 + (base - level - 58) * 0.8 + hidden * 140 + crowd - (roof ? 40 : 0)
+    if (!best || cost < best.cost) best = { cost, kind, at, foot: roof ? low : foot, base, bearing }
+  }
+  return best
+}
+
+// The kerb raises a pavement a cell or two over the ground under it: what is higher is a wall.
+const flat = (land, x, z) => land.top(x, z) === PAVED && land.feet(x, z) - land.ground(x, z) <= 3
+const SPOTS = []
+for (let i = -700; i <= 700; i += 7) for (let j = -700; j <= 700; j += 7) SPOTS.push([i, j])
+SPOTS.sort((a, b) => Math.hypot(...a) - Math.hypot(...b))
+/** The nearest pavement with room for a poster, square to its kerb, so whoever walks along it reads it. */
+function kiosk(land, p) {
+  for (const [i, j] of SPOTS) {
+    const x = p[0] + i, z = p[1] + j
+    if (!flat(land, x, z) || boards.some((b) => gap(b.at, [x, z]) < 80)) continue
+    let kerb = null
+    for (let a = 0; a < 32; a++) for (let r = 6; r <= 26; r += 2) { const c = Math.cos((a * Math.PI) / 16), s = Math.sin((a * Math.PI) / 16); if (land.top(round(x + c * r), round(z + s * r)) === ROAD) { if (!kerb || r < kerb[0]) kerb = [r, c, s]; break } }
+    if (!kerb || kerb[0] < 10) continue
+    // Turned a quarter from the kerb.
+    const bearing = Math.round(((Math.atan2(-kerb[2], -kerb[1]) * 180) / Math.PI + 360) % 360)
+    let low = Infinity, high = -Infinity
+    if (!under([x, z], bearing, 'kiosk', (a, b) => { const f = land.feet(a, b); low = Math.min(low, f); high = Math.max(high, f); return flat(land, a, b) }, 2) || high - low > 3) continue
+    return { cost: Math.hypot(i, j) * 0.5, kind: 'kiosk', at: [x, z], foot: low, base: high + 5, bearing }
+  }
+  return null
+}
+
+const points = seen.map((s) => { const { x, z } = place(...s.at); return { ...s, p: [round(x), round(z)] } })
+const kept = points.filter((s, i) => !points.some((o, j) => j < i && o.ad === s.ad && gap(o.p, s.p) < 1500))
+// Freeway ads together (one city for all of them), and each poster with the streets round it.
+const main = kept.filter((s) => !s.street), wide = [0, 1].map((a) => Math.min(...main.map((s) => s.p[a])) - 3000).concat([0, 1].map((a) => Math.max(...main.map((s) => s.p[a])) + 3000))
+const missed = []
+{
+  const land = await open(wide)
+  for (const s of main) {
+    const got = bulletin(land, s.p, s)
+    if (got) { const { cost, ...rest } = got; boards.push({ id: named(s.ad), ads: [s.ad, null], ...rest, where: s.road ?? 'the street', cost: Math.round(cost) }) } else missed.push(s)
+  }
+}
+// A road with no room left for one more board: the ad is on the back of the nearest that is there.
+const lost = missed.filter((s) => {
+  const near = boards.filter((b) => !b.ads[1] && b.ads[0] !== s.ad && gap(b.at, s.p) < 2500).sort((a, b) => gap(a.at, s.p) - gap(b.at, s.p))[0]
+  if (near) near.ads[1] = s.ad
+  return !near
+}).map((s) => s.ad)
+for (const s of kept.filter((k) => k.street)) {
+  const got = kiosk(await open([s.p[0] - 900, s.p[1] - 900, s.p[0] + 900, s.p[1] + 900]), s.p)
+  if (got) { const { cost, ...rest } = got; boards.push({ id: named(s.ad), ads: [s.ad, null], ...rest, where: 'the street', cost: Math.round(cost) }) } else lost.push(s.ad)
+}
+// The other backs: the ads seen only out of town, spread along the roads, and the last of them on posters.
+const shown = new Set(boards.flatMap((b) => b.ads)), waiting = [...new Set(lost), ...away].filter((ad) => !shown.has(ad))
+const roadside = boards.filter((b) => b.kind !== 'kiosk' && !b.ads[1]), over = Math.max(0, waiting.length - roadside.length)
+waiting.forEach((ad, i) => { const b = i < over ? boards.filter((k) => k.kind === 'kiosk')[i] : roadside[i - over]; if (b) b.ads[1] = ad; else console.warn(`no back left for ${ad}`) })
+// A poster has the same ad on both sides where no other is left for it.
+for (const b of boards) if (b.kind === 'kiosk') b.ads[1] ??= b.ads[0]
+console.log(`${seen.length} sightings, ${kept.length} places, ${boards.length} boards (${['pole', 'roof', 'kiosk'].map((k) => `${boards.filter((b) => b.kind === k).length} ${k}`).join(', ')}); on a neighbour's back: ${missed.map((s) => s.ad).join(', ') || 'none'}; no place: ${lost.join(', ') || 'none'}; bare backs: ${boards.filter((b) => !b.ads[1]).length}`)
+console.log(`worst: ${[...boards].sort((a, b) => b.cost - a.cost).slice(0, 8).map((b) => `${b.id} ${b.cost}`).join(', ')}`)
+const text = `// Where the AI billboards stand (#2450). Written by place.mjs from sightings.json; board.ts says what each field is. An id
+// is kept in players' saves: never rename one, and never give a gone board's id to another.
+import type { BoardRecord } from './board.ts'
+
+export const PLACED: readonly BoardRecord[] = [
+${boards.map(({ cost, ...b }) => `  ${JSON.stringify(b)},`).join('\n')}
+]
+`
+if (process.argv.includes('--dry')) process.exit(0)
+writeFileSync(join(HERE, 'placed.ts'), text)

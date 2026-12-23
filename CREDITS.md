@@ -38,6 +38,10 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 - Licence: public domain.
 - Where: the outline of the word "California" in `engine/factory/plates/california-script.json`, traced from the photograph and baked into `engine/page/plate-atlas-data.ts`. The small print and the stickers on the plates use Overpass (OFL-1.1, listed below); the serial's letters are our own drawing.
 
+## AI billboards
+
+The billboards in the game's San Francisco are after real ones that two galleries list: [The Valley of AI](https://thevalleyofai.com/#gallery) and [101 Ads](https://101ads.org/). From them come which ads there are, what each says and roughly where it was seen. The game sets the words in type itself. It ships none of the galleries' photographs and none of the advertisers' logos or artwork. The names and slogans belong to their companies, which have no part in this project.
+
 ## Fonts, samples and other assets
 
 | Path | Material | Source | Licence | Full text beside file |

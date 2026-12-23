@@ -41,8 +41,8 @@ The facts (each in code, see facts.md):
 - In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its records.
 - A page moves its own player's body, because over a relay every step from the world would arrive late; the world
   still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.mjs`) and tells the page the push.
-- `engine/page/link.ts` forwards only `blast`, `ignite`, `ball` and `edit` asks. Weapons, carving, Cleave, ropes,
-  stunts, delivery, tennis and the eggs act on one page.
+- `engine/page/link.ts` forwards `blast`, `ignite`, `ball` and `edit` asks, and what weapons fire as `shots`
+  (`engine/rules/shots.mjs`). Cleave, ropes, stunts, delivery, tennis and the eggs act on one page.
 - Rules are the only player-made game logic everyone shares, and only admins put them into a lobby's world.
 
 What follows for design:

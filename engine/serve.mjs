@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { found as pluginsFound, swapChangedRealms } from './plugins.mjs'
 import { foreign, named, tailnet } from './guard.mjs'
@@ -26,6 +26,7 @@ import { arrival, ground as groundOf } from './ground.mjs'
 import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
 import { AnchorZoneManager, policyOf } from './anchor-zones.mjs'
 import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.mjs'
+import { openTo } from './serve/open.mjs'
 import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.mjs'
 import { createStudioHandler } from './serve/studio.mjs'
 import { createWorkbenchHandler } from './serve/workbench.mjs'
@@ -49,13 +50,6 @@ let studioBridge = null
 const reports = arg('reports', join(homedir(), '.village', 'engine', 'reports.jsonl'))
 const inboxDir = arg('inbox', DEFAULT_INBOX)
 
-/**
- * What the page may ask for: the folders of pages and the kit they import (../kit/src/index.js), plus the blocks
- * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
- */
-const OPEN = ['probe', 'page', 'kit', 'runtime', 'render', 'shader']
-const OPEN_REPO = ['kits', 'games']
-const OPEN_REPO_EXTS = new Set(['.ts', '.html', '.json', '.css'])
 const TYPES = MIME_TYPES
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
@@ -236,19 +230,8 @@ function anchorsFor(wf) {
 // ── Static page & kit serving ────────────────────────────────────────────
 async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
-  const parts = rel.split(sep)
-  const top = parts[0]
-  const isEnginePrefixed = top === 'engine' && parts.length > 1 && OPEN.includes(parts[1])
-  const isRepoLayer = OPEN_REPO.includes(top)
-  const repoFileOk =
-    isRepoLayer &&
-    OPEN_REPO_EXTS.has(extname(rel)) &&
-    !/(?:^|[/\\])(?:build\.mjs|[^/\\]+\.test\.[cm]?[jt]s)$/.test(rel)
-  if (
-    rel.startsWith('..') ||
-    !(OPEN.includes(top) || isEnginePrefixed || repoFileOk || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) ||
-    !(extname(rel) in TYPES)
-  ) return send(res, 404, 'not here')
+  const { ok, enginePrefixed: isEnginePrefixed, repo: isRepoLayer } = openTo(rel)
+  if (!ok) return send(res, 404, 'not here')
   const fullPath = rel.startsWith('plugins')
     ? join(pluginsDir, rel.slice(8))
     : isEnginePrefixed
@@ -381,12 +364,14 @@ function fineSend(keptHash, res, head = false) {
   res.end(bytes)
 }
 
+/** How long the cars people had brought stay, and how many each may have a minute (--valet-left, --valet-idle: seconds; --valet-minute): rules/valet.mjs has what they are if not said. */
+const VALET = Object.fromEntries(['left', 'idle', 'minute'].map((k) => [k, Number(arg(`valet-${k}`, 'NaN'))]).filter(([, v]) => v > 0))
 const { open } = createWorldHost({
   HOME,
   getActiveBuild: () => activeBuild,
   getPlugins: () => plugins,
   pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
-  anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
+  anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST, valet: VALET,
   guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY,
 })
 
@@ -569,6 +554,7 @@ const server = createServer((req, res) => {
       if (req.method === 'POST' && route === '/world/here') return await world.here(req, res)
       if (req.method === 'POST' && route === '/world/act') return await world.act(req, res)
       if (req.method === 'POST' && route === '/world/pick') return await world.pick(req, res)
+      if (req.method === 'POST' && route === '/world/valet') return await world.valet(req, res)
       if (req.method === 'POST' && route === '/world/drive') return await world.drive(req, res)
       const op = route.slice(7)
       if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return await world.body(req, 2048).then((b) => world.seat(op, b, res))

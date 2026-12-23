@@ -3,7 +3,8 @@ import { save } from "../save.ts"
 import { cue as kitCue } from "../../kit/src/core/sound.js"
 import { loadExperimentalTools } from "../hud-shell.ts"
 import { BAYS, radial } from "../radial.ts"
-import { EXPERIMENTAL_TOOLS, FISTS, NONE, WEAPON_CLASS, wheelPages } from "../weapon-roster.ts"
+import { unlocked, onUnlock } from "../unlocks.ts"
+import { EXPERIMENTAL_TOOLS, FISTS, NONE, WEAPON_CLASS, offered, wheelPages } from "../weapon-roster.ts"
 import { FLICK, TAB_HOLD_MS, TOOL_WHEEL, handleWheelKey, type HudMode } from "./weapons.ts"
 import type { HudOptions } from "./context.ts"
 
@@ -18,7 +19,8 @@ export function toolWheel(
 ) {
   const root = o.ui.root, html = document.documentElement
   let experimentalEnabled = o.experimental ?? loadExperimentalTools()
-  const activeToolIndices = () => o.tools.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(o.tools[i]))
+  const has = (n: string) => offered(n, experimentalEnabled, unlocked)
+  const activeToolIndices = () => o.tools.map((_, i) => i).filter((i) => has(o.tools[i]))
   const next = (step: number) => {
     const avail = activeToolIndices()
     if (!avail.length) return
@@ -41,9 +43,9 @@ export function toolWheel(
   // wheel came, shown by a dot), and by touch the finger's, over the disc or flicked from the key.
   // One bay holds one weapon, in a place that never moves (weapon-roster.ts), and Fists holsters. The wheel always opens on
   // the arsenal. With the Experimental switch on there is a second page: Q / E, the hub, or a pad's d-pad turns to it.
-  const PAGE_NAMES = ['Arsenal', 'Experimental', 'More']
+  const pageName = (p: number) => (p === 0 ? 'Arsenal' : pages[p].some((t) => t >= 0 && EXPERIMENTAL_TOOLS.has(name(t))) ? 'Experimental' : 'More')
   const showName = (t: number) => (t === NONE ? '' : t === -1 ? FISTS : name(t))
-  const pagesNow = () => wheelPages(choices, (n) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(n))
+  const pagesNow = () => wheelPages(choices, has)
   let pages = pagesNow(), page = 0
   const pie = radial(pages[0].map(showName), 'Choose a weapon', {
     idle: 'Unarmed',
@@ -65,7 +67,7 @@ export function toolWheel(
       pie.set(e, showName(t))
       pie.ammo(e, t >= 0 && t === current() ? handAmmo : null)
     }
-    pie.page(pages.length > 1 ? PAGE_NAMES[Math.min(page, PAGE_NAMES.length - 1)] : null)
+    pie.page(pages.length > 1 ? pageName(page) : null)
     pie.held(bayOf(current()), showName(current()))
   }
   paint()
@@ -92,7 +94,7 @@ export function toolWheel(
       take(-1)
       return
     }
-    const ok = (i: number) => i >= 0 && (experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const ok = (i: number) => i >= 0 && has(choices[i])
     const to = ok(lastEquipped) ? lastEquipped : (recent.find(ok) ?? activeToolIndices()[0] ?? 0)
     take(to)
   }
@@ -242,10 +244,12 @@ export function toolWheel(
       const firstSafe = activeToolIndices()[0] ?? 0
       take(firstSafe)
     }
-    pages = pagesNow()
-    page = 0
-    paint()
+    again()
   }
+  /** What is offered changed: the pages are made again. */
+  const again = () => { pages = pagesNow(); page = 0; paint() }
+  // (What was just earned is on the wheel at once, open or not.)
+  onUnlock(again)
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0

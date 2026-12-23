@@ -8,17 +8,19 @@ import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.mjs"
 import { actTold, skinTold } from "../rules/figure.mjs"
 import { radioOf, SEATS } from "../rules/car-seats.mjs"
+import { seenShots } from "../rules/shots.mjs"
 import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
+import { valetAsk, VALET_ID, VALET_MOST } from "./valet.mjs"
 import { Reader } from "./newest.mjs"
 import { skyKeeper } from "./sky.mjs"
 import {
-  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND,
-  ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
+  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND, SHOTS,
+  ASKS_A_SECOND, LOG_MOST, HERE_WAITS, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
-import { lives, reachesBuilt } from "./blast-reach.mjs"
+import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -26,6 +28,7 @@ export function createWorldHost(ctx) {
     getActiveBuild, getPlugins, pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
     anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
     guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked = null,
+    valet = {},
   } = ctx
 
 function open(of) {
@@ -39,7 +42,7 @@ function open(of) {
   let questions = 0
   const anchorZones = anchorsFor(worldFile)
   let announcedBuild = getActiveBuild()
-  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
+  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
   const log = []
@@ -67,6 +70,11 @@ function open(of) {
   /** The world's process is told what the realm is called and is about (#264): its people, asked to think, are told where they live. Said when the world starts and when it changes. */
   // And its hour, if it says one: the world's process has the town's residents out by it, as every page there does.
   const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(sky ? { sky: sky.record } : {}), ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
+  // A car of the valet (#2447, rules/valet.mjs) lasts as long as someone plays with it: what the file holds of it alone
+  // (its record with its cells, its coming and going) leaves the file soon after it goes, and a world that starts
+  // again starts without them. `of`: which car a frame of the log is of.
+  const PRUNE_AFTER = 60_000, frameOf = new WeakMap(), cleared = new Set()
+  let pruning = null
   const note = (ask, at) => {
     if (ask.rule) { rules.set(ask.rule.id, ask.rule); awaited.delete(ask.rule.id); if (ask.rule.id === TALK.id) talks = true }
     else if (ask.unrule) { rules.delete(ask.unrule); if (ask.unrule === TALK.id) { talks = false; given = false } }
@@ -80,8 +88,8 @@ function open(of) {
     // Picked up, a thing's record says who holds it; put down, where it now stands, and its cells are the rows of that ask.
     else if (ask.hold !== undefined) { const t = things.get(ask.hold); if (t) t.record.held = ask.by; going.delete(ask.hold) }
     else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
-    else if (ask.gone) { things.delete(ask.gone); going.delete(ask.gone) }
-    else if (ask.thing && ask.edit) { things.set(ask.thing.id, { record: ask.thing, box: ask.box, at }); coming.delete(ask.thing.id) }
+    else if (ask.gone) { things.delete(ask.gone); going.delete(ask.gone); if (VALET_ID.test(ask.gone)) { cleared.add(ask.gone); pruning ??= setTimeout(prune, PRUNE_AFTER).unref() } }
+    else if (ask.thing && (ask.edit || ask.cells)) { things.set(ask.thing.id, { record: ask.thing, box: ask.box, at }); coming.delete(ask.thing.id) }
     else if (ask.thing && things.has(ask.thing.id)) Object.assign(things.get(ask.thing.id).record, ask.thing)
   }
   if (existsSync(worldFile)) {
@@ -89,7 +97,8 @@ function open(of) {
     for (let at = 0; at + 12 <= all.length;) {
       const kind = all.readUInt32LE(at), size = all.readUInt32LE(at + 8)
       if (at + 12 + size > all.length) break
-      const k = kept(kind, all.subarray(at + 12, at + 12 + size))
+      let k = kept(kind, all.subarray(at + 12, at + 12 + size))
+      if (k?.ask && VALET_ID.test(k.ask.thing?.id ?? k.ask.gone ?? '')) k = null
       if (k) { if (k.edit) thread.postMessage({ replay: k.edit, built: k.ask?.built }); if (k.ask) note(k.ask, log.length); log.push(frame(kind, log.length, k.payload)) }
       at += 12 + size
     }
@@ -97,7 +106,7 @@ function open(of) {
   writeFileSync(worldFile, Buffer.concat(log))
   let logBytes = log.reduce((n, f) => n + f.length, 0)
   /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
-  const rowsOf = (t) => JSON.parse(log[t.at].subarray(12).toString('utf8')).edit.slice(2)
+  const rowsOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
   /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
   const emptying = (t) => {
     const was = JSON.parse(log[t.at].subarray(12).toString('utf8')).edit, per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
@@ -156,6 +165,8 @@ function open(of) {
   const show = (kind, payload, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
   const tell = (kind, payload) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
   const json = (v) => Buffer.from(JSON.stringify(v))
+  /** What someone's weapon fired, for whoever reads now: their pages draw it and play it. Never kept. */
+  const relay = (by, shots) => { const seen = seenShots(shots); if (seen.length) tell(SHOTS, json({ by, shots: seen })) }
   /** Where each person was last told to be, and when. */
   const told = new Map()
   /** A rider is told of by their page and again by what they ride, ten times a second each: said just the same, it is said once a second, as a page needs to know they are still here (page/presence.ts). */
@@ -176,20 +187,29 @@ function open(of) {
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
-  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.tell(kind, f) }
+  const keep = (kind, payload, of) => { const f = frame(kind, log.length, payload); if (of) frameOf.set(f, of); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.tell(kind, f) }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
+  function prune() {
+    pruning = null
+    if (closing || down) return
+    try { shorten(log.flatMap((f, i) => (cleared.has(frameOf.get(f)) ? [] : [[i, f]]))); cleared.clear() } catch (e) { console.error(`the cars that went were not taken out of the world's file: ${e.stack ?? e}`) }
+  }
   function compact() {
     const began = performance.now(), had = log.length, bytes = logBytes, left = compacted(log)
     if (!left) return
+    shorten(left)
+    console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was compacted: ${had} frames to ${log.length}, ${bytes} bytes to ${logBytes}, in ${(performance.now() - began).toFixed(0)} ms`)
+  }
+  /** Has the world's file, and what a page that joins is sent, be these frames of it alone: [which it was, the frame]. */
+  function shorten(left) {
     const now = new Map(left.map(([was], i) => [was, i]))
-    const next = left.map(([, f], i) => { const out = Buffer.from(f); out.writeUInt32LE(i, 4); return out })
+    const next = left.map(([, f], i) => { const out = Buffer.from(f), car = frameOf.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); return out })
     replace(worldFile, Buffer.concat(next))
     // (A thing's cells are a frame of its own, which is never cut: it is only somewhere else now.)
     for (const t of things.values()) t.at = now.get(t.at)
     log.length = 0
     for (const f of next) log.push(f)
     logBytes = log.reduce((n, f) => n + f.length, 0)
-    console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was compacted: ${had} frames to ${log.length}, ${bytes} bytes to ${logBytes}, in ${(performance.now() - began).toFixed(0)} ms`)
   }
   const minds = door({ send, answer: (thought) => thread.postMessage({ thought }), voiced: (voiced) => {
     thread.postMessage({ voiced })
@@ -213,7 +233,8 @@ function open(of) {
     if (m.echo) {
       const parts = m.echo.thing?.controls?.fine
       if (Array.isArray(parts)) for (const part of parts) forgetStage(part?.kept, true)
-      note(m.echo, log.length); return keep(ECHO, Buffer.from(JSON.stringify(m.echo))) }
+      const named = m.echo.thing?.id ?? m.echo.gone ?? ''
+      note(m.echo, log.length); return keep(ECHO, Buffer.from(JSON.stringify(m.echo)), VALET_ID.test(named) ? named : undefined) }
     // A rule gives someone a thing or takes it from them: the cells are here, so the ask starts here.
     if (m.want) { const t = m.want.hold && things.get(m.want.hold.id); if (t && !t.record.held && !t.record.controls?.motor && !going.has(m.want.hold.id)) going.add(m.want.hold.id), thread.postMessage({ ask: { by: m.want.hold.by, hold: m.want.hold.id, name: t.record.name, grain: t.record.grain }, rows: rowsOf(t) }); else if (m.want.put) thread.postMessage({ ask: { by: m.want.put.by, put: true } }); return }
     // A hold the world's process would not do: the thing is nobody's to wait for any more.
@@ -237,7 +258,7 @@ function open(of) {
     if (m.said) { tell(SAID, json(m.said)); return }
     if (!m.counts) return
     moving = m.counts[0] + m.counts[1] + m.counts[2] > 0
-    if (m.log.length) keep(LOG, words(m.counts, m.log))
+    if (m.log.length) keep(LOG, words(m.counts, m.log), m.of)
     // Its number is when the world's step was that it is of: the server's clock in ms, the low 32 bits, and never 0.
     show(STATE, words(m.counts, m.state), m.t >>> 0 || 1)
   })
@@ -409,8 +430,13 @@ function open(of) {
       const skin = skinTold(b.skin)
       // What their figure is doing, with every telling for as long as it does it.
       const act = actTold(b.act)
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
-      send(res, 202, '{}', MIME_TYPES['.json'])
+      // A stranger's (the door says which) is held to how fast anybody can go, and answered with where the world has them
+      // (rules/honest-place.mjs): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
+      const judged = b.stranger === true, id = judged ? questions++ : undefined
+      const answered = judged ? new Promise((resolve) => { const timer = setTimeout(() => { waiting.delete(id); resolve(null) }, HERE_WAITS); waiting.set(id, (m) => { clearTimeout(timer); resolve(m) }) }) : null
+      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && b.travel >= 0 ? { travel: b.travel } : {}) } : {}), name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      const has = await answered
+      send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */
     async act(req, res) {
@@ -464,7 +490,7 @@ function open(of) {
       if (!t) return send(res, 404, 'no thing of that id is in the world')
       // Its cells are the rows of the edit it came with, kept once, in the log.
       const echo = JSON.parse(log[t.at].subarray(12).toString('utf8'))
-      send(res, 200, JSON.stringify({ ...t.record, cells: echo.edit.slice(2), ...(ridden.has(id) ? { ridden: true } : {}) }), MIME_TYPES['.json'])
+      send(res, 200, JSON.stringify({ ...t.record, cells: echo.cells ?? echo.edit.slice(2), ...(ridden.has(id) ? { ridden: true } : {}) }), MIME_TYPES['.json'])
     },
     /** How each rule is doing, asked of the world's process; or one rule with its source. And what the realm is. */
     async rules(url, res) {
@@ -590,6 +616,7 @@ function open(of) {
       if (typeof ask === 'string') return send(res, 400, ask)
       // In a released world an ask is answered once it is done, or 503 with why it was not (#526: its ground); in the town at once.
       const tell = (m) => { if (!ground) return thread.postMessage(m), send(res, 202, '{"asked":true}', MIME_TYPES['.json']); const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST); waiting.set(id, (a) => { clearTimeout(timer); if (a.error) send(res, 503, a.error); else send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }); (m.then ?? m).id = id; thread.postMessage(m) }
+      if (VALET_ID.test((ask.edit && ask.thing?.id) || ask.gone || '')) return send(res, 409, 'the valet brings that car and takes it away')
       // A stranger's, said so by the door (`stranger`, above): never kept or told.
       const as = body.as && typeof body.as === 'object' ? { own: true, things: Number(body.as.things) || 0, cells: Number(body.as.cells) || 0, at: body.as.at ?? null, reach: Number(body.as.reach) || 0 } : null
 
@@ -622,8 +649,15 @@ function open(of) {
       if (as) { const why = stranger(ask, as, ask.thing && !ask.edit ? things.get(ask.thing.id)?.record : null); if (why) return send(res, 403, why) }
       if (as && ask.thing?.controls?.fine?.some(part => !staged.has(part.kept) && !existsSync(join(fineDir, `${part.kept}.gz`)))) return send(res, 409, 'upload the fine cells before using them')
       // What others have built is not a visitor's to break; what lives (a car, whoever's) stands in no blast's way (blast-reach.mjs, #2447).
-      if (as && (ask.edit || ask.blast || ask.ignite || ask.ball)) {
-        const standing = [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) }))
+      const standing = as && (ask.shots || ask.edit || ask.blast || ask.ignite || ask.ball) ? [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) })) : null
+      // What a weapon fired: taken at once and done in turn, so that no trigger waits for the ground; and told to everyone, who draw it.
+      if (ask.shots) {
+        if (standing) Object.assign(ask, unharming(ask.shots, ask.by, [...standing, ...coming.values()]))
+        if (ask.shots.length) thread.postMessage({ ask })
+        relay(ask.by, ask.shots)
+        return send(res, 202, '{"asked":true}', MIME_TYPES['.json'])
+      }
+      if (standing) {
         if (reachesBuilt(ask, ask.by, standing)) return send(res, 403, "that could damage someone else's thing")
         if (reachesBuilt(ask, ask.by, coming.values())) return send(res, 403, 'someone is building there')
       }
@@ -687,6 +721,19 @@ function open(of) {
       }
       if (replaced) return tell({ ask: replaced, then: { ask } })
       tell(ask.thing && !ask.edit && ask.thing.controls !== undefined ? { ask, rows: rowsOf(things.get(ask.thing.id)) } : { ask })
+    },
+    /** What someone asks of the valet (valet.mjs): answered once it is done, or with why it was not, in words for them. */
+    async valet(req, res) {
+      if (down) return send(res, 503, 'the world has stopped')
+      const from = await body(req, VALET_MOST)
+      if (from === null) return send(res, 413, 'too much')
+      if (logBytes + JSON.stringify(from ?? null).length > LOG_MOST) return send(res, 507, 'this world keeps no more')
+      const ask = valetAsk(from)
+      if (typeof ask === 'string') return send(res, 400, ask)
+      const id = questions++
+      const { error, status, id: _, ...said } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ valet: ask, id }) })
+      if (error) return send(res, status || 503, error)
+      send(res, 202, JSON.stringify(said), MIME_TYPES['.json'])
     },
     /** What a living thing's rider asks of it (#245): held by the core for a second, never kept. */
     async drive(req, res) {

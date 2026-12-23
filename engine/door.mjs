@@ -34,6 +34,8 @@ import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } fr
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
 import { SEATS } from './rules/car-seats.mjs'
+import { shotsCost } from './rules/shots.mjs'
+import { colourOf } from './rules/player-colour.mjs'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -98,6 +100,7 @@ const ROUTES = [
   { m: 'POST', p: '/world/say', who: 'all', by: 'body', rate: 'say', why: 'talking: heard by whoever is near' },
   { m: 'POST', p: '/world/act', who: 'all', by: 'body', rate: 'act', why: 'doing what a rule offers (playing its game)' },
   { m: 'POST', p: '/world/pick', who: 'all', by: 'body', rate: 'act', why: 'picking from what a rule shows' },
+  { m: 'POST', p: '/world/valet', who: 'all', by: 'body', rate: 'valet', most: 1 << 20, why: 'a car of one\'s own brought near, or the one they sit in mended: the world holds each person to one (rules/valet.mjs)' },
   { m: 'POST', p: '/world/drive', who: 'all', by: 'drive', rate: 'drive', why: 'riding a living thing: only the one this connection is on' },
   // Asking about the world: answers, nothing changed
   { m: 'GET', p: '/world/at', who: 'all', q: ['x', 'y', 'z'], rate: 'look', why: 'what a cell is' },
@@ -125,7 +128,7 @@ const ROUTES = [
   { m: 'POST', p: '/core/look', who: 'admin', rate: 'ask', why: 'the core read again from the host\'s disk' },
 ]
 /** A connection's own limits, a second unless said (flags of server.mjs). `backlog` is bytes of replies a page has asked for and not read. */
-const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20,
+const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20, valet: 3,
   // What one person who is not an admin may make (#526), kept by who they are, not by their connection: things made a
   // minute, changes to things' records a minute (each is kept for good), shots a second (blasts, fires and balls, by
   // `shotCost`: ten seconds' worth may go at once), things standing and their cells all told
@@ -241,7 +244,7 @@ export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
 export function budgetOf(ask) {
   // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
-  if (ask.blast) return 'shot'
+  if (ask.blast || ask.shots !== undefined) return 'shot'
   if (ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined) return 'changed'
   if (ask.ignite || ask.ball) return 'shot'
   if (ask.edit && ask.thing !== undefined) return 'made'
@@ -250,6 +253,7 @@ export function budgetOf(ask) {
 
 /** How many shots a blast, a fire or a ball counts as: a rocket's blast (12 cells) is one, and the biggest there is (40) twelve, for the work it is to the world. */
 export const shotCost = (ask) => {
+  if (!ask.blast && ask.shots !== undefined) return shotsCost(ask.shots)
   const radius = ask.blast ? Number(ask.radius) : 0
   return Math.max(1, Math.min(12, Math.ceil((radius / 12) ** 2) || 1))
 }
@@ -554,7 +558,7 @@ export function door(o) {
       }
       if (stopped) { try { pc.close() } catch { /* already */ } pc = null; unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
       c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Line(), placed: 0, again: null,
-        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), drive: pool(limits.drive), look: pool(limits.look) } }
+        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), valet: pool(limits.valet), drive: pool(limits.drive), look: pool(limits.look) } }
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
       c.gone = Promise.withResolvers()
@@ -652,8 +656,8 @@ export function door(o) {
     if (!Number.isInteger(m.n)) return
     if (m.admin !== undefined) return tell(c, { n: m.n, ...(await becomeAdmin(c, m.admin)) })
     if (m.may === 'make') { const why = mayMake(c); return tell(c, { n: m.n, ...(why ? { why } : { ok: true }) }) }
-    // Who is here, for anyone let in: names as the server made them, and which is the asker. No ids, no addresses (an admin's `who` has the ids).
-    if (m.people === true) return tell(c, { n: m.n, ok: true, people: welcomed().map((w) => ({ name: w.name, ...(w === c ? { me: true } : {}) })) })
+    // Who is here, for anyone let in: names as the server made them, and which is the asker. No ids, no addresses (an admin's `who` has the ids); the colour is the one they have on the map.
+    if (m.people === true) return tell(c, { n: m.n, ok: true, people: welcomed().map((w) => ({ name: w.name, colour: colourOf(w.you), ...(w === c ? { me: true } : {}) })) })
     if (m.lobby && typeof m.lobby === 'object') return tell(c, { n: m.n, ...(await op(c, m.lobby)) })
   }
   async function greet(c, h) {
@@ -829,7 +833,7 @@ export function door(o) {
     if (c.inflight >= INFLIGHT_MOST) return reply(c, h.n, 429, 'too many requests under way')
     if (json) {
       if (route.by) json.by = c.you
-      if (route.by === 'here') json.name = c.name
+      if (route.by === 'here') { json.name = c.name; json.stranger = !c.admin }
       if (route.by === 'drive') {
         if (typeof json.id !== 'string' || !ID.test(json.id)) return reply(c, h.n, 400, 'what a thing is told is {id, go, turn, rise}')
         if (json.seat !== undefined && !SEATS.includes(json.seat)) return reply(c, h.n, 400, `a seat is one of ${SEATS.join(', ')}`)
@@ -837,8 +841,6 @@ export function door(o) {
         if (why) return reply(c, h.n, 409, why)
         if (typeof json.on === 'boolean') { c.boarding = json.id; c.boards = json.on ? json.seat ?? 'driver' : undefined }
       }
-      // Where this page's person is, as it last said: a thing it makes is made near there (serve.mjs `stranger`).
-      if (route.by === 'here' && Array.isArray(json.at) && json.at.length === 3 && json.at.every(Number.isFinite)) c.at = json.at.slice()
       // A thing made or changed by someone who is not an admin: counted against what they may (`makers`), and said to be
       // a stranger's to the world's server, which holds it to its own (`as`). Whatever the page wrote there is not read.
       if (route.ask) {
@@ -857,11 +859,18 @@ export function door(o) {
     const path = url.pathname + (q.size ? `?${q}` : '')
     if (route.stream) return stream(c, h.n, path)
     c.inflight++
-    const abort = new AbortController()
+    const abort = new AbortController(), telling = route.by === 'here' ? c.tellings = (c.tellings ?? 0) + 1 : 0
     c.aborts.add(abort)
     try {
       const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
-      const bytes = Buffer.from(await r.arrayBuffer())
+      let bytes = Buffer.from(await r.arrayBuffer())
+      // Where this page's person is: a thing it makes is made near there (serve.mjs `stranger`). It is where the world has
+      // them, not what the page wrote (rules/honest-place.mjs); an admin's word is taken. The page is told only if it is held.
+      if (route.by === 'here' && r.ok) {
+        const has = c.admin ? json : JSON.parse(bytes.toString('utf8'))
+        if (has.at && telling > (c.told ?? 0)) { c.told = telling; c.at = has.at.slice() }
+        if (!has.held) bytes = Buffer.from('{}')
+      }
       if (route.by === 'drive') {
         if (r.ok && json.on === true) { c.riding = json.id; c.sits = json.seat ?? 'driver' }
         // A dismantled vehicle no longer has a seat to leave. (One who sits in it and was refused another of its seats keeps their own.)

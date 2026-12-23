@@ -12,7 +12,10 @@ import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
 import { radioOf } from '../rules/car-seats.mjs'
-import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
+import { leapt } from '../rules/honest-place.mjs'
+import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
+import { shotQueue, type Shot, type Shots } from './fired.ts'
+import { shotsTold } from '../rules/shots.mjs'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
 /** What a rule gave someone's figure: a look (wear.ts), and a move by its name or its keys, the `n`th it was given, with what it is aimed at. */
@@ -21,6 +24,8 @@ export interface Limbs { look?: Look; move?: { n: number; name?: string; keys?: 
 export interface Echo { by: string; blast?: [number, number, number]; radius?: number; spark?: boolean; ignite?: [number, number, number]; edit?: number[]; box?: [number, number, number, number, number, number]; release?: [number, number, number]
   /** A made thing's record (things.ts): whole, with the edit that is its cells, or an id and the fields a lane changed. */
   thing?: Partial<Omit<Thing, 'cells' | 'box'>> & { id: string }
+  /** The cells of a car the valet brought, as rows: they are a body's, and no edit of the world. */
+  cells?: number[]
   /** A made thing that is no more, by its id. */
   gone?: string
   /** What the realm says of itself, or a change to that (#264): only what is given. */
@@ -113,6 +118,10 @@ export interface Link {
     damage: Exclude<PlayerDamage, { kind: 'police' }>
     from: DamageOrigin
   } }) => void) | null
+  /** What someone else's weapon fired, just now (rules/shots.mjs): to be drawn and heard. Checked here again: it began as a stranger's words. */
+  onshots: ((shots: { by: string; shots: Shot[] }) => void) | null
+  /** This page's own weapons, told to the world a few times a second. A refusal is quiet: a trigger held down would say it over and over. */
+  readonly shots: Shots
   /** What people's bodies can do, by whom (their name in the world), and how fast the world goes and who is spared that (#264, rules/bodies.mjs). Said as it changes and to each page as it joins. */
   onbodies: ((bodies: { clock: { rate: number; spare: string[] }; can: Record<string, Partial<Record<'pace' | 'jump' | 'climb' | 'fly' | 'fall', number>> & { down?: [number, number, number]; cling?: boolean }>; /** By person: the look and the move a rule gave their figure (people.ts, moves.ts). */ figure?: Record<string, Limbs>; /** By person: the living thing a rule has seated them on (its record's id). */ seat?: Record<string, string> }) => void) | null
   /** What the world's rules offer people to do, all of it, whenever it changes (and as it stands, when this is set). */
@@ -137,8 +146,12 @@ export interface Link {
   radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
+  /** Asks the valet for a car (serve/valet.mjs `valetAsk`), or to mend or right the one this page's person drives. Null once it is done, else why not, in words for them. */
+  valet(ask: Record<string, unknown>): Promise<string | null>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, the emote its body is doing for as long as it does it, the body it wears, now and then, and what its figure is doing, if anything. */
   here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }, skin?: string, act?: Act): void
+  /** How often the world did not take the place this page said, for no one goes that fast (rules/honest-place.mjs), and where it has this page's person meanwhile (their eyes; null once it takes what is said again). */
+  readonly refused: { times: number; at: readonly number[] | null }
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
   /** Where a living thing is drawn, by its record's id, if it is drawn by the times told of it: whoever rides it is drawn on it (presence.ts). Set by whoever draws the things. */
@@ -209,6 +222,8 @@ export function link(base = '/world', via: Via | null = null): Link {
   // Through a door every request goes over its channels; a page the world's own server served asks it straight.
   const fetch = via ? via.fetch : globalThis.fetch.bind(globalThis)
   let live = false, numbered = 0
+  /** Where this page last said its person is, and when. How often they have gone far at once: from the clock, so that a page loaded again says another number. */
+  let said: { at: readonly number[]; t: number } | null = null, journeys = Date.now()
   let extractionState: ExtractionState | undefined
   let extractionListener: Link['onextraction']
   /** What is offered, as last said, and who hears it. */
@@ -237,7 +252,8 @@ export function link(base = '/world', via: Via | null = null): Link {
       extractionListener = listener
       if (extractionState) listener?.(extractionState)
     },
-    carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
+    carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onshots: null, onrealm: null,
+    shots: shotQueue((shots) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, shots }) }).then((r) => r.ok, () => false)),
     get base() { return base },
     get streamSignal() { return line.stop.signal },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
@@ -270,11 +286,28 @@ export function link(base = '/world', via: Via | null = null): Link {
     radio(id, radio) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, radio }) }).catch(() => {}) },
     drive: (id, go, turn, rise, once, boost, wetness) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).then((r) => r.status, () => 0),
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
+    valet: (ask) => fetch(`${base}/valet`, { method: 'POST', body: JSON.stringify({ by: self.me, ...ask }) }).then(async (r) => {
+      if (r.ok) return null
+      // (A server from before there was a valet answers 404. What a server says is shown to the player as text, and no more than a line of it.)
+      return r.status === 404 ? 'This server has no valet yet.' : (r.status === 409 || r.status === 429) ? (await r.text().catch(() => '')).slice(0, 120) || 'Valet can’t come right now.' : 'Valet can’t come right now. Try again.'
+    }, () => 'Valet can’t come right now. Try again.'),
+    refused: { times: 0, at: null },
     here(at, yaw, name, frame, emote, skin, act) {
       // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
       // (And in ms that a clock set meanwhile does not bend: the world goes by how far apart two are, rules/sampled.mjs.)
       numbered = Math.max(Math.round(performance.timeOrigin + performance.now()), numbered + 1)
-      void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame, emote, skin, act, seq: numbered }) }).catch(() => {})
+      // Set down elsewhere, by whatever it was (a trip by the map, a recovery, an arrival): that is said, or it would not be believed.
+      const now = performance.now()
+      if (said && leapt(said.at, at, (now - said.t) / 1000)) journeys++
+      said = { at: [at[0], at[1], at[2]], t: now }
+      const travel = journeys
+      void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame, emote, skin, act, seq: numbered, travel }) }).then(async (r) => {
+        const has = r.ok ? await r.json() as { held?: boolean; at?: readonly number[] } : null
+        if (!has) return
+        self.refused.at = has.held && Array.isArray(has.at) ? has.at : null
+        // Held after all (a line that stood still for long): they are there, so they went there, and the world hears it said as travel.
+        if (has.held) { self.refused.times++; if (travel === journeys) journeys++ }
+      }).catch(() => {})
     },
     // A page's body is its own to place, so the world has it as a page's; to speak it takes a seat's voice under the page's name.
     say(name, text) {
@@ -326,6 +359,7 @@ export function link(base = '/world', via: Via | null = null): Link {
     else if (kind === SHOWN) { shown = data as Shown[]; self.onshown?.(shown) }
     else if (kind === OFFERS) { offers = data as Offer[]; self.onoffers?.(offers) }
     else if (kind === BLOW) { const blow = data as Parameters<NonNullable<Link['onblow']>>[0]; if (blow.by === self.me) self.onblow?.(blow) }
+    else if (kind === SHOTS) { const told = data as { by: string; shots: Shot[] }; if (live && told.by !== self.me && typeof shotsTold(told.shots) !== 'string') self.onshots?.(told) }
     else if (kind === BODIES) self.onbodies?.(data as Parameters<NonNullable<Link['onbodies']>>[0])
     else if (kind === PLUGGED) {
       const m = data as Plugged

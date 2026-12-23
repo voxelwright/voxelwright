@@ -149,6 +149,8 @@ export const PREFS = {
   'vw.doorsmash.v1': 'delivery.ts',
   'vw.street-records.v1': 'street-records.ts',
   'vw.free-roam.v1': 'free-roam-records.ts',
+  'vw.ad-boards.v1': 'ad-boards/records.ts',
+  'vw.unlocks.v1': 'unlocks.ts',
   'vw.north-beach.v1': 'north-beach.ts',
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',

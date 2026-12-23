@@ -114,7 +114,7 @@ import type { fleetModels as fleetModelsVal, meshFleet as meshFleetVal } from '.
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import type { MoodInput, RealmLook } from '../../../../../engine/page/main/atmosphere.ts'
-import type { ShooterApi } from './combat-spells.ts'
+import type { ShooterApi } from './shooter-api.ts'
 import type { EngineGraphicsApi, GraphicsApi, WindowEffectSetting } from './graphics-settings.ts'
 import type { FaceAnswer } from './smoother.ts'
 import type { Kept } from './street-kept.ts'
@@ -341,6 +341,8 @@ export interface LocalRealmUiDeps {
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
+  /** Given once in a page that came in without the first view: makes the controller for trips from the map, the first time one is asked for. */
+  readonly onTrips?: (make: () => Promise<EntryController | null>) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
@@ -441,7 +443,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getSetDownGen, nextSetDownGen, nextFrame, setDown,
     getStreetLife,
     getNeighborhood, decodeKept,
-    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl,
+    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl, onTrips,
     createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
@@ -800,12 +802,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
 
     // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
-    if (!(first && !first.engaged)) arrivalDropped()
-    else if (arrivalAsked || boardsWanted) {
-      void Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+    const makeEntry = (first: First, tripsOnly: boolean) => Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
-        entryCtrl = createEntry({
-          first,
+        return { within, ctrl: createEntry({
+          first, tripsOnly,
           input: controls,
           canvas,
           pose,
@@ -861,7 +861,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             return STREAM ? underfoot(getInner(), x, z) : Promise.resolve(true)
           },
           day: () => march.day,
-        })
+        }) }
+    })
+    if (first?.engaged && far) onTrips?.(() => makeEntry(first, true).then(({ ctrl }) => ctrl))
+    if (!(first && !first.engaged)) arrivalDropped()
+    else if (arrivalAsked || boardsWanted) {
+      void makeEntry(first, false).then(({ ctrl, within }) => {
+        entryCtrl = ctrl
         onEntryCtrl?.(entryCtrl)
         const nextWay = entryCtrl.explore
         setWay(nextWay)
@@ -1031,9 +1037,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         experimental: getExperimentalTools(),
         quickActions: {
           summonCar: () => {
-            if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+            if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
           },
-          canSummonCar: () => !alive.riding && !(first && !first.engaged) && !far,
+          canSummonCar: () => !alive.riding && !(first && !first.engaged),
           repairCar: () => {
             const car = alive.riding
             if (car && !alive.race.keep) alive.repair(car)
@@ -1042,7 +1048,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             const car = alive.riding
             if (!car || alive.race.keep) return false
             const dmg = alive.damage(car)
-            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+            return Boolean(car.state?.needsRepair || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
           },
           toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
@@ -1265,6 +1271,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       else void ensureTelemetry().then(() => getTelemetry()?.event(kind, data))
     },
     introGate: () => introAsked && !highwayTest(query) && save.get('intro')?.state === 'unseen',
+    shared: !!far,
     requireSculpted: !!LOCAL?.street,
     land: core,
     alive,
@@ -1286,9 +1293,18 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const summonCarNow = async () => {
     const choice: CarChoice = { ...garageChoice }
     const thing = await carSummon.summon(choice)
-    if (thing) carKinds.set(thing, { from: 'summon', ...choice })
+    if (thing) { carKinds.set(thing, { from: 'summon', ...choice }); mine = thing }
     return thing
   }
+  /** The car this player last had brought or drove (#2447), alone and in a shared world: what it is called there and where it is now (cells), or null. */
+  let mine: Thing | null = null
+  watchers.add(() => { const r = alive.driving; if (r && (r.controls ?? 'drive') === 'drive') mine = r })
+  const myCar = (): { id: string; at: [number, number, number] } | null => {
+    const car = mine?.alive ? mine : carSummon.car
+    const at = car?.alive ? alive.where(car)?.at : null
+    return car && at ? { id: car.ref ?? String(car.id), at: [at[0], at[1], at[2]] } : null
+  }
+  Object.assign(engineObj, { carSummon, garageChoice, myCar })
 
   /**
    * What a car is, for the save (#711): the garage's car in its choice, a car made again from the save as it was, a
@@ -1346,6 +1362,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     }
     return null
   }
+
+  // Nobody arrives home in a shared world, so the car they had last alone is what the valet brings first there.
+  const last = far ? save.get('car')?.car : null, again = last?.from === 'summon' ? remadeOf(last, null) : null
+  if (last?.from === 'summon' && again && 'color' in again) Object.assign(garageChoice, { model: again.model, color: again.color, rims: again.rims, respray: last.respray })
 
   const arriveHome = (ctrl: EntryController, within: (x: number, z: number) => boolean) => {
     const ground = {
@@ -1426,7 +1446,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   Object.assign(engineObj, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   const onSummonKey = () => {
-    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+    if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
   }
   let boundSummonCode = actions.codeOf('grab')
   own.keys.set(boundSummonCode, onSummonKey)
@@ -1439,7 +1459,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   summonBtn.setAttribute('aria-label', 'Summon car')
   summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
   summonBtn.addEventListener('click', () => {
-    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+    if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
   })
   summonPanel.append(summonBtn)
 

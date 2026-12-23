@@ -6,9 +6,102 @@ import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
 import { clamp, drawMarkers, rayOnRoundedRect, wrapAngle } from "./helpers.ts"
+import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, placeNames, type Box, type Keep, type Named } from "./people.ts"
 import type { MapShared } from "./state.ts"
 
+/** Friends' names on the full map, and half a mark there. */
+const NAME_FONT = '700 12.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif', NAME_H = 21, MARK_R = 10
+
 export function createMapOverlays(s: MapShared) {
+  /** Where the other players and the player's own car are on the corner map (#2447): at their place, or on the rim the way they are. The car is drawn here, under the player's own mark. */
+  const drawCornerMarks = (ctx: CanvasRenderingContext2D, vp: Float32Array, cam: MapCamera, w: number, h: number, pad: number, px: number, py: number, radius: number, keeps: Keep[]) => {
+    s.cornerMarks.length = 0
+    const people = s.opts.people?.(), car = s.opts.myCar?.() ?? null
+    if (!people?.length && !car) return
+    const small = w < 130, r = small ? 6.2 : 7.6, inset = 5, me = { x: cam.playerX, z: cam.playerZ }
+    const project = (x: number, z: number) => projectMapPoint(vp, x, 1, z, w, h)
+    if (people) for (const who of people) {
+      const at = cornerSpot(project, who.x, who.z, me, px, py, cam.yaw, w, h, inset, radius, keeps, r)
+      if (at.rim) keeps.push({ x: at.x, y: at.y, r })
+      s.cornerMarks.push({ by: who.by, ...at, turn: markTurn(who.yaw, cam.yaw) })
+    }
+    if (car) {
+      const at = cornerSpot(project, car.x, car.z, me, px, py, cam.yaw, w, h, inset, radius, keeps, r), turn = markTurn(car.yaw, cam.yaw)
+      s.cornerMarks.push({ by: null, ...at, turn })
+      drawMyCar(ctx, at.x + pad, at.y + pad, small ? 5.8 : 6.8, turn, '#5eead4', at.rim ? at.out : null)
+    }
+  }
+  /** The other players' marks, over the player's own: someone a street away stands half under it, and it is their arrow that is looked for. */
+  const drawCornerPeople = (ctx: CanvasRenderingContext2D, w: number, pad: number) => {
+    const people = s.opts.people?.(), r = w < 130 ? 6.2 : 7.6
+    if (people) for (let i = 0; i < people.length; i++) {
+      const { colour, riding } = people[i], m = s.cornerMarks[i]
+      if (!m) break
+      if (m.rim) drawAway(ctx, m.x + pad, m.y + pad, r, m.out, colour, riding)
+      else drawPerson(ctx, m.x + pad, m.y + pad, r, m.turn, colour, riding)
+    }
+  }
+
+  /** Which side of its mark each name was written last, so that it stays there while there is room. */
+  const nameSides = new Map<string | null, number>()
+  /** Finds the marks and their names' places on the full map, before the map's own names are: those keep off them (`used`). */
+  const layFullMarks = (ctx: CanvasRenderingContext2D, vp: Float32Array, cam: MapCamera, w: number, h: number, used: [number, number, number, number][]) => {
+    s.fullMarks.length = 0
+    if (s.entrySession) return
+    const people = s.opts.people?.(), car = s.opts.myCar?.() ?? null
+    if (!people?.length && !car) return
+    ctx.font = NAME_FONT
+    const named: Named[] = [], who: { by: string | null; name: string }[] = []
+    const add = (by: string | null, name: string, x: number, z: number) => {
+      const p = projectMapPoint(vp, x, 1.5, z, w, h)
+      if (!p || p[0] < -MARK_R || p[1] < -MARK_R || p[0] > w + MARK_R || p[1] > h + MARK_R) return
+      named.push({ x: p[0], y: p[1], r: MARK_R, tw: ctx.measureText(name).width + 14, th: NAME_H, side: nameSides.get(by) })
+      who.push({ by, name })
+    }
+    if (people) for (const o of people) add(o.by, mapName(o.name), o.x, o.z)
+    if (car) add(null, 'Your car', car.x, car.z)
+    const own = projectMapPoint(vp, cam.playerX, 2, cam.playerZ, w, h), taken: Box[] = used.map((b): Box => b)
+    if (own) taken.push([own[0] - 14, own[1] - 14, own[0] + 14, own[1] + 14])
+    const placed = placeNames(named, w, h, taken)
+    if (nameSides.size > 256) nameSides.clear()
+    placed.forEach(({ box, side }, i) => {
+      const { x, y } = named[i]
+      nameSides.set(who[i].by, side)
+      s.fullMarks.push({ ...who[i], x, y, box })
+      used.push([x - MARK_R, y - MARK_R, x + MARK_R, y + MARK_R], [box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2])
+    })
+  }
+  const drawFullMarks = (ctx: CanvasRenderingContext2D, cam: MapCamera) => {
+    if (!s.fullMarks.length) return
+    const people = s.opts.people?.() ?? [], car = s.opts.myCar?.() ?? null
+    ctx.save()
+    const colour = (by: string | null) => people.find((p) => p.by === by)?.colour ?? BAYOS_MAP_TOKENS.ink
+    for (const m of s.fullMarks) {
+      const chosen = m.by !== null && (m.by === s.friends?.picked || m.by === s.destMeta?.friend)
+      if (chosen) {
+        ctx.beginPath(); ctx.arc(m.x, m.y, MARK_R + 8, 0, Math.PI * 2)
+        ctx.fillStyle = 'rgba(16, 21, 25, 0.5)'; ctx.fill()
+        ctx.lineWidth = 2.4; ctx.strokeStyle = colour(m.by); ctx.stroke()
+      }
+    }
+    for (const m of s.fullMarks) {
+      const p = m.by === null ? null : people.find((o) => o.by === m.by)
+      if (p) drawPerson(ctx, m.x, m.y, MARK_R, markTurn(p.yaw, cam.yaw), p.colour, p.riding)
+      else if (car) drawMyCar(ctx, m.x, m.y, MARK_R - 0.5, markTurn(car.yaw, cam.yaw), BAYOS_MAP_TOKENS.accent, null)
+    }
+    ctx.font = NAME_FONT
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    for (const { by, name, box: [x0, y0, x1, y1] } of s.fullMarks) {
+      ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, 6)
+      ctx.fillStyle = 'rgba(18, 18, 21, 0.92)'; ctx.fill()
+      ctx.lineWidth = 1.5; ctx.strokeStyle = by === null ? 'rgba(244, 241, 234, 0.4)' : colour(by); ctx.stroke()
+      ctx.fillStyle = BAYOS_MAP_TOKENS.ink
+      ctx.fillText(name, x0 + 7, (y0 + y1) / 2 + 0.5)
+    }
+    ctx.restore()
+  }
+
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
     const cssW = cssWArg ?? (s.mmClip.clientWidth || (s.carPlayDocked ? 244 : 0))
     const cssH = cssHArg ?? (s.mmClip.clientHeight || (s.carPlayDocked ? 150 : 0))
@@ -83,8 +176,13 @@ export function createMapOverlays(s: MapShared) {
       return { distStr, sub, mainFont, subFont, x, y, w, h }
     })() : null
 
+    /** What the marks on the rim keep off: the compass, the distance pill, the destination's own mark there. */
+    const keeps: Keep[] = [{ x: nx, y: ny, r: nr }]
+    if (navPill) for (let x = navPill.x; x <= navPill.x + navPill.w; x += 8) keeps.push({ x, y: navPill.y + navPill.h / 2, r: navPill.h / 2 })
+
     // 1. Active destination: in-frame pin OR terracotta border pip gliding smoothly around the bezel rim.
-    if (s.destination) {
+    // (Another player is their own mark, below.)
+    if (s.destination && !s.destMeta?.friend) {
       const dProj = projectMapPoint(vp, s.destination.x, 1.0, s.destination.z, cssW, cssH)
       const inFrame = dProj && dProj[0] > 8 && dProj[0] < cssW - 8 && dProj[1] > 8 && dProj[1] < cssH - 8
       if (inFrame && dProj) {
@@ -121,6 +219,7 @@ export function createMapOverlays(s: MapShared) {
             by = Math.min(cssH - radius, navPill.y + navPill.h + 9)
           }
         }
+        keeps.push({ x: bx, y: by, r: 6 })
         ctx.save()
         ctx.shadowColor = 'rgba(212, 114, 69, 0.8)'
         ctx.shadowBlur = 8
@@ -183,6 +282,9 @@ export function createMapOverlays(s: MapShared) {
       }
       ctx.restore()
     }
+
+    // 2b. The other players and the player's own car (#2447).
+    drawCornerMarks(ctx, vp, cam, cssW, cssH, pad, px, py, radius, keeps)
 
     // 3. Recessed dark-disc + warm-cream chevron player reticle with subtle mint-cyan speed / terracotta drift pulse.
     {
@@ -251,6 +353,8 @@ export function createMapOverlays(s: MapShared) {
       ctx.restore()
     }
 
+    drawCornerPeople(ctx, cssW, pad)
+
     // 4. Compact dark-slate distance readout pill when navigating
     if (navPill) {
       const px0 = pad + navPill.x, py0 = pad + navPill.y
@@ -293,7 +397,7 @@ export function createMapOverlays(s: MapShared) {
     const used: [number, number, number, number][] = []
     const stageR = s.wmStage.getBoundingClientRect()
     let leftChromeRight = 14
-    for (const el of s.wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close-wrap, .wm-dock, .wm-search-here')) {
+    for (const el of s.wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-friend-card, .wm-qj-pill, .wm-tools, .wm-close-wrap, .wm-dock, .wm-search-here')) {
       if (el.hidden || !el.offsetParent) continue
       const r = el.getBoundingClientRect()
       if (r.width > 2 && r.height > 2) {
@@ -305,7 +409,8 @@ export function createMapOverlays(s: MapShared) {
         }
       }
     }
-    const activePinForOcc = s.entrySession ? s.entryTarget : (s.destination && s.route ? s.destination : null)
+    layFullMarks(ctx, vp, cam, cssW, cssH, used)
+    const activePinForOcc = s.entrySession ? s.entryTarget : (s.destination && s.route && !s.destMeta?.friend ? s.destination : null)
     if (activePinForOcc) {
       const dp = projectMapPoint(vp, activePinForOcc.x, 1.5, activePinForOcc.z, cssW, cssH)
       if (dp) {
@@ -713,8 +818,11 @@ export function createMapOverlays(s: MapShared) {
       }
     }
 
+    // 4b. The other players and the player's own car, with their names (#2447).
+    drawFullMarks(ctx, cam)
+
     // 5. Active Golden Gate Vermilion (#FF5533) GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
-    const pinTarget = s.entrySession ? s.entryTarget : (s.destination && s.route ? s.destination : null)
+    const pinTarget = s.entrySession ? s.entryTarget : (s.destination && s.route && !s.destMeta?.friend ? s.destination : null)
     if (pinTarget) {
       const dProj = projectMapPoint(vp, pinTarget.x, 1.5, pinTarget.z, cssW, cssH)
       if (dProj) {

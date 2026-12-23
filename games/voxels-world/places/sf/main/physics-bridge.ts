@@ -42,6 +42,7 @@ import { impactFloor, impactReveal } from './impact-reveal.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
+import { KNOCK_SPIN, spinOf, spinOn, TURN_EASE, TURN_FAR, TURN_ON, TURN_STEP, turnOn } from './car-turns.ts'
 import {
   auditInvisibleHits,
   createBallCarCollider,
@@ -60,50 +61,9 @@ export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './p
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
 /** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
 const SOLVER_STEP = 1 / 120
-/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
-const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
 const NO_WORDS = new Float32Array(0)
 const sameWords = (a: Float32Array, b: Float32Array): boolean => a.length === b.length && a.every((v, k) => v === b[k])
-
-/** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
-const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
-  if (k <= guarded) return
-  const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3], near = dot < 0 ? -1 : 1
-  const half = Math.acos(Math.min(1, Math.abs(dot)))
-  if (half < 1e-4) return
-  const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
-  for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
-}
-
-/** How fast (seconds) a driven car's drawn turn closes on where the latest step says it heads, when the two disagree. */
-const TURN_EASE = 0.12
-/** The part of that (radians, 0.3 degrees) taken up in any one frame, so that small corrections leave no lag. */
-const TURN_STEP = 0.0052
-/** Further apart than this (radians, about 30 degrees) the car was knocked round or set down: drawn there at once. */
-const TURN_FAR = 0.5
-/** A touch that changes how fast the car turns by more than this (radians a second) is a knock, not a rub or a kerb. */
-const KNOCK_SPIN = 3
-
-/** The rate (radians a second, about the world's axes) that turns `from` into `to` in `took` seconds. */
-const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): void => {
-  const [ax, ay, az, aw] = from, [bx, by, bz, bw] = to
-  // `to` times the inverse of `from`, the short way round.
-  const x = bx * aw - bw * ax - by * az + bz * ay, y = by * aw - bw * ay - bz * ax + bx * az, z = bz * aw - bw * az - bx * ay + by * ax
-  const w = bw * aw + bx * ax + by * ay + bz * az, sin = Math.hypot(x, y, z)
-  const per = sin < 1e-9 ? 0 : (2 * Math.atan2(sin, Math.abs(w)) * (w < 0 ? -1 : 1)) / (sin * took)
-  out[0] = x * per; out[1] = y * per; out[2] = z * per
-}
-
-/** Turns `rot` on by `spin` for `dt` seconds, in place. */
-const spinOn = (rot: [number, number, number, number], spin: V3, dt: number): void => {
-  const rate = Math.hypot(spin[0], spin[1], spin[2]), half = (rate * dt) / 2
-  if (Math.abs(half) < 1e-9) return
-  const s = Math.sin(half) / rate, w = Math.cos(half), x = spin[0] * s, y = spin[1] * s, z = spin[2] * s
-  const [bx, by, bz, bw] = rot
-  rot[0] = w * bx + x * bw + y * bz - z * by; rot[1] = w * by - x * bz + y * bw + z * bx
-  rot[2] = w * bz + x * by - y * bx + z * bw; rot[3] = w * bw - x * bx - y * by - z * bz
-}
 
 /**
  * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
@@ -1249,9 +1209,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         const at = told.gone[i], piece = moving.get(at.id)
         if (piece) { piece.pos = at.pos; piece.rot = at.rot }
       }
-      if (!far && deps.onLoosePiecesStep && !(world.paged && answer.sbvDescs !== undefined) && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
+      if (!far && deps.onLoosePiecesStep && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
         const goneIds = told.gone.length ? told.gone.map((g) => g.id) : []
-        deps.onLoosePiecesStep(told.born, moving, goneIds)
+        deps.onLoosePiecesStep(told.born, moving, goneIds, Boolean(world.paged && answer.sbvDescs !== undefined))
       }
       emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {
@@ -1389,8 +1349,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     (kind, data) => (getTelemetry() as { event?: (k: string, d?: Record<string, unknown>) => void } | null)?.event?.(kind, data),
   )
 
+  /** This page's own blasts in a shared world, by place: seen and heard as they were fired, their hole is the world's to tell. */
+  const foretold = new Set<string>()
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
+    if (far && seen && foretold.delete(at.join())) seen = false
     put()
     const start = performance.now()
     if (world.paged && !recoveringEdits && !adopted) {
@@ -1464,6 +1427,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
     if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
+    else if (!foretold.has(at.join())) {
+      const key = at.join()
+      foretold.add(key)
+      setTimeout(() => foretold.delete(key), 10_000)
+      presentImpact(at, radius, sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius))
+    }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */

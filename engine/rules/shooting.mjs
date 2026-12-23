@@ -1,0 +1,40 @@
+// What the world's process does with what a page's weapons fired (#2447, rules/shots.mjs): the same calls of the same
+// core a page alone makes (page/mover.ts `fight`), so a hole here is the hole there, once, for everyone. A shot is
+// moved on by the steps after it, which tell what it broke as they tell of everything else.
+import { BLADE, CUT, DENT, FIRE, FIRE_WIDE, LASER, LASER_POWER, lineOf, PANE, ROUND, TYRE, triples, WAVE } from './shots.mjs'
+
+/** How long a round or a wave may still be on its way (ms): the world is stepped at least as long. */
+export const IN_FLIGHT = 1500
+/** How far short of someone else's work a line must have met something, to be let go on (cells): a round goes through a thin wall. */
+const SHORT = 8
+
+/**
+ * `core()`: the world's core. `look(from, way)`: the first solid cell along a line ({far}, `at` null for none).
+ * `carved(rows)`: cells taken out, [x0, x1, y, z, 0] each. `told(n)`: what the core's last call wrote is said.
+ * `alive`: the living things by their record's id. `dent(id, a, hit)`, `pane(id, a, hit)`: a car's damage, kept and said.
+ * `heard(at, radius)`: a shot was fired there.
+ */
+export function shooting({ core, look, carved, told, alive, dent, pane, heard }) {
+  const car = (id) => { const a = alive.get(id); return a?.body && a.controls.scheme === 'drive' ? a : null }
+  /** `shots` as `shotsTold` lets them through; `guard`: for a line that would meet what someone else built, how far off that is, by its place in the list. */
+  return (shots, guard = {}) => {
+    const c = core()
+    let bang = null
+    shots.forEach((s, i) => {
+      const line = lineOf(s)
+      if (line && guard[i] !== undefined) { const met = look(line.from, line.way); if (!met.at || met.far > guard[i] - SHORT) return }
+      switch (s[0]) {
+        case ROUND: c.ballistics_fire(s[1], s[2], s[3], s[4], s[5], s[6], s[7]); bang ??= [[s[2], s[3], s[4]], s[1] === 2 || s[1] === 6 ? 28 : s[1] === 1 ? 22 : 18]; break
+        case WAVE: c.shockwave_blast(s[1], s[2], s[3], s[4], s[5], s[6]); break
+        case LASER: c.beams_fire(s[1], s[2], s[3], s[4], s[5], s[6], LASER_POWER, s[7]); told(c.bodies_said()); bang ??= [[s[1], s[2], s[3]], 16]; break
+        case FIRE: c.bodies_ignite(Math.round(s[1]), Math.round(s[2]), Math.round(s[3]), FIRE_WIDE); told(c.bodies_flush ? c.bodies_flush() : c.bodies_advance(0)); break
+        case TYRE: { const a = car(s[1]); if (a && s[2] < a.controls.motor.feet.length) c.living_puncture_tire?.(a.body, s[2]); break }
+        case DENT: { const a = car(s[1]), at = (a?.pose ?? a?.born)?.at; if (at && Math.hypot(s[2] - at[0], s[3] - at[1], s[4] - at[2]) <= Math.hypot(...a.size) / 2 + 24) dent(s[1], a, { at: [s[2], s[3], s[4]], normal: [s[5], s[6], s[7]], speed: s[8], push: s[9] }); break }
+        case PANE: { const a = car(s[1]); if (a) pane(s[1], a, s[2]); break }
+        case CUT: { const rows = triples(s).filter(([x, y, z]) => c.world_kind(x, y, z)).map(([x, y, z]) => [x, x + 1, y, z, 0]); if (rows.length) carved(rows, [s[1], s[2], s[3]]); break }
+        case BLADE: told(c.bodies_carve_capsule(s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8])); break
+      }
+    })
+    if (bang) heard(...bang)
+  }
+}

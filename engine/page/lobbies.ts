@@ -653,21 +653,21 @@ function inLobby(p: Panel, s: Seam & { door: Door }) {
   addEventListener('pointerup', () => setTimeout(() => { if (document.activeElement === tag) tag.blur() }))
 
   const people = $('.people'), told = $('.told')
-  let names: { name: string; me: boolean }[] = [], silent = false, out: { line: string; bad: boolean; again: boolean; main: string | null } | null = null, admin = false
+  let names: { name: string; me: boolean; colour?: string }[] = [], silent = false, out: { line: string; bad: boolean; again: boolean; main: string | null } | null = null, admin = false
   const tell = (text: string) => { told.textContent = plain(text, 200) }
   const draw = () => {
     n.textContent = out ? '' : names.length ? `${names.length} of ${srv.most}` : ''
     lamp.classList.toggle('off', !!out)
     tag.setAttribute('aria-label', out ? `${srv.name}: ${out.line}` : `${srv.name}${names.length ? `, ${names.length} of ${srv.most} players` : ''}. Invite friends`)
-    const row = (text: string, me: boolean) => { const li = document.createElement('li'), t = document.createElement('span'); t.textContent = text; li.append(t); if (me) { const i = document.createElement('i'); i.textContent = '(you)'; li.append(i) } return li }
-    people.replaceChildren(...(names.length ? names.map((w) => row(w.name, w.me)) : silent ? [row('Player list unavailable', false)] : []))
+    const row = (text: string, me: boolean, colour?: string) => { const li = document.createElement('li'), t = document.createElement('span'); t.textContent = text; if (colour) { const dot = document.createElement('span'); dot.style.cssText = `flex:none;inline-size:10px;block-size:10px;border-radius:50%;margin-inline-end:10px;background:${colour}`; dot.setAttribute('aria-hidden', 'true'); li.append(dot) } li.append(t); if (me) { const i = document.createElement('i'); i.textContent = '(you)'; li.append(i) } return li }
+    people.replaceChildren(...(names.length ? names.map((w) => row(w.name, w.me, w.colour)) : silent ? [row('Player list unavailable', false)] : []))
     $('.roster .count').textContent = names.length ? `${names.length} of ${srv.most}` : ''
     $('.is-full').textContent = names.length && names.length >= srv.most ? `Server is full (${names.length} of ${srv.most})` : ''
     $('.is-full').hidden = !$('.is-full').textContent
   }
   const refresh = async () => {
     if (out) return
-    const now = (await door.people()).map((w) => ({ name: plain(w.name, 30) || 'Someone', me: w.me }))
+    const now = (await door.people()).map((w) => ({ name: plain(w.name, 30) || 'Someone', me: w.me, colour: w.colour }))
     silent = !now.length
     if (now.length) names = now
     draw()

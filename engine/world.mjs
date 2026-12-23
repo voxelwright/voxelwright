@@ -31,6 +31,7 @@ import {
   MAX_DURABLE_CUTS,
   MAX_DURABLE_IMPACTS,
   MAX_DURABLE_PLANES,
+  isBulletGlassEvent,
   nextBulletGlass,
   packPhysicalDamage,
   panelPartMask,
@@ -41,8 +42,13 @@ import {
   worldHitToVehicleLocal,
 } from './page/vehicle-damage.ts'
 import { things as livingThings } from './rules/things.mjs'
+import { IN_FLIGHT, shooting } from './rules/shooting.mjs'
+import { LASER_FAR, placeOf, ROUND } from './rules/shots.mjs'
+import { valet } from './rules/valet.mjs'
+import { parked } from './page/living/parked.ts'
 import { sight } from './rules/sight.mjs'
 import { mark, markHeard, placed, leftOver } from './rules/sampled.mjs'
+import { honestPlaces } from './rules/honest-place.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
 import { learnEmotes } from './page/emotes.ts'
@@ -291,7 +297,7 @@ let steppedAt = Date.now()
 /** Seconds the solver was given and has not stepped yet, less than one step of it (rules/sampled.mjs `leftOver`). */
 let owed = 0
 /** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
-function told(n, released, how = 'loose', also = []) {
+function told(n, released, how = 'loose', also = [], of = undefined) {
   const at = core.bodies_words()
   const words = new Uint32Array(core.memory.buffer, at, n)
   const log = [], state = [], bursts = []
@@ -311,7 +317,7 @@ function told(n, released, how = 'loose', also = []) {
   if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
   if (also.length) log.unshift(rowsRecord(also))
-  parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt })
+  parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt, ...(of ? { of } : {}) })
   if (alive.size) heed(words)
   blow.heed(words, Date.now())
   for (const [at, radius] of bursts) shock(at, radius)
@@ -322,6 +328,8 @@ function told(n, released, how = 'loose', also = []) {
 // body the core keeps (bodies/living.rs). This process is the only one that moves it: a page says what its rider
 // asks (`drive`), and sees where it is in the stream as it sees every body. Where each last slept is written into
 // its record, so that a world started again (whose bodies are lost) stands it up there.
+/** The id of a car the valet brought, or undefined: what is said of its coming and going alone is marked with it, and leaves the world's file with it (serve/world-host.mjs `prune`). */
+const valeted = (id) => (id.startsWith('valet-') ? id : undefined)
 /** The living things, by their thing's id: the core's body, the controls, where it is, and whether it was awake when last told. */
 const alive = new Map()
 /** True while `rise()` is replaying durable cuts so `heed()` updates `bornLow`/`bornCom` without re-appending cuts. */
@@ -454,6 +462,14 @@ function syncPhysicalIntoDamage(a) {
   if (phys.wrecked && d.charred < 0.94) { d.charred = 0.94; changed = true }
   a.lastPhysBits = physicalBitsOf(d)
   return changed
+}
+/** Mends a car whole, as the driver's own key does alone: its look, its panels and how it drives. */
+function mend(id, a) {
+  if (!core.living_repair(a.body)) return false
+  const { damage: _, ...controls } = a.controls
+  Object.assign(a, { controls, damage: null, lastDamageSig: null, damagePending: false, lastPhysBits: 0 })
+  parentPort.postMessage({ echo: { by: 'the world', thing: { id, controls }, mended: true } })
+  return true
 }
 /** Applies `motor` to living body `a` and re-restores authoritative physical damage clamped to the motor's wheel layout (#1151). */
 function applyMotorWithDamage(a, motor, scheme = a.controls.scheme) {
@@ -592,7 +608,7 @@ function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   a.bornCom = [g.size[0] / 2, g.size[1] / 2, g.size[2] / 2]
   if (typeof driven !== 'undefined') driven.tune(id)
   beforePost?.()
-  told(n, false, 'kept')
+  told(n, false, 'kept', [], valeted(id))
   // Apply intact vehicle ballast mass/COM/moments after `told(n)` consumes `living_spawn`'s words,
   // and before replaying any durable cuts so cuts shift the ballasted COM identically to solo (#1497).
   massOf(body, a.controls.motor.mass)
@@ -885,6 +901,8 @@ let moveNumbered = 0
 const moveNumber = () => (moveNumbered = Math.max(Date.now(), moveNumbered + 1))
 /** How far (ms) a page's numbering of its tellings may run ahead of the time passed here since the first one heard. */
 const SEQ_AHEAD = 10000
+/** How far each stranger's word of where they are is taken (rules/honest-place.mjs). `places.honest(by, performance.now())`: whether their nearness to something may be gone by. */
+const places = honestPlaces()
 /** What a body is doing with its limbs (page/moves.ts), as pages are told it: its name, or its keys when it has none (those once a second and when it changes, not with every step), when it began and what it is aimed at. */
 const doing = (p, now) => {
   // A rule's move first; else the emote someone at a page chose for themselves (#1968), told in the same form.
@@ -960,6 +978,33 @@ function shock(at, radius, by = null) {
     tell(p)
   }
 }
+/** Until when the world is stepped for shots on their way, though no body moves (rules/shooting.mjs). */
+let shotsUntil = 0
+/** What people's weapons fired (rules/shooting.mjs), done as a page alone does it: what they break is the world's, and a car's dents and panes are its record's. */
+const shoot = shooting({
+  core: () => core, look, alive,
+  told: (n) => told(n, false),
+  carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
+  dent: (ref, a, hit) => {
+    const d = ensureDamage(a)
+    if (d.impacts.length >= MAX_DURABLE_IMPACTS) return
+    d.impacts.push({ at: worldHitToVehicleLocal(hit.at, a.pose ?? a.born, a.bornLow ?? a.origLow, a.origLow, a.bornCom), speed: round3(hit.speed), push: round3(hit.push) })
+    commitDamage(ref, a)
+  },
+  pane: (ref, a, hit) => {
+    if (hit === 'repair' || !isBulletGlassEvent(hit)) return
+    ensureDamage(a).bulletGlass = nextBulletGlass(a.damage.bulletGlass, hit)
+    commitDamage(ref, a)
+  },
+  // A bang, not a blast: people start at it and nobody is knocked down. One of a burst is enough.
+  heard: (at, radius) => {
+    const now = Date.now(), last = shocks.findLast((s) => s.kind === 'gunshot')
+    if (last && now / 1000 - last.t < 0.35 && Math.hypot(...last.at.map((v, i) => v - at[i])) < 60) return
+    shocks.push({ at, radius, t: now / 1000, kind: 'gunshot' })
+    while (shocks.length > 32) shocks.shift()
+    emitWorldStimulus('gunshot', at, { now })
+  },
+})
 /** The highest place to stand within six metres of where the land's rule puts the ground: on a heap, if one lies there. Or null. */
 function stand(x, z) {
   const ground = core.feet_at(x, z)
@@ -1503,7 +1548,7 @@ setInterval(() => {
   ticks++
   rests(now)
   if (ticks % 3 === 0) stepLivingCity(now)
-  if (ticks % 10 === 0) blow.sweep(sim)
+  if (ticks % 10 === 0) { blow.sweep(sim); valets.sweep(now) }
   if (driven.step(now)) nudged = true
   driven.watch(now)
   driven.carry(now)
@@ -1611,6 +1656,18 @@ function keepFine(f) {
 }
 /** Pending async `world.thing` brings (released worlds wait for `groundFor` before `handle` spawns the body). */
 const bringing = new Map()
+/** Takes a living thing out of the world, with its record. */
+function takeOut(id) {
+  const a = alive.get(id)
+  if (!a) return
+  const body = a.body
+  alive.delete(id)
+  if (body) told(core.living_vanish(body), false, 'kept', [], valeted(id))
+  removeMadeThingFromCity(id)
+  parentPort.postMessage({ living: { thing: id, body: 0 } })
+  parentPort.postMessage({ echo: { by: 'the world', gone: id } })
+  nudged = true
+}
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
 const driven = livingThings({ alive, folk, sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
   // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
@@ -1630,17 +1687,35 @@ const driven = livingThings({ alive, folk, sampled: (p, thing) => mark(p, steppe
     applyMotorWithDamage(a, motor)
     nudged = true
   },
-  take: (id) => {
+  take: takeOut })
+/** The cars people have the valet bring (rules/valet.mjs): one each, never cells of the world. */
+const valets = valet({ alive, folk, riders: (id) => driven.ridden(id), seatOf: (by) => driven.seatOf(by), solid: (x, y, z) => solid(x, y, z), take: takeOut, ...workerData.valet,
+  pose: (ask, spot) => parked(ask.size, ask.size.map((v) => v / 2), ask.controls.motor, spot),
+  raise: ({ by, id, name, size, cells, controls }, spot) => {
+    const low = [spot.x - (size[0] >> 1), spot.y + 1, spot.z - (size[2] >> 1)], rows = cells.slice()
+    for (let i = 0; i < rows.length; i += 5) { rows[i] += low[0]; rows[i + 1] += low[0]; rows[i + 2] += low[1]; rows[i + 3] += low[2] }
+    const rest = parked(size, size.map((v) => v / 2), controls.motor, spot), thing = { id, name, wish: '', by, at: [spot.x, low[1], spot.z], size, facing: 'east', valet: true, controls }
+    let echoed = false
+    live(id, { ...controls, rest }, rows, false, name, () => { echoed = true; parentPort.postMessage({ echo: { by, thing, cells: rows, box: [...low, ...low.map((v, a) => v + size[a])] } }) })
     const a = alive.get(id)
-    if (!a) return
-    const body = a.body
-    alive.delete(id)
-    if (body) told(core.living_vanish(body), false, 'kept')
-    removeMadeThingFromCity(id)
-    parentPort.postMessage({ living: { thing: id, body: 0 } })
-    parentPort.postMessage({ echo: { by: 'the world', gone: id } })
+    if (!a?.body) { alive.delete(id); if (echoed) parentPort.postMessage({ echo: { by: 'the world', gone: id } }); return false }
+    // Its middle of mass is where the core found it, not the box's middle: it is set on its wheels by that.
+    const stands = parked(size, a.bornCom.map((v, k) => v + a.bornLow[k] - a.origLow[k]), controls.motor, spot)
+    core.living_place(a.body, ...stands.at, ...stands.rot)
+    a.pose = stands; a.born = stands; a.controls = { ...a.controls, rest: stands }
     nudged = true
+    return true
   } })
+/** What someone asks of the valet (serve/valet.mjs): a car, or the one they drive mended or put back on its wheels. */
+function valetDoes(ask) {
+  if (ask.op === 'bring') return valets.bring(ask)
+  const a = alive.get(ask.id)
+  if (!a?.body || a.controls.scheme !== 'drive' || driven.seatOf(ask.by) !== ask.id || !driven.steers(ask.by, ask.id)) return { error: 'only who drives a car may do that', status: 409 }
+  if (ask.op === 'mend') { if (!mend(ask.id, a)) return { error: 'that car cannot be mended', status: 409 } }
+  else if (a.pose && 1 - 2 * (a.pose.rot[0] ** 2 + a.pose.rot[2] ** 2) < 0.7) driven.level(ask.id)
+  nudged = true
+  return { car: ask.id }
+}
 /**
  * The director (#264): the rule a realm keeps under this id watches how its people play and stirs things up. It
  * works only while the realm's record says it has one (`director`, changed at any time) and someone's model answers
@@ -2146,6 +2221,7 @@ function handle(said) {
   if (how) return parentPort.postMessage({ id, rules: ruled.doing(actorsOf) })
   if (rule) return void plugging.then(() => { actorsBack(rule.id, kept?.actors, Date.now()); getting.back(rule.id, kept?.marks); ruled.put(rule, 'restart', kept?.keep && typeof kept.keep === 'object' && !Array.isArray(kept.keep) ? kept.keep : undefined) })
   if (area) return parentPort.postMessage({ id, ...tops(area.box, area.from) })
+  if (said.valet) return reply({ id, ...valetDoes(said.valet) })
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
   if (drive?.on !== undefined) {
     const err = driven.rides(drive.by, drive.id, drive.on, Date.now(), drive.seat)
@@ -2164,6 +2240,8 @@ function handle(said) {
   if (asks) return parentPort.postMessage({ id, ...seat(asks) })
   // A page's own body: its eyes are where its view is.
   if (here) {
+    // (Answered once it has been heard, or not, with where the world has them: the door goes by it, and their page hears if it is held.)
+    if (id !== undefined) queueMicrotask(() => { const p = folk.get(here.by); parentPort.postMessage({ id, at: p?.at && !p.seat ? [p.at[0], p.at[1] + EYES + 0.5, p.at[2]] : null, held: places.held(here.by) }) })
     const old = folk.get(here.by)
     if (old?.seat) return
     // Each telling is a request of its own and can overtake another, so the page numbers them by its clock. One no newer
@@ -2179,8 +2257,10 @@ function handle(said) {
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
-    if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
-    else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
+    // A stranger's page is taken at its word no further than anybody can go (rules/honest-place.mjs): else they stay where they were.
+    const told = [here.at[0], here.at[1] - EYES - 0.5, here.at[2]]
+    if (driven.seatOf(here.by)) { Object.assign(p, { name: here.name, last: Date.now() }); if (here.judged) places.carried(here.by, p.at ?? told, heard, here.travel) }
+    else Object.assign(p, { name: here.name, at: here.judged ? [...places.heard(here.by, { from: old?.at, to: told, now: heard, travel: here.travel, rate: body.rate })] : told, yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
     // What their figure is doing is said with every telling for as long as it does it: none is nothing.
     p.act = driven.seatOf(here.by) ? undefined : here.act
@@ -2236,6 +2316,7 @@ function handle(said) {
     catch (e) { return reply({ id, error: e.message }) }
     return reply({ id, done: true })
   }
+  if (ask.shots) { shoot(ask.shots, ask.guard); shotsUntil = performance.now() + IN_FLIGHT; nudged = true; if (id !== undefined) reply({ id, done: true }); return }
   if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
   if (ask.hold !== undefined && grasp.of(ask.by)) {
     const why = lay({ by: ask.by, put: true })
@@ -2390,8 +2471,11 @@ function boxesOf(said) {
   if (line) { const long = Math.hypot(...line.to) || 1, end = line.from.map((v, a) => v + (line.to[a] / long) * LOOK); out.push([Math.floor(Math.min(line.from[0], end[0])), Math.floor(Math.min(line.from[2], end[2])), Math.ceil(Math.max(line.from[0], end[0])) + 1, Math.ceil(Math.max(line.from[2], end[2])) + 1]) }
   if (area) out.push(area.box)
   if (asks) { if (asks.op === 'join') round(joinAt(asks), BODY_REACH, 1); else round(folk.get(asks.by)?.at, BODY_REACH) }
+  for (const s of said.valet?.spots ?? []) out.push(around(s.x, s.z, THING_REACH))
   if (ask) {
     for (const v of [ask.blast, ask.ignite, ask.ball?.from, ask.release, ask.at, ask.thing?.at]) round(v, ASK_REACH)
+    // Where each shot meets something, as far as its page saw; a hand's own ground is held already.
+    for (const s of ask.shots ?? []) { const p = placeOf(s); if (p) round(s[0] === ROUND ? [p[0] + s[5] * s[8], 0, p[2] + s[7] * s[8]] : p, s[0] === ROUND ? 100 : LASER_FAR) }
     if (ask.director?.kind === 'spawn-ramp') round([ask.director.x * 10, 0, ask.director.z * 10], ASK_REACH)
     if (ask.box) out.push([ask.box[0] - 96, ask.box[2] - 96, ask.box[3] + 96, ask.box[5] + 96])
     if (rows) round([rows[0], 0, rows[3]], ASK_REACH)
@@ -2403,7 +2487,7 @@ function boxesOf(said) {
 /** Whether what is said is a question, answered out of turn on its own ground. */
 const questionOf = (said) => !!(said.at || said.look || said.tops || said.seat?.op === 'around')
 /** Whether what is said changes the world, and so is done in turn. */
-const orderedOf = (said) => !!(said.ask || said.replay !== undefined || said.revive || said.settle || said.rule || said.swap || said.swapped || ['join', 'walk'].includes(said.seat?.op))
+const orderedOf = (said) => !!(said.ask || said.valet || said.replay !== undefined || said.revive || said.settle || said.rule || said.swap || said.swapped || ['join', 'walk'].includes(said.seat?.op))
 /** What waits for everything before it, and everything after for it: the world's own history, and a swap of its core. */
 const wholeOf = (said) => !!(said.replay !== undefined || said.swap || said.swapped)
 /** What is still done while the core is swapped: the history sent back, things stood up again, and the end of it. */
@@ -2566,7 +2650,7 @@ function sleep(id, a) {
   // Out of `alive`'s bodies first: the core says the body is gone, and that is not its breaking (`heed`).
   const body = a.body
   a.body = 0; a.out = undefined; a.pose = { at, rot }; a.born = { at, rot }; a.rested = false
-  told(core.living_vanish(body), false, 'kept')
+  told(core.living_vanish(body), false, 'kept', [], valeted(id))
   parentPort.postMessage({ living: { thing: id, body: 0 } })
   nudged = true
 }
@@ -2634,7 +2718,7 @@ if (zones) {
   }, 1000)
 }
 
-// Its own clock: sixty times a second while anything moves, burns or flows.
+// Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()
 const tickTimer = setInterval(() => {
   const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
@@ -2642,7 +2726,7 @@ const tickTimer = setInterval(() => {
   // Not while the core is being swapped or shutting down: the old one must say nothing more, and the new one is not whole yet.
   if (swapping || stopped) { last = performance.now(); return }
   const askDt = wallDt * body.rate
-  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
+  if (!nudged && now > shotsUntil && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
     if (fireSeen && !core.bodies_burning()) fireSeen = null
     worldClockMs += Math.min(0.1, askDt) * 1000
     return

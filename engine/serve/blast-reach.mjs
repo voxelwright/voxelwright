@@ -1,6 +1,8 @@
 // What a visitor's blast, fire or ball could reach of what others have built (#2447). Living things (a car, whoever's)
 // never stop one: they are bodies in the street, and a blast breaks them. What someone has built stays theirs.
 
+import { CUT, FIRE, FIRE_WIDE, lineOf, metAt, placeOf, triples, WAVE } from '../rules/shots.mjs'
+
 /** How far a fire is taken to run on from where it was lit, cells: what someone built this near one keeps it from being lit. */
 export const FIRE_RUNS = 30
 /** Round a thrown ball's middle, over its own radius: what it breaks as it lands, cells. */
@@ -45,4 +47,25 @@ export function reachesBuilt(ask, by, built) {
   const boxes = reachesOf(ask)
   for (const t of built) if (t.by !== by && !t.lives && (!t.box || boxes.some((b) => meets(b, t.box)))) return true
   return false
+}
+
+/**
+ * Of an ask's shots (rules/shots.mjs), those that leave what others built whole: a wave, a fire or a blade that would
+ * reach it is left out, and the rest still go. A round or a laser whose line meets it may meet something else first:
+ * `guard` says by its place in the list how far off the built thing is, and the world, which has the cells, looks.
+ */
+export function unharming(shots, by, built) {
+  const theirs = built.filter((t) => t.by !== by && !t.lives), kept = [], guard = {}
+  if (!theirs.length) return { shots }
+  for (const s of shots) {
+    const line = lineOf(s)
+    if (line) {
+      const off = Math.min(...theirs.map((t) => (t.box ? metAt(line, t.box) : 0)))
+      if (Number.isFinite(off)) guard[kept.length] = off
+    } else if (s[0] === WAVE ? reachesBuilt({ blast: placeOf(s), radius: 12, spark: true }, by, theirs)
+      : s[0] === FIRE ? reachesBuilt({ ignite: placeOf(s), radius: FIRE_WIDE }, by, theirs)
+      : s[0] === CUT ? theirs.some((t) => !t.box || triples(s).some((c) => meets(round(c, 1), t.box))) : false) continue
+    kept.push(s)
+  }
+  return { shots: kept, guard }
 }

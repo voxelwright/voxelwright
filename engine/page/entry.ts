@@ -68,6 +68,8 @@ export interface EntryNeeds extends Omit<ExploreNeeds, 'board' | 'boards'> {
   hold(x: number, z: number): Promise<boolean>
   /** Current daylight level (0 = night, 1 = day). */
   day(): number
+  /** Trips from the map only, for a page that came in without the first view (a shared city, #2447): there is no first view to go back to, by key or button. */
+  tripsOnly?: boolean
 }
 
 /** A player's arrival as the realm opens (#711, homecoming.ts): where it ends, and what main.ts does on the way down. */
@@ -79,7 +81,7 @@ export interface Arrival {
   /** The tiles round the goal are in: where the player will stand (cells). The last car is made again from here. */
   ready?(stand: { at: V3; yaw: number }): void
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
-  spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
   /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
   abandoned?(): void
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
@@ -111,7 +113,7 @@ export interface EntryController {
   /** Enters San Francisco via 3D Map-to-Reality Optical Dive (defaults to the iconic scenic spot). */
   enter(target?: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void>
   /** Fast-travels from the 3D Map via optical dive from the user's current map camera. */
-  visit(x: number, z: number, name: string, cam?: MapCameraSnapshot): Promise<void>
+  visit(x: number, z: number, name: string, cam?: MapCameraSnapshot, /** Where exactly, once the ground there is in: `Arrival.spot`. */ spot?: Arrival['spot']): Promise<void>
   /** Cancels an active Map Dive cleanly (e.g. if the player re-opens the map mid-dive with M). */
   cancelDive(): void
   /** Returns to the Ina Coolbrith Park first view cleanly. */
@@ -359,7 +361,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     const ui = o.ui
     if (!ui) return
     ui.fold(true)
-    if (furnished) return
+    if (furnished || o.tripsOnly) return
     furnished = true
     const foot = ui.root.querySelector('.sky .foot')
     let backBtn = foot?.querySelector<HTMLButtonElement>('button.home') ?? null
@@ -898,7 +900,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         void streamTarget(st.at[0] / M, st.at[2] / M, st.at[1] / M + 2).then((ok) => { if (ok) nearDone = true })
       }
       if (!fineReady) return null
-      const sp = a.spot?.({ at: st.at, yaw: st.yaw }) ?? null
+      const sp = a.spot?.({ at: st.at, yaw: st.yaw }, o.ground) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
       stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
@@ -1106,13 +1108,13 @@ export function createEntry(o: EntryNeeds): EntryController {
     return run
   }
 
-  const visit = (x: number, z: number, name: string, cam?: MapCameraSnapshot): Promise<void> => {
+  const visit = (x: number, z: number, name: string, cam?: MapCameraSnapshot, spot?: Arrival['spot']): Promise<void> => {
     if (activeRun) return activeRun
     // A trip from the map comes down as the arrival does (#711): from the map's own camera, in swift drops, to the
     // player on foot at the nearest clear street place once its tiles are in, never left flying over it (owner's
     // report, 2026-12-05: "abruptly placed in noclip above the location"). Without the map's camera it dives.
     const run = (cam && o.map?.ready
-      ? runArrival({ goal: { x, z, yaw: cam.yaw, name, pin: name }, from: { cx: cam.cx, cz: cam.cz, yaw: cam.yaw, tilt: cam.tilt, span: cam.span } })
+      ? runArrival({ goal: { x, z, yaw: cam.yaw, name, pin: name }, from: { cx: cam.cx, cz: cam.cz, yaw: cam.yaw, tilt: cam.tilt, span: cam.span }, spot })
       : runMapDive({ x, z, name }, cam)).finally(() => { activeRun = null })
     activeRun = run
     return run
@@ -1187,7 +1189,7 @@ export function createEntry(o: EntryNeeds): EntryController {
   }
 
   // Backquote (`) returns cleanly to the first view whenever playing on foot/flying.
-  o.input.always('Backquote', (e) => {
+  if (!o.tripsOnly) o.input.always('Backquote', (e) => {
     if (state !== 'in' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || !o.input.live('moving')) return false
     e.preventDefault()
     void back()

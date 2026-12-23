@@ -1,8 +1,9 @@
 // The worker that paints signs' words and pictures (#958; sign-paint.ts says why). It is asked for a picture
-// (`SignAsk`), paints it with sign-paint.ts's painters or logos.ts `sign` on a canvas of its own, kept in memory
+// (`SignAsk`), paints it with sign-paint.ts's painters, logos.ts `sign` or ad-paint.ts on a canvas of its own, kept in memory
 // (`willReadFrequently`: a picture the GPU held would cost the page's upload a wait on Vulkan, #942), and transfers it
 // back as an `ImageBitmap`, with a plate's size within it. A picture it cannot paint is answered with why. One canvas,
 // sized to each job: setting its size clears it and its state.
+import { paintAd } from './ad-paint.ts'
 import { MARKS, sign } from './logos.ts'
 import { paintPlate, paintSign, paintWords, SLOT_H, SLOT_W, type SignAsk, type SignReply } from './sign-paint.ts'
 
@@ -17,7 +18,8 @@ self.onmessage = (e: MessageEvent<SignAsk>) => {
     let fit: [number, number] | undefined
     if ('words' in m) paintWords(pen, m.w, m.h, m.words.text, m.words.style, m.words.aspect)
     else if ('sign' in m) { pen.setTransform(m.w / SLOT_W, 0, 0, m.h / SLOT_H, 0, 0); paintSign(pen, m.sign) }
-    else if ('plate' in m) fit = paintPlate(pen, m.w, m.h, m.plate.name, m.plate.says)
+    else if ('plate' in m) fit = paintPlate(pen, m.w, m.h, m.plate.name, m.plate.says, m.plate.colour)
+    else if ('ad' in m) paintAd(pen, m.w, m.h, m.ad)
     else {
       const mark = MARKS[m.logo.mark]
       if (!mark) throw new Error(`no logo "${m.logo.mark}" (logos.ts has ${Object.keys(MARKS).join(', ')})`)

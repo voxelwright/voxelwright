@@ -15,6 +15,7 @@ import type { MapShared } from "./state.ts"
 import { createMapOverlays } from "./overlays.ts"
 import { createMapSearch } from "./search.ts"
 import { createWorldMap } from "./world-map.ts"
+import { createMapFriends } from "./friends.ts"
 
 export function createMapSystem(opts: MapSystemOptions): MapSystem {
   ensureStylesheet(new URL('./minimap.css', import.meta.url).href, 'minimap')
@@ -190,6 +191,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           <span class="wm-bar-sep" aria-hidden="true"></span>
           <button class="wm-bar-close vx-hit-44" type="button" aria-label="Close map">Close</button>
         </div>
+        <div class="wm-friends" role="group" aria-label="Who is here" hidden></div>
         <div class="wm-cat-strip" role="list" aria-label="Category suggestions"></div>
         <div class="wm-search-body" hidden>
           <div class="wm-filter-bar" hidden>
@@ -329,7 +331,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     destination: null, waypoints: [], multiRoute: null, onWaypointsReorder: null,
     route: null, progress: null, lastRerouteAt: 0, pinDropAt: -10,
     wmCam, wmHeld, hoveredPlace: null, hoveredText: "", lastHoverAt: 0, lastWmVP: null,
-    projectedPlaces, projectedMarkers, northBtnPos: null, drag: null, pinch: null,
+    projectedPlaces, projectedMarkers, cornerMarks: [], fullMarks: [], friends: null, northBtnPos: null, drag: null, pinch: null,
     carPlayDocked: false, glyphs,
     nearestHood,
     isMobileLayout: () => false,
@@ -455,6 +457,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   Object.assign(s, createMapOverlays(s))
   Object.assign(s, createWorldMap(s))
   Object.assign(s, createMapSearch(s))
+  s.friends = createMapFriends(s)
 
   // Smooth speed-reactive 3D minimap chase camera state
   const BASE_SPAN = 132
@@ -520,6 +523,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     const p = opts.player()
     const night = clamp(1 - opts.day(), 0, 1)
+
+    // 0b. A route to another player goes where they go, and who is here is kept up on the open map (#2447).
+    if (engaged) s.friends?.frame(nowPerf, p)
 
     // 1. Live GPS route tracking, progress trimming, off-route auto-reroute, and arrival detection!
     if (engaged && s.destination && s.route) {
@@ -668,6 +674,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         markerHash = (Math.imul(markerHash, 31) + Math.round(m.z * 10)) | 0
       }
     }
+    const mix = (v: number) => { markerHash = (Math.imul(markerHash, 31) + Math.round(v)) | 0 }
+    const here = opts.people?.(), car = opts.myCar?.()
+    if (here) for (const who of here) { mix(who.x * 10); mix(who.z * 10); mix(who.yaw * 100); mix(who.riding ? 2 : 1) }
+    if (car) { mix(car.x * 10); mix(car.z * 10); mix(car.yaw * 100) }
     const overlayUnchanged =
       gpuUnchanged &&
       Math.abs(p.yaw - lastMmPYaw) < 5e-4 &&
@@ -810,6 +820,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     setMode: s.setMode,
     setDestination: s.setDestination,
     clearDestination: s.clearDestination,
+    pickFriend: (by) => s.friends?.pick(by),
+    routeToFriend: (by) => s.friends?.route(by) ?? false,
+    get marks() { return { corner: s.cornerMarks, full: s.fullMarks } },
     setWaypoints: s.setWaypoints,
     reorderWaypoints: s.reorderWaypoints,
     clearWaypoints: s.clearWaypoints,

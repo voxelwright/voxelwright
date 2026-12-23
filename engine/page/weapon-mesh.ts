@@ -57,6 +57,8 @@ export interface WeaponMesh {
   readonly muzzle: [number, number, number]
   /** Optional legacy vertex-colored fallback buffer (empty for `.glb`-backed weapons). */
   readonly vertices: Float32Array<ArrayBuffer>
+  /** Drawn in another metal than its own: the same model, its painted detail read as light and dark of that metal. */
+  readonly finish?: 'gold'
 }
 
 /** Synchronizes a descriptor's live `muzzle` anchor with the loaded `.glb`'s `Muzzle` node so local overrides stay aligned with combat. */
@@ -121,6 +123,9 @@ export const WEAPON_MESHES: Readonly<Record<WeaponToolName, WeaponMesh>> = {
   grapple: retiredWeapon('grapple', [0, -3.95, -0.35]),
   tennis: retiredWeapon('tennis', [0, -4.9, 0]),
 }
+
+/** The golden RPG (#2450): the launcher as it is, plated. It shares the launcher's muzzle, which its loaded model may move. */
+export const GOLDEN_ROCKET_MESH: WeaponMesh = { ...WEAPON_MESHES.rocket, finish: 'gold' }
 
 // ── Zero-dependency glTF 2.0 `.glb` parser (runs in browser and Node) ────────
 

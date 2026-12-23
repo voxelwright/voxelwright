@@ -32,7 +32,7 @@ export function drawMarkers(
     if (!p) continue
     const [x, y] = p, off = x < r || y < r || x > w - r || y > h - r, d = Math.hypot(x - w / 2, y - h / 2)
     if (!off) seen.push({ m, x, y, off, d })
-    else if (edge && (!nearestOff || d < nearestOff.d)) nearestOff = { m, x, y, off, d }
+    else if (edge && m.kind !== 'board' && (!nearestOff || d < nearestOff.d)) nearestOff = { m, x, y, off, d }
   }
   if (nearestOff) seen.push(nearestOff)
   seen.sort((a, b) => a.d - b.d)

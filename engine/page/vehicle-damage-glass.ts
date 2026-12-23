@@ -15,6 +15,7 @@ import {
   SCULPTED_PART_ID,
   SCULPTED_VERTEX_STRIDE,
   type SculptedCarDecoded,
+  type SculptedDecodedBatch,
   type SculptedPartRange,
   type SculptedTierKind,
 } from './sculpted-car-decode.ts'
@@ -677,8 +678,14 @@ export function extractSculptedPaneGeometry(
     glassTypeSource: GlassTypeSource
   }
   const accs = new Map<number, PaneAcc>()
-  const bodyTris: number[] = []
-  const bodyParts: number[] = []
+  // A car's shell is 70,000 to 160,000 triangles, and this runs in one task on the page: counted first and written in
+  // place. Pushed number by number into a list it held frames up for 40 to 80 ms as each new model drove into view (#2451).
+  const isBody = (batch: SculptedDecodedBatch, r: SculptedPartRange) => !batch.glass && !batch.cabin && r.count > 0 && r.paneId <= 0
+  const wholeTris = (r: SculptedPartRange) => Math.max(0, Math.floor((Math.min(indices.length, r.first + r.count) - r.first) / 3))
+  let bodyCount = 0
+  for (const batch of decoded.batches) for (const r of batch.partRanges) if (isBody(batch, r)) bodyCount += wholeTris(r)
+  const bodyTris = new Float32Array(bodyCount * 9), bodyParts = new Uint8Array(bodyCount)
+  let bodyAt = 0
   const wsRanges: { first: number; count: number }[] = []
   const getOrCreateAcc = (paneId: number, glassType: VehicleGlassType, glassTypeSource: GlassTypeSource): PaneAcc => {
     let acc = accs.get(paneId)
@@ -719,19 +726,20 @@ export function extractSculptedPaneGeometry(
 
   for (let bi = 0; bi < decoded.batches.length; bi++) {
     const batch = decoded.batches[bi]
-    if (!batch.glass && !batch.cabin) {
-      // Exterior steel, lamps and trim: a round hitting these first never reaches the glass behind them.
-      // Ceramic frit (`paneId > 0` in an opaque batch) lies on the glass itself and is left out.
-      for (let ri = 0; ri < batch.partRanges.length; ri++) {
-        const r = batch.partRanges[ri]
-        if (r.count <= 0 || r.paneId > 0) continue
-        const end = Math.min(indices.length, r.first + r.count)
-        for (let ii = r.first; ii + 2 < end; ii += 3) {
-          const b0 = indices[ii] * VERTEX_FLOATS, b1 = indices[ii + 1] * VERTEX_FLOATS, b2 = indices[ii + 2] * VERTEX_FLOATS
-          bodyTris.push(f32[b0], f32[b0 + 1], f32[b0 + 2], f32[b1], f32[b1 + 1], f32[b1 + 2], f32[b2], f32[b2 + 1], f32[b2 + 2])
-          bodyParts.push(r.partId)
-        }
+    // Exterior steel, lamps and trim: a round hitting these first never reaches the glass behind them.
+    // Ceramic frit (`paneId > 0` in an opaque batch) lies on the glass itself and is left out.
+    for (let ri = 0; ri < batch.partRanges.length; ri++) {
+      const r = batch.partRanges[ri]
+      if (!isBody(batch, r)) continue
+      const tris = wholeTris(r)
+      bodyParts.fill(r.partId, bodyAt, bodyAt + tris)
+      for (let ii = r.first, to = bodyAt * 9, last = ii + tris * 3; ii < last; ii++, to += 3) {
+        const base = indices[ii] * VERTEX_FLOATS
+        bodyTris[to] = f32[base]
+        bodyTris[to + 1] = f32[base + 1]
+        bodyTris[to + 2] = f32[base + 2]
       }
+      bodyAt += tris
     }
     if (hasGlassBatches && !batch.glass) continue
     if (!hasGlassBatches && hasAnyGlassBatch && !batch.glass) continue
@@ -836,8 +844,8 @@ export function extractSculptedPaneGeometry(
   return Object.freeze({
     byPaneId: Object.freeze(byPaneId),
     windshieldCornersMeters,
-    bodyTrianglesMeters: new Float32Array(bodyTris),
-    bodyTrianglePartIds: new Uint8Array(bodyParts),
+    bodyTrianglesMeters: bodyTris,
+    bodyTrianglePartIds: bodyParts,
   })
 }
 

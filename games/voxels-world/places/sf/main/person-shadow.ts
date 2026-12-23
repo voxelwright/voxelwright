@@ -62,6 +62,8 @@ export interface PersonShadowDeps {
   readonly getTelemetry: () => Pick<Recorder, 'event'> | null
   /** What the weapon in the player's hand is doing, for the others to see. */
   readonly arms?: () => Arms | null
+  /** Whether the eye is on a trip of its own (a dive from the map, the arrival): it is over the city, and the person is not. */
+  readonly tripping?: () => boolean
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
@@ -134,8 +136,14 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   } = deps
 
   // Others in a shared world: each person and agent is drawn as the one figure, their name over it (presence.ts).
-  // On foot a person is where their feet are, facing the way their body does; flying, where their eye is.
-  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
+  // On foot a person is where their feet are, facing the way their body does; flying, where their eye is. While the eye
+  // comes down from the map they are where they last were, and then where they are set down: not in the air over it all.
+  let eyeAt: [number, number, number] | null = null, eyeYaw = 0
+  const eyeTold = () => {
+    if (!eyeAt || !deps.tripping?.()) { eyeAt = [pose.x * M, pose.y * M, pose.z * M]; eyeYaw = pose.yaw }
+    return { at: eyeAt, yaw: eyeYaw }
+  }
+  const others = far ? presence(far, folk, over, () => { const f = me.feet; if (f) { eyeAt = [f.at[0], f.at[1] + 16.5, f.at[2]]; eyeYaw = f.yaw } return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null) } : eyeTold() }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
     const prevHere = far.onhere

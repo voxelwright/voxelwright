@@ -10,6 +10,7 @@
 //                   [--waiting-per-address 2] [--leave-wait 300]
 //                   [--day-minutes 48] [--hour 8] [--weather auto]
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
+//                   [--valet-left 120] [--valet-idle 900] [--valet-minute 6]
 //
 // --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
 // world on their own release. Without it the world is the generated town (pin "town"). --private keeps the lobby off
@@ -21,7 +22,7 @@
 // --weather of its own (auto), or one that stays: clear, overcast, fog, rain. What is not given is as it was last, and
 // an admin may change it from the game.
 // SIGHUP ends the server once nobody plays, and SIGUSR2 after --leave-wait seconds at most: a newer one is in its place.
-// --most, and the last five, go to serve.mjs as they are (a value that starts with "-" is given with "=").
+// --most, and the last eight, go to serve.mjs as they are (a value that starts with "-" is given with "=").
 // What the server keeps lies beside the world's file unless a flag says otherwise (the release's objects in
 // <world>.releases/, named as serve.mjs names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
 // names one folder and nothing is written outside it (#526: the package a host runs).
@@ -40,6 +41,7 @@ const { values: a } = parseArgs({ options: {
   'ice-ports': string, 'ice-address': string, 'ping-port': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
   'leave-wait': string, 'things-minute': string, 'changes-minute': string, shots: string, things: string, cells: string, reach: string, 'waiting-per-address': string,
   'day-minutes': string, hour: string, weather: string,
+  'valet-left': string, 'valet-idle': string, 'valet-minute': string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
 const ownCache = a['release-cache'] === undefined
@@ -65,7 +67,7 @@ if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch
 // there is to stop.
 process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
   // The most players is the door's and the world's alike: the world holds the ground of that many (world.mjs `owners`).
-  ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
+  ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait', 'valet-left', 'valet-idle', 'valet-minute'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
 const { endings, shutdown } = await import('./serve.mjs')
 const at = `http://127.0.0.1:${a.port}`
 let ground = null

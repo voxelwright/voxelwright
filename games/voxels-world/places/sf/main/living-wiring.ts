@@ -42,6 +42,8 @@ import { createCarRadio } from '../../../../../engine/page/sound/car-radio.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
+import { fleetKnowledge } from './fleet-car.ts'
+import { meshFleet } from '../../../../../engine/page/valet-models.ts'
 import { splash } from './water-splash.ts'
 import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
@@ -287,7 +289,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
-    world: far, made: getMade,
+    world: far, made: getMade, fleetOf: far ? fleetKnowledge(meshFleet) : undefined,
     ridden: (on, eye, keepHeld) => {
       if (on) {
         const me = getMe()

@@ -40,7 +40,6 @@ import {
   scopeZoomFactor,
   scopeZoomFovDeg,
   weaponHasScope,
-  type HudModeId,
   type ShooterTelemetry,
   type ZoomStage,
 } from '../../../../../engine/page/hud-shell.ts'
@@ -82,11 +81,14 @@ import type { Flowing, ShallowWaterWakes } from '../../../../../engine/page/wate
 import type { GpuParticles } from '../../../../../engine/page/gpu-particles.ts'
 import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
-import type { WEAPON_MESHES as WeaponMeshes, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
+import { GOLDEN_RPG } from '../../../../../engine/page/weapon-roster.ts'
+import type { GOLDEN_ROCKET_MESH, WEAPON_MESHES as WeaponMeshes, WeaponMesh, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
 import type { weaponPose as weaponPoseType } from '../../../../../engine/page/weapon-pose.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import { EMPTY_SHOOTER, type ShooterApi } from './shooter-api.ts'
+import { sharedFire } from './combat-shared.ts'
 import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
 export type { V3 }
@@ -98,51 +100,6 @@ export interface LimpEntry {
   ko: boolean
   token: number
   at: [number, number, number]
-}
-
-export const EMPTY_SHOOTER: ShooterTelemetry = {
-  weaponName: '',
-  active: false,
-  spreadRad: 0.002,
-  moveSpeed: 0,
-  accurateThreshold: 15.5,
-  accurate: true,
-  recoilPitchDeg: 0,
-  recoilYawDeg: 0,
-  mag: null,
-  magSize: null,
-  reserve: null,
-  reloading: false,
-  hasScope: false,
-  zoomStage: 0,
-  zoomFactor: 1,
-  ads: false,
-  fovDeg: 70,
-}
-
-export interface ShooterApi {
-  readonly active: boolean
-  readonly hudMode: HudModeId
-  readonly telemetry: ShooterTelemetry
-  readonly zoomStage: ZoomStage
-  setZoomStage(stage: ZoomStage): void
-  readonly ads: boolean
-  setAds(on: boolean): void
-  readonly viewkickRad: readonly [number, number]
-  readonly hitmarkers: boolean
-  setHitmarkers(on: boolean): void
-  flashHitmarker(headshot?: boolean): void
-  readonly thermalMode: CombatThermalMode
-  setThermalMode(mode: CombatThermalMode): void
-  cycleThermalMode(): CombatThermalMode
-  readonly reducedFlash: boolean
-  setReducedFlash(on: boolean | null): void
-  readonly adsBokeh: number | null
-  setAdsBokeh(strength: number | null): void
-  readonly ambientRim: number
-  setAmbientRim(strength: number): void
-  triggerHitPulse(angleRad: number, strength?: number): void
-  setSuppression(strength: number): void
 }
 
 export interface CombatSpellsDeps {
@@ -445,7 +402,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
-    if (far || isResetInProgress()) return
+    if (isResetInProgress()) return
     const t = folkClock.now()
     for (let i = shocks.length - 1; i >= Math.max(0, shocks.length - 8); i--) {
       const prev = shocks[i]
@@ -520,14 +477,23 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (!combatHitmarkers) return
     getPlayedHud()?.flashHitmarker(headshot)
   }
+  /** In a shared world: what the hands fire is the world's to do, and where others' shots land is drawn (combat-shared.ts). */
+  const shared = far ? sharedFire({
+    far, eye: () => view().eye, combat: () => combat, ears: () => getEars()?.combat,
+    meets: rayHit,
+    spark: (at, count, dir) => debris.spark(at, count, { dir, speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 }),
+    dust: (at, normal, material, weight) => smoke.combatImpactDust(at, normal, material, weight),
+    mark: (at, normal, material, weight) => pillars?.onBulletHit([at[0], at[1], at[2]], [normal[0], normal[1], normal[2]], material, weight),
+  }) : null
   const { hitVehicleBody, probeVehicleTire, probeVehicleGlass } = createCombatVehicleHits({
-    alive, moving, mover, far, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies,
+    alive, moving, mover, far, shared, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies,
     nowMs: () => simClock.nowMs(), markShot, triggerHitmarker,
   })
 
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => {
-    if (far || isResetInProgress() || blockIfShielded()) return
+  const fight = (c: Combat, flown = 0) => {
+    if (isResetInProgress() || blockIfShielded()) return
+    if (shared) return shared.fight(c, flown)
     addWaiting()
     mover.postMessage({ combat: c } satisfies Ask)
     wakeBodies()
@@ -535,7 +501,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || isResetInProgress() || blockIfShielded() || cells.length < 3) return
+    if (isResetInProgress() || blockIfShielded() || cells.length < 3) return
+    if (shared) return shared.cut(cells)
     const runs: number[] = []
     const box: [number, number, number, number, number, number] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
@@ -912,6 +879,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let firstPersonWeapon: WeaponMount | null = null
   let weaponPoseFn: typeof weaponPoseType | null = null
   let weaponMeshes: typeof WeaponMeshes | null = null
+  /** The golden launcher's mesh, and whether the launcher last in hand is the golden one (it stays so while it is put away). */
+  let goldenMesh: typeof GOLDEN_ROCKET_MESH | null = null
+  let golden = false
+  /** A weapon's model as it is held: the launcher in gold where that is the one. */
+  const finished = (mesh: WeaponMesh | undefined) => (golden && goldenMesh && mesh?.id === 'rocket' ? goldenMesh : mesh)
   const weaponAnimTracker = createWeaponAnimTracker()
   const drawViewWeapon = () => me.on && me.view === 'head' && !(me.back > 0) && !me.carEntryPose && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
 
@@ -941,6 +913,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const syncWeapon = (dt: number, v: View, rate: number) => {
     firstPersonWeapon = null
     const act = combat?.action(dt * rate) ?? null
+    if (act?.tool === 'rocket') golden = getTools()[getTool()]?.name === GOLDEN_RPG
     const f = me.feet
     // Getting in or out, the hands are the door's, and tumbling or getting up they hold nothing. Run unseen, the draw was
     // over when the body stood clear, and the gun was in the hand from one frame to the next (#1405).
@@ -981,7 +954,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       weaponHeldFor = 0
       if (tracked.anim) {
         const model = tracked.holsterCarryTool ? weaponMeshes?.[tracked.holsterCarryTool as ToolName] : undefined
-        me.weapon = { model, anim: tracked.anim }
+        me.weapon = { model: finished(model), anim: tracked.anim }
       } else {
         me.weapon = null
       }
@@ -1002,7 +975,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1047,9 +1020,10 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         made.light(s.sun, s.day)
       }))
 
-  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }]) => {
+  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES, GOLDEN_ROCKET_MESH }]) => {
     weaponPoseFn = weaponPose
     weaponMeshes = WEAPON_MESHES
+    goldenMesh = GOLDEN_ROCKET_MESH
     return createCombatTools(device, gpu.sceneFormat, {
       holder: weaponHolder,
       viewWeaponMesh: () => firstPersonWeapon !== null,
@@ -1076,13 +1050,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       },
       igniteCell: (cell) => {
         const now = simClock.nowMs()
-        if (far || isResetInProgress() || blockIfShielded() || now - litAt < 200) return
+        if (isResetInProgress() || blockIfShielded() || now - litAt < 200) return
         litAt = now
+        if (shared) return shared.lit(cell)
         mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
       },
       ballisticsFire: (caliber, from, dir, hit, shot) => {
-        if (far || isResetInProgress() || blockIfShielded()) return 0
-        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
+        if (isResetInProgress() || blockIfShielded()) return 0
+        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] }, hit?.dist)
         const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
         emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
         if (!hit) return 0
@@ -1090,7 +1065,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           const person = folkSeen.get(hit.npcSeed)
           if (person && applyFolkShot({
             person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
-          }, dir, 'rifle', { caliber })) return 0
+          }, dir, 'rifle', { caliber }) || far) return 0
         } else if (!hitVehicleBody(hit, dir, 'rifle', from, shot)) {
           if (hit.bodyId) triggerHitmarker()
           else {
@@ -1122,6 +1097,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         return 1
       },
       onRocketHit: (hit, dir) => {
+        // (The golden one's goes off in a shower of it.)
+        if (golden) debris?.burst([hit.pos[0] + hit.normal[0] * 6, hit.pos[1] + hit.normal[1] * 6, hit.pos[2] + hit.normal[2] * 6], 9, 60, [1, 0.72, 0.16], 0.5, 3.4, 1.1, true)
         hitVehicleBody(hit, dir, 'rocket')
         if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
           pillars?.onRocketHit(hit.pos, hit.normal, 12)

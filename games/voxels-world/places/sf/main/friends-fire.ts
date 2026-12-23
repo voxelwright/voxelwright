@@ -1,5 +1,5 @@
 // The weapons of the others in a shared city as this page sees and hears them (#2447): the flash at their barrel, the
-// round on its way along their aim, where it meets the city, and the sound from where they stand. What they did comes
+// round on its way along their aim, and the sound from where they stand. (Where it lands is combat-shared.ts's.) What they did comes
 // from presence.ts (figure-told.ts `Deed`), at the moment they are drawn doing it. Only to be seen and heard: nothing
 // is broken and nobody is hurt by it.
 import type { CombatTools, RayHit } from '../../../../../engine/page/combat-api.ts'
@@ -14,9 +14,8 @@ const REACH = 3000, ROUND = 7600, ROCKET = 650
 
 export function friendsFire(deps: {
   readonly smoke: () => { glint(at: V3, size: number): void }
-  readonly debris: () => { spark(at: V3, count: number, how: { dir: V3; speed: number; spread: number; lasts: number; size: number }): void }
   readonly combat: () => Pick<CombatTools, 'addTracer'> | null
-  readonly ears: () => { readonly combat: Pick<CombatSound, 'gunshot' | 'reload' | 'rocketLaunch' | 'bulletImpact'> } | null
+  readonly ears: () => { readonly combat: Pick<CombatSound, 'gunshot' | 'reload' | 'rocketLaunch'> } | null
   /** What a shot of theirs meets: `seed` is the shooter's own figure, which it does not. */
   readonly trace: (from: V3, way: V3, reach: number, seed: number) => RayHit | null
 }): (deed: Deed, seed: number) => void {
@@ -32,8 +31,5 @@ export function friendsFire(deps: {
     deps.combat()?.addTracer(at, to, { speed: rocket ? ROCKET : ROUND })
     if (rocket) { ears?.rocketLaunch({ at, force: 0.8 }); return }
     ears?.gunshot(sound!, { at, force: 0.8, crack: true, shell: false })
-    if (!hit) return
-    deps.debris().spark(to, 5, { dir: [-way[0], 0.4 - way[1], -way[2]], speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 })
-    ears?.bulletImpact(hit.material ?? (hit.hard ? 'steel' : 'concrete'), { at: to, dist: hit.dist, caliber: 1 })
   }
 }

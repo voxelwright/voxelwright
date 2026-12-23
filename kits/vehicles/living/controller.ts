@@ -33,6 +33,7 @@ import { createTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
 import { withCurb } from "../../../engine/page/living/motor.ts"
+import { BRONZE_WHEELS } from "../../../engine/page/living/rims.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
 import { isSculptedThing, sculptedPoseDamageFields, sculptedPoseMasks, type Broke, type ChunkSkin, type LivingOptions, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 import { createLivingSkin } from "./skin.ts"
@@ -357,7 +358,7 @@ export function living(o: LivingOptions): Living {
     if (!thing) return false
     if (pendingDents.has(thing) || thing.detachedPanels || thing.shatteredGlass) return true
     const worn = looks.get(thing)
-    if (!o.world && thing.state?.needsRepair) return true
+    if (thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(ls.dentId(thing, i))
       if (d && (d.shatteredPanes || d.impactCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
@@ -743,6 +744,8 @@ export function living(o: LivingOptions): Living {
       if (!thing) return
       const ctrl = controlsOf(rec.controls)
       if (ctrl?.damage) ls.reconcileDamage(thing, ctrl.damage)
+      // Mended whole by the world: its record tells of no damage any more.
+      else if (ctrl && thing.durableDamage) ls.repairLook(thing)
     })
     o.world.onliving = ({ thing: ref, body }) => {
       const was = things.findIndex((t) => t.ref === ref)
@@ -762,10 +765,10 @@ export function living(o: LivingOptions): Living {
       const hero = controls.hero ? resolveHeroControls(controls.hero) : undefined
       const thing: Thing = {
         id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size, low: [b[0], b[1], b[2]],
-        motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare,
+        motor: controls.rims ? { ...controls.motor, wheels: BRONZE_WHEELS } : controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare,
         kept: controls.fine,
         ...(hero ? { hero, ...(hero.wheels ? { ownWheels: hero.wheels } : {}) } : {}),
-        ...(controls.husk ? { husk: controls.husk } : {}),
+        ...(controls.husk ? { husk: controls.husk, modelId: controls.husk.id } : {}),
         ...(controls.powertrain ? { powertrain: controls.powertrain } : {}),
         ...(controls.plate === null ? { plate: null } : {}),
         ...(controls.damage ? { durableDamage: controls.damage } : {}),
@@ -797,6 +800,14 @@ export function living(o: LivingOptions): Living {
           thing.kept = undefined
           if (thing.durableDamage) ls.reconcileDamage(thing, thing.durableDamage)
         }
+      } else if (thing.husk && !kept?.length && o.look && o.fleetOf) {
+        // A car the valet brought (#2447): its mesh is this page's own, and so is what the record leaves out of it.
+        // One this page has no mesh of is drawn by its body's own cells, as it is until then.
+        thing.cells = coarseGrid(record, size)
+        void o.fleetOf(thing.husk.id).catch(() => null).then((known) => {
+          if (!thing.alive || !things.includes(thing)) return
+          if (known) { Object.assign(thing, known); ls.wearHero(thing) } else if (thing.durableDamage) ls.reconcileDamage(thing, thing.durableDamage)
+        })
       } else if (kept?.length && o.look) {
         void Promise.all(kept.map(fetchKinds)).then((all) => {
           // Keep slot 0 strictly as the exterior part: if the exterior fetch fails, never promote a secondary part to index 0 (#1151).
@@ -1172,6 +1183,25 @@ export function living(o: LivingOptions): Living {
     spawn: (asked) => new Promise((done) => {
       // A car record is packed without what the car weighs, and an older one without its traits (#2017).
       const motor = withCurb(asked.motor, asked.modelId ?? asked.husk?.id), making = motor === asked.motor ? asked : { ...asked, motor }
+      // Every seat its model has is in the record, for the world to say who sits where: a rear pair too, behind two front seats, where the model has rear doors. (Eight at most: a bus has more.)
+      const model = making.modelId ?? making.husk?.id, seated = o.world ? recordSeats({ scheme: making.controls ?? 'drive', seats: making.seats, size: making.size, motor: making.motor }, !!(model && getSculptedCarManifest(model)?.rig?.doorNodes?.rl)) : undefined
+      if (o.world && making.spots) {
+        // The valet of a shared world brings it (#2447, rules/valet.mjs): it answers where it stands, or why it does not come.
+        const { world } = o, ref = `valet-${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`, husk = making.husk ? huskControlsOf(making.husk) : null
+        const none = (refused: string) => { clearTimeout(timeout); if (hoped.delete(ref)) done({ ...making, id: 0, alive: false, refused }) }
+        const timeout = setTimeout(none, 10_000, 'Valet took too long. Try again.')
+        hoped.set(ref, (thing) => { clearTimeout(timeout); done(thing) })
+        const controls: Controls = {
+          scheme: 'drive', motor: { ...making.motor, wheels: undefined },
+          ...(seated ? { seats: seated, size: making.size } : {}),
+          ...(making.eye ? { eye: making.eye } : {}), ...(making.bare ? { bare: { ...making.bare, seats: making.bare.seats.slice(0, 8) } } : {}),
+          ...(husk ? { husk } : {}), ...(making.powertrain ? { powertrain: making.powertrain } : {}),
+          ...(making.motor.wheels === BRONZE_WHEELS ? { rims: 'bronze' } : {}),
+        }
+        void world.valet({ id: ref, name: making.name, size: making.size, cells: rows({ ...making, low: [0, 0, 0] }), controls, spots: making.spots.map((s) => [s.x, s.y, s.z, +s.heading.toFixed(4)]) })
+          .then((why) => { if (why) none(why) })
+        return
+      }
       if (o.world) {
         // In a shared world it is made as any thing is, its record and its cells together, and its controls with them: the world brings it to life.
         const ref = `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)
@@ -1208,8 +1238,6 @@ export function living(o: LivingOptions): Living {
             : undefined
           const hero = heroInput ? heroControlsOf(heroInput) ?? undefined : undefined
           const husk = making.husk ? huskControlsOf(making.husk) ?? undefined : undefined
-          // Every seat its model has is in the record, for the world to say who sits where: a rear pair too, behind two front seats, where the model has rear doors.
-          const model = making.modelId ?? making.husk?.id, seated = recordSeats({ scheme: making.controls ?? 'drive', seats: making.seats, size: making.size, motor: making.motor }, !!(model && getSculptedCarManifest(model)?.rig?.doorNodes?.rl))
           const controls: Controls = {
             scheme: making.controls ?? 'drive',
             motor: making.motor,

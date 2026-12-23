@@ -247,6 +247,8 @@ export interface PersonCarEntryAnim {
 
 export interface Person {
   ragdollPose?: RagdollRenderPose
+  /** A player's own colour, which their name is written in (rules/player-colour.mjs). */
+  colour?: string
   /** Where the feet are. */
   at: readonly [number, number, number]
   /** Which way they face: 0 is north (-z), a quarter turn is east. */
@@ -762,7 +764,7 @@ ${LOCAL_LIGHTS_STRUCT}
 struct WeaponMat {
   baseColor: vec4f,
   pbr: vec4f,      // x=metallic, y=roughness, z=hasMRTex, w=alphaCutoff (>0 for MASK)
-  emissive: vec4f, // rgb=emissiveFactor
+  emissive: vec4f, // rgb=emissiveFactor, w=1 plated in gold
 }
 @group(2) @binding(0) var<uniform> wm: WeaponMat;
 @group(2) @binding(1) var baseTex: texture_2d<f32>;
@@ -804,9 +806,16 @@ fn weaponGlbLight(in: WeaponGlbOut, ff: bool) -> vec4f {
   let alpha = clamp(texCol.a * wm.baseColor.a, 0.0, 1.0);
   if (wm.pbr.w > 0.0 && alpha < wm.pbr.w) { discard; }
   let mrSample = textureSample(mrTex, matSamp, in.uv);
-  let albedo = texCol.rgb * wm.baseColor.rgb;
-  let rough = clamp(wm.pbr.y * select(1.0, mrSample.g, wm.pbr.z > 0.5), 0.08, 0.98);
-  let metal = clamp(wm.pbr.x * select(1.0, mrSample.b, wm.pbr.z > 0.5), 0.0, 1.0);
+  var albedo = texCol.rgb * wm.baseColor.rgb;
+  var rough = clamp(wm.pbr.y * select(1.0, mrSample.g, wm.pbr.z > 0.5), 0.08, 0.98);
+  var metal = clamp(wm.pbr.x * select(1.0, mrSample.b, wm.pbr.z > 0.5), 0.0, 1.0);
+  if (wm.emissive.w > 0.5) {
+    // Plated: what was painted light or dark is the polish and the shade of the gold.
+    let paint = smoothstep(0.01, 0.30, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)));
+    albedo = mix(vec3f(0.42, 0.20, 0.035), vec3f(1.0, 0.70, 0.22), paint);
+    rough = mix(0.42, 0.20, paint);
+    metal = 1.0;
+  }
   var direct = max(dot(n, g.sun), 0.0);
   if (direct > 0.0) {
     let sunny = sunlit(at, n, 0u);
@@ -920,8 +929,8 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
       if (last.size > 4 * o.slots) for (const [who, key] of last) if (!kept.has(key)) last.delete(who)
     },
     /** The plate the person `seed` shows now: their name and words if those have come, else their last if it is still in its slot. */
-    want(seed: number, name: string, says: string): PlateSlot | null {
-      const key = `${name}\n${says}`
+    want(seed: number, name: string, says: string, colour?: string): PlateSlot | null {
+      const key = `${name}\n${says}\n${colour ?? ''}`
       let k = kept.get(key)
       if (!k && asked < o.asks) {
         const slot = slotFor()
@@ -929,7 +938,7 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
           asked++
           const mine: Kept = k = { slot, wide: 0, tall: 0, used: frame, state: 'asked' }
           kept.set(key, mine)
-          o.painter.plate({ w: o.size[0], h: o.size[1], plate: { name, says } }).then(({ bitmap, wide, tall }) => {
+          o.painter.plate({ w: o.size[0], h: o.size[1], plate: { name, says, colour } }).then(({ bitmap, wide, tall }) => {
             if (kept.get(key) !== mine) { bitmap.close(); return }
             if (frame - mine.used > 1) { bitmap.close(); kept.delete(key); free.push(mine.slot); return }
             o.upload(bitmap, mine.slot)
@@ -1889,6 +1898,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     readonly matBuf: GPUBuffer
     readonly indexCount: number
     readonly bindGroup: GPUBindGroup
+    /** The same in gold (`WeaponMesh.finish`), and its own uniforms. */
+    readonly gold: GPUBindGroup
+    readonly goldBuf: GPUBuffer
     readonly blended: boolean
   }
   type WeaponGlbCacheEntry =
@@ -1998,32 +2010,35 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           device.queue.writeBuffer(vbo, 0, prim.vertices)
           const ibo = device.createBuffer({ label: `weapon-ibo-${url}`, size: prim.indices.byteLength, usage: indexUsage })
           device.queue.writeBuffer(ibo, 0, prim.indices)
-          const matBuf = device.createBuffer({ label: `weapon-mat-${url}`, size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
           const m = prim.material
           const hasMr = m.metallicRoughnessImage >= 0 ? 1 : 0
-          device.queue.writeBuffer(matBuf, 0, new Float32Array([
-            m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
-            m.metallicFactor, m.roughnessFactor, hasMr, m.alphaMode === 'MASK' ? m.alphaCutoff : 0,
-            m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], 0,
-          ]))
+          const material = (gold: 0 | 1) => {
+            const buffer = device.createBuffer({ label: `weapon-mat-${url}`, size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+            device.queue.writeBuffer(buffer, 0, new Float32Array([
+              m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
+              m.metallicFactor, m.roughnessFactor, hasMr, m.alphaMode === 'MASK' ? m.alphaCutoff : 0,
+              m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], gold,
+            ]))
+            return buffer
+          }
+          const matBuf = material(0), goldBuf = material(1)
           const baseView = await uploadImage(m.baseColorImage, true)
           const mrView = hasMr ? await uploadImage(m.metallicRoughnessImage, false) : defaults.linView
-          const bindGroup = device.createBindGroup({
+          const bound = (buffer: GPUBuffer) => device.createBindGroup({
             layout: bglWeaponMat,
             entries: [
-              { binding: 0, resource: { buffer: matBuf } },
+              { binding: 0, resource: { buffer } },
               { binding: 1, resource: baseView },
               { binding: 2, resource: mrView },
               { binding: 3, resource: defaults.sampler },
             ],
           })
-          const gpuPrim: GpuWeaponPrim = { vbo, ibo, matBuf, indexCount: prim.indices.length, bindGroup, blended: m.alphaMode === 'BLEND' }
+          const gpuPrim: GpuWeaponPrim = { vbo, ibo, matBuf, indexCount: prim.indices.length, bindGroup: bound(matBuf), gold: bound(goldBuf), goldBuf, blended: m.alphaMode === 'BLEND' }
           if (gpuPrim.blended) blended.push(gpuPrim)
           else opaque.push(gpuPrim)
         }
         if (destroyed) {
-          for (const prim of opaque) { prim.vbo.destroy(); prim.ibo.destroy(); prim.matBuf.destroy() }
-          for (const prim of blended) { prim.vbo.destroy(); prim.ibo.destroy(); prim.matBuf.destroy() }
+          for (const prim of [...opaque, ...blended]) { prim.vbo.destroy(); prim.ibo.destroy(); prim.matBuf.destroy(); prim.goldBuf.destroy() }
           for (const t of uploadedTextures) t.destroy()
           return
         }
@@ -2544,7 +2559,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
-          const w = plates.want(p.seed, p.name ?? '', p.says ?? '')
+          const w = plates.want(p.seed, p.name ?? '', p.says ?? '', p.colour)
           if (w) {
             const o = named++ * 12
             const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
@@ -2659,7 +2674,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
                   activePipe = weaponGlbPass
                 }
                 for (const prim of glbEntry.opaque) {
-                  pass.setBindGroup(2, prim.bindGroup)
+                  pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
                   pass.setVertexBuffer(0, prim.vbo)
                   pass.setIndexBuffer(prim.ibo, 'uint32')
                   pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
@@ -2684,7 +2699,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
               if (glbEntry?.state !== 'ready' || glbEntry.blended.length === 0) continue
               for (const prim of glbEntry.blended) {
-                pass.setBindGroup(2, prim.bindGroup)
+                pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
                 pass.setVertexBuffer(0, prim.vbo)
                 pass.setIndexBuffer(prim.ibo, 'uint32')
                 pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
@@ -2754,8 +2769,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       ownedWeaponVbos.length = 0
       for (const entry of weaponGlbCache.values()) {
         if (entry.state !== 'ready') continue
-        for (const p of entry.opaque) { p.vbo.destroy(); p.ibo.destroy(); p.matBuf.destroy() }
-        for (const p of entry.blended) { p.vbo.destroy(); p.ibo.destroy(); p.matBuf.destroy() }
+        for (const p of [...entry.opaque, ...entry.blended]) { p.vbo.destroy(); p.ibo.destroy(); p.matBuf.destroy(); p.goldBuf.destroy() }
         for (const t of entry.textures) t.destroy()
       }
       weaponGlbCache.clear()

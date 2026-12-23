@@ -30,7 +30,8 @@ import type { Hands, hands as handsFn } from '../../../../../engine/page/hands.t
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../../../../../engine/page/held.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { loadExperimentalTools } from '../../../../../engine/page/hud-shell.ts'
-import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
+import { unlocked } from '../../../../../engine/page/unlocks.ts'
+import { GOLDEN_RPG, offered } from '../../../../../engine/page/weapon-roster.ts'
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Kept } from '../../../../../engine/page/kept.ts'
 import type { link as linkFn } from '../../../../../engine/page/link.ts'
@@ -82,10 +83,12 @@ const FIGHTS: Readonly<Record<string, ToolName>> = {
   AWP: 'awp',
   Lightsaber: 'saber',
   Rocket: 'rocket',
+  [GOLDEN_RPG]: 'rocket',
   Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
-const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser'])
+/** What does nothing yet in a shared world: a rope is a joint of the world's own solver, which takes none from a page. */
+const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['grapple'])
 const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
 
 export interface ToolEntry {
@@ -509,7 +512,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const noteLocalWeapon = (weapon: ToolName | null) => {
     if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
     toldLocalWeapon = true
-    over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
+    over.notice('The rope does not hold in a shared city yet.', 4500)
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => {
@@ -544,6 +547,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
     { name: 'Torch', use: () => ignite(4) },
+    { name: GOLDEN_RPG, use: fire },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
@@ -591,7 +595,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const c = getCombat()
     return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
   })
-  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_TOOLS.has(t.name)) return; pickTool(i) }) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (offered(t.name, experimentalTools, unlocked)) pickTool(i) }) })
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.actionKey = (code) => {
     if (actions.matches('ignite', code)) { void ignite(); return true }
@@ -901,6 +905,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       /** What the ground's top is made of at a column, by the land's rule (cells). */
       top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)),
       /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */
+      /** What the hands fired in a shared world, as told to it (fired.ts). */
+      fired: far?.shots.stats ?? null,
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
       folk, folkClock,
       /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.mjs). */
@@ -1086,7 +1092,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   Object.assign(engineObj, {
     captureBuffers: () => { const p = getPillars(); return p ? p.captureBuffers() : Promise.resolve(null) },
   })
-  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival })
+  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival, refused: far?.refused })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
   if (joined) void import('../../../../../engine/page/lobbies.ts').then((l) => l.inside({ master: MASTER!, hud: over, input: controls, door: joined }))
   Object.assign(engineObj, { kept: ghost })
