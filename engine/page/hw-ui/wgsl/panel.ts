@@ -94,8 +94,86 @@ fn shadeRackPlate(p: Prim, amb: vec3f) -> Shaded {
   return o;
 }
 
+/** The most of the display's white a pod's glass passes: white and Vermilion figures read off it over a sunlit wall. */
+const POD_CAP = 0.06;
+/** The same for the tachometer, whose small red figures need it darker. */
+const DIAL_CAP = 0.05;
+
+/**
+ * Smoked glass, inside px in from its edge, whose outward normal is g: the weapon wheel's pane (wheel.ts) for the pods
+ * round it. The street behind is bent at the ground edge, frosted, tinted and held under cap; its lamps bloom.
+ */
+fn smokedPane(p: Prim, inside: f32, g: vec2f, cap: f32, amb: vec3f) -> vec3f {
+  let white = 1.0 / max(F.exposure, 1e-3);
+  let key = keyLevel(amb);
+  let deep = max(inside, 0.0) / p.scale;
+  let ground = 1.0 - clamp(deep / 4.5, 0.0, 1.0);
+  let steep = ground * ground;
+  let n = normalize(vec3f(g * steep * 1.25, 1.0));
+  let off = bent(n, T.optics.x, 22.0) * p.scale;
+  let at = p.px + off;
+  let soft = log2(max(p.scale, 0.5) * 2.4);
+  var street = frostAt(at, soft);
+  if (steep > 0.02) {
+    let part = off * 0.07;
+    let crisp = vec3f(pyrAt(at + part, soft - 1.6).r, pyrAt(at, soft - 1.6).g, pyrAt(at - part, soft - 1.6).b);
+    street = mix(street, crisp, smoothstep(0.02, 0.35, steep) * 0.85);
+  }
+  street += bloomAt(at, white);
+  var tint = vec3f(0.112, 0.115, 0.122);
+  var body = vec3f(0.0085, 0.0090, 0.0103) * key;
+  if (T.plate.a > 0.5) {
+    tint = exp(-T.sigma.rgb * 0.82) * 0.56;
+    body = T.plate.rgb * (0.070 * key);
+  }
+  var col = under((street * tint + body) * F.exposure, cap) * white;
+  // The rim stands over the glass, and the ground edge takes the light.
+  let toKey = dot(g, keyXy());
+  col *= 1.0 - 0.62 * max(toKey, 0.0) * exp(-deep / 2.2);
+  let hair = exp(-pow((deep - 0.8) * 2.2, 2.0));
+  col += vec3f((max(toKey, 0.0) * 0.20 + max(-toKey, 0.0) * 0.34 + 0.05) * hair * key * 0.30)
+    + min(envSpec(p.px, n, 0.12, 16.0 * p.scale, amb), vec3f(white)) * (schlick(vec3f(0.05), n.z) * 1.6 * steep); // (No lamp's glint over what is written.)
+  // A window's reflection along the side the light comes from.
+  let uv = p.q / max(p.b, vec2f(1.0));
+  return col + vec3f(key * 0.0065 * smoothstep(-0.2, 1.1, dot(uv, keyXy())));
+}
+
+/** A pod of the HUD in play: the smoked pane, held in a thin rim of the finish with one lit chamfer. */
+fn shadePod(p: Prim, amb: vec3f) -> Shaded {
+  var o: Shaded;
+  let sd = sdShape(p.q, p.b, p.r, p.ch);
+  o.glow = vec3f(0.0);
+  o.shade = dropShadow(sdShape(p.q + keyXy() * (1.4 * p.scale), p.b, p.r, p.ch), p.depth * 0.8, 0.42);
+  if (sd >= 0.5) { return o; }
+  let g = sdGrad(p.q, p.b, p.r, p.ch);
+  let rim = 1.9 * p.scale;
+  let key = keyLevel(amb);
+  let pane = -sd - rim;
+  var col = vec3f(0.0);
+  if (pane > -0.5) { col = smokedPane(p, pane, g, POD_CAP, amb); }
+  if (pane < 0.5) {
+    let deep = -sd / p.scale;
+    // The outer half falls away to the street, the inner one to the glass.
+    let n = normalize(vec3f(g * mix(1.05, -0.55, smoothstep(0.75, 1.25, deep)), 1.0));
+    var frame = litDielectric(T.plate.rgb, n, 0.38, 1.0, p.px, 14.0 * p.scale, amb);
+    if (T.plate.a > 0.5) {
+      let at = p.px + bent(n, T.optics.x, 14.0) * p.scale;
+      let through = frostAt(at, 1.0) * exp(-T.sigma.rgb * 1.1);
+      frame = under(through * F.exposure, 0.55) * (0.62 / max(F.exposure, 1e-3)) + frame * 0.5;
+    }
+    // A polished chamfer shows its line all the way round, brighter toward the light.
+    let line = 1.0 - smoothstep(0.25, 1.05, abs(deep - 0.55));
+    frame += vec3f(key * line * (0.045 + 0.17 * pow(max(dot(n, keyN()), 0.0), 10.0)));
+    col = mix(col, frame, clamp(0.5 - pane, 0.0, 1.0));
+  }
+  o.col = col;
+  o.cov = coverage(sd);
+  return o;
+}
+
 fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
   if ((p.flags & RACK) != 0u) { return shadeRackPlate(p, amb); }
+  if (!BAKE && (p.flags & (GLASS | RINGED)) == GLASS) { return shadePod(p, amb); }
   var o: Shaded;
   // A spun ring with a curved section. The dial face and its moving
   // needle stay in the DOM, visible through the centre.
@@ -113,7 +191,12 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     let metal = litMetal(alloy, normal, T.metal.a, 1.0, p.px, outer * 0.5, amb, gloss)
       * sweep * (1.0 - 0.86 * smoothstep(0.68, 1.0, abs(u)));
     let sdRing = abs(d) - halfBand;
-    return Shaded(metal, coverage(sdRing), vec3f(0.0), dropShadow(sdRing, halfBand, 0.45));
+    if ((p.flags & GLASS) == 0u) { return Shaded(metal, coverage(sdRing), vec3f(0.0), dropShadow(sdRing, halfBand, 0.45)); }
+    // Glazed: the dial's face is a pane of the same smoked glass.
+    let pane = outer - 2.0 * halfBand - r;
+    var face = vec3f(0.0);
+    if (pane > -1.0) { face = smokedPane(p, pane, p.q / max(r, 0.001), DIAL_CAP, amb); }
+    return Shaded(mix(face, metal, coverage(sdRing)), coverage(r - outer), vec3f(0.0), dropShadow(length(p.q + keyXy() * (2.0 * p.scale)) - outer, 3.0 * p.scale, 0.45));
   }
   let wings = (p.flags & 4096u) != 0u;
   var sd = sdShape(p.q, p.b, p.r, p.ch);

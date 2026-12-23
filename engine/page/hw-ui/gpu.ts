@@ -710,7 +710,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   // Keep materials with moving or complex probes on the direct path.
   function canRetain(worn: HwTheme = theme) {
     return worn.build.lightingMode !== 'spectrum' && list.every(p => {
-      if ((p.flags ?? 0) & (HW_FLAG.spectrum | HW_FLAG.ring)) return false
+      if ((p.flags ?? 0) & (HW_FLAG.spectrum | HW_FLAG.ring | HW_FLAG.glass)) return false
       switch (p.kind) {
         case 'panel': case 'cavity': case 'keycap': case 'grooveLed':
         case 'pinholeLed': case 'aperture': case 'fader': return true

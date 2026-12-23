@@ -5,7 +5,7 @@ description: "Controls over 3D play (tools, prompts, auto-hide, touch sticks, ke
 
 # Game HUD
 
-Version 8, 2026-12-22 (#2407: one weapon to a bay; version 7, 2026-11-27, #140: touch driving schemes; version 6, 2026-11-26, #75: the Make bar dismissible, no Back or Seat key over play, Settings in sections, the first view slim; version 5 the slim Voxelmorphism v1 in-play HUD; version 3 2026-11-24 the pie wheel; version 2 2026-11-22 for #450, version 1 read 2026-11-21). Scope: the controls over a third-person realm in a
+Version 9, 2026-12-22 (#2437: one glass family in play; version 8, 2026-12-22, #2407: one weapon to a bay; version 7, 2026-11-27, #140: touch driving schemes; version 6, 2026-11-26, #75: the Make bar dismissible, no Back or Seat key over play, Settings in sections, the first view slim; version 5 the slim Voxelmorphism v1 in-play HUD; version 3 2026-11-24 the pie wheel; version 2 2026-11-22 for #450, version 1 read 2026-11-21). Scope: the controls over a third-person realm in a
 browser, on a desk (keyboard and mouse, pointer lock) and on a phone (touch, upright and on its side). It does not
 cover menus (the Sky panel open is one: what it covers is measured and said, not failed), the first view or the
 kit's own look (`engine/kit/SPEC.md`, `DESIGN.md`).
@@ -145,6 +145,15 @@ CSS. A wheel too heavy for Med is made simpler there, never sent back to CSS. So
 (`hw-ui/wgsl/wheel.ts`) and by the page (`radial.ts`): a wall that moves goes in `hw-ui/wheel-shape.ts`, which both read, and a
 change to the look needs both looked at. An emulated phone detects as Min: add `?quality=med` to see the glass on one.
 `test/wheel-glass.mjs` holds the glass.
+
+**One glass family (December 22, #2437, after the owner's "same polish pass" as the wheel):** every piece up in play is the kit's
+`.vx-machined` housing with `data-vx-glass`; `DESIGN.md` has the rule. Practical traps:
+- A pod's own radius, `clip-path` or border breaks it: the pass reads the chamfer from the kit's `--_c`, and drew square corners without it.
+- Name the piece's own class before `vx-machined sm` (`ph-health vx-machined sm`): the checks and the field recorder name a piece by its first class.
+- Touch keys in a strip take their 44 px from `--strip-key-h`. A `min-height` on the class beats one on `button`.
+- Upright, mission strips, the stunt score and the dial's tags share one column. `test/mobile-hud-craft.mjs` puts them all up
+  together, wanted: a new popup joins it.
+- Over the canvas, judge contrast from the frame, not from CSS: `test/hud-glass.mjs` reads the pixels under each word.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a

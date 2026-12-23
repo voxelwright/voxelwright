@@ -188,6 +188,13 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
     `kmh`) and hides with `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes
     while Settings is open.
 
+- **One glass family in play (#2437).** The minimap, health, stars, weapon strip, tachometer and mission strips
+  are the same piece of hardware: the kit's `.vx-machined` housing with `data-vx-glass`, a dark pane that bends
+  and tints the live street inside a thin rim of the chosen finish. No piece paints a housing of its own, adds
+  screws, or puts a black box inside the glass; LEDs sit in it, each in its own dark socket. The pane is dark in
+  every finish, so its ink is always light, and all it says stands 4.5:1 off it over a white street
+  (`engine/test/hud-glass.mjs`). A status ring goes round a whole housing, never part of one. Mission strips use
+  the kit's keys, with Vermilion on the one key that accepts.
 - **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
   edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
   phone's `env(safe-area-inset-*)` (`--vx-hud-edge-top`, `-right`, `-bottom` and `-left`).
