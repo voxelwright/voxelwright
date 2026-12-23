@@ -10,14 +10,15 @@
 // It fails unless: the master lists the server, locked, with its phrase; its /host, /bans and the rest are closed to a
 // stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in,
 // one from the link and one from that list; each page gets past its loading screen and sees the other; who comes back is
-// not asked again; and the password is in no address and no request. --shots <dir> keeps pictures.
+// not asked again; and the password is in no address and no request. --shots <dir> keeps pictures. With --ride they also
+// play a little: one has a car brought, both get in, they drive, and the other takes the wheel (a minute more).
 import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { createServer as createSecure } from 'node:https'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
-import { arg, chrome, shotBuffer } from '../../../engine/test/kit.mjs'
+import { arg, chrome, has, shotBuffer } from '../../../engine/test/kit.mjs'
 import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { MIME_TYPES } from '../../../engine/http-util.mjs'
 
@@ -138,6 +139,46 @@ async function arrives(p) {
   const inside = await p.page.waitForFunction(() => { const l = document.querySelector('#loading'); return !l?.checkVisibility() && globalThis.engine?.seen?.near > 0 }, null, { timeout: 240_000, polling: 250 }).then(() => true, () => false)
   check(inside, `${p.name} is in the city, the loading screen gone, ${Math.round((Date.now() - from) / 1000)} s after the password`)
 }
+/** What two friends do first: a car, both in it, a street of driving, and the wheel handed over. Keys only. */
+async function ride() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  // (Asked again and again from here: the site's policy lets no page wait by itself on words handed to it.)
+  const until = async (p, ask, what, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
+  const both = async (what) => { for (const p of [ada, bram]) await p.shot(what) }
+  const carAt = (p, id) => p.page.evaluate((id) => { const e = globalThis.engine, c = e.alive.things.find((t) => t.ref === id); return c && [...e.alive.where(c).at] }, id)
+  const walks = async (p, id) => {
+    await p.page.keyboard.down('KeyW')
+    for (const end = Date.now() + 25_000; Date.now() < end; await wait(60)) if (await p.page.evaluate((at) => { const e = globalThis.engine, f = e.me.feet?.at; if (!f || !at) return true; Object.assign(e.pose, { yaw: Math.atan2(at[0] - f[0], f[2] - at[2]), pitch: -0.12 }); return Math.hypot(at[0] - f[0], at[2] - f[2]) < 26 }, await carAt(p, id))) break
+    await p.page.keyboard.up('KeyW'); await wait(300); await p.page.keyboard.press('KeyF')
+  }
+  try {
+    await ada.page.keyboard.press('KeyG')
+    await until(ada, () => !!globalThis.engine.myCar(), 'Ada has a car brought')
+    const id = await ada.page.evaluate(() => globalThis.engine.myCar().id)
+    await until(bram, (id) => globalThis.engine.alive.things.some((t) => t.ref === id), 'Bram has it too', id)
+    await wait(1500)
+    await walks(ada, id); await until(ada, () => globalThis.engine.alive.seat === 'driver', 'Ada is at the wheel')
+    await walks(bram, id); await until(bram, () => !!globalThis.engine.alive.riding && globalThis.engine.alive.seat !== 'driver', 'Bram sits in the same car')
+    const from = await carAt(ada, id)
+    await ada.page.keyboard.down('KeyW'); await wait(2600); await both('4-ride'); await wait(700); await ada.page.keyboard.up('KeyW')
+    // (On the brake until it stands: F in a car that still rolls is a jump out of it, and they slide.)
+    const far = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]) / 10
+    await ada.page.keyboard.down('Space')
+    for (let last = await carAt(ada, id), end = Date.now() + 15_000; Date.now() < end;) { await wait(400); const now = await carAt(ada, id), step = far(last, now); last = now; if (step < 0.1) break }
+    await ada.page.keyboard.up('Space')
+    const [a, b] = await Promise.all([ada, bram].map((p) => carAt(p, id)))
+    check(far(from, a) > 20 && far(a, b) < 5, `they drove ${far(from, a).toFixed(0)} m, their car in one place on both pages (${far(a, b).toFixed(1)} m apart)`)
+    await ada.page.keyboard.press('KeyF'); await until(ada, () => !!globalThis.engine.me.feet, 'Ada gets out')
+    const out = await ada.page.evaluate(() => [...globalThis.engine.me.feet.at])
+    // (Again if need be: the seat is free only once the other's leaving has come round.)
+    for (let n = 0; n < 12 && await bram.page.evaluate(() => globalThis.engine.alive.seat !== 'driver'); n++) { await bram.page.keyboard.press('KeyR'); await wait(1000) }
+    await until(bram, () => globalThis.engine.alive.seat === 'driver', 'Bram takes the wheel')
+    await wait(4000)
+    const now = await ada.page.evaluate(() => globalThis.engine.me.feet && [...globalThis.engine.me.feet.at])
+    check(!!now && far(out, now) < 10, `Ada stands where they got out (${now ? far(out, now).toFixed(0) : '?'} m from it)`)
+    await both('5-after')
+  } catch (e) { await both('ride-failed'); if (!failures.length) check(false, String(e.message).slice(0, 300)) }
+}
 // One after the other: two new browsers building their shaders at once on one GPU measure that GPU, not the server.
 const ada = await friend('Ada', { wrong: true }); await arrives(ada)
 const bram = await friend('Bram', { list: true }); await arrives(bram)
@@ -153,5 +194,6 @@ const again = await Promise.race([isIn(bram.page).then(() => 'in'), bram.page.wa
 check(again === 'in', 'Bram opens the link again and is let straight in')
 await arrives(bram)
 check(!requests.some((r) => r.includes(password) || r.includes(encodeURIComponent(password))), 'the password is in no address and no request: it went to the server alone')
+if (has('ride')) await ride()
 console.log(failures.length ? `\nplay-server: ${failures.length} failed` : '\nplay-server: ok')
 finish(failures.length ? 1 : 0)

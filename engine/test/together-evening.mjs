@@ -214,7 +214,9 @@ async function maps() {
   await shot('map')
   await bram.press('Escape')
   await ada.page.locator('#world-map .wm-friend-act.go').click({ timeout: 5000 })
-  const landed = await until(() => ada.eval((e) => !e.map.open && !document.documentElement.classList.contains('entry-going') && !!e.me.feet && !e.me.aloft), 40_000)
+  // (The map closes a moment before the dive begins, and Ada still stands where they were: that is not a landing.)
+  const left = await until(() => ada.eval((e) => document.documentElement.classList.contains('entry-going') || !e.me.feet), 5000)
+  const landed = left && await until(() => ada.eval((e) => !e.map.open && !document.documentElement.classList.contains('entry-going') && !!e.me.feet && !e.me.aloft), 40_000)
   await wait(1200)
   check(landed && await apart() < 15, 'Go to them lands beside Bram, ' + (await apart()).toFixed(1) + ' m')
   await bram.eval((e) => e.map.toggle(false))
@@ -596,7 +598,12 @@ async function crash(roll) {
   console.log('after', cars.map((c) => [c?.at, c?.up, c?.riders, c?.damage?.rev]))
   check(roll ? up < -0.65 : left < 30 && before > 54 && before < 68 && Math.abs(cars[0]?.kmh) < 15, roll ? 'rolled over' : 'hit the wall near 60 km/h')
   check(await seat(ada, id) === 'driver' && await seat(bram, id) === 'front', 'both still aboard')
-  if (roll && check(cars.every((c) => c && c.up < -0.65), 'on its roof on both pages')) {
+  // (Some go all the way round and stand again, or lean on what they met: then there is nothing to turn over, but both
+  // pages are to have the car lying the same way in the same place.)
+  const over = cars.every((c) => c && c.up < -0.65)
+  const same = cars.every(Boolean) && Math.abs(cars[0].up - cars[1].up) < 0.05 && Math.hypot(...cars[0].at.map((v, i) => v - cars[1].at[i])) < 5
+  if (roll) check(same, `it lies the same way in the same place on both pages, ${over ? 'on its roof' : `not on its roof (up ${cars[0]?.up.toFixed(2)}): turning it over was not tried`}`)
+  if (roll && over) {
     await ada.hold('KeyF', 1800)
     await wait(1800)
     await snap('flip')

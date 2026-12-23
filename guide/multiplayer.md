@@ -350,7 +350,7 @@ Anyone may sit in the passenger seat of a car that someone else drives (#2447). 
 | Enter (`F`), at a car with a driver | Takes the free seat of the nearest door. The prompt says whose car it is: "Get in beside Ada". |
 | Enter, at an empty car | A tap takes the wheel. Held for 0.3 s, it takes the seat of the nearest door. |
 | Enter, in a passenger seat | Gets out on that side. Above 3 m/s it asks once more first. |
-| Action (`R`), in a passenger seat | Takes the wheel, if it is free. |
+| Action (`R`), in a passenger seat | Takes the wheel, if it is free. Pressed while the driver is still climbing out, it takes it as soon as it is (within three seconds). |
 | Camera and look | As for the driver, for this player alone |
 
 A page asks for one seat at a time. Until the world has answered, or for 4 s, no other way into a car begins. If the player is busy with something else when the answer comes, or it comes too late, the page gives the seat back.

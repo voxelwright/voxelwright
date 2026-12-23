@@ -14,6 +14,8 @@ export interface NamedSeat { seat: Seat; n: number; at: [number, number, number]
 const HOLD = 0.32
 /** Faster than this nobody steps out without being asked twice (cells a second), and how long the first asking counts (seconds). */
 const STEP_OUT = 30, TWICE = 3
+/** The wheel asked for while its driver is still climbing out is theirs once it is free, if that is this soon (seconds). */
+const MEANT = 3
 /** The world has this long to answer who may sit where (ms). */
 const ANSWER = 4000
 /** The words for a seat asked for and not had. */
@@ -29,7 +31,7 @@ const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {
 export function createLivingSeats(ls: LivingShared) {
   // (One request at a time: until the world has answered it, nothing else is got into, or the answer would sit them down
   // in the middle of that.)
-  let asking = false, asked = 0, latest: Thing | null = null, pressed: { thing: Thing; held: number } | null = null, wheel = false, jump = -Infinity, clock = 0
+  let asking = false, asked = 0, latest: Thing | null = null, pressed: { thing: Thing; held: number } | null = null, wheel = false, jump = -Infinity, meant = -Infinity, clock = 0
 
   const seats = (thing: Thing): NamedSeat[] => {
     // (A shared world names the seats its record has. One with none has a driver and nobody else.)
@@ -132,12 +134,13 @@ export function createLivingSeats(ls: LivingShared) {
     wheel = free
     ls.showButtons(ls.schemeNow)
     ls.refreshCard?.()
-    if (free && !ls.coarse.matches) ls.o.hud.notice(`The wheel is free. Press ${actions.glyph('vehicleAction')} to drive.`, 5000)
+    if (free && clock - meant < MEANT) { meant = -Infinity; void board(thing, 'driver') }
+    else if (free && !ls.coarse.matches) ls.o.hud.notice(`The wheel is free. Press ${actions.glyph('vehicleAction')} to drive.`, 5000)
   }
   /** The one radio of a shared car (engine/page/sound/car-radio.ts). */
   const listen = (thing: Thing, dt: number) => { if (shared(thing)) ls.o.audio?.sharedRadio?.({ id: thing.ref!, driving: ls.seatName === 'driver', others: () => company(thing) }, dt) }
   /** They sat down in a seat. */
-  const sat = (thing: Thing) => { pressed = null; wheel = wheelFree(thing); jump = -Infinity }
+  const sat = (thing: Thing) => { pressed = null; wheel = wheelFree(thing); jump = meant = -Infinity }
   /** A passenger asks to get out. A car at speed is asked about once more. True when they are out, or on their way. */
   const leave = (thing: Thing): boolean => {
     if (Math.abs(thing.state?.speed ?? 0) > STEP_OUT && clock - jump > TWICE) {
@@ -150,7 +153,10 @@ export function createLivingSeats(ls: LivingShared) {
   }
   /** What a passenger's key does. Undefined: the same as the driver's. */
   const key = (code: string, repeat: boolean): true | undefined => {
-    if (actions.matches('vehicleAction', code)) { if (!repeat && ls.riding && wheelFree(ls.riding)) void board(ls.riding, 'driver'); return true }
+    if (actions.matches('vehicleAction', code)) {
+      if (!repeat && ls.riding) { if (wheelFree(ls.riding)) void board(ls.riding, 'driver'); else meant = clock }
+      return true
+    }
     return actions.matches('headlights', code) || actions.matches('horn', code) || actions.matches('jump', code) || actions.matches('sprint', code) ? true : undefined
   }
   /** How far a seat is from the driver's, in the thing's own cells. */
