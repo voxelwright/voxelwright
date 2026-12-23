@@ -1,6 +1,6 @@
 // Going over, up and across things on foot (#2498), on the built core: what move the body picks for what stands ahead, where
 // it takes it, and that it neither goes through anything nor is left hanging in the air. The moves here are drawn with a
-// ruler (`RULED`), so that this holds whatever the recordings are; kits/test/climb-clips.mjs holds the recordings themselves.
+// ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
 import { RULED, course } from '../../kits/test/motion/course.mjs'
 
@@ -20,6 +20,8 @@ const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'
 for (const own of [false, true]) {
   console.log(own ? 'in a shared world, by the page' : 'alone, by the core')
   const go = (o) => run({ own, ...o })
+  // (Before the core has answered there is no body to go anywhere: a page threw on every such frame.)
+  assert.ok(Math.abs(go({ late: 5, seconds: 0.5, keys: () => [] }).end.at[1]) < 1, 'asked for and not yet there, a body is left alone')
   const space = (from, to) => (s) => [...FAST, ...(s.at[2] > from && s.at[2] < to ? ['Space'] : [])]
   {
     const r = go({ blocks: [[-60, 0, 120, 60, 10, 123]], keys: space(100, 115) })

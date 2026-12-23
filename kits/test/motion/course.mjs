@@ -39,9 +39,11 @@ export const RULED = {
  * `blocks`: boxes `[x0, y0, z0, x1, y1, z1]` over the floor (y 0 its top, z how far ahead of the start, both ends of each
  * from low to high), `floor`: how far ahead the floor itself goes, `own`: whether the body is this page's (a shared world).
  * `world`: a core that holds a place of its own, instead of the blocks, and the body's start in it: `{ core, at: [x, z], yaw }`.
+ * `late`: frames drawn after the core has said which body is its own and before it has said where that is, as in a page
+ * whose world is in a worker, with the keys held.
  * Returns `step(keys, stick)`: one frame with those keys held.
  */
-export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null } = {}) {
+export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null, late = 0 } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
   const FLOOR = world ? core.ground_at(sx, sz) : PAD
   if (!world) {
@@ -80,7 +82,14 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     }
     asks = []
   }
-  me.heard({ figure: id, spawned: id, bodies: 1 }, advance(dt))
+  const first = advance(dt)
+  me.heard({ figure: id, spawned: id, bodies: 1 }, late ? { ...first, moves: [] } : first)
+  if (late) {
+    keys.add('KeyW'); keys.add('Space')
+    for (let i = 0; i < late; i++) { me.frame(dt); ticks = []; asks = [] }
+    keys.clear()
+    me.heard({ bodies: 1 }, first)
+  }
   const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true))
   let t = 0, p = null
   const step = (held = [], push = [0, 0]) => {

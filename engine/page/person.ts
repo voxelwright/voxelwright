@@ -952,7 +952,7 @@ export function person(o: {
       const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
       return {
         crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && !jet.on && sinking > 60 && can.fly === 0, canopy: body && canopy,
-        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && posed !== null, phone: body && phoneReading,
+        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && posed !== null, ...(body && posed ? { climbing: posed } : {}), phone: body && phoneReading,
       }
     },
     set canopy(to) { if (to) open(); else canopy = false },
@@ -1262,7 +1262,7 @@ export function person(o: {
       const isPressed = ownTime - pressed < (climbs?.waits ? 0.7 : JUMP_KEPT)
       const wasHeld = posed !== null
       let climbing: ReturnType<NonNullable<typeof climbs>['step']> = null
-      if (ask && climbs && !jet.on && !flying() && !canopy && !tilted() && !isDown && can.fly === 0 && !carEntryPose && !tumble && !carry) {
+      if (ask && at && climbs && !jet.on && !flying() && !canopy && !tilted() && !isDown && can.fly === 0 && !carEntryPose && !tumble && !carry) {
         const wish: Asks['wish'] = long > 0.01 ? [Math.cos(course), Math.sin(course)] : null
         const looked: Asks['wish'] = long > 0.01 && Number.isNaN(course) ? [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))] : wish
         climbing = climbs.step(dt * scale, asksOf(looked, isPressed || actions.held(o.input, 'jump'), pressed > -Infinity))

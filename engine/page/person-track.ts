@@ -32,7 +32,7 @@ export const AHEAD = 150
  * run 150 ms is 70 cm, and someone who had stopped came back all that way.) Faster than ON_FOOT, cells a second, it is as
  * much more, and never over FURTHEST. Up and down they do not go on at all: whoever falls is stopped by a floor.
  */
-const REACH = 1.5, ON_FOOT = 60, FURTHEST = 10
+const REACH = 1.5, ON_FOOT = 70, FURTHEST = 10
 /** Nobody is carried on faster than this, cells a second: 430 km/h. */
 const TOP = 1200
 /** With nothing newer they stand where they are after that, but as they were going, mid-step, for this long, ms: a hold-up is not a halt. */

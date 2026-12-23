@@ -17,6 +17,9 @@ export type TakeName =
   | 'ledgeHang' | 'ledgeClimb' | 'ledgeHop' | 'shimmyL' | 'shimmyR' | 'wallUp'
   | 'dropRoll' | 'landHeavy' | 'leap' | 'slide' | 'hoodSlide'
 
+/** How a take is told to the others in a world (act.ts): by its place here. New ones go at the end. */
+export const TOLD_TAKES: readonly TakeName[] = ['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'mantleHigh', 'wallClimb', 'ledgeHang', 'ledgeClimb', 'ledgeHop', 'shimmyL', 'shimmyR', 'wallUp', 'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide']
+
 /** One hand's hold in a recording: which, from when to when, and where over the edge (`f`, `r`). */
 export interface Grip { readonly right: boolean; readonly from: number; readonly to: number; readonly f: number; readonly r: number }
 /** A recording as the page needs it: the way the body goes in it, and when it touches what. */
