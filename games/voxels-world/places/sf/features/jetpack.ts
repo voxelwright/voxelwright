@@ -4,7 +4,7 @@
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import { JET, type V3 } from '../../../../../engine/page/jetpack.ts'
-import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
+import type { GpuParticles } from '../../../../../engine/page/gpu-particles.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
 import { createPack, type JetpackPack } from '../../../../../engine/page/jetpack-pack.ts'
@@ -16,18 +16,27 @@ const CRUISE_ENERGY = 0.3, BOOST_ENERGY = 0.9
 /** A flame's length (cells) idling, at cruise and boosting, and how wide it is at the nozzle's mouth. */
 const FLAME = { idle: 4.5, cruise: 9, boost: 19 }, FLAME_WIDE = 0.72
 
-/** Lower than this over the Bay, and faster, it throws up spray (cells, cells a second); over the ground, dust. */
-const SPRAY_UNDER = 55, SPRAY_FROM = 180, DUST_UNDER = 45
-/** Seconds between two throws of spray, of dust, and between two rings on the water. */
-const SPRAYS = 0.035, DUSTS = 0.12, RINGS = 0.28
-/** Linear colour of foam and spray, and of dust. */
-const FOAM = [0.72, 0.82, 0.88] as const, DUST = [0.42, 0.39, 0.35] as const
+/** Lower than this over the Bay it throws up spray (cells): two sheets off the way it goes faster than this (cells a second), a ring of mist round it slower. Over the ground, dust. */
+const SPRAY_UNDER = 70, SPRAY_FROM = 180, DUST_UNDER = 45
+/**
+ * The sheets: one throw to each side every so many cells flown, so they are as thick at any speed and frame rate, of so
+ * many drops, thrown from up to `AHEAD` cells before the wearer. The eye is 7 m behind and goes as fast, so what is
+ * thrown from under them is past it within a tenth of a second, and thrown from behind them it was never in the picture.
+ */
+const SHEET_EVERY = 9, SHEET_DROPS = 3, SHEET_MOST = 6, AHEAD = 26
+/** Drops of the ring a second; seconds between two throws of dust, and between two rings on the water. */
+const MIST = 90, DUSTS = 0.12, RINGS = 0.28
+/** Linear colour of spray by day (night has a share of it), and of dust. */
+const SPRAY = [0.74, 0.82, 0.88] as const, DUST = [0.42, 0.39, 0.35] as const
 
 export interface JetpackInit {
   readonly me: Pick<Me, 'on' | 'jet' | 'chest' | 'feet' | 'lift' | 'carEntryPose' | 'emoting' | 'onJet'>
   readonly ears: () => { jet(flight: { throttle: number; boost: number; speed: number } | null): void; readonly environment: { jet(event: 'lit' | 'boost' | 'out'): void } } | null | undefined
   readonly smoke: Pick<Puffs, 'steam' | 'dust'>
-  readonly debris: Pick<Crumbs, 'burst'>
+  /** Drops and mist, drawn drawn-out along the way they fly (the wheels' spray in the rain is the same); absent on phones and low tiers. */
+  readonly spray: () => Pick<GpuParticles, 'emitRaw'> | null | undefined
+  /** How much of a day it is, 0 to 1. */
+  readonly day: () => number
   /** Rings on the Bay; absent on phones and low tiers. */
   readonly wakes: () => { addBlastRing(x: number, y: number, z: number, radius: number): void } | null | undefined
   /** How high the ground is there (cells), or null over the Bay, whose surface is at 0. */
@@ -71,31 +80,48 @@ export interface JetpackFeature extends Feature<'jetpack', JetpackInit> {
 let init: JetpackInit | null = null
 let fov = 0, roll = 0, energy = 0
 let pack: JetpackPack | null = null
-let worn = false, owed = 0, spray = 0, ring = 0, boosted = false
+let worn = false, owed = 0, thrown = 0, dusty = 0, ring = 0, boosted = false
 /** The trails' strength at cruise, what the boost and a hard turn add, and their width over a car's: it is all there is to see of the speed over open water. */
 const VAPOUR = { cruise: 0.55, boost: 0.35, turn: 0.35, wide: 1.7, boostWide: 1 }
 const plume = { mouths: [[0, 0, 0], [0, 0, 0]] as readonly [V3, V3], along: [0, -1, 0] as V3, ahead: [0, 0, -1] as V3, tips: [] as V3[], length: 0, wide: FLAME_WIDE, strength: 0, boosting: false, kmh: 0, bank: 0, vapour: { strength: 0, wide: 1 } }
 
+/** One drop (or a wisp of mist), thrown from `x`, `z` on the water. */
+function drop(to: Pick<GpuParticles, 'emitRaw'>, x: number, z: number, vx: number, vy: number, vz: number, size: number, alpha: number, long: number) {
+  const light = 0.16 + 0.84 * init!.day(), k = Math.random()
+  to.emitRaw(x, 0.8 + k * 1.2, z, vx, vy, vz, 0.34 + 0.3 * k, SPRAY[0] * light, SPRAY[1] * light, SPRAY[2] * light, size * (0.75 + 0.5 * k), -long, 2, 2.2, 0, alpha, 0.1, Math.floor(k * 255))
+}
+
 /** What the jets throw up from what they blow at. */
 function throwUp(dt: number) {
-  const { me, smoke, debris, wakes, ground } = init!, f = me.feet, { jet } = me
-  spray -= dt; ring -= dt
-  if (!jet.on || !f) return
+  const { me, smoke, spray, wakes, ground } = init!, f = me.feet, { jet } = me
+  dusty -= dt; ring -= dt
+  if (!jet.on || !f) { thrown = 0; return }
   const [x, y, z] = f.at, low = ground(x, z), v = jet.velocity, speed = Math.hypot(v[0], v[2])
   if (low === null) {
-    if (y > SPRAY_UNDER) return
-    const near = 1 - Math.max(0, y) / SPRAY_UNDER, fast = Math.min(1, speed / 570)
-    if (spray <= 0) {
-      spray = SPRAYS
-      // Behind who flies: a sheet each side of the way, thrown the way they go.
-      const back = 0.05 + 0.05 * Math.random(), side = Math.random() < 0.5 ? -1 : 1, d = speed || 1, out = (2 + 7 * near) * side
-      const at = [x - v[0] * back - v[2] / d * out, 1.5, z - v[2] * back + v[0] / d * out] as const
-      if (speed > SPRAY_FROM) debris.burst(at, 3 + 4 * near, Math.round(3 + 9 * near * fast), FOAM, 0.32, 0.9, 0.5 + 0.7 * fast)
-      if (Math.random() < 0.35 * near) smoke.steam(at, 1)
+    if (y > SPRAY_UNDER) { thrown = 0; return }
+    const near = 1 - Math.max(0, y) / SPRAY_UNDER, fast = Math.min(1, speed / JET.cruise), to = spray()
+    if (speed > SPRAY_FROM) {
+      thrown += speed * dt / SHEET_EVERY
+      const n = Math.min(SHEET_MOST, Math.floor(thrown)), ax = v[0] / speed, az = v[2] / speed
+      thrown -= Math.floor(thrown)
+      if (to) for (let i = 0; i < n * SHEET_DROPS * 2; i++) {
+        // Off to one side and up, and some of the way along with them.
+        const side = i & 1 ? 1 : -1, on = Math.random() * AHEAD, off = side * (3 + 3 * Math.random() + 3 * (1 - near)), out = side * (45 + 75 * Math.random()) * (0.5 + 0.5 * fast)
+        const along = speed * (0.3 + 0.25 * Math.random()), up = (28 + 62 * Math.random()) * (0.4 + 0.6 * near) * (0.5 + 0.5 * fast)
+        drop(to, x + ax * on - az * off, z + az * on + ax * off, ax * along - az * out, up, az * along + ax * out, 1.6 + 1.5 * fast, (0.1 + 0.2 * near) * (0.6 + 0.4 * fast), 0.9 + 1.7 * fast)
+      }
+    } else {
+      thrown += MIST * near * dt
+      const n = Math.min(SHEET_MOST * 2, Math.floor(thrown))
+      thrown -= Math.floor(thrown)
+      if (to) for (let i = 0; i < n; i++) {
+        const turn = Math.random() * Math.PI * 2, c = Math.cos(turn), q = Math.sin(turn), from = 4 + 5 * Math.random(), out = 55 + 55 * Math.random()
+        drop(to, x + c * from, z + q * from, v[0] * 0.6 + c * out, 10 + 22 * Math.random(), v[2] * 0.6 + q * out, 2.6, 0.08 + 0.14 * near, 0.6)
+      }
     }
     if (ring <= 0) { ring = RINGS; wakes()?.addBlastRing(x, 0, z, 8 + 18 * near) }
-  } else if (y - low < DUST_UNDER && spray <= 0) {
-    spray = DUSTS
+  } else if (y - low < DUST_UNDER && dusty <= 0) {
+    dusty = DUSTS
     const near = 1 - Math.max(0, y - low) / DUST_UNDER
     smoke.dust([x, low + 2, z], 5 + 9 * near, 1 + Math.round(2 * near), DUST)
   }
@@ -107,7 +133,7 @@ export const jetpackFeature: JetpackFeature = {
   id: 'jetpack',
   beside: null,
   init(o) {
-    init = o; pack = createPack(); fov = roll = energy = owed = spray = ring = 0; worn = boosted = false
+    init = o; pack = createPack(); fov = roll = energy = owed = thrown = dusty = ring = 0; worn = boosted = false
     o.me.onJet = (event, speed) => {
       const sound = o.ears()?.environment, at = o.me.feet?.at
       if (event === 'lit') {

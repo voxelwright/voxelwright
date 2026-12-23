@@ -13,7 +13,10 @@
 // and, where the last way ends over land, it is set down with C and stands, and no frame of it was told to others as a fall.
 //
 //   node engine/test/jetpack-flight.mjs --dist <built SF> [--only bridge,vanness,market] [--profile desktop] [--prefs high]
-//                                       [--shots folder [--shot-every 2]] [--json file] [--query "a=1"]
+//                                       [--shots folder [--shot-every 2]] [--json file] [--query "a=1"] [--by eye] [--cpu folder]
+// `--by eye` goes the same ways with the free eye (`?noclip=1`) at 60 m/s, no body and no jetpack: what is as long there is
+// the city coming in, not the flight; only its frames are judged. `--cpu` keeps a CPU profile of each way (a run to read,
+// its frames are longer for it).
 // `--shots` reads the picture back, which holds the page: such a run is for looking, and its frames are not judged.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -26,7 +29,8 @@ import { JET } from '../page/jetpack.ts'
 const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
 const shots = arg('shots', '') ? resolve(arg('shots', '')) : '', every = Number(arg('shot-every', '2')) * 1000
 const profile = arg('profile', 'desktop'), prefs = arg('prefs', 'high'), only = arg('only', '').split(',').filter(Boolean)
-if (shots) mkdirSync(shots, { recursive: true })
+const eye = arg('by', 'jet') === 'eye', cpu = arg('cpu', '') ? resolve(arg('cpu', '')) : ''
+for (const folder of [shots, cpu]) if (folder) mkdirSync(folder, { recursive: true })
 
 /** The most a cell may measure where finer ground was due and is not there, pixels of a 1080-line picture through the game's 70 degrees. */
 const CELL_PX = 6, FOCAL = 540 / Math.tan(35 * Math.PI / 180)
@@ -57,7 +61,7 @@ try {
   /** Opens the city standing where a way starts, as a player who loads there, and clicks away what is open over the game. */
   async function stand(way) {
     const url = new URL(`${served.url}/sf/index.html`), [x, z] = way.from, ahead = way.line.find(([a, b]) => Math.hypot(a - x, b - z) > 5), long = Math.hypot(ahead[0] - x, ahead[1] - z)
-    for (const [k, v] of Object.entries({ intro: '0', first: '0', walk: '1', sound: '0', jetpack: '1', hour: '17.2', weather: 'clear', at: `${x},${way.stand},${z}`, look: `${((ahead[0] - x) / long).toFixed(4)},0,${((ahead[1] - z) / long).toFixed(4)}` })) url.searchParams.set(k, v)
+    for (const [k, v] of Object.entries({ intro: '0', first: '0', walk: '1', sound: '0', [eye ? 'noclip' : 'jetpack']: '1', hour: '17.2', weather: 'clear', at: `${x},${way.stand},${z}`, look: `${((ahead[0] - x) / long).toFixed(4)},0,${((ahead[1] - z) / long).toFixed(4)}` })) url.searchParams.set(k, v)
     for (const [k, v] of new URLSearchParams(arg('query', ''))) url.searchParams.set(k, v)
     const t0 = Date.now()
     await page.goto(url.href)
@@ -82,7 +86,7 @@ try {
       setTimeout(() => ok(gaps), seconds * 1000 + 100)
     }), STILL)
     console.log(`  standing still for ${STILL} s: median ${share(still, 0.5)?.toFixed(1)} ms, worst twentieth ${share(still, 0.95)?.toFixed(1)} ms, longest ${Math.max(...still).toFixed(0)} ms, ${still.filter((g) => g > 80).length} over 80 ms (${still.length})`)
-    await page.evaluate(({ line, over }) => {
+    await page.evaluate(({ line, over, eye }) => {
       const e = globalThis.engine, S = (globalThis.__jet = { fell: 0, rows: [], events: [], gaps: [], long: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
       const was = e.me.onJet
       e.me.onJet = (event, speed) => { was?.(event, speed); S.events.push({ event, speed, t: (performance.now() - S.t0) / 1000, at: e.me.feet?.at.map((v) => Math.round(v) / 10) }) }
@@ -90,7 +94,7 @@ try {
         // (Until it is out, the set-down included: what the others in a shared city are told of it, figure-told.ts.)
         if (e.me.jet.on && e.me.doings.falling) S.fell++
         if (!S.on) return
-        const now = performance.now(), f = e.me.feet
+        const now = performance.now(), f = eye ? { at: [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10] } : e.me.feet
         if (S.last) S.gaps.push(now - S.last)
         // (The laps read at a frame's start are those of the frame before it.)
         if (S.last && now - S.last > 80) S.long.push({ t: (now - S.t0) / 1000, ms: now - S.last, gpu: Math.max(e.gpuMs ?? 0, e.totalGpuMs ?? 0), laps: Object.fromEntries(Object.entries(e.laps ?? {}).filter(([, v]) => v >= 4).map(([k, v]) => [k, Math.round(v)])) })
@@ -124,11 +128,14 @@ try {
           S.at = now; S.was = p
         }
       })
-    }, way)
+    }, { ...way, eye })
+    const cdp = cpu ? await context.newCDPSession(page) : null
+    if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start') }
     let shooting = true, taken = 0
     const camera = (async () => { while (shots && shooting) { const s = Date.now(); await shotBuffer(page).then((png) => writeFileSync(join(shots, `${way.name}-${String(taken++).padStart(2, '0')}.png`), png)).catch((e) => console.log(`  (no picture: ${e.message.slice(0, 120)})`)); await page.waitForTimeout(Math.max(50, every - (Date.now() - s))) } })()
     await page.keyboard.press('KeyB')
     await page.waitForTimeout(700)
+    if (eye) await page.keyboard.down('ShiftLeft')
     await page.keyboard.down('KeyW')
     await page.waitForTimeout(way.boost[0] * 1000 - 700)
     await page.keyboard.down('ShiftLeft')
@@ -137,6 +144,8 @@ try {
     await page.waitForTimeout((way.seconds - way.boost[1]) * 1000)
     const got = await page.evaluate(() => { const S = globalThis.__jet; S.on = false; return { rows: S.rows, events: S.events, gaps: S.gaps, long: S.long, on: globalThis.engine.me.jet.on, stalls: (globalThis.engine.recorder?.anomalies ?? []).filter((a) => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + S.t0).map((a) => a.detail) } })
     await page.keyboard.up('KeyW')
+    await page.keyboard.up('ShiftLeft')
+    if (cdp) writeFileSync(join(cpu, `${way.name}.cpuprofile`), JSON.stringify((await cdp.send('Profiler.stop')).profile))
     shooting = false
     await camera
     const fast = got.rows.filter((r) => r.v > 50 && r.on), blows = got.events.filter((e) => e.event === 'crashed' || e.event === 'scraped')
@@ -149,16 +158,17 @@ try {
     console.log(`  frames: median ${share(got.gaps, 0.5)?.toFixed(1)} ms, worst twentieth ${share(got.gaps, 0.95)?.toFixed(1)} ms, longest ${Math.max(...got.gaps).toFixed(0)} ms, ${got.long.length} over 80 ms (${got.gaps.length})`)
     for (const l of got.long) console.log(`  a frame of ${l.ms.toFixed(0)} ms at ${l.t.toFixed(1)} s: GPU ${l.gpu.toFixed(0)} ms, laps ${Object.entries(l.laps).map(([k, v]) => `${k} ${v}`).join(', ') || 'all under 4 ms'}`)
     for (const d of got.stalls) console.log(`  the recorder of ${Math.round(d.gapMs ?? d.gap_ms ?? 0)} ms: ${JSON.stringify(d.culprits ?? d.culprit ?? d.blame ?? d).slice(0, 400)}`)
+    if (eye) { if (!shots && !cpu) check(Math.max(...got.gaps) <= 150, `no gap over 150 ms (${Math.max(...got.gaps).toFixed(0)}), the free eye at ${share(got.rows.map((r) => r.v), 0.5)?.toFixed(0)} m/s`); continue }
     check(cruising > JET.cruise / 10 * 0.96, `it cruises at ${cruising.toFixed(0)} m/s (${(cruising * 3.6).toFixed(0)} km/h)`)
     check(top > JET.boost / 10 * 0.95, `and boosts to ${top.toFixed(0)} m/s (${(top * 3.6).toFixed(0)} km/h)`)
     check(!blows.length && got.on, `nothing is run into (${JSON.stringify(blows.slice(0, 4))})`)
     check((got.rows.at(-1)?.late ?? 0) === 0, `no near ground in view is late (${got.rows.at(-1)?.late} sectors)`)
     for (const l of [0, 1, 2]) check(share(cell[l], 0.95) <= CELL_PX, `where ${10 * 2 ** l} cm ground ends ahead a cell is ${share(cell[l], 0.95)?.toFixed(1)} px, worst twentieth (median ${share(cell[l], 0.5)?.toFixed(1)})`)
-    if (!shots) check(Math.max(...got.gaps) <= 150, `no gap over 150 ms (${Math.max(...got.gaps).toFixed(0)})`)
+    if (!shots && !cpu) check(Math.max(...got.gaps) <= 150, `no gap over 150 ms (${Math.max(...got.gaps).toFixed(0)})`)
   }
 
   // Set down: it stops, sinks, and stands.
-  if (WAYS.at(-1)?.land) {
+  if (WAYS.at(-1)?.land && !eye) {
     await page.waitForTimeout(2500)
     await page.keyboard.down('KeyC')
     await page.waitForFunction(() => !globalThis.engine.me.jet.on, null, { timeout: 20_000 }).catch(() => {})

@@ -1,5 +1,6 @@
 // Where the jetpack is found (#2451), with no page drawn: the case stands on the balcony of the bridge that ships, the pack
-// is offered to who stands by it and to nobody else, taking it keeps it, and Mack speaks of it in his own time. That one
+// is offered to who stands by it and to nobody else, taking it keeps it, and Mack speaks of it in his own time; and what
+// its jets throw off the Bay. That one
 // can walk up to it in the built city, and fly off with it, is in `sf-jetpack-find.mjs`.
 //
 //   node games/voxels-world/test/jetpack-find.mjs
@@ -139,6 +140,33 @@ await check('a save that cannot be read is one without it', () => {
 })
 await check('a world without the bridge has no case', async () => assert.equal(await jetpackCaseAt(line), null))
 find.destroy()
+
+/** A second of the jetpack over the Bay (or the ground), `up` cells high at `speed` cells a second to the north, and the drops it throws, from where the wearer is. */
+const { jetpackFeature: pack } = await import('../places/sf/features/jetpack.ts')
+const over = ({ up = 30, speed = 570, dt = 1 / 60, ground = () => null }) => {
+  const drops = [], at = [5000, up, 9000], me = { on: true, feet: { at }, chest: null, carEntryPose: null, emoting: null, onJet: null, jet: { on: true, velocity: [0, 0, -speed], speed, cruising: 1, boosting: 0, bank: 0, throttle: 1, stalled: 0, charge: 1 } }
+  pack.init({ me, ears: () => null, smoke: { steam() {}, dust() {} }, spray: () => ({ emitRaw(...d) { drops.push({ right: d[0] - at[0], ahead: at[2] - d[2], out: d[3], up: d[4], alpha: d[13] }); return true } }), day: () => 1, wakes: () => null, ground, hurt() {}, setFlightLens() {}, still: () => false })
+  for (let t = 0; t < 1 - 1e-6; t += dt) { at[2] -= speed * dt; pack.onTick(dt, emptyFrame()) }
+  pack.destroy()
+  return drops
+}
+await check('low over the Bay at speed it throws a sheet to each side, from beside the wearer and before them', () => {
+  const drops = over({}), right = drops.filter((d) => d.right > 0)
+  assert.ok(drops.length > 250 && drops.length < 600, `${drops.length} drops in a second`)
+  assert.ok(Math.abs(right.length / drops.length - 0.5) < 0.05, 'as much to the right as to the left')
+  // (The eye is behind and as fast: what is thrown from behind them is never in the picture.)
+  assert.ok(drops.every((d) => d.ahead >= 0 && d.ahead <= 30), 'none from behind')
+  assert.ok(drops.every((d) => d.right * d.out > 0 && d.up > 0 && d.alpha > 0.08), 'outwards and up, and to be seen')
+})
+await check('as much of it at 30 frames a second as at 144, and more to the second the faster', () => {
+  const [a, b, fast] = [over({ dt: 1 / 30 }), over({ dt: 1 / 144 }), over({ speed: 780 })].map((d) => d.length)
+  assert.ok(Math.abs(a / b - 1) < 0.05, `${a} and ${b}`); assert.ok(fast > b * 1.25, `${fast} boosting`)
+})
+await check('hovering over the water it blows a ring of mist all round', () => {
+  const drops = over({ speed: 0 })
+  for (const [r, a] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) assert.ok(drops.filter((d) => d.right * r > 0 && d.ahead * a > 0).length > 4, `${r} ${a}: of ${drops.length}`)
+})
+await check('higher up, and over the ground, it throws none', () => { assert.equal(over({ up: 90 }).length, 0); assert.equal(over({ ground: () => 0 }).length, 0) })
 
 console.log(failures.length ? `jetpack-find: ${failures.length} FAILED` : 'jetpack-find: ok')
 if (failures.length) process.exit(1)

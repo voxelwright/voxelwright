@@ -507,10 +507,11 @@ export function createPostOverlayFx(
 
       // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567, #1600).
       let drawDrivingVfx = false
-      const drivingVfxLowTier = lowTier || drivingOpticsMode !== 'full'
+      // (Nobody flies and drives at once: the car's own come first. A flight's few trails and its spray are drawn on High
+      // too, where a street's worth of cars' are not: over open water they are all there is to see of its speed.)
+      const jet = dv ? null : getJetPlumes?.() ?? null
+      const drivingVfxLowTier = lowTier || (jet ? drivingOpticsMode === 'off' : drivingOpticsMode !== 'full')
       if (drivingVfxShown) {
-        // (Nobody flies and drives at once: the car's own come first.)
-        const jet = dv ? null : getJetPlumes?.() ?? null
         const wantVfxBoot = Boolean(jet || (dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting)))
         if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
         if (drivingVfx) {
@@ -563,7 +564,7 @@ export function createPostOverlayFx(
       // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle or off, #1567, #1600).
       const roosterParticles = getRoosterParticles?.() ?? null
       let drawRooster = false
-      if (drivingOpticsMode === 'full' && roosterParticles && roosterParticles.active && !podiumActive && !march.under && !off.has('roosterTails')) {
+      if ((drivingOpticsMode === 'full' || (jet && !drivingVfxLowTier)) && roosterParticles && roosterParticles.active && !podiumActive && !march.under && !off.has('roosterTails')) {
         roosterParticles.step(encoder, {
           dt: worldRate > 0 ? Math.min(0.1, dt * worldRate) : 0,
           camera: v,

@@ -559,7 +559,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     me, setFlightLens: camera.setFlightLens, still: isReducedMotion, ears: () => pipelines.ears,
     // (Asked for each time: a lost GPU makes them anew.)
     smoke: { steam: (at, n) => pipelines.smoke?.steam(at, n), dust: (at, r, n, colour) => pipelines.smoke?.dust(at, r, n, colour) },
-    debris: { burst: (...of) => pipelines.debris?.burst(...of) }, wakes: () => pipelines.shallowWaterWakes,
+    spray: () => { if (!pipelines.roosterParticles && !phone) pipelines.ensureRoosterParticles(); return pipelines.roosterParticles }, day: () => march.day,
+    wakes: () => { if (!pipelines.shallowWaterWakes && !phone) pipelines.ensureShallowWaterWakes(); return pipelines.shallowWaterWakes },
     ground: (x, z) => { const g = core.ground_at(Math.round(x), Math.round(z)); return BAY_ON && g < -4 ? null : g },
     // (As a jump from a car hurts: by the blow, and never to death. The fall after it may, and the parachute is for that.)
     hurt: (speed, at) => { if (playerHealth.damage({ kind: 'bailout', speed, had: 0 }, at)) combatSpells?.onPlayerDamage(at, 0.65) },
