@@ -1,10 +1,13 @@
 // The hardware finish and the accessibility settings: applied before the console mounts, then wired to its Comfort pane.
+import { takeFinish } from "../../kit/src/core/hardware-theme.js"
 import { applyHudEnclosure, applyUiAccess, loadUiAccess, saveUiAccess, type ColorVisionMode, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
 import { wearFinish } from "../settings-console.ts"
 import { syncSliderVisual } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
 
 export function initialComfort(html: HTMLElement) {
+  // A finish picked on the blog or the front page comes on the link here (#2436): kept first, for all that reads it below.
+  takeFinish()
   // The seven Finish & Fittings enclosures dress the HUD where a build was saved (#1378), and it follows the next one picked.
   applyHudEnclosure(html)
   const uiAccess: UiAccessPrefs = loadUiAccess()

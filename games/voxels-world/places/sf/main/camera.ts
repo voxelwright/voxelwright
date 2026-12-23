@@ -14,6 +14,7 @@ import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, PUBLIC_RELEASE, type Local } from '../../../../../engine/page/local.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import { podiumInsets, podiumFrame } from '../../../../../engine/page/podium-frame.ts'
+import { linkWithFinish } from '../../../../../engine/kit/src/core/hardware-theme.js'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
@@ -295,7 +296,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxels.world.
   const enter = (host: boolean) => {
     if (globalThis.VW_LANDING) {
-      if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxels.world/', '_blank', 'noopener')
+      if (!host) globalThis.open(linkWithFinish(document.documentElement.dataset.play || 'https://voxels.world/'), '_blank', 'noopener')
       return
     }
     if (!first || first.engaged) return

@@ -838,8 +838,8 @@ export const slimFinishOf = (enclosure: string | null): SlimFinish => enclosure 
  * The enclosure the HUD wears: `?hw=<preset>` (a preview for captures, e.g. `?hw=atomic-purple`, never saved), else
  * the build the player saved in a hardware surface (the kit's `vw.hwBuild`: Settings, the Studio), else none, and the
  * HUD is plain Alloy. Reads the kit's own key in the kit's own form; a blocked or broken
- * store reads as none. The key is per origin: a build saved by a Studio served from another origin reaches the game
- * only once both share one (`voxels.world/studio`, #1354).
+ * store reads as none. The key is per origin: the game and its Studio share one (`voxels.world/studio`, #1354), and a
+ * finish picked on the blog comes on the link here (`takeFinish`, #2436).
  */
 export function hudEnclosure(search = '', storage?: Pick<Storage, 'getItem'> | null): string | null {
   const preview = new URLSearchParams(search).get('hw')
