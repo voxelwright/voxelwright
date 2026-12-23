@@ -865,6 +865,7 @@
     "kits/characters/character-borrow.ts": "file",
     "kits/characters/characters.ts": "file",
     "kits/characters/characters-wgsl.ts": "file",
+    "kits/characters/character-limbs.ts": "file",
     "kits/characters/character-graph.ts": "file",
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",

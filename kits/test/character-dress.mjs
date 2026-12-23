@@ -9,7 +9,9 @@ import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, SLOTS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../../engine/page/character-format.ts'
 import { SURFACE_LOOKS } from '../../engine/page/character-materials.ts'
 import { followerRig, poseFollowers } from '../../engine/page/character-followers.ts'
-import { lighterMesh } from '../characters/characters.ts'
+import { SELF_LIT_FLOATS, SELF_LIT_LIMBS } from '../../engine/page/character-renderer.ts'
+import { limbFormOf, writeLimbs } from '../characters/character-limbs.ts'
+import { lighterMesh, neededImages } from '../characters/characters.ts'
 import { reclip } from '../../engine/sf/character-dress.mjs'
 
 const DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
@@ -83,7 +85,18 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   }
   assert.ok(light.vertexCount < body.vertexCount * 0.5, `${light.vertexCount} of ${body.vertexCount} vertices are left`)
   assert.equal(lighterMesh(rig), rig, 'a pack with no levels stays as it is')
+  // Its parts have a run for each level that is left, and it can be written and read as a pack.
+  assert.deepEqual(light.slots.map((s) => s.spans), body.slots.map((s) => s.spans.slice(1)), 'each part keeps the runs of the levels that are left')
+  assert.deepEqual(parseCharacterPack(writeCharacterPack(light).buffer).slots, light.slots)
   ok(`a phone draws ${mid} triangles over ${light.vertexCount} vertices, each corner as it was`)
+
+  // On a phone a part worn under another takes half-size maps, but not where it shares them, in either order.
+  const pictures = [0, 1, 2].map(() => ({ bytes: new Uint8Array(1) })), use = (a, b) => ({ baseColorImage: a, normalImage: b, metallicRoughnessImage: -1 })
+  const under = (materials, tee) => [...neededImages({ images: pictures, materials, slots: [{ slot: 'under', materialIndex: tee }, { slot: 'top', materialIndex: 1 - tee }] })].map(([key, i]) => `${key} ${i.under ? 'half' : 'whole'}`).sort()
+  assert.deepEqual(under([use(0, 1), use(0, 2)], 0), ['l:1 half', 'l:2 whole', 's:0 whole'])
+  assert.deepEqual(under([use(0, 2), use(0, 1)], 1), ['l:1 half', 'l:2 whole', 's:0 whole'])
+  assert.deepEqual([...neededImages(body).values()].filter((i) => i.under).length, 3, 'the tee is the one worn under')
+  ok('a map shared by a tee and a jacket is as large as the jacket needs it, whichever comes first')
 }
 
 // ── The parts ──
@@ -124,7 +137,49 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   assert.throws(spoilt({ slot: 'cape' }), /which is no slot/)
   assert.throws(spoilt({ spans: body.slots[0].spans.slice(1) }), /in every level/)
   assert.throws(spoilt({ spans: [[0, body.indices.length + 3], ...body.slots[0].spans.slice(1)] }), /runs past level 0/)
+  const [from, count] = body.slots[0].spans[0], first = (run) => ({ spans: [run, ...body.slots[0].spans.slice(1)] }), last = body.slots.findLast((s) => s.materialIndex !== body.slots[0].materialIndex)
+  assert.throws(spoilt(first([from + 1, count - 3])), /inside a triangle at level 0/)
+  assert.throws(spoilt(first([from, count - 1.5])), /inside a triangle at level 0/)
+  assert.throws(spoilt(first(last.spans[0])), /not drawn with its material/)
+  assert.throws(spoilt({ materialIndex: 99 }), /not drawn with its material 99|no material/)
+  const twin = body.slots.find((s, i) => i && s.materialIndex === body.slots[0].materialIndex)
+  assert.throws(spoilt(first(twin.spans[0])), /share triangles at level 0/)
   ok(`${body.slots.length} parts in ${SLOTS.length} slots (${body.slots.map((s) => s.part).join(', ')}): each its own triangles in every level, each garment its own maps and vertices`)
+}
+
+// ── The rods ──
+{
+  // Which pixels are his own is told from thirteen rods laid along his limbs: all of him lies in them, and nobody beside him.
+  const form = limbFormOf(body), world = new Float64Array(body.nodes.length * 16), one = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+  for (let j = 0; j < body.jointNodes.length; j++) { // at rest: each joint where its inverse bind says
+    const m = body.inverseBindMatrices.subarray(j * 16, j * 16 + 16), o = body.jointNodes[j] * 16, s2 = m[0] ** 2 + m[1] ** 2 + m[2] ** 2
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) world[o + c * 4 + r] = m[r * 4 + c] / s2
+    for (let r = 0; r < 3; r++) world[o + 12 + r] = -(world[o + r] * m[12] + world[o + 4 + r] * m[13] + world[o + 8 + r] * m[14])
+  }
+  const rods = new Float32Array(SELF_LIT_FLOATS), v = body.staticVertices
+  writeLimbs(form, world, one, 0, [0, 0, 0], rods, 0)
+  /** How far a point lies outside him. */
+  const outside = (x, y, z) => {
+    let off = Infinity
+    for (let i = 0; i < SELF_LIT_LIMBS; i++) {
+      const o = 4 + i * 8, a = rods.subarray(o, o + 4), d = [0, 1, 2].map((k) => rods[o + 4 + k] - a[k]), p = [x - a[0], y - a[1], z - a[2]]
+      const t = Math.max(0, Math.min(1, (p[0] * d[0] + p[1] * d[1] + p[2] * d[2]) / Math.max(d[0] ** 2 + d[1] ** 2 + d[2] ** 2, 1e-12)))
+      off = Math.min(off, Math.hypot(p[0] - d[0] * t, p[1] - d[1] * t, p[2] - d[2] * t) - a[3])
+    }
+    return off
+  }
+  let lo = Infinity, hi = -Infinity, out = -Infinity
+  for (let i = 0; i < body.vertexCount; i++) { const o = i * CHR_STATIC_FLOATS; lo = Math.min(lo, v[o + 1]); hi = Math.max(hi, v[o + 1]); out = Math.max(out, outside(v[o], v[o + 1], v[o + 2])) }
+  const metre = (hi - lo) / 1.8, thick = Array.from({ length: SELF_LIT_LIMBS }, (_, i) => rods[4 + i * 8 + 3] / metre)
+  // (The pass leaves the first centimetre round a rod alone as well.)
+  assert.ok(out < 0.01 * metre, `all of him lies in his rods (${(out / metre * 1000).toFixed(1)} mm out at most, under 10)`)
+  const [trunk, , , ...limbs] = thick
+  assert.ok(trunk < 0.27 && Math.max(...limbs) < 0.17, `no rod is thicker than a trunk in a jacket or a leg in loose trousers: ${thick.map((t) => t.toFixed(2)).join(', ')} m`)
+  // Four tenths of a metre before and behind his chest is a wall or somebody else, and so is a hand's breadth over his head. (He faces along x.)
+  for (const x of [-0.45, 0.4]) assert.ok(outside(x * metre, lo + 1.3 * metre, 0) > 0.1 * metre, `${x} m from his chest is not him`)
+  assert.ok(outside(0, hi + 0.15 * metre, 0) > 0.05 * metre, 'nor is the air over his head')
+  assert.ok(limbFormOf(rig), 'the shared rig has them as well')
+  ok(`thirteen rods hold all of him, ${Math.min(...thick).toFixed(2)} to ${Math.max(...thick).toFixed(2)} m thick, and nothing four tenths of a metre off`)
 }
 
 // ── The format ──

@@ -48,6 +48,7 @@ import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
+import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
@@ -494,8 +495,8 @@ interface GpuCharacterModel {
   lodTriangleCount: number
   /** A pack's own lighter levels, nearest first (#2498): drawn at tiers 1 and 2 and into the sun's shadow. Empty on packs without. */
   readonly levels: readonly MeshLevel[]
-  /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`). */
-  readonly namesSurfaces: boolean
+  /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`): the body as rods. */
+  readonly limbs: LimbForm | null
   /** How the pack's extra finger joints follow the shared rig's (#2498). */
   readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
@@ -505,9 +506,6 @@ interface GpuCharacterModel {
   readonly uploadMs: number
   readonly bytes: number
 }
-
-/** How high above its feet a body's own light reaches, hair and all (cells). */
-const SELF_LIT_HEIGHT = 20
 
 interface QueuedDraw {
   vertexBase: number
@@ -522,7 +520,7 @@ interface QueuedDraw {
 }
 
 const NO_TAKES = {}
-import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+import { SELF_LIT_FLOATS, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -973,6 +971,22 @@ export function shadowOf(alphaMode: CharacterMaterial['alphaMode'] | undefined):
   return alphaMode === 'OPAQUE' ? 'whole' : alphaMode === 'MASK' ? 'cut' : 'none'
 }
 
+/** The pictures a pack's materials use, each once, and whether only parts worn under another use it. */
+export function neededImages(asset: Pick<CharacterAsset, 'materials' | 'images' | 'slots'>): Map<string, { imgIdx: number; srgb: boolean; under: boolean }> {
+  const needed = new Map<string, { imgIdx: number; srgb: boolean; under: boolean }>()
+  const underneath = new Set(asset.slots?.filter((s) => s.slot === 'under').map((s) => s.materialIndex))
+  for (const s of asset.slots ?? []) if (s.slot !== 'under') underneath.delete(s.materialIndex)
+  asset.materials.forEach((m, mi) => {
+    for (const [imgIdx, srgb] of [[m.baseColorImage, true], [m.normalImage, false], [m.metallicRoughnessImage, false]] as const) {
+      if (!asset.images[imgIdx]?.bytes.byteLength) continue
+      // A picture two parts share is as large as the one on top needs it, whichever comes first.
+      const key = `${srgb ? 's' : 'l'}:${imgIdx}`
+      needed.set(key, { imgIdx, srgb, under: underneath.has(mi) && (needed.get(key)?.under ?? true) })
+    }
+  })
+  return needed
+}
+
 /** A pack drawn from one of its own lighter levels: that level is the whole mesh, and vertices it does not use are gone (#2498). */
 export function lighterMesh(asset: CharacterAsset, level = 0): CharacterAsset {
   const from = asset.levels?.[level]
@@ -995,6 +1009,7 @@ export function lighterMesh(asset: CharacterAsset, level = 0): CharacterAsset {
   }
   return {
     ...asset, indices, primitives: from.primitives, triangleCount: from.triangleCount, levels, vertexCount: n,
+    ...(asset.slots ? { slots: asset.slots.map((s) => ({ ...s, spans: s.spans.slice(level + 1) })) } : {}),
     staticVertices: pick(asset.staticVertices, CHR_STATIC_FLOATS, new Float32Array(n * CHR_STATIC_FLOATS)),
     skinJoints: pick(asset.skinJoints, 4, new Uint16Array(n * 4)),
     skinWeights: pick(asset.skinWeights, 4, new Uint16Array(n * 4)),
@@ -1679,7 +1694,7 @@ export function createCharacterRenderer(
     // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
     if (Number.isFinite(texCap)) asset = lighterMesh(asset)
     const hasAo = Boolean(asset.ao)
-    const namesSurfaces = Boolean(asset.materialIds)
+    const limbs = asset.materialIds ? limbFormOf(asset) : null
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1697,19 +1712,7 @@ export function createCharacterRenderer(
 
     // Collect unique texture slots; decode, upload (ASTC/BC7), and immediately close each image's
     // ImageBitmap mip chain one at a time so ImageIO never holds all decoded materials simultaneously (#1613).
-    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean; under: boolean }>()
-    const underneath = new Set(asset.slots?.filter((s) => s.slot === 'under').map((s) => s.materialIndex))
-    for (let mi = 0; mi < asset.materials.length; mi++) {
-      const m = asset.materials[mi]
-      const queueImg = (imgIdx: number, srgb: boolean) => {
-        if (imgIdx < 0 || imgIdx >= asset.images.length) return
-        if (!asset.images[imgIdx].bytes.byteLength) return
-        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb, under: underneath.has(mi) })
-      }
-      queueImg(m.baseColorImage, true)
-      queueImg(m.normalImage, false)
-      queueImg(m.metallicRoughnessImage, false)
-    }
+    const neededImageSlots = neededImages(asset)
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
@@ -1874,7 +1877,7 @@ export function createCharacterRenderer(
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
       levels,
-      namesSurfaces,
+      limbs,
       followers,
       aoBuf,
       textures,
@@ -2623,27 +2626,27 @@ export function createCharacterRenderer(
       }
     },
     selfLit(eye, out) {
-      const room = Math.floor(out.length / 4)
+      const room = Math.floor(out.length / SELF_LIT_FLOATS)
+      const shift = [anchorScratch[0] - eye[0], anchorScratch[1] - eye[1], anchorScratch[2] - eye[2]]
       let n = 0
       for (let i = 0; i < queued.length; i++) {
-        const q = queued[i]
+        const q = queued[i], form = q.model.limbs
         // Someone in a car is behind its doors, whose contacts are the car's.
-        if (!q.model.namesSurfaces || q.lod >= 2 || q.far < 0) continue
+        if (!form || q.lod >= 2 || q.far < 0) continue
+        const inst = animInstances.get(q.seed)
+        if (!inst || inst.asset.nodes !== q.model.asset.nodes) continue
         const io = q.slot * INSTANCE_FLOATS
-        const x = anchorScratch[0] + instanceData[io + 12] - eye[0], y = anchorScratch[1] + instanceData[io + 13] - eye[1]
-        const z = anchorScratch[2] + instanceData[io + 14] - eye[2]
-        const d = x * x + y * y + z * z
+        const d = Math.hypot(instanceData[io + 12] + shift[0], instanceData[io + 13] + shift[1], instanceData[io + 14] + shift[2])
         // Kept nearest first: whoever is further than all of a full list is left out.
         let at = n
         while (at > 0) {
-          const o = (at - 1) * 4
-          if (out[o] * out[o] + out[o + 1] * out[o + 1] + out[o + 2] * out[o + 2] <= d) break
-          if (at < room) out.copyWithin(o + 4, o, o + 4)
+          const o = (at - 1) * SELF_LIT_FLOATS
+          if (Math.hypot(out[o], out[o + 1], out[o + 2]) <= d) break
+          if (at < room) out.copyWithin(o + SELF_LIT_FLOATS, o, o + SELF_LIT_FLOATS)
           at--
         }
         if (at >= room) continue
-        const o = at * 4
-        out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = SELF_LIT_HEIGHT
+        writeLimbs(form, inst.worldMats, instanceData, io, shift, out, at * SELF_LIT_FLOATS)
         if (n < room) n++
       }
       return n

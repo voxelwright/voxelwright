@@ -71,6 +71,10 @@ export interface CharacterRendererStats {
 /** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
 export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
 
+/** The rods a body is given as in `CharacterRenderer.selfLit`, and the floats they and the place it stands on take. */
+export const SELF_LIT_LIMBS = 13
+export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
+
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
   avatarFor(p: Person): string | null
@@ -127,9 +131,10 @@ export interface CharacterRenderer {
   /** Draws this frame's skinned bodies, depth only, into one cascade pass of the dynamic sun shadow map. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
   /**
-   * Bodies whose own surfaces already answer for the sun on them (#2498), nearest first: where their feet stand from
-   * `eye` (cells, x y z, then the body's height), four floats each into `out`. Returns how many. The screen's contact
-   * shadows leave them alone, since that pass knows only their flat triangles.
+   * The bodies of this frame whose own surfaces already answer for the sun on them (#2498), nearest first, as rods with
+   * round ends measured from `eye` (cells): `SELF_LIT_FLOATS` each into `out`, laid out as character-limbs.ts
+   * `writeLimbs` says. Returns how many. The screen's contact shadows leave them alone, since that pass knows only
+   * their flat triangles. Ask only in a frame that has prepared its people.
    */
   selfLit?(eye: readonly number[], out: Float32Array): number
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */

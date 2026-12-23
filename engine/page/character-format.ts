@@ -1163,7 +1163,17 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
     if (!SLOTS.includes(s.slot)) throw new Error(`CHR1 part "${s.part}" fills "${s.slot}", which is no slot`)
     const lists = [indices.length, ...(levels ?? []).map((l) => l.indices.length)]
     if (s.spans.length !== lists.length) throw new Error(`CHR1 part "${s.part}" does not say what it is in every level`)
-    s.spans.forEach(([first, count], i) => { if (first < 0 || count < 0 || first + count > lists[i]!) throw new Error(`CHR1 part "${s.part}" runs past level ${i}`) })
+    s.spans.forEach(([first, count], i) => {
+      if (![first, count].every((n) => Number.isInteger(n) && n >= 0 && n % 3 === 0)) throw new Error(`CHR1 part "${s.part}" begins or ends inside a triangle at level ${i}`)
+      if (first + count > lists[i]!) throw new Error(`CHR1 part "${s.part}" runs past level ${i}`)
+      const draws = i ? levels![i - 1]!.primitives : header.primitives
+      if (count && !draws.some((d) => d.materialIndex === s.materialIndex && first >= d.firstIndex && first + count <= d.firstIndex + d.indexCount)) throw new Error(`CHR1 part "${s.part}" is not drawn with its material ${s.materialIndex} at level ${i}`)
+    })
+  }
+  // A triangle is one part's.
+  for (let i = 0; i <= (levels?.length ?? 0); i++) {
+    const runs = (header.slots ?? []).map((s) => ({ part: s.part, first: s.spans[i]![0], end: s.spans[i]![0] + s.spans[i]![1] })).filter((r) => r.end > r.first).sort((a, b) => a.first - b.first)
+    for (let k = 1; k < runs.length; k++) if (runs[k]!.first < runs[k - 1]!.end) throw new Error(`CHR1 parts "${runs[k - 1]!.part}" and "${runs[k]!.part}" share triangles at level ${i}`)
   }
   for (const f of header.followers ?? []) {
     if (!(f.joint >= 0 && f.joint < jointNodes.length && f.source >= 0 && f.source < jointNodes.length)) throw new Error(`CHR1 follower names a joint out of range (${f.joint} after ${f.source}, of ${jointNodes.length})`)

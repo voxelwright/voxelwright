@@ -31,7 +31,7 @@ class Hair(Garment):
         tree = cKDTree(head['v'])
         _, i = tree.query(v[near], workers=-1)
         off = ((v[near] - head['v'][i]) * head['n'][i]).sum(1)
-        ok = (off > np.interp(v[near, 2], [1.555, 1.60, 1.64], [.012, .0065, .0035])) & (lum[near] < .12) & (scalp_mask(v[near]) + step(off, .010, .014) > .4) & ((v[near, 1] > -.075) | (v[near, 2] > 1.635))
+        ok = (off > np.interp(v[near, 2], [1.555, 1.60, 1.64], [.012, .0065, .0035])) & (lum[near] < spec.get('light', .12)) & (scalp_mask(v[near]) + step(off, .010, .014) > .4) & ((v[near, 1] > -.075) | (v[near, 2] > 1.635))
         keep = np.zeros(len(v), bool)
         keep[near[ok]] = True
         # Holes and specks go: what most of the points round it are, a point is.
@@ -40,6 +40,8 @@ class Hair(Garment):
         keep[near] = keep[some][k].mean(1) > .5
         f = d['f']
         f = f[keep[f].all(1)]
+        if not len(f):
+            raise SystemExit(f"no hair found on {spec['scan']}: hair lighter than skin needs `light` in the hair's entry, 1 for white")
         used, f = np.unique(f, return_inverse=True)
         self.scan, self.v, self.f = d['v'][used], v[used], f.reshape(-1, 3).astype(np.int32)
         self.c = d['c'][used].astype(np.float32) / 255

@@ -34,6 +34,7 @@ try {
   const result = await page.evaluate(async () => {
     const { openGpu, shader, pace, offscreen, DEPTH, NEAR, FAR } = await import('/probe/gpu.ts')
     const { createContactShadowPass } = await import('/page/gtao.ts')
+    const { SELF_LIT_FLOATS, SELF_LIT_LIMBS } = await import('/page/character-renderer.ts')
     const { glow } = await import('/page/glow.ts')
     const {
       createHiZPyramid,
@@ -284,7 +285,7 @@ fn boxHit(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> f32 {
         projParams: { tanHalfFovY: tanHalfY, aspect: CW / CH, near: NEAR, far: FAR, right: camRight, up: camUp, forward: camFwd },
         sunDir: sunOverride ?? sunDir,
         strength,
-        ...(bodies ? { bodies: new Float32Array(bodies), bodyCount: bodies.length / 4 } : {}),
+        ...(bodies ? { bodies: new Float32Array(bodies), bodyCount: bodies.length / SELF_LIT_FLOATS } : {}),
       })
       if (prepared) {
         const cp = enc.beginRenderPass({
@@ -324,12 +325,14 @@ fn boxHit(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> f32 {
     const csDiagWall = await runContactScene(4, false, 1.0, diagSun)
     const csSilhouette = await runContactScene(5, false, 1.0, diagSun)
     const csDisabled = await runContactScene(2, true, 0.0)
-    // A body that answers for its own sun: its feet from the eye (at 8 cells up) and its height.
+    // A body that answers for its own sun, seen from an eye 8 cells up: where it stands, then its rods, all of them its trunk here.
+    const standing = (x, z) => [x, -8, z, 0, ...Array.from({ length: SELF_LIT_LIMBS }, () => [x, -7, z, 3, x, 7, z, 0]).flat()]
     const frontSun = [0, 0.8, 0.6]
     const csBody = await runContactScene(6, true, 1.0, frontSun)
-    const csBodyOwn = await runContactScene(6, true, 1.0, frontSun, [0, -8, -19, 20])
-    const csBodyElsewhere = await runContactScene(6, true, 1.0, frontSun, [12, -8, -19, 20])
-    const csShoeOwn = await runContactScene(3, true, 1.0, null, [0, -8, -16.8, 20])
+    const csBodyOwn = await runContactScene(6, true, 1.0, frontSun, standing(0, -19))
+    // Beside this one, near enough to touch it: a wall or a neighbour in paint keeps the shadows on it.
+    const csBodyBeside = await runContactScene(6, true, 1.0, frontSun, standing(6, -19))
+    const csShoeOwn = await runContactScene(3, true, 1.0, null, standing(0, -16.8))
 
     // ════════════════════════════════════════════════════════════════════════
     // 2. 64-bin compute HDR log-luminance histogram auto-exposure (glow.ts)
@@ -839,7 +842,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
 
     return {
       faults: gpu.faults.length,
-      contact: { flat: csFlat, curb: csCurb, curbFiltered: csCurbFiltered, wheel: csWheel, shoe: csShoe, diagWall: csDiagWall, silhouette: csSilhouette, disabled: csDisabled, body: csBody, bodyOwn: csBodyOwn, bodyElsewhere: csBodyElsewhere, shoeOwn: csShoeOwn },
+      contact: { flat: csFlat, curb: csCurb, curbFiltered: csCurbFiltered, wheel: csWheel, shoe: csShoe, diagWall: csDiagWall, silhouette: csSilhouette, disabled: csDisabled, body: csBody, bodyOwn: csBodyOwn, bodyBeside: csBodyBeside, shoeOwn: csShoeOwn },
       exposure: { expDay, baseExpDay, darkTrace, exitTrace, expGlare, expOutlier, expToolBlit },
       bloomParity,
       bloomHalo,
@@ -884,8 +887,8 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
   check(c.disabled.prepared === false && c.disabled.minCenter > 0.999,
     `contact Mobile/Low disable skips draw (prepared=${c.disabled.prepared}, min=${c.disabled.minCenter.toFixed(4)})`)
   // A named body is shaded against its own sun. This pass, which knows only flat triangles, drew shards over its clothes.
-  check(c.body.minCenter < 0.85 && c.bodyOwn.minCenter > 0.99 && c.bodyElsewhere.minCenter < 0.85 && c.bodyOwn.bad === 0,
-    `contact leaves a body that has its own light alone (its chest ${c.body.minCenter.toFixed(3)} -> ${c.bodyOwn.minCenter.toFixed(3)}; ${c.bodyElsewhere.minCenter.toFixed(3)} when that body stands elsewhere)`)
+  check(c.body.minCenter < 0.85 && c.bodyOwn.minCenter > 0.99 && Math.abs(c.bodyBeside.minCenter - c.body.minCenter) < 0.005 && c.bodyOwn.bad === 0,
+    `contact leaves a body that has its own light alone (its chest ${c.body.minCenter.toFixed(3)} -> ${c.bodyOwn.minCenter.toFixed(3)}; ${c.bodyBeside.minCenter.toFixed(3)} when that body stands beside it)`)
   check(c.shoeOwn.minCenter < 0.78 && c.shoeOwn.openMean > 0.99,
     `contact keeps that body's shoes on the ground (${c.shoeOwn.minCenter.toFixed(3)} < 0.78)`)
 

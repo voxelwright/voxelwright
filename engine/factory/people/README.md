@@ -62,7 +62,7 @@ The words a garment understands are in `garment.py` and `fit.py`: `sleeves: fals
 
 ### Another person
 
-A bald head and the same head with hair, three pictures each. `wrap.py` lays the shared head topology on the scan, so everyone has the same triangles, UVs, weights and landmarks, and a map made for one fits another. `align.py` finds where the scan with hair stands on it. In `person.json`, `head` holds what makes them who they are and what no picture is trusted with: `tone` of skin, `lip`, `eye` (iris size and colour), `brow` (how many hairs, how long, how full), and the hair's `colour`. The clothes above fit without being made again, since the body under them is shared.
+A bald head and the same head with hair, three pictures each. `wrap.py` lays the shared head topology on the scan, so everyone has the same triangles, UVs, weights and landmarks, and a map made for one fits another. `align.py` finds where the scan with hair stands on it. In `person.json`, `head` holds what makes them who they are and what no picture is trusted with: `tone` of skin, `lip`, `eye` (iris size and colour), `brow` (how many hairs, how long, how full), and the hair's `colour`. Hair is told from skin by being darker: for grey, blond or white hair set `light` in the `hair` entry to how bright it may be, 0 to 1 (0.12 if it is not there). The clothes above fit without being made again, since the body under them is shared.
 
 ## What each step settles
 

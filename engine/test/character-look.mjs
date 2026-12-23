@@ -78,6 +78,9 @@ try {
   const dark = box(night, CHEEK), face = box(night, HEAD), ground = box(street, [0.1, 0.9, 0.35, 0.98])
   check(dark.mid > 0.008 && face.high > face.low * 1.8, `at night his face can be read: the cheek ${say(dark.mid)} (0.008 or more), ${say(face.high)} against ${say(face.low)} across the face`)
   check(dark.high < 4 * Math.max(ground.mid, 0.02) + 0.03, `and it does not glow: ${say(dark.high)} beside a street of ${say(ground.mid)}`)
+  // No frame reaches the copy in a hundredth of a millisecond: the camera says so, and does not hand over an older picture.
+  const late = await shotBuffer(page, { requireCanvas: true, within: 0.01 }).then(() => '', (e) => String(e.message))
+  check(/no new frame/.test(late), `a picture that did not come in time is refused${late ? '' : ', but an older one was handed over'}`)
   const error = await page.evaluate(() => globalThis.engine.avatar.status().lastError)
   check(!error, `the body is drawn without an error${error ? `: ${error}` : ''}`)
 } catch (e) {
