@@ -198,6 +198,9 @@ export const GRID_ROW = 90
 export const GRID_END = 60
 export const GRID_HALF_L = 26
 export const GRID_HALF_W = 12.5
+/** Half a kerbside parking slot's car, in cells: 4.6 m by 1.9 m. */
+export const SLOT_HALF_L = 23
+export const SLOT_HALF_W = 9.5
 export const ASPHALT_TOP = 6
 /** What the core lays a pavement in (`top_at`): concrete in its own grey. A road's concrete and a yard's are other greys, so all of it is asked. */
 export const PAVEMENT_TOP = 1543

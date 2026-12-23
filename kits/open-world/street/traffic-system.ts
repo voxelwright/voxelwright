@@ -66,6 +66,7 @@ import {
 import { SpatialHashGrid } from './spatial-grid.ts'
 import {
   along,
+  clearOfSlots,
   footprintOn,
   laneGrid,
   lifeSquareBox,
@@ -558,7 +559,16 @@ export function createTrafficSystem(
       const before = (r: Road) => roadBefore(r, (under.against ? roadsFrom.get(r.b) : roadsTo.get(r.a)) ?? [], under.against)
       let unmade = false
       const road = (x: number, z: number) => { if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) unmade = true; return tc.asphaltAt(x, z) }
-      const gridSlots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road))
+      const parkedNear = (x: number, z: number) => {
+        const out: { x: number; z: number; yaw: number }[] = []
+        for (let gx = Math.floor((x - 60) / GRID); gx <= Math.floor((x + 60) / GRID); gx++) {
+          for (let gz = Math.floor((z - 60) / GRID); gz <= Math.floor((z + 60) / GRID); gz++) {
+            for (const i of slotGrid.get(cellKeyOf(gx, gz)) ?? []) { const p = slots.get(i); if (p) out.push(p) }
+          }
+        }
+        return out
+      }
+      const gridSlots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road) && clearOfSlots(x, z, h, parkedNear(x, z)))
       return gridSlots.length && !unmade ? { slots: gridSlots, against: under.against } : null
     },
     holdGrid(grid: Parameters<Street['holdGrid']>[0]): readonly string[] {

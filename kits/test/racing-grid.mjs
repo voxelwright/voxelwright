@@ -25,7 +25,7 @@ import { RIVALS, gateNodes, slotEdge } from '../../engine/page/features/racing.t
 import { RIVAL_ARCHETYPES, RivalPack } from '../../engine/page/racing/rivals.ts'
 import { JunctionRouter, readJunctionGraph } from '../../engine/page/junction-graph.ts'
 import { place } from '../../engine/page/bay.ts'
-import { ASPHALT_TOP, BROADWAY_BORE_WAY, GRID_HALF_L, GRID_HALF_W, footprintOn, laneGrid, laneOffset, lifeLine, lifeSquareBox, onLine, railShiftFor, roadBefore, roadUnder } from '../open-world/street/index.ts'
+import { ASPHALT_TOP, BROADWAY_BORE_WAY, GRID_HALF_L, GRID_HALF_W, clearOfSlots, footprintOn, laneGrid, laneOffset, lifeLine, lifeSquareBox, onLine, railShiftFor, roadBefore, roadUnder } from '../open-world/street/index.ts'
 
 const ENGINE = fileURLToPath(new URL('../../engine/', import.meta.url))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -177,7 +177,7 @@ for (const c of courses.courses) {
   check(!!under, `the start stands on a road running the course's way${under ? ` (${under.road.key}, ${under.road.lanes} lane${under.road.lanes > 1 ? 's' : ''} this way)` : ''}`)
   if (!under) continue
   if (under.against) console.log(`  note: ${under.road.key} is one-way against the course: the grid stands on it facing the course's way, and rivals join the street once they reach a road running their way`)
-  const slots = laneGrid(under.road, under.s, 5, offset, (r) => roadBefore(r, roads, under.against), under.against, (gx, gz, gh) => footprintOn(gx, gz, gh, asphalt))
+  const slots = laneGrid(under.road, under.s, 5, offset, (r) => roadBefore(r, roads, under.against), under.against, (gx, gz, gh) => footprintOn(gx, gz, gh, asphalt) && clearOfSlots(gx, gz, gh, park))
   check(slots.length === 5, `a grid of five fits behind the start (${slots.length})`)
   const byKey = new Map(roads.map((r) => [r.key, r]))
   const boxes = []
