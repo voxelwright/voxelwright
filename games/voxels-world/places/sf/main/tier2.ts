@@ -19,7 +19,7 @@ import type { Shock } from '../../../../../engine/page/residents.ts'
 import type { StudioExtension } from '../../../../../engine/page/studio/types.ts'
 import { directOf, moonFor } from '../../../../../engine/page/main/atmosphere.ts'
 import type { BootGateController } from './boot-gate.ts'
-import { goal as homecomingGoal } from '../../../../../engine/page/homecoming.ts'
+import { goal as homecomingGoal, startAsked } from '../../../../../engine/page/homecoming.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { carDoorsTold } from '../../../../../engine/page/car-told.ts'
@@ -310,7 +310,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   if (honestBoot && arrivalAsked) {
     // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual
     // landing neighborhood (e.g. North Beach) from t=0 instead of Ina Coolbrith Park (#1611, #1645).
-    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
+    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null, undefined, startAsked(query))
     arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
     if (!camera.ahead) camera.ahead = arrivalGoalCells
   }
@@ -326,8 +326,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         out.push(introRec.bay.driver.starter)
       }
     } else if (covered || !hasLiveHusk) {
-      const savedCar = save.get('car')
-      if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
+      const savedCar = save.get('car'), start = arrivalAsked ? startAsked(query) : null
+      if (start) out.push(start.car.kind.model)
+      else if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
         out.push(savedCar.car.model)
       }
     }
