@@ -5,7 +5,7 @@ Turns a handful of generated or photographed pictures of a person and their clot
 ```
 pictures ─ views.py ─ scan.py ─┬─ head:    wrap.py ─ head.py ─┐
  (green backdrop)  (dense mesh) ├─ hair:    align.py ─ hair.py ─┼─ assemble.py ─ character-dress.mjs ─ player-one.chr
-                               └─ clothes: garment.py ────────┘   (slots)        (levels, clips, KTX2)
+                               └─ clothes: garment.py ────────┘   (slots)        (levels, clips, WebP)
 ```
 
 ## Make him again
@@ -75,4 +75,4 @@ A bald head and the same head with hair, three pictures each. `wrap.py` lays the
 
 ## Checks
 
-`node kits/test/character-dress.mjs` holds the pack to the rig, its slots, its surfaces and its size. `node engine/test/character-look.mjs` draws him in the city and reads the picture: his face by day and under a lamp, his colours, and that his own light is left alone by the street's contact shadows.
+`node kits/test/character-dress.mjs` holds the pack to the rig, its slots, its surfaces and its size. `node engine/test/character-look.mjs` draws him in the city and reads the picture: his face, hair and jacket at noon, and whether his face can still be read at night under a lamp. `node engine/test/visual-v1-core.mjs` holds that the street's contact shadows leave a body with its own light alone, all but its shoes.

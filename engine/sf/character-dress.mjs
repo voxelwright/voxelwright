@@ -174,11 +174,12 @@ function lighter(indices, mesh, budgetTris) {
   }
   const target = Math.floor(budgetTris) * 3
   let out = indices
-  // Tight first; the far level may let go of small pieces.
-  for (const [error, flags] of [[0.02, []], [0.08, []], [0.2, ['Prune']], [1, ['Prune']]]) {
+  // Tight first; then across the cuts between a garment's panels, which reach the same count at a fiftieth of the error.
+  for (const [error, flags] of [[0.02, []], [0.1, ['Permissive']], [0.3, ['Permissive', 'Prune']]]) {
     ;[out] = MeshoptSimplifier.simplifyWithAttributes(indices, pos, 3, attr, 5, [0.35, 0.35, 0.35, 0.8, 0.8], null, target, error, flags)
     if (out.length <= target * 1.08) break
   }
+  if (!out.length) throw new Error(`a piece of ${indices.length / 3} triangles simplifies away to nothing at a budget of ${Math.floor(budgetTris)}`)
   return Uint32Array.from(out)
 }
 

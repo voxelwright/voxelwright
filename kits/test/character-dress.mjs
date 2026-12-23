@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { CHR_STATIC_FLOATS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../../engine/page/character-format.ts'
+import { CHR_STATIC_FLOATS, SLOTS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../../engine/page/character-format.ts'
+import { SURFACE_LOOKS } from '../../engine/page/character-materials.ts'
 import { followerRig, poseFollowers } from '../../engine/page/character-followers.ts'
 import { lighterMesh } from '../characters/characters.ts'
 import { reclip } from '../../engine/sf/character-dress.mjs'
@@ -55,7 +56,9 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   const seen = new Set(body.materialIds.subarray(0, body.vertexCount))
   assert.ok(!seen.has(0), 'every vertex says what it is made of')
   const have = new Set([...seen].map((id) => SURFACES[id]))
-  for (const s of ['skin', 'eye', 'hair', 'nylon', 'cotton', 'rib', 'cargo', 'rubber', 'metal']) assert.ok(have.has(s), `the body has ${s}`)
+  for (const s of ['skin', 'eye', 'cornea', 'lash', 'hair', 'nylon', 'cotton', 'rib', 'cargo', 'leather']) assert.ok(have.has(s), `the body has ${s}`)
+  // A name without a row of its own would be lit as bare plaster, and nothing would say so.
+  assert.deepEqual(Object.keys(SURFACE_LOOKS).sort(), SURFACES.slice(1).sort(), 'every surface a pack can name has a look, and no look is without a name')
   for (const m of body.materials) for (const k of ['baseColorImage', 'normalImage', 'metallicRoughnessImage', 'occlusionImage']) assert.ok(m[k] >= 0, `${m.name} has a ${k}`)
   // The renderer reads these fields off every material without asking; a pack without one parses, and then cannot be uploaded.
   const shape = (v) => (Array.isArray(v) ? `${v.length} numbers` : typeof v)
@@ -83,6 +86,40 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   ok(`a phone draws ${mid} triangles over ${light.vertexCount} vertices, each corner as it was`)
 }
 
+// ── The parts ──
+{
+  // What he wears can be told apart in the pack: every slot filled, and every triangle of every level in exactly one part.
+  assert.deepEqual([...new Set(body.slots.map((s) => s.slot))].sort(), [...SLOTS].sort(), 'every slot is filled')
+  const lists = [body, ...body.levels]
+  for (const [level, l] of lists.entries()) {
+    const spans = body.slots.map((s) => ({ ...s, at: s.spans[level][0], n: s.spans[level][1] })).filter((s) => s.n).sort((a, b) => a.at - b.at)
+    let at = 0
+    for (const s of spans) {
+      assert.equal(s.at, at, `level ${level}: "${s.part}" starts where the part before it ends`)
+      assert.equal(s.n % 3, 0, `level ${level}: "${s.part}" is whole triangles`)
+      const draw = l.primitives.find((p) => p.materialIndex === s.materialIndex)
+      assert.ok(draw && s.at >= draw.firstIndex && s.at + s.n <= draw.firstIndex + draw.indexCount, `level ${level}: "${s.part}" lies inside the draw of its own maps`)
+      at += s.n
+    }
+    assert.equal(at, l.indices.length, `level ${level}: no triangle is left without a part`)
+    // A coat may be gone at a distance only where nobody can see it: every slot is still worn in the lightest level.
+    assert.deepEqual([...new Set(spans.map((s) => s.slot))].sort(), [...SLOTS].sort(), `level ${level} still wears everything`)
+  }
+  // A garment has maps of its own, so another can take its place; only skin lies on one sheet.
+  const drawsOf = (slot) => new Set(body.slots.filter((s) => s.slot === slot).map((s) => s.materialIndex))
+  for (const slot of ['hair', 'under', 'top', 'bottom', 'shoes']) for (const m of drawsOf(slot)) {
+    assert.deepEqual([...new Set(body.slots.filter((s) => s.materialIndex === m).map((s) => s.slot))], [slot], `the maps of "${slot}" are its own`)
+  }
+  // And two garments share no vertex: taking one off cannot tear the other.
+  const owner = new Int16Array(body.vertexCount).fill(-1)
+  body.slots.forEach((s, k) => { for (let i = s.spans[0][0]; i < s.spans[0][0] + s.spans[0][1]; i++) { const v = body.indices[i]; assert.ok(owner[v] < 0 || owner[v] === k, `"${s.part}" shares a vertex with "${body.slots[owner[v]]?.part}"`); owner[v] = k } })
+  const spoilt = (change) => () => parseCharacterPack(writeCharacterPack({ ...body, slots: [{ ...body.slots[0], ...change }, ...body.slots.slice(1)] }).buffer)
+  assert.throws(spoilt({ slot: 'cape' }), /which is no slot/)
+  assert.throws(spoilt({ spans: body.slots[0].spans.slice(1) }), /in every level/)
+  assert.throws(spoilt({ spans: [[0, body.indices.length + 3], ...body.slots[0].spans.slice(1)] }), /runs past level 0/)
+  ok(`${body.slots.length} parts in ${SLOTS.length} slots (${body.slots.map((s) => s.part).join(', ')}): each its own triangles in every level, each garment its own maps and vertices`)
+}
+
 // ── The format ──
 {
   let old = 0
@@ -90,7 +127,7 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
     const b = bytes(f), a = parseCharacterPack(b.slice().buffer)
     if (a.compact) continue
     assert.ok(Buffer.from(writeCharacterPack(a)).equals(Buffer.from(b)), `${f}: read and written again, not a byte differs`)
-    assert.ok(!a.materialIds && !a.levels && !a.followers, `${f}: nothing new is read into it`)
+    assert.ok(!a.materialIds && !a.levels && !a.followers && !a.slots, `${f}: nothing new is read into it`)
     old++
   }
   assert.ok(old >= 22, `${old} older packs`)
