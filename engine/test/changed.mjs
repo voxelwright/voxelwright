@@ -63,7 +63,8 @@ export const RULES = [
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],
   [/^engine\/sf\/(?:kerbs\.mjs|sidewalk-widths\.(?:mjs|json))$/, 'surveyed kerbs and sidewalk widths', ['kerbs', 'street', ...REALM]],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
-  [/^engine\/page\/driver\.ts$/, 'starter keys and opening checkpoints', ['types', 'mack', 'save', 'garage', 'auto-stores']],
+  [/^engine\/page\/driver\.ts$/, 'starter keys and opening checkpoints', ['types', 'mack', 'save', 'garage', 'auto-stores', 'player-look']],
+  [/^engine\/page\/player-look\.ts$/, 'which body a player wears (#2447)', ['types', 'player-look', 'save']],
   [/^engine\/(sf|page)\/intro\//, 'the opening chase and garage handoff', ['types', 'act-zero', 'mack', 'intro-route', 'intro-hud-rules']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', 'auto-stores', ...REALM]],
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
@@ -122,6 +123,7 @@ export const RULES = [
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'build-server-regressions', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'portal', 'blocks', 'vehicle-damage-snapshot']],
   [/^engine\/(door|ping|server)\.mjs$/, "a dedicated server's door, its pings and its command line (#526, #2386)", ['arrival', 'door-address', 'ping', 'server-security', 'wire-compat', 'newest-pose', 'door-silent', 'phrase', 'lobby-suite']],
   [/^engine\/(page\/(lobbies[a-z-]*|latency|join-link)\.ts|test\/server-screens\.mjs)$/, "the servers' screens, a friend's link and coming back (#2386)", ['server-screens', 'phrase-links', 'lobby-suite']],
+  [/^engine\/(page\/presence\.ts|test\/(together|lib\/together)\.mjs)$/, 'what people see of each other in a shared city (#2447)', ['types', 'together']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],

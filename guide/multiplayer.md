@@ -314,3 +314,17 @@ cd engine && npm run lobby
 ```
 
 It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/stream-opening.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/server-screens.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 71 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+
+### Several players on one machine
+
+[engine/test/lib/together.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/lib/together.mjs) is for work on what people see of each other. It builds the game (30 seconds), starts the real master and a dedicated server on a scratch world, and opens a page for each player you name. Each is driven by keys, and `shots` puts what they see beside each other in one picture:
+
+```js
+const t = await together(['Ada', 'Bram'], { wears: { Ada: 'resident-03-marina-runner' } })
+await t.ada.hold('KeyW', 800)
+await t.shots('walk')
+t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
+await t.done()
+```
+
+`node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.

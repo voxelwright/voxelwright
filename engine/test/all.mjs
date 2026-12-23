@@ -276,6 +276,7 @@ let checks = [
   ['flip-wiring', 'node', ['../kits/test/flip-wiring.mjs'], false],
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
+  ['player-look', 'node', ['test/player-look.mjs'], false, here, { noCore: true }],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['behind-loader', 'node', ['../games/voxels-world/test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
@@ -481,6 +482,7 @@ let checks = [
   ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
+  ['together', 'node', ['test/together.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],

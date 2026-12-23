@@ -17,6 +17,23 @@ import { save } from './save.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; /** Where they are drawn, from the places told (person-track.ts). */ track: PersonTrack; /** What people.ts is given of them: one object for as long as they are here, filled in anew each frame. */ person: Person; now: Doing; then: Doing; struck: NonNullable<Person['struck']>; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
+/** Someone else in this world as they are shown now: what the map, the list of who is here and a check read of them. */
+export interface Here {
+  /** What the world knows them by (link.ts `Someone.by`), and the name over their head: text someone typed. */
+  readonly by: string; readonly name: string
+  /** Their feet as drawn (cells; the same array while they are here, filled in anew each frame) and how they face. */
+  readonly at: readonly [number, number, number]; readonly yaw: number
+  /** The living thing that carries them, by its record's id. */
+  readonly riding?: string
+  /** Whether someone plays them (a page), not a seat an agent holds nor a rule's actor. */
+  readonly player: boolean
+  /** Their own colour (`#rrggbb`), for a mark on the map, their name and their place in a list: the same on every page. */
+  readonly colour: string
+}
+/** Colours that stand apart from each other on the map, by night and by day. */
+const COLOURS = ['#ff9f1c', '#2ec4b6', '#e71d73', '#9bdb4d', '#4cc9f0', '#f7d002', '#b388ff', '#ff6b6b'] as const
+export const colourOf = (by: string): string => COLOURS[(seedOf(by) >>> 0) % COLOURS.length]
+
 /** A number of its own for a name, so that a name always looks the same person. */
 export const seedOf = (name: string) => { let h = 2166136261; for (const ch of name) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h | 0 }
 
@@ -26,7 +43,7 @@ const DOTS = ['.', '..', '...']
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number } }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
+export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number } }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null; everyone(): readonly Here[] } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
   try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
@@ -123,5 +140,6 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
     return shown
   })
   const stood: [number, number, number][] = []
-  return { get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by) => others.get(by)?.track.at ?? null }
+  const here: Here[] = []
+  return { get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, player: !by.includes('/') && !o.who.seat && o.who.was === undefined, colour: colourOf(by) }); return here } }
 }
