@@ -325,6 +325,9 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
     assert.match(wranglerSrc, /mode === "world-dev" \? "dist-world-dev"/)
 
     const workflowSrc = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+    // A recording the pinned bank lacks must stop the dev deploy, before it can stop a production one (#2359).
+    assert.match(workflowSrc, /fetch private game recordings\n\s+if: inputs\.target != 'site' &&/)
+    for (const out of ['dist-world', 'dist-world-dev']) assert.ok(workflowSrc.includes(`game-bank.mjs ${out}/page/sound/ai`), `${out} is checked for its recordings`)
     assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
     assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) != 'dev' && 'production' \|\| 'staging' \}\}/)
     assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+\(inputs\.target \|\| 'production'\) == 'production'/)
