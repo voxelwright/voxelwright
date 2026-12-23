@@ -17,6 +17,7 @@ import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { nightWeight } from '../../../../../engine/page/style.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
+import { signLight } from '../../../../../engine/page/sign-light.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 const DEFAULT_SPACE_Y = 6_000
@@ -309,6 +310,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       const mesh = known && !!furnitureView() && !off.has('furniture') && !podiumActive
       march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
+    if (BAY_ON && !podiumActive) signLight.lights(march.localLights)
     if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
     if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
     getPillars()?.syncLocalLights()

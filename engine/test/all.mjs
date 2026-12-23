@@ -141,6 +141,9 @@ let checks = [
   ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
+  // The light the street's lit signs throw on the road (#2504).
+  ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
+  ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
