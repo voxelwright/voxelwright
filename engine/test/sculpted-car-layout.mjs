@@ -1015,6 +1015,29 @@ function assertPartRangesValid(decoded, label) {
     assert.ok(boundPipes.includes('sculpted-car-glass0'), 'settled glass draws on glass0')
     assert.ok(boundPipes.includes('sculpted-car-glassDither0'), 'cross-fading glass draws on glassDither0')
 
+    // Cars of people in passive mode (#2447): blended, each by itself and after all that is solid, so a caller can order them.
+    {
+      const ghosts = [[21, 400], [22, 10_000]].map(([key, d2]) => ({ car: { ...baseCar, key, ghost: 1 }, level: 0, d2, px: 400, visible: true }))
+      const lit = { ...streetInput, format: 'rgba16float' }, frame = () => { runtime.resetFrame(); runtime.beginPrepare(lit, {}); runtime.prepareModel('valor_duelist', ghosts, lit, [0, 0, 0]); boundPipes.length = 0; runtime.draw(pass, 'solid') }
+      frame(); await new Promise((r) => setTimeout(r, 0)); frame()
+      assert.ok(!boundPipes.some((p) => /under|ghost/.test(p)), `they are not drawn among the solid ones (${boundPipes})`)
+      const list = []; runtime.ghosts(list)
+      assert.deepEqual(list.map((g) => g.far), [20, 100], 'each is one of its own, with how far it is')
+      boundPipes.length = drawCalls.length = 0; list[1].draw(pass)
+      assert.deepEqual([...new Set(boundPipes)], ['sculpted-car-under0', 'sculpted-car-ghost0'], 'its depth, then its nearest surface')
+      assert.equal(new Set(drawCalls.map((d) => d.firstInstance)).size, 1, 'and of that car alone')
+      // Where no car has levels the pattern's pipelines were never asked for: a ghost asks, or it would be solid until (and if ever) its own come.
+      const { createCarPipelines } = await import('../page/sculpted-car-runtime/pipelines.ts')
+      const plain = createCarPipelines({ device: { ...device, createRenderPipelineAsync: (d) => (/under|ghost/.test(d.label) ? Promise.reject(new Error('no')) : device.createRenderPipelineAsync(d)) }, unloaded: false }, fakeGpu, { colorLayout: {}, shadowModelLayout: {} }, false)
+      const warn = console.warn; console.warn = () => {}
+      await plain.warm('rgba16float', false)
+      assert.equal(plain.pipes.solidDither0, undefined)
+      assert.equal(plain.ghosts('rgba16float', 0), false)
+      for (let i = 0; i < 20 && !plain.pipes.solidDither0; i++) await new Promise((r) => setTimeout(r, 1))
+      console.warn = warn
+      assert.ok(plain.pipes.solidDither0 && plain.pipes.solidDamagedDither0, 'the pattern is there for a ghost whose own pipelines are not')
+    }
+
     // Frame 3: car with detached HOOD & shattered Windshield skips those partRanges cleanly!
     runtime.resetFrame()
     runtime.beginPrepare(streetInput, {})

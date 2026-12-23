@@ -114,7 +114,7 @@ export function createSculptedCarRuntime(
   const effects = createDamageEffects(detachedWheelTracker)
   const { planInstances } = createInstancePlanner(damageBridge)
   const { hasDetachedWheels, stagePoses } = createPoseStaging(state, damage, effects)
-  const { tallyDraws, draw } = createColorPass(state, pipes, bindings)
+  const { tallyDraws, draw, ghosts: ghostDraws } = createColorPass(state, pipes, bindings)
   const { beginCastShadows, castShadow, finishCast, recordShadow } = createShadowPass(state, pipes, bindings, damage)
   let frameAdvancedSincePrepare = false
   const ownedWheelIds = new Set<number>()
@@ -257,6 +257,7 @@ export function createSculptedCarRuntime(
     beginPrepare,
     prepareModel,
     draw,
+    ghosts: ghostDraws,
     beginCastShadows,
     castShadow,
     finishCast,

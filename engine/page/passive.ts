@@ -14,12 +14,16 @@ export interface PassiveSwitch {
   set(on: boolean): void
   /** They come back from the hospital: safe there for a moment, passive or not. */
   back(): void
+  /** What the world tells everyone of this page's person: 1 passive, 2 while it ends, 0 not. Where that is not what this says, for longer than an answer takes, it asks again. */
+  told(is: number): void
   /** Called every frame, or as often as there is one. */
   step(): void
 }
 const KEY = 'village.passive'
 /** While it is on it is asked for again this often (ms): a server that started again, or another world, knows nothing of it. */
 const AGAIN = 5000
+/** How long the world may say another thing than the switch before it is asked (ms). */
+const DIFFERS = 1000
 export const PASSIVE_WORDS = {
   on: "Passive: players can't hurt you, and you can't hurt them.",
   fight: (s: number) => `You were just in a fight. Passive in ${s} s.`,
@@ -47,6 +51,8 @@ export function passiveSwitch(o: {
   /** Each choice of the player's makes the answers still on their way old. */
   let choice = 0
   let told = '', missed = 0
+  /** Since when the world has said another thing than this. */
+  let differs: number | null = null
   const left = () => Math.max(1, Math.ceil((until - o.now()) / 1000))
   const take = (a: PassiveAnswer) => {
     const was = state
@@ -80,6 +86,12 @@ export function passiveSwitch(o: {
       void ask(true)
     },
     back() { if (heard) void o.ask('back') },
+    told(is) {
+      // (A wait cancelled just as it was over: `on` had been heard, and nobody was left to hear so.)
+      if (!heard || busy || is === (state === 'on' ? 1 : state === 'ending' ? 2 : 0)) { differs = null; return }
+      differs ??= o.now()
+      if (o.now() - differs >= DIFFERS) { differs = null; void ask(false) }
+    },
     step() {
       const now = passiveTag(self)
       if (heard && now !== told) { told = now; for (const f of listening) f() }

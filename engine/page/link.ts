@@ -154,6 +154,8 @@ export interface Link {
   aboard(id: string): Aboard[]
   /** A seat this page lost while it was silent. */
   onlostride?: (id: string) => void
+  /** Whether the world has this page's own person passive, as it tells everyone: `Someone.passive`, 0 for not. */
+  onpassive?: (is: number) => void
   /** The driver says what the car's radio plays, for whoever rides along. */
   radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
@@ -408,6 +410,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       const who = data as Someone
       if (who.by === self.me) {
         if (typeof who.lostRide === 'string') self.onlostride?.(who.lostRide)
+        self.onpassive?.(who.passive === 1 || who.passive === 2 ? who.passive : 0)
         return
       }
       if (who.gone) there.delete(who.by); else there.set(who.by, who)

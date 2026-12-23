@@ -1145,6 +1145,10 @@ if (existsSync(shippedManifest)) {
   assert.ok(entries.includes('fs_vel') && entries.includes('fs_ghost_vel') && entries.length >= 6, `the entry points are found (${entries})`)
   for (const name of entries) assert.equal(CHAR_WGSL.split(new RegExp(`\\b${name}\\(`)).length - 1, 1, `${name} is an entry point and is only written, never called`)
   ok('no entry point of the character shader is called by another')
+  // What of a figure is left out near the eye and far away is left out of a ghost's depth as well, and by the one rule.
+  const of = (name) => { const at = CHAR_WGSL.search(new RegExp(`fn ${name}\\(`)); return CHAR_WGSL.slice(at, CHAR_WGSL.indexOf('\n}', at)) }
+  for (const name of ['evalCharacter', 'fs_under', 'fs_aux']) assert.match(of(name), /if \(fadedOut\(in\)\) \{ discard; \}/, `${name} leaves out what is faded`)
+  ok("a ghost's depth is left out where its colour is")
 }
 
 console.log(`character-skin: ${passed} checks passed`)

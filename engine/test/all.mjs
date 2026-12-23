@@ -506,6 +506,7 @@ let checks = [
   ['car-seats', 'node', ['--test', 'test/car-seats.mjs'], false, here, { noCore: true }],
   ['car-boarding', 'node', ['--test', '../kits/test/car-boarding.mjs'], false, here, { noCore: true }],
   ['passive', 'node', ['test/passive.mjs'], false],
+  ['passive-mode', 'node', ['../games/voxels-world/test/passive-mode.mjs'], false, here, { noCore: true }],
   ['together-passive', 'node', ['test/together-passive.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-seats', 'node', ['test/together-seats.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with three players' }],
   ['together-unlocks', 'node', ['test/together-unlocks.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],

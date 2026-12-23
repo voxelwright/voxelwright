@@ -2,7 +2,7 @@
 // The middle of a body is thin and its outline thicker (not whole: over something bright that would be a broken black
 // line), and far away all of it is thicker, which keeps a figure at forty metres a figure. A person, what they hold and
 // their car are blended over the city by pipelines of their own, made when the first ghost is near (characters.ts,
-// sculpted-car-runtime/pipelines.ts). Until those are ready pixels are left out in a fine pattern that moves on every
+// sculpted-car-runtime/pipelines.ts), after all that is solid. Until those are ready pixels are left out in a fine pattern that moves on every
 // frame for the temporal filter to even out; without one it stands still (phase 0).
 //
 // An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended.
@@ -19,6 +19,18 @@ export function towardGhost(now: number, passive: boolean, dt: number): number {
 }
 /** Which of the pattern's 64 places a frame has: none of them where nothing averages the frames. */
 export const ghostPhase = (frame: number, temporal: boolean): number => (temporal ? frame & 63 : 0)
+
+/** One of this frame's ghosts, blended: how far it is from the eye (cells), and what draws it, with all it needs bound anew. */
+export interface GhostDraw { readonly far: number; draw(pass: GPURenderPassEncoder): void }
+/** Somebody at a wheel is drawn after the car round them, and what someone holds after them: they count as this much nearer (cells). */
+export const IN_CAR = 30, IN_HAND = 12
+/** Draws them once all that is solid has been, the farthest first: each is blended over what stands behind it, another ghost too. Empties the list. */
+export function drawGhosts(pass: GPURenderPassEncoder, list: GhostDraw[]): void {
+  if (!list.length) return
+  list.sort((a, b) => b.far - a.far)
+  for (const g of list) g.draw(pass)
+  list.length = 0
+}
 
 /** `amount` 0 is whole and 1 a ghost, `normal` the surface's and `seen` the way to it from the eye (cells). */
 export const GHOST_WGSL = /* wgsl */ `

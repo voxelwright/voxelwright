@@ -3,6 +3,7 @@ import type { HuskStreetInput } from '../husk-street.ts'
 import type { HuskCarPose, HuskPlanned } from '../husk-car.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import type { DeformState } from '../crash-field.ts'
+import type { GhostDraw } from '../ghost-look.ts'
 import type {
   VehicleDamageBridge,
   VehicleDamageBridgeOptions,
@@ -111,6 +112,8 @@ export interface SculptedCarRuntime {
     paintOf?: (car: HuskCarPose) => HuskPaintOverride | null | undefined,
   ): SculptedModelDrawStats
   draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void
+  /** Adds the cars of people in passive mode, to be drawn after all that is solid (ghost-look.ts `drawGhosts`). */
+  ghosts(out: GhostDraw[]): void
   beginCastShadows(): void
   castShadow(modelId: string, planned: HuskPlanned, mask: number, origin: Vec3, deform?: DeformState): void
   finishCast(shadowOriginFallback?: Vec3): void

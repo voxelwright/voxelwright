@@ -33,7 +33,7 @@ import {
   type CharacterClipOverride,
   type CharacterPoseResult,
 } from './character-anim.ts'
-import { ghostPhase } from '../../engine/page/ghost-look.ts'
+import { ghostPhase, IN_CAR } from '../../engine/page/ghost-look.ts'
 import { isTownEye, type Person } from '../../engine/page/people.ts'
 import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
@@ -491,6 +491,8 @@ interface QueuedDraw {
   readonly own: boolean
   readonly lod: CharacterLodTier
   readonly pose: CharacterPoseResult
+  /** How far they are from the eye, for the order ghosts are drawn in (cells). */
+  readonly far: number
 }
 
 import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
@@ -2231,7 +2233,7 @@ export function createCharacterRenderer(
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
 
-      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0) })
       if (!p.own) npcQueuedCount++
       lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
@@ -2344,12 +2346,12 @@ export function createCharacterRenderer(
       const kind = preparedWriteVel ? 'vel' : 'lit'
       pass.setBindGroup(0, gpu.group0)
       pass.setBindGroup(1, worldGroupFor(gpu, preparedPanes))
-      let lastPipe: GPURenderPipeline | null = null, ghosts = false
+      let lastPipe: GPURenderPipeline | null = null
       let lastModel: GpuCharacterModel | null = null
       let lastIndexBuf: GPUBuffer | null = null
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
-        if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) { ghosts = true; continue }
+        if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) continue
         const m = q.model
         const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
         const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
@@ -2377,8 +2379,15 @@ export function createCharacterRenderer(
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
-      // (After everyone else, who may stand behind one.)
-      if (ghosts) for (const q of queued) if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) for (const draw of ['under', 'ghost'] as const) drawBody(pass, gpu, q, `${draw}-${kind}`, preparedFormat)
+    },
+    ghosts(out) {
+      if (!gpu || !preparedFormat || !preparedPanes) return
+      const g = gpu, fmt = preparedFormat, panes = preparedPanes, kind = preparedWriteVel ? 'vel' : 'lit'
+      for (const q of queued) if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) out.push({ far: q.far, draw(pass) {
+        pass.setBindGroup(0, g.group0)
+        pass.setBindGroup(1, worldGroupFor(g, panes))
+        for (const draw of ['under', 'ghost'] as const) drawBody(pass, g, q, `${draw}-${kind}`, fmt)
+      } })
     },
     recordAux(pass) {
       if (!gpu || !queued.length || !preparedPanes) return

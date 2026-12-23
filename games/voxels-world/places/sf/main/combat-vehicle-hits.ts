@@ -55,7 +55,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     if (!hit.bodyId) return false
     const th = driven(hit.bodyId)
     if (!th) return false
-    if (th.ghost) return true // A passive player's car takes no dent, and the server would say the same.
+    if (th.spared) return true // A passive player's car takes no dent, nor one from them: it is the server that says so.
     if (round?.tire === 'hit' || round?.glass === 'hit') {
       triggerHitmarker(false)
       return true
@@ -78,7 +78,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
   const probeVehicleTire = (hit: RayHit, origin: readonly [number, number, number], dir: readonly [number, number, number]) => {
     if (isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
     const th = driven(hit.bodyId)
-    if (!th || th.ghost || !th.motor?.feet?.length) return null
+    if (!th || th.spared || !th.motor?.feet?.length) return null
     const piece = moving.get(hit.bodyId)
     if (!piece) return null
     const tirePunctured = th.tireState?.punctured ?? th.durableDamage?.tire_punctured ?? 0
@@ -121,7 +121,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
       return pane ? { ...pane, deferred: true } : null
     }
     const th = driven(hit.bodyId)
-    if (!th || th.ghost) return null
+    if (!th || th.spared) return null
     return alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null
   }
 

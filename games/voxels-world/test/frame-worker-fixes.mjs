@@ -331,6 +331,26 @@ await check('#1405: somebody asleep on a street car hears that it drives off', (
   assert.deepEqual(result, [[], [[1, 2, 3]], [[2, 2, 3], [3, 2, 3]], [], [[]], []], 'a step for every change of the cars round them, and none while nothing moves')
 })
 
+await check('#2447: a crash that breaks the car still says that another person was driving it', () => {
+  const result = runFreshWorkerProbe(ridingBridge
+    .replace('onCollision: noop', 'onCollision: (speed, at, inVehicle, driven) => crashes.push([speed > 0, inVehicle, driven])')
+    .replace('getAlive: () => ({ riding, things: [car], tune: { crashFeel: 1 }, heard: noop })', 'getAlive: () => alive')
+    .replace('let ticking = false', 'const crashes = [], alive = { riding: car, driving: null, things: [car], tune: { crashFeel: 1 }, where: () => ({ at: [0, 0, 0] }), heard() { alive.riding = alive.driving = null } }\n    let ticking = false') + `
+    bridge.moving.set(car.id, piece)
+    const crash = (driving) => {
+      Object.assign(alive, { riding: car, driving })
+      bridge.fallOn(1 / 30)
+      ticking = false
+      bridge.mover.onmessage({ data: { age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, simDt: 1 / 30, words: Uint32Array.of(10, 15, car.id, 0, 0, 0, 0, 0x43fa0000, 0x461c4000, 0, 0, 0, 0x43fa0000, 0, 0xbf800000, 0, 0) } })
+      return alive.riding
+    }
+    const gone = [crash(null), crash(car)]
+    console.log(JSON.stringify({ crashes, gone }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, { crashes: [[true, true, true], [true, true, false]], gone: [null, null] })
+})
+
 await check('#1924: 140 km/h through late frames, blast flush and impact recovery', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
     bridge.moving.set(car.id, piece)

@@ -295,6 +295,11 @@ fn characterRain(in: VertOut) -> f32 {
   return wet;
 }
 
+/** Whether a pixel is left out because the figure is close to the eye, or at the edge of what is drawn. */
+fn fadedOut(in: VertOut) -> bool {
+  let shown = instances[in.slot].fade * cameraNearDitherFade(max(length(in.worldPos - u.eye), 0.001), ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  return shown < 1.0 && shown <= blueNoiseDither(in.pos.xy);
+}
 fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // Sample all textures in uniform control flow before any discard or per-fragment branch (WGSL uniformity).
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
@@ -308,8 +313,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
   let seen = in.worldPos - u.eye;
   let dist = max(length(seen), 0.001);
-  let effFade = instances[in.slot].fade * cameraNearDitherFade(dist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
-  if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
+  if (fadedOut(in)) { discard; }
   if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, seen, u.ghostPhase)) { discard; }
   var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
@@ -521,6 +525,8 @@ fn velocityOf(in: VertOut) -> vec2f {
 // A ghost (ghost-look.ts): first its depth alone, then its nearest surface once, blended over what stands behind.
 @fragment fn fs_under(in: VertOut) {
   if (textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a < mat.alphaCutoff && mat.isMask > 0.5) { discard; }
+  // (As their colour is left out close to the eye and at the edge of what is drawn: or their depth stands there with nothing in it.)
+  if (fadedOut(in)) { discard; }
 }
 fn ghostly(colour: vec4f, in: VertOut) -> vec4f { return vec4f(colour.rgb, ghostCover(-instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye)); }
 @fragment fn fs_ghost(in: VertOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return ghostly(evalCharacter(in, front), in); }
@@ -531,9 +537,7 @@ fn ghostly(colour: vec4f, in: VertOut) -> vec4f { return vec4f(colour.rgb, ghost
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
-  let camDist = length(in.worldPos - u.eye);
-  let effFade = instances[in.slot].fade * cameraNearDitherFade(camDist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
-  if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
+  if (fadedOut(in)) { discard; }
   if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye, u.ghostPhase)) { discard; }
   // Demodulate against the same low-frequency pigment as the colour pass.
   var base = baseSample.rgb;

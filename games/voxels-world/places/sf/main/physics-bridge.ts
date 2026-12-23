@@ -958,7 +958,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
       if (!far) noteCoreDropped(answer.droppedSeconds)
       const told = readInto(answer.words, moverTold)
-      const rideBefore = alive.riding
+      const rideBefore = alive.riding, drivenBefore = !!rideBefore && alive.driving !== rideBefore
       const driver = step ? stepRide : rideBefore
       // A place command queued after this tick has already moved the car
       // locally. Keep real cuts and strikes, but discard the obsolete LIVE.
@@ -1028,7 +1028,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far) me.heard(answer, told)
       if (speed > 0) {
         const at = rideAt ?? me.feet?.at
-        if (at) deps.onCollision(speed, at, Boolean(rideBefore))
+        if (at) deps.onCollision(speed, at, Boolean(rideBefore), drivenBefore)
       }
       // Invisible-hit detector (#1613): log if the player/driven car strikes a world voxel or fells a pole
       // whose visual L0 sector or furniture tile has not uploaded to the GPU yet.

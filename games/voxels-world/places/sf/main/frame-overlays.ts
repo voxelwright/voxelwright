@@ -17,6 +17,7 @@ import { createHiZPyramid, type HiZSnapshot, type HiZPyramid } from '../../../..
 import { createSceneColorCopy, isVehicleGlassRefractionEnabled } from '../../../../../engine/page/scene-color-copy.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
+import { drawGhosts, type GhostDraw } from '../../../../../engine/page/ghost-look.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { fogBank, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
 import { gateFog } from '../../../../../engine/page/weather.ts'
@@ -132,6 +133,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getSeenFirst,
   } = deps
 
+  /** This frame's people in passive mode and their cars, for as long as it takes to draw them. */
+  const ghosts: GhostDraw[] = []
   const overlayPasses: OverlayPasses = {
     passes: 0,
     merged: 0,
@@ -867,6 +870,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawPeople && folk) folk.record(pass)
         if (drawWires && catenaryWires) catenaryWires.record(pass)
         if (drawBanners && clothBanners) clothBanners.record(pass)
+        // People in passive mode and their cars, over all that is solid and stands behind them.
+        if (drawHusk && husk) husk.ghosts(ghosts)
+        if (drawPeople && folk) folk.ghosts(ghosts)
+        drawGhosts(pass, ghosts)
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
         let tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)

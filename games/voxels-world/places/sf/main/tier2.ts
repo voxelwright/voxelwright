@@ -430,8 +430,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.8)
       }
     },
-    onCollision: (speed, at, inVehicle) => {
-      if (inVehicle && sparedPassenger(livingWiring.alive.riding, livingWiring.alive.driving)) return
+    onCollision: (speed, at, inVehicle, driven) => {
+      if (sparedPassenger(driven)) return
       // Thrown out of a car, what hits them is felt by the ragdoll (car-bailout.ts), not by the body waiting under it nor,
       // in the answer that brings both, by the seat they have just left: the empty car's crash was theirs a second time.
       const hit = () => {

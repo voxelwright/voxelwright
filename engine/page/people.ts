@@ -28,7 +28,7 @@ import {
   type WeaponMount,
 } from './weapon-mesh.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
-import { GHOST_WGSL, ghostPhase } from './ghost-look.ts'
+import { drawGhosts, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -1851,6 +1851,8 @@ export interface People {
   prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
+  /** Adds the people in passive mode and what they hold, which `record` leaves out: ghost-look.ts `drawGhosts`. */
+  ghosts(out: GhostDraw[]): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, seconds: number, sharedPass?: GPURenderPassEncoder): void
   /** Queues nearby prepared people as OBB shadow casters into `DynamicShadows` (zero GC). Call after `prepare()`. */
   castShadows(shadows: DynamicShadows): number
@@ -2712,7 +2714,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     record(pass) {
       if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed && !drawnWeapons.length) || !preparedPanes) return
       if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
-      let ghosts = false
       if (preparedLies || preparedBoxes || drawnWeapons.length) {
         pass.setBindGroup(0, view0)
         pass.setBindGroup(1, litFor(preparedPanes))
@@ -2738,7 +2739,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             const mesh = drawnWeapons[i]
             const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
             if (glbEntry?.state === 'ready' && weaponGlbPass) {
-              if (weaponFrames[i * WEAPON_FRAME + 12] < 0) { ghosts = true; continue }
+              if (weaponFrames[i * WEAPON_FRAME + 12] < 0) continue
               if (glbEntry.blended.length > 0) hasBlended = true
               if (glbEntry.opaque.length > 0) {
                 if (activePipe !== weaponGlbPass) {
@@ -2785,23 +2786,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (preparedSkinned && self.characters) {
         self.characters.record(pass)
       }
-      if (ghosts) {
-        pass.setBindGroup(0, view0)
-        pass.setBindGroup(1, litFor(preparedPanes))
-        pass.setPipeline((preparedWriteVel ? weaponsGlbBlendVel : weaponsGlbBlend)!)
-        pass.setVertexBuffer(1, weaponInstanceBuffer)
-        for (let i = 0; i < drawnWeapons.length; i++) {
-          const mesh = drawnWeapons[i], entry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
-          if (entry?.state !== 'ready' || !(weaponFrames[i * WEAPON_FRAME + 12] < 0)) continue
-          for (const prim of [...entry.opaque, ...entry.blended]) {
-            if (mesh.part !== undefined && prim.part !== mesh.part) continue
-            pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
-            pass.setVertexBuffer(0, prim.vbo)
-            pass.setIndexBuffer(prim.ibo, 'uint32')
-            pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
-          }
-        }
-      }
       if (preparedNamed && signSheet) {
         pass.setPipeline(preparedWriteVel ? signedVel : signed)
         pass.setBindGroup(0, signView)
@@ -2810,19 +2794,42 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         pass.draw(6, preparedNamed)
       }
     },
+    ghosts(out) {
+      const panes = preparedPanes, blend = preparedWriteVel ? weaponsGlbBlendVel : weaponsGlbBlend
+      if (!panes) return
+      if (preparedSkinned) self.characters?.ghosts?.(out)
+      for (let i = 0; i < drawnWeapons.length; i++) {
+        const at = i * WEAPON_FRAME, mesh = drawnWeapons[i], entry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
+        if (entry?.state !== 'ready' || !blend || !(weaponFrames[at + 12] < 0)) continue
+        out.push({ far: Math.hypot(weaponFrames[at + 3], weaponFrames[at + 7], weaponFrames[at + 11]) - IN_HAND, draw(pass) {
+          pass.setBindGroup(0, view0)
+          pass.setBindGroup(1, litFor(panes))
+          pass.setPipeline(blend)
+          pass.setVertexBuffer(1, weaponInstanceBuffer)
+          for (const prim of [...entry.opaque, ...entry.blended]) {
+            if (mesh.part !== undefined && prim.part !== mesh.part) continue
+            pass.setBindGroup(2, mesh.finish === 'gold' ? prim.gold : prim.bindGroup)
+            pass.setVertexBuffer(0, prim.vbo)
+            pass.setIndexBuffer(prim.ibo, 'uint32')
+            pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
+          }
+        } })
+      }
+    },
     recordAux(pass) {
       if (preparedSkinned && self.characters) self.characters.recordAux(pass)
     },
     draw(encoder, to, view, seconds, sharedPass) {
       if (!self.prepare(to, view, seconds)) return
-      if (sharedPass) { self.record(sharedPass); return }
+      const all = (into: GPURenderPassEncoder) => { const ghosts: GhostDraw[] = []; self.record(into); self.ghosts(ghosts); drawGhosts(into, ghosts) }
+      if (sharedPass) { all(sharedPass); return }
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      self.record(pass)
+      all(pass)
       pass.end()
     },
     castShadows(shadows) {

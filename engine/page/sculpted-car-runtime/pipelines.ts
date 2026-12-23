@@ -237,12 +237,16 @@ export function createCarPipelines(
 
   /** The format whose ghost pipelines are asked for, with a velocity target or without. */
   const ghostsFor: [GPUTextureFormat | null, GPUTextureFormat | null] = [null, null]
+  /** And the one whose cross-fade pipelines a ghost has asked for. */
+  let patternFor: GPUTextureFormat | null = null
   /**
    * Whether the car of somebody in passive mode can be blended (ghost-look.ts). Its pipelines are made when the first one
    * is drawn, behind play; until then it is drawn by the cross-fade's pattern.
    */
   function ghosts(format: GPUTextureFormat, vel: 0 | 1): boolean {
     const keys = [`under${vel}`, `ghost${vel}`, `underDamaged${vel}`, `ghostDamaged${vel}`] as const
+    // (Until they are made, or if they cannot be, it is drawn by the pattern: the cross-fade's pipelines, which cars of one level never asked for. Without either it would be solid.)
+    if (patternFor !== format && warmedFormat === format) { patternFor = format; void warm(format, false, true).catch((e) => console.warn('sculpted-car: a ghost has no pattern', e)) }
     if (ghostsFor[vel] === format) return keys.every((k) => pipes[k])
     const module = colorModuleCache
     if (!module || warmedFormat !== format) return false

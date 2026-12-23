@@ -5,33 +5,54 @@ import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living/types.ts'
 import { passiveMode, passiveSwitch, setPassiveMode } from '../../../../../engine/page/passive.ts'
 import type { People } from '../../../../../engine/page/people.ts'
-import type { Here } from '../../../../../engine/page/presence.ts'
+import type { Ghostly } from '../../../../../engine/page/presence.ts'
 import { save } from '../../../../../engine/page/save.ts'
 
+/** A car nobody drives any more is its last driver's while it goes faster than this (cells a second), and until it has not for so long (ms): rules/harm.mjs `cover`. */
+const ROLLS = 2, STOPS = 500
+
 export function wirePassive(o: {
-  far: Pick<Link, 'passive' | 'live'>
-  others: { everyone(): readonly Here[] }
+  far: Pick<Link, 'passive' | 'live' | 'onpassive'>
+  others: { ghosts(out: Ghostly[]): void; driven(ref: string): boolean }
   folk: Pick<People, 'from' | 'ownGhost'>
   alive: Pick<Living, 'things' | 'driving'>
   say(line: string): void
+  prefs?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  now?(): number
 }): void {
-  const { far, folk, alive } = o
-  const mine = passiveSwitch({ ask: (what) => far.passive(what), live: () => far.live, say: o.say, known: () => setPassiveMode(mine), prefs: save.prefs, now: () => performance.now() })
-  const cars = new Map<string, number>(), shown = new Set<Thing>()
-  let own = 0
+  const { far, folk, alive, others } = o, now = o.now ?? (() => performance.now())
+  const mine = passiveSwitch({ ask: (what) => far.passive(what), live: () => far.live, say: o.say, known: () => setPassiveMode(mine), prefs: o.prefs ?? save.prefs, now })
+  far.onpassive = (is) => mine.told(is)
+  /** Everybody else who is passive or looks it, and by the thing they drive. */
+  const them: Ghostly[] = [], cars = new Map<string, Ghostly>()
+  /** The cars that are not as they were: whose passive mode they have (this page's own person: null), and when each last moved or was driven. */
+  const kept = new Map<Thing, { by: string | null; at: number }>()
+  let own = 0, last = now()
   folk.ownGhost = () => own
-  folk.from.unshift((_view, seconds) => {
+  folk.from.unshift(() => {
+    const t = now(), dt = Math.min(0.1, (t - last) / 1000)
+    last = t
     mine.step()
-    own = towardGhost(own, mine.passive, seconds)
+    own = towardGhost(own, mine.passive, dt)
+    others.ghosts(them)
+    if (!them.length && !own && !mine.passive && !kept.size) return []
     cars.clear()
-    for (const p of o.others.everyone()) if (p.riding !== undefined && p.drives && p.ghost > 0) cars.set(p.riding, p.ghost)
+    for (const p of them) if (p.drives !== undefined) cars.set(p.drives, p)
     const ride = alive.driving
-    // (A car nobody drives any more is whole again at once: it can be hit.)
-    for (const t of shown) if (t !== ride && !cars.has(t.ref ?? '')) { t.ghost = 0; shown.delete(t) }
-    if (cars.size) for (const t of alive.things) { const g = t.ref === undefined ? undefined : cars.get(t.ref); if (g !== undefined && t !== ride) { t.ghost = g; shown.add(t) } }
-    if (ride) { ride.ghost = own; shown.add(ride) }
+    for (const car of alive.things) {
+      const driver = car === ride ? null : cars.get(car.ref ?? ''), was = kept.get(car), taken = car.ref !== undefined && others.driven(car.ref)
+      // Whose it is now, or whose it still is: jumped out of, it goes on as it was until it stops or somebody has it.
+      const by = driver ? driver.by : car === ride ? null : was && !taken && t - was.at < STOPS ? was.by : undefined
+      const is = by === undefined ? undefined : by === null ? { passive: mine.passive, ghost: own } : driver ?? them.find((p) => p.by === by)
+      if (is && by !== undefined) kept.set(car, { by, at: car === ride || driver || Math.abs(car.state?.speed ?? 0) > ROLLS ? t : was!.at })
+      else if (was) kept.delete(car)
+      if (is || was) car.ghost = is?.ghost ?? 0
+      // (Their own car is hurt by whoever sits in it, as before.)
+      car.spared = car !== ride && ((is?.passive ?? false) || (mine.passive && taken))
+    }
+    for (const car of kept.keys()) if (!car.alive) kept.delete(car)
     return []
   })
 }
-/** Whether a crash of the car they ride in is no harm to this page's person: they are passive, and another drives. */
-export const sparedPassenger = (riding: unknown, driving: unknown): boolean => !!riding && !driving && !!passiveMode()?.passive
+/** Whether a crash is no harm to this page's person: they are passive, and another drove what they rode in. */
+export const sparedPassenger = (driven: boolean): boolean => driven && !!passiveMode()?.passive
