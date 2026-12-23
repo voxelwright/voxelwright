@@ -9,7 +9,7 @@
 import { grow, meets, near, none, wider, without } from './cell-boxes.mjs'
 
 /** How long is spent reading at a time, and putting cells back at a time (ms, by the clock); and the least pause between two. */
-const SLICE = 3, STEP = 5, PAUSE = 30
+const SLICE = 1, STEP = 5, PAUSE = 30
 /** What a page is told of cells put back, all of a world's places together, in bytes a second: nobody waits for it, and a slow line has other things to carry. No more rows at once than are a quarter second of that. */
 const BYTES = 150_000, ROWS = 1500
 /** A tile of the ground takes a while to be taken in (ms of it hold the world): one a second, and nothing else of this within so long of it. */

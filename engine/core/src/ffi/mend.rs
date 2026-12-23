@@ -21,6 +21,13 @@ pub extern "C" fn world_mend_words() -> *const i32 {
     INSTANCE.with_borrow(|i| i.mended.as_ptr())
 }
 
+/// `world_edit(-1)` for rows of `world_mend_rows`, some at a time: a street lamp of which only half is back is not one
+/// that was cut, and one that lies about goes once it stands again.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_give_back() {
+    super::bodies::tell_world_edit(-1, None, false, true);
+}
+
 /// How many bodies reach into a box of cells that keep it as it is: a car, someone lying down, a piece that moves.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_bodies_in(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> usize {

@@ -244,12 +244,12 @@ async function witnesses(bytes) {
 let seen = zones ? await witnesses(startupBytes) : null
 /** Whether what the zones remember has changed since the server was last given it, and when that was. */
 let zonesDirty = false, zonesKept = Date.now()
-/** Does an edit in a core's own form (page/edits.ts), put last. */
-function put(c, words) {
+/** Does an edit in a core's own form (page/edits.ts), put last. `back`: it gives the world cells it was made with (`world_mend_rows`). */
+function put(c, words, back = false) {
   // The room first, then the memory: making room may grow it, and what was read before is then gone.
   const room = c.edits_room(words.length)
   new Int32Array(c.memory.buffer, room, words.length).set(words)
-  c.world_edit(-1)
+  if (back) c.world_give_back(); else c.world_edit(-1)
 }
 /**
  * Tells the zones of an edit the world's core has done. `how`: 'loose', it may be healed back; 'kept', it stays as it
@@ -2781,7 +2781,7 @@ if (zones) {
 const back = !workerData.mends ? null : puttingBack({
   core: () => core, post: (m) => parentPort.postMessage(m), told: (n, released) => told(n, released), lives: () => livesNow(), feet: () => mendsPeople().map((p) => p.at),
   // (The solver is woken: half of a lamp may lie a street away, and goes once the lamp stands again.)
-  edit: (words) => { edit(words, 'replay'); nudged = true },
+  edit: (words) => { put(core, words, true); nudged = true },
   // Each by a cell in its middle: a box needs those as well whose edge is near it (page/bay/residency.ts `keysOf`).
   tiles: ([x0, , z0, x1, , z1]) => {
     if (!GROUND || holds(core, x0, z0, x1, z1, 1)) return []

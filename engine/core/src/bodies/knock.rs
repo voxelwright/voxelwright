@@ -946,6 +946,40 @@ mod tests {
         assert!(records(&bodies.out, GONE).iter().any(|g| g[0] == id), "the page is told");
     }
 
+    /// #2447: a mended street comes back some rows at a time, and the world moves between.
+    #[test]
+    fn a_lamp_given_back_in_halves_stands_and_is_not_cut() {
+        let _s = street(&lamp());
+        for back in [true, false] {
+            let mut bodies = Bodies::new();
+            let f = furniture::standing([AT[0], AT[2]], [AT[0] + 1, AT[2] + 1]).remove(0);
+            let cells: Vec<Run> = f.cells().into_iter().map(|[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: bodies.ground.kind(x, y, z) }).collect();
+            bodies.blast([AT[0] + 10, AT[1] + 4, AT[2]], 14, None, false);
+            bodies.advance(1.0 / 60.0);
+            let was = records(&bodies.out, FELLED).len();
+            assert!(standing_cells(&mut bodies) == 0);
+            bodies.out.clear();
+            let mut felled = 0;
+            for half in [true, false] {
+                let some: Vec<Run> = cells.iter().filter(|r| (r.y < AT[1] + 40) == half).map(|r| Run { ..*r }).collect();
+                let edit = Edit::Runs(some);
+                // (The box round the rows of a whole street has all of the lamp in it.)
+                let (lo, hi) = (AT.map(|v| v - 30), AT.map(|v| v + 120));
+                bodies.ground.push(edit, false, None);
+                if back { bodies.gave_back(vec![(lo, hi)]) } else { bodies.was_cut(lo, hi) }
+                bodies.advance(1.0 / 60.0);
+                felled += records(&bodies.out, FELLED).len() + records(&bodies.out, BORN).len();
+                bodies.out.clear();
+            }
+            if back {
+                assert!(felled == 0 && standing_cells(&mut bodies) > 300, "it stands, all of it ({felled} came down of {was})");
+                assert!(bodies.list.iter().all(|b| b.felled.is_none()), "and does not lie there too");
+            } else {
+                assert!(felled > 0, "told as any edit, its half is taken for a lamp that was cut");
+            }
+        }
+    }
+
     /// CodeRabbit on #1454: its cells filled in again, and it stood and lay there at once.
     #[test]
     fn a_lamp_built_again_cell_by_cell_does_not_lie_there_too() {
