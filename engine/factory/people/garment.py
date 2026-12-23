@@ -93,7 +93,10 @@ def light(D, spec, worn=None):
     return v, f
 
 
-def classes(D, hit, spec, tx):
+SEAM_TEETH = .00125  # metres: a jacket that looked torn at arm's length strayed 1.56 mm, the same one looking sewn 0.98
+
+
+def classes(D, hit, name, spec, tx):
     """Which entry of the palette each texel is, from the colours of the scan, with the specks taken out."""
     names = list(spec['palette'])
     if len(names) == 1:
@@ -122,14 +125,30 @@ def classes(D, hit, spec, tx):
     small = np.bincount(patch)[patch] * area / len(at) < spec.get('patch', .0025)
     own = np.where(small, own[~small][cKDTree(at[~small]).query(at, workers=-1)[1]], own)
     log('threads and patches of a third colour closed:', round(100 * float((~kept | small).mean()), 2), '%')
-    # A seam is sewn in a smooth line: each point goes with what lies round it, first the samples, then every texel between them.
-    reach = spec.get('seam', .0022)
-    say = np.eye(len(names), dtype=np.float32)
+    # A seam is sewn in a smooth line, so the dyes are averaged over `seam` metres of cloth and only then is each texel one of them.
+    # Deciding again after every step would keep each tooth wider than the step.
     d, near = tree.query(at, k=24, workers=-1)
-    for _ in range(3):
-        own = (say[own[near]] * np.exp(-.5 * (d / reach) ** 2)[..., None]).sum(1).argmax(1)
-    d, near = tree.query(np.c_[tx.p, tx.n * .01], k=12, workers=-1)
-    return names, (say[own[near]] * np.exp(-.5 * (d / reach) ** 2)[..., None]).sum(1).argmax(1)
+    pace = float(np.median(d[:, 8]))
+    pull = np.exp(-.5 * (d / pace) ** 2).astype(np.float32)
+    pull /= pull.sum(1, keepdims=True)
+    walked = float(np.sqrt(np.median((pull * d ** 2).sum(1)) / 2))  # what one step spreads a colour, along one axis
+    def smoothed(own, metres):
+        share = np.eye(len(names), dtype=np.float32)[own]
+        for _ in range(max(1, round((metres / walked) ** 2))):
+            share = np.einsum('ij,ijk->ik', pull, share[near])
+        return share
+    share = smoothed(own, spec.get('seam', .0015))
+    if 'seam' in spec:
+        # A line smoothed twice lies where it lay. What still moves, over the length of the seams, is how deep their teeth are.
+        own = share.argmax(1)
+        seams = (own[near[:, 1:9]] != own[:, None]).any(1).sum() / (2 * pace)
+        teeth = float((smoothed(own, spec['seam']).argmax(1) != own).sum() / seams)
+        log('seams stray', round(teeth * 1000, 2), 'mm from a smooth line')
+        if teeth > SEAM_TEETH:
+            raise SystemExit(f'the seams of {name} are torn, not sewn: {teeth * 1000:.2f} mm from a smooth line (at most {SEAM_TEETH * 1000:.2f})')
+    d, near = tree.query(np.c_[tx.p, tx.n * .01], k=8, workers=-1)
+    pull = np.exp(-.5 * (d / pace) ** 2).astype(np.float32)
+    return names, np.einsum('ij,ijk->ik', pull, share[near]).argmax(1)
 
 
 def build(who, name, spec, body):
@@ -154,7 +173,7 @@ def build(who, name, spec, body):
     flat = unit(D.carry(D.flat, hit)) * turned
     deep = open_sky(D.carry(D.v, hit), hn, [D.cast], rays=40, lift=8e-4, reach=.05)
     deep = cv2.GaussianBlur(tx.picture(deep, 1.0), (0, 0), 1.0).ravel()[tx.at]
-    names, cls = classes(D, hit, spec, tx)
+    names, cls = classes(D, hit, name, spec, tx)
     parts = Pictures(f"{who['scans']}/views-{spec.get('scan', name)}", D.scan)
     pic, seen = parts.sample(at, flat)
     seen[(turned < 0).ravel()] = 0

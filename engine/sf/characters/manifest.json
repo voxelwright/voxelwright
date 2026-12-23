@@ -172,11 +172,11 @@
       "file": "player-one.chr",
       "url": "/characters/player-one.chr",
       "source": "player-one.glb",
-      "vertices": 61376,
+      "vertices": 61369,
       "triangles": 87009,
       "levels": [
         24994,
-        7984
+        7983
       ],
       "joints": 62,
       "clips": [
@@ -321,8 +321,8 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 11207664,
-      "updatedAt": "2026-12-23T22:22:48.512Z"
+      "bytes": 11206524,
+      "updatedAt": "2026-12-23T22:54:07.652Z"
     },
     {
       "name": "resident-01-tech-founder",

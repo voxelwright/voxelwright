@@ -508,11 +508,14 @@ const worldPos = (inst, node) => {
   assert.equal(selectCharacterLod(CHAR_LOD2_DIST, 2, false), 2, 'LOD 2 holds across nominal LOD2 threshold')
   assert.equal(selectCharacterLod(CHAR_LOD2_DIST - CHAR_LOD_HYST - 1, 2, false), 1, 'returns to LOD 1 below hysteresis')
 
-  // Build skeletal LOD 2 indices across all 22 shipped packs and verify geometry integrity, reduction, and speed.
+  // Build skeletal LOD 2 indices across every shipped pack that has no levels of its own, and verify geometry integrity, reduction, and speed.
   let totalFull = 0
   let totalLod = 0
-  let worstMs = 0
+  let worstMs = 0, built = 0
   for (const asset of raw) {
+    // A pack with lighter levels of its own is drawn from those (characters.ts builds none for it): character-dress.mjs reads them.
+    if (asset.levels?.length) continue
+    built++
     const t0 = performance.now()
     const lod = buildSkeletalLodIndices(asset)
     const ms = performance.now() - t0
@@ -683,7 +686,7 @@ const worldPos = (inst, node) => {
       }
     }
   }
-  ok(`skeletal mesh LODs built for all ${raw.length} packs (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), UV/material seams, LOD hysteresis & 60 Hz root-only stepping verified`)
+  ok(`skeletal mesh LODs built for ${built} packs, ${raw.length - built} with their own (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), UV/material seams, LOD hysteresis & 60 Hz root-only stepping verified`)
 }
 
 // ── (g) Open-world animation graph: airborne -> falling -> landing, crouch, living street states, melee & idle fidgets ──

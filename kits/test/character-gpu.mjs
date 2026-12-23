@@ -10,6 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
 import { parseGlbCharacter, writeCharacterPack } from '../../engine/page/character-format.ts'
 
 /** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
@@ -180,7 +181,7 @@ const standOnStreet = async (page) => {
 
 const { browser, city, check, failures, finish, url, page: blank } = await start()
 try {
-  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
+  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0', { beforeGoto: (p) => mirrorPage(p.context()) })
   const consoleErrors = []
   page.on('console', (m) => {
     if (m.type() !== 'error') return

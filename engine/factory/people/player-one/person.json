@@ -10,6 +10,7 @@
    "metres": 0.644,
    "top": 0.871,
    "back": 0.008,
+   "seam": 0.006,
    "past_wrist": 0.03,
    "triangles": 17000,
    "size": 2048,

@@ -963,7 +963,9 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
       // When mirrorPage() is active (headless NVIDIA Vulkan), wait until a freshly submitted frame has completed
       // its GPU->2D readback into the mirror canvas so screenshots never capture stale pre-toggle frames.
       if (typeof globalThis.__vwMirrorFlush === 'function') {
-        await globalThis.__vwMirrorFlush()
+        // Five seconds is not a frame on a machine with other work on its card, and what then stands in the copy is an
+        // older picture: a check that reads the canvas waits for the frame it asked for (#2498).
+        await globalThis.__vwMirrorFlush(requireCanvas ? 60_000 : 5_000)
         await new Promise((done) => requestAnimationFrame(done))
       } else {
         await new Promise((done) => {

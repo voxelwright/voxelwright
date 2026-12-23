@@ -1697,13 +1697,14 @@ export function createCharacterRenderer(
 
     // Collect unique texture slots; decode, upload (ASTC/BC7), and immediately close each image's
     // ImageBitmap mip chain one at a time so ImageIO never holds all decoded materials simultaneously (#1613).
-    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean }>()
+    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean; under: boolean }>()
+    const underneath = new Set(asset.slots?.filter((s) => s.slot === 'under').map((s) => s.materialIndex))
     for (let mi = 0; mi < asset.materials.length; mi++) {
       const m = asset.materials[mi]
       const queueImg = (imgIdx: number, srgb: boolean) => {
         if (imgIdx < 0 || imgIdx >= asset.images.length) return
         if (!asset.images[imgIdx].bytes.byteLength) return
-        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb })
+        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb, under: underneath.has(mi) })
       }
       queueImg(m.baseColorImage, true)
       queueImg(m.normalImage, false)
@@ -1731,7 +1732,8 @@ export function createCharacterRenderer(
         const img = asset.images[spec.imgIdx]
         // Where textures are capped (phones), a body in several sets of them keeps its colours at the cap and takes
         // its folds and gloss at half of it: fifteen maps would otherwise cost five times a painted pack's (#2498).
-        const side = asset.materials.length > 1 && !spec.srgb ? texCap / 2 : texCap
+        // What is worn under something else shows a collar's worth of itself, and takes half of either.
+        const side = texCap / (asset.materials.length > 1 && !spec.srgb ? 2 : 1) / (spec.under ? 2 : 1)
         const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, side)
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
