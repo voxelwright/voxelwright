@@ -20,12 +20,14 @@ const [folder, ...only] = process.argv.slice(2);
 const out = path.resolve(import.meta.dirname, "../static/home/stills");
 const view = folder && fs.readdirSync(folder).find((name) => /^view-[0-9a-f]+\.json$/.test(name));
 if (!view) throw new Error("usage: node scripts/stills.mjs <engine/dist-sf/landing> [night evening day morning]");
-/** The size the picture is taken at, by its shape: the wide one the widest the live view draws (view.ts `WIDEST`). */
-const TAKEN = { wide: [2500, 1080], tall: [1200, 1600] };
+/** The size the picture is taken at, by its shape: the wide one the widest the live view draws (engine/page/landing-view.ts `WIDEST`). */
+const TAKEN = { wide: [2500, 1080], tall: [1200, 1599] };
+/** The upright one is taken as a phone draws it (its BLOG is in a face of bigger cells): a phone's size, at three pixels to one. */
+const AS_PHONE = 3;
 
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "stills-"));
 fs.cpSync(folder, work, { recursive: true, filter: (from) => !from.includes(`${path.sep}radio${path.sep}`) });
-fs.writeFileSync(path.join(work, "index.html"), `<!doctype html><meta charset="utf-8"><style>body{margin:0}canvas{position:fixed;inset:0;width:100%;height:100%}</style><canvas></canvas><script type="module">
+fs.writeFileSync(path.join(work, "index.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{margin:0}canvas{position:fixed;inset:0;width:100%;height:100%}</style><canvas></canvas><script type="module">
 const record = await (await fetch("/${view}")).json(), realm = document.createElement("script");
 realm.type = "application/json"; realm.id = "realm"; realm.textContent = JSON.stringify(record.realm); document.head.append(realm);
 const { open } = await import(record.script);
@@ -36,7 +38,8 @@ const browser = await launchChrome(CHROME);
 const placed = { wide: { size: TAKEN.wide }, tall: { size: TAKEN.tall } };
 try {
   for (const [shape, [width, height]] of Object.entries(TAKEN)) {
-    const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
+    const dense = shape === "tall" ? AS_PHONE : 1, seen = [width / dense, height / dense];
+    const page = await (await browser.newContext({ viewport: { width: seen[0], height: seen[1] }, deviceScaleFactor: dense, isMobile: dense > 1, hasTouch: dense > 1 })).newPage();
     page.on("pageerror", (e) => { throw e; });
     await mirrorPage(page);
     await page.goto(`http://localhost:${server.address().port}/`);
@@ -56,7 +59,7 @@ try {
         console.log(`${path.basename(avif)} ${(fs.statSync(avif).size / 1024).toFixed(0)} KB`);
       }
     }
-    placed[shape].signs = await page.evaluate(([w, h]) => Object.fromEntries(Object.entries(live.signs()).map(([id, r]) => [id, [r.x / w, r.y / h, r.wide / w, r.high / h].map((v) => Math.round(v * 1e4) / 100)])), [width, height]);
+    placed[shape].signs = await page.evaluate(([w, h]) => Object.fromEntries(Object.entries(live.signs()).map(([id, r]) => [id, [r.x / w, r.y / h, r.wide / w, r.high / h].map((v) => Math.round(v * 1e4) / 100)])), seen);
     await page.close();
   }
   fs.writeFileSync(path.join(out, "signs.json"), `${JSON.stringify(placed, null, 1).replace(/\n\s+(?=[\d\]])/g, " ")}\n`);

@@ -55,7 +55,7 @@ function signs(site) {
     const wide = placed.wide.signs[id], tall = placed.tall.signs[id];
     if (!wide || !tall) throw new Error(`static/home/stills/signs.json places no "${id}" sign: node scripts/stills.mjs`);
     const at = (r, names) => names.map((name, i) => `--${name}:${share(r[i])}`).join(";");
-    return `<a class="sign" data-sign="${id}" href="${e(l.href)}"${l.attrs} aria-label="${e(l.label)}" title="${e(l.label)}" style="${at(wide, ["x", "y", "w", "h"])};${at(tall, ["tx", "ty", "tw", "th"])}">${e(l.label)}</a>`;
+    return `<a class="sign" data-sign="${id}" href="${e(l.href)}"${l.attrs} aria-label="${e(l.label)}" title="${e(l.label)}" style="${at(wide, ["wx", "wy", "ww", "wh"])};${at(tall, ["tx", "ty", "tw", "th"])}">${e(l.label)}</a>`;
   }).join("\n");
 }
 

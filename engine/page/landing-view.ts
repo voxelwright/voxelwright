@@ -1,4 +1,4 @@
-// What the landing's still view can see (#708, landing/view.ts): the one rule for which of the city's cells it makes (the
+// How the landing's still view is framed, and what of the city it can see (#708, landing/view.ts): the one rule for which of the city's cells it makes (the
 // view gives it to the world as `unseen`) and which tiles its folder holds (sf/landing.mjs). The first view looks down the
 // far model's wedge (far.ts `wedge`: its apex at the arrival, the compass bearings it lies between); the landing's eye
 // never turns, so a column wholly outside that wedge, and not near the eye, is never in its picture; nor one past the
@@ -16,6 +16,36 @@ export const NEAR = 1500
 export const WIDEN = 12
 /** Cells a column is padded by: the shadow of an 85 m building with the first view's sun 55 degrees up. */
 export const PAD = 600
+
+/**
+ * The widest window the city fills, width over height: the release's far model is cut for one 2019 by 865
+ * (sf/far/landing.mjs), and past its sides there is water. The page's wide still has this shape
+ * (services/site/scripts/stills.mjs).
+ */
+export const WIDEST = 2500 / 1080
+
+/**
+ * The lens for a window `aspect` wide, from the tangent of half the angle the picture has up and down. A window wider
+ * than `WIDEST` keeps that one's sides and its top, where PLAY and the pyramid's point are, and gives up the roofs at its
+ * foot, as the still laid over its box from the top does (static/home/home.css `.frame`): `up` is how far the eye is
+ * raised for it (radians).
+ */
+export function lensFor(whole: number, aspect: number): { tanHalf: number; up: number } {
+  const tanHalf = whole * Math.min(1, WIDEST / aspect)
+  return { tanHalf, up: Math.atan(whole) - Math.atan(tanHalf) }
+}
+
+/** The smallest face of the skyline that is drawn: the angle it takes (degrees), and the pixels it need not pass. */
+const FACE = { degrees: 0.06, most: 1.5 }
+
+/**
+ * That face in pixels (far.ts `detail`), of a picture drawn `high` pixels high. By its angle and not by the pixels alone:
+ * at a phone's few, or at a slow machine's, thin walls fell under the limit a tier has for driving and the towers stood
+ * torn, the sky through them.
+ */
+export function faceDetail(high: number, tanHalf: number): number {
+  return Math.min(FACE.most, (FACE.degrees * high * Math.PI) / 360 / tanHalf)
+}
 
 const TAU = Math.PI * 2
 /** The compass bearing (radians, 0 north, -z; a quarter east, +x) from the apex to (x, z), as far.ts `handover`. */

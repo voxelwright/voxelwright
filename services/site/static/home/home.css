@@ -23,7 +23,9 @@ body::before { content: ""; position: fixed; inset: 0; background: linear-gradie
 #city[hidden] { display: block; visibility: hidden; opacity: 0; }
 #city { opacity: 1; transition: opacity 1.1s ease-in-out; }
 
+/* (Its places in both stills are on the link itself: --wx for the wide one, --tx for the upright.) */
 .sign {
+  --x: var(--wx); --y: var(--wy); --w: var(--ww); --h: var(--wh);
   position: absolute; z-index: 1; border-radius: 6px; color: transparent;
   transform: translate(-50%, -50%); left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); width: calc(var(--w) * 1%); height: calc(var(--h) * 1%);
 }

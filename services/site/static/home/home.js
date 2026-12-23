@@ -153,7 +153,7 @@ function lay() {
   for (const a of links) {
     const r = at[a.dataset.sign];
     a.hidden = !r;
-    if (r) a.style.cssText = `left:${r.x - from.left}px;top:${r.y - from.top}px;width:${r.wide}px;height:${r.high}px`;
+    if (r) Object.assign(a.style, { left: `${r.x - from.left}px`, top: `${r.y - from.top}px`, width: `${r.wide}px`, height: `${r.high}px` });
   }
 }
 for (const a of links) {
@@ -191,7 +191,7 @@ async function goLive(veil) {
       live = found = null;
       canvas.hidden = true;
       delete root.dataset.live;
-      for (const a of links) { a.hidden = false; a.style.cssText = ""; }
+      for (const a of links) { a.hidden = false; Object.assign(a.style, { left: "", top: "", width: "", height: "" }); }
       void showStill(mode ? stillOf(mode, Date.now()) : stillAt(hour));
       changed();
     },

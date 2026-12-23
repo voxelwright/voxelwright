@@ -39,6 +39,8 @@ export const GRAPH_REACH = 10400
  * far model's, landmarks and all: the bridges', the bayfront's and the piers' models are 2.2 MB and change no pixel here.
  */
 const LANDMARK_REACH = { near: 12000, place: 20000 }
+/** Whether the landmark `hero` (bay/heroes.json), `away` cells from the arrival, is drawn from its own model. */
+export const landmarkShown = (hero, away) => away < (hero.far === 'place' ? LANDMARK_REACH.place : LANDMARK_REACH.near)
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */
@@ -159,7 +161,7 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   }
   for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
   const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
-  const shown = heroes.filter((h) => { const p = place(...h.at); return Math.hypot(p.x - ax, p.z - az) < (h.far === 'place' ? LANDMARK_REACH.place : LANDMARK_REACH.near) })
+  const shown = heroes.filter((h) => { const p = place(...h.at); return landmarkShown(h, Math.hypot(p.x - ax, p.z - az)) })
   put('bay/landmarks.bin', landmarksOf(readFileSync(join(out, 'bay/landmarks.bin')), new Set(shown.map((h) => h.sort))))
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
