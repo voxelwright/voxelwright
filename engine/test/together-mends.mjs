@@ -9,11 +9,23 @@ const t = await together(['Ada', 'Bram'])
 const { ada, bram } = t, both = [ada, bram]
 /** What a page has of a box of cells, as text to be compared: each cell's kind. */
 const cells = (p, [x, y, z], r) => p.eval((e, at, r) => { const s = []; for (let y = -r; y <= r; y++) for (let z = -r; z <= r; z++) for (let x = -r; x <= r; x++) s.push(e.kind(at[0] + x, at[1] + y, at[2] + z)); return s.join() }, [x, y, z], r)
-/** How many cells are not as they were. `graded`: a page that saw the place touched answers there with what it draws
- *  (core paged/confirmed.rs), and it draws road, pavement and verge with their slope in finer cells, touched or not, where
- *  an untouched place is answered with the plain ones. So for such a page a cell with the finer cells' mark (kinds.rs FINE,
- *  which nobody's edit makes here) passes. Who joins later saw nothing, and has to have every cell as it was. */
-const differ = (a, b, graded = false) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i] && !(graded && y[i] & 64)), 0) }
+/** How many cells of a box of r round a place are not as they were. `graded`: a page that saw the place touched answers there
+ *  with what it draws (core paged/confirmed.rs), and it draws road, pavement and verge with their slope in finer cells,
+ *  touched or not, where an untouched place is answered with the plain ones. Such a cell has the finer cells' mark (kinds.rs
+ *  FINE, which nobody's edit makes here), and what it is made of is what was there before or right beside it: the slope
+ *  reaches into the next cell. Of anything else it is damage. (Of a marked cell on the box's edge not all of what is beside
+ *  it is known: it is left out.) Who joins later saw nothing, and has to have every cell as it was. */
+const FINE = 64
+const differ = (a, b, r, graded = false) => {
+  const was = a.split(',').map(Number), is = b.split(',').map(Number), w = 2 * r + 1
+  const slopes = (i) => {
+    const at = [i % w, Math.floor(i / w) % w, Math.floor(i / w / w)], kind = is[i] - FINE
+    if (at.some((v) => v === 0 || v === w - 1)) return true
+    for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (let x = -1; x <= 1; x++) if (was[i + x + w * (z + w * y)] === kind) return true
+    return false
+  }
+  return was.reduce((n, k, i) => n + (k !== is[i] && !(graded && is[i] & FINE && slopes(i))), 0)
+}
 /** What the cells that are not the same were and are, and where the first of them is. */
 const which = (a, b, [x, y, z], r) => { const p = a.split(','), q = b.split(','), n = {}, w = 2 * r + 1; let first = null; p.forEach((k, i) => { if (k === q[i]) return; const way = `${k}>${q[i]}`; n[way] = (n[way] ?? 0) + 1; first ??= [x - r + i % w, y - r + Math.floor(i / w / w), z - r + Math.floor(i / w) % w] }); return `${Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => `${k} x${v}`).join(' ')} from ${first}` }
 const until = async (f, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(250)) { const v = await f(); if (v) return v } return null }
@@ -60,7 +72,7 @@ try {
   for (const [name, p] of Object.entries(places)) {
     for (const [i, who] of both.entries()) await who.eval((e, q) => Object.assign(e.pose, { yaw: q.yaw, pitch: q.pitch }), p.pose[i])
     await t.wait(1500)
-    p.hurt = differ(p.was, await cells(ada, p.at, p.r))
+    p.hurt = differ(p.was, await cells(ada, p.at, p.r), p.r)
     t.check(p.hurt > 150, `the ${name} is there: ${p.hurt} cells are not as they were`)
     await t.shots(`${name}-2-after`)
   }
@@ -88,8 +100,8 @@ try {
     for (const [i, who] of both.entries()) await who.eval((e, q) => Object.assign(e.pose, { yaw: q.yaw, pitch: q.pitch }), p.pose[i])
     await aims(cleo, p.at)
     await drawn([...both, cleo])
-    const now = await Promise.all([...both, cleo].map((who) => cells(who, p.at, p.r))), off = now.map((c, i) => differ(p.was, c, i < 2))
-    for (const [i, who] of both.entries()) if (differ(p.was, now[i])) console.log(`       ${who.name} saw it and answers with the street's finer cells: ${which(p.was, now[i], p.at, p.r)}`)
+    const now = await Promise.all([...both, cleo].map((who) => cells(who, p.at, p.r))), off = now.map((c, i) => differ(p.was, c, p.r, i < 2))
+    for (const [i, who] of both.entries()) if (differ(p.was, now[i], p.r)) console.log(`       ${who.name} saw it and answers with the street's finer cells: ${which(p.was, now[i], p.at, p.r)}`)
     t.check(off.every((n) => n === 0), `the ${name} is gone, cell by cell, for Ada, for Bram and for Cleo who joins only now (${off.join(', ')} of ${p.hurt} cells are not as they were)`)
     await t.shots(`${name}-3-mended`)
   }

@@ -22,7 +22,8 @@ import {
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
 import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.mjs"
-import { laid, mendable, mended, nearTo } from "./mended.mjs"
+import { grow, none, shapeOf } from "../cell-boxes.mjs"
+import { mendable, mended, nearTo, theirs } from "./mended.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -54,8 +55,13 @@ function open(of) {
   let ahead = 0
   /** The made things, by id: each record, and where in the log the edit that is its cells is. */
   const things = new Map()
-  /** The boxes of cells laid that are no made thing's (someone's edit, a rule's building): nothing there is mended. */
+  /**
+   * What people did that is no made thing's: someone's edit, laid or dug, a rule's building (by its rule and id, until it
+   * is taken down), the cells of a thing whose record went without them. Each {box, boxes}, the box round it and its
+   * shape: nothing there is mended.
+   */
   const stays = new Map()
+  const staying = (key, edit) => { const boxes = shapeOf(edit), is = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
   /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.mjs `asPut`). */
   const ridden = new Set()
   /** Ids taken by asks the world has not yet done: two asks may not make the same thing. Each with who asked and how many cells it is, counted against what they may have (`as`). */
@@ -78,14 +84,34 @@ function open(of) {
   /** The world's process is told what the realm is called and is about (#264): its people, asked to think, are told where they live. Said when the world starts and when it changes. */
   // And its hour, if it says one: the world's process has the town's residents out by it, as every page there does.
   const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(sky ? { sky: sky.record } : {}), ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
+  /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
+  const rowsOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
+  /** That edit, or for a thing that lived the one its cells would be. */
+  const editOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.edit ?? [t.record.grain === 4 ? 3 : t.record.grain === 8 ? 4 : 1, was.cells.length / 5, ...was.cells] }
+  /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
+  const emptying = (t) => {
+    const was = editOf(t), per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+    const edit = was.slice()
+    for (let k = 2; k < edit.length; k += 5) {
+      edit[k + 4] = 0
+      const lo = [Math.floor(edit[k] / per), Math.floor(edit[k + 2] / per), Math.floor(edit[k + 3] / per)], hi = [Math.floor((edit[k + 1] - 1) / per) + 1, lo[1] + 1, lo[2] + 1]
+      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) }
+    }
+    return { edit, box }
+  }
   // A car of the valet (#2447, rules/valet.mjs) lasts as long as someone plays with it: what the file holds of it alone
   // (its record with its cells, its coming and going) leaves the file soon after it goes, and a world that starts
   // again starts without them. `of`: which car a frame of the log is of.
   const PRUNE_AFTER = 60_000, frameOf = new WeakMap(), cleared = new Set()
   let pruning = null
   const note = (ask, at) => {
-    const box = mends && laid(ask)
-    if (box) stays.set(box.join(), box)
+    if (mends) {
+      const built = ask.built ? `${ask.built.rule}/${ask.built.id}` : ''
+      if (ask.built?.gone) stays.delete(built)
+      else if (theirs(ask)) staying(built, ask.edit)
+      const went = ask.gone && !ask.edit && things.get(ask.gone)
+      if (went && !lives(went.record) && !went.record.held) staying('', editOf(went))
+    }
     if (ask.rule) { rules.set(ask.rule.id, ask.rule); awaited.delete(ask.rule.id); if (ask.rule.id === TALK.id) talks = true }
     else if (ask.unrule) { rules.delete(ask.unrule); if (ask.unrule === TALK.id) { talks = false; given = false } }
     else if (ask.realm) {
@@ -97,7 +123,7 @@ function open(of) {
     }
     // Picked up, a thing's record says who holds it; put down, where it now stands, and its cells are the rows of that ask.
     else if (ask.hold !== undefined) { const t = things.get(ask.hold); if (t) t.record.held = ask.by; going.delete(ask.hold) }
-    else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
+    else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.shape = null; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
     else if (ask.gone) { things.delete(ask.gone); going.delete(ask.gone); if (VALET_ID.test(ask.gone)) { cleared.add(ask.gone); pruning ??= setTimeout(prune, PRUNE_AFTER).unref() } }
     else if (ask.thing && (ask.edit || ask.cells)) { things.set(ask.thing.id, { record: ask.thing, box: ask.box, at }); coming.delete(ask.thing.id) }
     else if (ask.thing && things.has(ask.thing.id)) Object.assign(things.get(ask.thing.id).record, ask.thing)
@@ -116,19 +142,6 @@ function open(of) {
   }
   writeFileSync(worldFile, Buffer.concat(log))
   let logBytes = log.reduce((n, f) => n + f.length, 0)
-  /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
-  const rowsOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
-  /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
-  const emptying = (t) => {
-    const was = JSON.parse(log[t.at].subarray(12).toString('utf8')).edit, per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-    const edit = was.slice()
-    for (let k = 2; k < edit.length; k += 5) {
-      edit[k + 4] = 0
-      const lo = [Math.floor(edit[k] / per), Math.floor(edit[k + 2] / per), Math.floor(edit[k + 3] / per)], hi = [Math.floor((edit[k + 1] - 1) / per) + 1, lo[1] + 1, lo[2] + 1]
-      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) }
-    }
-    return { edit, box }
-  }
   // Things that lived (#245: a record whose controls have a motor) get up again where they last slept: bodies are
   // not kept, and the edit that took their cells out is.
   // A thing that was in someone's hand when the world stopped is in nobody's now: it is put down where it was taken from.
@@ -286,7 +299,10 @@ function open(of) {
   })
   let mendsWait = false
   const heardMends = ({ ask, n, mended: boxes, waiting }) => {
-    if (ask) thread.postMessage({ mends: { n, built: nearTo(ask, [...[...things.values()].filter((t) => !lives(t.record) && !t.record.held).map((t) => (t.box ??= emptying(t).box)), ...stays.values()]) } })
+    if (ask) {
+      const stand = [...things.values()].filter((t) => !lives(t.record) && !t.record.held).map((t) => ({ box: t.box ??= emptying(t).box, get boxes() { return t.shape ??= shapeOf(editOf(t)) } }))
+      thread.postMessage({ mends: { n, built: nearTo(ask, [...stand, ...[...stays.values()].flat()]) } })
+    }
     if (boxes) shorter.done(boxes)
     if (waiting !== undefined) mendsWait = waiting
   }
@@ -376,7 +392,8 @@ function open(of) {
     async close() {
       const workerAlive = !down
       closing = true
-      await stopFold?.()
+      // (Nothing puts another file in the place of the world's from here on, and nothing is left beside it.)
+      await Promise.all([shorter?.close(), stopFold?.()])
       if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
       if (workerAlive) {
@@ -388,7 +405,6 @@ function open(of) {
         waiting.delete(fid)
       }
       settleWaiting('this realm has been stopped')
-      shorter?.close()
       for (const r of readers) r.res.end()
       readers.clear()
       minds.close()

@@ -1,28 +1,36 @@
 // Puts a place back as it was made (#2447). One call, `putBack(boxes, …)`: whoever makes it says where and when (the
 // clock and the empty street of mends.mjs today); this knows what the place was and does the work, a few milliseconds
-// a step, or says why not.
+// a step and slowly enough for the slowest line, or says why not.
 //
 // Nothing is remembered of what a cell was: the ground is made again from its tiles (or the town's rules), a 64³
-// sector at a time, and what differs from it is put back (core bodies/mend.rs). A place is put back whole or left.
+// sector at a time, and what differs from it is put back (core bodies/mend.rs). What may stand in the way of that is
+// asked again before every step: people build, drive and walk while a place is being put back.
 
 import { grow, meets, near, none, wider, without } from './cell-boxes.mjs'
 
-/** A step's work (ms) and the pause between two; the rows put back in one step. */
-const SLICE = 3, PAUSE = 30, ROWS = 2500
+/** How long is spent reading at a time, and putting cells back at a time (ms, by the clock); and the least pause between two. */
+const SLICE = 3, STEP = 5, PAUSE = 30
+/** What a page is told of cells put back, all of a world's places together, in bytes a second: nobody waits for it, and a slow line has other things to carry. No more rows at once than are a quarter second of that. */
+const BYTES = 150_000, ROWS = 1500
+/** A tile of the ground takes a while to be taken in (ms of it hold the world): one a second, and nothing else of this within so long of it. */
+const TILES_APART = 1000, ALONE = 100
 /** Cells round a car that are kept as they are, how near one is looked at for a roof over it and how high that may be, and how far round a place what lies loose goes with it. */
 const ROOM = 10, SHUT = 100, ROOF = 400, LITTER = 100
+/** Round someone's feet, and how high they are; and how near a fire a place waits for it to be out. */
+const ROUND = 3, TALL = 18, FIRE = 16
 
 /**
- * What it is given: `core()`; `post(m)` to the server; `edit(words)` and `told(n, released)` of the world's
- * process; `lives()`, where its living things are; `held(box)`, whether the ground there is held now, and `hold(box,
- * pins)` that asks for it (null, or why not) with `free(pins)`.
+ * What it is given: `core()`; `post(m)` to the server; `edit(words)` and `told(n, released)` of the world's process;
+ * `lives()`, where its living things are, and `feet()`, where people stand; `tiles(box)`, the tiles of the ground there
+ * that are not held now, and `hold(tile, pins)` that asks for one (null, or why not) with `free(pins)`.
  */
-export function puttingBack({ core, post, edit, told, lives, held, hold, free }) {
-  const spent = { cells: 0, longestMs: 0, readMs: 0, read: 0 }
-  let began = 0
-  const pause = async () => {
+export function puttingBack({ core, post, edit, told, lives, feet = () => [], tiles = () => [], hold = async () => null, free = () => {} }) {
+  const spent = { cells: 0, bytes: 0, longestMs: 0, readMs: 0, read: 0, tiles: 0 }
+  /** When this step began, when the next cells may go back and the next tile be asked for, and how many rows are a step's work. */
+  let began = 0, sayAt = 0, tileAt = 0, much = 200
+  const pause = async (ms = PAUSE) => {
     spent.longestMs = Math.max(spent.longestMs, performance.now() - began)
-    await new Promise((r) => setTimeout(r, PAUSE))
+    await new Promise((r) => setTimeout(r, ms))
     began = performance.now()
   }
 
@@ -33,98 +41,129 @@ export function puttingBack({ core, post, edit, told, lives, held, hold, free })
     return false
   }
 
-  /** The rows that would put one sector's box back, less what of them lies in what someone built; or why it stays, as text. */
+  /**
+   * The rows that would put one sector's box back, less what of them lies in what someone built; `open`: whether any of
+   * that is a hole. Or why the place stays, as text; or null, if it is as it was.
+   */
   function read(b, built) {
     const c = core(), t0 = performance.now(), n = c.world_mend_rows(...b)
     spent.readMs += performance.now() - t0; spent.read++
     if (!n) return null
-    const all = new Int32Array(c.memory.buffer, c.world_mend_words(), n), theirs = built.filter((m) => meets(wider(m, 1), b)), rows = [], box = none()
+    const all = new Int32Array(c.memory.buffer, c.world_mend_words(), n).slice(), about = wider(b, 1), theirs = built.filter((m) => meets(m, about)), rows = [], box = none()
+    let at = NaN, here = [], round = [], open = false
     for (let k = 0; k < n; k += 5) {
-      const y = all[k + 2], z = all[k + 3]
-      let left = [[all[k], y, z, all[k + 1], y + 1, z + 1]]
-      for (const m of theirs) left = left.flatMap((r) => without(r, m))
+      const x0 = all[k], x1 = all[k + 1], y = all[k + 2], z = all[k + 3], row = [x0, y, z, x1, y + 1, z + 1]
+      // (Bottom up: those at one height are asked about once.)
+      if (y !== at) { at = y; round = theirs.map((m) => wider(m, 1)).filter((m) => m[1] <= y && m[4] > y); here = theirs.filter((m) => m[1] <= y && m[4] > y) }
+      let left = [row]
+      for (const m of here) left = left.flatMap((r) => without(r, m))
+      if (!open && (left.length !== 1 || left[0] !== row)) open = [x0, (x0 + x1) >> 1, x1 - 1].some((x) => !c.world_kind(x, y, z))
       for (const r of left) {
         // The hole goes up to what someone built, or on into it: closed, it might wall up a way in, or stand theirs in a wall.
-        if (theirs.some((m) => meets(wider(m, 1), r))) return 'it reaches what someone built'
+        if (round.some((m) => meets(m, r))) return 'it reaches what someone built'
         rows.push([r[0], r[3], y, z, all[k + 4]])
         grow(box, r)
       }
     }
-    return rows.length ? { box, rows } : null
+    return { box, rows, open }
   }
 
   /** What stands in the way of the rows, as text, or nothing. */
-  function inTheWay(place, parts) {
-    const cars = lives().filter((l) => near(place, l.at, l.reach + ROOM))
-    for (const { box, rows } of parts) {
-      for (const l of cars) {
-        const far = l.reach + ROOM, low = 2 * l.at[1] - l.top - ROOM, high = l.top + ROOM
-        if (!near(box, l.at, far) || box[1] > high || box[4] < low) continue
-        if (rows.some(([x0, x1, y, z]) => x0 < l.at[0] + far && x1 > l.at[0] - far && Math.abs(z - l.at[2]) < far && y > low && y < high)) return 'a car is in it'
-      }
-      if (core().world_bodies_in(...wider(box, 1))) return 'something is in it'
+  function inTheWay({ box, rows }) {
+    for (const [x, y, z] of feet()) {
+      if (near(box, [x, y, z], ROUND) && rows.some((r) => r[0] < x + ROUND && r[1] > x - ROUND && Math.abs(r[3] + 0.5 - z) < ROUND && r[2] >= y - 1 && r[2] < y + TALL)) return 'someone stands in it'
     }
-    return ''
+    for (const l of lives()) {
+      const far = l.reach + ROOM, low = 2 * l.at[1] - l.top - ROOM, high = l.top + ROOM
+      if (!near(box, l.at, far) || box[1] > high || box[4] < low) continue
+      if (rows.some(([x0, x1, y, z]) => x0 < l.at[0] + far && x1 > l.at[0] - far && Math.abs(z - l.at[2]) < far && y > low && y < high)) return 'a car is in it'
+    }
+    return core().world_bodies_in(...wider(box, 1)) ? 'something is in it' : ''
   }
+  /** What is put back into a fire burns again. */
+  const burns = (place) => (core().bodies_burning() && core().world_burning_in(...wider(place, FIRE)) ? 'it burns there' : '')
 
   /** Puts back some rows, each [x0, x1, y, z, kind]: an ask of the world's own, told to every page and kept as any edit is. */
-  function lay(rows) {
-    const box = none()
-    for (const [x0, x1, y, z] of rows) { grow(box, [x0, y, z, x1, y + 1, z + 1]); spent.cells += x1 - x0 }
+  function lay({ box, rows }) {
+    const t0 = performance.now()
+    for (const [x0, x1] of rows) spent.cells += x1 - x0
     // (Bottom up: the core looks for a sector's rows in an edit by their heights, scratch.rs `runs`.)
-    const words = [1, rows.length, ...rows.sort((a, b) => a[2] - b[2]).flat()]
-    post({ echo: { by: 'the world', edit: words, box, heal: 'ground' } })
+    const words = [1, rows.length, ...rows.sort((a, b) => a[2] - b[2]).flat()], echo = { by: 'the world', edit: words, box, heal: 'ground' }
+    post({ echo })
     edit(words)
     // A page counts an answer for each edit it is told of, as for one the world lays itself.
     told(core().bodies_flush(), true)
+    const bytes = JSON.stringify(echo).length, now = performance.now()
+    spent.bytes += bytes
+    much = Math.max(20, Math.min(ROWS, 2 * much, Math.ceil((rows.length * STEP) / Math.max(0.1, now - t0))))
+    sayAt = Math.max(sayAt, t0) + (bytes / BYTES) * 1000
   }
 
   /**
-   * Puts the cells of these boxes (each within one 64³ sector) back as the ground was made, all or none. `built`: the
-   * boxes of what people have built near there, which stay. `may()` is asked at every step up to the first cell:
-   * text says why it may not go on, and nothing has changed. `gone()`: the world is no longer to be changed at all.
-   * `hurry()`: the rest is wanted at once. Answers '' when the place is as it was made, or why it was left.
+   * Puts the cells of these boxes (each within one 64³ sector) back as the ground was made. `built`: the boxes of what
+   * people have built near there, which stay. `may()` is asked before every step: text says why it may not go on.
+   * `gone()`: the world is no longer to be changed at all. Answers {why, left}: `why` it was not done, or '' (what went
+   * back before that stays, and the rest is there to be put back later); `left`: those boxes where there is a hole
+   * still, for it lies in what someone built.
    */
-  async function putBack(boxes, { built = [], may = () => '', gone = () => false, hurry = () => false } = {}) {
-    const place = boxes.reduce(grow, none()), parts = [], pins = []
+  async function putBack(boxes, { built = [], may = () => '', gone = () => false } = {}) {
+    const place = boxes.reduce(grow, none()), parts = [], left = [], pins = []
+    const stops = () => (gone() ? 'the world was changed over' : may() || burns(place))
     const ground = async (b) => {
-      if (held(b)) return true
-      free(pins)
-      const why = await hold(b, pins)
-      began = performance.now()
-      return !why && !gone() && held(b)
+      const want = tiles(b)
+      if (want.length) free(pins)
+      for (const t of want) {
+        await pause(Math.max(ALONE, tileAt - performance.now()))
+        if (stops()) return false
+        const why = await hold(t, pins)
+        spent.tiles++
+        began = performance.now(); tileAt = began + TILES_APART
+        if (why) return false
+        await pause(ALONE)
+      }
+      return !gone() && (!want.length || !tiles(b).length)
     }
+    const NONE = 'the ground there did not come'
     began = performance.now()
     try {
+      let why = stops()
+      if (why) return { why, left }
       for (const car of lives().filter((l) => near(place, l.at, l.reach + SHUT))) {
         const [x, y, z] = car.at.map(Math.floor)
-        if (!await ground([x, y, z, x + 1, y + 1, z + 1])) return 'the ground there did not come'
-        if (roofed(car)) return 'a car would be shut in'
+        if (!await ground([x, y, z, x + 1, y + 1, z + 1])) return { why: stops() || NONE, left }
+        if (roofed(car)) return { why: 'a car would be shut in', left }
       }
       for (const b of boxes) {
-        if (!await ground(b)) return 'the ground there did not come'
+        if (!await ground(b)) return { why: stops() || NONE, left }
         const part = read(b, built)
-        if (typeof part === 'string') return part
-        if (part) parts.push(part)
-        if (performance.now() - began > SLICE) { await pause(); const why = may(); if (why) return why }
+        if (typeof part === 'string') return { why: part, left }
+        if (part?.open) left.push(b)
+        if (part?.rows.length) parts.push(part)
+        if (performance.now() - began > SLICE) { await pause(); if ((why = stops())) return { why, left } }
       }
       // (What the core has still to say of cells changed is said first: a piece may have been put down here just now.)
       told(core().bodies_flush(), false)
-      const why = may() || inTheWay(place, parts)
-      if (why || !parts.length) return why
-      // What came down and lies there at rest goes with the hole.
-      told(core().world_clear_ruins(...wider(place, LITTER)), false)
-      for (let part = 0, row = 0; part < parts.length;) {
-        const rows = []
-        while (rows.length < ROWS && part < parts.length) {
-          const of = parts[part].rows, end = Math.min(of.length, row + ROWS - rows.length)
-          for (; row < end; row++) rows.push(of[row])
+      for (const part of parts) {
+        if ((why = stops() || inTheWay(part))) return { why, left }
+        if (performance.now() - began > SLICE) await pause()
+      }
+      if (!parts.length) return { why: left.length ? 'it lies in what someone built' : stops(), left }
+      let first = true
+      for (let part = 0, row = 0; part < parts.length; first = false) {
+        if (!first || performance.now() < sayAt) await pause(Math.max(PAUSE, sayAt - performance.now()))
+        // What comes meanwhile stops it: what someone builds or breaks there, and whoever drives or walks into it.
+        const some = { box: none(), rows: [] }
+        while (some.rows.length < much && part < parts.length) {
+          const of = parts[part].rows, end = Math.min(of.length, row + much - some.rows.length)
+          for (; row < end; row++) { const r = of[row]; some.rows.push(r); grow(some.box, [r[0], r[2], r[3], r[1], r[2] + 1, r[3] + 1]) }
           if (row === of.length) { part++; row = 0 }
         }
-        lay(rows)
-        if (part < parts.length && !hurry()) { await pause(); if (gone()) return 'the world was changed over' }
+        if ((why = stops() || inTheWay(some))) return { why, left }
+        // What came down and lies there at rest goes with the hole.
+        if (first) told(core().world_clear_ruins(...wider(place, LITTER)), false)
+        lay(some)
       }
-      return ''
+      return { why: '', left }
     } finally { free(pins); spent.longestMs = Math.max(spent.longestMs, performance.now() - began) }
   }
   return { putBack, spent }

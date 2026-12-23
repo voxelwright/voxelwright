@@ -2,10 +2,12 @@
 // on a thread of its own while the world goes on, and what was done to a place since mended goes out of it
 // (serve/mended.mjs). Each has the log be other frames under the other.
 //
-// On the real server, with a field burnt before it started, somebody standing in it, and holes dug far from there:
+// On the real server, with a field burnt before it started, somebody standing in it, and holes blown far from there:
 //  - a fold that was under way when the file was made shorter is dropped, and tried again;
 //  - none begins while a mended place waits to go out of the file, and the next begins straight after;
-//  - a place mended while a fold is under way still goes, and a hole dug there again after that does not go with it;
+//  - a place mended while a fold is under way still goes, and a hole blown there again after that does not go with it;
+//  - a page that was there from the start, through all of it, has the same cells as one that joins at the end;
+//  - every file that takes the world's place is on the disk first;
 //  - started again it is, cell by cell, the world that all of it leaves when nothing is ever made shorter.
 // The fold's thread is held at its end until the check lets it go (a preload), so that nothing depends on how long it takes.
 //
@@ -26,10 +28,12 @@ const put = (c, w) => { const room = c.edits_room(w.length); new Int32Array(c.me
 const cells = (c, [x0, y0, z0, x1, y1, z1]) => { const out = []; for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) out.push(c.world_kind(x, y, z)); return out }
 const differ = (a, b) => a.reduce((n, k, i) => n + (k !== b[i]), 0)
 
-const dir = mkdtempSync(join(tmpdir(), 'fold-mends-')), file = join(dir, 'world.log'), begun = join(dir, 'begun'), go = join(dir, 'go'), hold = join(dir, 'hold.mjs')
-// Every fold says that it has begun, and what comes of it is heard once `go` is there.
+const dir = mkdtempSync(join(tmpdir(), 'fold-mends-')), file = join(dir, 'world.log'), begun = join(dir, 'begun'), go = join(dir, 'go'), hold = join(dir, 'hold.mjs'), sure = join(dir, 'sure')
+// Every fold says that it has begun, and what comes of it is heard once `go` is there. And of every file that mending puts
+// in the place of the world's it is said whether all of it had been seen onto the disk.
 writeFileSync(hold, `
-import { appendFileSync, existsSync } from 'node:fs'
+import fs, { appendFileSync, existsSync, fstatSync, statSync } from 'node:fs'
+import later from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import threads from 'node:worker_threads'
 const Real = threads.Worker
@@ -37,6 +41,11 @@ threads.Worker = class extends Real {
   constructor(url, how) { super(url, how); if (how?.workerData?.folds) { appendFileSync(${JSON.stringify(begun)}, 'x'); this.held = new Promise((r) => { const t = setInterval(() => { if (existsSync(${JSON.stringify(go)})) { clearInterval(t); r() } }, 20) }) } }
   on(event, f) { return super.on(event, this.held ? (...a) => void this.held.then(() => f(...a)) : f) }
 }
+const { openSync, fsyncSync, renameSync } = fs, { open } = later, ours = (path) => String(path).endsWith('.shorter'), at = new Map(), size = new Map()
+later.open = async (path, ...how) => { const h = await open(path, ...how); if (ours(path)) { const sync = h.sync.bind(h); h.sync = async () => { await sync(); size.set(path, (await h.stat()).size) } } return h }
+fs.openSync = (path, ...how) => { const fd = openSync(path, ...how); at.set(fd, path); return fd }
+fs.fsyncSync = (fd) => { fsyncSync(fd); size.set(at.get(fd), fstatSync(fd).size) }
+fs.renameSync = (from, to) => { if (ours(from)) appendFileSync(${JSON.stringify(sure)}, size.get(from) === statSync(from).size ? 'y' : 'n'); renameSync(from, to) }
 syncBuiltinESMExports()
 `)
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(hold)}`
@@ -53,38 +62,42 @@ writeFileSync(file, Buffer.concat(burnt))
 utimesSync(file, new Date(), new Date())
 for (const f of burnt) put(want, kept(LOG, f.subarray(12)).edit)
 
-// A second after it was dug a hole's time has come, wherever nobody has been since the server started.
-let server = await serve('/dev/null', ['--world', file, '--mends', '0.02'])
+// Some seconds after it was blown (what flew has come to rest by then) a hole's time has come, wherever nobody has been since the server started.
+let server = await serve('/dev/null', ['--world', file, '--mends', '0.12'])
 const ask = async (path, body) => { const how = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }, r = await fetch(server.url + path, how).catch(() => fetch(server.url + path, how)), t = await r.text(); if (!r.ok) throw new Error(`${path}: ${r.status} ${t}`); return t ? JSON.parse(t) : null }
 const until = async (what, ready, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await ready(); if (v) return v } throw new Error(`${what}: not within ${ms / 1000} s`) }
 const stands = (ahead) => ask('/world/mends', ahead ? { ahead } : undefined), folds = () => (existsSync(begun) ? statSync(begun).size : 0)
 const people = new Map([['fay', [X + SIDE / 2, Z + SIDE / 2]]])
 const here = () => Promise.all([...people].map(([by, [x, z]]) => ask('/world/here', { by, name: by, at: [x, bare.ground_at(x, z) + 16.5, z], yaw: 0 })))
 const keeping = setInterval(() => here().catch(() => {}), 500)
-/** A hole two cells deep in the street, and how many of its cells are open now, as the server has them. */
-const hole = (x, z) => { const top = bare.ground_at(x, z), rows = []; for (const y of [top - 2, top - 1]) for (let k = 0; k < 9; k++) rows.push(x, x + 9, y, z + k, 0); return { edit: [1, rows.length / 5, ...rows], box: [x, top - 2, z, x + 9, top, z + 9], at: [x + 4, z + 4] } }
-const dig = async ({ edit, box: [x, y, z] }) => { await ask('/world/ask', { by: 'ada', edit, release: [x, y, z] }) }
-const kindAt = async (x, y, z) => (await ask(`/world/at?x=${x}&y=${y}&z=${z}`)).kind, open = async ({ box: [x, y, z] }) => (await kindAt(x + 4, y + 1, z + 4)) === 0
+/** A hole in the street, and whether it is there now, as the server has it: any cell round it that is not as it was made. */
+const hole = (x, z) => ({ blast: [x, bare.ground_at(x, z) - 1, z], at: [x, z] })
+const dig = ({ blast }) => ask('/world/ask', { by: 'ada', blast, radius: 2 })
+const kindAt = async (x, y, z) => (await ask(`/world/at?x=${x}&y=${y}&z=${z}`)).kind, ROUND = Array.from({ length: 125 }, (_, i) => [i % 5 - 2, Math.floor(i / 5) % 5 - 2, Math.floor(i / 25) - 2])
+const open = async ({ blast }) => (await Promise.all(ROUND.map(async (d) => { const c = blast.map((v, a) => v + d[a]); return await kindAt(...c) !== bare.world_kind(...c) }))).some(Boolean)
 /** Until every hole there is has been mended: all but the field, where somebody stands. */
 let had = 0
 const mended = async (what) => { had = (await until(`${what} is mended`, async () => { const s = await stands(); return s.mended > had && s.places === 1 && s })).mended }
-/** The world as a page that joins now makes it. */
-async function joined() {
-  const c = await fresh(), res = await fetch(`${server.url}/world/stream?from=0`)
-  let had = Buffer.alloc(0), frames = 0
+/** The world as a page makes it: one that joins now, up to "now"; or, `on`, one that stays (`page.c`, and how often a frame's number skipped one, which no page can go on from). */
+async function joined(on = null) {
+  const page = on ?? {}, res = await fetch(`${server.url}/world/stream?from=0`)
+  Object.assign(page, { c: await fresh(), frames: 0, skipped: 0, next: 0 })
+  let had = Buffer.alloc(0)
   for await (const chunk of res.body) {
     had = Buffer.concat([had, chunk])
     while (had.length >= 12 && had.length >= 12 + had.readUInt32LE(8)) {
-      const kind = had.readUInt32LE(0), size = 12 + had.readUInt32LE(8), k = kind === ECHO || kind === LOG ? kept(kind, had.subarray(12, size)) : null
-      if (kind === NOW) return { c, frames }
-      if (kind === ECHO || kind === LOG) frames++
-      if (k?.edit) put(c, k.edit)
+      const kind = had.readUInt32LE(0), n = had.readUInt32LE(4), size = 12 + had.readUInt32LE(8), k = kind === ECHO || kind === LOG ? kept(kind, had.subarray(12, size)) : null
+      if (kind === NOW && !on) return page
+      if (kind === ECHO || kind === LOG) { page.frames++; if (n > page.next) page.skipped++; page.next = n + 1 }
+      if (k?.edit) put(page.c, k.edit)
       had = had.subarray(size)
     }
   }
 }
-const [A, B, C, D] = [700, 800, 900, 1000].map((x) => hole(x, 4070)), STREET = [690, A.box[1] - 6, 4060, 1020, A.box[4] + 6, 4090], FIELD = [X, bare.ground_at(X, Z) - 12, Z, X + 60, bare.ground_at(X, Z) + 12, Z + 60]
+const [A, B, C, D] = [700, 800, 900, 1000].map((x) => hole(x, 4070)), [LOW, HIGH] = [-30, 30].map((d) => A.blast[1] + d), STREET = [670, LOW, 4040, 860, HIGH, 4100], ON = [940, LOW, 4040, 1030, HIGH, 4100], AGAIN = [860, LOW, 4040, 940, HIGH, 4100], FIELD = [X, bare.ground_at(X, Z) - 12, Z, X + 60, bare.ground_at(X, Z) + 12, Z + 60]
+const stayed = {}
 try {
+  void joined(stayed).catch(() => {})
   await here()
   await until('the first fold begins', () => folds() === 1)
   await stands(61_000)
@@ -123,15 +136,19 @@ try {
   await stands(61_000)
   const last = await until('the file is made shorter once more', async () => { const { file: f } = await stands(); return f.runs > again.file.runs && f })
   check(again.file.runs === 2 && last.frames < again.file.frames, `and what waited goes out of the folded file (${again.file.frames} frames, now ${last.frames})`)
-  put(want, C.edit)
   const live = await Promise.all([A, B, C, D].map(open))
   check(live.join() === 'false,false,true,false', `the hole dug again is open, and no other (${live.join()})`)
-  const page = await joined(), said = [STREET, FIELD].map((b) => differ(cells(want, b), cells(page.c, b)))
-  check(said.join() === '0,0', `a page that joins has every cell as if nothing had been made shorter (${said.join(' and ')} not, of the street and of the burnt field)`)
+  const page = await joined(), said = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page.c, b))), crater = cells(page.c, AGAIN)
+  check(said.join() === '0,0,0', `a page that joins has every cell as if nothing had been made shorter (${said.join(', ')} not, of the street and of the burnt field)`)
+  await sleep(500)
+  const both = [STREET, ON, AGAIN, FIELD].map((b) => differ(cells(stayed.c, b), cells(page.c, b)))
+  check(both.join() === '0,0,0,0' && !stayed.skipped && stayed.frames > page.frames, `and so has one that was there all along (${both.join(', ')} not; ${stayed.frames} frames told to it, ${stayed.skipped} numbers skipped, and ${page.frames} to the one that joined)`)
+  const disk = readFileSync(sure, 'utf8')
+  check(disk.length === last.runs && !disk.includes('n'), `every file mending made was on the disk before it took the world's place (${disk})`)
   server.stop(); await sleep(1500)
   server = await serve('/dev/null', ['--world', file, '--mends', '0'])
-  const page2 = await joined(), left = [STREET, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b)))
-  check(left.join() === '0,0' && await open(C) && !await open(D), `and so has the world started again (${left.join(' and ')} not)`)
+  const page2 = await joined(), left = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b))).concat(differ(crater, cells(page2.c, AGAIN)))
+  check(left.join() === '0,0,0,0' && await open(C) && !await open(D), `and so has the world started again (${left.join(', ')} not)`)
 } catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true }) }
 console.log(failures.length ? `fold-mends: ${failures.length} FAILED` : 'fold-mends: ok')
 process.exit(failures.length ? 1 : 0)

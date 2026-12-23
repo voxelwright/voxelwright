@@ -5,33 +5,29 @@
 // before need be done again, and a cell keeps either all that was ever done to it or nothing. What has to stay whole
 // (what someone built, or a blast that reaches past the place) keeps all that was done to the cells it reaches.
 
-import { appendFileSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { boxesOfEdit, contains, grow, meets, none, sectorsOf, wider, within, without } from '../cell-boxes.mjs'
-import { SEEN, OF_BODY, abouts } from './fold.mjs'
+import { SEEN, OF_BODY, abouts, shorterOf } from './fold.mjs'
 import { ECHO, frame } from './protocol.mjs'
 
 /** Tags of the core's records (bodies/mod.rs): cells, and a lamp that came down. */
 const EDIT = 1, EDIT_BOXES = 15, DISPLAY_CUT = 17, FELLED = 18
-/** A slice of the work (ms), how long after a mending the file is written, and how long apart. */
-const SLICE = 3, SOON = 2000, APART = 60_000
+/** A slice of the work (ms), how long after a mending the file is written, and how long apart; and how often what was done meanwhile is seen onto the disk before the rest of it is, at once. */
+const SLICE = 3, SOON = 2000, APART = 60_000, ROUNDS = 8
 
-/** Whether an edit asked for is no thing's and no rule's: cells and no more. */
-const plain = (ask) => !ask.thing && ask.gone === undefined && ask.put === undefined && ask.hold === undefined && !ask.built
-const adds = (edit) => { for (const [, kind] of boxesOfEdit(edit)) if (kind) return true; return false }
 const boxOf = (edit) => { const b = none(); for (const [o] of boxesOfEdit(edit)) grow(b, o); return b }
 
-/** Whether what a kept frame did may be mended: its ask, or none for what the core said. */
-export const mendable = (ask) => !ask || !!ask.blast || (!!ask.edit && !ask.heal && plain(ask) && !adds(ask.edit))
-/** The box of what an ask built that is no thing with a record: cells someone laid, or a rule's building. Else null. */
-export const laid = (ask) => (ask.edit && !ask.heal && (ask.built || (plain(ask) && adds(ask.edit))) ? ask.box ?? boxOf(ask.edit) : null)
+/** Whether what a kept frame did may be mended: a blast, or what the core said (fire, falls, crashes, shots). What someone asked for by an edit of cells is theirs, laid or dug. */
+export const mendable = (ask) => !ask || !!ask.blast
+/** Whether an edit asked for changed cells for good that are no thing's with a record: someone's own, laid or dug, or a rule's building. (One that takes a building down again gives them back.) */
+export const theirs = (ask) => !!ask.edit && !ask.heal && !ask.thing && ask.gone === undefined && ask.put === undefined && ask.hold === undefined && !ask.built?.gone
 
 /** What a kept ask is to a shorter file: `whole`, it stays and so does all that was done to its cells; `ball`, it goes whole or stays whole; `rows`, they may be cut. */
 function partOf(ask) {
   if (ask.blast) return { ball: true, box: boxOf([0, ...ask.blast, ask.radius, 0]) }
   if (!ask.edit) return {}
-  if (ask.heal || (plain(ask) && !adds(ask.edit))) return hasBall(ask.edit) ? { ball: true, box: boxOf(ask.edit) } : { rows: true, box: boxOf(ask.edit) }
-  return { whole: true, box: boxOf(ask.edit) }
+  return { [ask.heal && !hasBall(ask.edit) ? 'rows' : 'whole']: true, box: boxOf(ask.edit) }
 }
 /** Whether an edit has a ball in it, or finer cells: neither can be cut. */
 function hasBall(w) { for (let i = 0; i + 1 < w.length;) { if (w[i] !== 1) return true; i += 2 + w[i + 1] * 5 } return false }
@@ -141,8 +137,8 @@ export function* shorter(log, mended, parts = new WeakMap(), own = () => false) 
  * is done for now.
  */
 export function mended({ log, file, own, renumbered, became, relog, turn, rested, say }) {
-  const parts = new WeakMap(), part = `${file}.shorter`
-  let waits = [], taken = [], timer = null, due = 0, last = -Infinity, ahead = 0, running = false, closed = false, runs = 0, tookMs = 0, longestMs = 0
+  const parts = new WeakMap(), part = shorterOf(file)
+  let going = null, waits = [], taken = [], timer = null, due = 0, last = -Infinity, ahead = 0, running = false, closed = false, runs = 0, tookMs = 0, longestMs = 0
   const now = () => Date.now() + ahead
   const rest = () => new Promise((r) => setTimeout(r, 4))
   /** What was taken up waits again, as before. */
@@ -154,7 +150,7 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     if (timer && at >= due) return
     clearTimeout(timer)
     due = at
-    timer = setTimeout(() => { timer = null; running = true; run().then((done) => { if (!done) last = -Infinity }, (e) => { back(); console.error(`the world's file was not made shorter: ${e.stack ?? e}`) }).finally(() => { running = false; if (!closed && !waits.length) rested(); plan() }) }, at - Date.now())
+    timer = setTimeout(() => { timer = null; running = true; going = run().then((done) => { if (!done) last = -Infinity }, (e) => { back(); console.error(`the world's file was not made shorter: ${e.stack ?? e}`) }).finally(() => { running = false; going = null; if (!closed && !waits.length) rested(); plan() }) }, at - Date.now())
     timer.unref?.()
   }
   /** Makes the file shorter; false if that is to be done over, for the world has stopped or someone else has made the log another meanwhile. */
@@ -174,6 +170,7 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     // The file is written beside the one that is kept until it is whole, a piece at a time.
     const frames = step.value, places = new Int32Array(count).fill(-1), next = [], to = await open(part, 'w')
     const numbered = (f, n) => { if (f.readUInt32LE(4) === n) return f; const out = renumbered(f, n); if (parts.has(f)) parts.set(out, parts.get(f)); return out }
+    let done = count, behind = 0
     try {
       for (let i = 0; i < count;) {
         const some = []
@@ -187,17 +184,26 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
         await rest()
         if (over()) return false
       }
+      behind = next.length
+      // What was done meanwhile goes behind; and all of it is on the disk before it takes the place of the one that is.
+      for (let n = 0; !n || (n < ROUNDS && done < log.length); n++) {
+        const tail = log.slice(done).map((f, k) => numbered(f, next.length + k))
+        if (tail.length) await to.writeFile(Buffer.concat(tail))
+        await to.sync()
+        if (over()) return false
+        next.push(...tail); done += tail.length
+      }
     } finally { await to.close() }
     if (over()) return false
-    // From here at once: what was done meanwhile goes behind, and the new file takes the old one's place.
-    const t0 = performance.now(), kept = next.length, tail = log.slice(count).map((f, k) => numbered(f, kept + k))
-    if (tail.length) appendFileSync(part, Buffer.concat(tail))
+    // From here at once. (What was done since the last of it was seen onto the disk is next to nothing.)
+    const t0 = performance.now(), tail = log.slice(done).map((f, k) => numbered(f, next.length + k))
+    if (tail.length) { const fd = openSync(part, 'a'); try { writeFileSync(fd, Buffer.concat(tail)); fsyncSync(fd) } finally { closeSync(fd) } next.push(...tail) }
     renameSync(part, file)
     taken = []
-    relog([...next, ...tail], (i) => (i < count ? places[i] : i - count + kept), (n) => n - count + kept)
+    relog(next, (i) => (i < count ? places[i] : i - count + behind), (n) => n - count + behind)
     longestMs = Math.max(longestMs, performance.now() - t0)
     runs++; tookMs = performance.now() - began
-    say(`was made shorter by what has been mended: ${count + tail.length} frames to ${log.length}, ${bytes} bytes to ${log.reduce((n, f) => n + f.length, 0)}, in ${tookMs.toFixed(0)} ms`)
+    say(`was made shorter by what has been mended: ${count + log.length - behind} frames to ${log.length}, ${bytes} bytes to ${log.reduce((n, f) => n + f.length, 0)}, in ${tookMs.toFixed(0)} ms`)
     return true
   }
   return {
@@ -211,8 +217,9 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     on(ms) { ahead += ms; plan() },
     get busy() { return running || waits.length > 0 },
     get stats() { return { runs, tookMs: Number(tookMs.toFixed(1)), longestMs: Number(longestMs.toFixed(1)), frames: log.length } },
-    close() { closed = true; clearTimeout(timer) },
+    /** Lets go of it: answers once nothing more is done to the file, or to any beside it. */
+    async close() { closed = true; clearTimeout(timer); await going },
   }
 }
-/** Those of what people have built that are near a place, by their boxes. */
-export const nearTo = (place, boxes) => boxes.filter((b) => meets(wider(b, 2), place))
+/** What people have done that is near a place, as boxes: each of `all` is {box, boxes}, the box round it and its shape. */
+export const nearTo = (place, all) => { const about = wider(place, 2); return all.filter((o) => meets(o.box, about)).flatMap((o) => o.boxes).filter((b) => meets(b, about)) }

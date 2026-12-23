@@ -27,6 +27,12 @@ pub extern "C" fn world_bodies_in(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z
     INSTANCE.with_borrow_mut(|i| moving(i).bodies_in([x0, y0, z0], [x1, y1, z1]))
 }
 
+/// How many cells burn in a box of cells, the world's and those of what lies or flies there.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_burning_in(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| moving(i).burning_in([x0, y0, z0], [x1, y1, z1]))
+}
+
 /// Takes away the loose pieces that lie at rest in a box of cells. Returns how many words tell it, at `bodies_words`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_ruins(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> usize {

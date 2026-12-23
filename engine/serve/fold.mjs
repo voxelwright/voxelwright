@@ -131,9 +131,12 @@ export const pack = (f) => { const size = Buffer.alloc(4); size.writeUInt32LE(f.
 
 const framesOf = (all) => { const out = []; for (let at = 0; at + 12 <= all.length;) { const end = at + 12 + all.readUInt32LE(at + 8); if (end > all.length) break; out.push(all.subarray(at, end)); at = end } return out }
 
-/** The files folds of a world's file were being written to when a server was stopped: no use to anyone. */
+/** What a world's file is written to while it is made shorter by what has been mended (mended.mjs). */
+export const shorterOf = (file) => `${file}.shorter`
+/** The files that folds, and mended.mjs, were writing for a world when its server was stopped: no use to anyone. */
 export function sweep(file) {
   for (const name of readdirSync(dirname(file))) if (name.startsWith(`${basename(file)}.fold-`)) rmSync(join(dirname(file), name), { force: true })
+  rmSync(shorterOf(file), { force: true })
 }
 
 /**

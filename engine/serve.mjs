@@ -579,7 +579,7 @@ const server = createServer((req, res) => {
       if (req.method === 'GET' && route === '/world/city') return await world.city(res)
       if ((req.method === 'GET' || req.method === 'POST') && route === '/world/sky') return await world.sky(req, res)
       if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return await world.anchors(req, res)
-      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/mends') return await world.mends(req, res)
+      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/mends') return isLoopbackReq(req) ? await world.mends(req, res) : send(res, 403, 'loopback only')
       const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
       if (req.method === 'DELETE' && anchor) return await world.anchors(req, res, anchor[1])
       if (req.method === 'POST' && route === '/world/social') return await world.social(req, res)

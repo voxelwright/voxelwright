@@ -70,6 +70,15 @@ impl Bodies {
         self.ruins_in(lo, hi).1
     }
 
+    /// How many cells burn in a box of cells: the world's, and those of bodies there.
+    pub(crate) fn burning_in(&self, lo: [i32; 3], hi: [i32; 3]) -> usize {
+        let fire = &self.fire;
+        let inside = |c: &[i32; 3]| (0..3).all(|a| c[a] >= lo[a] && c[a] < hi[a]);
+        let (from, to) = (self.origin.corner(lo), self.origin.corner(hi));
+        fire.alight.keys().chain(&fire.settled).chain(&fire.laying).filter(|c| inside(c)).count()
+            + fire.dynamic_flames.iter().filter(|p| (0..3).all(|a| p[a] >= from[a] && p[a] < to[a])).count()
+    }
+
     /// Takes away what lies at rest in a box of cells (`ruins_in`), each told as gone.
     pub(crate) fn clear_ruins(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         for id in self.ruins_in(lo, hi).0 {
@@ -81,6 +90,21 @@ impl Bodies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What burns is counted where it burns, and nowhere else.
+    #[test]
+    fn burning_is_counted_in_its_box() {
+        let mut b = Bodies::new();
+        let (x, z) = (700, 4000);
+        let top = crate::city::ground(x, z);
+        let wood = crate::kinds::LEAVES as Kind;
+        b.ground.push(Edit::Runs((0..6).map(|y| Run { x0: x, x1: x + 6, y: top + y, z, kind: wood }).collect()), false, None);
+        b.ignite([x + 3, top + 3, z], 4, false);
+        let all = b.fire.burning();
+        assert!(all > 0, "it burns");
+        assert_eq!(b.burning_in([x - 16, top - 16, z - 16], [x + 22, top + 22, z + 17]), all);
+        assert_eq!(b.burning_in([x + 30, top - 16, z - 16], [x + 60, top + 22, z + 17]), 0);
+    }
 
     /// A blast in the town's ground and what was put on it: the rows put every cell back as it was, and only those.
     #[test]

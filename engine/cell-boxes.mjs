@@ -54,3 +54,31 @@ export function* boxesOfEdit(w) {
     i = end
   }
 }
+
+/**
+ * What an edit changes, as few boxes as follow its shape: what of it lies in each block of 16³ cells, and blocks side by
+ * side with the same ends as one. Between four pillars there is nothing of it.
+ */
+export function shapeOf(w) {
+  const at = new Map()
+  let last = NaN, box = null
+  for (const [b] of boxesOfEdit(w)) for (let x = b[0] >> 4; x <= (b[3] - 1) >> 4; x++) for (let y = b[1] >> 4; y <= (b[4] - 1) >> 4; y++) for (let z = b[2] >> 4; z <= (b[5] - 1) >> 4; z++) {
+    // (A world is 2^21 cells wide at the most, and 2^16 high: a number holds a block's place.)
+    const key = ((x + 65536) * 4096 + y + 2048) * 131072 + z + 65536
+    const x0 = Math.max(b[0], x << 4), y0 = Math.max(b[1], y << 4), z0 = Math.max(b[2], z << 4), x1 = Math.min(b[3], (x + 1) << 4), y1 = Math.min(b[4], (y + 1) << 4), z1 = Math.min(b[5], (z + 1) << 4)
+    if (key !== last) { last = key; box = at.get(key); if (!box) at.set(key, box = [x0, y0, z0, x1, y1, z1]) }
+    if (x0 < box[0]) box[0] = x0; if (y0 < box[1]) box[1] = y0; if (z0 < box[2]) box[2] = z0
+    if (x1 > box[3]) box[3] = x1; if (y1 > box[4]) box[4] = y1; if (z1 > box[5]) box[5] = z1
+  }
+  let boxes = [...at.values()]
+  for (const a of [0, 2, 1]) {
+    const lines = new Map()
+    for (const b of boxes) { const key = b.filter((_, i) => i % 3 !== a).join(), has = lines.get(key); if (has) has.push(b); else lines.set(key, [b]) }
+    boxes = []
+    for (const line of lines.values()) {
+      let end = null
+      for (const b of line.sort((p, q) => p[a] - q[a])) if (end && end[a + 3] === b[a]) end[a + 3] = b[a + 3]; else boxes.push(end = b)
+    }
+  }
+  return boxes
+}

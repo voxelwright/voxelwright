@@ -81,7 +81,7 @@ import { reading } from './ground.mjs'
 import { mending } from './mends.mjs'
 import { puttingBack } from './put-back.mjs'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.mjs'
-import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, owned, owning, prepare, shares, unpin } from './page/bay.ts'
+import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, levels, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 
 // ── The ground (#526) ──────────────────────────────────────────────────────
 // A world is the generated town, or San Francisco from the release the server was started with (ground.mjs): then
@@ -254,10 +254,11 @@ function put(c, words) {
 /**
  * Tells the zones of an edit the world's core has done. `how`: 'loose', it may be healed back; 'kept', it stays as it
  * is (a made thing's cells, a rule's building: healing them would make two of a thing, or take it down); 'replay', it
- * is the world's history or a heal, and nothing is to be remembered. Answers the rows of the cells a loose one changed.
+ * is the world's history or a heal, and nothing is to be remembered. `asked`: it is an edit someone or a rule asked for,
+ * laid or dug, and no damage: mending (#2447) leaves it. Answers the rows of the cells a loose one changed.
  */
-function witness(words, how) {
-  if (how !== 'replay') mends?.heard(words, how)
+function witness(words, how, asked = false) {
+  if (how !== 'replay') mends?.heard(words, asked ? 'kept' : how)
   if (!zones) return []
   if (how === 'replay') { put(seen.mirror, words); return [] }
   const now = Date.now(), changed = []
@@ -847,7 +848,7 @@ function heed(words) {
 /** Edits in the core's own form (page/edits.ts), put last. `how` they are to the anchor zones, and the answer: `witness`. */
 function edit(words, how = 'kept') {
   put(core, words)
-  return witness(words, how)
+  return witness(words, how, true)
 }
 
 /** How far a look goes, in cells. */
@@ -2778,15 +2779,27 @@ if (zones) {
 // ── Mending (#2447) ──────────────────────────────────────────────────────
 // Holes close by themselves some minutes after they were made: mends.mjs says when and where, put-back.mjs how.
 const back = !workerData.mends ? null : puttingBack({
-  core: () => core, post: (m) => parentPort.postMessage(m), edit: (words) => edit(words, 'replay'), told: (n, released) => told(n, released), lives: () => livesNow(),
-  held: (b) => !GROUND || holds(core, b[0], b[2], b[3], b[5], 1),
-  hold: async (b, pins) => { const why = await groundOf(core, b[0], b[2], b[3], b[5], 1, GROUND_WAIT, pins); fresh(); return why },
+  core: () => core, post: (m) => parentPort.postMessage(m), told: (n, released) => told(n, released), lives: () => livesNow(), feet: () => mendsPeople().map((p) => p.at),
+  // (The solver is woken: half of a lamp may lie a street away, and goes once the lamp stands again.)
+  edit: (words) => { edit(words, 'replay'); nudged = true },
+  // Each by a cell in its middle: a box needs those as well whose edge is near it (page/bay/residency.ts `keysOf`).
+  tiles: ([x0, , z0, x1, , z1]) => {
+    if (!GROUND || holds(core, x0, z0, x1, z1, 1)) return []
+    const { size } = levels()[0], reach = 96, on = (v) => Math.floor(v / size), out = []
+    for (let x = on(x0 - reach); x <= on(x1 - 1 + reach); x++) for (let z = on(z0 - reach); z <= on(z1 - 1 + reach); z++) {
+      const [mx, mz] = [x, z].map((t) => Math.floor((t + 0.5) * size))
+      if (!holds(core, mx, mz, mx + 1, mz + 1, 1)) out.push([mx, mz, mx + 1, mz + 1])
+    }
+    return out.length ? out : [[x0, z0, x1, z1]]
+  },
+  hold: async (t, pins) => { const why = await groundOf(core, ...t, 1, GROUND_WAIT, pins); fresh(); return why },
   free: unpin,
 })
+// Whoever is silent while their page loads again comes back to where they stood.
+const mendsPeople = () => [...folk.values(), ...[...away.values()].filter((a) => mends.clock() - a.t < AWAY_KEPT * 1000)]
 mends = back && mending({
   ...workerData.mends, ...back, post: (m) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e) => fail(e),
-  // Whoever is silent while their page loads again comes back to where they stood.
-  people: () => [...folk.values(), ...[...away.values()].filter((a) => mends.clock() - a.t < AWAY_KEPT * 1000)],
+  people: mendsPeople,
 })
 
 // Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
