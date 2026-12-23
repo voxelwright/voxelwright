@@ -99,6 +99,37 @@ export interface CharacterMaterial {
   readonly alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'
   readonly alphaCutoff: number
   readonly doubleSided: boolean
+  /** Ambient occlusion in the red channel of this image, usually the roughness and metal one's own (#2498). Absent on older packs. */
+  readonly occlusionImage?: number
+}
+
+/**
+ * What a surface is made of (#2498), one byte per vertex in `materialIds`, so that one draw can hold several and a
+ * shader can still tell them apart. The numbers are stored in packs: add at the end, never reorder.
+ */
+export const SURFACES = ['none', 'skin', 'eye', 'hair', 'nylon', 'cotton', 'rib', 'cargo', 'rubber', 'metal', 'leather', 'lace', 'cornea', 'lash'] as const
+export type SurfaceName = (typeof SURFACES)[number]
+/** The surface a material's name asks for: `nylon`, `nylon.001` or `jacket:nylon`. 0 when it names none. */
+export function surfaceId(materialName: string): number {
+  const word = materialName.toLowerCase().replace(/\.\d+$/, '').split(/[^a-z]+/).filter(Boolean).pop() ?? ''
+  return Math.max(0, (SURFACES as readonly string[]).indexOf(word))
+}
+
+/** A lighter index list over the same vertices, for further away (#2498). */
+export interface CharacterLevel {
+  readonly indices: Uint32Array<ArrayBuffer>
+  readonly primitives: readonly CharacterPrimitive[]
+  readonly triangleCount: number
+}
+
+/** A joint no clip turns: it takes the turn of another joint, about its own pivot (character-followers.ts). */
+export interface CharacterFollower {
+  /** Index into `jointNodes`. */
+  readonly joint: number
+  /** The joint whose turn away from its rest it takes, also an index into `jointNodes`. */
+  readonly source: number
+  /** How much of that turn: 1 is all of it. */
+  readonly gain: number
 }
 
 export interface CharacterPrimitive {
@@ -169,6 +200,14 @@ export interface CharacterAsset {
    * vertex, 255 = sees all the sky over its surface. Absent on a raw `.glb` and on packs made before the bake.
    */
   readonly ao?: Uint8Array<ArrayBuffer>
+  /** What each vertex is made of: an index into `SURFACES` (#2498). Absent on older packs. */
+  readonly materialIds?: Uint8Array<ArrayBuffer>
+  /** Lighter levels, nearest first; the mesh's own `indices` are the level before them (#2498). */
+  readonly levels?: readonly CharacterLevel[]
+  /** Joints that follow others, parents before children (#2498). */
+  readonly followers?: readonly CharacterFollower[]
+  /** Written small: 16-bit vertices and shared clip times (#2498). Read back as the same arrays, to within 0.02 mm. */
+  readonly compact?: boolean
   readonly vertexCount: number
   readonly triangleCount: number
   readonly primitives: readonly CharacterPrimitive[]
@@ -830,6 +869,64 @@ interface ChrHeader {
     channels: { node: number; path: AnimPath; interpolation: InterpMode; timesSection: string; valuesSection: string }[]
   }[]
   sections: Record<string, { offset: number; byteLength: number }>
+  // Only in packs that need them (#2498), so older packs are written as they always were.
+  /** The box the 16-bit positions fill: min xyz, then size xyz. */
+  compact?: { box: number[]; uv: number[] }
+  levels?: { primitives: CharacterPrimitive[]; triangleCount: number; section: string }[]
+  followers?: CharacterFollower[]
+}
+
+// ── Compact vertices (#2498): position 3 x u16 in the mesh's box, uv 2 x u16, normal and tangent as octahedral 2 x i16 ──
+
+/** Bytes a vertex takes in the `cstatic` section. */
+const COMPACT_STRIDE = 18
+
+function octEncode(x: number, y: number, z: number, out: Int16Array, o: number): void {
+  const l = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1
+  let u = x / l, v = y / l
+  if (z < 0) { const pu = u; u = (1 - Math.abs(v)) * (pu >= 0 ? 1 : -1); v = (1 - Math.abs(pu)) * (v >= 0 ? 1 : -1) }
+  out[o] = Math.round(u * 32767); out[o + 1] = Math.round(v * 32767)
+}
+
+function octDecode(a: number, b: number, out: Float32Array, o: number): void {
+  let x = a / 32767, y = b / 32767
+  const z = 1 - Math.abs(x) - Math.abs(y)
+  if (z < 0) { const px = x; x = (1 - Math.abs(y)) * (px >= 0 ? 1 : -1); y = (1 - Math.abs(px)) * (y >= 0 ? 1 : -1) }
+  const l = Math.hypot(x, y, z) || 1
+  out[o] = x / l; out[o + 1] = y / l; out[o + 2] = z / l
+}
+
+/** The tangent's sign rides in the lowest bit of its second number. */
+function packVertices(v: Float32Array, n: number): { bytes: Uint8Array; box: number[]; uv: number[] } {
+  const F = CHR_STATIC_FLOATS
+  const lo = [Infinity, Infinity, Infinity, Infinity, Infinity], hi = lo.map(() => -Infinity)
+  for (let i = 0; i < n; i++) for (let k = 0; k < 5; k++) { const x = v[i * F + (k < 3 ? k : k + 7)]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x }
+  const size = lo.map((l, k) => Math.max(hi[k] - l, 1e-9))
+  const out = new Uint8Array(n * COMPACT_STRIDE)
+  const u = new Uint16Array(out.buffer), s = new Int16Array(out.buffer)
+  for (let i = 0; i < n; i++) {
+    const a = i * F, o = i * (COMPACT_STRIDE / 2)
+    for (let k = 0; k < 5; k++) u[o + k] = Math.round(((v[a + (k < 3 ? k : k + 7)] - lo[k]) / size[k]) * 65535)
+    octEncode(v[a + 3], v[a + 4], v[a + 5], s, o + 5)
+    octEncode(v[a + 6], v[a + 7], v[a + 8], s, o + 7)
+    s[o + 8] = (s[o + 8] & ~1) | (v[a + 9] < 0 ? 1 : 0)
+  }
+  return { bytes: out, box: [...lo.slice(0, 3), ...size.slice(0, 3)], uv: [lo[3], lo[4], size[3], size[4]] }
+}
+
+function unpackVertices(b: Uint8Array<ArrayBuffer>, n: number, box: readonly number[], uv: readonly number[]): Float32Array<ArrayBuffer> {
+  if (b.byteLength < n * COMPACT_STRIDE) throw new Error(`CHR1 compact vertices truncated (${b.byteLength} < ${n * COMPACT_STRIDE})`)
+  const out = new Float32Array(n * CHR_STATIC_FLOATS)
+  const u = new Uint16Array(b.buffer), s = new Int16Array(b.buffer)
+  for (let i = 0; i < n; i++) {
+    const a = i * CHR_STATIC_FLOATS, o = i * (COMPACT_STRIDE / 2)
+    for (let k = 0; k < 3; k++) out[a + k] = box[k] + (u[o + k] / 65535) * box[k + 3]
+    for (let k = 0; k < 2; k++) out[a + 10 + k] = uv[k] + (u[o + 3 + k] / 65535) * uv[k + 2]
+    octDecode(s[o + 5], s[o + 6], out, a + 3)
+    octDecode(s[o + 7], s[o + 8], out, a + 6)
+    out[a + 9] = (s[o + 8] & 1) === 1 ? -1 : 1
+  }
+  return out
 }
 
 const align4 = (n: number) => (n + 3) & ~3
@@ -841,12 +938,47 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
     return key
   }
 
-  addSection('static', asset.staticVertices)
-  addSection('joints', asset.skinJoints)
-  addSection('weights', asset.skinWeights)
-  addSection('indices', asset.indices)
+  // Compact packs share a clip's equal key times instead of writing them for every joint.
+  const seen = new Map<string, string>()
+  const addShared = (key: string, view: ArrayBufferView): string => {
+    if (!asset.compact) return addSection(key, view)
+    const id = Array.from(new Uint32Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer)).join()
+    const had = seen.get(id)
+    if (had) return had
+    seen.set(id, key)
+    return addSection(key, view)
+  }
+  const small = asset.compact ? packVertices(asset.staticVertices, asset.vertexCount) : null
+  if (small) {
+    if (asset.jointNodes.length > 255) throw new Error('compact packs hold joint numbers in a byte')
+    addSection('cstatic', small.bytes)
+    addSection('cjoints', Uint8Array.from(asset.skinJoints))
+    // Rounded so each vertex's four still sum to exactly 255.
+    const w8 = new Uint8Array(asset.vertexCount * 4)
+    for (let v = 0; v < asset.vertexCount * 4; v += 4) {
+      const w = [0, 1, 2, 3].map((k) => asset.skinWeights[v + k])
+      const sum = w[0] + w[1] + w[2] + w[3] || 1
+      const top = w.indexOf(Math.max(...w))
+      let left = 255
+      for (let k = 0; k < 4; k++) if (k !== top) { const q = Math.round((w[k] / sum) * 255); w8[v + k] = q; left -= q }
+      w8[v + top] = left
+    }
+    addSection('cweights', w8)
+    addSection(asset.vertexCount <= 65536 ? 'indices16' : 'indices', asset.vertexCount <= 65536 ? Uint16Array.from(asset.indices) : asset.indices)
+  } else {
+    addSection('static', asset.staticVertices)
+    addSection('joints', asset.skinJoints)
+    addSection('weights', asset.skinWeights)
+    addSection('indices', asset.indices)
+  }
   addSection('ibm', asset.inverseBindMatrices)
   if (asset.ao) addSection('ao', asset.ao)
+  if (asset.materialIds) addSection('surface', asset.materialIds)
+  const levelsMeta = asset.levels?.map((l, i) => ({
+    primitives: [...l.primitives],
+    triangleCount: l.triangleCount,
+    section: small && asset.vertexCount <= 65536 ? addSection(`level${i}.16`, Uint16Array.from(l.indices)) : addSection(`level${i}.32`, l.indices),
+  }))
 
   const imagesMeta = asset.images.map((img, i) => ({
     mimeType: img.mimeType,
@@ -860,7 +992,7 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
       node: ch.node,
       path: ch.path,
       interpolation: ch.interpolation,
-      timesSection: addSection(`c${ci}.t${ki}`, ch.times),
+      timesSection: addShared(`c${ci}.t${ki}`, ch.times),
       valuesSection: addSection(`c${ci}.v${ki}`, ch.values),
     })),
   }))
@@ -892,6 +1024,9 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
     bounds: asset.bounds,
     clips: clipsMeta,
     sections: sectionsMeta,
+    ...(small ? { compact: { box: small.box, uv: small.uv } } : {}),
+    ...(levelsMeta ? { levels: levelsMeta } : {}),
+    ...(asset.followers ? { followers: [...asset.followers] } : {}),
   }
 
   const headerBytes = new TextEncoder().encode(JSON.stringify(header))
@@ -928,10 +1063,15 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
   const u16 = (key: string): Uint16Array<ArrayBuffer> => new Uint16Array(sectionBytes(key).buffer)
   const u32 = (key: string): Uint32Array<ArrayBuffer> => new Uint32Array(sectionBytes(key).buffer)
 
-  const staticVertices = f32('static')
-  const skinJoints = u16('joints')
-  const skinWeights = u16('weights')
-  const indices = u32('indices')
+  /** Index lists of a small mesh are written in 16 bits, under names that say so. */
+  const indexList = (key: string): Uint32Array<ArrayBuffer> => (key.includes('16') ? Uint32Array.from(u16(key)) : u32(key))
+  const staticVertices = header.compact ? unpackVertices(sectionBytes('cstatic'), header.vertexCount, header.compact.box, header.compact.uv) : f32('static')
+  const skinJoints = header.compact ? Uint16Array.from(sectionBytes('cjoints')) : u16('joints')
+  const skinWeights = header.compact ? Uint16Array.from(sectionBytes('cweights'), (w) => w * 257) : u16('weights')
+  const indices = indexList(header.sections.indices16 ? 'indices16' : 'indices')
+  const materialIds = header.sections.surface ? sectionBytes('surface') : undefined
+  if (materialIds && materialIds.byteLength < header.vertexCount) throw new Error(`CHR1 surface ids truncated (${materialIds.byteLength} < ${header.vertexCount})`)
+  const levels: CharacterLevel[] | undefined = header.levels?.map((l) => ({ indices: indexList(l.section), primitives: l.primitives, triangleCount: l.triangleCount }))
   const inverseBindMatrices = f32('ibm')
   // Optional: packs made before the bake (#1066) have no `ao` section and stay readable.
   const ao = header.sections.ao && header.sections.ao.byteLength >= header.vertexCount ? sectionBytes('ao') : undefined
@@ -953,6 +1093,10 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
     throw new Error(`CHR1 staticVertices truncated (${staticVertices.length} < ${header.vertexCount * CHR_STATIC_FLOATS})`)
   }
   validateMeshBounds(header.vertexCount, indices, header.primitives, header.nodes.length, jointNodes, skinJoints, 'CHR1')
+  for (const [i, l] of (levels ?? []).entries()) validateMeshBounds(header.vertexCount, l.indices, l.primitives, header.nodes.length, jointNodes, skinJoints, `CHR1 level ${i + 1}`)
+  for (const f of header.followers ?? []) {
+    if (!(f.joint >= 0 && f.joint < jointNodes.length && f.source >= 0 && f.source < jointNodes.length)) throw new Error(`CHR1 follower names a joint out of range (${f.joint} after ${f.source}, of ${jointNodes.length})`)
+  }
 
   const bones: SemanticBones = {
     hips: header.bones.hips ?? -1,
@@ -975,6 +1119,10 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
     skinWeights,
     indices,
     ...(ao ? { ao } : {}),
+    ...(materialIds ? { materialIds } : {}),
+    ...(levels ? { levels } : {}),
+    ...(header.followers ? { followers: header.followers } : {}),
+    ...(header.compact ? { compact: true } : {}),
     vertexCount: header.vertexCount,
     triangleCount: header.triangleCount,
     primitives: header.primitives,
@@ -1042,6 +1190,7 @@ interface GltfJson {
       metallicRoughnessTexture?: { index: number }
     }
     normalTexture?: { index: number }
+    occlusionTexture?: { index: number }
     emissiveTexture?: { index: number }
     emissiveFactor?: [number, number, number]
     alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND'
@@ -1210,6 +1359,7 @@ export function parseGlbCharacter(
       alphaMode: m.alphaMode ?? 'OPAQUE',
       alphaCutoff: m.alphaCutoff ?? 0.5,
       doubleSided: Boolean(m.doubleSided),
+      ...(m.occlusionTexture ? { occlusionImage: texToImg(m.occlusionTexture) } : {}),
     }
   })
   if (materials.length === 0) {

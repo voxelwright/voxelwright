@@ -353,7 +353,9 @@ check(() => {
     const rest = span(), joints = bindJoints(asset)
     const hands = [rig.armL, rig.armR].map(([, elbow, hand]) => {
       const index = asset.nodes.findIndex(node => node.parent === hand && /handindex1$/i.test(node.name))
-      const knuckles = skinOf(asset, asset.jointNodes.indexOf(index))
+      // On a pack with whole hands the finger's skin hangs on the joint that follows the rig's (#2498).
+      const joint = asset.jointNodes.indexOf(index), shown = asset.followers?.find(f => f.source === joint)?.joint ?? joint
+      const knuckles = skinOf(asset, shown)
       assert.ok(knuckles.length, asset.name + ' has skinned knuckles')
       const angle = palette => {
         const wrist = local(inst, hand)

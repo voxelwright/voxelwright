@@ -121,6 +121,22 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Add the key to `BORROWED_CLIPS` in `kits/characters/character-borrow.ts` so all 21 other packs borrow it at runtime.
    - Wire playback in `kits/characters/character-anim.ts` and verify in `kits/test/character-skin.mjs`.
 
+## Put a modelled body on the rig
+
+A body modelled for the game (#2498, `engine/sf/characters/player-one.chr`) is not packed with `character-pack.mjs`, which welds, decimates and brings the file's own skeleton. `engine/sf/character-dress.mjs` puts it on a rig pack:
+
+```sh
+node engine/sf/character-dress.mjs body.glb --rig engine/sf/characters/style-c.chr --name player-one --ship   # --tex 1024 for a phone's set
+node engine/sf/character-dress.mjs --reclip engine/sf/characters/player-one.chr                               # after a clip was added to style-c
+node kits/test/character-dress.mjs
+```
+
+- The GLB stands in the rig's rest pose with the rig's joints by name. Any joint more than 1 mm off is refused. Skeleton, inverse binds, size and clips are copied from the rig pack.
+- Joints the rig lacks come after its own. One whose GLB node has `extras: { follows: "mixamorigLeftHandIndex1", gain: 1 }` takes that joint's turn after every pose (`engine/page/character-followers.ts`), so clips, grips and falls still know only the 34. Give it rest axes like its source's: length along Y, the bend about X.
+- A material's last word names its surface (`jacket:nylon`, from `SURFACES` in `character-format.ts`). It is stored per vertex and reaches the shader as `in.surface.y * 255`. Materials that share their images become one draw.
+- Two lighter levels (25,000 and 8,000 triangles) share the vertices. Hair cards are dropped whole. Tiers 1 and 2 draw them, and the shadow map draws the first.
+- Normals and tangents are kept as the normal maps were made for them: never recompute them.
+
 ## Add a clip to the donor pack
 
 A new clip goes into `style-c.chr` by graft (`engine/sf/character-graft.mjs`). It appends the named clips and leaves the mesh, skin, textures, nodes and every earlier clip byte-identical. Packing the whole master again does not.
