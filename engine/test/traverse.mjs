@@ -17,6 +17,18 @@ function run({ seconds = 4, keys, ...o }) {
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
 
+// A pistol carried low costs a little of a sprint (it held it to the run of a slower game, 4.3 m/s), and a raised one all of it.
+for (const [weapon, least, most] of [[null, 6.9, 7.1], [{}, 6.6, 6.8], [{ strafe: true }, 4.2, 4.4]]) {
+  const c = course({ takes: RULED })
+  let r
+  for (let i = 0; i < 180; i++) { c.me.weapon = weapon; c.me.weaponSpeed = weapon ? 43.2 : null; r = c.step(FAST) }
+  const was = r.at[2]
+  for (let i = 0; i < 60; i++) r = c.step(FAST)
+  const pace = (r.at[2] - was) / 10
+  console.log(`  a sprint ${weapon ? weapon.strafe ? 'behind a raised pistol' : 'with a pistol carried low' : 'with empty hands'}: ${pace.toFixed(1)} m/s`)
+  assert.ok(pace >= least && pace <= most, `${pace} m/s is not ${least} to ${most}`)
+}
+
 for (const own of [false, true]) {
   console.log(own ? 'in a shared world, by the page' : 'alone, by the core')
   const go = (o) => run({ own, ...o })
@@ -56,6 +68,17 @@ for (const own of [false, true]) {
     say('the same with ledges', r)
     assert.ok(r.did.filter((d) => d === 'ledgeHop').length >= 3, 'from ledge to ledge')
     assert.ok(Math.abs(r.end.at[1] - 90) < 1.5, 'and stands on the roof')
+  }
+  for (const [what, blocks] of [
+    ['under a bay that begins 2.9 m up and stands out by 0.8', [[-60, 0, 90, 60, 90, 200], [-60, 29, 82, 60, 90, 90]]],
+    ['the same with a sill round the bay\'s foot', [[-60, 0, 90, 60, 90, 200], [-60, 31, 82, 60, 90, 90], [-60, 29, 80, 60, 31, 90]]],
+  ]) for (const from of [0, 83]) {
+    // (`from`: Space all the way there, or not before it already stands against the wall, under the bay.)
+    const r = go({ seconds: 14, blocks, keys: (s) => (s.at[1] > 88 ? [] : ['KeyW', ...(s.at[2] > from || s.take || s.at[1] > 3 ? ['Space'] : [])]) })
+    say(`a wall ${what}, Space ${from ? 'under it' : 'held'}`, r)
+    assert.ok(Math.abs(r.end.at[1] - 90) < 1.5, 'caught by the bay\'s lower edge, from outside, and up onto the roof')
+    assert.ok(r.rows.every((s) => s.at[1] < 13 || s.at[1] > 88 || s.at[2] < 82), 'never up through the bay')
+    assert.ok(smooth(r.rows) < 2.4, 'and is not thrown there')
   }
   {
     const r = go({ floor: 100, blocks: [[-60, -30, 145, 60, 0, 300]], keys: space(60, 104) })

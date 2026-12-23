@@ -150,6 +150,8 @@ const EYES = 16.5, CROUCH_DROP = 5.2
 export const PACES = { jog: 37 / 70, walk: 15 / 70, crouch: 13.5 / 70 } as const
 /** What share of a sprint a stick pushed `by` (0 to 1) asks for: half way a walk, nine tenths a jog. */
 export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 : PACES.walk + (PACES.jog - PACES.walk) * Math.min(1, (by - 0.5) / 0.4)
+/** The run every weapon's own speed was set against (combat-tools.ts `maxMoveSpeed`), cells a second: a weapon of this one costs nothing. */
+const UNARMED = 45
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
 /** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
@@ -803,10 +805,12 @@ export function person(o: {
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
   /** Lets go of whatever it climbs: struck, put down, or something else has the body. It falls from there. */
   const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
+  /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
+  const paceArmed = (): number => (weaponSpeed === null ? can.pace : Math.min(can.pace, weapon?.strafe || scoped ? weaponSpeed : can.pace * weaponSpeed / UNARMED))
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: heading + Math.PI / 2, wish,
-    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: Math.min(can.pace, weaponSpeed ?? Infinity),
+    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -1177,7 +1181,7 @@ export function person(o: {
         latched = pushed > 0.5 && (latched || (asksSprint && keys === 0))
         const sprints = !crouching && (keys > 0 || pushed > 0.5) && (asksSprint || latched || (o.input.thumb !== null && pushed > 0.97))
         wind = Math.max(0, Math.min(1, wind + (sprints ? dt / WINDS_UP : -dt / WINDS_DOWN)))
-        const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : paceOf(pushed), most = weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
+        const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : paceOf(pushed), most = Math.min(1, paceArmed() / Math.max(1, can.pace))
         const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * wind * (2 - wind))
         go -= stick[1]; side += stick[0]
         const all = Math.hypot(go, side)
