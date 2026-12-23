@@ -53,7 +53,7 @@ jobs:
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
-          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|page/(link|passive)\.ts$|test/(passive|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
+          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|page/(link|passive)\.ts$|test/(all|kit|passive|shared-valet|shoves|honest-place|car-seats|blows-swap|world-fold|blast-reach|wire-compat)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -321,6 +321,8 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: node engine/core/build.mjs --fast
       - run: node engine/test/passive.mjs
+      # What else a change to the shared world can break without a page: the valet, blows, seats, places, the fold, older pages (30 s).
+      - run: npm --prefix engine run check -- --only shared-valet,shoves,honest-place,car-seats,blows-swap,world-fold,blast-reach,wire-compat
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
