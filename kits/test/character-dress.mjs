@@ -113,6 +113,13 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   // And two garments share no vertex: taking one off cannot tear the other.
   const owner = new Int16Array(body.vertexCount).fill(-1)
   body.slots.forEach((s, k) => { for (let i = s.spans[0][0]; i < s.spans[0][0] + s.spans[0][1]; i++) { const v = body.indices[i]; assert.ok(owner[v] < 0 || owner[v] === k, `"${s.part}" shares a vertex with "${body.slots[owner[v]]?.part}"`); owner[v] = k } })
+  // A tee shows at the neck of a jacket. Where the two scans ran through each other at the hem, white scraps of it stuck out.
+  let lowest = Infinity
+  const height = (v) => body.staticVertices[v * CHR_STATIC_FLOATS + 1]
+  let foot = Infinity, crown = -Infinity
+  for (let v = 0; v < body.vertexCount; v++) { foot = Math.min(foot, height(v)); crown = Math.max(crown, height(v)) }
+  for (const s of body.slots.filter((x) => x.slot === 'under')) for (let i = s.spans[0][0]; i < s.spans[0][0] + s.spans[0][1]; i++) lowest = Math.min(lowest, (height(body.indices[i]) - foot) / (crown - foot))
+  assert.ok(lowest > 0.6, `the tee reaches down to ${lowest.toFixed(2)} of his height: only its neck is seen under a closed jacket (0.6 or more)`)
   const spoilt = (change) => () => parseCharacterPack(writeCharacterPack({ ...body, slots: [{ ...body.slots[0], ...change }, ...body.slots.slice(1)] }).buffer)
   assert.throws(spoilt({ slot: 'cape' }), /which is no slot/)
   assert.throws(spoilt({ spans: body.slots[0].spans.slice(1) }), /in every level/)

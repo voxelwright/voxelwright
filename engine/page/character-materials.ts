@@ -71,6 +71,17 @@ fn cutCover(alpha: f32, cutoff: f32, perPixel: f32, texels: f32) -> f32 {
   return saturate((a - cutoff) / max(perPixel, 1e-4) + 0.5);
 }
 
+/**
+ * Grain finer than a pixel breaks a tight highlight into dots that crawl as the body moves. It is read as a wider
+ * highlight instead: the variance of the normal over the pixel is added to the lobe's (Tokuyoshi and Kaplanyan 2019).
+ */
+fn highlightGrain(mapped: vec3f) -> f32 {
+  let x = dpdx(mapped);
+  let y = dpdy(mapped);
+  return min(0.5 * (dot(x, x) + dot(y, y)), 0.18);
+}
+fn grained(rough: f32, grain: f32) -> f32 { return min(sqrt(sqrt(rough * rough * rough * rough + grain)), 0.98); }
+
 struct Made {
   albedo: vec3f, rough: f32,
   // The mapped normal, and the mesh's own without the map

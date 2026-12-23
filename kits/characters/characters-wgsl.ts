@@ -362,6 +362,8 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let uvWidth = fwidth(in.uv);
   let bindWidth = fwidth(in.bindPos);
   let alphaWidth = fwidth(baseSample.a);
+  // How much the mapped normal turns from one pixel to the next.
+  let grain = highlightGrain(nrmSample.xyz * 2.0 - 1.0);
   // The screen Y axis points down. Recover the posed triangle plane before any discard.
   let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
   let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
@@ -498,6 +500,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
   }
   if (named) {
+    if (kind != KIND_EYE) { rough = grained(rough, grain); }
     return namedSurface(in, Made(albedo, rough, n, kind, formN, metal, cross(n, in.worldTan.xyz), 0.0, LOOK_A[id], look), LOOK_C[id],
       rd, dist, visibility, sunward, open, rain, lod);
   }

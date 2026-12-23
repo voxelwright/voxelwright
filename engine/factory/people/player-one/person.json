@@ -133,6 +133,28 @@
      "detail": 0.8
     }
    }
+  },
+  "jacket-night": {
+   "like": "jacket",
+   "palette": {
+    "teal": { "colour": [34, 36, 44] },
+    "pink": { "colour": [120, 26, 38] },
+    "yellow": { "colour": [214, 206, 188] },
+    "navy": { "colour": [22, 22, 26] }
+   }
+  },
+  "shoe-night": {
+   "like": "shoe",
+   "palette": {
+    "teal": { "colour": [120, 26, 38] },
+    "white": { "colour": [38, 38, 42] }
+   }
+  },
+  "trousers-sand": {
+   "like": "trousers",
+   "palette": {
+    "charcoal": { "colour": [150, 130, 102] }
+   }
   }
  },
  "head": {

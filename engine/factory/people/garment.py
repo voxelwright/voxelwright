@@ -13,6 +13,8 @@ import sys
 import time
 import cv2
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 import fit
 from bake import Pictures, Surface, dense_normals, faced
@@ -52,8 +54,8 @@ def light(D, spec, worn=None):
     fn = unit(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]))
     own = Caster(v, f)
     if worn is not None:
-        # A lining faces what wears it; the outside, even under an arm, faces cloth or sky.
-        out = 1 - turned_to(mid, fn, own, worn)
+        # A lining faces what wears it, or, where it hangs loose round an ankle, only itself; the outside, even under an arm, has some sky.
+        out = (1 - turned_to(mid, fn, own, worn)) * step(open_sky(mid, fn, [own], rays=70, lift=1e-3), .01, .05)
     else:
         out = open_sky(mid, fn, [own], rays=140, lift=1e-3)
     at = np.zeros(len(v))
@@ -103,8 +105,8 @@ def classes(D, hit, spec, tx):
     votes = tx.picture(np.exp(-(d / .12) ** 2) + 1e-6)
     votes = cv2.GaussianBlur(votes, (0, 0), 2.2)
     cls = votes.reshape(-1, len(names))[tx.at].argmax(1)
+    # All the rest is settled on the cloth itself, since a seam is often the edge of a piece of the sheet too.
     # Along a seam a picture mixes two dyes into a third. A thread of a colour between two others is no panel, so the panels close over it.
-    # On the cloth itself, since a seam is often the edge of a piece of the sheet too.
     some = np.random.default_rng(7).permutation(len(tx.at))[:400_000]
     at, own = np.c_[tx.p[some], tx.n[some] * .01], cls[some]
     tree = cKDTree(at)
@@ -112,12 +114,22 @@ def classes(D, hit, spec, tx):
     near = tree.query(at, k=int(np.clip(np.pi * spec.get('thread', .0035) ** 2 / (area / len(some)), 6, 64)), workers=-1)[1]
     core = (own[near] == own[:, None]).all(1)
     kept = core | ((own[near] == own[:, None]) & core[near]).any(1)
-    if not kept.all():
-        own = np.where(kept, own, own[kept][cKDTree(at[kept]).query(at, workers=-1)[1]])
-        i = tree.query(np.c_[tx.p, tx.n * .01], workers=-1)[1]
-        cls = np.where(kept[i], cls, own[i])
-        log('threads of a third colour closed:', round(100 * float((~kept).mean()), 2), '%')
-    return names, cls
+    own = np.where(kept, own, own[kept][cKDTree(at[kept]).query(at, workers=-1)[1]])
+    # Nor is a patch smaller than a hand's palm: a shadow under an arm looks like the dark knit.
+    a, b = np.repeat(np.arange(len(at)), 7), near[:, 1:8].ravel()
+    k = own[a] == own[b]
+    patch = connected_components(csr_matrix((np.ones(k.sum()), (a[k], b[k])), (len(at), len(at))), False)[1]
+    small = np.bincount(patch)[patch] * area / len(at) < spec.get('patch', .0025)
+    own = np.where(small, own[~small][cKDTree(at[~small]).query(at, workers=-1)[1]], own)
+    log('threads and patches of a third colour closed:', round(100 * float((~kept | small).mean()), 2), '%')
+    # A seam is sewn in a smooth line: each point goes with what lies round it, first the samples, then every texel between them.
+    reach = spec.get('seam', .0022)
+    say = np.eye(len(names), dtype=np.float32)
+    d, near = tree.query(at, k=24, workers=-1)
+    for _ in range(3):
+        own = (say[own[near]] * np.exp(-.5 * (d / reach) ** 2)[..., None]).sum(1).argmax(1)
+    d, near = tree.query(np.c_[tx.p, tx.n * .01], k=12, workers=-1)
+    return names, (say[own[near]] * np.exp(-.5 * (d / reach) ** 2)[..., None]).sum(1).argmax(1)
 
 
 def build(who, name, spec, body):

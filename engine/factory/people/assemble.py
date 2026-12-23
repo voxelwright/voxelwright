@@ -14,7 +14,7 @@ import struct
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
-from mesh import Body, Caster, compact, neighbours, open_sky, person, smooth, split, tangents, unit
+from mesh import Body, Caster, compact, neighbours, open_sky, person, pieces, smooth, split, step, tangents, unit
 
 SLOTS = ('head', 'body', 'hair', 'under', 'top', 'bottom', 'shoes')
 OPEN = ('under', 'top')  # one sheet of cloth, seen from inside at the neck and the hem; knit edges have a lining of their own
@@ -45,8 +45,8 @@ def other(p, body):
     return dict(p, v=p['v'] * [-1, 1, 1], n=p['n'] * [-1, 1, 1], f=p['f'][:, ::-1], uv=p['uv'][:, ::-1], w=p['w'][:, turn])
 
 
-def tucked(p, layer, body, room=.004):
-    """Moves a part under the one worn over it, wherever the two scans ran through each other."""
+def tucked(p, layer, body, room=.005):
+    """Moves a part under the one worn over it, wherever the two scans ran through each other, and lets it go with that one from there on."""
     skin = cKDTree(body.v[body.used])
     out = ((layer['v'] - body.v[body.used][skin.query(layer['v'])[1]]) * layer['n']).sum(1) > 0  # its outside, not its lining
     q, n = layer['v'][out], layer['n'][out]
@@ -58,7 +58,9 @@ def tucked(p, layer, body, room=.004):
         m = unit((n[i] * w[..., None]).sum(1))
         over = ((v - (q[i] * w[..., None]).sum(1)) * m).sum(1) + room
         v = v - smooth(m * np.where((over > 0) & (d[:, 0] < .06), over, 0)[:, None], p['f'], 2)
-    return dict(p, v=v)
+    # Cloth under cloth does not slide: with weights of its own it comes through as soon as an arm is raised.
+    share = smooth(1 - step(d[:, :1], .02, .06), p['f'], 2)
+    return dict(p, v=v, w=p['w'] * (1 - share) + (layer['w'][out][i] * w[..., None]).sum(1) * share)
 
 
 def unseen(p, worn):
@@ -66,11 +68,17 @@ def unseen(p, worn):
     v, f = p['v'], p['f']
     n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
     on = np.zeros(len(v))
-    on[f[open_sky(v[f].mean(1), unit(n), [Caster(v, f), *worn], rays=200, lift=1.5e-3) > .006]] = 1
+    # Nobody looks up into a hem from the ground.
+    seen = open_sky(v[f].mean(1), unit(n), [Caster(v, f), *worn], rays=300, lift=1.5e-3, above=-.3) > .006
+    on[f[seen]] = 1
     A = neighbours(f, len(v))
     for _ in range(3):
         on = ((A @ on + on) > 0).astype(float)
-    k = (on[f] > 0).all(1)
+    k = np.nonzero((on[f] > 0).all(1))[0]
+    # A scrap that shows at a hem is where two scans ran through each other, not a shirt that hangs out.
+    if p['slot'] == 'under':
+        one = pieces(f[k], len(v))
+        k = k[np.bincount(one, np.linalg.norm(n[k], axis=1) / 2 * seen[k])[one] > .006]
     f, uv, made = f[k], p['uv'][k], p['made'][k]
     v, f, nn, w = compact(v, f, p['n'], p['w'])
     return dict(p, v=v, f=f, uv=uv, made=made, n=nn, w=w)

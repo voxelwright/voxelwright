@@ -43,6 +43,8 @@ try {
     e.folk.from.push(() => [globalThis.who])
   }, pack)
   await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances >= 1, null, { timeout: 60_000 })
+  // The boxes below read the picture, not the toolbar over it.
+  await page.addStyleTag({ content: 'body > *:not(canvas), body > * *:not(canvas) { visibility: hidden !important }' })
   /** Round him by `turn`, `far` cells off, looking from `up` at `aim` cells above his feet through a lens of `lens` degrees. */
   const shot = async (name, hour, turn, far, up, aim, lens) => {
     await page.evaluate(([hour, turn, far, up, aim, lens]) => {
@@ -59,11 +61,25 @@ try {
     return decodePng(png)
   }
   const FACE = [30, 16, 15.7, 6.2], BODY = [34, 10, 8.8, 32]
-  const face = await shot('face', 13.5, 0.15, ...FACE), body = await shot('body', 13.5, 0.15, ...BODY)
-  const night = await shot('night-face', 22, 0.4, ...FACE), street = await shot('night-body', 22, 0.4, ...BODY)
+  // Where things are in the portrait: his right cheek, the hair over his brow, the front panel of the jacket.
+  const CHEEK = [0.395, 0.30, 0.455, 0.43], HEAD = [0.40, 0.14, 0.58, 0.50], HAIR = [0.36, 0.0, 0.58, 0.035], CHEST = [0.33, 0.90, 0.37, 0.98]
+  const day = await shot('face', 13.5, 0.15, ...FACE)
+  await shot('body', 13.5, 0.15, ...BODY)
+  const cheek = box(day, CHEEK), head = box(day, HEAD), hair = box(day, HAIR), chest = box(day, CHEST)
+  check(cheek.mid > 0.10 && cheek.mid < 0.62 && head.burnt < 0.01, `at noon his cheek reads ${say(cheek.mid)} of white (0.10 to 0.62) and ${(head.burnt * 100).toFixed(1)}% of the face is burnt out (under 1%)`)
+  const [r, g, b] = cheek.rgb
+  check(r > g * 1.15 && g > b * 1.1 && r < g * 3, `it is skin: red ${say(r)} over green ${say(g)} over blue ${say(b)}`)
+  check(head.high > head.low * 2.5, `light gives the face its form: ${say(head.high)} on its bright side against ${say(head.low)} in its hollows (2.5 times or more)`)
+  check(hair.mid < cheek.mid * 0.3 && hair.high > 0.004, `the hair is dark against it (${say(hair.mid)}, under 0.3 of the cheek) and no hole (its bright strands ${say(hair.high)})`)
+  check(chest.rgb[1] > chest.rgb[0] * 1.8 && chest.rgb[2] > chest.rgb[0] * 1.8, `the jacket keeps its teal: ${chest.rgb.map(say).join(', ')}`)
+  // At night, by the lamp the light check stands people at (character-light.mjs `lamp`).
+  await page.evaluate(() => { const e = globalThis.engine, x = 700, z = 4083; globalThis.who.at = [x, e.feet(x, z), z] })
+  const night = await shot('night-face', 22, 0.15, ...FACE), street = await shot('night-body', 22, 0.15, ...BODY)
+  const dark = box(night, CHEEK), face = box(night, HEAD), ground = box(street, [0.1, 0.9, 0.35, 0.98])
+  check(dark.mid > 0.008 && face.high > face.low * 1.8, `at night his face can be read: the cheek ${say(dark.mid)} (0.008 or more), ${say(face.high)} against ${say(face.low)} across the face`)
+  check(dark.high < 4 * Math.max(ground.mid, 0.02) + 0.03, `and it does not glow: ${say(dark.high)} beside a street of ${say(ground.mid)}`)
   const error = await page.evaluate(() => globalThis.engine.avatar.status().lastError)
   check(!error, `the body is drawn without an error${error ? `: ${error}` : ''}`)
-  void [face, body, night, street, box, say]
 } catch (e) {
   failures.push(String(e.stack ?? e))
 }

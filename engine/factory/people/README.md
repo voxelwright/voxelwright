@@ -32,18 +32,21 @@ A person is a list of parts (`wears` in `person.json`), and each part fills one 
 
 The slots go all the way into the pack: `CharacterAsset.slots` (`engine/page/character-format.ts`) says, for each part, which run of triangles is its own in the full mesh and in every lighter level, and which material draws it. A part has its own maps, so changing one never repaints another. Only skin is shared: head, eyes, lashes and hands lie on one sheet.
 
-`assemble.py` settles what lies over what. It pushes a layer under the one above wherever two scans ran through each other (`tucked`), and drops the triangles nobody can see (`unseen`), so the same tee works under a jacket and on its own.
+`assemble.py` settles what lies over what. It pushes a layer under the one above wherever two scans ran through each other (`tucked`), and drops the triangles nobody can see (`unseen`), and lets what is underneath move with what is on top. So any jacket goes over the same tee.
 
 ### Another colourway
 
-Copy a garment in `person.json` under another name, say which scan it is cut from, and change its colours. The scan only decides which panel a point belongs to, by the colour in `scan`; the dye is `colour`:
+A part that is `like` another in `person.json` says only what differs. The scan decides which panel a point belongs to, by the colour in `scan`; the dye is `colour`:
 
 ```json
-"jacket-night": { "scan": "jacket", "palette": { "teal": { "colour": [28, 32, 46], "scan": [52, 102, 122], "surface": "nylon", "rough": 0.54 }, … }, … }
+"jacket-night": { "like": "jacket", "palette": {
+  "teal": { "colour": [34, 36, 44] }, "pink": { "colour": [120, 26, 38] },
+  "yellow": { "colour": [214, 206, 188] }, "navy": { "colour": [22, 22, 26] } } }
 ```
 
 ```
-node engine/factory/people/make.mjs …/person.json WORK --only jacket-night --wear top=jacket-night --name player-one-night
+node engine/factory/people/make.mjs …/person.json WORK --only jacket-night,trousers-sand,shoe-night \
+  --wear top=jacket-night,bottom=trousers-sand,shoes=shoe-night --name player-one-night
 ```
 
 ### Another jacket
@@ -52,6 +55,8 @@ node engine/factory/people/make.mjs …/person.json WORK --only jacket-night --w
 2. `python views.py puffer.json SCANS/views-puffer`, then `scan.py SCANS/views-puffer SCANS/puffer.npz` in the local 3D model's environment (`engine/heavy.mjs ml`, about 5 minutes and 14 GB of the card).
 3. An entry in `parts`: `kind` (`top`, `bottom` or `shoe`), `slot`, `metres` (what one mark is), `top` (where the first mark sits), `triangles`, `size` of its maps, and the palette.
 4. `make.mjs --only puffer --wear top=puffer`.
+
+No bare arms yet: the shared body has them, but `hands` is all of it that is baked, so a short sleeve needs a `body` part for the forearm first.
 
 The words a garment understands are in `garment.py` and `fit.py`: `sleeves: false` for something worn under sleeves, `within` to cut it at the shoulder, `ribs` and `zip` for the detail no scan holds.
 

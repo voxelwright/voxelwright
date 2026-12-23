@@ -14,12 +14,21 @@ from scipy.spatial import cKDTree
 from trimesh.ray.ray_pyembree import RayMeshIntersector
 
 
-
 def person(path):
-    """A person's file, with the folders it names made whole: `~` is home, anything else is beside the file."""
+    """A person's file, with the folders it names made whole (`~` is home, anything else is beside the file) and each part that is
+    `like` another filled in from it."""
     p, here = json.load(open(path)), os.path.dirname(os.path.abspath(path))
     for k in ('body', 'scans'):
         p[k] = os.path.normpath(os.path.join(here, os.path.expanduser(p[k])))
+
+    def over(a, b):
+        return {**a, **{k: over(a[k], x) if isinstance(x, dict) and isinstance(a.get(k), dict) else x for k, x in b.items()}}
+
+    def whole(name):
+        q = dict(p['parts'][name])
+        first = q.pop('like', None)
+        return q if first is None else over({'scan': first, **whole(first)}, q)
+    p['parts'] = {name: whole(name) for name in p['parts']}
     return p
 
 
@@ -132,10 +141,12 @@ class Caster:
         return w / w.sum(1, keepdims=True)
 
 
-def open_sky(p, n, casters, rays=64, lift=2e-3, seed=0, reach=None):
-    """How much of the half dome over each point is free: 1 out in the open."""
+def open_sky(p, n, casters, rays=64, lift=2e-3, seed=0, reach=None, above=-1):
+    """How much of the half dome over each point is free: 1 out in the open. Directions steeper down than `above` do not count."""
     seen, tot = np.zeros(len(p)), np.zeros(len(p))
     for u in directions(rays, seed):
+        if u[2] < above:
+            continue
         c = n @ u
         s = c > .02
         o = p[s] + n[s] * lift

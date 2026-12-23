@@ -213,6 +213,14 @@ def main(path, out):
     f, u = adaptive(v, np.vstack([W['f'][k * L:(k + 1) * L][pick] for k in range(4)]), uv[pick], spec.get('tolerance', TOLERANCE), np.zeros(len(pick), bool))
     log('head', len(f), 'triangles from', len(pick), 'quads;', int(face[pick].sum()), 'of them in the face')
     v, f, within = compact(v, f, W['inside'].astype(float))
+    # With the lining gone, daylight would come through between parted lips: a dark sheet follows their inner rim a little behind it.
+    rim = W['marks'][LIPS_IN]
+    rim = (rim - rim.mean(0)) * [1.12, 1, 1] + rim.mean(0) + [0, .0055, 0]
+    rim[1:10, 2] += .004  # the upper lip's, and the lower one's: closed lips meet in a line, which hides nothing seen aslant
+    rim[11:, 2] -= .004
+    mouth = dict(v=np.vstack([rim, rim.mean(0) + [0, .001, 0]]), f=np.array([[len(rim), k, (k + 1) % len(rim)] for k in range(len(rim))]))
+    if np.cross(*(mouth['v'][mouth['f'][0][1:]] - mouth['v'][-1]))[1] > 0:
+        mouth['f'] = mouth['f'][:, ::-1]
     # Hands: the base body's own.
     old = np.load(who['body'] + '/parts/hands.npz')
     hf = np.vstack([old['f'][:, [0, 1, 2]], old['f'][:, [0, 2, 3]]])
@@ -251,8 +259,11 @@ def main(path, out):
     save(f'{out}/skin_base.png', srgb(bleed(base, cover)))
     save(f'{out}/skin_normal.png', bleed(normal * .5 + .5, cover))
     save(f'{out}/skin_orm.png', bleed(orm, cover))
+    dark = np.full((len(mouth['f']), 3, 2), k / size / 2)
+    f, u, n = np.vstack([f, mouth['f'] + len(v)]), np.vstack([u, dark]), np.vstack([B['n'], np.tile([0, -1.0, 0], (len(mouth['v']), 1))])
+    v = np.vstack([v, mouth['v']])
     w = weights_head(body, v)
-    np.savez(f'{out}/head.npz', v=v, f=f, uv=u, n=B['n'], w=w, made=np.full(len(f), 'skin'), slot='head', maps='skin')
+    np.savez(f'{out}/head.npz', v=v, f=f, uv=u, n=n, w=w, made=np.full(len(f), 'skin'), slot='head', maps='skin')
     np.savez(f'{out}/hands.npz', v=hv, f=hf, uv=hu, n=vnormals(hv, hf), w=body.w[hsrc], made=np.full(len(hf), 'skin'), slot='body', maps='skin')
     ev, ef, eu, em = [], [], [], []
     balls = {k: seat(W, k, spec['eye']) for k in (1, -1)}
@@ -492,6 +503,7 @@ def ringed(marks, idx, p, grow, soft):
 
 
 LIP = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146]
+LIPS_IN = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]  # the rim the lips close on, all the way round
 BROW = ([70, 63, 105, 66, 107, 55, 65, 52, 53, 46], [300, 293, 334, 296, 336, 285, 295, 282, 283, 276])
 UPPER = {1: [362, 398, 384, 385, 386, 387, 388, 466, 263], -1: [133, 173, 157, 158, 159, 160, 161, 246, 33]}
 LOWER = {1: [382, 381, 380, 374, 373, 390, 249], -1: [155, 154, 153, 145, 144, 163, 7]}

@@ -3,7 +3,7 @@
 //
 //   node engine/factory/people/make.mjs PERSON.json WORK_DIR [--only head,hair,jacket] [--wear top=puffer,under=] [--name NAME] [--ship]
 //
-//   --only   the parts to build again; without it all of them. `--only none` just puts the finished parts together.
+//   --only   the parts to build again; without it all that this pack wears. `--only none` just puts the finished parts together.
 //   --wear   another part in a slot for this pack (README.md, "Another jacket").
 //   --ship   the pack goes to engine/sf/characters/ and its manifest. Without it: WORK_DIR/pack/.
 //
@@ -24,7 +24,9 @@ if (!file || !work || file.startsWith('--') || work.startsWith('--')) {
 const who = JSON.parse(readFileSync(file, 'utf8')), py = process.env.VW_PEOPLE_PY ?? join(homedir(), '.village/engine/player-2498/.venv/bin/python')
 if (!existsSync(py)) throw new Error(`no Python at ${py}: set VW_PEOPLE_PY (engine/factory/people/README.md says what it needs)`)
 const garments = Object.keys(who.parts), all = ['head', 'hair', ...garments]
-const only = value('only') === 'none' ? [] : value('only') ? value('only').split(',') : all
+const wear = value('wear').split(',').filter(Boolean), changed = new Map(wear.map((w) => w.split('=')))
+const worn = ['head', 'hair', ...garments.filter((g) => who.wears.includes(g) || [...changed.values()].includes(g))]
+const only = value('only') === 'none' ? [] : value('only') ? value('only').split(',') : worn
 for (const p of only) if (!all.includes(p)) throw new Error(`${file} has no part "${p}"; it has ${all.join(', ')}`)
 mkdirSync(join(work, 'pack'), { recursive: true })
 
@@ -40,5 +42,5 @@ const clothes = only.filter((p) => garments.includes(p))
 if (clothes.length) queued('clothes', 4000, [join(HERE, 'garment.py'), file, work, ...clothes])
 
 const name = value('name') || who.name, glb = join(work, `${name}.glb`)
-run(py, [join(HERE, 'assemble.py'), file, work, glb, ...value('wear').split(',').filter(Boolean)])
+run(py, [join(HERE, 'assemble.py'), file, work, glb, ...wear])
 run(process.execPath, [join(ENGINE, 'sf/character-dress.mjs'), glb, '--rig', join(ENGINE, 'sf/characters/style-c.chr'), '--name', name, ...(args.includes('--ship') ? ['--ship'] : ['--out-dir', join(work, 'pack')])])

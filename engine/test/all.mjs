@@ -383,6 +383,7 @@ let checks = [
   ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],
   ['character-gpu', 'node', ['../kits/test/character-gpu.mjs'], true],
   ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
+  ['character-look', 'node', ['test/character-look.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['seat-view', 'node', ['../kits/test/seat-view.mjs'], true],
