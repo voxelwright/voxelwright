@@ -1,5 +1,5 @@
 /**
- * Reads the player's motion set (`engine/sf/motion/player.mot`, written by `engine/sf/motion/build-motion.mjs`): takes at
+ * Reads the player's motion set (`engine/sf/characters/player.mot`, written by `engine/sf/motion/build-motion.mjs`): takes at
  * 30 frames a second on the Style C skeleton, for a controller that searches them. It only reads: no blending, no search.
  *
  * Units and axes are the character pack's: world cells (10 cm), Y up, facing -Z at heading 0. A heading of `h` faces
