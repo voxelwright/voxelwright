@@ -58,7 +58,7 @@ node engine/factory/people/make.mjs …/person.json WORK --only jacket-night,tro
 
 No bare arms yet: the shared body has them, but `hands` is all of it that is baked, so a short sleeve needs a `body` part for the forearm first.
 
-The words a garment understands are in `garment.py` and `fit.py`: `sleeves: false` for something worn under sleeves, `within` to cut it at the shoulder, `ribs` and `zip` for the detail no scan holds. `seam` is how far along the cloth the edge between two dyes is straightened, in metres: .006 for a jacket's panels, and left out for a shoe, whose panels are small. Where it is given, the build stops if the seams still stray more than 1.25 mm from a smooth line: they would look torn.
+The words a garment understands are in `garment.py` and `fit.py`: `sleeves: false` for something worn under sleeves, `within` to cut it at the shoulder, `ribs` and `zip` for the detail no scan holds. `seam` is how far, in metres, the edges between two dyes may stray from the straight line through a centimetre of them before the build stops: a jacket's were 0.61 mm off when they looked torn and 0.31 when they looked sewn, so .00045.
 
 ### Another person
 

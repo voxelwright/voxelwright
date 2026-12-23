@@ -93,9 +93,6 @@ def light(D, spec, worn=None):
     return v, f
 
 
-SEAM_TEETH = .00125  # metres: a jacket that looked torn at arm's length strayed 1.56 mm, the same one looking sewn 0.98
-
-
 def classes(D, hit, name, spec, tx):
     """Which entry of the palette each texel is, from the colours of the scan, with the specks taken out."""
     names = list(spec['palette'])
@@ -125,30 +122,38 @@ def classes(D, hit, name, spec, tx):
     small = np.bincount(patch)[patch] * area / len(at) < spec.get('patch', .0025)
     own = np.where(small, own[~small][cKDTree(at[~small]).query(at, workers=-1)[1]], own)
     log('threads and patches of a third colour closed:', round(100 * float((~kept | small).mean()), 2), '%')
-    # A seam is sewn in a smooth line, so the dyes are averaged over `seam` metres of cloth and only then is each texel one of them.
-    # Deciding again after every step would keep each tooth wider than the step.
-    d, near = tree.query(at, k=24, workers=-1)
-    pace = float(np.median(d[:, 8]))
-    pull = np.exp(-.5 * (d / pace) ** 2).astype(np.float32)
-    pull /= pull.sum(1, keepdims=True)
-    walked = float(np.sqrt(np.median((pull * d ** 2).sum(1)) / 2))  # what one step spreads a colour, along one axis
-    def smoothed(own, metres):
-        share = np.eye(len(names), dtype=np.float32)[own]
-        for _ in range(max(1, round((metres / walked) ** 2))):
-            share = np.einsum('ij,ijk->ik', pull, share[near])
-        return share
-    share = smoothed(own, spec.get('seam', .0015))
-    if 'seam' in spec:
-        # A line smoothed twice lies where it lay. What still moves, over the length of the seams, is how deep their teeth are.
-        own = share.argmax(1)
-        seams = (own[near[:, 1:9]] != own[:, None]).any(1).sum() / (2 * pace)
-        teeth = float((smoothed(own, spec['seam']).argmax(1) != own).sum() / seams)
-        log('seams stray', round(teeth * 1000, 2), 'mm from a smooth line')
-        if teeth > SEAM_TEETH:
-            raise SystemExit(f'the seams of {name} are torn, not sewn: {teeth * 1000:.2f} mm from a smooth line (at most {SEAM_TEETH * 1000:.2f})')
-    d, near = tree.query(np.c_[tx.p, tx.n * .01], k=8, workers=-1)
-    pull = np.exp(-.5 * (d / pace) ** 2).astype(np.float32)
-    return names, np.einsum('ij,ijk->ik', pull, share[near]).argmax(1)
+    # The samples only say where a thread or a patch went. Every other texel stays what the picture made it: an edge drawn
+    # again from scattered samples is torn, and the picture's own is straight.
+    good = own == cls[some]
+    d, near = cKDTree(at[good]).query(np.c_[tx.p, tx.n * .01], k=12, workers=-1)
+    share = np.exp(-.5 * (d / (1.5 * np.sqrt(area / len(some)))) ** 2)[..., None] * np.eye(len(names), dtype=np.float32)[own[good][near]]
+    share = share.sum(1) / np.maximum(share.sum((1, 2)), 1e-9)[:, None]
+    cls = np.where(share[np.arange(len(cls)), cls] > .05, cls, share.argmax(1))
+    off = wander(tx, cls)
+    log('seams stray', round(off * 1000, 2), 'mm from a straight line, over a centimetre')
+    if off > spec.get('seam', 1):
+        raise SystemExit(f"the seams of {name} look torn: they stray {off * 1000:.2f} mm from a straight line over a centimetre (at most {spec['seam'] * 1000:.2f})")
+    return names, cls
+
+
+def wander(tx, cls, reach=.01):
+    """How far the edges between two dyes stray from the straight line through a centimetre of them: metres, the middle one of 4,000 places."""
+    rng = np.random.default_rng(1)
+    pick = rng.permutation(len(cls))[:600_000]
+    d, near = cKDTree(np.c_[tx.p, tx.n * .01]).query(np.c_[tx.p, tx.n * .01][pick], k=7, workers=-1)
+    other = (cls[near] != cls[pick][:, None]) & (d < 2.5 * np.median(d[:, 1]))
+    e = other.any(1)
+    q, n = (tx.p[pick[e]] + tx.p[near[e][np.arange(e.sum()), other[e].argmax(1)]]) / 2, tx.n[pick[e]]
+    at, out = rng.permutation(len(q))[:4000], []
+    for i, js in zip(at, cKDTree(q).query_ball_point(q[at], reach)):
+        js = np.array(js)
+        js = js[n[js] @ n[i] > .5]
+        if len(js) < 12:
+            continue
+        x, m = q[js] - q[js].mean(0), unit(n[js].mean(0)[None])[0]
+        x = x - np.outer(x @ m, m)
+        out.append(np.sqrt(max(np.linalg.eigvalsh(x.T @ x / len(js))[1], 0)))
+    return float(np.median(out)) if out else 0.
 
 
 def build(who, name, spec, body):
