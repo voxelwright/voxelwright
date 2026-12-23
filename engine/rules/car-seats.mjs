@@ -6,6 +6,9 @@
 // which is the driver's: `front` is next to it, `rearLeft` and `rearRight` are the ends of the nearest row behind it.
 // Places are cells from the thing's low corner, as the record's `seats` are.
 
+/** Seconds without a position before both the world and the door release a page's seat. */
+export const PAGE_STAYS = 5
+
 /** Every seat that has a name. The first is whoever steers. */
 export const SEATS = ['driver', 'front', 'rearLeft', 'rearRight']
 

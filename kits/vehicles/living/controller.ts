@@ -747,6 +747,11 @@ export function living(o: LivingOptions): Living {
       // Mended whole by the world: its record tells of no damage any more.
       else if (ctrl && thing.durableDamage) ls.repairLook(thing)
     })
+    o.world.onlostride = (ref) => {
+      if (ls.riding?.ref !== ref) return
+      mount(null)
+      o.hud.notice('Someone took your seat while you were away.', 4000)
+    }
     o.world.onliving = ({ thing: ref, body }) => {
       const was = things.findIndex((t) => t.ref === ref)
       if (was >= 0) {

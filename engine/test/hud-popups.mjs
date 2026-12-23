@@ -24,6 +24,7 @@ const HARNESS = `<!doctype html>
 <body><canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas><div id="hud" hidden></div><div id="tools" hidden></div><div id="where" style="position:fixed"><div>Columbus Avenue</div></div>
 <script type="module">
   import { input } from '/page/input.ts'
+  import { LOBBIES_CSS } from '/page/lobbies-parts.ts'
   import { hud } from '/page/hud.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
@@ -60,6 +61,13 @@ const HARNESS = `<!doctype html>
       await document.fonts.load('800 12px -apple-system')
     }
     // The police's stars push the column down a line: only the elements the page's styles look for.
+    if (s.lobby) {
+      root.classList.add('mm-headed')
+      document.body.insertAdjacentHTML('beforeend', '<div id="minimap"></div>')
+      document.head.append(Object.assign(document.createElement('style'), { textContent: ${JSON.stringify(readFileSync(join(here, 'page/minimap/minimap.css'), 'utf8'))} }))
+      document.head.append(Object.assign(document.createElement('style'), { textContent: LOBBIES_CSS }))
+      document.body.insertAdjacentHTML('beforeend', '<button id="lobby-tag" class="vx-button">Together 2 of 8</button>')
+    }
     if (s.wanted) document.body.insertAdjacentHTML('beforeend', '<div class="police-hud"><div class="ph-wanted"></div></div>')
     const panel = over.panel('stunts')
     const showStunt = () => {
@@ -104,6 +112,7 @@ const HARNESS = `<!doctype html>
 </script></body></html>`
 
 const STATES = [
+  { name: 'getting in with a friend', lobby: true, driving: true, notices: ['Marconi 3'] },
   { name: 'driving, a near miss and a witness', driving: true, stunt: 'NEAR MISS', notices: ['Witness calling SFPD...'] },
   { name: 'driving, a notice already up before stunts start', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Witness calling SFPD...'], noticeFirst: true },
   { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'] },
@@ -120,7 +129,7 @@ const SCREENS = [
   { name: '440 x 755', width: 440, height: 755, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 } },
 ]
-const POPUPS = { notice: '#notices p', stunt: '[data-panel="stunts"]', message: '[data-panel="phone-toast"].show .ph-island', person: '.vw-social-prompt', speech: '.vw-social-bark', alert: '.vw-city-status' }
+const POPUPS = { lobby: '#lobby-tag', notice: '#notices p', stunt: '[data-panel="stunts"]', message: '[data-panel="phone-toast"].show .ph-island', person: '.vw-social-prompt', speech: '.vw-social-bark', alert: '.vw-city-status' }
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -171,7 +180,7 @@ try {
       const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1
       const middle = { left: screen.width / 4, right: (screen.width * 3) / 4, top: screen.height / 3, bottom: (screen.height * 2) / 3 }
       const { popups, speed, street, cut, wrapped } = seen
-      const wanted = [state.notices && 'notice', state.stunt && 'stunt', state.toast && 'message', state.person && 'person'].filter(Boolean)
+      const wanted = [state.lobby && 'lobby', state.notices && 'notice', state.stunt && 'stunt', state.toast && 'message', state.person && 'person'].filter(Boolean)
       check(wanted.every((n) => popups.some((p) => p.name === n)), `${state.name}: shown ${popups.map(where).join(' ')}`)
       const central = popups.filter((p) => meet(p, middle))
       check(central.length === 0, `${state.name}: nothing in the middle of the screen (${central.map(where).join(' ') || 'clear'})`)

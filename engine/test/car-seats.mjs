@@ -173,6 +173,19 @@ test("a rule's own people keep the places it gives them", () => {
   assert.match(rules.rides('bram', 'coupe', true, 1, 'front'), /someone has that seat/)
 })
 
+test('after a silence only the current driver can steer, even while the old connection is up', () => {
+  const { rules, come } = world()
+  come('ada'); come('bram')
+  rules.rides('bram', 'coupe', true, 1)
+  assert.equal(rules.steers('ada', 'coupe'), false)
+  assert.equal(rules.steers('bram', 'coupe'), true)
+  const ada = { riding: 'coupe', last: Date.now() - 6000 }, bram = { riding: 'coupe', sits: 'front' }
+  assert.equal(seatConflict(bram, { id: 'coupe', on: true }, [ada, bram]), null)
+  assert.ok(seatConflict(ada, { id: 'coupe' }, [ada, bram]))
+  ada.last = Date.now() - 3000
+  assert.match(seatConflict(bram, { id: 'coupe', on: true }, [ada, bram]), /claimed/)
+})
+
 test('the door keeps a seat to one connection, and steering to the one at the wheel', () => {
   const ada = { riding: 'coupe', sits: 'driver' }, bram = { riding: 'coupe', sits: 'front' }, cleo = {}
   assert.equal(seatConflict(cleo, { id: 'coupe', on: true, seat: 'front' }, [ada, cleo]), null)

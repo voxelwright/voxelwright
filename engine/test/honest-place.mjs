@@ -209,6 +209,7 @@ mock.module('node-datachannel/polyfill', { namedExports: { RTCPeerConnection: Pe
 mock.module('node-datachannel', { namedExports: { setSctpSettings() {} } })
 globalThis.WebSocket = class { static last; readyState = 1; constructor() { globalThis.WebSocket.last = this; setTimeout(() => this.onopen?.()) } send() {} close() { this.onclose?.() } }
 const { door } = await import('../door.mjs')
+const { KEPT, rowsOf } = await import('../rules/kept.mjs')
 
 test('a real world behind its door holds a stranger where they were, and the door goes by the same place', async (t0) => {
   const folder = mkdtempSync(join(tmpdir(), 'honest-')), ADMIN = 'cedar-kettle-17'
@@ -292,4 +293,25 @@ test('a real world behind its door holds a stranger where they were, and the doo
   for (const [i, place] of [HOME, AWAY, HOME].entries()) assert.equal((await fetch(`${world.url}/world/here`, { method: 'POST', body: JSON.stringify({ by: 'home', name: 'Home', at: place, yaw: 0, seq: 1000 + i }) })).status, 202)
   await wait(200)
   assert.equal(told.get('home').at[0], HOME[0])
+
+  // Leave Ada's connection open, but stop reporting her position. Bram should get the wheel
+  // as soon as the world releases it, before the door times out the connection itself.
+  const bram = await joins('Bram'), id = 'valet-silent01'
+  const [y] = (await (await fetch(world.url + '/world/tops?x0=790&x1=791&z0=4072&z1=4073&y=400')).json()).high
+  const left = [790, y + 10, 4052], right = [790, y + 10, 4092]
+  await ada.here(left); await bram.here(right)
+  const car = KEPT.car(0), { name, size, scheme, motor, seats } = car
+  const came = await ada.post('/world/valet', { id, name, size, cells: rowsOf(car, [0, 0, 0]), controls: { scheme, motor, seats, size }, spots: [[790, y, 4072, 0]] })
+  assert.equal(came.status, 202, came.text)
+  const take = (who, seat = 'driver') => who.post('/world/drive', { id, on: true, seat })
+  assert.equal((await take(ada)).status, 202)
+  assert.equal((await take(bram, 'front')).status, 202)
+  for (let i = 0; i < 6; i++) { await wait(1000); await bram.here(right) }
+  assert.ok(told.get(ada.you)?.gone)
+  const took = await take(bram)
+  assert.equal(took.status, 202, took.text)
+  await ada.here(left); await wait(200)
+  assert.equal(told.get(ada.you)?.lostRide, id)
+  assert.equal((await ada.post('/world/drive', { id, go: 1 })).status, 409)
+  assert.equal((await bram.post('/world/drive', { id, go: 1 })).status, 202)
 })
