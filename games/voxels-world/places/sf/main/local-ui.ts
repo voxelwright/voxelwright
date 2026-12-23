@@ -29,7 +29,7 @@ import {
   where,
   WORLD,
 } from '../../../../../engine/page/bay.ts'
-import { DROP_SOUND, homecoming } from '../../../../../engine/page/homecoming.ts'
+import { DROP_SOUND, homecoming, startAsked } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
 import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
@@ -1337,6 +1337,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
   if (introAsked && !highwayTest(query)) remembering.hold('intro', true)
+  // A start asked for by name (#2504) is a visit to one side: the player's own place and car stay as they were saved.
+  const start = arrivalAsked ? startAsked(query) : null
+  if (start) remembering.hold('start', true)
   remembering.visit()
   watchers.add(() => {
     remembering.hold('first', !!first && !first.engaged)
@@ -1377,6 +1380,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       place: save.get('place'),
       car: save.get('car'),
       realm: LOCAL?.id ?? null,
+      start,
       inside: within,
       footing: (x, z) => footing(ground, x, z),
       spots: (xM, zM, r) => getNeighborhood()?.spots(xM, zM, r) ?? [],

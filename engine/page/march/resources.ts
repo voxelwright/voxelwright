@@ -179,6 +179,70 @@ export function releaseGtao(st: MarchState) {
   }
 }
 
+/** Releases split-reflection history/meta textures and tile list buffer when split reflections turn off (#2509). */
+export function releaseSplitRefl(st: MarchState) {
+  const had = Boolean(st.reflHistTex || st.reflMetaTex || st.reflListBuf)
+  const hist = st.reflHistTex
+  const meta = st.reflMetaTex
+  const list = st.reflListBuf
+  st.reflHistTex = null
+  st.reflHistView = null
+  st.reflMetaTex = null
+  st.reflMetaView = null
+  st.reflListBuf = null
+  st.reflAllocW = 0
+  st.reflAllocH = 0
+  st.reflListCap = 0
+  st.reflNeedsReset = true
+  st.reflClassifyBind1 = null
+  st.reflTraceBind1 = null
+  st.reflDenoiseBind1 = null
+  if (had) {
+    rebuildShadeBind1(st)
+    const destroy = () => {
+      try { if (hist) { hist[0].destroy(); hist[1].destroy() } } catch { /* ignore */ }
+      try { if (meta) { meta[0].destroy(); meta[1].destroy() } } catch { /* ignore */ }
+      try { list?.destroy() } catch { /* ignore */ }
+    }
+    const q = st.device.queue
+    if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
+    else destroy()
+  }
+}
+
+/** Releases the packed ReSTIR output array texture when ReSTIR turns off (#2509). */
+export function releaseRestirPacked(st: MarchState) {
+  const old = st.restirPackedTex
+  if (!old) return
+  st.restirPackedTex = null
+  st.restirPackedView = null
+  st.restirPackedW = 0
+  st.restirPackedH = 0
+  st.boundRestirView = st.zeroHalfArrayView
+  rebuildShadeBind1(st)
+  const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
+  const q = st.device.queue
+  if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
+  else destroy()
+}
+
+/** Releases half-res G-buffer textures when both GI and ReSTIR are disabled (#2509). */
+export function releaseHalfGbuf(st: MarchState) {
+  const doomed = [st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex].filter(Boolean) as GPUTexture[]
+  if (!doomed.length) return
+  st.halfDepthTex = null
+  st.halfVelTex = null
+  st.halfMatTex = null
+  st.halfAlbedoTex = null
+  st.halfGeomView = null
+  st.halfAllocW = 0
+  st.halfAllocH = 0
+  const destroy = () => { for (const t of doomed) try { t.destroy() } catch { /* ignore */ } }
+  const q = st.device.queue
+  if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
+  else destroy()
+}
+
 export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
   if (st.marchDestroyed || !st.gtaoWanted || !st.hasCompute || st.behind || st.gtaoGrowing || st.gtaoFailed) return
   if (needW < 16 || needH < 16) return

@@ -749,6 +749,27 @@ try {
     const swaySignReverses = dHalfA * dHalfB < 0 && Math.abs(dHalfA) > 0.01 && Math.abs(dHalfB) > 0.01
 
     // Mobile/Low skip verification (0 steps when disabled).
+    // A trolley wire's 12 m spans hang 4 cm (#2504): in a fresh wind they keep the wire's line where a slack one sways.
+    wires.clear()
+    wires.setSpans([
+      OX, OY + 85, OZ + 60, OX + 118, OY + 85, OZ + 60, 0.36, 0.15,
+      OX, OY + 85, OZ + 90, OX + 118, OY + 85, OZ + 90, 5.0, 0.15,
+    ], wireAnchor)
+    let tautSway = 0, slackSway = 0
+    for (let f = 0; f < 90; f++) {
+      const enc = device.createCommandEncoder()
+      windField.update(enc, {
+        eye: [OX + 60, OY + 60, OZ + 60], marchAnchor: wireAnchor, dt: 1 / 30, time: 30 + f / 30,
+        windDirX: 0, windDirZ: 1, windSpeedMs: 9, gustAmp: 1, groundY: OY + 4, reset: f === 0,
+      })
+      wires.stepPhysics(enc, 1 / 30, 30 + f / 30, windField)
+      device.queue.submit([enc.finish()])
+      if (f < 30 || f % 10) continue
+      const at = await readFloatBuffer(wires.simDispBuffer, 2 * WIRE_SIM_NODES * 16)
+      const bow = (span) => { const i = (span * WIRE_SIM_NODES + midK) * 4; return Math.hypot(at[i], at[i + 1], at[i + 2]) }
+      tautSway = Math.max(tautSway, bow(0))
+      slackSway = Math.max(slackSway, bow(1))
+    }
     const wireStepsBeforeOff = wires.stats().steps
     wires.setPhysicsEnabled(false)
     const bannerStepsBeforeOff = banners.stats().steps
@@ -861,7 +882,7 @@ try {
         leafCount, wireNonFinite, wireMaxDisp, wirePinnedErr, wireActiveSway,
         bannerNonFinite, bannerMaxDisp, bannerPinnedErr, bannerActiveSway,
         snappedMidMag, calmMidMag, bannerSnapMag, bannerCalmMag, reindexWireMag, reindexBannerMag,
-        wireCarryOk, bannerCarryOk, beforeSwapWireMag, afterSwapWireMag, beforeSwapBannerMag, afterSwapBannerMag, mobileSkipOk,
+        wireCarryOk, bannerCarryOk, beforeSwapWireMag, afterSwapWireMag, beforeSwapBannerMag, afterSwapBannerMag, mobileSkipOk, tautSway, slackSway,
         canTs, computeMs, foliageDeltaMs, visDeltaMs, marchOffMs, marchOnMs, totalMs: computeMs + foliageDeltaMs,
       }
     } else {
@@ -929,6 +950,8 @@ try {
       beforeSwapBannerMag,
       afterSwapBannerMag,
       mobileSkipOk,
+      tautSway,
+      slackSway,
       canTs,
       computeMs,
       foliageDeltaMs,
@@ -961,6 +984,7 @@ try {
   check(result.reindexWireMag < 0.25 && result.reindexBannerMag < 0.35, `span/banner re-indexing on camera restring fires zero phantom snap-whip (wire=${result.reindexWireMag.toFixed(3)}, banner=${result.reindexBannerMag.toFixed(3)} cells)`)
   check(result.wireCarryOk && result.bannerCarryOk, `span/banner re-indexing preserves live sway state with zero rest-pop (wire=${result.beforeSwapWireMag.toFixed(2)}->${result.afterSwapWireMag.toFixed(2)}, banner=${result.beforeSwapBannerMag.toFixed(2)}->${result.afterSwapBannerMag.toFixed(2)} cells)`)
   check(result.swaySignReverses, 'foliage sway velocity delta reverses sign accurately across opposite oscillation half-cycles')
+  check(result.tautSway < 0.8 && result.slackSway > result.tautSway * 3, `a fresh wind keeps a taut 12 m trolley span on its line where a slack one sways (taut=${result.tautSway.toFixed(2)}, slack=${result.slackSway.toFixed(2)} cells)`)
   check(result.mobileSkipOk, 'Mobile/Low mode skips wire & cloth banner spring-mass compute (0 steps)')
   check(result.totalMs <= 0.45, `Desktop High combined GPU cost <= 0.45 ms (total=${result.totalMs.toFixed(4)} ms: compute=${result.computeMs.toFixed(4)} ms + foliageWarpDelta=${result.foliageDeltaMs.toFixed(4)} ms [visDelta=${(result.visDeltaMs ?? 0).toFixed(3)}, off=${(result.marchOffMs ?? 0).toFixed(3)}, on=${(result.marchOnMs ?? 0).toFixed(3)}], ts=${result.canTs})`)
 } catch (err) {

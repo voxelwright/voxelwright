@@ -699,9 +699,34 @@ pub extern "C" fn world_source_caps() -> u32 {
 /// Loads an `LND1` streamed landmark pack or `LNDB` bundle staged in `bay_room`. Returns loaded count, or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_landmark_load() -> i32 {
+    world_landmark_load_min_step(1)
+}
+
+/// Loads an `LND1` pack or `LNDB` bundle staged in `bay_room`, skipping voxel volumes finer than `min_step_dm`
+/// (`65535` loads lightweight metadata stubs only: `reach`, `night`, `decks`, `shapes`; #2509).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_load_min_step(min_step_dm: u32) -> i32 {
     let bytes = bay::take_staged_room();
-    let n = landmarks::load(&bytes);
+    let step = min_step_dm.clamp(1, u32::from(u16::MAX)) as u16;
+    let n = landmarks::load_min_step(&bytes, step);
     if n >= 0 {
+        bay::bump_public_gen();
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Returns the finest `min_step_dm` loaded for landmark `id` (`1` = full, `65535` = stub only), or `-1` if absent.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_min_step(id: u32) -> i32 {
+    landmarks::loaded_min_step(id).map_or(-1, i32::from)
+}
+
+/// Drops heavy voxel volumes and overlay grids for landmark `id` while preserving its metadata stub (#2509).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_evict(id: u32) -> i32 {
+    let n = landmarks::evict_volumes(id);
+    if n > 0 {
         bay::bump_public_gen();
         invalidate_world_caches();
     }

@@ -95,13 +95,7 @@ fn verify(pack: &LandmarkPack, r: &Region) {
             }
         }
     }
-    assert_eq!(
-        count,
-        v.bricks
-            .iter()
-            .map(|b| b.occ_lo.count_ones() + b.occ_hi.count_ones())
-            .sum::<u32>()
-    );
+    assert_eq!(count, v.solid_cell_count());
     assert!(count > 0, "empty replacement");
     println!("{}: {count} cells, {} bytes/core", pack.id, pack.heap_bytes());
 }

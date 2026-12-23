@@ -23,13 +23,14 @@ export function createModelSlots(
   damageBridge: VehicleDamageBridge,
   createShadowGroup: CarBindings['createShadowGroup'],
 ) {
+  const defaultCap = opts.maxL0 === 0 ? 48 : SCULPTED_MAX_INSTANCES
   const maxInstances = Math.max(
     1,
     Math.min(
       SCULPTED_MAX_INSTANCES,
       typeof opts.maxInstances === 'number' && Number.isFinite(opts.maxInstances)
         ? Math.floor(opts.maxInstances)
-        : SCULPTED_MAX_INSTANCES,
+        : defaultCap,
     ),
   )
   const createPoseBuffer = (label: string, cap: number): GPUBuffer =>

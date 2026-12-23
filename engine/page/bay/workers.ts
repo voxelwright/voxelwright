@@ -1,5 +1,6 @@
 import { canShareBuffer, LEVELS, pause, type Core, type Level, type StreamContext, type TileBuffer, type Landmark } from './context.ts'
 import { buildOf, type CoreCache } from './compile.ts'
+import type { LandmarkBox } from './landmark-demand.ts'
 import type { ManifestSource } from './manifest.ts'
 import type { StaticPacks } from './packs.ts'
 import type { Tiles } from './tiles.ts'
@@ -10,8 +11,8 @@ export function createWorkers(
   opened: Core[], boot: { readonly url?: string; readonly module?: WebAssembly.Module },
 ) {
   const { FRAME, HOLD, WORLD } = env
-  const { heroes, markedSquares, surveyedBridges, surveyedKerbs, streamedLandmarks, streamedRules,
-    streamedTunnels, mainPackReleaseGuard, movers } = packs
+  const { heroes, markedSquares, surveyedBridges, surveyedKerbs, streamedLandmarks, landmarkDemandBoxes,
+    getLandmarkPack, streamedRules, streamedTunnels, mainPackReleaseGuard, movers } = packs
   const { recoveryModule } = cache
   let phoneShareChain: Promise<void> = Promise.resolve()
 
@@ -60,40 +61,49 @@ export function createWorkers(
         () => { if (!terminated) worker.postMessage({ wasm: null }) },
       )
     }
-    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
+    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { id: number; landmark: number; minStep: number } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
       entry.owed = false; entry.missed = 0
       if ('packsApplied' in m.data) { resolvePacks(); return }
       if ('build' in m.data) { entry.build = m.data.build; workersChanged(); return }
       if ('pong' in m.data) return
       if ('memory' in m.data) { entry.memory.bytes = m.data.memory; return }
+      if ('landmark' in m.data) {
+        const { id, landmark, minStep } = m.data
+        try {
+          const body = await getLandmarkPack(landmark, minStep)
+          port1.postMessage({ id, body } satisfies Said, body ? [body] : [])
+        } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
+        return
+      }
       const { id, level, key } = m.data
       try {
         const { body, release } = await acquireTile(level, key, false, m.data.consumer)
         try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
       } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
     }
-    const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, tn: TileBuffer | null, rl: TileBuffer | null, ackPacks: boolean) =>
-      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, tunnels: tn, rules: rl }, [port2])
+    const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, ackPacks: boolean) =>
+      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl }, [port2])
     // Hand levels, landmarks, marked squares, surveyed kerbs, bridges, streamed landmark/tunnel/rule packs once from the page so workers never duplicate /bay/ fetches (#82, #228, #1505).
     // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
-    // On non-isolated phones (`!canShareBuffer()`), serialize the 26 MB static-pack structured-clone handoff one worker
-    // at a time so 3 workers never clone `landmarks.bin` simultaneously onto the boot peak (#1659).
+    // On non-isolated phones (`!canShareBuffer()`), serialize the static-pack structured-clone handoff one worker
+    // at a time so workers never clone large packs simultaneously onto the boot peak (#1659).
     const serializePhoneHandoff = env.owns && env.DEVICE === 'phone' && !canShareBuffer() && typeof document !== 'undefined'
     mainPackReleaseGuard.beginHandoff()
     const runHandoff = async () => {
       try {
-        const [levels, h, sq, kb, br, lm, tn, rl] = await Promise.all([
+        const [levels, h, sq, kb, br, lm, lmBoxes, tn, rl] = await Promise.all([
           env.STREAM ? where().then((s) => s.levels, () => LEVELS) : Promise.resolve(LEVELS),
           env.ON ? heroes() : Promise.resolve([]),
           env.ON && FRAME === '10n4250' ? markedSquares() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? surveyedKerbs() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? surveyedBridges() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? streamedLandmarks() : Promise.resolve(null),
+          env.ON && FRAME === '10n4250' ? landmarkDemandBoxes() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? streamedTunnels() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? streamedRules() : Promise.resolve(null),
         ])
         if (terminated) return
-        give(levels, h, sq, kb, br, lm, tn, rl, serializePhoneHandoff)
+        give(levels, h, sq, kb, br, lm, lmBoxes, tn, rl, serializePhoneHandoff)
         // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
         // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
         ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)

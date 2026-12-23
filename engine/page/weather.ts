@@ -68,7 +68,8 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
   let weather: Weather = march.rain > 0 ? 'rain' : 'clear'
   // What this last set on the march: anything else there was set from outside.
   const told = { rain: march.rain, cloud: march.cloud, fog: march.fog, hour: hour() }
-  let target = { ...SKY[weather] }, wanted: number | null = null
+  // The sky it opens under stays as it was asked for: a light rain (`?rain=0.7`) is not on its way to a storm.
+  let target = { rain: march.rain, cloud: march.cloud, fog: march.fog }, wanted: number | null = null
   // How far the fog's front has come, 0 (6 km west of where the eye was) to 1 (6 km east), and where it began.
   let rolled = 1, from = 0
   const toward = (now: number, to: number, perSecond: number, dt: number) => (now < to ? Math.min(to, now + perSecond * dt) : Math.max(to, now - perSecond * dt))

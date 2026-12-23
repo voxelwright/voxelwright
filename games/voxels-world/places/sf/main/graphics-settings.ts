@@ -234,6 +234,7 @@ export interface GraphicsSettingsDeps {
   readonly ensureGiPass: () => void
   readonly getRestirPass: () => RestirDIPass | null
   readonly ensureRestirPass: () => void
+  readonly releaseDisabledPasses?: (active: { dynShadows: boolean; volClouds: boolean; froxelFog: boolean; gi: boolean; restir: boolean }) => void
   readonly getOpeningPasses: () => readonly (Promise<unknown> | null)[]
   readonly getTaaMs: () => number
   readonly getLastFroxelFogActive: () => boolean
@@ -330,7 +331,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     getDynShadowsEnabled, setDynShadowsEnabled, getDynShadows, getDynShadowsSize, ensureDynShadows,
     getVolCloudsEnabled, setVolCloudsEnabled, getVolClouds, ensureVolClouds,
     getFroxelFogEnabled, setFroxelFogEnabled, getFroxelFog, ensureFroxelFog,
-    getGiPass, ensureGiPass, getRestirPass, ensureRestirPass, getOpeningPasses,
+    getGiPass, ensureGiPass, getRestirPass, ensureRestirPass, releaseDisabledPasses, getOpeningPasses,
     getTaaMs, getLastFroxelFogActive, getFroxelFogMs, getLastDynShadowActive, getDynShadowsMs,
     getLastVolCloudsActive, getVolCloudsMs,
   } = deps
@@ -962,6 +963,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (getFroxelFogEnabled() && !phone && canWarmNow) ensureFroxelFog(tierProfile.froxelDims)
       if (nextGi && !getGiPass() && canWarmNow) ensureGiPass()
       if (nextRestir && !getRestirPass() && canWarmNow) ensureRestirPass()
+      releaseDisabledPasses?.({
+        dynShadows: getDynShadowsEnabled(),
+        volClouds: getVolCloudsEnabled(),
+        froxelFog: getFroxelFogEnabled() && !phone,
+        gi: nextGi,
+        restir: nextRestir,
+      })
       return !isEnvProbeSize(probeSizeAsked) ? march.setEnvProbeSize(targetProbeSize) : null
     }
 

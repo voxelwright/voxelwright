@@ -260,7 +260,7 @@ const packs = createStaticPacks(env, requests, worker)
 export const tally = createTally()
 const tiles = createTiles(env, requests, manifest, worker, cache, packs, tally, streamCentre)
 const { tileCache, fixtures } = tiles
-const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady)
+const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady, packs)
 const preparation = createPreparation(env, packs, residency, tiles, opened, bridgesWait, query)
 const workers = createWorkers(env, cache, manifest, packs, tiles, opened, {
   get url() { return bootCoreURL },

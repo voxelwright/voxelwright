@@ -74,6 +74,14 @@ pub struct LandmarkBrick {
 }
 
 const COORD_BIAS: i64 = 1 << 19;
+const REL_X_BITS: u32 = 12;
+const REL_Z_BITS: u32 = 11;
+const REL_Y_BITS: u32 = 9;
+const REL_X_MAX: i32 = 1 << REL_X_BITS;
+const REL_Z_MAX: i32 = 1 << REL_Z_BITS;
+const REL_Y_MAX: i32 = 1 << REL_Y_BITS;
+const COMPACT_POOL_BIT: u32 = 1 << 31;
+const COMPACT_POOL_OFFSET_MASK: u32 = 0x1FFF_FFFF;
 
 #[inline]
 pub fn pack_brick_key(bx: i32, by: i32, bz: i32) -> Option<u64> {
@@ -84,6 +92,101 @@ pub fn pack_brick_key(bx: i32, by: i32, bz: i32) -> Option<u64> {
         return None;
     }
     Some((x as u64) | ((z as u64) << 20) | ((y as u64) << 40))
+}
+
+#[inline]
+fn unpack_brick_key(key: u64) -> [i32; 3] {
+    let bx = ((key & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    let bz = (((key >> 20) & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    let by = (((key >> 40) & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    [bx, by, bz]
+}
+
+#[inline]
+fn pack_rel_key(bx: i32, by: i32, bz: i32, origin: [i32; 3]) -> Option<u32> {
+    let dx = bx.checked_sub(origin[0])?;
+    let dy = by.checked_sub(origin[1])?;
+    let dz = bz.checked_sub(origin[2])?;
+    if !(0..REL_X_MAX).contains(&dx) || !(0..REL_Y_MAX).contains(&dy) || !(0..REL_Z_MAX).contains(&dz) {
+        return None;
+    }
+    Some(((dy as u32) << (REL_X_BITS + REL_Z_BITS)) | ((dz as u32) << REL_X_BITS) | (dx as u32))
+}
+
+#[inline]
+fn unpack_rel_key(rel: u32, origin: [i32; 3]) -> [i32; 3] {
+    let dx = (rel & ((1 << REL_X_BITS) - 1)) as i32;
+    let dz = ((rel >> REL_X_BITS) & ((1 << REL_Z_BITS) - 1)) as i32;
+    let dy = (rel >> (REL_X_BITS + REL_Z_BITS)) as i32;
+    [origin[0] + dx, origin[1] + dy, origin[2] + dz]
+}
+
+#[inline]
+fn sample_compact_brick(occ: u64, attr: u32, pool: &[u16], lx: usize, ly: usize, lz: usize) -> Kind {
+    let bit = LandmarkBrick::bit_index(lx, ly, lz);
+    if (occ >> bit) & 1 == 0 {
+        return 0;
+    }
+    if attr & COMPACT_POOL_BIT == 0 {
+        return (attr & 0xFFFF) as u16;
+    }
+    let mode = (attr >> 29) & 3;
+    let off = (attr & COMPACT_POOL_OFFSET_MASK) as usize;
+    match mode {
+        ATTR_MODE_PALETTE4 => {
+            if off + 12 > pool.len() {
+                return 0;
+            }
+            let word = pool[off + 4 + (bit >> 3)];
+            let idx = ((word >> ((bit & 7) * 2)) & 3) as usize;
+            pool[off + idx]
+        }
+        ATTR_MODE_PALETTE16 => {
+            if off + 32 > pool.len() {
+                return 0;
+            }
+            let word = pool[off + 16 + (bit >> 2)];
+            let idx = ((word >> ((bit & 3) * 4)) & 15) as usize;
+            pool[off + idx]
+        }
+        _ => {
+            if off + 64 > pool.len() {
+                return 0;
+            }
+            pool[off + bit]
+        }
+    }
+}
+
+#[inline]
+fn compact_brick_to_wide(rel: u32, origin: [i32; 3], occ: u64, attr: u32, pool: &[u16]) -> LandmarkBrick {
+    let [bx, by, bz] = unpack_rel_key(rel, origin);
+    let key = pack_brick_key(bx, by, bz).unwrap_or(0);
+    let occ_lo = occ as u32;
+    let occ_hi = (occ >> 32) as u32;
+    if attr & COMPACT_POOL_BIT == 0 {
+        LandmarkBrick { key, occ_lo, occ_hi, attr_ref: 0, mip_kind: (attr & 0xFFFF) as u16 }
+    } else {
+        let mode = (attr >> 29) & 3;
+        let off = attr & COMPACT_POOL_OFFSET_MASK;
+        let mip_kind = match mode {
+            ATTR_MODE_PALETTE4 | ATTR_MODE_PALETTE16 => pool.get(off as usize).copied().unwrap_or(0),
+            _ => pool.get(off as usize + occ.trailing_zeros().min(63) as usize).copied().unwrap_or(0),
+        };
+        LandmarkBrick { key, occ_lo, occ_hi, attr_ref: ((mode & 3) << 30) | (off & 0x3FFF_FFFF), mip_kind }
+    }
+}
+
+#[inline]
+fn solid_brick_to_wide(rel: u32, origin: [i32; 3], kind: u16) -> LandmarkBrick {
+    let [bx, by, bz] = unpack_rel_key(rel, origin);
+    LandmarkBrick {
+        key: pack_brick_key(bx, by, bz).unwrap_or(0),
+        occ_lo: u32::MAX,
+        occ_hi: u32::MAX,
+        attr_ref: 0,
+        mip_kind: kind,
+    }
 }
 
 impl LandmarkBrick {
@@ -144,22 +247,189 @@ impl LandmarkBrick {
     }
 }
 
+/// Compact, lossless storage for a sorted `LandmarkVolume`'s bricks (#2509).
+///
+/// Completely solid uniform bricks (`occ == u64::MAX`, `ATTR_MODE_UNIFORM`) are stored as 6-byte
+/// `(u32 rel_key, u16 kind)` pairs, while partial/paletted bricks use 16-byte SoA `(u32 rel_key, u64 occ, u32 attr)`
+/// arrays. Volumes whose brick span exceeds `4095 × 511 × 2047` fall back to 64-bit `LandmarkBrick` keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrickStorage {
+    Compact {
+        origin: [i32; 3],
+        solid_keys: Vec<u32>,
+        solid_kinds: Vec<u16>,
+        keys: Vec<u32>,
+        occ: Vec<u64>,
+        attr: Vec<u32>,
+    },
+    Wide(Vec<LandmarkBrick>),
+}
+
+impl BrickStorage {
+    fn from_sorted_bricks(bricks: Vec<LandmarkBrick>, pool_len: usize) -> Self {
+        if bricks.is_empty() {
+            return Self::Compact {
+                origin: [0, 0, 0],
+                solid_keys: Vec::new(),
+                solid_kinds: Vec::new(),
+                keys: Vec::new(),
+                occ: Vec::new(),
+                attr: Vec::new(),
+            };
+        }
+        let mut min_b = [i32::MAX; 3];
+        let mut max_b = [i32::MIN; 3];
+        let mut solid_n = 0usize;
+        let mut other_n = 0usize;
+        for b in &bricks {
+            let [bx, by, bz] = unpack_brick_key(b.key);
+            min_b[0] = min_b[0].min(bx);
+            min_b[1] = min_b[1].min(by);
+            min_b[2] = min_b[2].min(bz);
+            max_b[0] = max_b[0].max(bx);
+            max_b[1] = max_b[1].max(by);
+            max_b[2] = max_b[2].max(bz);
+            if b.mode() == ATTR_MODE_UNIFORM && b.occ_lo == u32::MAX && b.occ_hi == u32::MAX {
+                solid_n += 1;
+            } else {
+                other_n += 1;
+            }
+        }
+        let fits = pool_len <= (COMPACT_POOL_OFFSET_MASK as usize)
+            && max_b[0].checked_sub(min_b[0]).is_some_and(|d| d < REL_X_MAX)
+            && max_b[1].checked_sub(min_b[1]).is_some_and(|d| d < REL_Y_MAX)
+            && max_b[2].checked_sub(min_b[2]).is_some_and(|d| d < REL_Z_MAX);
+        if !fits {
+            return Self::Wide(bricks);
+        }
+        let origin = min_b;
+        let mut solid_keys = Vec::with_capacity(solid_n);
+        let mut solid_kinds = Vec::with_capacity(solid_n);
+        let mut keys = Vec::with_capacity(other_n);
+        let mut occ = Vec::with_capacity(other_n);
+        let mut attr = Vec::with_capacity(other_n);
+        for b in bricks {
+            let [bx, by, bz] = unpack_brick_key(b.key);
+            let Some(rel) = pack_rel_key(bx, by, bz, origin) else {
+                unreachable!("validated bounds above");
+            };
+            let mode = b.mode();
+            if mode == ATTR_MODE_UNIFORM && b.occ_lo == u32::MAX && b.occ_hi == u32::MAX {
+                solid_keys.push(rel);
+                solid_kinds.push(b.mip_kind);
+            } else {
+                let packed_attr = if mode == ATTR_MODE_UNIFORM {
+                    u32::from(b.mip_kind)
+                } else {
+                    COMPACT_POOL_BIT | ((mode & 3) << 29) | (b.attr_ref & COMPACT_POOL_OFFSET_MASK)
+                };
+                keys.push(rel);
+                occ.push(u64::from(b.occ_lo) | (u64::from(b.occ_hi) << 32));
+                attr.push(packed_attr);
+            }
+        }
+        Self::Compact { origin, solid_keys, solid_kinds, keys, occ, attr }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Compact { solid_keys, keys, .. } => solid_keys.len() + keys.len(),
+            Self::Wide(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Compact { solid_keys, solid_kinds, keys, occ, attr, .. } => {
+                solid_keys.capacity() * 4
+                    + solid_kinds.capacity() * 2
+                    + keys.capacity() * 4
+                    + occ.capacity() * 8
+                    + attr.capacity() * 4
+            }
+            Self::Wide(v) => v.capacity() * std::mem::size_of::<LandmarkBrick>(),
+        }
+    }
+
+    pub fn solid_cell_count(&self) -> u32 {
+        match self {
+            Self::Compact { solid_keys, occ, .. } => {
+                (solid_keys.len() as u32) * 64 + occ.iter().map(|m| m.count_ones()).sum::<u32>()
+            }
+            Self::Wide(v) => v.iter().map(|b| b.occ_lo.count_ones() + b.occ_hi.count_ones()).sum(),
+        }
+    }
+
+    fn write_lnd1_bricks(&self, pool: &[u16], out: &mut Vec<u8>) {
+        let emit = |b: LandmarkBrick, out: &mut Vec<u8>| {
+            out.extend_from_slice(&b.key.to_le_bytes());
+            out.extend_from_slice(&b.occ_lo.to_le_bytes());
+            out.extend_from_slice(&b.occ_hi.to_le_bytes());
+            out.extend_from_slice(&b.attr_ref.to_le_bytes());
+            out.extend_from_slice(&u32::from(b.mip_kind).to_le_bytes());
+        };
+        match self {
+            Self::Wide(bricks) => {
+                for &b in bricks {
+                    emit(b, out);
+                }
+            }
+            Self::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                let (mut si, mut oi) = (0usize, 0usize);
+                while si < solid_keys.len() && oi < keys.len() {
+                    if solid_keys[si] < keys[oi] {
+                        emit(solid_brick_to_wide(solid_keys[si], *origin, solid_kinds[si]), out);
+                        si += 1;
+                    } else {
+                        emit(compact_brick_to_wide(keys[oi], *origin, occ[oi], attr[oi], pool), out);
+                        oi += 1;
+                    }
+                }
+                while si < solid_keys.len() {
+                    emit(solid_brick_to_wide(solid_keys[si], *origin, solid_kinds[si]), out);
+                    si += 1;
+                }
+                while oi < keys.len() {
+                    emit(compact_brick_to_wide(keys[oi], *origin, occ[oi], attr[oi], pool), out);
+                    oi += 1;
+                }
+            }
+        }
+    }
+}
+
 /// One LOD level of sparse `4×4×4` voxel bricks at cell resolution `step_dm` decimetres.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandmarkVolume {
     /// Voxel size in 10 cm cells (e.g. `1` = 0.1 m, `2` = 0.2 m, `4` = 0.4 m, `8` = 0.8 m, `16` = 1.6 m).
     pub step_dm: u16,
     /// When true, `y` is sampled relative to local ground (`over_g`) rather than landmark foot (`up`).
     pub over_ground: bool,
-    /// Sorted by `LandmarkBrick::key` for O(log B) lookup.
-    pub bricks: Vec<LandmarkBrick>,
+    /// Sorted sparse bricks (compact SoA or 64-bit fallback) for O(log B) lookup.
+    pub bricks: BrickStorage,
     /// Deduplicated tiered `Kind` attribute pool.
     pub pool: Vec<u16>,
 }
 
 impl LandmarkVolume {
     pub fn heap_bytes(&self) -> usize {
-        self.bricks.capacity() * std::mem::size_of::<LandmarkBrick>() + self.pool.capacity() * 2
+        self.bricks.heap_bytes() + self.pool.capacity() * 2
+    }
+
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bricks.is_empty()
+    }
+
+    pub fn solid_cell_count(&self) -> u32 {
+        self.bricks.solid_cell_count()
     }
 
     /// Samples voxel `(vu, vy, vw)` in this volume's grid coordinates.
@@ -168,16 +438,35 @@ impl LandmarkVolume {
         let bx = vu.div_euclid(4);
         let by = vy.div_euclid(4);
         let bz = vw.div_euclid(4);
-        let Some(key) = pack_brick_key(bx, by, bz) else {
-            return 0;
-        };
-        let Ok(idx) = self.bricks.binary_search_by_key(&key, |b| b.key) else {
-            return 0;
-        };
-        let lx = vu.rem_euclid(4) as usize;
-        let ly = vy.rem_euclid(4) as usize;
-        let lz = vw.rem_euclid(4) as usize;
-        self.bricks[idx].sample(&self.pool, lx, ly, lz)
+        match &self.bricks {
+            BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                let Some(rel) = pack_rel_key(bx, by, bz, *origin) else {
+                    return 0;
+                };
+                if let Ok(idx) = solid_keys.binary_search(&rel) {
+                    return solid_kinds[idx];
+                }
+                let Ok(idx) = keys.binary_search(&rel) else {
+                    return 0;
+                };
+                let lx = vu.rem_euclid(4) as usize;
+                let ly = vy.rem_euclid(4) as usize;
+                let lz = vw.rem_euclid(4) as usize;
+                sample_compact_brick(occ[idx], attr[idx], &self.pool, lx, ly, lz)
+            }
+            BrickStorage::Wide(bricks) => {
+                let Some(key) = pack_brick_key(bx, by, bz) else {
+                    return 0;
+                };
+                let Ok(idx) = bricks.binary_search_by_key(&key, |b| b.key) else {
+                    return 0;
+                };
+                let lx = vu.rem_euclid(4) as usize;
+                let ly = vy.rem_euclid(4) as usize;
+                let lz = vw.rem_euclid(4) as usize;
+                bricks[idx].sample(&self.pool, lx, ly, lz)
+            }
+        }
     }
 
     /// Samples local metres `(u, y, w)`.
@@ -280,25 +569,53 @@ impl LandmarkVolume {
                 mip_kind: first_solid,
             });
         }
+        let bricks = BrickStorage::from_sorted_bricks(bricks, pool.len());
         Self { step_dm, over_ground, bricks, pool }
     }
 }
 
-/// Where each layer of a volume's bricks starts and ends in `bricks` (sorted by height first), as far as it was asked.
+/// Where each layer of a volume's bricks starts and ends (sorted by height first), as far as it was asked.
 #[derive(Default)]
-pub struct Layers(Vec<(i32, usize, usize)>);
+pub struct Layers(Vec<(i32, usize, usize, usize, usize)>);
 
 impl Layers {
-    fn of(&mut self, bricks: &[LandmarkBrick], by: i32) -> (usize, usize) {
-        if let Some(&(_, from, to)) = self.0.iter().find(|l| l.0 == by) {
-            return (from, to);
+    fn of(&mut self, storage: &BrickStorage, by: i32) -> (usize, usize, usize, usize) {
+        if let Some(&(_, sf, st, of, ot)) = self.0.iter().find(|l| l.0 == by) {
+            return (sf, st, of, ot);
         }
-        let layer = |b: &LandmarkBrick| (b.key >> 40) as i64 - COORD_BIAS;
-        let from = bricks.partition_point(|b| layer(b) < i64::from(by));
-        let to = from + bricks[from..].partition_point(|b| layer(b) == i64::from(by));
-        self.0.push((by, from, to));
-        (from, to)
+        let (sf, st, of, ot) = match storage {
+            BrickStorage::Compact { origin, solid_keys, keys, .. } => {
+                let dy = by.checked_sub(origin[1]);
+                if let Some(dy) = dy.filter(|d| (0..REL_Y_MAX).contains(d)) {
+                    let dy = dy as u32;
+                    let shift = REL_X_BITS + REL_Z_BITS;
+                    let sf = solid_keys.partition_point(|&k| (k >> shift) < dy);
+                    let st = sf + solid_keys[sf..].partition_point(|&k| (k >> shift) == dy);
+                    let of = keys.partition_point(|&k| (k >> shift) < dy);
+                    let ot = of + keys[of..].partition_point(|&k| (k >> shift) == dy);
+                    (sf, st, of, ot)
+                } else {
+                    (0, 0, 0, 0)
+                }
+            }
+            BrickStorage::Wide(bricks) => {
+                let layer = |b: &LandmarkBrick| (b.key >> 40) as i64 - COORD_BIAS;
+                let from = bricks.partition_point(|b| layer(b) < i64::from(by));
+                let to = from + bricks[from..].partition_point(|b| layer(b) == i64::from(by));
+                (0, 0, from, to)
+            }
+        };
+        self.0.push((by, sf, st, of, ot));
+        (sf, st, of, ot)
     }
+}
+
+#[derive(Clone, Copy)]
+enum CachedBrick {
+    Empty,
+    Solid(Kind),
+    Compact(u64, u32),
+    Wide(LandmarkBrick),
 }
 
 /// One column of a volume, asked at heights one after another: the brick is looked up again only when the height leaves it.
@@ -309,13 +626,13 @@ struct BrickColumn<'a> {
     vu: i32,
     vw: i32,
     by: i32,
-    brick: Option<LandmarkBrick>,
+    brick: CachedBrick,
 }
 
 impl<'a> BrickColumn<'a> {
     fn new(vol: &'a LandmarkVolume, layers: &'a mut Layers, u: f32, w: f32) -> Self {
         let inv = 10.0 / f32::from(vol.step_dm.max(1));
-        Self { vol, layers, inv, vu: (u * inv).floor() as i32, vw: (w * inv).floor() as i32, by: i32::MIN, brick: None }
+        Self { vol, layers, inv, vu: (u * inv).floor() as i32, vw: (w * inv).floor() as i32, by: i32::MIN, brick: CachedBrick::Empty }
     }
 
     /// The same answer as `LandmarkVolume::sample_metres`.
@@ -325,15 +642,49 @@ impl<'a> BrickColumn<'a> {
         let by = vy.div_euclid(4);
         if by != self.by {
             self.by = by;
-            let (from, to) = self.layers.of(&self.vol.bricks, by);
-            self.brick = pack_brick_key(self.vu.div_euclid(4), by, self.vw.div_euclid(4)).and_then(|key| {
-                let layer = &self.vol.bricks[from..to];
-                layer.binary_search_by_key(&key, |b| b.key).ok().map(|i| layer[i])
-            });
+            let (sf, st, of, ot) = self.layers.of(&self.vol.bricks, by);
+            let bx = self.vu.div_euclid(4);
+            let bz = self.vw.div_euclid(4);
+            self.brick = match &self.vol.bricks {
+                BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                    if let Some(rel) = pack_rel_key(bx, by, bz, *origin) {
+                        if let Ok(i) = solid_keys[sf..st].binary_search(&rel) {
+                            CachedBrick::Solid(solid_kinds[sf + i])
+                        } else if let Ok(i) = keys[of..ot].binary_search(&rel) {
+                            CachedBrick::Compact(occ[of + i], attr[of + i])
+                        } else {
+                            CachedBrick::Empty
+                        }
+                    } else {
+                        CachedBrick::Empty
+                    }
+                }
+                BrickStorage::Wide(bricks) => pack_brick_key(bx, by, bz)
+                    .and_then(|key| {
+                        let layer = &bricks[of..ot];
+                        layer.binary_search_by_key(&key, |b| b.key).ok().map(|i| CachedBrick::Wide(layer[i]))
+                    })
+                    .unwrap_or(CachedBrick::Empty),
+            };
         }
-        self.brick.map_or(0, |b| {
-            b.sample(&self.vol.pool, self.vu.rem_euclid(4) as usize, vy.rem_euclid(4) as usize, self.vw.rem_euclid(4) as usize)
-        })
+        match self.brick {
+            CachedBrick::Empty => 0,
+            CachedBrick::Solid(k) => k,
+            CachedBrick::Compact(occ, attr) => sample_compact_brick(
+                occ,
+                attr,
+                &self.vol.pool,
+                self.vu.rem_euclid(4) as usize,
+                vy.rem_euclid(4) as usize,
+                self.vw.rem_euclid(4) as usize,
+            ),
+            CachedBrick::Wide(b) => b.sample(
+                &self.vol.pool,
+                self.vu.rem_euclid(4) as usize,
+                vy.rem_euclid(4) as usize,
+                self.vw.rem_euclid(4) as usize,
+            ),
+        }
     }
 }
 
@@ -725,13 +1076,7 @@ impl LandmarkPack {
             out.extend_from_slice(&wire_step.to_le_bytes());
             out.extend_from_slice(&(vol.bricks.len() as u32).to_le_bytes());
             out.extend_from_slice(&(vol.pool.len() as u32).to_le_bytes());
-            for b in &vol.bricks {
-                out.extend_from_slice(&b.key.to_le_bytes());
-                out.extend_from_slice(&b.occ_lo.to_le_bytes());
-                out.extend_from_slice(&b.occ_hi.to_le_bytes());
-                out.extend_from_slice(&b.attr_ref.to_le_bytes());
-                out.extend_from_slice(&u32::from(b.mip_kind).to_le_bytes());
-            }
+            vol.bricks.write_lnd1_bricks(&vol.pool, &mut out);
             for &w in &vol.pool {
                 out.extend_from_slice(&w.to_le_bytes());
             }
@@ -973,7 +1318,32 @@ fn decode_rle_u8_grid(bytes: &[u8], cursor: &mut usize) -> Option<Grid2D<u8>> {
     Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
 }
 
+fn skip_rle_grid(bytes: &[u8], cursor: &mut usize, run_bytes: usize) -> Option<()> {
+    let _u0_dm = rd_u32(bytes, cursor)?;
+    let _w0_dm = rd_u32(bytes, cursor)?;
+    let step_dm = rd_u32(bytes, cursor)? as i32;
+    let nu = rd_u32(bytes, cursor)?;
+    let nw = rd_u32(bytes, cursor)?;
+    let runs = rd_u32(bytes, cursor)? as usize;
+    let total = (nu as usize).checked_mul(nw as usize)?;
+    if step_dm <= 0 || total > MAX_GRID_CELLS || runs > total.saturating_add(1) {
+        return None;
+    }
+    let skip = runs.checked_mul(run_bytes)?;
+    let end = cursor.checked_add(skip)?;
+    if end > bytes.len() {
+        return None;
+    }
+    *cursor = end;
+    Some(())
+}
+
 fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
+    decode_lnd1_at_filtered(bytes, cursor, 1)
+}
+
+fn decode_lnd1_at_filtered(bytes: &[u8], cursor: &mut usize, min_step_dm: u16) -> Option<LandmarkPack> {
+    let stub_only = min_step_dm == u16::MAX;
     if rd_u32(bytes, cursor)? != MAGIC_LND1 || rd_u32(bytes, cursor)? != LND1_VERSION {
         return None;
     }
@@ -1003,7 +1373,7 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         *slot = v;
     }
 
-    let mut volumes = Vec::with_capacity(vol_n);
+    let mut volumes = Vec::with_capacity(if stub_only { 0 } else { vol_n });
     for _ in 0..vol_n {
         let raw_step = rd_u32(bytes, cursor)?;
         if raw_step > u32::from(u16::MAX) {
@@ -1018,53 +1388,144 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         }
         let brick_bytes = brick_n.checked_mul(24)?;
         let pool_bytes = pool_n.checked_mul(2)?;
-        if cursor.checked_add(brick_bytes)?.checked_add(pool_bytes)? > bytes.len() {
+        let bricks_start = *cursor;
+        let pool_start = bricks_start.checked_add(brick_bytes)?;
+        let vol_end = pool_start.checked_add(pool_bytes)?;
+        if vol_end > bytes.len() {
             return None;
         }
-        let mut bricks = Vec::with_capacity(brick_n);
+        let mut padded_end = vol_end;
+        while padded_end % 4 != 0 {
+            if padded_end >= bytes.len() {
+                return None;
+            }
+            padded_end += 1;
+        }
+        if stub_only || step_dm < min_step_dm {
+            *cursor = padded_end;
+            continue;
+        }
+        // Pass 1: validate sort order + pool bounds, and compute exact compact bounds & counts with zero heap allocs.
+        let mut scan = bricks_start;
         let mut prev_key: Option<u64> = None;
+        let mut min_b = [i32::MAX; 3];
+        let mut max_b = [i32::MIN; 3];
+        let mut solid_n = 0usize;
+        let mut other_n = 0usize;
         for _ in 0..brick_n {
-            let key = rd_u64(bytes, cursor)?;
+            let key = rd_u64(bytes, &mut scan)?;
             if prev_key.is_some_and(|pk| key <= pk) {
                 return None;
             }
             prev_key = Some(key);
-            let occ_lo = rd_u32(bytes, cursor)?;
-            let occ_hi = rd_u32(bytes, cursor)?;
-            let attr_ref = rd_u32(bytes, cursor)?;
-            let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
-            let b = LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind };
-            let need = match b.mode() {
+            let occ_lo = rd_u32(bytes, &mut scan)?;
+            let occ_hi = rd_u32(bytes, &mut scan)?;
+            let attr_ref = rd_u32(bytes, &mut scan)?;
+            let _mip_kind = rd_u32(bytes, &mut scan)?;
+            let mode = attr_ref >> 30;
+            let pool_off = (attr_ref & 0x3FFF_FFFF) as usize;
+            let need = match mode {
                 ATTR_MODE_UNIFORM => 0,
                 ATTR_MODE_PALETTE4 => 12,
                 ATTR_MODE_PALETTE16 => 32,
                 _ => 64,
             };
-            if need > 0 && b.pool_offset().checked_add(need)? > pool_n {
+            if need > 0 && pool_off.checked_add(need)? > pool_n {
                 return None;
             }
-            bricks.push(b);
+            let [bx, by, bz] = unpack_brick_key(key);
+            min_b[0] = min_b[0].min(bx);
+            min_b[1] = min_b[1].min(by);
+            min_b[2] = min_b[2].min(bz);
+            max_b[0] = max_b[0].max(bx);
+            max_b[1] = max_b[1].max(by);
+            max_b[2] = max_b[2].max(bz);
+            if mode == ATTR_MODE_UNIFORM && occ_lo == u32::MAX && occ_hi == u32::MAX {
+                solid_n += 1;
+            } else {
+                other_n += 1;
+            }
         }
+        // Pass 2: decode directly into exact-sized compact SoA (or wide fallback) without double allocation.
+        let fits_compact = brick_n == 0
+            || (pool_n <= (COMPACT_POOL_OFFSET_MASK as usize)
+                && max_b[0].checked_sub(min_b[0]).is_some_and(|d| d < REL_X_MAX)
+                && max_b[1].checked_sub(min_b[1]).is_some_and(|d| d < REL_Y_MAX)
+                && max_b[2].checked_sub(min_b[2]).is_some_and(|d| d < REL_Z_MAX));
+        let bricks = if fits_compact {
+            let origin = if brick_n == 0 { [0, 0, 0] } else { min_b };
+            let mut solid_keys = Vec::with_capacity(solid_n);
+            let mut solid_kinds = Vec::with_capacity(solid_n);
+            let mut keys = Vec::with_capacity(other_n);
+            let mut occ = Vec::with_capacity(other_n);
+            let mut attr = Vec::with_capacity(other_n);
+            for _ in 0..brick_n {
+                let key = rd_u64(bytes, cursor)?;
+                let occ_lo = rd_u32(bytes, cursor)?;
+                let occ_hi = rd_u32(bytes, cursor)?;
+                let attr_ref = rd_u32(bytes, cursor)?;
+                let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
+                let [bx, by, bz] = unpack_brick_key(key);
+                let rel = pack_rel_key(bx, by, bz, origin)?;
+                let mode = attr_ref >> 30;
+                if mode == ATTR_MODE_UNIFORM && occ_lo == u32::MAX && occ_hi == u32::MAX {
+                    solid_keys.push(rel);
+                    solid_kinds.push(mip_kind);
+                } else {
+                    let packed_attr = if mode == ATTR_MODE_UNIFORM {
+                        u32::from(mip_kind)
+                    } else {
+                        COMPACT_POOL_BIT | ((mode & 3) << 29) | (attr_ref & COMPACT_POOL_OFFSET_MASK)
+                    };
+                    keys.push(rel);
+                    occ.push(u64::from(occ_lo) | (u64::from(occ_hi) << 32));
+                    attr.push(packed_attr);
+                }
+            }
+            BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr }
+        } else {
+            let mut wide = Vec::with_capacity(brick_n);
+            for _ in 0..brick_n {
+                let key = rd_u64(bytes, cursor)?;
+                let occ_lo = rd_u32(bytes, cursor)?;
+                let occ_hi = rd_u32(bytes, cursor)?;
+                let attr_ref = rd_u32(bytes, cursor)?;
+                let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
+                wide.push(LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind });
+            }
+            BrickStorage::Wide(wide)
+        };
         let mut pool = Vec::with_capacity(pool_n);
         for _ in 0..pool_n {
             let s = bytes.get(*cursor..*cursor + 2)?;
             *cursor += 2;
             pool.push(u16::from_le_bytes([s[0], s[1]]));
         }
-        while *cursor % 4 != 0 {
-            if *cursor >= bytes.len() {
-                return None;
-            }
-            *cursor += 1;
-        }
+        *cursor = padded_end;
         volumes.push(LandmarkVolume { step_dm, over_ground, bricks, pool });
     }
     volumes.sort_by_key(|v| (v.over_ground, v.step_dm));
 
-    let owns_grid = if sections & 1 != 0 { Some(decode_rle_u32_grid(bytes, cursor)?) } else { None };
-    let surface_grid = if sections & 2 != 0 { Some(decode_rle_u16_grid(bytes, cursor)?) } else { None };
-    let tread_grid = if sections & 4 != 0 { Some(decode_rle_i16_grid(bytes, cursor)?) } else { None };
-    let mask_grid = if sections & 8 != 0 { Some(decode_rle_u8_grid(bytes, cursor)?) } else { None };
+    let owns_grid = if sections & 1 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 8)?; None } else { Some(decode_rle_u32_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let surface_grid = if sections & 2 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_u16_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let tread_grid = if sections & 4 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_i16_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let mask_grid = if sections & 8 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_u8_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
 
     let mut decks = Vec::with_capacity(deck_n);
     for _ in 0..deck_n {
@@ -1126,12 +1587,25 @@ pub fn encode_bundle(packs: &[LandmarkPack]) -> Vec<u8> {
 
 /// Decodes either a single `LND1` pack or a multi-pack `LNDB` bundle.
 pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
+    decode_any_filtered(bytes, 1)
+}
+
+/// Decodes an `LND1` pack or `LNDB` bundle, keeping only volumes with `step_dm >= min_step_dm`.
+/// Pass `u16::MAX` for metadata-only stubs (keeps `reach`, `night`, `decks`, `shapes`; skips volumes and dense grids).
+pub fn decode_any_filtered(bytes: &[u8], min_step_dm: u16) -> Option<Vec<LandmarkPack>> {
     if bytes.len() < 8 {
         return None;
     }
     let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     match magic {
-        MAGIC_LND1 => Some(vec![LandmarkPack::decode_lnd1(bytes)?]),
+        MAGIC_LND1 => {
+            let mut cursor = 0usize;
+            let pack = decode_lnd1_at_filtered(bytes, &mut cursor, min_step_dm)?;
+            if cursor != bytes.len() {
+                return None;
+            }
+            Some(vec![pack])
+        }
         MAGIC_LNDB => {
             if bytes.len() < 16 {
                 return None;
@@ -1150,7 +1624,12 @@ pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
                 let len = rd_u32(bytes, &mut cursor)? as usize;
                 let end = cursor.checked_add(len)?;
                 let slice = bytes.get(cursor..end)?;
-                out.push(LandmarkPack::decode_lnd1(slice)?);
+                let mut inner = 0usize;
+                let pack = decode_lnd1_at_filtered(slice, &mut inner, min_step_dm)?;
+                if inner != slice.len() {
+                    return None;
+                }
+                out.push(pack);
                 cursor = end;
             }
             if cursor != bytes.len() {
@@ -1167,6 +1646,7 @@ pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
 #[derive(Default)]
 struct Registry {
     packs: HashMap<u32, LandmarkPack>,
+    loaded_min_step: HashMap<u32, u16>,
     faces: Vec<u32>,
 }
 
@@ -1177,13 +1657,21 @@ thread_local! {
 /// Loads one `LND1` pack or an `LNDB` bundle into this core's landmark registry.
 /// Returns how many landmark packs were loaded, or `-1` on invalid bytes.
 pub fn load(bytes: &[u8]) -> i32 {
-    let Some(decoded) = decode_any(bytes) else {
+    load_min_step(bytes, 1)
+}
+
+/// Loads one `LND1` pack or an `LNDB` bundle, filtering out volumes finer than `min_step_dm`.
+/// Pass `u16::MAX` to register lightweight metadata stubs (`reach`, `night`, `decks`, `shapes`) without brick memory.
+pub fn load_min_step(bytes: &[u8], min_step_dm: u16) -> i32 {
+    let eff = min_step_dm.max(1);
+    let Some(decoded) = decode_any_filtered(bytes, eff) else {
         return -1;
     };
     let n = decoded.len() as i32;
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         for p in decoded {
+            reg.loaded_min_step.insert(p.id, eff);
             reg.packs.insert(p.id, p);
         }
     });
@@ -1192,9 +1680,47 @@ pub fn load(bytes: &[u8]) -> i32 {
     n
 }
 
+/// Returns the finest `min_step_dm` loaded for `id` (`1` = full, `u16::MAX` = stub only), or `None` if absent.
+pub fn loaded_min_step(id: u32) -> Option<u16> {
+    REGISTRY.with(|r| r.borrow().loaded_min_step.get(&id).copied())
+}
+
+/// Drops heavy voxel volumes and 2D overlay grids from a loaded landmark while preserving its lightweight
+/// metadata stub (`id`, `flags`, `reach`, `night`, `decks`, `shapes`) so hero bounds stay registered and
+/// freed Wasm heap is immediately reused when visiting another landmark (#2509).
+pub fn evict_volumes(id: u32) -> i32 {
+    let evicted = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(p) = reg.packs.get_mut(&id) else {
+            return false;
+        };
+        let had = !p.volumes.is_empty()
+            || p.owns_grid.is_some()
+            || p.surface_grid.is_some()
+            || p.tread_grid.is_some()
+            || p.mask_grid.is_some();
+        p.volumes.clear();
+        p.volumes.shrink_to_fit();
+        p.owns_grid = None;
+        p.surface_grid = None;
+        p.tread_grid = None;
+        p.mask_grid = None;
+        reg.loaded_min_step.insert(id, u16::MAX);
+        had
+    });
+    if evicted {
+        crate::bay::bump_public_gen();
+    }
+    i32::from(evicted)
+}
+
 /// Drops one streamed landmark pack by ID. Returns 1 if removed, 0 if not loaded.
 pub fn drop_pack(id: u32) -> i32 {
-    let dropped = REGISTRY.with(|r| r.borrow_mut().packs.remove(&id).is_some());
+    let dropped = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.loaded_min_step.remove(&id);
+        reg.packs.remove(&id).is_some()
+    });
     if dropped {
         crate::bay::bump_public_gen();
     }
@@ -1206,6 +1732,7 @@ pub fn clear() {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.packs.clear();
+        reg.loaded_min_step.clear();
         reg.faces.clear();
     });
 }
@@ -1567,7 +2094,10 @@ mod tests {
         let bytes = |order: &[i32]| LandmarkVolume::from_bricks(4, order.iter().map(|&i| brick(i)));
         let (a, b) = (bytes(&[0, 1, 2, 3, 4, 5]), bytes(&[4, 0, 5, 2, 1, 3]));
         assert_eq!((&a.bricks, &a.pool), (&b.bricks, &b.pool));
-        assert!(a.bricks.windows(2).all(|p| p[0].key < p[1].key));
+        if let BrickStorage::Compact { solid_keys, keys, .. } = &a.bricks {
+            assert!(solid_keys.windows(2).all(|p| p[0] < p[1]));
+            assert!(keys.windows(2).all(|p| p[0] < p[1]));
+        }
     }
 
     #[test]
@@ -1773,9 +2303,8 @@ mod tests {
         a[0] = kind(BRICK, grey(3));
         let mut b = [0u16; 64];
         b[0] = kind(GLASS, grey(2));
-        let mut vol = LandmarkVolume::from_bricks(4, [([0, 0, 0], a), ([1, 0, 0], b)]);
-        vol.bricks.reverse(); // corrupt sort order
-        let bad = LandmarkPack {
+        let vol = LandmarkVolume::from_bricks(4, [([0, 0, 0], a), ([1, 0, 0], b)]);
+        let mut wire = LandmarkPack {
             id: 77,
             flags: 0,
             reach: [0.0; 6],
@@ -1787,8 +2316,15 @@ mod tests {
             mask_grid: None,
             decks: Vec::new(),
             shapes: None,
-        };
-        assert!(LandmarkPack::decode_lnd1(&bad.encode_lnd1()).is_none());
+        }.encode_lnd1();
+        // Swap the two encoded 24-byte bricks inside the LND1 wire buffer to corrupt sort order.
+        let brick0 = 32 + 24 + 48 + 12;
+        let brick1 = brick0 + 24;
+        let mut swapped = [0u8; 24];
+        swapped.copy_from_slice(&wire[brick0..brick1]);
+        wire.copy_within(brick1..brick1 + 24, brick0);
+        wire[brick1..brick1 + 24].copy_from_slice(&swapped);
+        assert!(LandmarkPack::decode_lnd1(&wire).is_none());
 
         // Over-ground volume takes precedence when over_g > 0, falls back to foot-relative otherwise.
         let og = LandmarkVolume::from_bricks_with_mode(4, true, [([0, 0, 0], b)]);
@@ -1809,5 +2345,163 @@ mod tests {
         let dec = LandmarkPack::decode_lnd1(&good.encode_lnd1()).expect("valid pack");
         assert_eq!(dec.kind_at_world(0.1, 0.1, 0.1, 0.1, 0.4, [1.0, 0.0]), kind(GLASS, grey(2)));
         assert_eq!(dec.kind_at_world(0.1, 0.1, 0.0, 0.1, 0.4, [1.0, 0.0]), kind(BRICK, grey(3)));
+    }
+
+    #[test]
+    fn compact_storage_matches_wide_and_saves_heap() {
+        let mut raw = Vec::new();
+        // Mix of full solid uniform bricks, partial uniform bricks, pal4, pal16, and negative coords.
+        for bx in -3i32..4 {
+            for by in -1i32..3 {
+                for bz in -2i32..3 {
+                    let h = ((bx * 31 + by * 17 + bz * 13) & 7) as usize;
+                    let mut cells = [0u16; 64];
+                    match h {
+                        0..=2 => cells.fill(kind(BRICK, ((bx + bz).rem_euclid(6)) as u8)),
+                        3 | 4 => {
+                            for i in (0..64).step_by(2) {
+                                cells[i] = kind(CONCRETE, (by.rem_euclid(4)) as u8);
+                            }
+                        }
+                        5 | 6 => {
+                            for (i, c) in cells.iter_mut().enumerate() {
+                                if i % 3 != 0 {
+                                    *c = [kind(BRICK, 1), kind(GLASS, 2), kind(CONCRETE, 3), kind(WATER, 0)][i & 3];
+                                }
+                            }
+                        }
+                        _ => {
+                            for (i, c) in cells.iter_mut().enumerate() {
+                                *c = kind(BRICK, (i % 12) as u8);
+                            }
+                        }
+                    }
+                    raw.push(([bx, by, bz], cells));
+                }
+            }
+        }
+        let compact = LandmarkVolume::from_bricks(4, raw.iter().copied());
+        assert!(matches!(compact.bricks, BrickStorage::Compact { .. }));
+        // Build an equivalent Wide volume directly from the encoded wire bricks to compare bit-exact parity & memory.
+        let mut wire_bricks = Vec::new();
+        compact.bricks.write_lnd1_bricks(&compact.pool, &mut wire_bricks);
+        let wide_bricks: Vec<LandmarkBrick> = wire_bricks
+            .as_chunks::<24>()
+            .0
+            .iter()
+            .map(|c| {
+                let key = u64::from_le_bytes(c[0..8].try_into().unwrap());
+                let occ_lo = u32::from_le_bytes(c[8..12].try_into().unwrap());
+                let occ_hi = u32::from_le_bytes(c[12..16].try_into().unwrap());
+                let attr_ref = u32::from_le_bytes(c[16..20].try_into().unwrap());
+                let mip_kind = u16::from_le_bytes(c[20..22].try_into().unwrap());
+                LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind }
+            })
+            .collect();
+        let wide = LandmarkVolume {
+            step_dm: compact.step_dm,
+            over_ground: compact.over_ground,
+            bricks: BrickStorage::Wide(wide_bricks),
+            pool: compact.pool.clone(),
+        };
+        assert!(
+            compact.heap_bytes() < wide.heap_bytes() * 75 / 100,
+            "expected >=25% heap reduction: compact={} vs wide={}",
+            compact.heap_bytes(),
+            wide.heap_bytes()
+        );
+        // Sample every single voxel cell across the volume bounds via both direct lookup and BrickColumn.
+        let mut c_layers = Layers::default();
+        let mut w_layers = Layers::default();
+        for cx in -12..16 {
+            for cz in -8..12 {
+                let u = (cx as f32 + 0.5) * 0.4;
+                let w = (cz as f32 + 0.5) * 0.4;
+                let mut c_col = BrickColumn::new(&compact, &mut c_layers, u, w);
+                let mut w_col = BrickColumn::new(&wide, &mut w_layers, u, w);
+                for cy in -4..12 {
+                    let y = (cy as f32 + 0.5) * 0.4;
+                    let kc = compact.sample_metres(u, y, w);
+                    let kw = wide.sample_metres(u, y, w);
+                    assert_eq!(kc, kw, "sample mismatch at ({cx},{cy},{cz})");
+                    assert_eq!(c_col.at(y), kw, "column mismatch at ({cx},{cy},{cz})");
+                    assert_eq!(w_col.at(y), kw, "wide column mismatch at ({cx},{cy},{cz})");
+                }
+            }
+        }
+        // Round-trip through LND1 wire format must produce identical bytes for Compact and Wide.
+        let wrap = |v: LandmarkVolume| LandmarkPack {
+            id: 501,
+            flags: 0,
+            reach: [-10.0, -5.0, -10.0, 10.0, 10.0, 10.0],
+            night: [0.0; 12],
+            volumes: vec![v],
+            owns_grid: None,
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: Vec::new(),
+            shapes: None,
+        };
+        assert_eq!(wrap(compact).encode_lnd1(), wrap(wide).encode_lnd1());
+    }
+
+    #[test]
+    fn stub_load_upgrades_to_full_and_evicts_volumes_keeping_metadata() {
+        let mut cells = [0u16; 64];
+        cells.fill(kind(BRICK, 3));
+        let pack = LandmarkPack {
+            id: 602,
+            flags: FLAG_HAS_NIGHT,
+            reach: [-12.0, 0.0, -8.0, 12.0, 30.0, 8.0],
+            night: [0.5; 12],
+            volumes: vec![
+                LandmarkVolume::from_bricks(1, [([0, 0, 0], cells)]),
+                LandmarkVolume::from_bricks(8, [([0, 0, 0], cells)]),
+            ],
+            owns_grid: Some(Grid2D { u0_dm: -10, w0_dm: -10, step_dm: 10, nu: 2, nw: 2, data: vec![OwnsCell { mode: OWNS_ALL, a_dm: 0, b_dm: 0 }.pack(); 4] }),
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: vec![DeckStrip {
+                layer: -1,
+                layer0_u_max: 0.0,
+                u0: -10.0,
+                du: 20.0,
+                knots: vec![DeckKnot { center_w: 0.0, half_w: 5.0, y_m: 12.0, slope_w: 0.0 }; 2],
+            }],
+            shapes: None,
+        };
+        let wire = pack.encode_lnd1();
+        clear();
+        // 1. Stub load skips volumes and grids but keeps reach, night, and decks.
+        assert_eq!(load_min_step(&wire, u16::MAX), 1);
+        assert_eq!(loaded_min_step(602), Some(u16::MAX));
+        assert_eq!(reach(602), Some([-12.0, 0.0, -8.0, 12.0, 30.0, 8.0]));
+        assert_eq!(night(602), Some([0.5; 12]));
+        assert_eq!(bridge_deck_m(602, 0.0, 0.0, 1), Some(12.0));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.1, [1.0, 0.0]), 0);
+        let stub_bytes = heap_bytes();
+
+        // 2. Coarse step=8 load loads only step>=8 volumes.
+        assert_eq!(load_min_step(&wire, 8), 1);
+        assert_eq!(loaded_min_step(602), Some(8));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.8, [1.0, 0.0]), kind(BRICK, 3));
+
+        // 3. Full upgrade loads all volumes and grids.
+        assert_eq!(load_min_step(&wire, 1), 1);
+        assert_eq!(loaded_min_step(602), Some(1));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.1, [1.0, 0.0]), kind(BRICK, 3));
+        assert!(owns(602, 0.0, 5.0, 0.0));
+        assert!(heap_bytes() > stub_bytes);
+
+        // 4. Evicting volumes drops heavy storage back to stub bytes while keeping reach/decks.
+        assert_eq!(evict_volumes(602), 1);
+        assert_eq!(evict_volumes(602), 0);
+        assert_eq!(loaded_min_step(602), Some(u16::MAX));
+        assert_eq!(reach(602), Some([-12.0, 0.0, -8.0, 12.0, 30.0, 8.0]));
+        assert_eq!(bridge_deck_m(602, 0.0, 0.0, 1), Some(12.0));
+        assert_eq!(heap_bytes(), stub_bytes);
+        clear();
     }
 }

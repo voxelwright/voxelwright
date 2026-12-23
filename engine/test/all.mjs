@@ -108,6 +108,7 @@ let checks = [
   ['first-use-warmup', 'node', ['--test', '../games/voxels-world/test/first-use-warmup.mjs'], false, here, { noCore: true }],
   ['stall-blame', 'node', ['--test', 'test/stall-blame.mjs'], false, here, { noCore: true }],
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
+  ['play-route', 'node', ['test/play-route.mjs'], false, here, { noCore: true }],
   ['cold-boot', 'node', ['--test', 'test/cold-boot.test.mjs'], false, here, { noCore: true }],
   ['scenario-setup-stall', 'node', ['--test', 'test/scenario-setup-stall.mjs'], false, here, { noCore: true }],
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
@@ -141,6 +142,9 @@ let checks = [
   ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
+  // The light the street's lit signs throw on the road (#2504).
+  ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
+  ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
@@ -467,6 +471,7 @@ let checks = [
   ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
+  ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
@@ -624,6 +629,7 @@ let checks = [
   ['smooth-cars', 'node', ['test/smooth-cars.mjs'], true],
   ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000, timeoutSec: 4200 }],
   ['neighborhood', 'node', ['../games/voxels-world/test/neighborhood.mjs'], false],
+  ['patio-breakage', 'node', ['../games/voxels-world/test/patio-breakage.mjs'], false],
   ['specialist-npcs', 'node', ['../games/voxels-world/test/specialist-npcs.mjs'], false, here, { noCore: true }],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['shop-props', 'node', ['test/shop-props.mjs'], false],

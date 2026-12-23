@@ -250,6 +250,24 @@ Give drivers reasons to roam San Francisco with no job active and no story progr
 
 Offer jump, drift and speed dares as a driver pulls up. Let them keep driving or retry in one press, with a personal best and minimap ghost for each spot alongside the existing street records and delivery ghost. Feed real roadside smashes into boost and stunt chains. Give nearby bystanders and local FM time to react to big stunts and wrecks, and a cooldown before they speak again. Keep this play independent of the intro, garage onboarding and phone setup.
 
+### The first 30 seconds of free roam (#2504, owner, December 23)
+
+A new player should want to keep playing within their first 30 seconds in San Francisco, with nobody telling them what to do. They look down a busy hill at the skyline, take a car that is right there and find their own trouble.
+
+Approved by the owner:
+
+- **Nothing is staged.** Free roam, the player's own controls and camera, and the city's normal traffic. No scripted encounter, camera trick or forced intro. The intro stays optional.
+- **The picture.** Wet blue hour, warm shop signs and neon, a street that runs downhill to the skyline, people and cars on it, and more than one way to go. It is our own voxel San Francisco. The same street should be fun by day.
+- **The feel.** The car is easy to drive fast. Café tables, planters and boxes fly when it goes through them. After a glancing hit the player still sees the road, still steers and keeps most of their speed. A head-on crash still has weight.
+- **Returning players keep their place and car.**
+- **Proof before it becomes the default:** a full minute played with normal controls, traffic, collisions and sound, frames next to the two private references, and live frame times at 1080p on the development desktop with 60 fps as the target.
+
+Proposed, for the owner to judge by playing (`?start=clay`):
+
+- Start on Clay St just below Powell. The street drops about 33 m in the 290 m to Grant, the Pyramid stands 5 to 9 degrees off its line the whole way, and Powell runs downhill to the north as another way out. Columbus Ave, today's first place, is flat.
+- A red Toro Furia at the kerb a few steps ahead, 6:24 in the evening, steady rain.
+- Whether this replaces North Beach for first visits, and whether the clock then moves on from blue hour, is still open.
+
 ### North Beach in free roam (#1455, December 12)
 
 Give someone fifteen minutes in North Beach and a reason to try the hill again. Make the pizza run available from free roam. Keep the trip independent of Act 0 and the later garage story.
@@ -349,6 +367,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-23 (Owner, #2504 — The first 30 seconds):** Free roam itself has to win a new player over in 30 seconds: a wet blue-hour street running downhill to the skyline, a car within reach, normal traffic, things that fly when hit and a car that drives on after a glancing blow. Nothing scripted, and the intro stays optional. The street, car, hour and rain in `?start=clay` are a proposal. North Beach stays the first place until the whole is proven.
 - **2026-12-23 (Owner, #712 — Intro off):** The opening chase no longer starts by itself. A new player arrives straight in the city. The intro stays playable from the settings ("Play the intro"), and `OPENING_ON_FIRST_VISIT` in `places/sf/intro/opening.ts` turns it back on.
 - **2026-12-23 (Owner, #2447, #2473 — The city mends itself):** The mending timer is on in every shared city for now. A smarter way to choose what is mended, with repair crews, is to replace it (#2473).
 - **2026-12-23 (Owner, #2447 — Playing together):** Players can hurt each other everywhere, always, except someone in passive mode, which also covers the car they are in. No server switch for it. Cops and robbers is agreed as the first thing to play together (#2463), but not to be built yet. Undecided: a relay for players who can't connect directly (the game makes no money, and people can host their own servers).
