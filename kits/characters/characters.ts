@@ -59,6 +59,8 @@ export const PHONE_MAX_CHAR_MODELS = 8
 const IDLE_EVICT_FRAMES = 60
 /** Frames an evicted resident skin waits before reloading, avoiding boundary reload/evict thrash (#544). */
 const EVICT_COOLDOWN_FRAMES = 300
+/** Frames a body someone at a page chose (`Person.avatar`) is kept after they were last in sight (~20 s): looking back at a friend finds them in it (#2447). */
+const CHOSEN_KEPT_FRAMES = 1200
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 96
@@ -997,6 +999,8 @@ export function createCharacterRenderer(
   const npcClips = new Map<number, CharacterClipOverride>()
   const failedResidentLoads = new Set<string>()
   const evictedUntil = new Map<string, number>()
+  /** The bodies people at other pages wear (`Person.avatar`), and the last frame someone in one was in sight. */
+  const chosen = new Map<string, number>()
   let residentRoster: readonly string[] = []
   let specialistRoster = new Set<SfSpecialistSkin>()
   const maxModelsCap = () => rendererOpts?.maxModels ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_MODELS : Infinity)
@@ -1475,7 +1479,7 @@ export function createCharacterRenderer(
     if (id === protectId || id === playerAvatarId || id === npcDefaultId) return true
     if (donorSlugs().includes(id)) return true
     for (const assigned of npcMap.values()) if (assigned === id) return true
-    return false
+    return frameNo - (chosen.get(id) ?? -Infinity) < CHOSEN_KEPT_FRAMES
   }
 
   /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` (phones, #544). */
@@ -1949,10 +1953,20 @@ export function createCharacterRenderer(
     return (evictedUntil.get(slug) ?? 0) <= frameNo
   }
 
+  /** Whether the city's people are here with the player's default body among them (it lends them clips, so it is never let go). */
+  const defaultBody = (): boolean => residentRoster.length > 0 && models.has(SF_PLAYER_SKIN)
+
   function skinFor(p: Person): string | undefined {
-    if (p.avatar && usable(p.avatar)) return p.avatar
+    // The body they chose, or the player's default while it is not to be had: never someone else's.
+    if (p.avatar) {
+      if (models.has(p.avatar) || !failedResidentLoads.has(p.avatar)) return p.avatar
+      if (defaultBody()) return SF_PLAYER_SKIN
+    }
     const own = sfAvatar(p)
-    if (own && usable(own)) return own
+    // (Where models are few, a street whose people would load one more than there is room for beside the bodies people
+    // chose goes in those that are here.)
+    const full = chosen.size > 0 && models.size >= maxModelsCap()
+    if (own && usable(own) && (models.has(own) || !full)) return own
     if (!own && !p.avatar) return undefined
     // A roster skin already loaded first, so they are drawn now; else the first that may still load.
     for (const slug of residentRoster) if (models.has(slug)) return slug
@@ -1968,7 +1982,9 @@ export function createCharacterRenderer(
       if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
     }
     const skin = skinFor(p)
-    return skin && models.has(skin) ? skin : null
+    if (skin && models.has(skin)) return skin
+    // Their own body's file is on its way: they are seen in the default one until then, not left out.
+    return p.avatar && defaultBody() ? SF_PLAYER_SKIN : null
   }
 
   return {
@@ -2031,6 +2047,7 @@ export function createCharacterRenderer(
       drawRadius = stepCrowdDrawRadius(drawRadius, wanted, wantedCount, tanHalf, dt)
       wantedCount = 0
       frameNo++
+      for (const [slug, seen] of chosen) if (frameNo - seen >= CHOSEN_KEPT_FRAMES) chosen.delete(slug)
       evictIdleModels()
       stepBorrow()
       frameSeconds = seconds
@@ -2067,13 +2084,16 @@ export function createCharacterRenderer(
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
         return decline('slots')
       }
+      if (p.avatar && !p.own) chosen.set(p.avatar, frameNo)
       const id = avatarFor(p)
+      // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
+      const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
+      if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
+        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.)
+        const theirs = want === p.avatar
+        void load(want).catch(() => { failedResidentLoads.add(want); if (theirs) setTimeout(() => failedResidentLoads.delete(want), 30_000) })
+      }
       if (!id) {
-        // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
-        const want = p.own ? undefined : skinFor(p)
-        if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
-          void load(want).catch(() => { failedResidentLoads.add(want) })
-        }
         return decline('loading')
       }
       if (!gpu) return decline('loading')

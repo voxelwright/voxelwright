@@ -893,6 +893,8 @@ const doing = (p, now) => {
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
 }
+/** The body someone at a page wears, said once a second and when it changes, not with every place they are at. */
+const wears = (p, now) => { if (!p.skin || now - (p.skinAt ?? 0) < 1000) return {}; p.skinAt = now; return { skin: p.skin } }
 /** Monotonic simulation clock in ms driven by the physics loop's capped `bodies_last_dt` (`world.clock`), paused during core hot-swap. */
 let worldClockMs = 0
 function simNow() {
@@ -931,7 +933,7 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
@@ -2151,7 +2153,7 @@ function handle(said) {
   // A world started again: each thing that lived gets up where it last slept.
   if (revive) return live(revive.id, revive.controls, revive.rows, false, text(revive.name ?? '', 40))
   // Someone has joined: where everything is is said once more, for what sleeps says nothing by itself.
-  if (nudge) { nudged = true; for (const p of folk.values()) if (p.rule) { if (p.move) p.move.told = -1; tell(p) } return }
+  if (nudge) { nudged = true; for (const p of folk.values()) if (p.skin) p.skinAt = 0; else if (p.rule) { if (p.move) p.move.told = -1; tell(p) } return }
   if (asks) return parentPort.postMessage({ id, ...seat(asks) })
   // A page's own body: its eyes are where its view is.
   if (here) {
@@ -2173,6 +2175,8 @@ function handle(said) {
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
+    // The body they wear, kept until they say another: a page does not say it with every telling.
+    if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
     // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
     const e = numbered ? here.emote : undefined

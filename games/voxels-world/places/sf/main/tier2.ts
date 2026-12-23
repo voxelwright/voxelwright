@@ -6,6 +6,7 @@ import type { EngineContext } from '../../../../../engine/runtime/create-engine.
 import { behind, STALL_MS } from './behind-loader.ts'
 import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
+import { mySkin } from '../../../../../engine/page/player-look.ts'
 import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
 import { ON as BAY_ON, WORLD } from '../../../../../engine/page/bay.ts'
@@ -1011,7 +1012,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
-    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? (!far && LOCAL.playerAvatar && save.get('driver')?.avatar) || LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar && mySkin() : WORLD?.release ? SF_PLAYER_SKIN : undefined,
     getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
