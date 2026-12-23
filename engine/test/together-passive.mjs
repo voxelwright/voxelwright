@@ -23,9 +23,9 @@ const OUT = process.argv.includes('--out') ? process.argv[process.argv.indexOf('
 const chest = async () => { const o = await sees(ada, 'Bram'); return [o.at[0], o.at[1] + 9, o.at[2]] }
 const isDown = () => bram.eval((e) => !!e.me.isDown)
 const reads = (p, like) => p.page.evaluate((like) => new RegExp(like, 'i').test(document.body.innerText), like)
-/** People no page plays, told to the world past the door, ten times a second: `stands` puts one's feet at a place (cells). */
+/** People no page plays, told to the world past the door, ten times a second: `stands` puts one's feet at a place (cells). Numbered as a page's tellings are: from any other the server takes no word of what they do. */
 const extras = new Map()
-setInterval(() => { for (const e of extras.values()) void t.world('here', e).catch(() => {}) }, 100).unref()
+setInterval(() => { for (const e of extras.values()) void t.world('here', { ...e, seq: Date.now() }).catch(() => {}) }, 100).unref()
 const stands = (by, [x, y, z], yaw = 0, skin = 'resident-03-marina-runner', aloft = false) => extras.set(by, { by, name: by, at: [x, y + 16.5, z], yaw, skin, ...(aloft && { act: { f: 2 } }) })
 const goes = (by, on) => t.world('passive', { by, on })
 const floor = (x, z) => ada.eval((e, x, z) => e.ground(x / 10, z / 10) * 10, x, z)
