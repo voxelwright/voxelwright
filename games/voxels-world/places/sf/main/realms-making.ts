@@ -45,6 +45,7 @@ import type { Things } from '../../../../../engine/page/things.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import type { Wheel } from '../../../../../engine/page/wheel.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
+import { sharedHour } from '../../../../../engine/page/weather.ts'
 import { World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
 
@@ -203,7 +204,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   let seatedOn: string | null = null
   if (query.get('walk') === '1') me.walk(true)
   if (far) getActiveSimClock().setShared(true, far.clock)
-  if (far) setWorldHour(() => far.realm.look?.hour ?? 11)
+  if (far) setWorldHour(() => sharedHour(march) ?? far.realm.look?.hour ?? 11)
   /** How this page has a thing made (ask.ts): the ask bar, the wand and the checks all ask through this. */
   /** Where this page's eye is and looks, in whole cells: what an ask is asked from. */
   const gaze: GazeFn = () => { const v = view(), f = me.on ? me.feet : null; return { eye: [Math.round(v.eye[0]), Math.round(v.eye[1]), Math.round(v.eye[2])], toward: [v.forward[0], v.forward[1], v.forward[2]], ...(f ? { feet: [Math.round(f.at[0]), Math.round(f.at[1]), Math.round(f.at[2])] as [number, number, number] } : {}) } }
@@ -299,7 +300,8 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
     place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
     arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
-    look: (l) => { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain; realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
+    // (A world with a sky of its own has the hour and the rain from that, shared-sky.ts.)
+    look: (l) => { if (l?.sky === undefined) { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain } realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
   }) : null
   if (far) far.onecho = (echo, live) => {

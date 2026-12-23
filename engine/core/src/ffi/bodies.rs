@@ -582,6 +582,23 @@ fn resolve_rubble_unedited(c: RubbleCol, from_y: i32, depth: i32, up: i32) -> f3
 /// Fills an `n x n` grid of surface heights (cells, `f32`) for GPU rubble at `(x0 + i * step, z0 + j * step)` (#332).
 /// Looks down `depth` cells from `from_y`, and if already solid at `from_y` looks up `up` cells (returning
 /// `from_y + 1000` when still solid, so tall walls deflect rubble horizontally while low roofs/uphill slopes return
+/// Computes the unedited analytical 64×64 rubble floor heights (`step = 4, depth = 96, up = 64`) for the paged
+/// floor cache so repeated turns do not re-evaluate 4,096 Bay columns (#2443).
+pub(crate) fn rubble_tile_base(x0: i32, z0: i32, from_y: i32, cols: &mut Vec<RubbleCol>, out: &mut [f32; 4096]) {
+    let empty_col = RubbleCol { ground_top: 0, ground_kind: 0, build_lo: 0, build_hi: 0, build_kind: 0, deck_lo: 0, deck_hi: 0 };
+    cols.resize(4096, empty_col);
+    if podium::on() {
+        podium::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    } else if bay::on() {
+        bay::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    } else {
+        city::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    }
+    for s in 0..4096 {
+        out[s] = resolve_rubble_unedited(cols[s], from_y, 96, 64);
+    }
+}
+
 /// their true top). Evaluates terrain, buildings and edits, including confirmed paged cells, per column without
 /// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory, or null while another
 /// call has the instance.

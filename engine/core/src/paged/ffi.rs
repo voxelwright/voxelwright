@@ -29,6 +29,7 @@ pub extern "C" fn paged_open(words: usize) -> u32 {
     if !(super::surface::PALETTE_WORDS..=1 << 28).contains(&words) {
         return 0;
     }
+    super::pristine::open(words);
     PAGES.set(Some(Box::new(Store::new(words))));
     1
 }
@@ -291,17 +292,7 @@ pub extern "C" fn paged_solid_box(ox: i32, oy: i32, oz: i32, step: i32, side: u3
     }
     access(std::ptr::null(), |s| {
         instance(std::ptr::null(), |i| {
-            let n = side as usize;
-            i.solid_box.resize(n * n * n, 0);
-            let at = |o: i32, t: usize| o.wrapping_add(step.wrapping_mul(t as i32));
-            for z in 0..n {
-                for x in 0..n {
-                    for y in 0..n {
-                        let k = s.kind(at(ox, x), at(oy, y), at(oz, z));
-                        i.solid_box[x + n * (z + n * y)] = u8::from(k != 0);
-                    }
-                }
-            }
+            s.fill_solid_box(ox, oy, oz, step, side as usize, &mut i.solid_box);
             i.solid_box.as_ptr()
         })
     })
@@ -365,6 +356,18 @@ pub extern "C" fn paged_stat(i: u32) -> usize {
 pub extern "C" fn paged_rubble_tile(x: i32, z: i32, from: i32) -> *const f32 {
     if [x, z, from].iter().any(|v| v.unsigned_abs() > i32::MAX as u32 - 1024) {
         return std::ptr::null();
+    }
+    let has_body_edits = instance(true, |i| {
+        i.bodies.as_ref().is_some_and(|b| !b.ground.edits.is_empty() || !b.ground.confirmed.is_empty())
+    });
+    if !has_body_edits {
+        return access(std::ptr::null(), |s| {
+            instance(std::ptr::null(), |i| {
+                i.rubble_heights.resize(64 * 64, 0.0);
+                s.rubble_floor_cached(x, z, from, &mut i.rubble_cols, &mut i.rubble_heights);
+                i.rubble_heights.as_ptr()
+            })
+        });
     }
     let ptr = crate::rubble_tile(x, z, 4, 64, from, 96, 64);
     if ptr.is_null() {

@@ -23,6 +23,7 @@ pub use self::ai::*;
 #[cfg(feature = "offline-tools")]
 pub use self::bake::*;
 pub use self::bodies::*;
+pub(crate) use self::bodies::rubble_tile_base;
 pub use self::fine::*;
 pub use self::living::*;
 pub use self::nav::*;

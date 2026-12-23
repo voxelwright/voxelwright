@@ -38,6 +38,7 @@
 // Other racers, a landing craft, a getaway car are a rule driving living things: nothing here knows those words.
 
 import { KEPT } from './kept.mjs'
+import { canBoard, seatOf as seatNamed, SEATS, seatsOf } from './car-seats.mjs'
 
 /** How many living things a rule may have brought into the world at once. */
 const MADE_MOST = 16
@@ -118,7 +119,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
   const seats = new Map()
   const idOf = (p, rule) => (p.rule === rule ? p.short : p.by)
   /** Someone is on a thing, or off it: rules hear, and one who gets off is set down beside it. */
-  const ride = (by, thing, rule, now) => {
+  const ride = (by, thing, rule, now, as) => {
     const p = folk.get(by), was = seats.get(by)
     if (was && (!thing || was.thing !== thing)) {
       seats.delete(by)
@@ -132,24 +133,34 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       happen('ride', { by, name: p?.name ?? was.name ?? by, thing: was.thing, on: false })
     }
     if (thing && p && alive.has(thing) && seats.get(by)?.thing !== thing) {
-      seats.set(by, { thing, rule, n: free(thing), name: p.name })
+      seats.set(by, { thing, rule, name: p.name, ...sit(thing, as) })
       p.riding = thing
       p.follow = undefined; p.goal = null; p.path = undefined
       happen('ride', { by: p.by, name: p.name, thing, on: true })
     }
   }
+  /** Which place someone takes, and what it is called: the one asked for (`as`), else the first that is free. */
+  const sit = (thing, as) => {
+    const c = alive.get(thing).controls, first = free(thing), named = as && seatNamed(c, as)
+    // (Whoever has the wheel is the driver wherever a rule's own people left them a place.)
+    const n = named && !taken(thing, named.n) ? named.n : first
+    return { n, as: as ?? seatsOf(c).find((s) => s.n === n)?.seat }
+  }
+  const taken = (thing, n, by) => [...seats].some(([who, s]) => who !== by && s.thing === thing && s.n === n)
   /** The first seat of a thing that nobody is in, and whether there is one. */
-  const free = (thing) => { const taken = new Set([...seats.values()].filter((s) => s.thing === thing).map((s) => s.n)); let n = 0; while (taken.has(n)) n++; return n }
+  const free = (thing) => { let n = 0; while (taken(thing, n)) n++; return n }
   const room = (thing) => free(thing) < (alive.get(thing)?.controls.seats?.length ?? 1)
-  /** Whether another non-rule person (a page or agent seat) is already driving `thing`: pages have no passenger seat. */
+  /** Whether another non-rule person (a page or agent seat) is already driving `thing`: one in a passenger seat (#2447) is not. */
   const drivenByOther = (thing, by) => {
     for (const [who, s] of seats) {
-      if (who === by || s.thing !== thing) continue
+      if (who === by || s.thing !== thing || (!s.rule && s.as !== 'driver')) continue
       const p = folk.get(who)
       if (p && !p.rule) return true
     }
     return false
   }
+  /** Someone who sits in a thing takes another of its seats. Whoever is told of them hears the new place at once. */
+  const move = (by, as) => { const s = seats.get(by), p = folk.get(by); s.n = -1; s.radio = undefined; Object.assign(s, sit(s.thing, as)); if (p) { p.carried = true; tell(p) } }
   /** Who is on a thing, as a rule is told them. */
   const riders = (thing, rule) => [...seats].filter(([, s]) => s.thing === thing).map(([by]) => folk.get(by)).filter(Boolean).map((p) => idOf(p, rule))
   /** By thing: the rule that drives it and what it asked. */
@@ -421,16 +432,42 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       ride(by, thing, rule, now)
       return true
     },
-    /** A page says it has got on a thing, or off. Returns why not, or ''. */
-    rides(by, thing, on, now) {
+    /**
+     * A page says it has got on a thing, or off. Returns why not, or ''. `as` is the seat it asks for (car-seats.mjs); without
+     * one it is the driver's. A passenger's seat (#2447) is had by whoever asks first and is near enough to a car that is
+     * slow enough; someone who sits in the car already may move over at any speed, as when its driver has gone.
+     */
+    rides(by, thing, on, now, as) {
       if (!on) { if (seats.get(by)?.thing === thing) { ride(by, null, undefined, now); changed() } return '' }
       if (!alive.has(thing)) return 'no living thing of that id is in the world'
-      if (seats.get(by)?.thing !== thing && (!room(thing) || drivenByOther(thing, by))) return 'there is no seat left on that'
-      ride(by, thing, undefined, now)
+      if (as !== undefined && !SEATS.includes(as)) return 'there is no seat of that name'
+      const has = seats.get(by), aboard = has?.thing === thing
+      if (as === undefined || as === 'driver') {
+        // (Someone a rule sat here says so with the page's own word, and keeps the place the rule gave.)
+        if ((!aboard && !room(thing)) || ((!aboard || has.as !== 'driver') && !has?.rule && drivenByOther(thing, by))) return 'there is no seat left on that'
+        if (!aboard) ride(by, thing, undefined, now, 'driver')
+        else if (!has.rule && has.as !== 'driver') move(by, 'driver')
+        return ''
+      }
+      const a = alive.get(thing), p = folk.get(by), seat = seatNamed(a.controls, as)
+      if (!p) return 'nobody of that name is in the world, to take a seat'
+      if (!seat) return 'there is no seat of that name on that'
+      if (taken(thing, seat.n, by)) return 'someone has that seat'
+      if (aboard) { if (!has.rule && has.as !== as) move(by, as); return '' }
+      const why = a.pose ? canBoard(a.controls, a.pose, a.speed ?? 0, p.at) : 'there is no seat to take there yet'
+      if (why) return why
+      ride(by, thing, undefined, now, as)
       return ''
     },
     /** What someone rides, if they ride. */
     seatOf: (by) => seats.get(by)?.thing ?? null,
+    /** The name of the seat they are in, if it is not the driver's: told with where they are. */
+    passenger: (by) => { const as = seats.get(by)?.as; return as === 'driver' ? undefined : as },
+    /** What the radio of the car someone drives plays (car-seats.mjs `radioOf`): the driver's page says it, and it goes with where they are. */
+    radio: (by) => seats.get(by)?.radio,
+    tunes(by, thing, radio) { const s = seats.get(by), p = folk.get(by); if (!p || s?.thing !== thing || s.as !== 'driver') return; s.radio = radio; tell(p) },
+    /** Whether someone's word on what a thing does is to be taken: only a passenger's is not. Nobody named: the door has asked already. */
+    steers: (by, thing) => { const s = by === undefined ? undefined : seats.get(by); return s?.thing !== thing || s.as === 'driver' || !!s.rule },
     /** Who a rule has seated on what, by person: for the pages of those at a page, which get them on. */
     seated: () => Object.fromEntries([...seats].filter(([by, s]) => s.rule && folk.get(by) && !folk.get(by).rule).map(([by, s]) => [by, s.thing])),
     /** Ten times a second: whoever rides is where their thing is, sitting, facing as it faces. */
@@ -447,7 +484,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         if (!a.pose) continue
         const f = turned(a.pose.rot, FRONTS[a.controls.motor.front] ?? FRONTS[0])
         // Their own seat, if the thing says where its seats are (from its low corner, in its own cells: its middle is taken for where its weight is); else its middle.
-        const c = a.controls, seat = c.seats?.[s.n], off = seat && c.size ? turned(a.pose.rot, [seat[0] - c.size[0] / 2, seat[1] - c.size[1] / 2, seat[2] - c.size[2] / 2]) : [0, -3, 0]
+        const c = a.controls, seat = c.seats?.[s.n] ?? (s.as && s.as !== 'driver' ? seatNamed(c, s.as)?.at : undefined), off = seat && c.size ? turned(a.pose.rot, [seat[0] - c.size[0] / 2, seat[1] - c.size[1] / 2, seat[2] - c.size[2] / 2]) : [0, -3, 0]
         const at = [a.pose.at[0] + off[0], a.pose.at[1] + off[1], a.pose.at[2] + off[2]], yaw = Math.atan2(f[0], -f[2])
         const moved = Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2]) > 0.05 || Math.abs(yaw - p.yaw) > 0.01
         const enclosedCar = c.scheme === 'drive' && (c.size?.[1] ?? 0) >= 11

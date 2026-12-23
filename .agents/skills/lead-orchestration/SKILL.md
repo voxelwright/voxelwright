@@ -167,8 +167,7 @@ and when to break them, is in `agentic-development`.
   rather than retrying forever.
 - Heavy jobs share one queue per machine (`engine/heavy.mjs`, #584): a lane
   runs `node engine/heavy.mjs submit bake|capture|fair|split|cpu|gpu|ml ...`
-  (with optional `--vram <mb>`, `--exclusive` to keep other jobs of its class
-  out, or `--alone` to keep every job out of a timed run), which prints a job id at once,
+  (with optional `--ram <mb>` and `--vram <mb>`), which prints a job id at once,
   then `node engine/heavy.mjs wait <id> --max 540` (exit 124 means still going:
   call it again). By default on `knz-omarchy` (RTX 4090 24 GB) it overlaps up to
   3 GPU + 2 CPU jobs with live VRAM headroom gating (2048 MB floor, leaving 1 of
@@ -176,6 +175,12 @@ and when to break them, is in `agentic-development`.
   exclusively for timing gates), ordered by priority then arrival, each in a
   fresh process with the submitting worktree's own code; a capture gets a GPU
   turn before its daemon starts and the daemon is stopped when the capture ends.
+  Main memory is what runs out first on this 32 GB machine, so a job starts beside
+  others only with room for what it needs (#2456): `--ram`, else what its label
+  took before, so keep one label per kind of run. Give a run with several pages
+  about 5 GB for the first and 3 GB for each more. `--exclusive` (no other job of
+  its class) and `--alone` (no other job) are for timed runs, or one shown to
+  break beside another with memory to spare. They leave the card idle otherwise.
   `node engine/heavy.mjs status` shows what runs, what waits, live VRAM, lanes
   still on `flock ~/.village/heavy.lock` (the queue holds that lock too, so they
   still exclude each other) and who holds the GPU turns. Each job's record names

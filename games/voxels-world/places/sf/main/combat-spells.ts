@@ -48,6 +48,7 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
+import { CHEST, type Arms } from '../../../../../engine/page/figure-told.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask, Combat } from '../../../../../engine/page/mover.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
@@ -298,6 +299,10 @@ export interface CombatSpellsController {
   cleft(cut: CleaveCut): void
   cut(at?: readonly number[], radius?: number): Promise<{ at: V3; [key: string]: unknown } | null>
   groundSample(x: number, z: number, out?: { y: number; kind: number }): { y: number; kind: number }
+  /** What the weapon in the player's hand is doing, for everyone else in a shared world; null for none. */
+  arms(): Arms | null
+  /** What a ray meets, the figure of that seed left out. */
+  traceFrom(from: [number, number, number], way: [number, number, number], reach: number, seed: number): RayHit | null
   syncWeapon(dt: number, v: View, rate: number): void
   stepShooter(dt: number): void
   stepSpells(dt: number): void
@@ -910,6 +915,28 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const weaponAnimTracker = createWeaponAnimTracker()
   const drawViewWeapon = () => me.on && me.view === 'head' && !(me.back > 0) && !me.carEntryPose && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
 
+  /** What the view is on, from someone whose feet are at `feet`: what it meets past them (`sought`), else a way off. */
+  const aimedAt = (v: View, feet: readonly number[], sought: boolean, reach = 240): V3 => {
+    const d = v.forward
+    if (sought) {
+      const minAhead = Math.max(0, (feet[0] - v.eye[0]) * d[0] + (feet[1] + 13 - v.eye[1]) * d[1] + (feet[2] - v.eye[2]) * d[2] + 8)
+      let hit = rayHit(v.eye, d, reach)
+      if (hit && hit.dist < minAhead && minAhead < reach) {
+        hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, reach - minAhead)
+      }
+      if (hit) return [hit.pos[0], hit.pos[1], hit.pos[2]]
+    }
+    return [v.eye[0] + d[0] * reach, v.eye[1] + d[1] * reach, v.eye[2] + d[2] * reach]
+  }
+  /** What everyone else in a shared world is told of the weapon in hand (figure-told.ts), or null for none. */
+  const arms = (): Arms | null => {
+    const act = combat?.action(), f = me.feet
+    if (!act?.tool || !f || !me.on || alive.riding || me.carEntryPose || me.tumble) return null
+    const raised = lastShooterTelemetry.active && Boolean(combat?.raised) && !me.isDown, to = raised ? aimedAt(view(), f.at, true, 3000) : null
+    const x = to ? to[0] - f.at[0] : 0, y = to ? to[1] - f.at[1] - CHEST : 0, z = to ? to[2] - f.at[2] : -1
+    return { tool: act.tool, raised, lit: act.saberIgnited && act.tool === 'saber', aim: [Math.atan2(y, Math.hypot(x, z)), Math.atan2(x, -z)], shots: act.shots ?? 0, swings: act.swings ?? 0, reloads: act.reloads ?? 0 }
+  }
+
   /** Keeps the third-person character's carried weapon model, upper-body aim/swing/recoil pose, and skinned weapon transitions in sync with `combat`. */
   const syncWeapon = (dt: number, v: View, rate: number) => {
     firstPersonWeapon = null
@@ -965,16 +992,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       weaponHeldFor = 0
     }
     weaponHeldFor += dt
-    const d = v.forward
-    let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
-    if (readyAim || curTool === 'grapple') {
-      const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
-      let hit = rayHit(v.eye, d, 240)
-      if (hit && hit.dist < minAhead && minAhead < 240) {
-        hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 240 - minAhead)
-      }
-      if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
-    }
+    const d = v.forward, aimTarget = aimedAt(v, f.at, readyAim || curTool === 'grapple')
     const poseOut = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor, readyAim)
     if (!poseOut) {
       me.weapon = null
@@ -1523,6 +1541,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     cleft,
     cut,
     groundSample,
+    arms,
+    /** What a ray meets, someone's own figure (`seed`) left out: a friend's shot starts at their own hand. */
+    traceFrom: (from: V3, way: V3, reach: number, seed: number): RayHit | null => traceWorldRay(from, way, reach, { ...rayInput(), people: [...folkSeen.values()].filter((p) => p.seed !== seed) }),
     syncWeapon,
     stepShooter,
     stepSpells,

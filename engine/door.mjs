@@ -33,6 +33,7 @@ import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
+import { SEATS } from './rules/car-seats.mjs'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -217,8 +218,16 @@ export function onlyAddresses(sdp, addresses) {
 }
 /** The addresses an SDP's candidates name (to refuse a banned one before any channel opens). */
 const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ/g)].map((m) => m[1]).filter((a) => !a.endsWith('.local'))
-export function seatConflict(c, { id, on }, peers) {
-  if (c.boarding || peers.some(w => w !== c && [w.riding, w.boarding, w.seat].includes(id))) return 'that seat is claimed'
+/**
+ * Why a page may not get on, off or steer what it asks, or null. A connection keeps what it rides (`riding`) and in which
+ * seat (`sits`: the driver's unless it says another, #2447), what it is asking for (`boarding`, `boards`), and what a rule
+ * has put it on (`seat`). A seat is one connection's; only the one at the wheel says what the thing does.
+ */
+export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
+  const claims = (w) => (w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
+  if (c.boarding) return 'that seat is claimed'
+  if (on === undefined && c.riding === id && (c.sits ?? 'driver') !== 'driver') return 'you are not at the wheel of that: a passenger does not steer'
+  if (on !== false && peers.some((w) => w !== c && claims(w))) return 'that seat is claimed'
   if (on === true) return [c.riding, c.seat].some(current => current && current !== id) ? 'leave your seat first' : null
   return c.riding === id || c.seat === id ? null : 'you are not on that'
 }
@@ -735,7 +744,16 @@ export function door(o) {
       case 'build': { if (!['everyone', 'admins'].includes(l.who)) return { why: 'who may build is "everyone" or "admins"' }; kept.build = l.who; save(); return { ok: true, build: kept.build } }
       case 'say': { const words = text(l.text, 200); if (!words) return { why: 'say something' }; for (const w of welcomed()) tell(w, { told: { text: words } }); return { ok: true } }
       case 'rename': { const name = text(l.name, 48); if (!name) return { why: 'a server has a name' }; kept.name = name; if (l.about !== undefined) kept.about = text(l.about, 200); save(); now({ name, about: kept.about }); return { ok: true, name } }
-      default: return { why: 'an op is who, kick, ban, unban, bans, password, most, build, say or rename' }
+      // The sky everyone here is under (serve/sky.mjs), as it is now; with an hour, a day's minutes or a weather, changed first.
+      case 'sky': {
+        const { hour, day, weather } = l, asks = hour !== undefined || day !== undefined || weather !== undefined
+        try {
+          const r = await fetch(`${o.world}/world/sky`, { ...(asks ? { method: 'POST', body: JSON.stringify({ hour, day, weather }) } : {}), signal: AbortSignal.timeout(3000) })
+          if (!r.ok) return { why: text(await r.text(), 160) || 'the sky did not change' }
+          return { ok: true, sky: await r.json() }
+        } catch { return { why: 'the world did not answer' } }
+      }
+      default: return { why: 'an op is who, kick, ban, unban, bans, password, most, build, say, rename or sky' }
     }
   }
 
@@ -814,9 +832,10 @@ export function door(o) {
       if (route.by === 'here') json.name = c.name
       if (route.by === 'drive') {
         if (typeof json.id !== 'string' || !ID.test(json.id)) return reply(c, h.n, 400, 'what a thing is told is {id, go, turn, rise}')
-        const why = seatConflict(c, json, welcomed())
+        if (json.seat !== undefined && !SEATS.includes(json.seat)) return reply(c, h.n, 400, `a seat is one of ${SEATS.join(', ')}`)
+        const why = seatConflict(c, { id: json.id, on: json.on, ...(json.on === true && json.seat ? { seat: json.seat } : {}) }, welcomed())
         if (why) return reply(c, h.n, 409, why)
-        if (typeof json.on === 'boolean') c.boarding = json.id
+        if (typeof json.on === 'boolean') { c.boarding = json.id; c.boards = json.on ? json.seat ?? 'driver' : undefined }
       }
       // Where this page's person is, as it last said: a thing it makes is made near there (serve.mjs `stranger`).
       if (route.by === 'here' && Array.isArray(json.at) && json.at.length === 3 && json.at.every(Number.isFinite)) c.at = json.at.slice()
@@ -842,15 +861,15 @@ export function door(o) {
     c.aborts.add(abort)
     try {
       const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
+      const bytes = Buffer.from(await r.arrayBuffer())
       if (route.by === 'drive') {
-        if (r.ok && json.on === true) c.riding = json.id
-        // A dismantled vehicle no longer has a seat to leave.
-        if ((r.ok && json.on === false) || r.status === 409) {
+        if (r.ok && json.on === true) { c.riding = json.id; c.sits = json.seat ?? 'driver' }
+        // A dismantled vehicle no longer has a seat to leave. (One who sits in it and was refused another of its seats keeps their own.)
+        if ((r.ok && json.on === false) || (r.status === 409 && !(json.on === true && /seat/.test(bytes.toString('utf8'))))) {
           if (c.riding === json.id) c.riding = null
           if (c.seat === json.id) c.seat = null
         }
       }
-      const bytes = Buffer.from(await r.arrayBuffer())
       if (r.status !== 202) untaken?.()
       reply(c, h.n, r.status, bytes, r.headers.get('content-type') ?? 'application/octet-stream')
     } catch { reply(c, h.n, 502, 'the world did not answer') }

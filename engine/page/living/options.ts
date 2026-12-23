@@ -3,7 +3,7 @@ import type { Hud } from "../hud.ts"
 import type { Input } from "../input.ts"
 import type { Ask } from "../mover.ts"
 import type { Piece } from "../pieces.ts"
-import type { Link } from "../link.ts"
+import type { Aboard, Link, Seat } from "../link.ts"
 import type { Things } from "../things.ts"
 import type { Powertrain, Thing } from "./types.ts"
 
@@ -34,6 +34,13 @@ export interface LivingOptions {
   person?: (id: number) => boolean
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   onEnter?: (thing: Thing) => boolean
+  /**
+   * The same for a passenger's seat (#2447), once the world has given it: `seat` of `thing`, got into from its `side` (-1 left,
+   * 1 right). True when a sequence owns the way in and ends in `mount(thing, { seat, granted: true })`. And out of one: true
+   * when a sequence owns the way out and ends in `mount(null)`.
+   */
+  onEnterSeat?: (thing: Thing, seat: Seat, side: -1 | 1) => boolean
+  onLeaveSeat?: (thing: Thing, seat: Seat) => boolean
   /** A voluntary exit only. Wrecks and scripted dismounts must still release immediately. */
   onExit?: (thing: Thing) => boolean
   /**
@@ -99,6 +106,8 @@ export interface LivingOptions {
     horn(on: boolean, powertrain?: Powertrain): void
     siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
+    /** Each frame in a shared car: the one radio everyone in it hears (sound/car-radio.ts). Null: out of it. */
+    sharedRadio?(car: { id: string; driving: boolean; others: () => readonly Aboard[] } | null, dt: number): void
     radioKey?(code: string, e?: KeyboardEvent): boolean
     bindRadioButton?(el: HTMLElement): () => void
   }

@@ -43,14 +43,14 @@ mod repair;
 mod state;
 
 // Public & crate-internal API re-exports (preserving existing `crate::bay::*` surface)
-pub(crate) use boundary::make_clipped;
+pub(crate) use boundary::{configure_partial_cols, make_clipped, make_columns};
 pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
 pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, tunnel_y,
 };
-pub(crate) use query::{extract_nav_spans, is_uniform_earth_sector, nav_barrier_column, rubble_tile_cols};
+pub(crate) use query::{ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
     solid_single, span, street_probe,

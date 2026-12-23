@@ -39,6 +39,7 @@ flowchart LR
 | [engine/page/join-link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/join-link.ts) | Reads a phrase, a link or a code, and keeps what a join needs over a page load. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
 | [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
+| [engine/page/world-sky.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/world-sky.ts), [engine/serve/sky.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/sky.mjs) | The one sky of a server: what the hour and the weather are at a time, and the record the server keeps. `shared-sky.ts` puts it on a page. |
 | [engine/page/person-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/person-track.ts) | Draws everyone else a little in the past, between the places the server told. |
 | [engine/page/body-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/body-track.ts) | Draws cars and other loose bodies between the places the server told, and the car you drive on from its last. |
 | [engine/page/lateness.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lateness.ts) | How late the line is, for both. |
@@ -130,7 +131,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride, from the driver's seat (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -230,6 +231,31 @@ A server from before `t` and `n` is still understood: each place then counts fro
 
 `engine/test/timed-people.mjs` plays a walk, a run, a stop and a corner over seeded lines with delay, jitter and loss, beside the old rule, and holds the pace, the delay and the aim.
 
+### The body someone wears
+
+Everyone is seen in the body they chose ([player-look.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/player-look.ts)). A page says it in `here` as `skin`, the name of the body's file, when it changes and once a second. The server takes only a short lower-case name ([rules/figure.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/figure.mjs)), keeps it, and tells everyone the same way: a telling without `skin` is no word of it, and whoever joins later hears it within a second.
+
+A page draws only a body it has in its own list (`isSkin`), and loads nothing by a name it does not know. Until the body's file has come, and where a page or server from before this says none, the person is in the default body. Bodies are the ones the city's people wear, so each is loaded once however many wear it. On a phone, which keeps eight, the bodies of players near by are kept, and the people of the street go in those already loaded.
+
+### What someone is doing
+
+A page tells what its player's figure does in the same `here`, ten times a second, as `act`. Standing or walking with empty hands is no `act` at all, and a weapon carried and not yet fired is only its name (about 20 bytes more). In a fight a telling grows by up to about 65 bytes. The server checks each part ([rules/figure.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/figure.mjs)), leaves out what is not in order and passes the rest on. It judges nothing by it. Each page makes the same check of what it is told ([act.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/act.ts)).
+
+| Part | What it is |
+| --- | --- |
+| `w` | The weapon in the hand, by its name in `weapon-mesh.ts`. A page draws none it does not know. |
+| `a` | While it is raised: how far up it points, and which way round from north, in radians, from the chest to what is aimed at. |
+| `n` | Shots, swings and reloads so far. They only go up, so a lost telling loses none, and one heard twice plays none twice. Left out while all are 0. |
+| `f` | Flags added together: 1 crouched, 2 in the air, 4 falling, 8 under a canopy, 16 lying down, 32 getting up, 64 vaulting, 128 looking at the phone, 256 the blade is lit. |
+
+`f` bit 16 is what the player's own page says. `down` beside it is the world's own word. A figure lies down for either.
+
+[figure-told.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/figure-told.ts) writes `act` and plays it back. The figure is drawn 150 to 300 ms in the past, and what it does is played at that same moment. Shots between two tellings are spread over the time between them, so a rifle at ten a second looks and sounds like ten a second. The aim goes from one telling to the next as the feet do. The clips are the ones the player's own figure plays. The first counts heard of someone are only where counting starts, so nobody who joins hears old shots.
+
+`presence.ts` calls `ondeed` for each shot, swing and reload as it is drawn. In San Francisco `friends-fire.ts` turns a shot into a flash at the barrel, a round along the aim, sparks where it lands, and its sound from there. It breaks nothing and hurts nobody. `engine.folkHere()` lists what is drawn of each person: what they hold, whether it is raised, its pitch, what has been played and the state of the body. `node engine/test/figure.mjs` runs bursts of 10 and 15 shots a second over even and uneven lines, and `node engine/test/together-figures.mjs` does it with two pages.
+
+Not told yet: the laser's beam and the glow of a lit blade.
+
 ### Where cars are drawn
 
 Cars and every other loose body come about 30 times a second, all in the same frames, so how late the line is, is found once for all of them.
@@ -244,6 +270,50 @@ Cars and every other loose body come about 30 times a second, all in the same fr
 | A clock was set | Told by a frame 100 ms sooner than the quickest, or by every frame for half a second being over 400 ms later. The places kept are dropped and the delays found anew at once. One packet held up says nothing of a clock. |
 
 A server that sends no time is drawn as it comes, and so is everything with `?ahead=0`. A world of the page's own has none of this. Sounds and sparks of a hit are not held back, so they come a little before another's car is seen to hit. `engine/test/timed-cars.mjs` drives a straight, a hard turn, a wall and a stop over seeded lines, beside the old rule.
+
+### One sky for everyone
+
+Everyone in a server's city has the same hour, sun, moon, clouds, fog and rain at the same moment. Nothing of it is streamed. The server keeps one small record, `look.sky` of the realm, and says it to whoever joins and again when it changes. Each page, and the world's own process for grip and residents, works the sky out from that record and the server's clock (`skyAt` in [engine/page/world-sky.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/world-sky.ts)). A page that joins late, drops out or was in a background tab is right on its next frame.
+
+| | |
+| --- | --- |
+| The day | 48 minutes, of which the night is a third. A new world starts at 8 in the morning. |
+| The weather | Six minutes of one kind after another, picked by a seed: clear about two times in three, else overcast, fog or rain, and never rain twice in a row. Each comes over 100 s. |
+| A change by the server's keeper or an admin | The sky comes round to it in 10 s, from what was showing. |
+| A restart | The day goes on from the hour it had. `<world>.sky.json` is written every 15 s with the record and the time, and the time away does not count. |
+| Clouds, rain, fog, wind and water | Drawn at the server's time, so they are in the same place for everyone. |
+
+A visitor's own time and weather (Settings, the quick menu, `?hour=`, a race's look) do nothing there, and the controls say that the server decides. Their choice is kept for when they play alone, where nothing has changed. What a server says is checked by `readSky`. A record out of bounds is no sky, and neither is one from an older server: the page then keeps its own.
+
+The sun moves all the time, so its shadows can't be drawn anew at each step: that takes seconds, with none meanwhile. `SunMaps.follow` ([engine/page/sun.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sun.ts)) draws a second set for where the sun is now, a few tiles a frame, and changes them over once it is whole, about every 13 s.
+
+`engine/test/world-sky.mjs` holds the numbers, a restart and records from a hostile server. `engine/test/together-sky.mjs` holds three real players to one sky and takes the pictures. With `--cost` it measures what the moving sun costs a frame.
+
+### Riding together
+
+Anyone may sit in the passenger seat of a car that someone else drives (#2447). The seats have four names: `driver`, `front` (beside the driver), `rearLeft` and `rearRight`. `engine/rules/car-seats.mjs` says which of them a car has and where, from the seats in its own record or, without any, from its size. A sports car has two. A saloon has four when its model has rear doors.
+
+| Key | What it does |
+| --- | --- |
+| Enter (`F`), at a car with a driver | Takes the free seat of the nearest door. The prompt says whose car it is: "Get in beside Ada". |
+| Enter, at an empty car | A tap takes the wheel. Held for 0.3 s, it takes the seat of the nearest door. |
+| Enter, in a passenger seat | Gets out on that side. Above 3 m/s it asks once more first. |
+| Action (`R`), in a passenger seat | Takes the wheel, if it is free. |
+| Camera and look | As for the driver, for this player alone |
+
+The world decides, not the page. `POST /world/drive` with `{id, on: true, seat}` asks for a seat, and its answer names the seat (`{"seat": "front"}`). A server from before this answers without it, and the page gets off again. The rules are in `engine/rules/things.mjs` (`rides`):
+
+- A seat is one person's: the first to ask. Without a `seat` it is the driver's, under the rules it always had.
+- A passenger seat is taken from within 4.5 m of the car's body, while the car goes slower than 3 m/s.
+- Someone already in the car may move to another free seat at any speed, so a passenger can take the wheel when the driver is gone.
+- What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.mjs`).
+- Getting out, leaving the server, and the end of the car each free the seat.
+
+Where someone is (`here`) carries `sits`, the name of the seat, for a passenger. It is absent for a driver. On a page, `engine.alive.seat` is the player's own seat, `alive.driving` whether they have the wheel, `alive.seats(thing)` the seats a car has, `alive.company(thing)` who else is in it, and `alive.board(thing, seat)` asks for one.
+
+Everyone in the car hears one radio (`engine/page/sound/car-radio.ts`). While someone rides along, the driver's page tells the station, the track and when that track began on the server's clock, each time one of them changes. Passengers' pages play it from there, and go back to their own choice outside the car. A streaming account that someone linked is not shared.
+
+`node engine/test/car-seats.mjs` checks the rules, and `node engine/test/together-seats.mjs` a ride of two (`--three` adds one who looks on).
 
 ### Pages and servers of different builds
 
@@ -266,6 +336,8 @@ The id and the code are Crockford base32 from the operating system's randomness,
 A visitor finds servers in the realm's settings under **Servers…** (in **Audio & Sys**), where the realm's rule allows lobbies and once **Experimental settings** is on (Settings → **Controls** → **Experimental**; off by default, #2436). A friend's link and, on a server, **Invite friends…** work without it. `lobbies` in a realm's rules ([engine/page/local.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/local.ts)) is off, `"preview"` (only with `?lobbies=1&master=<address>`), or `{master}` (that master and no other). San Francisco's is `"preview"` ([engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json)). The public site writes its own over it as it is assembled: `{master}` with the address in `WORLD_MASTER` ([services/deploy/public-routes.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/public-routes.mjs)), or no servers while that is null. Nothing in a link can name another master there.
 
 A server's phrase is also a link: `https://voxels.world/foggy-pelican-trolley` is the game itself at that address, and the page reads the three words from it (`JOIN` in `local.ts`). A page served somewhere else takes them as `?join=<phrase>`. Opening one joins at once. A card asks for a name the first time, and for the password if the server has one. The built page loads the card before the game ([join.ts](https://github.com/voxelwright/voxelwright/blob/main/games/voxels-world/places/sf/join.ts)), so it is up while the city still loads. A server that is full, updating or not found is tried again every few seconds for a few minutes.
+
+Beside the name the card has the player's character: a portrait and two keys that step through the 16 bodies of the game, the one last worn already picked. The arrows step it too once the portrait has the focus. The same chooser is in **Settings → Comfort**, alone or in a shared city, and a change there is on at once, with no reload ([face-chooser.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/face-chooser.ts)). Somebody whose name is known goes straight into a server with no password, and changes it in Settings. There is one answer in the browser (`player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`): the last body picked, whether on the card, in Settings or by printing an ID at Mack's. The portraits are pictures of the game's own characters: `node kits/characters/face-portraits.mjs` draws them on a GPU into `engine/page/faces`, and `node engine/test/face-chooser.mjs` fails while a body has none.
 
 The list shows every server the master lists, with its password, how many are in it and its round trip. Those one can join come first, then the fullest, then the nearest. A server on another release says `Updating` and can't be picked. The list is refreshed by hand and every 30 s while it is open. **Enter a phrase or link** takes a phrase, a link to this site, or a private server's code.
 
@@ -296,6 +368,7 @@ Where a visitor stands on arrival is dealt by `spot`, the lowest number nobody h
 | `build` | Sets who may build: `everyone` or `admins` |
 | `say` | Sends text to everyone, as the server |
 | `rename` | Sets the name and about |
+| `sky` | Sets the hour (`hour`, 0 to 24), the minutes a day takes (`day`, 0 to stand still, else 5 or more) and the weather (`weather`: `auto`, `clear`, `overcast`, `fog`, `rain`) for everyone, any of them. Answers with the sky as it is. |
 
 Anyone let in may ask who is here (`{n, people: true}`): names only, no ids. What an admin changes is kept in `<world>.door.json` (mode 600) with the bans and the HMAC secret. A flag given at start wins over what is kept. A file that is there but can't be read stops the server, so its bans are never written over.
 
@@ -334,4 +407,6 @@ t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
 await t.done()
 ```
 
-`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.
+The rig's sky stands still and clear at two in the afternoon, so pictures can be compared. `query: '&hour=21'` or `'&rain=1'` sets it, and any of `--hour`, `--day-minutes` and `--weather` in `server` gives the sky back to the server.
+
+`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. `engine.fleetCar(id)` gives the record of a car of the fleet, for `engine.alive.spawn({...record, low})`. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn.

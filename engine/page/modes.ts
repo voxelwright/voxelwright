@@ -141,7 +141,8 @@ export function modes(page: ModesPage) {
     wrote = null
     away = false
     pending = null
-    if (!mode) return void (held = false)
+    // (A shared world has its own sky: the choice is kept for when this visitor is alone.)
+    if (!mode || page.sky.shared) return void (held = false)
     page.claim?.()
     if (mode === 'sf') { settled = false; if (now() - askedAt > weatherEverySec * 1000) askWeather(); return }
     page.sky.set('clear')

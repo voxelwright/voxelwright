@@ -91,6 +91,11 @@ export class MarchState {
   maps!: boolean
   /** The sun follows the real sky, and empties the sun maps every minute. */
   liveSun = false
+  /** Whether the light goes on by itself (a shared city's day): the sun's maps follow it, a new set drawn beside the old. */
+  sunFollows = false
+  /** Where the light of the maps in use and of those being drawn is told, to be put in `globals` for the one and back for the other. */
+  sunSwap: GPUBuffer | null = null
+  sunBeat = 0
   globals!: GPUBuffer
   looks!: GPUBuffer
   F!: number

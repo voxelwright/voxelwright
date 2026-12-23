@@ -7,7 +7,7 @@ import { here } from './kit.mjs'
 
 const kept = new Map()
 globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, String(v)), removeItem: (k) => void kept.delete(k) }
-const { SKINS, isSkin, mySkin, onSkin, setSkin, skinOf } = await import('../page/player-look.ts')
+const { SKINS, chosenSkin, isSkin, mySkin, onSkin, setSkin, skinOf } = await import('../page/player-look.ts')
 
 assert.equal(new Set(SKINS.map((s) => s.name)).size, SKINS.length, 'every body has a name of its own')
 for (const s of SKINS) assert.ok(existsSync(join(here, '..', 'engine/sf/characters', `${s.slug}.chr`)), `${s.slug} is a file of the realm`)
@@ -21,7 +21,11 @@ assert.equal(skinOf(store(third, second)), third, 'a choice made since')
 assert.equal(skinOf(store('gone-since', second)), second, 'a body that is no longer in the game')
 assert.equal(skinOf({ prefs: { getItem() { throw new Error('blocked') } }, get: () => null }), first, 'a browser that keeps nothing')
 
+assert.equal(chosenSkin(store(null, second)), null, 'the face on the ID is not one they chose')
+assert.equal(chosenSkin(store('gone-since', second)), null)
+
 const told = [], stop = onSkin((s) => told.push(s))
+setSkin(first); assert.equal(chosenSkin(), first, 'the one worn already, picked, is kept as a choice')
 setSkin(second); setSkin(second); assert.equal(mySkin(), second)
 assert.throws(() => setSkin('nobody'), /not a body/)
 stop(); setSkin(third)

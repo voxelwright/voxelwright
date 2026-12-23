@@ -1990,9 +1990,6 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
                 What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
                 What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
             };
-            // On elevated bridge columns, keep `ceil = i32::MIN` so queries below the deck never bypass
-            // bridge/pier checks, while still caching `air_above` so rays marching in open air over
-            // the Bay Bridge and viaducts resolve in O(1) without rebuilding the column (#1595).
             let (ceil, air_above) = if c.bridges.is_empty() {
                 (base_ceil, col_top.max(max_fix))
             } else {
@@ -2003,6 +2000,70 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
             }));
         }
         kind_at(&c, x, y, z, 1)
+    }))
+}
+
+/// Paged-worker single-cell kind query backed by `PARTIAL_COLS` so vertical sweeps (`onBeforeBlast`, `canopyHits`)
+/// evaluate each column once across Y planes and seed `make_columns` without disturbing mover column stats (#2443).
+pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
+    let [px, py, pz] = crate::world_source::origin().local_to_pack(x, y, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(px, pz));
+    if in_tunnel {
+        let g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, px, pz, 1).map(|p| p.ground_height(px, pz))));
+        if let Some(tk) = STATE.with(|st| st.tunnels.borrow().kind_at(px, py, pz, 1, g)) {
+            return tk;
+        }
+    }
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    let idx = ((px.wrapping_mul(73856093) ^ pz.wrapping_mul(19349663)) as usize) & 2047;
+    if !in_tunnel {
+        let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
+            let e = cache[idx];
+            (e.epoch == epoch && e.x == px && e.z == pz).then_some(e)
+        }));
+        if let Some(e) = cached {
+            if py > e.air_above {
+                return 0;
+            }
+            if py < e.ceil {
+                return if py <= e.g {
+                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                } else if py <= e.top {
+                    e.ground
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    if !in_tunnel && let Ok(y16) = i16::try_from(py) {
+        let mut h = px.wrapping_mul(73856093) ^ py.wrapping_mul(19349663) ^ pz.wrapping_mul(83492791);
+        h ^= h >> 15;
+        let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+        let kept = STATE.with(|st| state_with_ref(&st.cell_cache, |cache| {
+            cache[set..set + CELL_WAYS].iter().find(|e| e.epoch == epoch && e.x == px && e.z == pz && e.y == y16).map(|e| e.kind)
+        }));
+        if let Some(kind) = kept {
+            return kind;
+        }
+        let kind = STATE.with(|st| state_with_ref(&st.packs, |packs| {
+            let (k, solid) = super::boundary::cached_l0_column_kind(packs, px, py, pz, epoch);
+            if let Some(entry) = solid {
+                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                    cache[idx] = entry;
+                }));
+            }
+            k
+        }));
+        STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
+            let ways = &mut cache[set..set + CELL_WAYS];
+            ways.copy_within(0..CELL_WAYS - 1, 1);
+            ways[0] = CellEntry { x: px, z: pz, epoch, y: y16, kind };
+        }));
+        return kind;
+    }
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        super::boundary::cached_l0_column_kind(packs, px, py, pz, epoch).0
     }))
 }
 
@@ -2072,6 +2133,230 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
         return 0;
     }
     kind_single_kept(x, y, z, in_tunnel, epoch, idx)
+}
+
+/// Column-batched Bay cell sampler built once per `(x, z)` so vertical sweeps (`paged_solid_box`, `patch_floor`)
+/// avoid repeating `column_for_min_y` and batch landmark (`LND1`) evaluations in 64-cell vertical slabs (#2443).
+pub(crate) struct ColumnQuery<'a, 'b> {
+    px: i32,
+    pz: i32,
+    oy: i32,
+    in_tunnel: bool,
+    tunnel_g: Option<f32>,
+    inner: ColumnQueryInner<'a>,
+    hero_layers: &'b mut Vec<(u32, [landmarks::Layers; 2])>,
+    hero_slab_y0: i32,
+    hero_made: [Kind; 64],
+    hero_air: u64,
+}
+
+enum ColumnQueryInner<'a> {
+    Open(SolidEntry),
+    Full(&'a Column<'a>),
+}
+
+impl ColumnQuery<'_, '_> {
+    #[inline]
+    pub(crate) fn kind(&mut self, y: i32) -> Kind {
+        let py = y.saturating_add(self.oy);
+        if self.in_tunnel
+            && let Some(tk) = STATE.with(|st| st.tunnels.borrow().kind_at(self.px, py, self.pz, 1, self.tunnel_g))
+        {
+            return tk;
+        }
+        match &self.inner {
+            ColumnQueryInner::Open(e) => {
+                if py > e.air_above {
+                    0
+                } else if py <= e.g {
+                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                } else if py <= e.top {
+                    e.ground
+                } else {
+                    0
+                }
+            }
+            ColumnQueryInner::Full(c) => {
+                if c.hero_n == 0 {
+                    return kind_outside_tunnels(c, self.px, py, self.pz, 1);
+                }
+                if let Some(ground) = ground_kind(c, py, 1) {
+                    return ground;
+                }
+                let slab = py & !63;
+                if slab != self.hero_slab_y0 {
+                    self.hero_slab_y0 = slab;
+                    self.hero_made.fill(0);
+                    self.hero_air = heroes_column(c, slab, 0, 0..64, self.hero_layers, &mut self.hero_made);
+                }
+                let cy = (py - slab) as usize;
+                let made = self.hero_made[cy];
+                if made != 0 || (self.hero_air >> cy) & 1 != 0 {
+                    made
+                } else {
+                    kind_past_heroes(c, self.px, py, self.pz, 1)
+                }
+            }
+        }
+    }
+    /// Evaluates `kind(y) != 0` and, whenever a 64-cell slab is already available in O(1) (open column or
+    /// freshly computed `heroes_column` slab), returns `Some((slab_y0, known_mask, solid_mask))` for free
+    /// caching in `SurveyCols` with zero extra per-height work (#2443).
+    #[inline]
+    pub(crate) fn solid_with_slab(&mut self, y: i32) -> (bool, Option<(i32, u64, u64)>) {
+        if !self.in_tunnel {
+            match &self.inner {
+                ColumnQueryInner::Open(e) => {
+                    let slab_y0 = y & !63;
+                    let py0 = slab_y0.saturating_add(self.oy);
+                    let top = e.top.min(e.air_above);
+                    let solid_mask = if py0 > top {
+                        0
+                    } else {
+                        let count = (top - py0 + 1).clamp(0, 64) as u32;
+                        if count >= 64 { u64::MAX } else { (1u64 << count) - 1 }
+                    };
+                    let bit = 1u64 << ((y as u32) & 63);
+                    return (solid_mask & bit != 0, Some((slab_y0, u64::MAX, solid_mask)));
+                }
+                ColumnQueryInner::Full(c) if c.hero_n != 0 && self.oy == 0 => {
+                    let py = y;
+                    if let Some(ground) = ground_kind(c, py, 1) {
+                        return (ground != 0, None);
+                    }
+                    let slab = py & !63;
+                    let freshly_built = slab != self.hero_slab_y0;
+                    if freshly_built {
+                        self.hero_slab_y0 = slab;
+                        self.hero_made.fill(0);
+                        self.hero_air = heroes_column(c, slab, 0, 0..64, self.hero_layers, &mut self.hero_made);
+                    }
+                    let cy = (py - slab) as usize;
+                    let made = self.hero_made[cy];
+                    let solid = if made != 0 || (self.hero_air >> cy) & 1 != 0 {
+                        made != 0
+                    } else {
+                        kind_past_heroes(c, self.px, py, self.pz, 1) != 0
+                    };
+                    let hint = if freshly_built {
+                        let mut known = 0u64;
+                        let mut bits = 0u64;
+                        let first_above = (c.g + 1 - slab).clamp(0, 64) as usize;
+                        for i in first_above..64 {
+                            let m = self.hero_made[i];
+                            if m != 0 {
+                                known |= 1u64 << i;
+                                bits |= 1u64 << i;
+                            } else if (self.hero_air >> i) & 1 != 0 {
+                                known |= 1u64 << i;
+                            }
+                        }
+                        (known != 0).then_some((slab, known, bits))
+                    } else {
+                        None
+                    };
+                    return (solid, hint);
+                }
+                _ => {}
+            }
+        }
+        (self.kind(y) != 0, None)
+    }
+}
+/// Lightweight Bay query context over a local `(x0..=x1, z0..=z1)` footprint, reusing `PARTIAL_COLS`
+/// and hoisting tunnel/pack/landmark-layer setup out of per-column vertical sweeps (`patch_floor`, `fill_solid_box`, #2443).
+pub(crate) struct BayRegion<'a> {
+    packs: &'a [Pack],
+    pack_indices: Vec<usize>,
+    region_tunnel: bool,
+    epoch: u32,
+    least: i32,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    hero_layers: Vec<(u32, [landmarks::Layers; 2])>,
+}
+
+impl BayRegion<'_> {
+    pub(crate) fn eval_column<R>(&mut self, x: i32, z: i32, mut f: impl FnMut(&mut ColumnQuery<'_, '_>) -> R) -> R {
+        let px = x.saturating_add(self.ox);
+        let pz = z.saturating_add(self.oz);
+        let in_tunnel = self.region_tunnel && STATE.with(|st| st.tunnels.borrow().near(px, pz));
+        let idx = ((px.wrapping_mul(73856093) ^ pz.wrapping_mul(19349663)) as usize) & 2047;
+        if !in_tunnel {
+            let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
+                let e = cache[idx];
+                (e.epoch == self.epoch && e.x == px && e.z == pz && e.ceil == i32::MAX).then_some(e)
+            }));
+            if let Some(e) = cached {
+                let mut q = ColumnQuery {
+                    px, pz, oy: self.oy, in_tunnel: false, tunnel_g: None,
+                    inner: ColumnQueryInner::Open(e), hero_layers: &mut self.hero_layers,
+                    hero_slab_y0: i32::MIN, hero_made: [0; 64], hero_air: 0,
+                };
+                return f(&mut q);
+            }
+        }
+        let tunnel_g = if in_tunnel {
+            self.pack_indices.iter().copied()
+                .find(|&pi| self.packs[pi].gstep >= self.least && self.packs[pi].holds(px, pz))
+                .or_else(|| self.pack_indices.iter().copied().find(|&pi| self.packs[pi].holds(px, pz)))
+                .map(|pi| self.packs[pi].ground_height(px, pz))
+        } else {
+            None
+        };
+        super::boundary::with_cached_l0_column(self.packs, px, pz, self.epoch, |c| {
+            if !in_tunnel && c.hero_n == 0 {
+                let max_fix = c.fixtures.iter().map(|fx| fx.high).max().unwrap_or(i32::MIN);
+                let (base_ceil, col_top) = match c.what {
+                    What::Open => (c.fixtures.iter().map(|fx| fx.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+                };
+                let (ceil, air_above) = if c.bridges.is_empty() {
+                    (base_ceil, col_top.max(max_fix))
+                } else {
+                    (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+                };
+                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                    cache[idx] = SolidEntry { x: px, z: pz, epoch: self.epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
+                }));
+            }
+            let mut q = ColumnQuery {
+                px, pz, oy: self.oy, in_tunnel, tunnel_g,
+                inner: ColumnQueryInner::Full(&c), hero_layers: &mut self.hero_layers,
+                hero_slab_y0: i32::MIN, hero_made: [0; 64], hero_air: 0,
+            };
+            f(&mut q)
+        })
+    }
+}
+
+/// Builds a pre-filtered [`BayRegion`] once for local bounds `[x0..=x1, z0..=z1]` and runs `f`.
+pub(crate) fn with_region<R>(x0: i32, z0: i32, x1: i32, z1: i32, f: impl FnOnce(&mut BayRegion<'_>) -> R) -> R {
+    let [ox, oy, oz] = crate::world_source::origin().origin_cells;
+    let (px0, px1) = (x0.min(x1).saturating_add(ox), x0.max(x1).saturating_add(ox));
+    let (pz0, pz1) = (z0.min(z1).saturating_add(oz), z0.max(z1).saturating_add(oz));
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    let least = least_step(1);
+    let region_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(px0, pz0, px1, pz1));
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let pack_indices: Vec<usize> = if region_tunnel {
+            packs.iter().enumerate().filter_map(|(i, p)| {
+                let wide = (p.gw - 1) * p.gstep;
+                (px1 >= p.gx0 && pz1 >= p.gz0 && px0 < p.gx0 + wide && pz0 < p.gz0 + wide).then_some(i)
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let mut region = BayRegion {
+            packs, pack_indices, region_tunnel, epoch, least, ox, oy, oz,
+            hero_layers: Vec::new(),
+        };
+        f(&mut region)
+    }))
 }
 
 /// Fast single-column intermediate barrier classifier for `nav::heightfield::classify_transition`.
@@ -3458,13 +3743,22 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
     let [x0, _, z0] = origin.local_to_pack(x0, 0, z0);
     let x1 = x0 + (n.saturating_sub(1) as i32) * step;
     let z1 = z0 + (n.saturating_sub(1) as i32) * step;
-    let has_bridges = STATE.with(|st| state_with_ref(&st.bridges, |br| {
-        let (segs, piers) = br.for_box(x0, z0, x1 + 1, z1 + 1);
-        !segs.is_empty() || !piers.is_empty()
-    }));
-    let has_heroes = STATE.with(|st| st.landmarks.get())
-        && STATE.with(|st| state_with_ref(&st.heroes, |all| all.iter().any(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1)));
+    let (bridge_segs, bridge_piers) = STATE.with(|st| state_with_ref(&st.bridges, |br| br.for_box(x0, z0, x1 + 1, z1 + 1)));
+    let has_bridges = !bridge_segs.is_empty() || !bridge_piers.is_empty();
+    let tile_heroes: Vec<Hero> = if STATE.with(|st| st.landmarks.get()) {
+        STATE.with(|st| state_with_ref(&st.heroes, |all| {
+            all.iter().copied().filter(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1).collect()
+        }))
+    } else {
+        Vec::new()
+    };
+    let hero_reaches: Vec<(u32, Option<[f32; 6]>)> = tile_heroes.iter().map(|h| (h.sort, landmarks::reach(h.sort))).collect();
+    let least = least_step(1);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let tile_packs: Vec<usize> = packs.iter().enumerate().filter_map(|(i, p)| {
+            let wide = (p.gw - 1) * p.gstep;
+            (x1 >= p.gx0 && z1 >= p.gz0 && x0 < p.gx0 + wide && z0 < p.gz0 + wide).then_some(i)
+        }).collect();
         for j in 0..n {
             let z = z0 + (j as i32) * step;
             let row = j * n;
@@ -3479,7 +3773,11 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                     deck_lo: 0,
                     deck_hi: 0,
                 };
-                if let Some(p) = pick(packs, x, z, 1) {
+                let picked = tile_packs.iter().copied()
+                    .find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
+                    .or_else(|| tile_packs.iter().copied().find(|&pi| packs[pi].holds(x, z)))
+                    .map(|pi| &packs[pi]);
+                if let Some(p) = picked {
                     let g = p.ground(x, z);
                     let (mut kerb, mut gk) = (0i32, kind(ASPHALT, OWN));
                     if let Some(here) = p.cell(x, z) {
@@ -3532,7 +3830,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         }
                     }
                     if has_bridges {
-                        let cb = STATE.with(|st| state_with_ref(&st.bridges, |b| b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1)));
+                        let cb = bridges::eval_slice(&bridge_segs, &bridge_piers, x as f32 + 0.5, z as f32 + 0.5, 1);
                         for di in 0..cb.deck_n as usize {
                             if let Some(d) = cb.decks[di] {
                                 let hi = d.top_solid(g) + 1;
@@ -3552,14 +3850,14 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                             }
                         }
                     }
-                    if has_heroes {
-                        let (heroes, hero_n) = heroes_at(x, z, 1);
+                    if !tile_heroes.is_empty() {
+                        let (heroes, hero_n) = heroes_from_slice(&tile_heroes, x, z, 1);
                         if hero_n > 0 {
                             if let Some(tg) = tread_ground(&heroes[..hero_n as usize]) {
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
                             }
                             for (h, _, _) in heroes.iter().take(hero_n as usize).flatten() {
-                                if let Some(r) = landmarks::reach(h.sort) {
+                                if let Some(Some(r)) = hero_reaches.iter().find(|(s, _)| *s == h.sort).map(|(_, r)| r) {
                                     let hi = h.at[1] + (r[4] * 10.0) as i32 + 1;
                                     let lo = h.at[1] + (r[1] * 10.0) as i32;
                                     if hi > col.build_hi {

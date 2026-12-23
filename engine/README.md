@@ -56,6 +56,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--release-cache` | `~/.village/engine/world/releases` | Where a fetched release is kept |
 | `--arrive` | the realm's | Where people arrive: `x,y,z,yaw` |
 | `--most`, `--tiles-most`, `--ground-wait` | 8, 16, 3000 | How many people and spare tiles a released world holds, and how long a change waits for ground (ms) |
+| `--sky` | none | JSON: give the world one hour and weather for everyone (`true`, or any of `hour`, `day`, `weather` to start it at). `server.mjs` always does ([one sky](../guide/multiplayer.md#one-sky-for-everyone)). |
 | `--plugins` | `plugins/` | The engine plugins folder |
 | `--anchor-regen-ttl` | none: nothing heals | Turn on [anchor zones](../guide/engine.md#anchor-zones): seconds a change outside every zone is left alone before it is healed. Not with `--release`. |
 | `--anchor-regen-cells` | 256 | The most cells one healing step, once a second, puts back in a world |
@@ -125,10 +126,10 @@ npm --prefix .. run check -- --profile=car    # a named slice of these checks (c
 node ../scripts/worktree-link.mjs    # share the main SF build and link read-only packages by lockfile hash
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
 # Heavy jobs, one machine-wide VRAM-aware queue (#584): up to 3 GPU + 2 CPU jobs by default (RTX 4090), each in a fresh process of this worktree
-node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--vram <mb>, --exclusive: no other job of its class, --alone: no other job at all, for what is timed)
+node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--ram <mb>, --vram <mb>: what it needs; for what is timed, --exclusive: no other job of its class, --alone: no other job at all)
 node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
-node heavy.mjs status                           # running, waiting, live VRAM, lanes still on flock, GPU turn holders (4 turns default), last jobs
-node heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
+node heavy.mjs status                           # running, waiting, free VRAM and main memory, lanes still on flock, GPU turn holders (4 turns default), last jobs
+node heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 node test/core-time.mjs --paged    # release Wasm on a resident SF tile, separating generation, packet encoding and copies
 node test/core-time.mjs --paged --wasm /path/to/previous.wasm  # alternate builds and require identical sector sizes and output bytes
 node test/bench.mjs               # how fast the march is against test/baseline.json

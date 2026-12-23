@@ -474,10 +474,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       // stop inside the first cells they meet and nothing throws a shadow. So the light is kept 0.006 degrees off it.
       const away = 1e-4 * Math.hypot(light[0], light[1], light[2])
       const sun = light.map((c) => Math.abs(c) < away ? (c < 0 ? -away : away) : c) as [number, number, number]
-      if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > 0.05) {
+      if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > (st.sunFollows ? 0.16 : 0.05)) {
         st.reflNeedsReset = true
       }
-      st.sunMaps.turn(sun); st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
+      if (st.sunFollows) st.sunMaps.follow(sun, st.device); else st.sunMaps.turn(sun)
+      st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
       if ((isDay < 0.35 || lightsNow(st) > 0) && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflNightPipelines(st)
       if (lightsNow(st) > 0 && st.secondaryWarmStarted) {
         const wantMirrors = st.warmMirrors
@@ -1036,6 +1037,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set maps(v: boolean) { st.maps = v },
     get liveSun() { return st.liveSun },
     set liveSun(v: boolean) { st.liveSun = v },
+    get sunFollows() { return st.sunFollows },
+    set sunFollows(v: boolean) { st.sunFollows = v },
     setExternalPasses(ext) { return setExternalPasses(st, ext) },
     notifyWorldEdit(box) {
       const cx = (box[0] + box[3]) * 0.5

@@ -39,7 +39,13 @@ export function enterRank(from: readonly number[], lookX: number, lookZ: number,
 }
 
 /** What may be got into now: the word for it (`drive`, `fly`, `ride`), its name, and what getting in does. */
-export interface EnterOffer { verb: string; name: string; enter(): void }
+export interface EnterOffer {
+  verb: string; name: string; enter(): void
+  /** What it says instead of the verb and the name ("Get in beside Ada"): said every time, for it is never the same car twice (#2447). */ words?: string
+  /** What the touch key does when it is held, where that is something else than a tap. */ hold?(): void
+}
+/** How long a thumb holds the key before it is a hold (ms). */
+const HOLD_MS = 320
 
 const KEPT = 'vw.enteredVehicle.v1'
 const offers = new Map<'beside' | 'take', EnterOffer>()
@@ -99,6 +105,14 @@ export function enteredVehicle() {
 
 const current = () => offers.get('beside') ?? offers.get('take') ?? interaction
 
+/** Down on an offer that has a hold: held long enough it is that, let go before it is the tap. */
+function holdKey() {
+  const offer = current()
+  const done = (act?: () => void) => { clearTimeout(timer); removeEventListener('pointerup', up); removeEventListener('pointercancel', stop); if (current() === offer) act?.() }
+  const up = () => done(() => offer?.enter()), stop = () => done(), timer = setTimeout(() => done(() => offer?.hold?.()), HOLD_MS)
+  addEventListener('pointerup', up); addEventListener('pointercancel', stop)
+}
+
 function press() {
   current()?.enter()
 }
@@ -121,7 +135,7 @@ function show() {
   const pad = input === 'pad'
   const verb = offer ? offer.verb[0].toUpperCase() + offer.verb.slice(1) : ''
   const hand = offer === interaction
-  const words = offer && hand ? offer.name : offer ? `${verb} the ${offer.name}` : ''
+  const words = offer && hand ? offer.name : offer ? offer.words ?? `${verb} the ${offer.name}` : ''
   if (offer && touch) {
     if (!key) {
       key = document.createElement('button')
@@ -131,7 +145,7 @@ function show() {
       key.dataset.playKey = ''
       key.innerHTML = `${WHEEL}<span class="hud-lbl"></span>`
       // On the press, not the click: a phone makes no click for a second finger while the first is on the stick.
-      key.addEventListener('pointerdown', (e) => { e.preventDefault(); press() })
+      key.addEventListener('pointerdown', (e) => { e.preventDefault(); if (current()?.hold) holdKey(); else press() })
       key.addEventListener('click', (e) => { if (e.detail === 0) press() })
     }
     const icon = hand ? 'hand' : 'wheel'
@@ -146,7 +160,7 @@ function show() {
     key.setAttribute('aria-label', words)
     key.hidden = false
   } else if (key) key.hidden = true
-  const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && !hasEntered()
+  const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && (!!offer?.words || !hasEntered())
   if (offer && showHint) {
     if (!hint) {
       hint = document.createElement('p')

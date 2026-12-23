@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mayStart } from '../heavy.mjs'
+import { mayStart, treeRamMb } from '../heavy.mjs'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.mjs')
@@ -19,7 +19,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 // Under ~/.cache like the queue's own temp files, never /tmp.
 const ROOT = join(homedir(), '.cache', 'vw-heavy-test')
 mkdirSync(ROOT, { recursive: true })
-const clean = { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000' }
+const clean = { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
 const fresh = () => {
   const home = mkdtempSync(join(ROOT, 'home-'))
   mkdirSync(join(home, '.village'), { recursive: true })
@@ -324,6 +324,53 @@ try {
     check(may() === 'a', `first the job before it alone (${may()})`)
     check(may(true, line.slice(1)) === 'timed', 'then the timed job alone')
     check(may(false, line.slice(1)) === 'b', 'and while no GPU turn is to be had, it holds no CPU job back')
+  }
+
+  // ── Main memory: jobs of both classes share it, so what does not fit waits, whatever the card has free ──
+  {
+    const at = 1_000_000, job = (id, cls, state, ramMb, more) => ({ id, cls, kind: cls, state, ramMb, vramMb: 1536, submitted: at - 1000, ...more })
+    const cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2, ramHeadroomMb: 2000 }
+    const may = (live, freeMb) => live.filter((t) => mayStart(t, live, cfg, true, { freeMb: 20_000 }, at, { freeMb })).map((t) => t.id).join()
+    const rig = job('rig', 'gpu', 'running', 12_000), three = ['a', 'b', 'c'].map((id) => job(id, 'gpu', 'waiting', 5000))
+    check(may(three, 13_000) === 'a,b', `of three pages at once, two start in 13 GB (${may(three, 13_000)})`)
+    check(may(three, 1000) === 'a', 'the first job starts whatever is free, or nothing ever would')
+    check(may([rig, three[0]], 18_000) === '', 'a job that has only begun keeps the memory it is still to take')
+    check(may([rig, three[0]], 19_000) === 'a', 'and another starts beside it where there is room for both')
+    check(may([{ ...rig, started: at - 61_000 }, three[0]], 8000) === 'a', 'one that nobody measures holds no memory back after a minute: it has what it wanted')
+    check(may([rig, job('py', 'cpu', 'waiting', 15_000)], 20_000) === '', 'a CPU job counts against the same memory')
+    const big = (submitted) => [job('one', 'gpu', 'running', 0), job('big', 'cpu', 'waiting', 15_000, { submitted }), job('small', 'gpu', 'waiting', 3000)]
+    check(may(big(at - 1000), 10_000) === 'small', 'a small job goes past one that waits for memory')
+    check(may(big(at - 121_000), 10_000) === '', 'but not for ever: after two minutes memory is left to drain')
+    const full = [...three.map((t) => ({ ...t, state: 'running', ramMb: 0 })), job('d', 'gpu', 'waiting', 9000), job('py', 'cpu', 'waiting', 3000)]
+    check(may(full, 6000) === 'py', 'a job that waits for a slot holds no memory')
+  }
+
+  // ── What a job took is measured with everything under it, whatever group that is in, and is its need the next time ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    // As a browser is started: in a group of its own.
+    const page = `const b=Buffer.alloc(300<<20,1);setTimeout(()=>b.length,5000)`
+    const run = ['cpu', '--label', 'page', '--', process.execPath, '-e', `require('child_process').spawn(process.execPath,['-e',${JSON.stringify(page)}],{detached:true,stdio:'ignore'}).on('exit',()=>process.exit(0))`]
+    submit(env, run)
+    const [e] = await logged(home, 1)
+    check(e?.peakRamMb > 300 && e.peakRssMb < 300, `a child in a group of its own is counted (${e?.peakRamMb} MB, its own group alone ${e?.peakRssMb} MB)`)
+    const again = submit(env, run), need = JSON.parse(readFileSync(join(home, '.village', 'heavy', 'tickets', `${again.id}.json`), 'utf8')).ramMb
+    check(need === e?.peakRamMb, `and the next run of that label asks for it (${need} MB)`)
+    await logged(home, 2)
+    check(treeRamMb([process.pid]) > 10, 'this test counts itself')
+  }
+
+  // ── Two jobs that do not fit together run one after the other, with two slots free ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_RAM_FREE_MB: '14000' }, file = join(home, 'ram.txt')
+    submit(env, ['gpu', '--ram', '9000', '--label', 'rig', ...marker(file, 'rig', 1200)])
+    await begun(file, 'rig')
+    submit(env, ['gpu', '--ram', '9000', '--label', 'rig2', ...marker(file, 'rig2', 200)])
+    submit(env, ['gpu', '--ram', '2000', '--label', 'small', ...marker(file, 'small', 200)])
+    await logged(home, 3)
+    const s = spans(file)
+    check(s.rig2.start >= s.rig.end && s.small.start < s.rig.end, 'the second big job waited for memory and a small one ran beside the first')
   }
 
   // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──

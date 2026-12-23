@@ -27,6 +27,7 @@ import {
   warm,
   water as seaAsked,
   where,
+  WORLD,
 } from '../../../../../engine/page/bay.ts'
 import { DROP_SOUND, homecoming } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
@@ -906,6 +907,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         graphics,
         windowEffect: windowEffectSetting,
         engineSound: engineSoundSetting,
+        // (As main/tier2.ts dresses the player: `?avatar=` names a body for this visit, and there is none to pick then.)
+        character: Boolean((LOCAL ? LOCAL.playerAvatar : WORLD?.release) && !query.get('avatar')),
         audio: deps.audio,
         fov: {
           min: FOV_MIN,
@@ -1274,6 +1277,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
   })
+
+  // A car of the fleet as a maker takes it, for a check or a script: `engine.alive.spawn({ ...await engine.fleetCar('saloon'), low })`.
+  Object.assign(engineObj, { fleetCar: fleetCarLoader(meshFleet, decodeKept) })
 
   const driver = !far && LOCAL ? save.get('driver') : null
   const garageChoice: CarChoice = driver ? starterCar(driver.starter) : { ...defaultCar }

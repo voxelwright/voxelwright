@@ -52,6 +52,7 @@ import { residents, whereabouts } from './page/residents.ts'
 import { PASSING } from './page/told.ts'
 import { createWalkGraph, squareBounds } from './sf-walks.mjs'
 import { lookOf, ownLook } from './page/wear.ts'
+import { skyAt } from './page/world-sky.ts'
 import { plugger } from './plugins.mjs'
 import { blows } from './rules/blows.mjs'
 import { bodies, CAN } from './rules/bodies.mjs'
@@ -893,6 +894,8 @@ const doing = (p, now) => {
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
 }
+/** The body someone at a page wears, said once a second and when it changes, not with every place they are at. */
+const wears = (p, now) => { if (!p.skin || now - (p.skinAt ?? 0) < 1000) return {}; p.skinAt = now; return { skin: p.skin } }
 /** Monotonic simulation clock in ms driven by the physics loop's capped `bodies_last_dt` (`world.clock`), paused during core hot-swap. */
 let worldClockMs = 0
 function simNow() {
@@ -931,7 +934,7 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
@@ -1705,9 +1708,13 @@ const utter = (p, words, now = Date.now()) => { const v = { n: ++spoken, by: p.b
 let realmIs = null
 /** The hour of the day and rain here (#264, #164): the realm's own if set, else 11h and dry. Pages go by the same clock and schedule. */
 const HOUR = 11
-const hourNow = () => (typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
-const rainNow = () => (typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
-const syncEnv = (c = core) => { c.bodies_set_env?.(1, 0, rainNow()) }
+/** The hour and the rain of the sky everyone is under (serve/sky.mjs), where this world has one; else what its record says. */
+const hourNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).hour : typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
+const rainNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).rain : typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
+let rainTold = -1
+const syncEnv = (c = core) => { rainTold = rainNow(); c.bodies_set_env?.(1, 0, rainTold) }
+// A sky's rain comes and goes by itself: the wheels are told as it does.
+setInterval(() => { if (realmIs?.sky && Math.abs(rainNow() - rainTold) > 0.02) syncEnv() }, 1000)
 const minds = thinking({ actor: (rule, id) => { const p = folk.get(`${rule}/${id}`); return p?.rule === rule ? p : undefined }, say: utter, show: (p) => tell(p), hand: (think) => parentPort.postMessage({ think }), happen, spoke, answering: () => during, realm: () => realmIs })
 setInterval(() => minds.tidy(Date.now()), 1000)
 /** Makes an actor of the rule's, or changes one. */
@@ -2141,17 +2148,19 @@ function handle(said) {
   if (area) return parentPort.postMessage({ id, ...tops(area.box, area.from) })
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
   if (drive?.on !== undefined) {
-    const err = driven.rides(drive.by, drive.id, drive.on, Date.now())
+    const err = driven.rides(drive.by, drive.id, drive.on, Date.now(), drive.seat)
     if (!err && drive.on) rode(alive.get(drive.id))
     if (id !== undefined) parentPort.postMessage({ id, error: err })
     return
   }
-  if (drive && driven.held(drive.id)) return
+  if (drive?.radio) return driven.tunes(drive.by, drive.id, drive.radio)
+  // (A passenger does not steer, whatever their page says.)
+  if (drive && (driven.held(drive.id) || !driven.steers(drive.by, drive.id))) return
   if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? NaN, NaN); nudged = true } return }
   // A world started again: each thing that lived gets up where it last slept.
   if (revive) return live(revive.id, revive.controls, revive.rows, false, text(revive.name ?? '', 40))
   // Someone has joined: where everything is is said once more, for what sleeps says nothing by itself.
-  if (nudge) { nudged = true; for (const p of folk.values()) if (p.rule) { if (p.move) p.move.told = -1; tell(p) } return }
+  if (nudge) { nudged = true; for (const p of folk.values()) if (p.skin) p.skinAt = 0; else if (p.rule) { if (p.move) p.move.told = -1; tell(p) } return }
   if (asks) return parentPort.postMessage({ id, ...seat(asks) })
   // A page's own body: its eyes are where its view is.
   if (here) {
@@ -2173,6 +2182,10 @@ function handle(said) {
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
+    // What their figure is doing is said with every telling for as long as it does it: none is nothing.
+    p.act = driven.seatOf(here.by) ? undefined : here.act
+    // The body they wear, kept until they say another: a page does not say it with every telling.
+    if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
     // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
     const e = numbered ? here.emote : undefined

@@ -6,7 +6,7 @@ import type { EngineContext } from '../../../../../engine/runtime/create-engine.
 import { behind, STALL_MS } from './behind-loader.ts'
 import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
-import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
+import { mySkin } from '../../../../../engine/page/player-look.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
 import { ON as BAY_ON, WORLD } from '../../../../../engine/page/bay.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
@@ -22,6 +22,7 @@ import type { BootGateController } from './boot-gate.ts'
 import { goal as homecomingGoal } from '../../../../../engine/page/homecoming.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
+import { friendsFire } from './friends-fire.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
@@ -48,6 +49,7 @@ import { createToolsAndApi } from './tools-api.ts'
 import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
 
 declare global {
 }
@@ -463,6 +465,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     localUi?.remembering.hold('pickup', false)
   })
   const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
+  // A shared city's hour and weather, before anything else of a frame (shared-sky.ts). (Its middle is where people meet, realm.json.)
+  if (far) {
+    const skyStep = sharedSky({ far, march, atmos, middle: 516_150 })
+    skyStep()
+    frameLoop.watchers.add(skyStep)
+  }
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
@@ -512,6 +520,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
+    arms: () => combatSpells?.arms() ?? null,
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
       const [x, y, z] = event.at
@@ -685,6 +694,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
+  if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, debris: () => gpuSvc.pipelines?.debris ?? debris, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
       rewind: { get: () => (active ? combatSpells?.rewind ?? null : null), configurable: true, enumerable: true },
@@ -1011,7 +1021,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
-    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? (!far && LOCAL.playerAvatar && save.get('driver')?.avatar) || LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    defaultPlayerAvatar: stageWorkbench ? undefined : (LOCAL ? LOCAL.playerAvatar : WORLD?.release) ? mySkin() : undefined,
     getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })

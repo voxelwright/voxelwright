@@ -23,6 +23,9 @@
 //   - Escape does not close what stands in place of a dropped line; no text of a server's has a control or a
 //     direction-turning character; a password typed and not sent is gone once the console shuts;
 //   - by touch every key is 44 px, and no field cuts its own words;
+//   - the card has the player's character (#2447): the one last worn, with its portrait, stepped by its keys, the arrows
+//     and a tap; it takes nothing from the name's keys or from Enter, stands on one card with Join on a desk, a phone
+//     and a phone held sideways, whole names and all, and is still while a join is under way;
 //   - the password is in no address, storage, DOM text, console line or request but the hello.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -59,6 +62,7 @@ setTimeout(() => { console.error('  FAIL over 4 minutes'); finish(1) }, 240_000)
 // ── What is typed or pasted ──
 globalThis.location ??= new URL('https://game.example/')
 const { joinOf, awayFrom, linkTo } = await import('../page/join-link.ts')
+const { SKINS } = await import('../page/player-look.ts')
 const SITE = 'https://game.example/', PHRASE = 'foggy-pelican-trolley', CODE = 'a1b2c3d4e5f6g7h8i9j0'
 for (const typed of [PHRASE, ' Foggy Pelican  Trolley ', 'FOGGY-pelican-trolley', 'foggy_pelican.trolley', `game.example/${PHRASE}`, `https://game.example/${PHRASE}/`, `https://www.game.example/Foggy-Pelican-Trolley?x=1#y`, `/${PHRASE}`.replace('/', 'game.example/'), `https://game.example/?join=${PHRASE}`, 'https://game.example/foggy%20pelican%20trolley']) assert.equal(joinOf(typed, SITE), PHRASE, typed)
 for (const typed of ['', 'foggy-pelican', 'foggy-pelican-trolley-car', 'foggy-pel1can-trolley', `https://evil.example/${PHRASE}`, `javascript:${PHRASE}`, '<b>-pelican-trolley', `https://game.example/studio`, `https://game.example.evil.example/${PHRASE}`, 'a'.repeat(400), 'a1b2c3d4e5f6']) assert.equal(joinOf(typed, SITE), null, typed)
@@ -250,6 +254,55 @@ if (!['join', 'game'].includes(only)) {
       check(await p.evaluate(() => [...document.querySelectorAll('#lobbies .vx-craft-key')].filter((k) => k.checkVisibility()).every((k) => k.getBoundingClientRect().height >= 48)), 'every key is 48 px or more')
     }
     await shot(p, `join-${size}`)
+    // Who one is (#2447).
+    const face = { there: () => p.waitForFunction(() => { const i = document.querySelector('#lobbies[open] .face-glass img'); return !!i && !i.hidden && i.complete && i.naturalWidth === 240 }).then(() => true, () => false), says: () => p.locator('#lobbies .face-says b').innerText() }
+    const press = (s) => (size === 'phone' ? p.locator(s).tap() : p.locator(s).click())
+    check(await face.there() && await face.says() === SKINS[0].name, `${size}: a newcomer is ${await face.says()}, with a portrait`)
+    await p.locator('#lobbies-name').fill('Ada')
+    await press('.face-next'); await press('.face-next')
+    check(await face.says() === SKINS[2].name && await p.locator('#lobbies-name').inputValue() === 'Ada', `${size}: two presses on is ${await face.says()}, and the name typed stays`)
+    if (size !== 'phone') {
+      await p.locator('.face-glass').focus()
+      await p.keyboard.press('ArrowLeft')
+      check(await face.says() === SKINS[1].name, `${size}: the arrows step it as well (${await face.says()})`)
+      await p.keyboard.press('End')
+    } else for (let i = 0; i < 3; i++) await press('.face-prev')
+    check(await face.says() === SKINS.at(-1).name, `${size}: round the end is ${await face.says()}`)
+    const room = []
+    for (const [w, h] of size === 'phone' ? [[390, 844], [844, 390]] : [[...SIZES[size]]]) {
+      await p.setViewportSize({ width: w, height: h })
+      await wait(200)
+      for (const s of SKINS) {
+        await press('.face-next')
+        const bad = await p.evaluate(() => {
+          const at = (q) => document.querySelector(`#lobbies ${q}`).getBoundingClientRect(), name = at('.face-says b'), glass = at('.face-glass'), prev = at('.face-prev'), next = at('.face-next'), says = document.querySelector('#lobbies .face-says b')
+          const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5
+          const all = [glass, prev, next, at('#lobbies-name'), at('#lobbies-pw'), at('.k-go')]
+          return [says.scrollWidth > says.clientWidth + 1 && 'cut', (over(name, prev) || over(name, next) || over(glass, prev) || over(glass, at('#lobbies-name'))) && 'over a key', all.some((r) => r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) && 'off the screen'].filter(Boolean).join()
+        })
+        if (bad || !await face.there()) room.push(`${await face.says()} at ${w}x${h}: ${bad || 'no portrait'}`)
+      }
+      if (w > h && size === 'phone') await shot(p, 'join-phone-sideways')
+    }
+    if (size === 'phone') await p.setViewportSize({ width: 390, height: 844 })
+    check(room.length === 0, `${size}: each of the ${SKINS.length} has its portrait and its whole name, on one card with Join (${room.join('; ') || 'none cut'})`)
+    await press('.face-prev')
+    const wore = await face.says()
+    await shot(p, `join-other-${size}`)
+    await p.reload()
+    check(await face.there() && await face.says() === wore, `${size}: come back, it is still ${wore}`)
+    check(await p.evaluate(() => document.activeElement?.id) === 'lobbies-name', `${size}: and the name has the keys`)
+    if (size === 'desk') {
+      const before = joins.made
+      await p.locator('#lobbies-name').fill('Ada')
+      await p.keyboard.press('Tab')
+      await p.locator('#lobbies-pw').fill('of no use here')
+      await p.keyboard.press('Enter')
+      await p.waitForFunction(() => document.querySelector('.face-next').disabled)
+      await p.locator('.face-glass').press('ArrowRight')
+      check(await face.says() === wore, 'Enter joins as whoever is on the card, and it is still while the join is under way')
+      for (let i = 0; joins.made === before && i < 50; i++) await wait(100)
+    }
     for (const [state, rows, words] of [['full', [{ ...GOLDEN, players: 8 }], 'This server is full.'], ['updating', [{ ...GOLDEN, pin: 'e'.repeat(64) }], 'This server is updating. Try again in a few minutes.'], ['gone', [], 'Could not connect. Check the link or try again.']]) {
       lobbies = rows
       const q = await open(at, `/${PHRASE}`, size, () => { localStorage.setItem('vw.save.test', '1') })
@@ -380,7 +433,7 @@ if (!['join', 'game'].includes(only)) {
     await p.waitForFunction(() => window.bench?.ready)
     await p.evaluate(([odd, phrase, master]) => {
       const yes = async () => ({ ok: true }), people = [{ name: 'Ada', me: true, you: 'ada1', admin: true }, { name: odd, me: false, you: 'bram' }]
-      const lobby = { admin: yes, kick: yes, ban: yes, unban: yes, lock: yes, most: yes, build: yes, say: yes, rename: yes, who: async () => ({ ok: true, people }), bans: async () => ({ ok: true, bans: [{ you: 'cy', name: odd }] }) }
+      const lobby = { admin: yes, kick: yes, ban: yes, unban: yes, lock: yes, most: yes, build: yes, say: yes, rename: yes, sky: async () => ({ ok: true, sky: { hour: 14.5, rain: 0, cloud: 0, fog: 0, day: 48, plan: 'auto' } }), who: async () => ({ ok: true, people }), bans: async () => ({ ok: true, bans: [{ you: 'cy', name: odd }] }) }
       const door = window.door = { you: 'ada1', name: 'Ada', pin: null, spot: 0, server: { name: `Fern ${odd}`, about: odd, most: 8, build: 'everyone', admins: true, phrase }, people: async () => people.map(({ name, me }) => ({ name, me })), lobby, ongone: null, ontold: null, lost() {} }
       bench.L.inside({ master, hud: bench.hud, input: bench.input, door })
     }, [TURNED, PHRASE, at])

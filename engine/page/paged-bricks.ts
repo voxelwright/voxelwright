@@ -5,7 +5,7 @@ import type { CoreSubset } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
 import type { QualityTier } from './perf-mode.ts'
 import type { SectorUploadRing } from './sector-upload.ts'
-import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
+import type { FloorImage, Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
 import { bulk } from './paged-schedule.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
@@ -73,6 +73,8 @@ export interface PageHooks {
   failed(reason: string, after?: { carried: Unanswered[]; answered: boolean; dropped: number }): void
   /** A write has gone unanswered for `BrickPages.stallMs` of visible time (once per stall). */
   stalled?(health: PagedHealth): void
+  /** A rubble floor as it is after the writes of one turn. */
+  floor?(tile: FloorImage): void
 }
 
 /** What the paged world holds and waits on, for a report (`diagnostics.paged`, #1658/#1924). */
@@ -136,7 +138,8 @@ export class BrickPages {
   private needsAdvance = false
   private nextIntent = 0
   // Submission IDs route callbacks and predictions. The worker may interleave
-  // the two queues, preserving FIFO within each. Rust numbers actual commits.
+  // the two queues, and debris in one sector with debris elsewhere. Edits stay
+  // FIFO. Rust numbers actual commits.
   private readonly edits = new Set<number>()
   private readonly debris = new Set<number>()
   road?: Map<number, number>
@@ -239,9 +242,11 @@ export class BrickPages {
     const isGap = r.stats[4] > expectedRev
     revision = this.status[4]
     for (const { intent: id, patch, damage } of r.reactions) {
-      const lane = this.debris.has(id) ? this.debris : this.edits
-      if (lane.values().next().value !== id) return 'fault'
-      lane.delete(id)
+      // The worker folds debris that shares a sector, past debris elsewhere.
+      if (!this.debris.delete(id)) {
+        if (this.edits.values().next().value !== id) return 'fault'
+        this.edits.delete(id)
+      }
       intent++
       if (patch) {
         if (!damage?.length || patch[3] !== intent || patch[2] <= revision || patch[2] > r.stats[4]) return 'fault'
@@ -417,9 +422,12 @@ export class BrickPages {
     // serials and the original save/recovery words stay on the page.
     const group = edit.walkInGroup ?? edit.transient?.id ?? 0
     this.commands.push({ type: 'edit', intent, group, edit: { words: edit.words.slice(), box: edit.box }, request: hooks?.request })
-    // Start a local impact during the current frame when the worker is
-    // free. The reply wakes one ordered World.flush on the page.
-    if (hooks?.request.impact && !this.opening) this.send(this.lastBudget)
+    // Start a local impact during the current frame when the worker is free,
+    // or wake immediately if an earlier turn's reply is waiting for the next RAF (#2443).
+    if (hooks?.request.impact && !this.opening) {
+      if (this.reply) queueMicrotask(() => { if (this.reply && !this.stopped) this.wake?.() })
+      else this.send(this.lastBudget)
+    }
   }
 
   /** Phase 4C (#1778): Atomically batch-stamps settled Dynamic SBV rubble runs (`[1, n, ...]`) through
@@ -633,7 +641,7 @@ export class BrickPages {
       if (r.blocked) this.blockedCount++
       if (r.reactions.length) { this.stallMs = 0; this.stallReported = false }
       this.remaining = r.remaining
-      this.needsAdvance = !!r.stats[3]
+      this.needsAdvance = !!r.stats[3] || r.floorsDue
       this.status = r.stats
       this.bytes = r.bytes
       this.deltaBytes = r.deltaBytes
@@ -711,6 +719,7 @@ export class BrickPages {
           entry.hooks.receive(reaction)
         }
       }
+      for (const tile of r.floors) hooks.floor?.(tile)
       for (const mask of r.samples) this.samples.shift()!(mask)
       this.needsReclaim = r.blocked
     }

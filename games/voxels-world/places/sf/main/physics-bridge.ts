@@ -38,6 +38,7 @@ import {
 } from './physics-bridge-contract.ts'
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { impactFloor, impactReveal } from './impact-reveal.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
@@ -244,6 +245,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       getInner().paged_predict_rollback?.(intent)
       if (!far && moverWorker) moverWorker.postMessage({ rollbackPredict: intent })
     }
+    w.onFloor = tile => { if (!getResetInProgress() && w === world) getRubble()?.applyFloor(tile) }
     w.onPageRetire = (id, transient) => ({
       request: { floors: getRubble()?.floors(), ...farRequest(w) },
       receive: reply => {
@@ -254,7 +256,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         mover.postMessage({ retireEdits: Int32Array.of(id, ...serials), retireGroupCount: 1 })
         if (reply.lamps) deps.showLamps(reply.lamps)
         for (const change of reply.far) farModel.applyEdit?.(change)
-        for (const tile of reply.floors) getRubble()?.applyFloor(tile)
       },
     })
     if (shopWindows) {
@@ -602,7 +603,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const drawTold = (world: Link, now: number): void => {
     line.draw(asOf(world.clock() * 1000, performance.now(), now))
-    const ride = getAlive().riding, mine = ride ? moving.get(ride.id) : undefined
+    // (A passenger's car is another's: drawn as the world tells it, not ahead of it.)
+    const ride = getAlive().driving, mine = ride ? moving.get(ride.id) : undefined
     for (const piece of moving.values()) {
       const track = tracks.get(piece), w = went.get(piece)
       if (!track || !w || !track.draw(piece === mine, piece.born)) continue
@@ -793,6 +795,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     getMe().edit(edit.words)
   }
 
+  const struckAt = (at: readonly [number, number, number], radius: number): number => sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius)
   /** The worker owns the edit and the reaction decisions. The page sends
    * the committed order to the mover and presents the returned samples. */
   const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask, blastLatencyEntry?: PendingBlastLatency) => {
@@ -805,7 +808,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     let resolve!: (ok: boolean) => void
     const promise = new Promise<boolean>(done => { resolve = done })
     let predictedIntent = 0
+    const hit = request.impact, impact = hit && impactReveal((kind, prepared) => {
+      presentImpact(hit.at, hit.radius, kind, prepared, blastLatencyEntry)
+      if (blastAsk) deps.onBlast(hit.at, hit.radius)
+    }, () => age !== moverAge || getResetInProgress() ? null : struckAt(hit.at, hit.radius))
     const cancel = () => {
+      impact?.cancel()
       if (predictedIntent) {
         const roll = predictedIntent
         predictedIntent = 0
@@ -839,7 +847,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (ackedPredict) getInner().paged_predict_ack?.(ackedPredict)
       if (reply.lamps) deps.showLamps(reply.lamps)
       for (const change of reply.far) farModel.applyEdit?.(change)
-      for (const tile of reply.floors) getRubble()?.applyFloor(tile)
       if (age === moverAge) {
         for (const ask of queued) mover.postMessage(ask)
       } else if (!far) {
@@ -855,18 +862,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           blastAsk.displayHit = world.editCount
           pendingDisplayHits.set(edit, world.editCount)
         }
-        if (blastLatencyEntry) blastLatency.enqueue(blastLatencyEntry)
+        if (blastLatencyEntry && !impact?.shown) blastLatency.enqueue(blastLatencyEntry)
         mover.postMessage(blastAsk)
-      } else if (ackedPredict && !far && age === moverAge) {
-        mover.postMessage({ ackPredict: ackedPredict })
-      }
-      if (reply.impact && request.impact) {
-        const { at, radius } = request.impact
-        presentImpact(at, radius, reply.impact.kind, reply.impact, blastLatencyEntry)
-        if (blastAsk) deps.onBlast(at, radius)
-      } else if (blastLatencyEntry) {
-        blastLatency.drop(blastLatencyEntry)
-      }
+      } else if (ackedPredict && !far && age === moverAge) mover.postMessage({ ackPredict: ackedPredict })
+      if (impact?.shown && reply.impact?.floor) rubble?.applyFloor({ ...impactFloor(hit!.at), heights: reply.impact.floor })
+      if (reply.impact) impact?.show(reply.impact.kind, reply.impact)
+      else if (blastLatencyEntry) blastLatency.drop(blastLatencyEntry)
       if (edit.transient) world.pruneTransientEdits()
       resolve(!request.breach || reply.rooms.length > 0)
     } })
@@ -1400,7 +1401,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       noteBusy('edit', 'impact intent', start, performance.now())
       return
     }
-    const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
+    const struckKind = seen ? struckAt(at, radius) : 0
     const sampled = performance.now()
     if (sampled - start >= 1) noteBusy('edit', 'impact material', start, sampled)
     const crater = ball(at[0], at[1], at[2], radius, 0)

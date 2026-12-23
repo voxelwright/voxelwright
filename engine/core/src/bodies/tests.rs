@@ -112,7 +112,7 @@ mod releases;
 mod cleaving;
 mod burning;
 mod clocks;
-mod streaming;
+pub(crate) mod streaming;
 mod grazes;
 mod fences;
 mod landings;
