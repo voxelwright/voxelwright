@@ -285,6 +285,11 @@ export function hud(input: Input): Hud {
   const noticeClearTop = () => {
     const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
     const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < innerHeight * 0.45 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
+    // On an upright phone the server button and notices share the column under the map.
+    if (matchMedia('(pointer: coarse) and (orientation: portrait)').matches) {
+      const tag = document.getElementById('lobby-tag')?.getBoundingClientRect()
+      if (tag?.height) under.push(tag.bottom + 8)
+    }
     const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
       const cs = getComputedStyle(toast)
