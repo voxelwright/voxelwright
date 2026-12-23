@@ -5,6 +5,7 @@
 // ten times a second, under the name it was given (`?name=`, else the one it used last, else a
 // guest's), and what is typed on the ask bar (hud.ts) is said. Names and words are text that whoever is
 // there typed: they are drawn as letters and listed, and nothing here acts on them.
+import type { CarDoorsTold } from './car-told.ts'
 import type { Hud } from './hud.ts'
 import { WORLD } from './bay.ts'
 import { LOCAL } from './local.ts'
@@ -13,7 +14,7 @@ import { SF_PLAYER_SKIN } from './sf-resident-roster.ts'
 import type { Link, Someone } from './link.ts'
 import { actTold, type Act } from './act.ts'
 import { figureActs, IS, type Deed, type FigureActs } from './figure-told.ts'
-import type { Doing, People, Person } from './people.ts'
+import type { Doing, People, Person, PersonCarEntryAnim } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
 import { personTrack, type PersonTrack } from './person-track.ts'
 import { moveOf, NAMED, type Move } from './moves.ts'
@@ -40,6 +41,10 @@ export interface Here {
   readonly played: { readonly shot: number; readonly swing: number; readonly reload: number }
   /** What their body is drawn doing. `down` lies on the ground. */
   readonly doing: { readonly crouch: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; readonly rising: boolean; readonly vault: boolean; readonly phone: boolean }
+  /** On their way through a car's door as they are drawn (car-told.ts): how far they are with it, the seat and the side; null otherwise. */
+  readonly door: Pick<PersonCarEntryAnim, 'phase' | 'seat' | 'side'> | null
+  /** The number their figure goes by, for its joints (character-renderer.ts `drawnJoints`). */
+  readonly seed: number
   /** Their own colour (`#rrggbb`), for a mark on the map, their name and their place in a list: the same on every page. */
   readonly colour: string
 }
@@ -52,7 +57,7 @@ const DOTS = ['.', '..', '...']
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number }; act?: Act }, taken: Set<number>): { /** A shot, a swing or a reload of someone else, at the moment they are drawn doing it, and the number their figure goes by: for its flash, its round and its sound. */ ondeed: ((deed: Deed, seed: number) => void) | null; readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null; everyone(): readonly Here[] } {
+export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number }; act?: Act }, taken: Set<number>): { /** A shot, a swing or a reload of someone else, at the moment they are drawn doing it, and the number their figure goes by: for its flash, its round and its sound. */ ondeed: ((deed: Deed, seed: number) => void) | null; /** Draws whoever is on their way into a car or out of one (car-told.ts). */ cars: CarDoorsTold | null; readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null; everyone(): readonly Here[] } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
   try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
@@ -62,7 +67,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   let spoke: { by: string; at: readonly [number, number, number]; until: number } | null = null
   far.onhere = (who) => {
     // A resident a rule took is this body now: the town's rule leaves them out until the body goes.
-    if (who.gone) { const was = others.get(who.by)?.who.was; if (was !== undefined) taken.delete(was); others.delete(who.by); return }
+    if (who.gone) { const was = others.get(who.by)?.who.was; if (was !== undefined) taken.delete(was); others.delete(who.by); self.cars?.gone(who.by); return }
     if (typeof who.was === 'number') taken.add(who.was)
     const o = others.get(who.by)
     const track = o?.track ?? personTrack(), seed = who.was ?? seedOf(who.name || who.by)
@@ -119,15 +124,16 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000)
     if (now - drawn < 150 || now - last < 4) return
     last = now
-    for (const [by, o] of others) if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by) } else o.track.draw(far.clock() * 1000, dt)
+    for (const [by, o] of others) if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by); self.cars?.gone(by) } else o.track.draw(far.clock() * 1000, dt)
   }
   folk.from.push((_view, seconds) => {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000), clock = far.clock()
     last = drawn = now
     shown.length = 0
+    self.cars?.step(dt)
     for (const [by, o] of others) {
       // A page says where it is ten times a second and a seat at least once: unheard of for five, they have gone.
-      if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by); continue }
+      if (now - o.heard > 5000) { if (o.who.was !== undefined) taken.delete(o.who.was); others.delete(by); self.cars?.gone(by); continue }
       // Where they were a little ago on the world's clock, between two of the places told, however unevenly those came.
       const { track, person } = o
       track.draw(clock * 1000, dt, o.who.riding === undefined ? undefined : far.carrier?.(o.who.riding))
@@ -168,12 +174,13 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       person.inCar = doing?.move === NAMED.drive
       person.passenger = person.inCar && o.who.sits !== undefined
       if (o.who.was === undefined && !o.who.seat) o.acts.wear(person, dt, track.riding || !!person.look?.carry || (!!doing && doing.move !== REST), (deed) => self.ondeed?.(deed, person.seed))
+      if (self.cars && o.who.was === undefined && !o.who.seat) self.cars.wear(by, person, actTold(o.who.act) ?? undefined, track.at, o.who.riding, dt)
       shown.push(person)
     }
     return shown
   })
   const stood: [number, number, number][] = []
   const here: Here[] = []
-  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { goOn(); here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, player: plays(by, o), colour: colourOf(by) }); return here } }
+  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, cars: null as CarDoorsTold | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { goOn(); here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, door: o.person.carEntry ?? null, seed: o.person.seed, player: plays(by, o), colour: colourOf(by) }); return here } }
   return self
 }

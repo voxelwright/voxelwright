@@ -37,10 +37,13 @@ export interface LivingOptions {
   /**
    * The same for a passenger's seat (#2447), once the world has given it: `seat` of `thing`, got into from its `side` (-1 left,
    * 1 right). True when a sequence owns the way in and ends in `mount(thing, { seat, granted: true })`. And out of one: true
-   * when a sequence owns the way out and ends in `mount(null)`.
+   * when a sequence owns the way out and ends in `mount(null)`. 'busy': they are at something else, or down, and the seat is
+   * given back.
    */
-  onEnterSeat?: (thing: Thing, seat: Seat, side: -1 | 1) => boolean
+  onEnterSeat?: (thing: Thing, seat: Seat, side: -1 | 1) => boolean | 'busy'
   onLeaveSeat?: (thing: Thing, seat: Seat) => boolean
+  /** The world gave the seat they are on their way to in a thing (its record's id) to somebody else. True when they were. */
+  onLostSeat?: (ref: string) => boolean
   /** A voluntary exit only. Wrecks and scripted dismounts must still release immediately. */
   onExit?: (thing: Thing) => boolean
   /**

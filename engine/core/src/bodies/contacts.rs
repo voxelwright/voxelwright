@@ -269,6 +269,53 @@ fn a_sleeper_struck_from_above_stands_on_the_road_in_the_step_it_wakes() {
     assert!(was - lowest < 0.05 && fastest > -3.0, "the crate was driven {:.3} cells into the road, at {fastest:.1} cells a second", was - lowest);
 }
 
+/// Someone who gets out of a car (#2447) goes through that car until they are out of it, and is met by everything else
+/// from the first moment: getting out is not a way not to be hit. Once out, they meet that car as well.
+#[test]
+fn a_ghost_goes_through_the_car_it_got_out_of_and_nothing_else() {
+    let shoved = |through: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let (id, other) = (car(&mut bodies, low), car(&mut bodies, [low[0] + 80, low[1], low[2]]));
+        steps(&mut bodies, 300);
+        let (at, beside) = (spot(&bodies, id), spot(&bodies, other));
+        let ghost = bodies.ghost(super::living::tests::PERSON, [low[0], low[1], low[2] + 200]);
+        assert!(bodies.place(ghost, [at[0], at[1] + 2.0, at[2] + 6.0], [0.0, 0.0, 0.0, 1.0]));
+        if through {
+            assert!(bodies.let_through(ghost, id), "they overlap");
+        }
+        of(&mut bodies, id).rouse();
+        for k in 0..60 {
+            assert!(bodies.place(ghost, [at[0], at[1] + 2.0, at[2] + 6.0 + k as f32 * 0.02], [0.0, 0.0, 0.0, 1.0]));
+            steps(&mut bodies, 2);
+        }
+        (bodies, id, other, ghost, at, beside)
+    };
+    let (bodies, id, .., at, _) = shoved(false);
+    let pushed = sub(spot(&bodies, id), at);
+    assert!(dot(pushed, pushed).sqrt() > 1.0, "a ghost in a car's side shoves it: {pushed:?}");
+
+    let (mut bodies, id, other, ghost, at, beside) = shoved(true);
+    let pushed = sub(spot(&bodies, id), at);
+    assert!(dot(pushed, pushed).sqrt() < 0.2, "the car they are getting out of stays: {pushed:?}");
+    // A shot at them in the car's side strikes them, and so does another car.
+    let stood = spot(&bodies, ghost);
+    bodies.throw_ball([stood[0], stood[1] + 5.0, stood[2] + 60.0], [0.0, 0.0, -400.0], 1, kind(STEEL, OWN));
+    let out = steps(&mut bodies, 30);
+    assert!(records(&out, TOOK).iter().any(|t| t[0] == ghost), "a shot meets them meanwhile");
+    assert!(bodies.place(ghost, [beside[0], beside[1] + 2.0, beside[2] + 6.0], [0.0, 0.0, 0.0, 1.0]));
+    steps(&mut bodies, 60);
+    let moved = sub(spot(&bodies, other), beside);
+    assert!(dot(moved, moved).sqrt() > 1.0, "another car is not gone through: {moved:?}");
+    // They have been out of the first one since: it is met like any other.
+    let at = spot(&bodies, id);
+    assert!(bodies.place(ghost, [at[0], at[1] + 2.0, at[2] + 6.0], [0.0, 0.0, 0.0, 1.0]));
+    steps(&mut bodies, 60);
+    let moved = sub(spot(&bodies, id), at);
+    assert!(dot(moved, moved).sqrt() > 1.0, "and once out of it, theirs is not either: {moved:?}");
+    assert!(!bodies.let_through(ghost, 9999), "a car that is gone lets nobody through");
+}
+
 /// Someone moved from elsewhere (a ghost) who walks into a parked car meets it: the car wakes, and the solver
 /// steps. A ghost is always asleep, two sleepers are not tried against each other, and nothing steps while all
 /// sleep: they went through it.

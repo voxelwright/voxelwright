@@ -81,6 +81,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           ...(carved ? { carved: true } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
+          ...(t.doorRL && t.doorRL > 0 ? { doorRL: t.doorRL } : {}),
+          ...(t.doorRR && t.doorRR > 0 ? { doorRR: t.doorRR } : {}),
           ...(isSculpted ? sculptedPoseDamageFields(t, w0) : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         })

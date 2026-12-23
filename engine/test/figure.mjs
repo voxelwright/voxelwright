@@ -24,6 +24,10 @@ assert.ok(JSON.stringify({ act: said }).length < 70, 'armed, a telling grew by m
 for (const bad of [undefined, null, 7, 'ak47', [], {}, { f: 0 }, { f: -1 }, { f: 1.5 }, { f: 2 ** 16 }, { w: '' }, { w: '../x' }, { w: 'a'.repeat(17) }, { w: ['ak47'] }, { a: [0, 0], n: [1, 1, 1] }]) assert.equal(actTold(bad), null, `${JSON.stringify(bad)} was taken for something done`)
 for (const a of [[0], [0, 0, 0], [NaN, 0], [0, Infinity], ['0', 0], [0, 1e9], { 0: 0, 1: 0, length: 2 }]) assert.deepEqual(actTold({ w: 'ak47', a }), { w: 'ak47' }, `${JSON.stringify(a)} was taken for an aim`)
 for (const n of [[1, 2], [1, 2, -1], [1, 2, 0.5], [1, 2, 2 ** 31], ['1', 2, 3]]) assert.deepEqual(actTold({ w: 'ak47', n }), { w: 'ak47' }, `${JSON.stringify(n)} was taken for counts`)
+const door = ['saloon-ab12cd', 2, 0, 1, 14]
+assert.deepEqual(actOf(REST, null, door), { c: door })
+assert.deepEqual(actTold(JSON.parse(JSON.stringify({ c: door }))), { c: door }, 'the server changed what a page says of a car’s door')
+for (const c of [['a b', 0, 0, 0, 0], ['x'.repeat(65), 0, 0, 0, 0], [7, 0, 0, 0, 0], ['a', 4, 0, 0, 0], ['a', 0, 2, 0, 0], ['a', 0, 0, -1, 0], ['a', 0, 0, 0, 201], ['a', 0, 0, 0, 1.5], ['a', 0, 0, 0], ['a', 0, 0, 0, 0, 0]]) assert.equal(actTold({ c }), null, `${JSON.stringify(c)} was taken for a car's door`)
 assert.deepEqual(actTold({ w: 'ak47', a: [9, 7], more: 'x'.repeat(900) }), { w: 'ak47', a: [1.571, 0.717] }, 'an aim past straight up, or something else beside it, was passed on')
 
 // ── How it is played: ten tellings a second over a line that holds some up, drawn 60 times a second ──

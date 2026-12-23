@@ -1028,6 +1028,8 @@ export function createModelsRender(
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0
       const doorFR = t.doorFR ?? c.doorFR ?? 0
+      const doorRL = t.doorRL ?? c.doorRL ?? 0
+      const doorRR = t.doorRR ?? c.doorRR ?? 0
       out.push({
         key: t.id, cabinSeed: c.seed, plate: -1 - c.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         ...coatOf(c),
@@ -1040,6 +1042,8 @@ export function createModelsRender(
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
         ...(doorFR > 0 ? { doorFR } : {}),
+        ...(doorRL > 0 ? { doorRL } : {}),
+        ...(doorRR > 0 ? { doorRR } : {}),
         ...(panelHealth ? { panelHealth } : {}),
         ...(detachedPanels !== undefined ? { detachedPanels } : {}),
         ...(wheelHealth ? { wheelHealth } : {}),
@@ -1064,6 +1068,8 @@ export function createModelsRender(
         ...strobeOf(c),
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
         ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
+        ...(c.doorRL && c.doorRL > 0 ? { doorRL: c.doorRL } : {}),
+        ...(c.doorRR && c.doorRR > 0 ? { doorRR: c.doorRR } : {}),
       })
     }
     return out

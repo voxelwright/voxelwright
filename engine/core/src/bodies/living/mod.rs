@@ -160,6 +160,8 @@ pub struct Live {
     pub figure: bool,
     pub carved: bool,
     pub ghost: bool,
+    /// The one body this ghost goes through: the car its person has just got out of (`let_through`). 0: none.
+    pub(in crate::bodies) through: u32,
     pub(in crate::bodies) quiet: f32,
     pub(in crate::bodies) hurt: bool,
     pub(in crate::bodies) was: V,
@@ -234,6 +236,7 @@ impl Live {
             figure: false,
             carved: false,
             ghost: false,
+            through: 0,
             quiet: 0.0,
             hurt: false,
             was: [0.0; 3],
@@ -1824,6 +1827,7 @@ impl Bodies {
             let rot = b.rot;
             b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
             b.lie_as_a_ghost();
+            self.clear_of(at);
             self.moved(at, from);
             return true;
         }
@@ -1909,6 +1913,32 @@ impl Bodies {
         self.list.push(body);
         self.spawned = self.next - 1;
         self.spawned
+    }
+
+    /// Lets a ghost through one body, the car its person has just got out of, for as long as the two overlap and no
+    /// longer (#2447): it stood in the car's side and shoved a parked one 40 cm. Everything else meets the ghost all the
+    /// while. False when there is no such ghost or body, or the two are apart already.
+    pub fn let_through(&mut self, ghost: u32, body: u32) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == ghost && b.ghostly()) else { return false };
+        if let Some(live) = &mut self.list[at].live {
+            live.through = body;
+        }
+        !self.clear_of(at)
+    }
+
+    /// Whether the ghost at `at` goes through nothing. It meets the body it was let through again once it is out of that body's box.
+    pub(in crate::bodies) fn clear_of(&mut self, at: usize) -> bool {
+        let id = self.list[at].live.as_ref().map_or(0, |live| live.through);
+        if id == 0 {
+            return true;
+        }
+        if self.list.iter().any(|b| b.id == id && self.list[at].in_the_box_of(b)) {
+            return false;
+        }
+        if let Some(live) = &mut self.list[at].live {
+            live.through = 0;
+        }
+        true
     }
 
     /// A push on a living thing: so much speed added to it at once (cells a second).

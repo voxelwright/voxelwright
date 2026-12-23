@@ -41,6 +41,8 @@ import {
 } from './character-graph.ts'
 import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
 import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
+import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
+import { climbOver } from './character-climb.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -968,17 +970,43 @@ function blendRotation(fromR: Float32Array, toR: Float32Array, o4: number, weigh
   toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
 }
 
+/** The take of getting in, from either side. */
+const isCarEnter = (asset: CharacterAsset, clip: number): boolean =>
+  clip >= 0 && (clip === asset.clipAliases.carEnter || clip === asset.clipAliases.carEnterRight)
+
 /** Crossfade the two real takes while the vehicle frame unwinds the entrance turn.
  * The upper buffers are free here, before the action layer is sampled. */
-function settleIntoSeat(inst: CharacterAnimInstance, time: number, t: Float32Array, r: Float32Array, s: Float32Array): void {
+function settleIntoSeat(inst: CharacterAnimInstance, clip: number, time: number, passenger: boolean, t: Float32Array, r: Float32Array, s: Float32Array): void {
   const { asset } = inst
-  const { carEnter, drive } = asset.clipAliases
-  if (carEnter === undefined || drive === undefined) return
-  const weight = drivingBlend(time / Math.max(0.05, asset.clips[carEnter].duration))
+  const { drive } = asset.clipAliases
+  if (drive === undefined) return
+  const weight = drivingBlend(time / Math.max(0.05, asset.clips[clip].duration))
   if (weight <= 0) return
   evalClipTrs(asset, asset.clips[drive], 0, inst.upperT, inst.upperR, inst.upperS)
+  if (passenger) restArms(inst, 1, inst.upperR)
   blendTrsInPlace(asset.nodes.length, inst.upperT, inst.upperR, inst.upperS, t, r, s, 1 - weight)
 }
+
+/** A take's arms at rest in a chair, laid over somebody sat as the driver sits: a passenger holds no wheel. */
+function restArms(inst: CharacterAnimInstance, weight: number, r: Float32Array): void {
+  const { asset } = inst, sit = asset.clipAliases.sit
+  if (sit === undefined || weight <= 0) return
+  let arms = armNodes.get(asset)
+  if (!arms) {
+    const rig = limbRigFor(asset), from = [rig.shoulderL, rig.shoulderR, rig.armL?.[0] ?? -1, rig.armR?.[0] ?? -1]
+    arms = asset.nodes.flatMap((_, i) => {
+      for (let n = i; n >= 0; n = asset.nodes[n].parent) if (from.includes(n)) return [i]
+      return []
+    })
+    armNodes.set(asset, arms)
+  }
+  evalClipTrs(asset, asset.clips[sit], 0, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+  for (const i of arms) blendRotation(inst.upperPrevR, r, i * 4, 1 - weight)
+}
+const armNodes = new WeakMap<CharacterAsset, number[]>()
+
+/** The seat they are in is one with no wheel in front of it: a passenger's, or the one a driver climbs over from. */
+const besideWheel = (ce: NonNullable<Person['carEntry']>): boolean => (ce.seat ?? 'driver') !== 'driver' || ce.side === 'right'
 
 function wrapTime(t: number, duration: number, loop: boolean, maxTime = Infinity): number {
   const cap = Math.min(duration, maxTime)
@@ -1033,7 +1061,7 @@ export function writeCharacterModelMatrix(
   // during `car_enter`, #1279), where the body is fitted to the cabin.
   let scale = heightScale
   let yLift = 0
-  const seatBlend = p.inCar ? 1 : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
+  const seatBlend = p.inCar || p.carEntry?.phase === 'climb' ? 1 : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
   if (seatBlend > 0) {
     const cabinH = p.cabinHeight ?? 10.2
     const cabinHalfW = p.cabinHalfW ?? 3.4
@@ -1451,6 +1479,23 @@ function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, d
     inst.outAnchor[k] = anchor[k]
   }
   inst.outModel.set(inst.model)
+}
+
+/** Where the palms, the ankles, the hips and the top of the head were last drawn (world cells): what a check measures a hold and a body in a car by. */
+export function drawnJointsOf(inst: CharacterAnimInstance): DrawnJoints | null {
+  const { asset, worldMats: w, outModel: m, outAnchor: from } = inst, rig = limbRigFor(asset)
+  if (!inst.hasOut || !rig.armL || !rig.armR || !rig.legL || !rig.legR || rig.hips < 0 || rig.head < 0) return null
+  const at = (node: number, x = 0, y = 0, z = 0): [number, number, number] => {
+    const a = w[node * 16 + 12] + x, b = w[node * 16 + 13] + y, c = w[node * 16 + 14] + z
+    return [0, 1, 2].map(k => from[k] + m[12 + k] + m[k] * a + m[4 + k] * b + m[8 + k] * c) as [number, number, number]
+  }
+  const palm = (hand: number, right: boolean) => {
+    const basis = right ? asset.rightHandBasis : leftPalmBasis(asset, hand), o = hand * 16
+    const way = [0, 1, 2].map(k => -w[o + k] * basis[3] - w[o + 4 + k] * basis[4] - w[o + 8 + k] * basis[5])
+    const by = asset.rightHandPalmOffset / (Math.hypot(...way) || 1)
+    return at(hand, way[0] * by, way[1] * by, way[2] * by)
+  }
+  return { hips: at(rig.hips), crown: at(rig.head, 0, rig.crown), palmL: palm(rig.armL[2], false), palmR: palm(rig.armR[2], true), ankleL: at(rig.legL[2]), ankleR: at(rig.legR[2]) }
 }
 
 /** The body as it was last drawn, and as it was going: what somebody who is struck falls from. */
@@ -2376,6 +2421,14 @@ export function braceDriverArm(player: CharacterAnimInstance, driver: CharacterA
 
 const wristBeforeBrace = new Float64Array(4)
 const leftPalms = new WeakMap<CharacterAsset, Float32Array<ArrayBuffer>>()
+function leftPalmBasis(asset: CharacterAsset, hand: number): Float32Array<ArrayBuffer> {
+  let left = leftPalms.get(asset)
+  if (!left) {
+    left = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: hand }, asset.bounds).basis
+    leftPalms.set(asset, left)
+  }
+  return left
+}
 const palmTurn = new Float64Array(4)
 const palmRot = new Float64Array(4)
 
@@ -2460,14 +2513,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
     forwardKinematics(asset, localT, localR, localS, wm)
   }
   let basis = asset.rightHandBasis
-  if (!right) {
-    let left = leftPalms.get(asset)
-    if (!left) {
-      left = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: arm[2] }, asset.bounds).basis
-      leftPalms.set(asset, left)
-    }
-    basis = left
-  }
+  if (!right) basis = leftPalmBasis(asset, arm[2])
   const hx = -basis[3], hy = -basis[4], hz = -basis[5]
   const fx = wm[c-12] * hx + wm[c-8] * hy + wm[c-4] * hz
   const fy = wm[c-11] * hx + wm[c-7] * hy + wm[c-3] * hz
@@ -3191,8 +3237,8 @@ export function stepCharacterAnim(
   inst.pivotAge = freeStep ? inst.pivotAge + dt * (motion.timeScale ?? 1) : Infinity
   if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
     // Leaving the car sequence on foot must keep the last drawn grip, plants, and seat fit.
-    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (inst.activeClip === asset.clipAliases.carEnter
-      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carPull)
+    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (isCarEnter(asset, inst.activeClip)
+      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carOpenRight || inst.activeClip === asset.clipAliases.carPull)
     // (Out of a car they stand beside it on both feet, facing it: off into a run from there is stepped round as well.)
     const fromStanding = leftCarMotion || inst.activeClip === asset.clipAliases.idle ||
       inst.activeClip === asset.clipAliases.idleFidget1 ||
@@ -3297,8 +3343,12 @@ export function stepCharacterAnim(
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.localR)
     if (want.restsAtEnd && !override?.clip) restAtEnd(asset, activeClipObj, inst.activeMaxTime, inst.localT, inst.localR)
-    if (!override?.clip && inst.activeClip === asset.clipAliases.carEnter && p.carEntry) {
-      settleIntoSeat(inst, inst.activeTime, inst.localT, inst.localR, inst.localS)
+    if (!override?.clip && inst.activeClip === asset.clipAliases.drive) {
+      if (p.carEntry?.phase === 'climb') restArms(inst, 1 - (p.carEntry.climb?.u ?? 0), inst.localR)
+      else if (p.inCar && p.passenger) restArms(inst, 1, inst.localR)
+    }
+    if (!override?.clip && isCarEnter(asset, inst.activeClip) && p.carEntry) {
+      settleIntoSeat(inst, inst.activeClip, inst.activeTime, besideWheel(p.carEntry), inst.localT, inst.localR, inst.localS)
     }
     if (inst.prevClip >= 0 && blendAlpha < 1) {
       const prevClipObj = asset.clips[inst.prevClip]
@@ -3306,8 +3356,8 @@ export function stepCharacterAnim(
         const prevYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.prevClip, inst.aimYawCache)
         evalClipTrs(asset, prevClipObj, inst.prevTime, inst.blendT, inst.blendR, inst.blendS, inst.prevPinHipsXZ, prevYawOff)
         if (lodTier === 0) fitFreeArms(asset, inst.prevClip, inst.blendR)
-        if (!override?.clip && inst.prevClip === asset.clipAliases.carEnter && p.inCar) {
-          settleIntoSeat(inst, inst.prevTime, inst.blendT, inst.blendR, inst.blendS)
+        if (!override?.clip && isCarEnter(asset, inst.prevClip) && (p.inCar || p.carEntry?.phase === 'climb')) {
+          settleIntoSeat(inst, inst.prevClip, inst.prevTime, p.carEntry ? besideWheel(p.carEntry) : !!p.passenger, inst.blendT, inst.blendR, inst.blendS)
         }
         const w = blendAlpha * blendAlpha * (3 - 2 * blendAlpha)
         blendTrsInPlace(nNodes, inst.blendT, inst.blendR, inst.blendS, inst.localT, inst.localR, inst.localS, w)
@@ -3599,8 +3649,15 @@ export function stepCharacterAnim(
     const phase = p.struck?.pronePhase
     if (phase !== undefined && phase < 0.57 && inst.activeClip === asset.clipAliases.getUpProne) groundLanding(inst, phase)
     if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
-    const grip = p.carEntry?.grip
-    if (grip) {
+    const grip = p.carEntry?.grip, climb = p.carEntry?.climb
+    if (climb) {
+      const m = inst.model
+      climbOver(inst, climb)
+      for (const right of [true, false]) {
+        const hand = right ? climb.right : climb.left
+        if (hand) reachForGrip(inst, right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)
+      }
+    } else if (grip) {
       const { at, weight } = grip, m = inst.model
       reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open', grip.elbow)
     } else if (p.carry) {

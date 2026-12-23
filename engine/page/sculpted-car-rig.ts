@@ -8,6 +8,7 @@
 //   20..25: 6 breakaway/articulated body panels (FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, GRILLE_FRONT, AUX)
 //   26..27: optional Door_RL, Door_RR
 // Zero hardcoded float offsets live here: every pose slot reads from `SCULPTED_POSE_LAYOUT`.
+import { seatsOf } from '../rules/car-seats.mjs'
 import { huskModelMatrix, type HuskCarPose } from './husk-car.ts'
 import { HUSK_MIN_ROUGHNESS, type HuskPaintOverride } from './husk-materials.ts'
 import { STREET_WHEEL_ID, writeVehicleSurface } from './vehicle-surface.ts'
@@ -18,6 +19,7 @@ import {
   SCULPTED_BONE_COUNT,
   SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
+  SCULPTED_VERTEX_STRIDE,
   sculptedPaneZone,
   type SculptedPartRange,
   type SculptedRigBone,
@@ -540,7 +542,7 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
 export function fillSculptedRig(
   out: Float32Array,
   offset: number,
-  car: HuskCarPose & { readonly doorRL?: number; readonly doorRR?: number },
+  car: HuskCarPose,
   origin: Vec3,
   rig: readonly SculptedRigBone[],
   manifest: SculptedCarManifest,
@@ -971,6 +973,47 @@ export function sculptedDriverDoor(
     outer: [d.outerMeters[0] * cellsPerMeter, d.outerMeters[1] * cellsPerMeter, d.outerMeters[2] * cellsPerMeter],
     inner: [d.innerMeters[0] * cellsPerMeter, d.innerMeters[1] * cellsPerMeter, d.innerMeters[2] * cellsPerMeter],
   }
+}
+
+/**
+ * A rear door, which no car describes: its length is measured off the panel's own vertices (`geo`, metres), and the grip
+ * is where the front door has its own, at the panel's free edge. The rail is one height along the side of the car.
+ */
+export function sculptedRearDoor(
+  bone: SculptedRigBone,
+  boneIndex: number,
+  geo: ArrayBuffer,
+  manifest: SculptedCarManifest,
+): DriverDoor | undefined {
+  const at = new Float32Array(geo), bones = new Uint8Array(geo), words = SCULPTED_VERTEX_STRIDE / 4
+  let back = Infinity
+  for (let v = 0; v * SCULPTED_VERTEX_STRIDE < geo.byteLength; v++) {
+    if (bones[v * SCULPTED_VERTEX_STRIDE + 40] === boneIndex) back = Math.min(back, at[v * words])
+  }
+  const front = sculptedDriverDoor(bone, manifest)
+  const length = (bone.pivot[0] - back) * sculptedCarFit(manifest).cellsPerMeter
+  if (!(length > 4 && length < 20)) return undefined
+  const k = length / front.length
+  return { ...front, length, outer: [length - (front.length - front.outer[0]), front.outer[1], front.outer[2]], inner: [front.inner[0] * k, front.inner[1], front.inner[2]] }
+}
+
+/**
+ * The floor under the other seats, in local vehicle cells, where the car's cabin gives them: as far from the driver's as
+ * the hips are. Each by the name the world gives it for where it is (`seatsOf`): a cabin lists its seats in any order.
+ */
+export function sculptedSeatPlaces(size: Vec3, manifest: SculptedCarManifest): { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } {
+  const { cellsPerMeter } = sculptedCarFit(manifest)
+  const { seatOffsetMeters: floor, seatsMeters: hips = [] } = manifest.cabin
+  const seats = hips.map((at): Vec3 => {
+    const metres = (k: 0 | 1 | 2) => (floor[k] + at[k] - hips[0][k]) * cellsPerMeter
+    return [size[0] / 2 + metres(0), metres(1), size[2] / 2 + metres(2)]
+  })
+  const places: { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } = {}
+  // (`n` past the list: a seat worked out from the size, which this cabin does not have.)
+  if (seats.length) for (const { seat, n } of seatsOf({ scheme: 'drive', size, seats, motor: { front: 0 } })) {
+    if (n < seats.length && (seat === 'front' || seat === 'rearLeft' || seat === 'rearRight')) places[seat] = seats[n]
+  }
+  return places
 }
 
 /** Computes driver cabin seat bounds in local vehicle cells from `manifest.cabin`. */

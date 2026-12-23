@@ -177,7 +177,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   eq('every kind of record is logged or passing', tags.map(([name]) => name).filter((n) => LOGGED.includes(n) === passing.includes(n)).join(), '')
   eq('PASSING is what the server does not log', tags.filter(([, n]) => PASSING.has(n)).map(([name]) => name).sort().join(), [...passing].sort().join())
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
-  for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
+  for (const [, line] of told.matchAll(/^(?:export )?const ((?:EDIT|BORN) = .*)$/gm)) for (const m of line.matchAll(/(\w+) = (\d+)/g)) page[m[1]] = +m[2]
   for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
   eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
 

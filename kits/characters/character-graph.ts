@@ -623,9 +623,10 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       const ce = person.carEntry
       if (!ce) return null
       const c =
-        ce.phase === 'open' ? pickClipAlias(asset, 'carOpen', 'idle') :
+        ce.phase === 'open' ? pickClipAlias(asset, ...(ce.side === 'right' ? ['carOpenRight' as const] : []), 'carOpen', 'idle') :
         ce.phase === 'pull' ? pickClipAlias(asset, 'carPull', 'carOpen', 'idle') :
-        pickClipAlias(asset, 'carEnter', 'drive', 'sit', 'idle')
+        ce.phase === 'climb' ? pickClipAlias(asset, 'drive', 'sit', 'idle') :
+        pickClipAlias(asset, ...(ce.side === 'right' ? ['carEnterRight' as const] : []), 'carEnter', 'drive', 'sit', 'idle')
       if (c < 0) return null
       const rawDur = asset.clips[c].duration
       const frac = Math.max(0, Math.min(1, ce.t / Math.max(0.05, ce.duration)))

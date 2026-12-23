@@ -37,12 +37,15 @@ import {
   SCULPTED_POSE_WORDS,
   sculptedDriverCabin,
   sculptedDriverDoor,
+  sculptedRearDoor,
+  sculptedSeatPlaces,
   sculptedSteeringGripLocal,
   writeSculptedModelParams,
 } from '../page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
+import { seatsOf } from '../rules/car-seats.mjs'
 import { fetchCarsAhead } from '../page/sculpted-car-runtime/fetch-ahead.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
@@ -998,6 +1001,33 @@ function buildSyntheticCarGlb({
     if (!hadTexUsage) delete globalThis.GPUTextureUsage
   }
   ok('unified husk-street.ts integration, reflection collection (#2160), shadows & stock isolation')
+}
+
+// ── 5b. Rear doors and the other seats, measured (#2447) ─────────────────────
+{
+  const words = SCULPTED_VERTEX_STRIDE / 4, scale = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const panel = (bone, from, to) => {
+    const geo = new ArrayBuffer(SCULPTED_VERTEX_STRIDE * 3), at = new Float32Array(geo), bones = new Uint8Array(geo)
+    // Two corners of the panel, and a vertex of another part further back that must not count.
+    ;[[from, bone], [to, bone], [to - 3, 0]].forEach(([x, b], v) => { at[v * words] = x; bones[v * SCULPTED_VERTEX_STRIDE + 40] = b })
+    return geo
+  }
+  const bone = { present: true, pivot: [-0.2, 0.6, -0.8], openRadians: 1.1 }, i = SCULPTED_BONE.DOOR_RL
+  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, i, panel(i, -0.2, -1.1), VALOR_DUELIST_MANIFEST)
+  assert.ok(Math.abs(rear.length - 0.9 * scale) < 1e-3, `a rear door is as long as its own panel (${rear.length})`)
+  assert.ok(Math.abs((rear.length - rear.outer[0]) - (front.length - front.outer[0])) < 1e-6, 'its handle is as far from its free edge as the front one')
+  assert.ok(rear.inner[0] > 0 && rear.inner[0] < rear.length, 'its rail is on the panel')
+  assert.equal(sculptedRearDoor(bone, i, panel(0, -0.2, -1.1), VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
+  const size = [48, 13, 20], cabin = { ...VALOR_DUELIST_MANIFEST.cabin, seatOffsetMeters: [-0.1, 0.2, -0.4], seatsMeters: [[-0.1, 0.5, -0.4], [-0.1, 0.5, 0.4], [-1, 0.55, -0.35], [-1, 0.55, 0.35]] }
+  const places = sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin })
+  assert.ok(Math.abs(places.front[2] - (size[2] / 2 + 0.4 * scale)) < 1e-3 && places.rearLeft[0] < places.front[0] && places.rearRight[2] > size[2] / 2)
+  assert.deepEqual(Object.keys(sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin: { ...cabin, seatsMeters: cabin.seatsMeters.slice(0, 2) } })), ['front'], 'a two-seater has no rear seats')
+  // The city bus lists its back bench first. By their places in the list those were its front seat and its rear pair.
+  const bus = getSculptedCarManifest('bus'), busSize = [122, 32, 26], all = sculptedSeatPlaces(busSize, bus)
+  const named = seatsOf({ scheme: 'drive', size: busSize, motor: { front: 0 }, seats: bus.cabin.seatsMeters.map((p) => [busSize[0] / 2 + p[0] * 10, p[1] * 10, busSize[2] / 2 + p[2] * 10]) })
+  for (const { seat, at } of named.slice(1)) assert.ok(Math.hypot(all[seat][0] - at[0], all[seat][2] - at[2]) < 2, `the bus: ${seat} is where the world has it (${all[seat]?.map((v) => v.toFixed(0))}, ${at.map((v) => v.toFixed(0))})`)
+  assert.deepEqual(Object.keys(all).sort(), named.slice(1).map((s) => s.seat).sort())
+  ok('rear doors take their length from their own panel, the other seats their place from the cabin (#2447)')
 }
 
 // ── 6. Optional real cached Valor GLB validation (skipped cleanly in CI) ─────

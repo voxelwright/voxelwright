@@ -5,6 +5,8 @@
 // is lit (the sun through the sun's maps, the sky, the street lamps by the town's rule) and each
 // with its shadow laid on the ground under it. `figure` is the one place that says what a person
 // looks like and how one moves.
+import type { ClimbHands } from './car-climb.ts'
+import type { CarSeat, CarSide } from './car-entry.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
@@ -238,7 +240,13 @@ export interface PersonCarEntryAnim {
   /** Palm contact in absolute world cells, including when the view origin shifts. */
   /** `elbow`: which way the elbow keeps as the hand holds there (a direction in the world), away from what it holds. */
   readonly grip?: { hand: 'left' | 'right'; at: readonly [number, number, number]; weight: number; elbow?: readonly [number, number, number] }
-  readonly phase: 'open' | 'pull' | 'enter'
+  /** `climb`: over from the seat beside the driver's to the wheel (`car-climb.ts`), or back. */
+  readonly phase: 'open' | 'pull' | 'enter' | 'climb'
+  /** The seat they are bound for or come from, and the side of the car they use. Left out: the driver's, from the left. */
+  readonly seat?: CarSeat
+  readonly side?: CarSide
+  /** How far over they have climbed (0..1), how far the seats are apart and how much room there is above a seat's floor (cells), and where the hands are. */
+  readonly climb?: ClimbHands & { readonly u: number; readonly over: number; readonly room: number }
   readonly t: number
   readonly duration: number
   /** 0..1 smooth blend from standing root scale/height into `inCar` cabin-fitted scale/yLift during `enter`. */

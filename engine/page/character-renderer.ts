@@ -34,6 +34,9 @@ export interface CharacterModelInfo {
   readonly heightCells: number
 }
 
+/** Places on a drawn body (world cells). */
+export type DrawnJoints = Readonly<Record<'hips' | 'crown' | 'palmL' | 'palmR' | 'ankleL' | 'ankleR', readonly [number, number, number]>>
+
 export interface CharacterRendererStats {
   readonly loadedModels: readonly CharacterModelInfo[]
   readonly playerAvatar: string | null
@@ -98,6 +101,8 @@ export interface CharacterRenderer {
   claim(p: Person, distCells?: number): CharacterPlacement
   /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
   drawnBody(seed: number): DrawnBody | null
+  /** Where the hands, feet and head of `seed` (or the player) were drawn in this frame or the last, for the checks. */
+  drawnJoints(seed: number | 'own'): DrawnJoints | null
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */

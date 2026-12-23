@@ -573,6 +573,8 @@ export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDra
 export interface HuskLoaded {
   driverDoor?: DriverDoor
   passengerDoor?: DriverDoor
+  rearLeftDoor?: DriverDoor
+  rearRightDoor?: DriverDoor
   vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; levelRanges: readonly HuskLevelRange[]; header: HuskHeader; paintRefLum: number
   /** Stops uploads still under way (frees their staging textures); `destroy` calls it. */
   cancel?: () => void

@@ -24,6 +24,7 @@ import {
   createAnimInstance,
   crowdVariety,
   drawnBodyOf,
+  drawnJointsOf,
   hasGroundChangedForLod,
   hasPendingTeleport,
   stepCharacterAnim,
@@ -40,7 +41,7 @@ import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
 import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
-import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, stepLoans, type ClipAsks } from './character-borrow.ts'
+import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, MIRRORED_CLIPS, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
@@ -1009,6 +1010,7 @@ export function createCharacterRenderer(
   let playerAvatarId: string | null = null
   let playerEquip = 0
   let npcDefaultId: string | null = null
+  let ownSeed = NaN
   let clipOverride: CharacterClipOverride | null = null
   let lastError: string | null = null
   let declining: Record<string, number> = {}
@@ -1841,7 +1843,7 @@ export function createCharacterRenderer(
   async function completeDonor(model: GpuCharacterModel): Promise<void> {
     const { bones, clipAliases } = model.asset
     if (bones.leftFoot < 0 || bones.rightFoot < 0) return
-    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && clipAliases[k] === undefined)
+    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && !MIRRORED_CLIPS[k] && clipAliases[k] === undefined)
     if (!missing.length) return
     const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
     const stop = new AbortController()
@@ -2062,6 +2064,7 @@ export function createCharacterRenderer(
       lastDrawnTris = 0
     },
     claim(p, distCells = 0) {
+      if (p.own) ownSeed = p.seed
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
       // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
       // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
@@ -2100,7 +2103,7 @@ export function createCharacterRenderer(
       const model = models.get(id)
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
-      if (p.weaponAnim && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
+      if ((p.weaponAnim || p.carEntry?.side === 'right') && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
       if (p.moveName) askClip(model.asks, model.asset, p.moveName)
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
@@ -2198,6 +2201,10 @@ export function createCharacterRenderer(
     drawnBody(seed) {
       const inst = animInstances.get(seed)
       return inst && inst.seenFrame >= frameNo - 1 ? drawnBodyOf(inst) : null
+    },
+    drawnJoints(seed) {
+      const inst = animInstances.get(seed === 'own' ? ownSeed : seed)
+      return inst && inst.seenFrame >= frameNo - 1 ? drawnJointsOf(inst) : null
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false

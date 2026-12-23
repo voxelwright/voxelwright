@@ -22,6 +22,7 @@ import type { BootGateController } from './boot-gate.ts'
 import { goal as homecomingGoal } from '../../../../../engine/page/homecoming.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
+import { carDoorsTold } from '../../../../../engine/page/car-told.ts'
 import { friendsFire } from './friends-fire.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
@@ -515,6 +516,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
+    onEnterSeat: (t, seat) => seat !== 'driver' && (carEntry?.takeSeat(t, seat,
+      () => { alive.mount(t, { byPlayer: true, seat, granted: true }); return 'mounted' },
+      // (The world has kept the seat for them since they asked.)
+      () => { if (t.ref) void far?.ride(t.ref, false) }) ?? false),
+    onLostSeat: (ref) => carEntry?.lostSeat(ref) ?? false,
+    onLeaveSeat: (t, seat) => seat !== 'driver' && (carEntry?.leaveSeat(t, seat, () => alive.mount(null, { keepEyePosition: true, keepHeld: true })) ?? false),
     exitWaits: (t, now) => carEntry?.exitWaits(t, now) ?? false,
     exitDropped: () => carEntry?.exitDropped(),
     suppressEnter: () => Boolean(carEntry?.active),
@@ -527,7 +534,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
-    arms: () => combatSpells?.arms() ?? null,
+    arms: () => combatSpells?.arms() ?? null, carWay: () => carEntry?.told, carLands: () => carEntry?.landsAt,
     tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
@@ -719,6 +726,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
+  if (others) others.cars = carDoorsTold((ref) => { const car = alive.things.find((t) => t.ref === ref && t.alive); return car && carEntry ? carEntry.targetOf(car) : null }, (x, z, refY) => groundUnder(x, refY + 10, z))
   if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
@@ -863,6 +871,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
     compat,
   })
+  compat.attach({ carEntry })
   sim.playHooks = { ...toolsApi.playHooks, carEntry,
     moverWorker: () => moverBridge.moverWorker,
     moverAge: () => moverBridge.moverAge,

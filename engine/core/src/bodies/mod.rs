@@ -1040,6 +1040,17 @@ impl Body {
     /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
     /// place is. Uses one 3x3 rotation matrix instead of four quaternion rotations (#1496).
     #[inline]
+    /// Whether any of its own cells is inside the box of another body, however either is turned.
+    pub(in crate::bodies) fn in_the_box_of(&self, other: &Body) -> bool {
+        let [rx, ry, rz] = crate::math::quat_to_inv_rot_mat(other.rot);
+        let by = sub(self.pos, other.pos);
+        self.turned.iter().any(|&p| {
+            let p = add(by, p);
+            let q = [dot(rx, p) + other.com[0], dot(ry, p) + other.com[1], dot(rz, p) + other.com[2]];
+            (0..3).all(|k| q[k] > -0.5 && q[k] < other.size[k] as f32 + 0.5)
+        })
+    }
+
     pub fn aabb(&self) -> Aabb {
         let half = [self.size[0] as f32 * 0.5, self.size[1] as f32 * 0.5, self.size[2] as f32 * 0.5];
         let lm = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];

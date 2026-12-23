@@ -121,6 +121,10 @@ export interface LivingWiringDeps {
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   readonly onEnterThing?: (thing: Thing) => boolean
   readonly onExitThing?: (thing: Thing) => boolean
+  /** The same for a passenger, through the door of their own seat (#2447). */
+  readonly onEnterSeat?: LivingOptions['onEnterSeat']
+  readonly onLostSeat?: LivingOptions['onLostSeat']
+  readonly onLeaveSeat?: LivingOptions['onLeaveSeat']
   readonly exitWaits?: (thing: Thing, now: boolean) => 'brake' | 'coast' | false
   readonly exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
@@ -234,6 +238,9 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
     onExit: (thing) => walkAfterRide && Boolean(deps.onExitThing?.(thing)),
+    onEnterSeat: deps.onEnterSeat,
+    onLostSeat: deps.onLostSeat,
+    onLeaveSeat: (thing, seat) => walkAfterRide && Boolean(deps.onLeaveSeat?.(thing, seat)),
     exitWaits: (thing, now) => walkAfterRide && (deps.exitWaits?.(thing, now) ?? false),
     exitDropped: () => deps.exitDropped?.(),
     suppressEnter,

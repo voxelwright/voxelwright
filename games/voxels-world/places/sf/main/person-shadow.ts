@@ -1,5 +1,6 @@
 // The local player's own body on the shadow worker: where they arrive, stand and walk (`me`, `settle`, `seated`), the
 // on-foot worker's life and recovery, and the fly key.
+import type { Act } from '../../../../../engine/page/act.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, withGroundAt } from '../../../../../engine/page/bay.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
@@ -64,6 +65,10 @@ export interface PersonShadowDeps {
   readonly arms?: () => Arms | null
   /** Whether the eye is on a trip of its own (a dive from the map, the arrival): it is over the city, and the person is not. */
   readonly tripping?: () => boolean
+  /** The car door they are on their way through, for the same. */
+  readonly carWay?: () => Act['c']
+  /** Where they will stand beside the car they are getting out of (car-entry-runtime.ts `landsAt`). */
+  readonly carLands?: () => readonly [number, number, number] | null | undefined
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
@@ -143,7 +148,13 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     if (!eyeAt || !deps.tripping?.()) { eyeAt = [pose.x * M, pose.y * M, pose.z * M]; eyeYaw = pose.yaw }
     return { at: eyeAt, yaw: eyeYaw }
   }
-  const others = far ? presence(far, folk, over, () => { const f = me.feet; if (f) { eyeAt = [f.at[0], f.at[1] + 16.5, f.at[2]]; eyeYaw = f.yaw } return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null) } : eyeTold() }, takenOff) : null
+  const others = far ? presence(far, folk, over, () => {
+    const f = me.feet, out = deps.carLands?.()
+    // (Getting out of a car, they are where they will stand beside it. Their body on foot is made a moment later, and passes over the sill.)
+    if (out) { eyeAt = [out[0], out[1] + 16.5, out[2]]; eyeYaw = f?.yaw ?? me.carEntryPose?.yaw ?? pose.yaw; return { at: eyeAt, yaw: eyeYaw, act: actOf(me.doings, null, deps.carWay?.()) } }
+    if (f) { eyeAt = [f.at[0], f.at[1] + 16.5, f.at[2]]; eyeYaw = f.yaw }
+    return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null, deps.carWay?.()) } : eyeTold()
+  }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
     const prevHere = far.onhere

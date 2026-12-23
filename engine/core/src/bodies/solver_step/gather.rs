@@ -562,6 +562,15 @@ impl Bodies {
             {
                 continue;
             }
+            // Someone getting out of a car goes through that car until they are out of it (`let_through`).
+            let through = |one: &Body, other: &Body| one.live.as_ref().is_some_and(|live| live.through != 0 && live.through == other.id);
+            if through(a, b) || through(b, a) {
+                let ghost = if through(a, b) { i } else { j };
+                if !self.clear_of(ghost) {
+                    continue;
+                }
+            }
+            let (a, b) = (&self.list[i], &self.list[j]);
             let apart = sub(b.pos, a.pos);
             let v_rel = sub(a.vel, b.vel);
             let sweep_ext = dot(v_rel, v_rel).sqrt() * h + 0.15;

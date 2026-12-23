@@ -20,6 +20,7 @@ import {
 } from './sculpted-car-manifest.ts'
 import {
   sculptedDriverCabin,
+  sculptedSeatPlaces,
   sculptedSteeringGripLocal,
   sculptedWheelKey,
   type SculptedDriverTelemetry,
@@ -265,6 +266,10 @@ export function createSculptedCarRuntime(
       const slot = byId.get(modelId)
       if (!slot || !hasAnyLoadedTier(slot)) return undefined
       return sculptedDriverCabin(size, baseCabin, slot.manifest)
+    },
+    seatPlacesFor(modelId, size) {
+      const slot = byId.get(modelId)
+      return slot && hasAnyLoadedTier(slot) ? sculptedSeatPlaces(size, slot.manifest) : undefined
     },
     steeringGripLocalFor(modelId, size, steerRad) {
       const slot = byId.get(modelId)

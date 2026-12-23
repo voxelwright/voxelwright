@@ -26,6 +26,7 @@ import {
   type Binding, type Controls, type DriveTune, type Fine, type FineKept, type Living, type Making,
   type Scheme, type Thing,
 } from "../../../engine/page/living/types.ts"
+import { cabinOf } from "../../../engine/page/car-doors.ts"
 import { type Air } from "../../../engine/page/living/cabin.ts"
 import type { Seat } from "../../../engine/page/link.ts"
 import { recordSeats } from "../../../engine/rules/car-seats.mjs"
@@ -466,7 +467,7 @@ export function living(o: LivingOptions): Living {
     ls.reached = thing
     reachedWords = words
     offerEnter('beside', thing && {
-      verb: words ? 'ride' : SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => (words ? ls.company.asPassenger(thing) : enterThing(thing)),
+      verb: words ? 'ride' : SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => (words ? ls.company.asPassenger(thing) : ls.company.wheel(thing)),
       ...(words ? { words } : o.world && thing.ref && ls.company.seats(thing).length > 1 ? { hold: () => ls.company.asPassenger(thing) } : {}),
     })
   }
@@ -747,11 +748,7 @@ export function living(o: LivingOptions): Living {
       // Mended whole by the world: its record tells of no damage any more.
       else if (ctrl && thing.durableDamage) ls.repairLook(thing)
     })
-    o.world.onlostride = (ref) => {
-      if (ls.riding?.ref !== ref) return
-      mount(null)
-      o.hud.notice('Someone took your seat while you were away.', 4000)
-    }
+    o.world.onlostride = (ref) => ls.company.lost(ref)
     o.world.onliving = ({ thing: ref, body }) => {
       const was = things.findIndex((t) => t.ref === ref)
       if (was >= 0) {
@@ -1151,15 +1148,15 @@ export function living(o: LivingOptions): Living {
       if (!ls.riding || !at) return null
       // On the seat where the body is now (its middle of mass is where the core found it, not the box's middle, #333).
       const hs = huskStreet()
-      // (A shared world's record says which mesh a car is by its look alone: with no cabin of its own yet, it is as roomy as that mesh.)
-      const model = ls.riding.modelId ?? ls.riding.husk?.id, room = ls.riding.cabin ?? (ls.riding.husk && ls.riding.seats?.[0] && getSculptedCarManifest(ls.riding.husk.id)
-        ? { seat: ls.riding.seats[0], enclosed: true, floorY: ls.riding.seats[0][1], ceilY: ls.riding.size[1] - 1, halfW: 3.4 } : undefined)
+      const model = ls.riding.modelId ?? ls.riding.husk?.id, room = cabinOf(ls.riding)
       const cabin = (model && room && hs?.driverCabinFor?.(model, ls.riding.size, room)) || ls.riding.cabin
       const passenger = ls.seatName !== 'driver', by = passenger ? ls.company.from(ls.riding, ls.seatName) : [0, 0, 0]
       const wheelSeat: readonly [number, number, number] = cabin
         ? cabin.seat
         : ls.company.seats(ls.riding).length > 1 ? ls.company.seats(ls.riding)[0].at : ls.riding.seats?.[0] ?? [ls.riding.size[0] / 2, Math.max(0, ls.riding.size[1] / 2 - 3), ls.riding.size[2] / 2]
-      const localSeat: readonly [number, number, number] = [wheelSeat[0] + by[0], wheelSeat[1] + by[1], wheelSeat[2] + by[2]]
+      // (Where the car's own mesh has that seat, which is where the way in through its door ends.)
+      const place = ls.seatName !== 'driver' && model ? hs?.seatPlacesFor?.(model, ls.riding.size)?.[ls.seatName] : undefined
+      const localSeat: readonly [number, number, number] = place ?? [wheelSeat[0] + by[0], wheelSeat[1] + by[1], wheelSeat[2] + by[2]]
       const placed = placeOf(ls.riding, localSeat)
       const seat0 = ls.riding.seat ?? [0, -3, 0], fallbackOff = placed ? null : turned(at.rot, [seat0[0] + by[0], seat0[1] + by[1], seat0[2] + by[2]])
       const worldAt: [number, number, number] = placed ?? [at.at[0] + fallbackOff![0], at.at[1] + fallbackOff![1], at.at[2] + fallbackOff![2]]

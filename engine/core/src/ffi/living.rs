@@ -314,6 +314,13 @@ pub extern "C" fn living_ghost(x: i32, y: i32, z: i32, wide: u32, tall: u32, dee
     INSTANCE.with_borrow_mut(|i| moving(i).ghost([wide as usize, tall as usize, deep as usize], [x, y, z]))
 }
 
+/// Lets a ghost through one body, the car its person has just got out of, until the two no longer overlap. Returns 1
+/// while they do, 0 when they are apart already or either is not there.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_through(ghost: u32, body: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).let_through(ghost, body) as u32)
+}
+
 /// A push on a living thing: so much speed added to it at once (cells a second). Returns 1 if it is there.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_kick(id: u32, vx: f32, vy: f32, vz: f32) -> u32 {

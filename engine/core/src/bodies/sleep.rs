@@ -1301,6 +1301,10 @@ impl Bodies {
                         if !other.asleep || other.ghostly() || wake.contains(&other.id) {
                             continue;
                         }
+                        // (The car they are getting out of does not feel them.)
+                        if ghost.live.as_ref().is_some_and(|live| live.through == other.id) {
+                            continue;
+                        }
                         if ghost_sweep_hits(ghost, &m, he, dist, other) {
                             wake.push(other.id);
                         }

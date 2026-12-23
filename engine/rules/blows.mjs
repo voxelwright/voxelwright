@@ -37,10 +37,11 @@ const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number
  * @param blast   breaks the world at a place, as an ask does: (at, radius, spark)
  * @param ignite  lights what burns at a place, as an ask does: (at, radius)
  * @param rested  a held thing that was thrown has come to rest as cells again: (thing id, who threw it, its rows) => it is a made thing where it lies, to be picked up again
+ * @param bodyOf  the core's body of a living thing, by its thing's id, or nothing when it is gone
  * @param lost    a held thing that was thrown broke, or never came to rest: (thing id, who threw it) => its record goes
  * @param letGo   what someone holds leaves their hand to be thrown (rules/holding.mjs): (by) => its cells as the core takes a living thing's ({cells, size}), or nothing
  */
-export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {} }) {
+export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {}, bodyOf = () => undefined }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt)
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** How many blasts and fires each rule asked for this second. */
@@ -99,6 +100,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
 
   /** Where each was last told to be, when, and how fast they were going then (cells a second): a ghost is carried on between tellings. */
   const going = new Map()
+  /** What each who rides sits in: their ghost goes through that car alone, until it is out of it (`living_through`). */
+  const sat = new Map()
   const put = (ghost, at, yaw) => {
     // Its front the way they face: a figure's yaw is 0 to the north (-z) and a quarter turn to the east.
     const turn = (Math.PI / 2 - yaw) / 2
@@ -121,7 +124,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     const c = getCore()
     let ghost = ghosts.get(p.by)
     // One who rides has no ghost: it would stand inside what they ride and shove it about (a kart went sideways off the street).
-    if (p.gone || p.riding) { if (ghost) { c.living_vanish(ghost); ghosts.delete(p.by); whose.delete(ghost); going.delete(p.by) } return }
+    if (p.gone || p.riding) { if (ghost) { c.living_vanish(ghost); ghosts.delete(p.by); whose.delete(ghost); going.delete(p.by) } if (p.gone) sat.delete(p.by); else sat.set(p.by, p.riding); return }
     // How fast they are going, from the last telling to this: no faster than anything goes here, and nothing for a jump from place to place.
     const was = going.get(p.by), dt = was ? (now - was.t) / 1000 : 0
     const v = was && dt > 0.02 && dt < 0.5 ? p.at.map((c, a) => (c - was.at[a]) / dt) : [0, 0, 0], fast = Math.hypot(...v)
@@ -132,6 +135,10 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       ghosts.set(p.by, ghost); whose.set(ghost, p.by)
     }
     put(ghost, p.at, p.yaw)
+    // Getting out, they stand in the side of the car, and pushed a parked one 40 cm (#2447). Everything else can hit them at once.
+    const car = sat.get(p.by) !== undefined && bodyOf(sat.get(p.by))
+    if (car) c.living_through(ghost, car)
+    sat.delete(p.by)
   }
   /** The core was swapped: drop old body ids and put ghosts for everyone here into the new core. */
   function recored(now = Date.now()) {
@@ -147,6 +154,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
   function sweep(now) {
     const c = getCore(), sim = simTime(now)
     for (const [by, ghost] of ghosts) if (!folk.has(by)) { c.living_vanish(ghost); ghosts.delete(by); whose.delete(ghost); going.delete(by) }
+    for (const by of sat.keys()) if (!folk.has(by)) sat.delete(by)
     for (const [body, t] of thrown) if (sim - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
     for (const [pair, t] of lately) if (sim - t > AGAIN) lately.delete(pair)
     threw.clear(); blasted.clear(); lit.clear()
