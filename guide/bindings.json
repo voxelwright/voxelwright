@@ -1065,6 +1065,7 @@
     "engine/plugins/gone/world.mjs": "file",
     "engine/plug.mjs": "lines:^const port =|/plugins/look",
     "engine/test/whole.mjs": "lines:^const (DOES|HEARS) =",
+    "engine/serve/world-routes.mjs": "lines:reportCore",
     "engine/serve.mjs": "lines:^const (REALMS_MOST|IDLE|realmsDir) =|if \\(foreign\\(req\\)\\) return send|coreLookNow|world\\.swap|coreReports|notifyCore|coreStatus|pageUpdates|reportCore|reply\\.(state|receipt)|report\\.state|core notification|changed: (true|false), worlds|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|const receipt =|core, receipt|worlds\\.some|went\\.error|pages\\.every|for \\(const reader of readers\\)|activeBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|swapChangedRealms|coreVersion|notifyCore|reportCore|sequence|reply[.]|counts[.]workers|valid = value|workers: \\{ sectors|report\\[name\\]|report[.]sectors|report[.]shadow|workerUpdate",
     "engine/make/rules.mjs": "lines:^export const CANNOT|^const TRIES",
     "engine/page/local.ts": "types:Rules",
@@ -1102,7 +1103,7 @@
     "engine/page/bay/compile.ts": "lines:instantiateStreaming|stockURL|recoveryModule|modPromise",
     "engine/page/bay/workers.ts": "lines:recoveryModule|rejected|activeURL|modPromise|workerBuild|wasm, build",
     "engine/page/frames.ts": "lines:^export const LOG",
-    "engine/serve.mjs": "lines:^// With --world it also keeps one shared world \\(world.mjs\\)|^const regenTtl|^const ANCHORS|'/world/anchors'|^const anchor = |activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|workers: |workerUpdate|counts[.]workers|report[.]sectors|report[.]shadow",
+    "engine/serve.mjs": "lines:^// With --world it also keeps one shared world \\(world.mjs\\)|^const regenTtl|^const ANCHORS|activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|workers: |workerUpdate|counts[.]workers|report[.]sectors|report[.]shadow",
     "engine/package.json": [
       "scripts.core",
       "scripts.check"
@@ -1110,7 +1111,9 @@
     "engine/page/march/config.ts": "lines:^export const (PANES|THROUGH) =|^fn litWindow",
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)",
     "engine/world.mjs": "lines:startupBytes",
-    "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
+    "engine/http-util.mjs": "lines:^export (function safeEqual|function createTsStripCache)",
+    "engine/mime-types.mjs": "lines:^export const MIME_TYPES",
+    "engine/serve/world-routes.mjs": "lines:'/world/anchors'|^const anchor = ",
     "engine/serve/world-host.mjs": "lines:^export function createWorldHost",
     "engine/page/glow/tonemap.ts": "lines:^override (RCAS|RAIN):"
   },
@@ -1372,7 +1375,9 @@
   },
   "guide/multiplayer.md": {
     "engine/world.mjs": "lines:emotes[.]has",
-    "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
+    "engine/serve/world-routes.mjs": "lines:^export function createWorldRoutes|'/world/mends'",
+    "engine/serve/world-file.mjs": "lines:^export (const onDisk|function onDisk)",
+    "engine/door.mjs": "lines:^sit\\(pc|^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",
     "engine/page/local.ts": "lines:^lobbies\\?:",

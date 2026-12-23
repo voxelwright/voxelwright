@@ -609,6 +609,8 @@ let checks = [
   ['anchor-zones', 'node', ['test/anchor-zones.mjs'], false],
   ['world-fold', 'node', ['test/world-fold.mjs'], false],
   ['world-file', 'node', ['test/world-file.mjs'], false],
+  ['host-bundle', 'node', ['test/host-bundle.mjs'], false, here, { noCore: true }],
+  ['host-seat', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/host-seat.mjs'], false, here, { noCore: true }],
   ['fine', 'node', ['test/fine.mjs'], true],
   ['helper', 'node', ['test/helper.mjs'], true],
   ['kept', 'node', ['test/kept.mjs'], true],

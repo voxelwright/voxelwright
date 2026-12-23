@@ -31,6 +31,7 @@ flowchart LR
 | [engine/door.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/door.mjs) | Answers each page's offer, checks who it is, and passes a fixed list of requests to the world. Nothing else from outside reaches the world. |
 | [engine/ping.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.mjs) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
 | [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
+| [engine/serve/world-host.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/world-host.mjs), [engine/serve/world-routes.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/world-routes.mjs) | What stands round a world: who hears it, how it is kept, and the one list of its `/world/…` routes. Neither touches the disk or a socket itself (see below). |
 | [engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
 | [master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
@@ -45,6 +46,13 @@ flowchart LR
 | [engine/page/lateness.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lateness.ts) | How late the line is, for both. |
 
 A page can't host a world yet. (The master can [take one that does](/master#a-page-that-hosts), where its operator allows it.) The **Host a server** view in the Servers panel shows the command that starts a dedicated server. The game offers it only where the master takes servers from players. [Host a server](/hosting) covers running one from an archive.
+
+**There is one copy of the server's logic.** The plan is that a player's own page can host a city for friends, with the same files in a Worker. So those files are given what only a server has:
+
+- `serve.mjs` gives `world-host.mjs` the disk (`onDisk` in `engine/serve/world-file.mjs`: read, append, take the place of, set aside, sweep, keep beside) and the two threads it starts, the world's and the fold's.
+- `door.mjs` takes three things that a server leaves out: `fetch`, how it asks the world; `signedBy`, a check of a signature that may answer later; and `sit`, the seat of the host's own page. That page comes in by the same signed hello, with the same password, bans and limits as a visitor. It isn't an admin. All it is excused from is having a network address.
+
+`node engine/test/all.mjs --only host-bundle,host-seat` holds them to it. The first bundles the world, its host and the door for a browser, and fails on any import from Node that isn't on its list, with the reason for each. So don't import `node:fs` in one of these files: take what you need from whoever starts them.
 
 There is a second, trusted way to share: `serve.mjs --world <file>` alone keeps one shared world that any page it serves joins with `?shared=1`. Those pages come from the same machine (or the owner's tailnet) and talk to the world server directly, with no door. Everything below is about strangers.
 

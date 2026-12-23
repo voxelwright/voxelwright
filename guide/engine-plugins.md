@@ -10,7 +10,7 @@ A shared world (see [the engine](/engine)) changes while it runs, in two ways. A
 - **Rule.** Source text of at most `SOURCE_MOST` characters, kept with the world under an id. It listens with `on(name, fn)`. The handler receives a copy of the world and returns what it wants done.
 - **Want.** One thing a rule asks for, such as `world.actor(id, {...})`. Wants are data. The world process checks every field (`obey` in `engine/world.mjs`, then the handler for that want) and refuses what is wrong. The rule hears `refused`.
 - **Actor.** A body the world moves for a rule. Everyone sees it. See [living things and people](/living).
-- **Guide.** The text served at `GET /world/`. It lists every event a rule hears and every want it may make, with limits. It is `GUIDE` in `engine/serve.mjs` plus the `guide.txt` of each plugin that loaded. Models that write rules are shown this text, so it is the rule API.
+- **Guide.** The text served at `GET /world/`. It lists every event a rule hears and every want it may make, with limits. It is `GUIDE` in `engine/serve/protocol.mjs` plus the `guide.txt` of each plugin that loaded. Models that write rules are shown this text, so it is the rule API.
 - **Plugin.** A folder `engine/plugins/<name>/` with up to four files, below.
 - **Realm.** A world with its own record. One server keeps many, each with its own file, rules and people, and one of them is home. A static page runs a realm of its own with no server ([below](#realms)).
 
