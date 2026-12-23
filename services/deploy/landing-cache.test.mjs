@@ -311,12 +311,12 @@ test('deploy.yml caches engine/dist-sf/landing with all required inputs and skip
     return i
   }
   assert.ok(pos('- name: restore sf landing') < pos('- name: cache core.wasm'))
-  assert.ok(pos('- name: restore sf landing') < pos('- name: cache data bundle'))
+  assert.ok(pos('- name: restore sf landing') < pos('- name: cache sf brotli'))
   assert.ok(pos('node sf/build.mjs --br-only releases/,bay/') < pos('- name: save sf landing'))
 
   // Site hit skips core.wasm, data bundle, Rust, binaryen, engine/data/core tracks, and sf/build.mjs.
   const skipExpr = "inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'"
-  for (const step of ['cache core.wasm', 'cache data bundle']) {
+  for (const step of ['cache core.wasm', 'cache sf brotli']) {
     const block = extractStepBlock(workflow, step)
     assert.ok(block.includes(`if: ${skipExpr}`), `${step} skips on site landing hit`)
   }
