@@ -126,7 +126,7 @@ export function createSignLight(gain = 1): SignLight {
         const t = Math.min(1, (worth[i] - least) / (0.25 + 0.3 * least))
         const p = power * t * t * (3 - 2 * t), o = i * STRIDE
         // A wet road shows a far sign nearer the eye than the sign: about halfway. There a mirror would show it as bright
-        // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 a pink blade 60 m off turned a yellow house orange.
+        // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 the blades down a block washed whole house fronts pink.
         const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
         lit++
         sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
