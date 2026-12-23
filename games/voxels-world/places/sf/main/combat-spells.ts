@@ -68,6 +68,7 @@ import type {
   resolveShotImpact as resolveShotImpactFn,
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { traceFirearmImpact, type RayWorldInput, type traceWorldRay as traceWorldRayFn } from '../../../../../engine/page/ray-hit.ts'
+import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Shock } from '../../../../../engine/page/residents.ts'
@@ -89,6 +90,9 @@ import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
 import { EMPTY_SHOOTER, type ShooterApi } from './shooter-api.ts'
 import { sharedFire } from './combat-shared.ts'
+import { friendsHit, shootable } from './friends-hit.ts'
+import type { Hit } from '../../../../../engine/page/fired.ts'
+import type { Aimed } from '../../../../../engine/page/presence.ts'
 import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
 export type { V3 }
@@ -170,6 +174,8 @@ export interface CombatSpellsDeps {
   readonly resetUpperWindows?: () => void
   /** True from a death until the player is put back: the wheel slows nothing then. */
   readonly isPlayerDead?: () => boolean
+  /** Every other player as they are drawn, in a shared world. */
+  readonly aimed?: () => readonly Aimed[]
   readonly getRealmUiRef: () => { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null
   readonly getTelemetry: () => Recorder | null
   readonly getTools: () => readonly { readonly name: string }[]
@@ -458,11 +464,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       ignoreBodyId: alive.riding?.id,
     }
   }
+  /** Everyone a ray may meet: folkSeen has the street's people alone. */
+  const bodies = () => (deps.aimed ? shootable(folkSeen.values(), deps.aimed()) : folkSeen.values())
   /** General tool ray, including the broad NPC shapes used by lasers and rockets. */
   const rayHit = (from: readonly number[], dir: readonly number[], reach: number): RayHit | null =>
-    traceWorldRay(from, dir, reach, { ...rayInput(), people: folkSeen.values() })
+    traceWorldRay(from, dir, reach, { ...rayInput(), people: bodies() })
   const firearmRaycast = (from: readonly [number, number, number], dir: readonly [number, number, number], reach: number): RayHit | null =>
-    traceFirearmImpact(from, dir, reach, rayInput(), folkSeen.values(), (seed) => ragdolls.poseFor(seed))
+    traceFirearmImpact(from, dir, reach, rayInput(), bodies(), (seed) => ragdolls.poseFor(seed))
 
   let combatHitmarkers = loadShooterPrefs().combatHitmarkers
   let lastLaserHitmarkerAt = -1000
@@ -490,10 +498,16 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     nowMs: () => simClock.nowMs(), markShot, triggerHitmarker,
   })
 
+  /** Of that, whom it hit (friends-hit.ts). */
+  const friends = far && deps.aimed ? friendsHit({
+    far, aimed: deps.aimed, now: () => simClock.nowMs(), thing: (body) => alive.things.find((t) => t.id === body)?.ref,
+    clear: (from, way, long) => !traceWorldRay(from, way, long, { worldKind: (x, y, z) => core.world_kind(x, y, z) }), harmless: () => isResetInProgress() || blockIfShielded() || (passiveMode()?.passive ?? false),
+    mark: (weapon, head) => (weapon === 'laser' ? markShot('laser', false) : triggerHitmarker(head)),
+  }) : null
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat, flown = 0) => {
+  const fight = (c: Combat, flown = 0, hit: Hit | null = null) => {
     if (isResetInProgress() || blockIfShielded()) return
-    if (shared) return shared.fight(c, flown)
+    if (shared) return shared.fight(c, flown, hit)
     addWaiting()
     mover.postMessage({ combat: c } satisfies Ask)
     wakeBodies()
@@ -971,6 +985,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       me.weapon = null
       return
     }
+    if (friends && curTool === 'saber' && act.saberSwinging && act.saberSwingT < act.saberSwingTime && poseOut.move?.aim) friends.swing(f.at, poseOut.move.aim)
     let model = poseOut.model
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
@@ -1034,7 +1049,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       probeVehicleTire,
       probeVehicleGlass,
       raycast: rayHit,
-      firearmRaycast,
+      firearmRaycast, ...(friends && { sightWithin: friends.within }),
       groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
       carveCells,
       // The blade through loose pieces it passes (the world's cells come as the arena's kerf).
@@ -1046,6 +1061,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           const k = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / Math.max(1e-6, ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])))
           if (Math.hypot(ap[0] - ab[0] * k, ap[1] - ab[1] * k, ap[2] - ab[2] * k) < r) fight({ op: 'carveCapsule', body: id, a: [a[0], a[1], a[2]], b: [b[0], b[1], b[2]], radius })
         }
+        friends?.blade(a, b)
         knock(b, 10, 20, 300)
       },
       igniteCell: (cell) => {
@@ -1057,7 +1073,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       },
       ballisticsFire: (caliber, from, dir, hit, shot) => {
         if (isResetInProgress() || blockIfShielded()) return 0
-        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] }, hit?.dist)
+        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] }, hit?.dist, friends?.round(caliber, from, dir, hit ?? null))
         const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
         emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
         if (!hit) return 0
@@ -1114,6 +1130,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           const bh = rayHit(o, d, left)
           const folkHit = shootFolk(o, d, bh?.npcSeed !== undefined ? bh.dist + 4 : (bh?.dist ?? left), 'laser', { dt })
           if (!bh) break
+          friends?.laser(o, d, bh, dt)
           if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
           if (bh.bodyId === 0 && !bh.car && bh.npcSeed === undefined) {
             pillars?.onLaserHit(o, bh.pos, bh.normal)
@@ -1520,7 +1537,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     groundSample,
     arms,
     /** What a ray meets, someone's own figure (`seed`) left out: a friend's shot starts at their own hand. */
-    traceFrom: (from: V3, way: V3, reach: number, seed: number): RayHit | null => traceWorldRay(from, way, reach, { ...rayInput(), people: [...folkSeen.values()].filter((p) => p.seed !== seed) }),
+    traceFrom: (from: V3, way: V3, reach: number, seed: number): RayHit | null => traceWorldRay(from, way, reach, { ...rayInput(), people: [...bodies()].filter((p) => p.seed !== seed) }),
     syncWeapon,
     stepShooter,
     stepSpells,

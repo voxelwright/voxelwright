@@ -1,5 +1,7 @@
 // What a figure is doing, as it crosses the wire (#2447; what each part means: figure-told.ts), and the one check of
 // it: the server's, of what a page says (rules/figure.mjs), and every page's own, of what a server passes on.
+/** Two of the flags `f` (figure-told.ts `IS`) that the world's process reads too: on the ground, and down for good, till the hospital (rules/hits.mjs). */
+export const DOWN = 16, OUT = 512
 export interface Act { w?: string; a?: [number, number]; n?: [number, number, number]; f?: number; /** On their way through a car's door (car-told.ts): the car, the seat (0 to 3), its side (1 right), out (1) or in, and tenths of a second since they set out. */ c?: [string, number, number, number, number] }
 
 const TOOL = /^[a-zA-Z0-9]{1,16}$/, THING = /^[\w/.:-]{1,64}$/

@@ -872,7 +872,7 @@ export async function createCombatTools(
     h.handPos[2] + h.handRight[2] * local[0] + h.handUp[2] * local[1] + h.handBack[2] * local[2],
   ]
   const handFwd = (h: WeaponHolder): V3 => unit([-h.handUp[0], -h.handUp[1], -h.handUp[2]])
-  /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character. */
+  /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character: what it meets, or who is seen inside it. */
   const resolveAim = (from: Vec3, d: V3, maxDist: number, h: WeaponHolder | null, raycast = cb.raycast): { target: V3; hit: RayHit | null } => {
     let hit = raycast?.(from, d, maxDist) ?? null
     if (h && hit) {
@@ -882,7 +882,8 @@ export async function createCombatTools(
         hit = raycast?.(start, d, maxDist - minAhead) ?? null
       }
     }
-    return { target: hit ? [...hit.pos] as V3 : add(from, mul(d, maxDist)), hit }
+    const within = hit?.bodyId ? cb.sightWithin?.(from, d, hit) : null
+    return { target: within ? [...within] as V3 : hit ? [...hit.pos] as V3 : add(from, mul(d, maxDist)), hit }
   }
 
   // ── Saber ──

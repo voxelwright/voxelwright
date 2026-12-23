@@ -81,7 +81,9 @@ const MASTER_PROTO = 1
 const BODY_MOST = 8 << 20, FINE_MOST = 16 << 20
 /** How many people who gave the password are kept: past it, whoever gave it longest ago gives it again. */
 const KNOWN_MOST = 500
-const CTL_MOST = 4096, INFLIGHT_MOST = 8, STREAMS_MOST = 1
+const CTL_MOST = 4096, STREAMS_MOST = 1
+/** How many of one page's requests the world may be at work on at once. */
+export const INFLIGHT_MOST = 8
 const RULE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 
@@ -247,7 +249,7 @@ export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
 export function budgetOf(ask) {
   // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
-  if (ask.blast || ask.shots !== undefined) return 'shot'
+  if (ask.blast || ask.shots !== undefined || ask.hits !== undefined) return 'shot'
   if (ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined) return 'changed'
   if (ask.ignite || ask.ball) return 'shot'
   if (ask.edit && ask.thing !== undefined) return 'made'
@@ -256,7 +258,7 @@ export function budgetOf(ask) {
 
 /** How many shots a blast, a fire or a ball counts as: a rocket's blast (12 cells) is one, and the biggest there is (40) twelve, for the work it is to the world. */
 export const shotCost = (ask) => {
-  if (!ask.blast && ask.shots !== undefined) return shotsCost(ask.shots)
+  if (!ask.blast && (ask.shots !== undefined || ask.hits !== undefined)) return shotsCost(ask.shots ?? [], ask.hits)
   const radius = ask.blast ? Number(ask.radius) : 0
   return Math.max(1, Math.min(12, Math.ceil((radius / 12) ** 2) || 1))
 }

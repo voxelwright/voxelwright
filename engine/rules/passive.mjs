@@ -48,10 +48,21 @@ export function passives() {
       const f = fresh.get(a)
       if (f) f.holds = false
     },
-    /** Someone arrives (`back` false), or is back from the hospital: safe for a little, though not more than once in FRESH_AGAIN, and not by leaving a fight and coming in again. */
-    arrived(by, now, back = false) {
-      if (now - (fresh.get(by)?.at ?? -Infinity) < FRESH_AGAIN || (!back && waits(by, now) > 0)) return
+    /**
+     * Someone arrives (`back` false), or is back from the hospital: safe for a little, though not more than once in
+     * FRESH_AGAIN, and not by leaving a fight and coming in again. `downed`: a player knocked them out, as the world saw
+     * it: then every time. Whether they are.
+     */
+    arrived(by, now, back = false, downed = false) {
+      if (!downed && (now - (fresh.get(by)?.at ?? -Infinity) < FRESH_AGAIN || (!back && waits(by, now) > 0))) return false
       fresh.set(by, { at: now, holds: true })
+      return true
+    },
+    /** What they were given begins again, unless they have hurt someone by then. Whether it does. */
+    anew(by, now) {
+      const f = fresh.get(by)
+      if (f?.holds) f.at = now
+      return !!f?.holds
     },
     /** They have gone, or fallen silent: it ends as if they had left it, and is so still if they are back before that. When they last fought is kept. */
     left(by, now) { if (on.get(by) === Infinity) on.set(by, now + ENDS) },

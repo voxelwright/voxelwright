@@ -21,8 +21,8 @@ import { COASTS, passives } from './passive.mjs'
 const FALLS = 60_000
 /** How long a round or a wave may do harm after it was fired (ms: a little over rules/shooting.mjs `IN_FLIGHT`), and how many shots are remembered. */
 const FLIES = 2000, FLYING = 512
-/** A car rolls on until it has moved less than this (cells) for this long (ms). And how long after a fall somebody may be back from the hospital by it (ms). */
-const STILL = 1, ROLLS = 500, FELL = 60_000
+/** A car rolls on until it has moved less than this (cells) for this long (ms). And how long after a fall somebody may be back from the hospital by it, and how long that may take to fade in on their page (ms). */
+const STILL = 1, ROLLS = 500, FELL = 60_000, FADES = 10_000
 /** How many such places are remembered. */
 const PLACES = 96
 /** The flag of a figure that lies down (page/figure-told.ts `IS.down`). */
@@ -46,6 +46,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
   const drove = new Map()
   /** When each player last fell, by a blow or by themselves, if they have not been to the hospital for it. */
   const fell = new Map()
+  /** Since when those are up who were given safety for it, till their page says that they are back. */
+  const up = new Map()
   /** Where something was broken or lit, whose doing, how far that reaches, and when: the newest last. */
   const places = []
   /** The shots that may yet hurt a car, the newest last: whose, until when, and along which line, or how near which place, or which cars burn (`on`). */
@@ -104,10 +106,26 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       const p = folk.get(by)
       if (!p || !player(by)) return { error: 'nobody of that name is in the world', status: 409 }
       // (Once for each fall, and only one the world knows of.)
-      if (back && now - (fell.get(by) ?? -Infinity) < FELL) { fell.delete(by); judge.arrived(by, now, true); home(by) }
+      if (back && now - (fell.get(by) ?? -Infinity) < FELL) {
+        // (Safe since they were up. But the hospital had to fade in before they could walk: it begins only now.)
+        const fades = now - (up.get(by) ?? -Infinity) < FADES
+        fell.delete(by); up.delete(by)
+        if (!fades || !judge.anew(by, now)) judge.arrived(by, now, true)
+        home(by)
+      }
       const answer = on === undefined ? judge.stands(by, now) : judge.ask(by, on, now)
       if (on !== undefined) { self.step(now); tell(p) }
       return answer
+    },
+    /**
+     * Someone who was knocked out is up again, as the world hears it (rules/hits.mjs). They are safe from then, and not
+     * only from when their page has faded in and asks (`ask`), and the way to the hospital is not counted as theirs.
+     * `downed`: a player did it.
+     */
+    woke(by, now = Date.now(), downed = false) {
+      if (!player(by) || (!downed && now - (fell.get(by) ?? -Infinity) >= FELL)) return
+      if (judge.arrived(by, now, true, downed)) up.set(by, now)
+      home(by)
     },
     /** How someone is told to every page: 1 passive, 2 while it ends, and nothing for everyone else. */
     told(by) { const s = judge.stands(by, Date.now()); return s.passive ? { passive: s.ends ? 2 : 1 } : {} },
@@ -178,6 +196,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       // (Lying down, as their own page says it of their figure: a fall nobody gave them.)
       for (const p of folk.values()) if (((p.act?.f ?? 0) & LIES) !== 0 && player(p.by)) fell.set(p.by, now)
       for (const [by, t] of fell) if (now - t >= FELL) fell.delete(by)
+      for (const [by, t] of up) if (now - t >= FADES) up.delete(by)
       self.cover(now)
     },
     /** What the core is to let pass as of now: ten times a second, and at once when anybody has changed seats. */

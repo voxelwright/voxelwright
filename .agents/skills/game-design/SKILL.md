@@ -76,7 +76,8 @@ Short, design-level facts. The full lists, with every limit, are in `game-mechan
 - **Authority.** In a shared world `world.mjs` runs the one core everyone sees. Of the page's mover asks,
   `engine/page/link.ts` forwards only `blast`, `ignite`, `ball` and `edit`; offers, holding and throwing go by their
   own paths (`far.act`, `far.ask`), and what weapons fire goes folded as `shots` (`engine/rules/shots.mjs`, sent by
-  `far.shots`): the world breaks what it breaks for everyone. Ropes (`jointsAddRope`), the Cleave and ragdolls still
+  `far.shots`): the world breaks what it breaks for everyone,
+  and decides whom it hit among the players (`engine/rules/hits.mjs`; nobody passive, no score kept). Ropes (`jointsAddRope`), the Cleave and ragdolls still
   return early when `far` is set (`games/voxels-world/places/sf/main/combat-spells.ts`). Stunts, delivery, tennis and the eggs are page-local, and a shared
   world has no street life (traffic, pedestrians, near misses, crashes are made only when `!far`, `main.ts`).
 - **Strangers.** In a lobby, the door (`LIMITS` in `engine/door.mjs`) lets a non-admin make 6 things a minute, keep
@@ -105,8 +106,8 @@ Short, design-level facts. The full lists, with every limit, are in `game-mechan
 2. **Behave by type, the same everywhere, so plans fail comprehensibly.** Smith: "Design object behaviors by type,
    rather than by instance"; otherwise "the learning curve is perpetual". Koster's laws quote J. C. Lawrence: "If
    you do it one place, you have to do it everywhere." *Broken:* players learn the designer instead of the world.
-   *Spot:* one verb with different results by mode: a rifle knocks people down on a page alone and does nothing to
-   anyone in a shared world (`knock` returns on `far`), though its rounds break the wall behind them for everyone.
+   *Spot:* one verb with different results by mode: a rifle knocks people of the street down on a page alone
+   and does nothing to them in a shared world (`knock` returns on `far`), though it hurts the players beside them.
    *Does not apply:* a difference the game shows and explains.
 
 3. **Every verb needs a loop that closes, in the world or in a rule.** Cook: a loop is action, system, feedback,

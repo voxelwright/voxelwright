@@ -253,6 +253,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw, way ?? { side: besideWheel(target.owner) ? 'left' : ctrl.sideFor(target, ready.feet.at) })) {
       attachMode(ready.me.view === 'head' ? null : drawnEye())
       ready.me.carEntryPose = ctrl.pose
+      onTheWay = [ready.feet.at[0], ready.feet.at[1], ready.feet.at[2]]
     }
     return true
   }
@@ -411,11 +412,17 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return true
   }
 
+  /** Where they were seen on their way to the door, outside the car. */
+  let onTheWay: [number, number, number] | null = null
+
   const restoreOnFoot = (me: Me, leaving: boolean): void => {
     me.carEntryPose = null
+    const safe = ctrl.safeExteriorAt, seen = onTheWay
+    onTheWay = null
     // (Getting out, the body is under the animated one already.)
-    if (leaving || !me.on || playerHealth.health <= 0) return
-    const safe = ctrl.safeExteriorAt
+    if (leaving || !me.on) return
+    // Whoever has nothing left lies where they fell, or beside the car they were climbing into. Their body still stood where they set out.
+    if (playerHealth.health <= 0) { const at = seen ?? safe; if (at) me.standAt(at); return }
     const cur = me.feet
     if (safe && (!cur || Math.hypot(safe[0] - cur.at[0], safe[2] - cur.at[2]) > 2.0)) {
       // `walk(false)` puts the eye back on the old body, so the safe spot is written after it.
@@ -589,6 +596,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
     if (res.active && ctrl.pose) {
       me.carEntryPose = ctrl.pose
+      const [x, y, z] = ctrl.pose.at
+      onTheWay = ctrl.phase === 'approach' || ctrl.phase === 'open' || ctrl.phase === 'pull' ? [x, y, z] : null
       if (ctrl.walkerAt) me.standAt(ctrl.walkerAt)
       updateCamera(dt)
       return true

@@ -7,7 +7,7 @@
 // somebody whose seat has just changed is held where they were for a moment, until the page has said which way they go.
 //
 // Pure: no page, no clock of its own.
-import type { Act } from './act.ts'
+import { type Act, DOWN, OUT } from './act.ts'
 import type { CarEntryStepInput, CarEntryTarget, CarSeat, CarSide } from './car-entry.ts'
 import { drawnEntering, enterCar, leaveCar, type SeatMove } from './car-seat-actor.ts'
 import type { Person } from './people.ts'
@@ -61,7 +61,8 @@ export function carDoorsTold(targetOf: (thing: string) => CarEntryTarget | null,
       for (let i = shutting.length - 1; i >= 0; i--) { shutting[i].step(dt); if (!shutting[i].closing) shutting.splice(i, 1) }
     },
     wear(by, person, told, at, riding, dt) {
-      const c = told?.c
+      // (Shot down on the way, at whatever they were about there: they lie where the world has them, and the door is let go of.)
+      const fell = ((told?.f ?? 0) & (DOWN | OUT)) !== 0, c = fell ? undefined : told?.c
       let w = ways.get(by)
       if (!w) ways.set(by, w = { key: '', age: 0, late: 0, move: null, out: false, left: 0, done: false, foot: [at[0], at[1], at[2]], yaw: person.yaw, riding, sat: riding, ago: 0, held: 0, dressed: false, last: null, seen: {} })
       if (riding !== undefined) { w.sat = riding; w.ago = 0 } else w.ago += dt
@@ -74,6 +75,7 @@ export function carDoorsTold(targetOf: (thing: string) => CarEntryTarget | null,
         w.out = c[3] === 1; w.done = false; w.left = SETTLED; w.held = 0
       }
       w.key = key; w.age = c ? c[4] : 0
+      if (fell) { drop(w.move); w.move = null; w.last = null; w.held = HELD }
       let show: Partial<Person> | null = null
       if (w.move) {
         if (!w.done) {

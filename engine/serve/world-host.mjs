@@ -720,9 +720,11 @@ function open(of) {
       const standing = as && (ask.shots || ask.edit || ask.blast || ask.ignite || ask.ball) ? [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) })) : null
       // What a weapon fired: taken at once and done in turn, so that no trigger waits for the ground; and told to everyone, who draw it.
       if (ask.shots) {
+        // (Whom they hit is judged at once, before the ground of any shot has come: where people were is soon forgotten.)
+        if (ask.hits) { thread.postMessage({ hits: { by: ask.by, list: ask.hits } }); delete ask.hits }
         if (standing) Object.assign(ask, unharming(ask.shots, ask.by, [...standing, ...coming.values()]))
         if (ask.shots.length) thread.postMessage({ ask })
-        relay(ask.by, ask.shots)
+        if (ask.shots.length) relay(ask.by, ask.shots)
         return send(res, 202, '{"asked":true}', MIME_TYPES['.json'])
       }
       if (standing) {

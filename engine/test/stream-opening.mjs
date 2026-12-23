@@ -155,7 +155,9 @@ for (const [what, [frames, why]] of Object.entries(broken)) test(`a stream witho
 })
 test('once live: a second "now" or a skipped number ends it, a compacted world does not', async () => {
   assert.match((await said([ground, now(0), now(0)])).error, /said twice/)
-  assert.match((await said([ground, words(0), now(1), echo(2)])).error, /1 was due, and 2 came/)
+  const cut = await said([ground, words(0), now(1), echo(2)])
+  assert.match(cut.error, /1 was due, and 2 came/)
+  assert.deepEqual([cut.live, cut.plain], [false, false], 'and whoever asks is told that it is over')
   assert.deepEqual(await said([ground, now(0)]), { live: true, plain: true, error: '' }, 'an empty world')
   assert.deepEqual(await said([ground, arrive(0), now(0), echo(0), frame(HERE, 0, json({ by: 'bo', at: [0, 0, 0], yaw: 0 })), words(1)]), { live: true, plain: true, error: '' }, 'an empty world that says where to arrive')
   assert.deepEqual(await said([ground, words(0), words(1), echo(2), now(3), echo(3), words(2), echo(3)]), { live: true, plain: true, error: '' }, 'a world whose file was compacted counts on from where it is')

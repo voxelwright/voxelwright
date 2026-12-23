@@ -47,6 +47,7 @@ import type { Wheel } from '../../../../../engine/page/wheel.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import { sharedHour } from '../../../../../engine/page/weather.ts'
 import { World } from '../../../../../engine/page/world.ts'
+import { takesBlows } from './knocked-out.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
 
 export type GazeFn = () => {
@@ -193,12 +194,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   // What a rule says this person's body can do, and how fast the world goes (rules/bodies.mjs): the world's clock is
   // everyone's but those a rule spares, who move as they always did while all else slows.
   // The world confirms shared contacts. A page applies only the blows addressed to its own body.
-  if (far) far.onblow = (b) => {
-    if (!far.live || deps.recoveryBusy()) return
-    if (b.push) me.push(b.push)
-    if (b.down !== undefined) me.down(b.down)
-    if (b.hit) deps.damagePlayer(b.hit.damage, b.hit.from)
-  }
+  if (far) far.onblow = takesBlows({ me, live: () => far.live, busy: deps.recoveryBusy, hurt: deps.damagePlayer })
   if (far) far.onbodies = (b) => { tempo.rate = b.clock.rate; me.clock = b.clock.spare.includes(far.me) ? 1 : b.clock.rate; me.can = b.can[far.me] ?? {}; me.limbs = b.figure?.[far.me] ?? {}; const to = b.seat?.[far.me] ?? null; if (to !== seatedOn) { seatedOn = to; const thing = to ? alive.things.find((t) => t.ref === to) : null; if (thing) alive.mount(thing); else if (alive.riding) alive.mount(null) } }
   /** The living thing a rule has seated this page's person on (its record's id), as last told. */
   let seatedOn: string | null = null
