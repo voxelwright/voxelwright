@@ -47,9 +47,10 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | `engine-core-build` | Compiles `engine/core`'s lib test binary once (`cargo test --locked --lib --no-run`) with Cargo target caching (restored on PRs, saved on `main`), runs `scripts/core-tests.test.mjs` and `engine/core/brotli` tests, and uploads the binary artifact (path-filtered on PRs, skipped when `engine-core-passed` matches) |
 | `engine-core (1/12)`…`(12/12)` | Downloads the pre-built binary and runs `node scripts/core-tests.mjs --bin ... --shard i/12`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time |
 | `engine-core-clippy` | Runs `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings` with cached target artifacts (path-filtered on PRs, skipped when `engine-core-passed` matches) |
+| `shared-city` | Who can hurt whom in a shared city, without a page: `passive`, `shared-valet`, `player-hits`, `driver-hits`, `knocked-out`, `car-ways-in` and the others named there (path-filtered on PRs) |
 | `engine-types` | `node core/gen-abi.mjs --check`, `npx tsc --noEmit`, `test/runners.test.mjs` and `test/shader-isa-parse.mjs` (the Intel shader-statistics reader, on real driver lines; its capture, `shader-isa`, needs an Intel GPU and is `ciSkip`) in `engine` |
 
-None of `engine/test/all.mjs`'s scripts runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
+Besides these and the few of `landmark-baker`, no script of `engine/test/all.mjs` runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
 and tests for `master/`.
 
 ## The docs gate
