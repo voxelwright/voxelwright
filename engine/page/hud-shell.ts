@@ -607,6 +607,32 @@ export function saveExperimentalDriverCam(enabled: boolean, storage: StorageLike
   } catch { /* private mode */ }
 }
 
+export const EXPERIMENTAL_SETTINGS_KEY = 'vw.experimentalSettings.v1' as const
+/**
+ * On `#realm` while the player has Experimental settings on. An entry with `EXPERIMENTAL_ENTRY` as a class is on the
+ * panel only then (realm-ui.css), whoever adds it and whenever: entry.ts prepends Back to the view after the panel is up.
+ */
+export const EXPERIMENTAL_ATTR = 'data-experimental'
+export const EXPERIMENTAL_ENTRY = 'esc-experimental-only'
+
+/** Loads whether Settings shows its experimental entries: Servers, Depth of field, Back to the view (off by default, #2436). */
+export function loadExperimentalSettings(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(EXPERIMENTAL_SETTINGS_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Saves whether Settings shows its experimental entries. */
+export function saveExperimentalSettings(enabled: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(EXPERIMENTAL_SETTINGS_KEY, enabled ? 'true' : 'false')
+  } catch { /* private mode */ }
+}
+
 export type ZoomStage = 0 | 1 | 2
 
 /** AWP 2-stage zoom magnification factors: hipfire (1x), stage 1 (2.2x), stage 2 (4.5x). */

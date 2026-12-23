@@ -36,8 +36,8 @@ export function realmLookOptions(selected: LookThemeId) {
 
 export function realmPostFx(options: RealmLookOptions) {
   return [
-    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
-    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
+    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof, experimental: true },
+    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp, experimental: false },
   ].filter((effect) => effect.change)
 }
 
@@ -236,7 +236,7 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
         </div>`,
     toggles: `<div class="gfx-toggles">
           ${CUSTOM_TOGGLES.map((t) => `<label class="vx-toggle" title="${t.title}">
-            <span class="r-title">${t.label}</span>
+            <span class="r-title">${t.label}<small class="gfx-note" hidden></small></span>
             <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
             ${SLIDE_TOGGLE}
           </label>`).join('')}
@@ -285,8 +285,6 @@ export const VISION_OPTIONS: readonly { id: ColorVisionMode; label: string; shor
 ]
 
 export const HOLD_RESET_MS = 850
-
-
 
 export const syncSliderVisual = (input: HTMLInputElement | null): void => {
   if (!input) return

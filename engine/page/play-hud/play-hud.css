@@ -10,7 +10,7 @@
   /* The 16:9 frame (Settings, off by default): on a wider screen the corner pieces come in to the edges of a 16:9 band.
      --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
      crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
-  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
+  html :is(#minimap, #where, #lobby-tag, #card, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
   html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
@@ -38,7 +38,7 @@ html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
 
 /* Fine 2px voxel pitch for sleek low-profile in-play keys; 3px for the Settings enclosure. */
 html[data-hud] #realm .fold,
-html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
+html:not(.first)[data-hud] #realm :is(.held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
 html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
@@ -77,7 +77,6 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
 @media (pointer: fine) {
   html[data-hud].driving #card,
   html[data-hud].driving #lobby-tag,
-  html[data-hud].driving #realm .lobbies,
   html[data-hud].driving #realm:not(.open) > .fold,
   html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
   /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
@@ -136,7 +135,7 @@ html[data-hud]:has(#realm .egg-line:not([hidden])) :is(#where, #realm .held) { v
 
 /* ── Shared crisp typography & surface polish for slim voxel buttons ── */
 html[data-hud] #realm .fold,
-html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button),
+html:not(.first)[data-hud] #realm :is(.held, .toolkey, .act .vx-button),
 html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
@@ -171,8 +170,7 @@ html[data-hud] #realm .fold {
   html[data-hud] #realm .fold:hover { opacity: 1; }
 }
 
-/* Servers / active lobby badge in play: slim voxel key at top-left. */
-html:not(.first)[data-hud] #realm .lobbies,
+/* A server's own tag in play: slim voxel key at top-left. */
 html:not(.first)[data-hud] #lobby-tag {
   top: max(18px, env(safe-area-inset-top));
   left: max(18px, env(safe-area-inset-left));
@@ -183,7 +181,7 @@ html:not(.first)[data-hud] #lobby-tag {
   min-block-size: 38px;
   padding: 0 14px;
 }
-html:not(.first)[data-hud]:has(#realm .lobbies, #lobby-tag) #card { top: calc(max(18px, env(safe-area-inset-top)) + 50px); }
+html:not(.first)[data-hud]:has(#lobby-tag) #card { top: calc(max(18px, env(safe-area-inset-top)) + 50px); }
 
 /* ── Contextual cues: slim 2-course smoked voxel card with miniature voxel keycap ── */
 #realm .cues { position: absolute; left: 0; top: 0; display: grid; gap: 6px; pointer-events: none !important; }
@@ -693,8 +691,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
   }
 
-  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
-  html:not(.first)[data-hud] #realm .lobbies,
+  /* The server tag on touch: tucked cleanly under the top-left minimap and street name. */
   html:not(.first)[data-hud] #lobby-tag {
     top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
@@ -739,7 +736,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
     top: calc(env(safe-area-inset-top, 0px) + 107px) !important;

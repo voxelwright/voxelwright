@@ -154,7 +154,7 @@ import {
   emit()
   assert.equal(ms.playbackState, 'playing')
   assert.equal(ms.metadata.title, 'Bay Drive FM')
-  assert.equal(ms.metadata.album, 'Voxelwright — San Francisco')
+  assert.equal(ms.metadata.album, 'Voxels.World — San Francisco')
   assert.equal(ms.metadata.artwork[0].src, '/icons/icon-192.png')
 
   handlers.get('pause')()

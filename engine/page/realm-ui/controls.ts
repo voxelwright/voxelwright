@@ -280,6 +280,8 @@ export function realmControls(page: RealmPage) {
     get experimentalDriverCam() { return aim.experimentalDriverCam },
     /** Syncs the Experimental behind-the-wheel camera preference in the Settings UI when toggled externally. */
     syncExperimentalDriverCam(enabled: boolean) { aim.syncExperimentalDriverCam(enabled) },
+    /** Whether Settings shows its experimental entries: Servers, Depth of field, Back to the view. */
+    get experimentalSettings() { return aim.experimentalSettings },
     /** Current Master / SFX / Music volume & Mute state (#1085). */
     get audioPrefs() { return audio.audioApi.get() },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */

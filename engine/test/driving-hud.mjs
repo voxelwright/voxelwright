@@ -210,8 +210,8 @@ const splitFine = (css) => {
   return { inside: inside.join('\n'), outside: outside + css.slice(from) }
 }
 const playCss = splitFine(play)
-const gone = ['html[data-hud].driving #card', 'html[data-hud].driving #lobby-tag', 'html[data-hud].driving #realm .lobbies', 'html[data-hud].driving #realm:not(.open) > .fold', 'html[data-hud].driving [data-panel="phone-trigger"]']
-check('the car\'s card, the servers key, a lobby\'s tag, the gear and the phone\'s key are put away while driving', () => {
+const gone = ['html[data-hud].driving #card', 'html[data-hud].driving #lobby-tag', 'html[data-hud].driving #realm:not(.open) > .fold', 'html[data-hud].driving [data-panel="phone-trigger"]']
+check('the car\'s card, a server\'s tag, the gear and the phone\'s key are put away while driving', () => {
   const rule = [...playCss.inside.matchAll(/([^{}]+)\{ display: none !important; \}/g)].map((m) => m[1]).find((sel) => sel.includes(gone[0]))
   assert.ok(rule, 'no rule hides them')
   for (const sel of gone) assert.ok(rule.includes(sel), `still shown: ${sel}`)
