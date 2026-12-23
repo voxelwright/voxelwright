@@ -39,7 +39,7 @@ export interface Told {
   /** Given to this page to drive. */
   given?: boolean
 }
-interface Said { t: number; at: number; road: number; next: number; lane: number; v: number; a: number; shift: number; flags: number; full: boolean }
+interface Said { t: number; at: number; s: number; road: number; next: number; lane: number; v: number; a: number; shift: number; flags: number; full: boolean }
 
 const CAR = 1, PLACE = 2, GONE = 3, GIVE = 4, AGAIN = 5
 /** How far off (cells) the others may reckon a car before they are told again, and the longest it goes unsaid (s). */
@@ -116,17 +116,18 @@ export function createSharedStreet(tc: TrafficShared, share: StreetShare) {
     for (const [c, o] of owned) {
       const d = nearestOther(c.x, c.z)!
       if (d.d > TOLD_REACH) { if (o.said) { u8(GONE); u32(o.gid); u8(o.epoch); o.said = null } continue }
-      const s = o.said, shift = shiftOf(c), flags = flagsOf(c), road = roadHash(c.road), next = roadHash(c.next)
-      const off = s ? Math.abs(o.gone - s.at - reckon(s.v, s.a, now - s.t)) : Infinity
+      const s = o.said, shift = shiftOf(c), flags = flagsOf(c), road = roadHash(c.road), next = roadHash(c.next), turning = unwrapLifecycle(c.lifecycle).kind === 'uturn'
+      const went = s ? reckon(s.v, s.a, now - s.t) : 0
+      const off = s ? Math.max(Math.abs(o.gone - s.at - went), road === s.road ? Math.abs(c.s! - s.s - went) : 0) : Infinity
       // Told as it turns onto each road: the others know one road ahead, and a short one is gone in half a second.
       const turned = s ? road !== s.road || (next !== s.next && c.road!.len - c.s! < 400) || c.lane !== s.lane : true
       const dMe = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
       if (!s?.full) {
         u8(CAR); u32(o.gid); u8(o.epoch); u32(hashOf(c.model.id)); i8(c.paint); u32(c.seed); u8(c.emergency === 'police' ? 1 : c.emergency === 'ambulance' ? 2 : 0); stats.cars++
       }
-      if (!s || off > OFF || turned || Math.abs(shift - s.shift) > 2 || flags !== s.flags || now - s.t > UNSAID) {
-        u8(PLACE); u32(o.gid); u8(o.epoch); u32(road); u32(next); u8(c.lane ?? 0); u16((c.s ?? 0) * 8); u16(c.v * 64); i8(o.a * 2); i8(shift * 2); i32(c.x * 8); i32(c.z * 8); i16(wrap(c.heading) * 10000); u8(flags); stats.places++
-        o.said = { t: now, at: o.gone, road, next, lane: c.lane ?? 0, v: c.v, a: o.a, shift, flags, full: true }
+      if (!s || off > OFF || turned || Math.abs(shift - s.shift) > 2 || flags !== s.flags || now - s.t > UNSAID || turning) {
+        u8(PLACE); u32(o.gid); u8(o.epoch); u32(turning ? 0 : road); u32(next); u8(c.lane ?? 0); u16((c.s ?? 0) * 8); u16(c.v * 64); i8(o.a * 2); i8(shift * 2); i32(c.x * 8); i32(c.z * 8); i16(wrap(c.heading) * 10000); u8(flags); u32(roadHash(c.prev)); u8(c.fromLane ?? c.lane ?? 0); stats.places++
+        o.said = { t: now, at: o.gone, s: c.s ?? 0, road, next, lane: c.lane ?? 0, v: c.v, a: o.a, shift, flags, full: true }
       }
       // Nearer to them, and by enough that it will not come straight back: theirs to drive.
       if (d.d + 300 < dMe && dMe > 700 && now - o.gaveAt > 1 && c.racer === undefined) { o.gaveAt = now; u8(GIVE); u32(o.gid); u8(o.epoch); u32(hashOf(d.by)); stats.given++ }
@@ -179,7 +180,10 @@ export function createSharedStreet(tc: TrafficShared, share: StreetShare) {
     tc.setSirenFlag(c, (flags & 1) !== 0); c.wait = flags & 2 ? 'queue' : ''
     o.heard = now
     o.road = roadOf(o.roadHash); o.next = roadOf(o.nextHash)
-    if (!o.road) stats.unknownRoad++
+    if (!o.road && o.roadHash) stats.unknownRoad++
+    // The bend it is in goes by where it came from.
+    const prev = roadOf(d.getUint32(p + 31, true))
+    if (o.road && prev && prev.b === o.road.a) { c.prev = prev; c.fromLane = d.getUint8(p + 35) }
     // What the road says of the place told, beside where its owner has it.
     o.fx = 0; o.fz = 0; o.ex = 0; o.ez = 0; o.eh = 0
     put(c, o, t)
@@ -218,7 +222,7 @@ export function createSharedStreet(tc: TrafficShared, share: StreetShare) {
       for (let p = 8; p < d.byteLength;) {
         const tag = d.getUint8(p++)
         if (tag === CAR) { heardCar(by, d, p); p += 15 }
-        else if (tag === PLACE) { heardPlace(by, t, d, p, now); p += 31 }
+        else if (tag === PLACE) { heardPlace(by, t, d, p, now); p += 36 }
         else if (tag === GONE) { const c = byGid.get(d.getUint32(p, true)); if (c?.told && c.told.by === by && d.getUint8(p + 4) >= c.told.epoch) { byGid.delete(c.told.gid); drop(c) } p += 5 }
         else if (tag === GIVE) { const c = byGid.get(d.getUint32(p, true)); if (c?.told && c.told.by === by && d.getUint32(p + 5, true) === hashOf(share.me)) c.told.given = true; p += 9 }
         else if (tag === AGAIN) { for (const o of owned.values()) if (now - o.askedAt > 0.5) { o.askedAt = now; o.said = null } }

@@ -124,7 +124,7 @@ const scenes = {
     await go(seconds, () => { for (const f of w) f(); if (++n % 20 === 0) { compare(a, b, 1600, got); compare(b, a, 1600, got); overlaps(a, over) } })
     console.log(`  the same car on both: ${say(got.off)} m (${got.off.length}); while it moves ${say(got.moving)} m\n  ${costs(a, seconds, wa)}\n  ${costs(b, seconds, wb)}`)
     console.log(`  on one page alone ${got.alone} of ${got.seen} sightings; pairs over half a metre into each other ${over.deep} of ${over.pairs} ${JSON.stringify([...over.who].slice(0, 5))}`)
-    if (got.far.length) console.log(`  over 2 m: ${got.far.length}, such as\n    ${got.far.filter((_, i) => i % Math.ceil(got.far.length / 8) === 0).join('\n    ')}`)
+    if (got.far.length) console.log(`  over 2 m: ${got.far.length}, such as\n    ${[...got.far].sort((x, y) => parseFloat(y) - parseFloat(x)).filter((_, i) => i % 6 === 0).slice(0, 6).join('\n    ')}`)
     check(got.off.length > 1000 && q(got.off, 0.99) < 1, 'the same car is within a metre on both pages, 99 times of 100')
     check(got.alone / got.seen < 0.01, 'no car stands on one page alone')
   },
@@ -161,6 +161,35 @@ const scenes = {
     await go(5, watch); a.here = false; await go(10, watch)
     console.log(`  she had ${all - owns} of his ${all} cars; now he drives ${b.st.shared.owned.size} of ${look(b).length}; steps: ${say(steps)} m; vanished near him: ${lost.length}`)
     check(!lost.length && b.st.shared.owned.size === look(b).length, 'her cars go on, his to drive')
+  },
+  async sleep() {
+    console.log("Ada's page is in the background for 20 s (no frames, still in the world), and then it is back")
+    clock = 1000; world = []
+    const a = page('ada', COLUMBUS, { seed: 1 }), b = page('bram', [COLUMBUS[0] + 100, 300, COLUMBUS[2] + 60], { seed: 2, fps: 40 })
+    await boot(a, b); await go(20)
+    const near = () => look(b).filter((c) => Math.hypot(c.x - b.eye[0], c.z - b.eye[2]) < 1000).length, n0 = near(), hers = a.st.shared.owned.size
+    a.on = false; const counts = []; let n = 0
+    await go(20, () => { if (++n % 200 === 0) counts.push(near()) })
+    console.log(`  she drove ${hers}; cars near Bram: ${n0} as she went, ${counts.join(' ')} each second after; he drives ${b.st.shared.owned.size} of ${look(b).length}`)
+    a.on = true; a.next = clock; await go(3)
+    const got = fresh(); compare(a, b, 1600, got); compare(b, a, 1600, got)
+    console.log(`  back for 3 s: ${got.off.length} on both, ${got.alone} alone; ${say(got.off)} m`)
+    check(got.alone <= 1 && q(got.off, 1) < 2, 'she comes back to his street')
+  },
+  async patrol() {
+    console.log('A patrol after Ada at 90 km/h, siren on: Bram sees it go by')
+    clock = 1000; world = []
+    const a = page('ada', COLUMBUS, { seed: 1 }), b = page('bram', [COLUMBUS[0] + 100, 300, COLUMBUS[2] + 60], { seed: 2, fps: 40 })
+    await boot(a, b); await go(20)
+    const got = a.st.spawnEmergency({ at: [COLUMBUS[0] + 500, COLUMBUS[2] + 300], siren: true })
+    a.st.pace(got.id, 250)
+    await go(1)
+    const car = [...a.st.shared.owned.keys()].find((c) => c.id === got.id), off = [], speeds = []
+    let siren = 0, n = 0, all = 0
+    const p0 = a.st.shared.stats.places
+    await go(60, () => { if (++n % 20) return; if (!a.st.shared.owned.has(car) || Math.hypot(car.x - b.eye[0], car.z - b.eye[2]) > 2000) return; const o = b.st.shared.byGid.get(car.gid); all++; if (!o) return; const dt = b.st.shared.steppedAt - a.st.shared.steppedAt; off.push(Math.hypot(o.x - Math.cos(o.heading) * o.v * dt - car.x, o.z - Math.sin(o.heading) * o.v * dt - car.z) / 10); speeds.push(car.v * 0.36); siren += o.emergency === 'police' && b.st.shared.look().some((x) => x.gid === car.gid) ? 1 : 0 })
+    console.log(`  on Bram's page ${off.length} of ${all} times, ${say(off)} m off; it went ${say(speeds)} km/h; a police car there ${siren} times`)
+    check(off.length === all && q(off, 0.99) < 1.5, 'Bram sees the patrol where Ada has it')
   },
   async teleport() {
     console.log('Ada is suddenly elsewhere (the map), and then suddenly back beside Bram')

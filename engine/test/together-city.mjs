@@ -10,8 +10,8 @@ import { together } from './lib/together.mjs'
 
 const city = arg('city', '1'), seconds = Number(arg('seconds', 120)), lag = Number(arg('lag', 0))
 const out = resolve(arg('out', join(homedir(), '.cache', 'vw-together', 'city'))), tag = `${city}${lag ? `-lag${lag}` : ''}`
-const spot = arg('spot', '522623,664278').split(',').map(Number)
-const t = await together(['Ada', 'Bram'], { spot, apart: 3, out, query: `${city === 'none' ? '' : `&city=${city}`}${lag ? `&citylag=${lag}` : ''}` })
+const spot = arg('spot', '522655,664285').split(',').map(Number)
+const t = await together(['Ada', 'Bram'], { spot, apart: 1.5, out, query: `${city === 'none' ? '' : `&city=${city}`}${lag ? `&citylag=${lag}` : ''}` })
 const { ada, bram } = t, both = [ada, bram]
 const q = (l, p) => { const s = [...l].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * p))] : NaN }
 const say = (what, l, unit = 'm') => console.log(`  ${what}: median ${q(l, 0.5).toFixed(2)}, 95th ${q(l, 0.95).toFixed(2)}, 99th ${q(l, 0.99).toFixed(2)}, most ${q(l, 1).toFixed(2)} ${unit} (${l.length})`)
@@ -30,7 +30,7 @@ const record = (p) => p.eval((e) => {
   const step = () => {
     if (!log.on) return
     const now = performance.now(); log.frames.push(now - was); was = now
-    const st = e.streetLife, sh = st?.shared, at = sh ? sh.steppedAt : e.folkClock?.now?.() ?? 0
+    const st = e.street, sh = st?.shared, at = sh ? sh.steppedAt : e.folkClock?.now?.() ?? 0
     if (st && at - last >= 0.1) {
       last = at
       const eye = [e.pose.x * 10, e.pose.z * 10]
@@ -64,19 +64,19 @@ const apart = (a, b, kind, reach) => {
   worst.sort((x, y) => y[0] - x[0])
   return { off, moving, only: only.length, onlyIds: new Set(only).size, near, ids: track.size, worst: worst.slice(0, 8) }
 }
-const parked = (p) => p.eval((e) => [...(e.streetLife?.parkedCars?.values?.() ?? [])].filter((c) => Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) < 1000).map((c) => `${c.model.id}/${c.paint}@${Math.round(c.x)},${Math.round(c.z)}`))
-const people = (p) => p.eval((e) => e.streetLife ? e.streetLife.people.length : 0)
-const stats = (p) => p.eval((e) => { const s = e.streetLife?.shared; return s ? { ...s.stats, jumps: undefined, jumpMost: Math.max(0, ...s.stats.jumps), jumped: s.stats.jumps.filter((j) => j > 10).length, corrections: s.stats.jumps.length, mine: s.owned.size, all: s.look().length, now: e.folkClock.now() } : null })
+const parked = (p) => p.eval((e) => [...(e.street?.parkedCars?.values?.() ?? [])].filter((c) => Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) < 1000).map((c) => `${c.model.id}/${c.paint}@${Math.round(c.x)},${Math.round(c.z)}`))
+const people = (p) => p.eval((e) => e.street ? e.street.people.length : 0)
+const stats = (p) => p.eval((e) => { const s = e.street?.shared; return s ? { ...s.stats, jumps: undefined, jumpMost: Math.max(0, ...s.stats.jumps), jumped: s.stats.jumps.filter((j) => j > 10).length, corrections: s.stats.jumps.length, mine: s.owned.size, all: s.look().length, now: e.folkClock.now() } : null })
 
 try {
   t.check(await ada.sees('Bram') && await bram.sees('Ada'), 'each has the other in their world')
-  if (city !== 'none') for (const p of both) await p.page.waitForFunction(() => { const l = globalThis.engine.streetLife; return l && l.people.length > 3 && l.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 2000).length > 5 }, null, { timeout: 90_000, polling: 500 }).catch(() => t.check(false, `${p.name} has no street life`))
-  await t.wait(12_000)
+  if (city !== 'none') for (const p of both) await p.page.waitForFunction(() => { const l = globalThis.engine.street; return l && l.people.length > 3 && l.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 2000).length > 5 }, null, { timeout: 60_000, polling: 500 }).catch(() => t.check(false, `${p.name} has no street life`))
+  await t.wait(8_000)
   // The same place, the same way: the two pictures ought to be of one street.
-  await ada.look(-2.4, -0.08); await bram.look(-2.4, -0.08)
+  await ada.look(-2.4, -0.06); await bram.look(-2.4, -0.06)
   await t.wait(2500)
   await t.shots(`${tag}-same-way`)
-  for (const p of both) console.log(`    ${p.name}: ${JSON.stringify(await p.eval((e) => e.streetLife && { ...e.streetLife.count({ eye: [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tan: 1, aspect: 1.8 }, 1500), hour: undefined }))}`)
+  for (const p of both) console.log(`    ${p.name}: ${JSON.stringify(await p.eval((e) => e.street && { ...e.street.count({ eye: [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tan: 1, aspect: 1.8 }, 1500), hour: undefined }))}`)
   if (city === 'none') {
     for (const p of both) await record(p)
     const c0 = cpuOf(); await t.wait(20_000); console.log(`  the server: ${((cpuOf() - c0) / 20 * 100).toFixed(1)} % of a core`)
@@ -116,25 +116,34 @@ try {
     t.check(cars.only / cars.near < 0.02, 'no car is on one page alone')
     t.check(q(folk.off, 0.95) < 1, 'the same walker is within a metre on both pages, 95 times of 100')
   }
+  // The same two pages with no street at all, for what the street costs them.
+  for (const p of both) await p.eval((e) => { if (e.street) e.street.enabled = false })
+  await t.wait(1500)
+  await t.shots('today-no-street')
+  for (const p of both) await record(p)
+  { const c = cpuOf(); await t.wait(10_000); console.log(`  with the street turned off: the server ${((cpuOf() - c) / 10 * 100).toFixed(1)} % of a core`) }
+  for (const p of both) say(`${p.name}'s frames with no street`, (await stop(p)).frames.slice(5), 'ms')
+  for (const p of both) await p.eval((e) => { if (e.street) e.street.enabled = true })
+  await t.wait(5000)
   if (has('steal')) {
     const pick = await ada.eval((e) => {
-      const l = e.streetLife.shared.look().filter((c) => !/bus|tram|trolley|robotaxi|rove/.test(c.model)).map((c) => ({ ...c, d: Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) + (c.v > 3 ? 1000 : 0) })).sort((a, b) => a.d - b.d)[0]
+      const l = e.street.shared.look().filter((c) => !/bus|tram|trolley|robotaxi|rove/.test(c.model)).map((c) => ({ ...c, d: Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) + (c.v > 3 ? 1000 : 0) })).sort((a, b) => a.d - b.d)[0]
       return l
     })
     console.log(`  Ada takes ${JSON.stringify(pick)}`)
     // Both beside it first, looking at it.
     const beside = async (p, dx, dz) => { await p.put(pick.x + dx, pick.z + dz, Math.atan2(-dx, dz)) }
     await Promise.all([beside(ada, 60, 10), beside(bram, -70, 30)])
-    const target = await ada.eval((e) => { const l = e.streetLife.shared.look().filter((c) => !/bus|tram|trolley|robotaxi/.test(c.model)).map((c) => ({ ...c, d: Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) + (c.v > 3 ? 300 : 0) })).sort((a, b) => a.d - b.d); return l[0] })
+    const target = await ada.eval((e) => { const l = e.street.shared.look().filter((c) => !/bus|tram|trolley|robotaxi/.test(c.model)).map((c) => ({ ...c, d: Math.hypot(c.x - e.pose.x * 10, c.z - e.pose.z * 10) + (c.v > 3 ? 300 : 0) })).sort((a, b) => a.d - b.d); return l[0] })
     for (const p of both) await p.eval((e, c) => Object.assign(e.pose, { yaw: Math.atan2(c.x - e.pose.x * 10, -(c.z - e.pose.z * 10)), pitch: -0.12 }), target)
     // Each page writes down, every frame, whether it has the street's car and whether it has the thing.
-    for (const p of both) await p.eval((e, gid) => { const l = globalThis.theft = []; const f = () => { l.push([e.folkClock.now(), e.streetLife.shared.byGid.has(gid) ? 1 : 0, e.alive.things.some((x) => x.ref === `street-${gid}`) ? 1 : 0]); if (l.length < 2000) requestAnimationFrame(f) }; f() }, target.gid)
+    for (const p of both) await p.eval((e, gid) => { const l = globalThis.theft = []; const f = () => { l.push([e.folkClock.now(), e.street.shared.byGid.has(gid) ? 1 : 0, e.alive.things.some((x) => x.ref === `street-${gid}`) ? 1 : 0]); if (l.length < 2000) requestAnimationFrame(f) }; f() }, target.gid)
     await t.shots(`${tag}-theft-0-before`)
-    const both2 = await Promise.all([ada, bram].map((p) => p.eval(async (e, gid) => { const from = performance.now(), got = await e.streetLife.shared.steal(gid); return { got: !!got, ms: Math.round(performance.now() - from) } }, target.gid)))
+    const both2 = await Promise.all([ada, bram].map((p) => p.eval(async (e, gid) => { const from = performance.now(), got = await e.street.shared.steal(gid); return { got: !!got, ms: Math.round(performance.now() - from) } }, target.gid)))
     console.log(`  both take ${target.model} ${target.gid} at once: Ada ${JSON.stringify(both2[0])}, Bram ${JSON.stringify(both2[1])}`)
     await t.wait(700)
     await t.shots(`${tag}-theft-1-taken`)
-    const see = () => Promise.all(both.map((p) => p.eval((e, gid) => { const th = e.alive.things.find((x) => x.ref === `street-${gid}`), w = th && e.alive.where(th); return { street: e.streetLife.shared.byGid.has(gid), at: w ? w.at.map((v) => +v.toFixed(1)) : null } }, target.gid)))
+    const see = () => Promise.all(both.map((p) => p.eval((e, gid) => { const th = e.alive.things.find((x) => x.ref === `street-${gid}`), w = th && e.alive.where(th); return { street: e.street.shared.byGid.has(gid), at: w ? w.at.map((v) => +v.toFixed(1)) : null } }, target.gid)))
     const s2 = await see(); console.log(`    Ada: ${JSON.stringify(s2[0])}\n    Bram: ${JSON.stringify(s2[1])}`)
     t.check(s2.every((x) => !x.street && x.at), 'the car is a thing of the world on both pages and no street car on either')
     const holes = await Promise.all(both.map((p) => p.eval(() => { const l = globalThis.theft, first = l.findIndex((r) => r[2]); return { neither: l.filter((r) => !r[1] && !r[2]).length, twice: l.filter((r) => r[1] && r[2]).length, at: first < 0 ? null : l[first][0] } })))
