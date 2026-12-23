@@ -1181,6 +1181,7 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
         turnBurstActive: false,
         hasFrustum: false,
         paged: null,
+        road: new Map(),
         isNearL0Ring: () => true,
         columnInFrustum: () => true,
         protectedColumn: () => true,
