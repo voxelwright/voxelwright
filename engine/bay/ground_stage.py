@@ -321,6 +321,15 @@ def tile(key):
     return key, int(changed.sum())
 
 
+def copy(pinned, release):
+    """The pinned release without the compressed copies a build left beside its files. The game asks for those first,
+    and one of a tile laid again is refused by its digest and never loads."""
+    release.parent.mkdir(parents=True)
+    subprocess.run(["cp", "-a", "--reflink=auto", pinned, release], check=True)
+    for squeezed in release.rglob("*.br"):
+        squeezed.unlink()
+
+
 def left(keys, release, pinned):
     """The tiles a stopped run had not written. The copy keeps the pinned files' times, so a written tile has its own."""
     changed = lambda name: (release / name).stat().st_mtime_ns != (pinned / name).stat().st_mtime_ns
@@ -421,8 +430,7 @@ def main():
     elif args.out.exists():
         cli.error("choose a fresh folder")
     else:
-        args.release.parent.mkdir(parents=True)
-        subprocess.run(["cp", "-a", "--reflink=auto", args.pinned, args.release], check=True)
+        copy(args.pinned, args.release)
         copied.touch()
     manifest = json.loads((args.release / "manifest.json").read_text())
 

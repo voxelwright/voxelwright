@@ -31,6 +31,18 @@ def blob(x, z, size, gstep, tstep, margin, ground, kind):
     return head + np.full((g, g), ground, "<i2").tobytes() + bytes(2 * t * t) + np.full((t, t), kind, np.uint8).tobytes() + bytes(t * t)
 
 
+class Copy(unittest.TestCase):
+    def test_no_old_compressed_tile_goes_along(self):
+        with tempfile.TemporaryDirectory() as folder:
+            release, pinned = Path(folder, "out/release"), Path(folder, "pinned")
+            (pinned / "tiles/2").mkdir(parents=True)
+            for name in ("tiles/2/1_1.bay", "tiles/2/1_1.bay.br"):
+                (pinned / name).write_bytes(b"pinned")
+            G.copy(pinned, release)
+            self.assertEqual([p.name for p in release.rglob("*.*")], ["1_1.bay"])
+            self.assertEqual(len(list(pinned.rglob("*.br"))), 1)
+
+
 class Resume(unittest.TestCase):
     def test_a_stopped_run_goes_on_with_the_tiles_it_had_left(self):
         with tempfile.TemporaryDirectory() as folder:
