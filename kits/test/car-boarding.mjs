@@ -92,3 +92,20 @@ test('a seat lost to somebody else puts them out of it, or stops them on their w
   seats.lost('coupe')
   assert.deepEqual(did, ['put out', 'Someone took your seat while you were away.'])
 })
+
+test('the wheel asked for while its driver is still climbing out is taken when it comes free, and not long after', async () => {
+  for (const [late, takes] of [[1, true], [5, false]]) {
+    const { ls, car, seats, asked, did } = page()
+    let there = [{ seat: 'driver', name: 'Ada' }]
+    Object.assign(ls, { riding: car, seatName: 'front', showButtons() {}, moveOver: (seat) => { ls.seatName = seat } })
+    ls.o.world.aboard = () => there
+    seats.sat(car); seats.riding(car, 0.1)
+    assert.equal(seats.key('KeyR', false), true)
+    assert.deepEqual(asked, [], 'the driver has it still')
+    for (let t = 0; t < late; t += 0.1) seats.riding(car, 0.1)
+    there = []; seats.riding(car, 0.1)
+    assert.deepEqual(asked, takes ? ['asks for driver'] : [])
+    if (takes) { ls.answer('ok'); await tick(); assert.equal(ls.seatName, 'driver') }
+    else assert.match(did.at(-1), /The wheel is free/)
+  }
+})
