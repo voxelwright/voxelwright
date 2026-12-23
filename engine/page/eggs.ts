@@ -105,6 +105,8 @@ export interface EggsPage {
   canvas: HTMLCanvasElement
   /** Whether the first view is up as it opened: nobody on the way in, the eye where it arrived. */
   still(): boolean
+  /** The page counts the found windows with a key of its own (zahynailo.dev's dock), so none is made here. */
+  counts?: boolean
   /** An EXPLORE asked once is put back as it was (explore.ts `disarm`). */
   calm(): void
   /** The boards' own light off while an egg has the windows (true), and on again (false): boards.ts `dark`. */
@@ -1154,7 +1156,7 @@ export function eggs(page: EggsPage) {
   // (Not without a far model, `?farreach=0`: nothing would light their windows, and the words would be over dark glass.)
   const firstLayer = document.getElementById('first')
   const locks: ReturnType<typeof lockers> | null = firstLayer && page.far.listing ? lockers({
-    canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: firstLayer.querySelector<HTMLElement>('.corner'), base: page.base,
+    canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: page.counts ? false : firstLayer.querySelector<HTMLElement>('.corner'), base: page.base,
     title: (egg) => LOCKER_TITLES[egg] ?? MEMES.find((m) => m.id === egg)?.title ?? 'Something',
     // (A meme is known once sf/memes.json has come: one opened before it had plays when it comes.)
     open: (egg) => (LOCKER_TITLES[egg] || egg in VIDEOS ? act(egg) : void memesCame.then(() => act(egg))),

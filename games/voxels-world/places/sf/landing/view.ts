@@ -89,13 +89,16 @@ export interface ViewInner {
 
 type LandingCore = Core & CoreSubset<never, 'paged_room' | 'paged_confirm'>
 
+/** The smallest face of the skyline that is drawn: the angle it takes (degrees), and the pixels it need not pass. */
+const FACE = { degrees: 0.06, most: 1.5 }
 /** Pixels drawn for each pixel shown, each way: the least and the most the frame rate may choose, and what each choice of picture pins. */
 const SCALE = { low: 0.6, least: 0.5, high: 1.5 }
 
 /**
  * The widest window the city fills: the release's far model is cut for one 2019 by 865 (sf/far/landing.mjs), and past
- * its sides there is water. A wider window keeps this one's sides and shows less height, as a picture that covers its
- * box does: the page's wide still is this shape, and so the two always agree (services/site/scripts/stills.mjs).
+ * its sides there is water. A wider window keeps this one's sides and its top, where PLAY and the pyramid's point are,
+ * and gives up the roofs at its foot, as a picture laid over its box from the top does: the page's wide still is this
+ * shape, and so the two always agree (services/site/scripts/stills.mjs, static/home/home.css `.frame`).
  */
 export const WIDEST = 2500 / 1080
 
@@ -135,6 +138,8 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, tall = h > w ? place.upright : undefined
     aspect = w / Math.max(1, h)
     pose.yaw = tall?.yaw ?? arrive.yaw; pose.pitch = tall?.pitch ?? arrive.pitch; fov = lens ?? tall?.fov ?? place.fov ?? 70
+    const whole = Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360), tanHalf = whole * Math.min(1, WIDEST / aspect)
+    pose.pitch += Math.atan(whole) - Math.atan(tanHalf)
     const cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch), cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), cr = Math.cos(roll), sr = Math.sin(roll)
     const level = [cy, 0, sy] as const, forward = [sy * cp, sp, -cy * cp] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
@@ -143,7 +148,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       eye, eyeFine: eye, forward,
       right: [level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr],
       up: [plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr],
-      tanHalf: Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360) * Math.min(1, WIDEST / aspect),
+      tanHalf,
     }
     return seen
   }
@@ -206,7 +211,6 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   farModel.cutAlone = true
   const spec = QUALITY_SPECS[fast ? 'min' : 'med']
   march.detail = fast ? spec.marchDetail : BUDGET.marchDetail
-  farModel.detail = spec.farDetail
   const near = farModel.listing && farModel.reach > 0 ? nearLevels(Math.min(farModel.reach, farModel.listing.wedge ? 250 : Infinity)) : world.levels
   world.farFrom = near.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
@@ -227,6 +231,9 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     const [w, h] = size()
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; frame(); hint(); cloudsReset = true }
     const px: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
+    // The skyline's smallest face, by the angle it takes and not by the pixels drawn: at a phone's few, or at a slow
+    // machine's, thin walls fell under the limit a tier has for driving and the towers stood torn, the sky through them.
+    farModel.detail = Math.min(FACE.most, (FACE.degrees * px[1] * Math.PI) / 360 / seen.tanHalf)
     if (!target) target = offscreen(gpu, px, gpu.sceneFormat)
     else if (target.size[0] !== px[0] || target.size[1] !== px[1]) { if (px[0] > target.allocSize[0] || px[1] > target.allocSize[1]) { target.destroy(); target = offscreen(gpu, px, gpu.sceneFormat) } else target.resize(px) }
     return target

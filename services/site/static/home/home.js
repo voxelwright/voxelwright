@@ -149,7 +149,7 @@ const links = [...stage.querySelectorAll("a[data-sign]")];
 /** Lays the links over the signs where the live picture has them (home.css places them over the still's). */
 function lay() {
   if (!live) return;
-  const at = live.signs(), from = stage.getBoundingClientRect();
+  const at = live.signs(), from = links[0].offsetParent.getBoundingClientRect();
   for (const a of links) {
     const r = at[a.dataset.sign];
     a.hidden = !r;

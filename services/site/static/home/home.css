@@ -9,12 +9,13 @@ body::before { content: ""; position: fixed; inset: 0; background: linear-gradie
 [data-still="evening"] body::before { background: linear-gradient(#b7bcc9, #e6d3bd 40%, #a59a90 48%, #6f6a68); }
 
 /* The still is laid out as the live view frames the city (engine/page/fov.ts): the whole height at any width, a wider
-   window seeing more to the sides, until the still is all used and is widened as the view is. The links stand in it by
+   window seeing more to the sides, until the still is all used and is widened as the view is, from its top (view.ts
+   `WIDEST`). The links stand in it by
    shares of its box, so they lie on their signs at any size with no script. */
 .stage { position: absolute; inset: 0; overflow: hidden; }
 .frame {
   --_aspect: var(--wide);
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  position: absolute; left: 50%; top: 0; transform: translateX(-50%);
   inline-size: max(100vw, 100vh * var(--_aspect)); inline-size: max(100vw, 100dvh * var(--_aspect)); aspect-ratio: var(--_aspect);
 }
 .frame picture, .frame img { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; }
@@ -58,7 +59,7 @@ html:not([data-live]) .sign:hover::before { opacity: 1; }
 @keyframes fog-drift { to { transform: translate3d(calc(-1 * var(--tile)), 0, 0); } }
 .fog-bank:nth-child(1) { --hole: 46vmin; --top: 16vh; --tall-bank: 58vh; --tile: 150vh; --drift: 95s; --puffs: var(--fog-a); --haze: none; }
 .fog-bank:nth-child(2) { --hole: 38vmin; --top: 40vh; --tall-bank: 62vh; --tile: 190vh; --drift: 70s; --puffs: var(--fog-b); --haze: none; }
-.fog-bank:nth-child(3) { --hole: 30vmin; --top: 62vh; --tall-bank: 60vh; --tile: 240vh; --drift: 48s; --puffs: var(--fog-a); --haze: linear-gradient(transparent 38%, var(--fog-low)); }
+.fog-bank:nth-child(3) { --hole: 30vmin; --top: 70vh; --tall-bank: 58vh; --tile: 240vh; --drift: 48s; --puffs: var(--fog-a); --haze: linear-gradient(transparent 45%, var(--fog-low)); }
 
 .home-notice {
   position: fixed; z-index: 5; left: 50%; bottom: max(84px, env(safe-area-inset-bottom)); transform: translateX(-50%);

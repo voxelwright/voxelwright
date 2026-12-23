@@ -42,9 +42,11 @@ export function fog(root) {
       b.bank.style.transform = `translate3d(${(b.x - w).toFixed(1)}px,${(b.y - h).toFixed(1)}px,0)`;
       b.held.style.transform = `translate3d(${(w - b.x - (b.x - w / 2) * lean).toFixed(1)}px,${(h - b.y - (b.y - h / 2) * lean).toFixed(1)}px,0)`;
     });
-    // What has come is told in steps; the fog thins evenly through them.
-    shown += (share - shown) * (1 - Math.exp(-1.6 * dt));
-    root.style.opacity = (1 - 0.45 * shown).toFixed(3);
+    // What has come is told in steps, with one long one (the picture's program being made for this graphics card): the
+    // fog thins evenly through them, and a little by itself, so that it never stands still.
+    const waited = 0.8 * (1 - Math.exp((start - now) / 7000));
+    shown += (Math.max(share, waited) - shown) * (1 - Math.exp(-1.6 * dt));
+    root.style.opacity = (1 - 0.6 * shown).toFixed(3);
   };
   asked = requestAnimationFrame(frame);
 

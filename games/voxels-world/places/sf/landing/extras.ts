@@ -68,7 +68,7 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
     planeSeen: () => { const p = boards.plane; return p ? p.readable && (!p.loud || p.come >= 1) : true },
     mood: (m) => { inner.mood = m },
     notice: (text, ms) => o.notice(text, ms ?? 5000),
-    watch: (each) => void inner.each.add(each), onReset() {}, base: new URL('/', location.href).href, canvas,
+    watch: (each) => void inner.each.add(each), onReset() {}, base: new URL('/', location.href).href, canvas, counts: true,
     plane: () => boards.plane, planes: () => boards.planes, onPlaneClick: (fn) => { boards.onPlaneClick = fn },
     calm() {}, darkBoards: (on) => { boards.dark = on }, still: () => true,
     pieces: inner.pieces, smoke, debris, hud: { notice: o.notice, cue: () => ({ text: '', remove() {} }) } as unknown as Hud,
@@ -76,7 +76,7 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
     feet: () => null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel,
     setPortal: inner.setPortal, hush: o.hush,
   })
-  const locks = said.lockers as (typeof said.lockers & { found: number; total: number; show(): void; onTally: (() => void) | null }) | null
+  const locks = said.lockers
   if (locks) {
     await locks.ready
     self.secrets = { get found() { return locks.found }, get total() { return locks.total }, open: () => locks.show() }

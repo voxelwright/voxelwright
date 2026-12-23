@@ -64,13 +64,13 @@ function signs(site) {
  * from a few hundred bytes. `warp` makes the long banks and `seed` one bank unlike the next.
  */
 function fogTile(colour, seed, warp) {
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='960' height='420'><filter id='f' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'><feTurbulence type='fractalNoise' baseFrequency='${warp}' numOctaves='4' seed='${seed}' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 ${colour[0]} 0 0 0 0 ${colour[1]} 0 0 0 0 ${colour[2]} 1.9 1.1 0 0 -1.02'/></filter><linearGradient id='g' x2='0' y2='1'><stop stop-color='#fff' stop-opacity='0'/><stop offset='.42' stop-color='#fff'/><stop offset='.62' stop-color='#fff'/><stop offset='1' stop-color='#fff' stop-opacity='0'/></linearGradient><mask id='m'><rect width='960' height='420' fill='url(#g)'/></mask><g mask='url(#m)'><rect width='960' height='420' filter='url(#f)'/></g></svg>`;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='960' height='420'><filter id='f' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'><feTurbulence type='fractalNoise' baseFrequency='${warp}' numOctaves='4' seed='${seed}' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 ${colour[0]} 0 0 0 0 ${colour[1]} 0 0 0 0 ${colour[2]} 1.8 1.1 0 0 -1.04'/></filter><linearGradient id='g' x2='0' y2='1'><stop stop-color='#fff' stop-opacity='0'/><stop offset='.42' stop-color='#fff'/><stop offset='.62' stop-color='#fff'/><stop offset='1' stop-color='#fff' stop-opacity='0'/></linearGradient><mask id='m'><rect width='960' height='420' fill='url(#g)'/></mask><g mask='url(#m)'><rect width='960' height='420' filter='url(#f)'/></g></svg>`;
   return `url("data:image/svg+xml,${svg.replace(/[#%<>"]/g, (c) => encodeURIComponent(c))}")`;
 }
 /** The fog takes its light from the sky it stands in: the city's own by night, white by day, cream in the evening. */
 const FOGS = { night: [0.5, 0.42, 0.56], evening: [0.97, 0.89, 0.8], day: [0.95, 0.965, 0.985] };
 function fogCss() {
-  const rule = (at, c) => `${at}{--fog-a:${fogTile(c, 4, ".0042 .0125")};--fog-b:${fogTile(c, 11, ".0031 .0095")};--fog-low:rgb(${c.map((v) => Math.round(v * 255)).join(" ")} / .5)}`;
+  const rule = (at, c) => `${at}{--fog-a:${fogTile(c, 4, ".0042 .0125")};--fog-b:${fogTile(c, 11, ".0031 .0095")};--fog-low:rgb(${c.map((v) => Math.round(v * 255)).join(" ")} / .3)}`;
   return [rule(":root", FOGS.night), rule('[data-still="evening"]', FOGS.evening), rule('[data-still="day"],[data-still="morning"]', FOGS.day)].join("\n");
 }
 

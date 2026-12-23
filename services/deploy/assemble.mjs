@@ -1,7 +1,7 @@
 // Builds the two static asset folders from one realm and one site build:
 //   - deploy/dist (zahynailo.dev): the site (site/dist, from `npm run build` in site/): the personal page at "/" and
-//     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the realm's first view at
-//     "/" (#708): the realm build's landing/ (engine/sf/landing.mjs) beside them, its page laid over the personal one
+//     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the live city behind "/"
+//     (#708, #2288): the realm build's landing/ (engine/sf/landing.mjs) beside them, its record named on the page
 //     (landing.mjs). No other realm files and no alpha notice.
 //   - deploy/dist-world (voxels.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
 //     its sf/ folder (the page, the release pointer, the release, kept things, eggs, credits) becomes "/", beside the
@@ -34,7 +34,7 @@ import {
   releaseCarryIndexPath,
   sha256,
 } from './carry.mjs'
-import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
+import { landingFiles, landingFront, LANDING_HEADERS, viewOf } from './landing.mjs'
 import { AUDIO_PREFIX, DEV_WORLD_MASTER, DEV_WORLD_ORIGIN, masterOf, phraseRedirects, WORLD_MASTER, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
 import { BAY_CACHE, RELEASE_CACHE, securityHeaders } from './worker.mjs'
@@ -195,21 +195,21 @@ for (const file of files(site)) {
   if (path === '_headers') { siteHeaders = readFileSync(file, 'utf8'); continue }
   siteFiles.set(path, file)
 }
-// zahynailo.dev's "/" is the realm's first view (#708, landing.mjs): the landing's files beside the site's, its page laid
-// over the front page (which /lite/ keeps as it was), and their caching. Without a landing (a realm built before it), "/"
-// is the front page as the site built it.
+// zahynailo.dev's "/" opens the live city behind its still (#708, #2288, landing.mjs): the landing's files beside the
+// site's, the view's record named on the page, and their caching. Without a landing "/" is the still alone.
 const landingAt = join(realm, 'landing')
-if (existsSync(join(landingAt, 'index.html'))) {
-  for (const [path, from] of landingFiles(landingAt)) {
+const landing = existsSync(landingAt) ? landingFiles(landingAt) : []
+if (viewOf(landing.map(([path]) => path))) {
+  for (const [path, from] of landing) {
     if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
     siteFiles.set(path, from)
   }
   if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
-  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), readFileSync(join(landingAt, 'index.html'), 'utf8')) })
+  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), landing.map(([path]) => path)) })
   siteHeaders = `${siteHeaders.trimEnd()}
 
 ${LANDING_HEADERS}`
-} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
+} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is its still alone (node engine/sf/build.mjs)`)
 }
 
 const personal = 'https://zahynailo.dev'
