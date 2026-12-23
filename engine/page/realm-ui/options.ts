@@ -135,6 +135,8 @@ export interface RealmPage extends RealmLookOptions {
   invite?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
+  /** The blog's address, where the page is not the blog's own site (it opens in a new tab and brings the finish along, #2436). */
+  blog?: string
   /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */
   report?(): boolean | void | Promise<boolean | void>
   /** Opens the touch driving controls sheet (#140, drive-touch.ts): shown by touch only. */

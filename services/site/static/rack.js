@@ -3,7 +3,7 @@
 // A page is whole without it: its keys are links, and what only this script can work is hidden
 // until the page says it runs (html[data-js], generator/rack.mjs).
 import {
-  applyHardwareBuild, cue, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, keyIsTaken, loadHardwareBuild, saveHardwareBuild, sound,
+  applyHardwareBuild, cue, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, keyIsTaken, linkWithFinish, loadHardwareBuild, saveHardwareBuild, sound, takeFinish,
 } from "./vendor/village/kit/src/hardware.js";
 
 const root = document.documentElement;
@@ -14,7 +14,14 @@ const store = {
 };
 const json = (k) => { try { return JSON.parse(store.get(k)) ?? {}; } catch { return {}; } };
 
-// ---- the finish: one saved build for every page (and the studio's, on its own address)
+// ---- the finish: one saved build for every page (and the game's, which is another site: it comes and goes on links)
+takeFinish();
+const GAME = "https://voxels.world";
+for (const press of ["click", "auxclick"]) addEventListener(press, (event) => {
+  const link = event.target.closest?.("a[href]");
+  // the game itself, not its studio, whose fragments are its own
+  if (link?.origin === GAME && link.pathname === "/") link.href = linkWithFinish(link.href);
+}, { capture: true });
 const CERAMIC = "glossy-white-ceramic";
 const DARK = "vx-dark-build"; // the build Light goes back to
 const knob = document.querySelector(".rack-light");

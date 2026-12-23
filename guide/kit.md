@@ -244,7 +244,7 @@ PORT=5989 node tools/parts.mjs thing     # the harness and the part's own check
 | `./browser` | `browser.mjs`, whose `copyModules(out)` writes the kit, the engine renderer modules and the showcase desk into a folder, with types stripped from `.ts` files |
 | `./voxelmorphism.css` | The plain stylesheet |
 | `./fonts/*` | IBM Plex and the Vox faces, each with its `OFL.txt` |
-| `voxelmorphism/hardware-theme` | The hardware finishes and options (`src/core/hardware-theme.js`), for code that runs without a page. |
+| `voxelmorphism/hardware-theme` | The hardware finishes and options (`src/core/hardware-theme.js`), for code that runs without a page. `linkWithFinish` puts the saved finish on a link to another site, and `takeFinish` keeps the one a page was opened with. |
 
 `npm pack` in `engine/kit` runs `browser.mjs` (the `prepare` script) and packs the same modules as plain JavaScript.
 

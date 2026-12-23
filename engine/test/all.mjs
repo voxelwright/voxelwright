@@ -265,6 +265,7 @@ let checks = [
   ['map-card', 'node', ['test/map-card.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['graphics-preset-ui', 'node', ['test/graphics-preset-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['finish-link', 'node', ['test/finish-link.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-tuner', 'node', ['test/radio-tuner.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['doorsmash-ui', 'node', ['../games/voxels-world/test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
