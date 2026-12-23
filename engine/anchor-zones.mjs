@@ -51,7 +51,7 @@ export function* blocksOf(words) {
 export const worldRows = (runs, per = 1) => (per === 1 ? runs : runs.map(([x0, x1, y, z, kind]) => [Math.floor(x0 / per), Math.floor((x1 - 1) / per) + 1, Math.floor(y / per), Math.floor(z / per), kind]))
 
 /** How far from its centre a ball may change a cell (page/edits.ts `reachOf`, and one over for where a cell is measured from). */
-const reach = (radius, kind) => (kind === 0 ? Math.ceil((radius * 44) / 16) + 1 : radius) + 1
+export const reach = (radius, kind) => (kind === 0 ? Math.ceil((radius * 44) / 16) + 1 : radius) + 1
 
 /** About how many cells a ball goes through. */
 const ballCells = (radius, kind) => 4.2 * reach(radius, kind) ** 3

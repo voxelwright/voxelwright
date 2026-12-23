@@ -1,6 +1,6 @@
 // Shared world worker host & HTTP/stream endpoints extracted from engine/serve.mjs (#1500).
 import { randomUUID } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { Worker } from "node:worker_threads"
 import { dirname, join } from "node:path"
 import { MIME_TYPES } from "../http-util.mjs"
@@ -16,11 +16,12 @@ import { valetAsk, VALET_ID, VALET_MOST } from "./valet.mjs"
 import { Reader } from "./newest.mjs"
 import { skyKeeper } from "./sky.mjs"
 import {
-  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND, SHOTS,
+  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND, SHOTS, PACKED,
   ASKS_A_SECOND, LOG_MOST, HERE_WAITS, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
+import { FOLD_APART, FOLD_LEAST, folded } from "./fold.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -187,7 +188,7 @@ function open(of) {
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
-  const keep = (kind, payload, of) => { const f = frame(kind, log.length, payload); if (of) frameOf.set(f, of); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.tell(kind, f) }
+  const keep = (kind, payload, of) => { const f = frame(kind, log.length, payload); if (of) frameOf.set(f, of); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.tell(kind, f); foldSoon() }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
   function prune() {
     pruning = null
@@ -200,11 +201,45 @@ function open(of) {
     shorten(left)
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was compacted: ${had} frames to ${log.length}, ${bytes} bytes to ${logBytes}, in ${(performance.now() - began).toFixed(0)} ms`)
   }
+  /** What is sent for a frame of folded rows, to a page that can read it packed (fold.mjs). */
+  const packs = new WeakMap()
+  const renumbered = (f, i) => { const out = Buffer.from(f), car = frameOf.get(f), packed = packs.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); if (packed) packs.set(out, packed); return out }
+  /** How often the file was made shorter, so work begun on what it was is known for old; the fold under way; how big the file was after the last one. */
+  let shortened = 0, folding = null, foldAt = FOLD_LEAST, stopFold = null
+  /** Has the file folded once it has grown enough since it last was: what was done to its cells, as the last word on each (fold.mjs). */
+  function foldSoon(wait = FOLD_APART) {
+    if (folding || closing || down || logBytes < foldAt) return
+    folding = setTimeout(() => foldNow().catch((e) => console.error(`the world's file was not folded: ${e.stack ?? e}`)).finally(() => { folding = null; foldAt = Math.max(foldAt, logBytes * 1.5, logBytes + FOLD_LEAST); foldSoon() }), wait)
+    folding.unref()
+  }
+  async function foldNow() {
+    if (closing || down) return
+    const began = performance.now(), turn = shortened, count = log.length, bytes = logBytes, into = `${worldFile}.folded`
+    const work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])), into })
+    stopFold = work.stop
+    // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither: this is done again when there is enough to do.)
+    const made = await work.done.catch((e) => { if (turn === shortened) throw e }).finally(() => { stopFold = null })
+    if (!made || closing || down || turn !== shortened) return rmSync(into, { force: true })
+    const { frames, was } = made, now = new Map()
+    was.forEach((old, i) => { if (old >= 0) { now.set(old, i); const car = frameOf.get(log[old]); if (car) frameOf.set(frames[i], car) } if (made.packs[i]) packs.set(frames[i], made.packs[i]) })
+    // What was done meanwhile goes behind it, and it takes the old one's place, all at once.
+    const kept = frames.length, tail = log.slice(count).map((f, i) => renumbered(f, kept + i))
+    if (tail.length) appendFileSync(into, Buffer.concat(tail))
+    renameSync(into, worldFile)
+    shortened++
+    for (const t of things.values()) t.at = t.at < count ? now.get(t.at) : t.at - count + kept
+    log.length = 0
+    for (const f of [...frames, ...tail]) log.push(f)
+    logBytes = log.reduce((n, f) => n + f.length, 0)
+    foldAt = 0
+    console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was folded: ${count + tail.length} frames to ${log.length}, ${bytes} bytes to ${logBytes}, in ${(performance.now() - began).toFixed(0)} ms`)
+  }
   /** Has the world's file, and what a page that joins is sent, be these frames of it alone: [which it was, the frame]. */
   function shorten(left) {
     const now = new Map(left.map(([was], i) => [was, i]))
-    const next = left.map(([, f], i) => { const out = Buffer.from(f), car = frameOf.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); return out })
+    const next = left.map(([, f], i) => renumbered(f, i))
     replace(worldFile, Buffer.concat(next))
+    shortened++
     // (A thing's cells are a frame of its own, which is never cut: it is only somewhere else now.)
     for (const t of things.values()) t.at = now.get(t.at)
     log.length = 0
@@ -263,6 +298,7 @@ function open(of) {
     show(STATE, words(m.counts, m.state), m.t >>> 0 || 1)
   })
   let closing = false
+  foldSoon(0)
   const settleWaiting = (why = 'the world has stopped') => {
     for (const [id, resolve] of [...waiting]) {
       waiting.delete(id)
@@ -295,6 +331,7 @@ function open(of) {
     async close() {
       const workerAlive = !down
       closing = true
+      stopFold?.()
       if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
       if (workerAlive) {
@@ -570,11 +607,12 @@ function open(of) {
       if (m.error) return send(res, m.status || 503, m.error)
       send(res, 200, JSON.stringify({ ...groundWord(), core: announcedBuild.core, held: m.held, rss: process.memoryUsage().rss }), MIME_TYPES['.json'])
     },
-    stream(res, from) {
+    /** All that is kept, then what is done as it is done. `packed`: the page can read a frame that is deflated (`PACKED`). */
+    stream(res, from, packed = false) {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/octet-stream', 'X-Accel-Buffering': 'no' })
       // What the world stands on, before anything else: a page whose own pin is another does not join (link.ts).
       res.write(frame(GROUND, 0, Buffer.from(JSON.stringify(groundWord()))))
-      for (let i = Math.max(0, from); i < log.length; i++) res.write(log[i])
+      for (let i = Math.max(0, from); i < log.length; i++) { const small = packed && packs.get(log[i]); res.write(small ? frame(PACKED, i, small) : log[i]) }
       // A released world whose record says nowhere to arrive arrives where the server says (--arrive, sf/realm.json): said, not kept.
       // So is the sky (sky.mjs). In one echo: a page takes no more than one that is not kept before "now".
       const beside = { ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), ...(sky ? { look: { sky: sky.record } } : {}) }

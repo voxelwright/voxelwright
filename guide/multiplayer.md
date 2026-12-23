@@ -209,6 +209,8 @@ A driver can claim one live vehicle at a time.
 
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
 
+**A world much was done to stays quick to join.** Whoever joins is told all that was done to the city, and a fire says it one burnt cell at a time: an evening's grass fire was 122 MB, and nobody could join after it. So the server folds its file as it grows (`engine/serve/fold.mjs`, by the core's `fold.rs`, on a thread of its own): of each cell only the last word is kept, and neighbours that are alike are one row. A blast or a thing someone made keeps its place, and before it what was done to the cells it may reach. The cells come out the same; that fire is 19 MB in the file. A page that says it can (`stream?packed=1`) is sent those rows deflated, as `PACKED` frames: 4 MB for the same fire. `node engine/test/all.mjs --only world-fold` holds it to that.
+
 ### Cars by valet
 
 In a shared city G, the phone's Valet and the touch button bring your car as they do alone, in its paint and on its wheels. The page finds up to twelve clear places on the street near the player, nearest first, and sends them with the car to `POST /world/valet` ([serve/valet.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/valet.mjs) checks every field). The world picks the first place that is free there and then: within 75 m of the player, on level ground, clear of walls, people and other cars. So two who ask for the same place both get a car.

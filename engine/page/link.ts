@@ -13,7 +13,7 @@ import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
 import { radioOf } from '../rules/car-seats.mjs'
 import { leapt } from '../rules/honest-place.mjs'
-import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
+import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PACKED, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
 import { shotQueue, type Shot, type Shots } from './fired.ts'
 import { shotsTold } from '../rules/shots.mjs'
 
@@ -207,6 +207,24 @@ export interface Via { fetch(path: string, init?: RequestInit): Promise<Response
 export const FRAME_MOST = 64 << 20
 /** How many seconds in a row may bring nothing while what was kept is still coming, before the stream is taken for broken. However long it takes in all, a line that keeps bringing some is waited for. */
 const STALL = 30
+/** Whether this browser can read a frame that comes deflated. */
+const UNPACKS = typeof DecompressionStream === 'function'
+/** The words of a frame that came deflated (frames.ts `PACKED`): as long as it said they are, and no longer than a frame may be. */
+export async function unpacked(from: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const size = from.length < 4 ? Infinity : new DataView(from.buffer, from.byteOffset, 4).getUint32(0, true)
+  if (size > FRAME_MOST) throw new Error('the world sent a frame too big for this page')
+  const words = new Uint8Array(size), reader = new Blob([from.subarray(4)]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader()
+  let length = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (length + value.length > size) { void reader.cancel(); throw new Error('the world sent a frame that is longer than it said') }
+    words.set(value, length)
+    length += value.length
+  }
+  if (length !== size) throw new Error('the world sent a frame that is shorter than it said')
+  return words
+}
 
 /**
  * Who this page is to the world: made up once for this tab and kept while the tab lives, so a page loaded again is
@@ -417,7 +435,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       via?.lost(e instanceof Error ? e.message : String(e))
     }
     void (async () => {
-      const response = await fetch(`${at}/stream?from=0`, { signal: l.stop.signal })
+      const response = await fetch(`${at}/stream?from=0${UNPACKS ? '&packed=1' : ''}`, { signal: l.stop.signal })
       if (!response.ok || !response.body) throw new Error(`no shared world here (${response.status})`)
       const reader = response.body.getReader()
       // (Seconds are counted, not a time compared: a page that was asleep or busy for a minute has seen one go by.)
@@ -439,12 +457,12 @@ export function link(base = '/world', via: Via | null = null): Link {
         let from = 0
         for (;;) {
           if (held.length - from < 12) break
-          const head = new DataView(held.buffer, held.byteOffset + from, 12), kind = head.getUint32(0, true), n = head.getUint32(4, true), size = head.getUint32(8, true)
+          const head = new DataView(held.buffer, held.byteOffset + from, 12), sent = head.getUint32(0, true), kind = sent === PACKED ? LOG : sent, n = head.getUint32(4, true), size = head.getUint32(8, true)
           if (size > FRAME_MOST) throw new Error('the world sent a frame too big for this page')
           const why = amiss(kind, n)
           if (why) throw new Error(why)
           if (held.length - from < 12 + size) break
-          const data = read(kind, held.slice(from + 12, from + 12 + size))
+          const came = held.slice(from + 12, from + 12 + size), data = read(kind, sent === PACKED ? await unpacked(came) : came)
           from += 12 + size
           if (l.stop.signal.aborted) return
           passed(kind, n)
