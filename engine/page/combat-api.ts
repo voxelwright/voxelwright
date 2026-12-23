@@ -110,6 +110,11 @@ export interface CombatToolCallbacks {
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
   /** Firearm impact query with exact bone hits and cover occlusion. Defaults to the ordinary raycast. */
   firearmRaycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
+  /**
+   * What the sight is on behind what it met first: whoever is seen sitting in a car, whose side the ray meets. The barrel
+   * is beside the eye, so a round sent to where the sight meets the side goes past them. Null if it is on nobody there.
+   */
+  sightWithin?(eye: Vec3, dir: Vec3, met: RayHit): Vec3 | null
   /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'`. */
   groundAt?(x: number, z: number): number
   /** Cells a blade carved out of the world (x, y, z triplets): the page edits them out. */

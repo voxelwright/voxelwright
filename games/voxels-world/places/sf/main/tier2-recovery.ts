@@ -19,6 +19,7 @@ import type { PersonShadowController } from './person-shadow.ts'
 import type { PlayFeaturesController } from './play-features.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
+import { type KnockedOut, knockedOut } from './knocked-out.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { GameServices, GpuRebindPayload } from './services.ts'
 import type { StreetKeptController } from './street-kept.ts'
@@ -170,6 +171,8 @@ export function wireTier2Recovery(deps: {
 }): {
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
   readonly recovery: ReturnType<typeof createRecovery> | null
+  /** In a shared world: who has nothing left lies there first (knocked-out.ts). */
+  readonly knocked: KnockedOut | null
 } {
   const {
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
@@ -198,7 +201,7 @@ export function wireTier2Recovery(deps: {
     return release
   }
 
-  let recovery: ReturnType<typeof createRecovery> | null = null
+  let recovery: ReturnType<typeof createRecovery> | null = null, knocked: KnockedOut | null = null
   if (!stageWorkbench) {
     recovery = createRecovery({
       core, inner: getInner, controls, me, alive, pose, hud: over,
@@ -239,15 +242,22 @@ export function wireTier2Recovery(deps: {
       onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery
+    if (far) knocked = knockedOut({
+      me, controls, live: () => far.live, well: () => playerHealth.health > 0,
+      leave: () => { if (alive.riding) alive.mount(null) },
+      hospital: (death) => controller.onDeath(death),
+    })
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
       const fl = gpuSvc.frameLoop!
       const dt = fl.renderPaused || fl.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
       controller.frame(dt)
+      // (On the world's time, whatever menu is open: everyone else sees them lie.)
+      knocked?.frame(Math.min(1, gap / 1000))
       playerHealth.step(dt * combatSpells.worldPace())
     })
   }
-  return { prepareLanding, recovery }
+  return { prepareLanding, recovery, knocked }
 }
 
 /** Loads all deferred Tier 2 engine modules in a single parallel batch (#840). */

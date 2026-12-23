@@ -287,7 +287,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       if (extractionState) listener?.(extractionState)
     },
     carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onshots: null, onrealm: null,
-    shots: shotQueue((shots) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, shots }) }).then((r) => r.ok, () => false)),
+    shots: shotQueue((shots, hits) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...(shots.length ? { shots } : {}), ...(hits.length ? { hits } : {}) }) }).then((r) => r.ok, () => false)),
     get base() { return base },
     get streamSignal() { return line.stop.signal },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
@@ -447,6 +447,8 @@ export function link(base = '/world', via: Via | null = null): Link {
       if (l.stop.signal.aborted) return
       // A stream that cannot be read on is let go, so nothing more of it is held; through a door, the door closes and says why.
       l.stop.abort()
+      // (Nothing more is heard of this world: whoever goes by it, or would do something in it, is to know.)
+      if (l === line) live = false
       self.onerror?.({ message: String(e) })
       via?.lost(e instanceof Error ? e.message : String(e))
     }

@@ -252,7 +252,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     for (const [ghost, may] of reached) judged.set(ghost, { may, t: now })
   }
   return {
-    seen, sweep, heed, track, recored,
+    seen, sweep, heed, track, recored, reel,
     /** The core's body that stands for someone, or 0. */
     ghostOf: (by) => ghosts.get(by) ?? 0,
     /** Register a player's cannon ball before its first contact. It cannot hit its own thrower. */

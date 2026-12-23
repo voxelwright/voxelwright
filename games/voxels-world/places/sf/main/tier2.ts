@@ -34,6 +34,7 @@ import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import type { createRecovery } from './recovery.ts'
+import type { KnockedOut } from './knocked-out.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import type { RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking } from './realms-making.ts'
@@ -131,6 +132,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   let streetKept: StreetKeptController | null = null
   let playFeat: PlayFeaturesController | null = null
   let recovery: ReturnType<typeof createRecovery> | null = null
+  let knocked: KnockedOut | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
   let avatarCtrl: ReturnType<typeof createAvatarController> | null = null
@@ -143,7 +145,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     carEntry?.cancel('player_down')
     // (The weapon wheel goes as it was on a death, and the world's pace with it, #1330.)
     localUi?.playedHud?.choose(false)
-    recovery?.onDeath(death)
+    // (Among others they lie there first: knocked-out.ts.)
+    if (knocked) knocked.begin(death); else recovery?.onDeath(death)
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
     worldUi.resetInProgress || !(first?.engaged ?? true) || (far !== null && !far.live))
 
@@ -708,7 +711,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getCarWheels: () => pipelines.carWheels,
     breachUpperWindow: moverBridge.breachUpperWindow,
     resetUpperWindows: () => moverBridge.upperWindows.reset(),
-    isPlayerDead: () => playerHealth.health === 0,
+    isPlayerDead: () => playerHealth.health === 0, aimed: others ? () => others.aimed() : undefined,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
     getFlags, getHeard: () => moverBridge.heard, getMoverAge: () => moverBridge.moverAge,
@@ -1050,6 +1053,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   const prepareLanding = recoveryWiring.prepareLanding
   recovery = recoveryWiring.recovery
+  knocked = recoveryWiring.knocked
+  // What the player has left, for the checks and the console.
+  compat.defineProp('hurt', { get: () => ({ health: playerHealth.health, out: knocked?.out ?? false, left: knocked?.left ?? 0 }), configurable: true, enumerable: true })
 
   const avatar = avatarCtrl = createAvatarController({
     device,

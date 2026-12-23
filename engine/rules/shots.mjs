@@ -59,7 +59,9 @@ export function shotsTold(list) {
 }
 /** What an ask's shots cost of what one visitor may break in a second (door.mjs `shotCost`), before anything of them is checked: eight rounds are one shot. */
 const COST = { [ROUND]: 1 / 8, [WAVE]: 1 / 2, [LASER]: 1 / 4, [FIRE]: 1 / 4, [CUT]: 1 / 4, [BLADE]: 1 / 8, [DENT]: 1 / 16, [PANE]: 1 / 16, [TYRE]: 1 / 16 }
-export const shotsCost = (list) => (Array.isArray(list) ? Math.min(12, Math.max(1 / 4, list.slice(0, SHOTS_MOST).reduce((n, s) => n + ((Array.isArray(s) && COST[s[0]]) || 1), 0))) : 1)
+/** Of a hit the world looks along the way it came, as of a round: it costs as much. */
+const HIT_COST = 1 / 8
+export const shotsCost = (list, hits) => (Array.isArray(list) ? Math.min(12, Math.max(1 / 4, list.slice(0, SHOTS_MOST).reduce((n, s) => n + ((Array.isArray(s) && COST[s[0]]) || 1), 0) + (Array.isArray(hits) ? Math.min(hits.length, HITS_MOST) * HIT_COST : 0))) : 1)
 /** Where a shot is from, or acts: [x, y, z], or null when it says only which thing. */
 export const placeOf = (s) => (s[0] === ROUND || s[0] === DENT || s[0] === BLADE ? [s[2], s[3], s[4]] : s[0] === TYRE || s[0] === PANE ? null : [s[1], s[2], s[3]])
 /** The line a shot goes along: {from, way, far}, or null. */
@@ -80,3 +82,41 @@ export function metAt({ from, way: d, far }, box, by = 2) {
 }
 /** The shots everyone else sees and hears land. (That one was fired, they have from the person: page/presence.ts.) */
 export const seenShots = (shots) => shots.filter((s) => s[0] === ROUND || s[0] === LASER)
+
+// ── Whom it hit ──
+// Beside its shots, or by themselves, an ask may say whom they hit (`"hits": [...]`): a server from before this does the
+// shots and passes over the hits. Its page saw the hit; the world judges it (rules/hits.mjs), and it alone hurts anybody.
+//   [whom, weapon, part, fired, seen, from x3, way x3, much]
+//     weapon  a round's calibre, or LASER_HIT, or BLADE_HIT        part  0 the head, 1 the body, 2 an arm or a leg
+//     fired   when, ms on the world's clock as the page has it     seen  as of when it was drawing them, ms: right however far off that clock is, for they are drawn by the times the world told
+//     much    seconds of laser on them; 0 for all else
+export const LASER_HIT = 10, BLADE_HIT = 11, HITS_MOST = 24
+/** Nothing a page saw longer ago than this is gone by (ms). */
+export const HIT_OLDEST = 600
+/** How far a blade reaches from the hand (cells). */
+export const BLADE_FAR = 26
+/** What a hit costs of the hundred a person has, [head, body, arm or leg], and the least time from one to the next (ms), as the gun fires (kits/combat/combat-tools.ts). The laser's is for a second held on them. */
+export const HURTS = {
+  0: { costs: [22, 9, 6], every: 75 },
+  1: { costs: [48, 15, 10], every: 100 },
+  2: { costs: [72, 34, 22], every: 225 },
+  5: { costs: [52, 21, 14], every: 150 },
+  6: { costs: [140, 86, 52], every: 1450 },
+  [LASER_HIT]: { costs: [60, 60, 60], every: 0 },
+  [BLADE_HIT]: { costs: [55, 55, 55], every: 450 },
+}
+/** What one hit costs. */
+export const hitCost = (weapon, part, much = 0) => HURTS[weapon].costs[part] * (weapon === LASER_HIT ? much : 1)
+/** The same as a page's health takes it (kits/combat/player-health.ts `weapon`), one from before this too: that much is what a round of this speed does. */
+export const speedFor = (cost) => Math.round((45 + cost * 2.55) * 10) / 10
+/** How far a weapon hits from its muzzle (cells). */
+export const hitFar = (weapon) => (weapon === LASER_HIT ? LASER_FAR : weapon === BLADE_HIT ? BLADE_FAR : ROUND_FAR)
+
+const person = (v) => typeof v === 'string' && v.length > 0 && v.length <= 24
+const hitSound = (h) => Array.isArray(h) && h.length === 12 && person(h[0]) && Object.hasOwn(HURTS, h[1]) && typeof h[1] === 'number' && (h[2] === 0 || h[2] === 1 || h[2] === 2)
+  && num(h[3], 0, 2 ** 53) && num(h[4], 0, 2 ** 53) && place(h, 5) && way(h, 8) && (h[1] === LASER_HIT ? num(h[11], 0.001, LASER_MOST) : h[11] === 0)
+/** An ask's hits if every one of them is sound, or why not. */
+export function hitsTold(list) {
+  if (!Array.isArray(list) || !list.length || list.length > HITS_MOST) return `an ask has 1 to ${HITS_MOST} hits`
+  return list.every(hitSound) ? list : 'a hit is a list: whom, with what, where, when, from where and which way (rules/shots.mjs), within its bounds'
+}

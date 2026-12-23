@@ -65,6 +65,8 @@ export interface PersonTrack {
   readonly riding: boolean
   /** How far in the past they are drawn, ms on the server's clock. */
   readonly behind: number
+  /** The server's time they were last drawn as of, ms. */
+  readonly seen: number
   /** A telling came: `clock` is the server's time now, ms. */
   hear(who: Someone, clock: number): void
   /** Puts them where they are at the server's time `clock`, ms; `dt` is the seconds since the last frame. `thing`: what carries them, where it is drawn by the times told of it (body-track.ts), if it is: then they are on their seat in it. */
@@ -146,6 +148,7 @@ export function personTrack(): PersonTrack {
   const self = {
     at: [0, 0, 0] as [number, number, number], yaw: 0, speed: 0, moved: 0, aloft: false, frame: undefined as Someone['frame'], riding: false,
     get behind() { return behind },
+    get seen() { return drawnAt },
     hear(who: Someone, clock: number) {
       const [x, y, z] = who.at
       if (!(Math.abs(x) < NO_PLACE && Math.abs(y) < NO_PLACE && Math.abs(z) < NO_PLACE && Number.isFinite(who.yaw))) return

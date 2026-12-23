@@ -239,6 +239,10 @@ export interface Me {
   push(speed: readonly [number, number, number]): void
   /** Puts the body on the ground for so many seconds: it does not walk meanwhile. None gets it up. */
   down(seconds: number): void
+  /** Down for good, till something puts them on their feet (`down(0)`): said to everyone else in a shared world (#2447). */
+  out: boolean
+  /** Struck, the way it pushed them: they reel, and are not moved. */
+  flinch(way: readonly [number, number, number]): void
   /** True while the player is knocked down or lying on the ground (`down()`). */
   readonly isDown: boolean
   /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
@@ -362,7 +366,7 @@ export function person(o: {
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
-  let downUntil = 0, lying = 0, wasDown = false
+  let downUntil = 0, lying = 0, wasDown = false, out = false
   let gettingUpAt = -1, vaultAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false, hasVaultAnim = false
   const struckWay: [number, number, number] = [0, 0, -1]
   const VAULT_DURATION = VAULT_SECONDS
@@ -934,6 +938,8 @@ export function person(o: {
     get lift() { return lift },
     set lift(by) { lift = by; if (by !== 'jet') putOut() },
     fly() {
+      // (Knocked out, nobody gets up by it, nor leaves their body lying.)
+      if (out && on) return false
       // (With no body there is always a way down.)
       if (!on) { walk(true); return true }
       if (jet.on) { putOut(); return true }
@@ -949,7 +955,7 @@ export function person(o: {
       const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
       return {
         crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && !jet.on && sinking > 60 && can.fly === 0, canopy: body && canopy,
-        down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
+        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
       }
     },
     set canopy(to) { if (to) open(); else canopy = false },
@@ -1005,7 +1011,17 @@ export function person(o: {
         gettingUpAt = -1
       } else {
         downUntil = 0
+        out = false
       }
+    },
+    get out() { return out },
+    set out(to) { out = to },
+    flinch(way) {
+      const now = playClock.now() / 1000, long = Math.hypot(way[0], way[1], way[2])
+      // (Held under fire they reel again, and are not shaken at every round.)
+      if (!id || !(long > 0) || (struckAt >= 0 && now - struckAt < 0.4)) return
+      struckAt = now; struckForce = 30; struckSeq++
+      for (let i = 0; i < 3; i++) struckWay[i] = way[i] / long
     },
     get isDown() { return on && (tumble !== null || playClock.now() < downUntil || lying > 0.35) },
     get tumble() { return tumble },

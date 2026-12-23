@@ -5,7 +5,7 @@
 import type { Combat } from '../../../../../engine/page/worker-messages.ts'
 import type { CombatSound } from '../../../../../engine/page/sound/combat.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
-import type { Shot } from '../../../../../engine/page/fired.ts'
+import type { Hit, Shot } from '../../../../../engine/page/fired.ts'
 import type { CombatTools, RayHit } from '../../../../../engine/page/combat-api.ts'
 import { BLADE, CUT, CUT_MOST, DENT, FIRE, LASER, LASER_FAR, PANE, ROUND, ROUND_FAR, TYRE, WAVE } from '../../../../../engine/rules/shots.mjs'
 
@@ -31,7 +31,7 @@ export interface SharedFireDeps {
 const along = (from: P3, way: P3, far: number): P3 => [from[0] + way[0] * far, from[1] + way[1] * far, from[2] + way[2] * far]
 export function sharedFire(deps: SharedFireDeps) {
   const { far, eye, combat, ears } = deps
-  const fire = (shot: Shot) => far.shots.fire(shot)
+  const fire = (shot: Shot, hit?: Hit | null) => far.shots.fire(shot, hit)
   const round = (s: number[]) => {
     const [, calibre, x, y, z, dx, dy, dz, flown] = s, weight = WEIGHT[calibre] ?? 1
     const from: P3 = [x, y, z], way: P3 = [dx, dy, dz], end = along(from, way, flown), ear = eye()
@@ -54,10 +54,10 @@ export function sharedFire(deps: SharedFireDeps) {
     }
   }
   return {
-    /** A weapon's work, as a page alone tells its mover (mover.ts `Combat`). */
-    fight(c: Combat, flown = 0) {
+    /** A weapon's work, as a page alone tells its mover (mover.ts `Combat`), and whom a round hit (friends-hit.ts). */
+    fight(c: Combat, flown = 0, hit: Hit | null = null) {
       switch (c.op) {
-        case 'ballistics': return fire([ROUND, c.caliber, ...c.from, ...c.dir, Math.min(ROUND_FAR, flown), 0])
+        case 'ballistics': return fire([ROUND, c.caliber, ...c.from, ...c.dir, Math.min(ROUND_FAR, flown), 0], hit)
         case 'shockwave': return fire([WAVE, ...c.at, c.radius, c.pressure, Math.round(c.shrapnel)])
         case 'beams': return fire([LASER, ...c.from, ...c.dir, c.dt])
         case 'carveCapsule': return fire([BLADE, c.body, ...c.a, ...c.b, c.radius])

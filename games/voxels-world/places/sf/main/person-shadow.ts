@@ -153,7 +153,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     // (Getting out of a car, they are where they will stand beside it. Their body on foot is made a moment later, and passes over the sill.)
     if (out) { eyeAt = [out[0], out[1] + 16.5, out[2]]; eyeYaw = f?.yaw ?? me.carEntryPose?.yaw ?? pose.yaw; return { at: eyeAt, yaw: eyeYaw, act: actOf(me.doings, null, deps.carWay?.()) } }
     if (f) { eyeAt = [f.at[0], f.at[1] + 16.5, f.at[2]]; eyeYaw = f.yaw }
-    return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null, deps.carWay?.()) } : eyeTold()
+    return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null, deps.carWay?.()) } : { ...eyeTold(), ...(me.out ? { act: actOf(me.doings, null) } : {}) }
   }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
