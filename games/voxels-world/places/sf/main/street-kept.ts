@@ -42,6 +42,7 @@ import { streetSculptIds } from '../../../../../engine/page/sculpted-car-release
 import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
+import type { PatioCar } from '../../../src/patio-breakage.ts'
 import type { Patch } from '../../../../../engine/page/sound/patch.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
@@ -221,6 +222,18 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     // Per-foot ground sampler for skinned characters (#1078): resolves discrete 1-voxel road camber/kerb/terrace steps
     // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
     folk.footGround = (x, z, refY) => footGroundAt(core, x, z, refY)
+  }
+  /** The solver's vehicles a café table near the eye may meet (#2504, src/patio-breakage.ts). */
+  const patioCars: PatioCar[] = []
+  const carsAtPatios = (): readonly PatioCar[] => {
+    patioCars.length = 0
+    for (const thing of alive.things) {
+      if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') continue
+      const at = alive.where(thing)
+      if (!at?.com || !at.size || Math.hypot(at.at[0] - pose.x * 10, at.at[2] - pose.z * 10) > 1000) continue
+      patioCars.push({ id: thing.id, pos: at.at, rot: at.rot, size: at.size, com: at.com, mass: thing.motor.mass?.mass || 1500 })
+    }
+    return patioCars
   }
   const propPush: [number, number, number] = [0, 0, 0]
   me.footPushOut = (x, y, z, radius, out) => {
@@ -495,6 +508,14 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     loadPayload: ensurePlacesPayload,
     placementFor: deps.storefrontPlacement,
     playerFeet: () => me.feet?.at ?? null,
+    cars: carsAtPatios,
+    carStruck: (id, change) => { const thing = alive.things.find((t) => t.id === id); if (thing?.alive) alive.kick(thing, change) },
+    patioBroke: (at, speed) => {
+      const force = Math.min(1, speed / 220)
+      debris.burst(at, 5, Math.round(5 + force * 16), [0.34, 0.2, 0.1], 0.32, 4, 0.12 + force * 0.2, 'splinter')
+      deps.getEars()?.carCrash(at, 0.15 + force * 0.3, Math.min(31, speed))
+      deps.getEars()?.used('Hammer', { at, material: 10 })
+    },
     keepClear: garagesWanted || storesWanted ? (x, z) => (garagesWanted && isBeforeGarageDoor(x, z)) || (storesWanted && beforeShowroom(x, z)) : undefined,
   })).then((n) => {
     neighborhood = n

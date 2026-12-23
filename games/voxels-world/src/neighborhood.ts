@@ -19,6 +19,7 @@ import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page
 import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
+import { createPatioBreakage, type PatioBreakageOptions } from './patio-breakage.ts'
 import { BLADE_H, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
 const M = 10 // 10 world cells per metre
@@ -51,6 +52,11 @@ export interface NeighborhoodOptions {
   placementFor?: (placeId: string) => WalkInPlacement | undefined
   /** Actual player feet in world cells, so a seat stays reserved until the player has stood and moved clear. */
   playerFeet?: () => readonly [number, number, number] | null
+  /** The solver's cars near the eye, which a café table comes apart under (patio-breakage.ts, #2504). None: tables only stand. */
+  cars?: PatioBreakageOptions['cars']
+  /** What striking a table did to a car, for the solver, and where and how hard it was struck, for sound and chips. */
+  carStruck?: PatioBreakageOptions['struck']
+  patioBroke?: PatioBreakageOptions['broke']
 }
 
 export interface Neighborhood {
@@ -120,6 +126,8 @@ export interface Neighborhood {
   /** Whether everything round where it builds is built (no builds left over for later frames). */
   readonly built: boolean
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
+  /** The parts of café tables that cars have knocked over and where they are, for checks (#2504). */
+  looseProps(): ReturnType<ReturnType<typeof createPatioBreakage>['loose']>
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
   signConflicts(): string[]
   inspect(): {
@@ -183,6 +191,8 @@ interface CrowdSpot {
   threshold: number
   /** Only active during daytime/market hours when true. */
   dayOnly?: boolean
+  /** When the chair went from under them (`clock`): they are on their feet and startled. */
+  stoodAt?: number
 }
 
 interface BuiltPlaza {
@@ -227,7 +237,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const plazaGrid = new Map<string, RawPlaza[]>()
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
-  const propColliders = new Map<Piece, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
+  const propColliders = new Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
+  /** The key in `breakage` of each table that stands whole. */
+  const patioKeys = new Map<Piece, string>()
+  let steppedAt: number | undefined
   const propDoors = (shop: RawShop) => {
     if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
     const doors: RawShop[] = []
@@ -317,6 +330,14 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (g === 0 && (o.land.top_at(cx, cz) & 15) === 0) return null
     return g
   }
+
+  const breakage = o.cars ? createPatioBreakage({
+    pieces: o.pieces,
+    ground: (x, z) => groundCells(x / M, z / M),
+    wall: (x, y, z) => { const kind = o.land.world_kind(x, y, z) & 15; return kind !== 0 && kind !== 13 },
+    cars: o.cars, struck: o.carStruck, broke: o.patioBroke, most: DEVICE === 'phone' ? 18 : 90,
+    lies: (key, solid) => { if (solid) propColliders.set(key, { cos: 1, sin: 0, solids: [solid] }); else propColliders.delete(key) },
+  }) : null
 
   /** True if solid building facade (non-air, non-foliage, non-water) exists behind `(xM, yM, zM)` along `-normal`. */
   const hasWallBacking = (xM: number, yM: number, zM: number, nx: number, nz: number, maxOut = 0.45): boolean => {
@@ -571,9 +592,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         for (const u of sides(1.27 + halfWidth, halfWidth)) {
           const piece = place(patio, u, out, 0, solids)
           if (!piece) continue
+          const key = `${Math.round(piece.pos[0])},${Math.round(piece.pos[2])}`
+          const seated: CrowdSpot[] = []
           for (const across of patio.seats) {
             const dir = Math.sign(across)
-            crowd.push({
+            seated.push({
               x: piece.pos[0] + rx * dir * SITTER_OUT.cafe,
               y: piece.pos[1],
               z: piece.pos[2] + rz * dir * SITTER_OUT.cafe,
@@ -582,6 +605,23 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
               role: 'sit',
               threshold: 0.25 + tables * 0.2,
               vacant: hash01(seed, 20 + tables * 3 + (dir > 0 ? 1 : 0)) > 0.78,
+            })
+          }
+          crowd.push(...seated)
+          const clearTable = () => {
+            patioKeys.delete(piece)
+            propColliders.delete(piece)
+            pieces.splice(pieces.indexOf(piece), 1)
+            piece.destroy()
+            for (const sitter of seated) sitter.role = 'chat'
+          }
+          // Knocked over before the shop was built again: its place stays taken, and its parts lie where they fell.
+          if (breakage?.isBroken(key)) clearTable()
+          else if (breakage) {
+            patioKeys.set(piece, key)
+            breakage.stand({
+              key, patio, at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw: faceYaw,
+              broke: () => { clearTable(); for (const sitter of seated) sitter.stoodAt = o.clock() },
             })
           }
           if (++tables >= maxTables) break
@@ -1104,6 +1144,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const destroyShop = (b: BuiltShop) => {
     for (const p of b.pieces) {
+      const key = patioKeys.get(p)
+      if (key !== undefined) { breakage?.clear(key); patioKeys.delete(p) }
       propColliders.delete(p)
       p.destroy()
     }
@@ -1118,6 +1160,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     for (const b of activePlazas.values()) destroyPlaza(b)
     activeShops.clear()
     activePlazas.clear()
+    breakage?.reset()
+    steppedAt = undefined
     activeSignSpecs = []
     signsPass.clear()
     lastSyncX = -1e9
@@ -1349,7 +1393,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         return c * c * (3 - 2 * c)
       }
       // React to recent nearby blasts/shocks
-      let flinch = 0
+      let flinch = sp.stoodAt === undefined ? 0 : Math.max(0, 1 - Math.max(0, nowClk - sp.stoodAt) / 3.5)
       let down = 0
       for (let i = o.shocks.length - 1; i >= 0; i--) {
         const sh = o.shocks[i]
@@ -1514,7 +1558,14 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     frame(view) {
       if (!enabled) return
       if (!ready) { loadOnce(); return }
-      refreshAround(heldAt?.x ?? view.eye[0] / M, heldAt?.z ?? view.eye[2] / M)
+      const x = heldAt?.x ?? view.eye[0] / M, z = heldAt?.z ?? view.eye[2] / M
+      refreshAround(x, z)
+      if (breakage) {
+        // By the world's clock, which stands still in a menu and runs slow in slow motion.
+        const now = o.clock(), dt = Math.max(0, Math.min(0.1, now - (steppedAt ?? now)))
+        steppedAt = now
+        breakage.step(dt, x * M, z * M)
+      }
     },
     prepareSigns(to, view, sun, day, dull, faced = null, temporal) {
       if (!enabled || !ready) return false
@@ -1588,6 +1639,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
     },
+    looseProps: () => breakage?.loose() ?? [],
     signConflicts() {
       return signConflicts(activeSignSpecs)
     },
