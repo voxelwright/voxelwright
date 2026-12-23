@@ -115,6 +115,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--day-minutes <n>` | 48 | How long a day takes, 5 minutes or more. With 0 the hour stands still. |
 | `--hour <h>` | 8 for a new world, else the kept one | The hour it starts at, 0 to 24 (18.5 is half past six in the evening) |
 | `--weather <kind>` | `auto`, else the kept one | `auto` changes by itself. `clear`, `overcast`, `fog` or `rain` stays. |
+| `--mends <minutes>` | 12 | How long after it was made a hole closes by itself, once nobody is near ([how](/multiplayer#the-city-mends-itself)). With 0 none does. |
 | `--ping-port <n>` | none | A UDP port that answers pings, so the list can show how far the server is. The list then also shows the server's address. Open it like the `--ice-ports`. |
 | `--port <n>` | 5747 | The world's own HTTP server, on `127.0.0.1` |
 | `--ice-ports <a-b>` | any | The UDP ports WebRTC uses |
@@ -140,7 +141,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--leave-wait <s>` | 300 | How long players have, after `SIGUSR2`, before the server ends |
 | `--ground-wait <ms>` | 3000 | How long a request waits for its ground before it is refused |
 
-A flag the server does not know stops it. That includes the world server's [anchor-zone](/engine#anchor-zones) flags: a dedicated server heals nothing yet.
+A flag the server does not know stops it. That includes the world server's [anchor-zone](/engine#anchor-zones) flags.
 
 ## 3. See it listed and join
 

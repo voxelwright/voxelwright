@@ -4,7 +4,7 @@
 //
 //   node serve.mjs [--port 5740] [--reports ~/.village/engine/reports.jsonl] [--inbox ~/.village/engine/inbox] [--world file] [--realms dir] [--idle 300]
 //                  [--release <folder or address of a current.json>] [--release-cache dir] [--arrive x,y,z,yaw]
-//                  [--anchor-regen-ttl seconds] [--anchor-regen-cells 256] [--anchor-compact-interval 60]
+//                  [--mends minutes] [--anchor-regen-ttl seconds] [--anchor-regen-cells 256] [--anchor-compact-interval 60]
 //
 // It listens on this machine only. A phone reaches it through `tailscale serve`.
 import { pageImports } from './build/page-paths.mjs'
@@ -216,6 +216,11 @@ const regenTtl = Number(arg('anchor-regen-ttl', ''))
 const ANCHORS = !process.argv.includes('--anchor-regen-ttl') ? null : policyOf({ enabled: true, regenTtlMs: regenTtl * 1000, maxCellsPerTick: Number(arg('anchor-regen-cells', '256')), compactIntervalMs: Number(arg('anchor-compact-interval', '60')) * 1000 })
 if (ANCHORS && !(regenTtl > 0)) { console.error('--anchor-regen-ttl is how many seconds what is done outside an anchor zone is left before it is healed: a number over 0'); process.exit(1) }
 if (ANCHORS && ground) { console.error('--anchor-regen-ttl does not work on a released ground (--release) yet'); process.exit(1) }
+// Mending (#2447, mends.mjs): how many minutes after it was made a hole in a shared world closes. On unless the server says 0, or heals by anchor zones.
+const MENDS_AFTER = 12
+const mendsAfter = Number(arg('mends', ANCHORS ? '0' : String(MENDS_AFTER)))
+if (!(mendsAfter >= 0)) { console.error('--mends is how many minutes after it was made a hole closes, once nobody is near it: 0 for never'); process.exit(1) }
+if (ANCHORS && mendsAfter) { console.error('--mends and --anchor-regen-ttl are two ways to heal a world: say one'); process.exit(1) }
 const anchorsFile = (wf) => `${wf}.anchors.json`
 const replace = (f, bytes) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
 function anchorsFor(wf) {
@@ -372,7 +377,7 @@ const { open } = createWorldHost({
   getPlugins: () => plugins,
   pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
   anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST, valet: VALET,
-  guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY,
+  guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY, mendsAfter,
 })
 
 if (worldFile || realmsDir) {
@@ -574,6 +579,7 @@ const server = createServer((req, res) => {
       if (req.method === 'GET' && route === '/world/city') return await world.city(res)
       if ((req.method === 'GET' || req.method === 'POST') && route === '/world/sky') return await world.sky(req, res)
       if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return await world.anchors(req, res)
+      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/mends') return await world.mends(req, res)
       const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
       if (req.method === 'DELETE' && anchor) return await world.anchors(req, res, anchor[1])
       if (req.method === 'POST' && route === '/world/social') return await world.social(req, res)

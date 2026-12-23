@@ -134,7 +134,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 | Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are (believed [as far as anybody can go](#how-far-a-place-is-believed)), which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), drive only what they ride, from the driver's seat (`drive`), have a car of their own brought or mended (`valet`), and go passive or leave it (`passive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
-| Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
+| Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), [mending](#the-city-mends-itself) (`/world/mends`), and other realms. |
 
 ### Limits
 
@@ -243,6 +243,25 @@ A page asks with `POST /world/passive` `{"on": true}` or `{"on": false}` (`{"bac
 `node engine/test/all.mjs --only passive,passive-mode` checks the rules, the page's switch, a real server and what the city's page makes of it, and `together-passive` shows it with two players in the city: by day, with `--night`, and with `--cost`, which times seven people of whom none, one and all are ghosts.
 
 Not covered yet: debris that a passive player threw up can still push a car somebody sits in, a visitor who comes back as someone else (another browser) has no fight behind them, and cars made of cells, figures made of cells and an open parachute are drawn whole.
+
+### The city mends itself
+
+A hole, a crater or a cut closes 12 minutes after it was made, once nobody has been within 200 m of it for a minute. What people built stays. Nobody sees it happen, and nobody ends up inside a wall because of it. Every shared world does this without being asked. A world played alone doesn't.
+
+`--mends 15` (on `server.mjs` or `serve.mjs`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
+
+A place is mended whole or left. Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
+
+- someone is within 200 m, or their page was lost there in the last while and may come back;
+- a person, or a body or loose piece still moving, is in it;
+- a car is in it or within 1 m, or stands near it under a roof, where it could be shut in;
+- the hole reaches what someone built, or goes into it.
+
+Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. The work goes in steps of about 3 ms, and pages are told of it as of any other change.
+
+Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when it is whole. After a restart, what the file still holds counts as made when the file was last written.
+
+`GET /world/mends` on the server's own machine says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends` checks all of it against a real server, and `together-mends` with two players in the city.
 
 A driver can claim one live vehicle at a time.
 

@@ -78,6 +78,8 @@ import { inferAffordances } from './make/affordances.mjs'
 import { directorCityBrief } from './make/director.mjs'
 import { text } from './text.mjs'
 import { reading } from './ground.mjs'
+import { mending } from './mends.mjs'
+import { puttingBack } from './put-back.mjs'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.mjs'
 import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 
@@ -255,6 +257,7 @@ function put(c, words) {
  * is the world's history or a heal, and nothing is to be remembered. Answers the rows of the cells a loose one changed.
  */
 function witness(words, how) {
+  if (how !== 'replay') mends?.heard(words, how)
   if (!zones) return []
   if (how === 'replay') { put(seen.mirror, words); return [] }
   const now = Date.now(), changed = []
@@ -300,6 +303,8 @@ function boxRound(runs) {
 let steppedAt = Date.now()
 /** Seconds the solver was given and has not stepped yet, less than one step of it (rules/sampled.mjs `leftOver`). */
 let owed = 0
+/** What mends the holes made here (#2447, below), or null. */
+let mends = null
 /** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
 function told(n, released, how = 'loose', also = [], of = undefined) {
   const at = core.bodies_words()
@@ -320,6 +325,7 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
   const counts = [core.bodies_count(), core.bodies_burning(), core.bodies_flowing(), released ? 1 : 0]
   if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
+  if (mends) for (const r of log) if (r[0] === 1 || r[0] === 15 || r[0] === 17) mends.record(r, how)
   if (also.length) log.unshift(rowsRecord(also))
   parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt, ...(of ? { of } : {}) })
   if (alive.size) heed(words)
@@ -2150,9 +2156,10 @@ function livesNow() {
   })
 }
 function handle(said) {
-  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors } = said
+  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors, mends: ofMends } = said
   if (city) return parentPort.postMessage({ id, city: citySnapshot(Date.now(), true) })
   if (anchors) return parentPort.postMessage({ id, ...anchored(anchors) })
+  if (ofMends) { const stands = mends.said(ofMends); if (stands) parentPort.postMessage({ id, mends: stands }); return }
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
   if (made) return syncMadeThingToCity(made, { emit: false, now: Date.now() })
   // A thing a world started again finds still held by nobody: put down where it was taken from.
@@ -2333,7 +2340,7 @@ function handle(said) {
   // A question, answered at once: what a cell is made of, and how high the ground's rule puts the land there.
   if (at) return reply({ id, kind: core.world_kind(at[0], at[1], at[2]), ground: core.ground_at(at[0], at[2]) })
   // What was done before this process began: the edits only, with nothing thrown and nothing let fall.
-  if (replay) { if (said.built) builds.replayed(said.built, replay); return void edit(replay, 'replay') }
+  if (replay) { if (said.built) builds.replayed(said.built, replay); if (said.loose && !swapping) mends?.heard(replay, 'before'); return void edit(replay, 'replay') }
   // Commit the merged snapshot only. Replaying the request would count a windscreen hit twice.
   if (ask.thing?.bulletGlass !== undefined) {
     const { id: ref, bulletGlass } = ask.thing
@@ -2767,6 +2774,20 @@ if (zones) {
     if (zonesDirty && now - zonesKept >= zones.ephemeralCells / 100) keepZones()
   }, 1000)
 }
+
+// ── Mending (#2447) ──────────────────────────────────────────────────────
+// Holes close by themselves some minutes after they were made: mends.mjs says when and where, put-back.mjs how.
+const back = !workerData.mends ? null : puttingBack({
+  core: () => core, post: (m) => parentPort.postMessage(m), edit: (words) => edit(words, 'replay'), told: (n, released) => told(n, released), lives: () => livesNow(),
+  held: (b) => !GROUND || holds(core, b[0], b[2], b[3], b[5], 1),
+  hold: async (b, pins) => { const why = await groundOf(core, b[0], b[2], b[3], b[5], 1, GROUND_WAIT, pins); fresh(); return why },
+  free: unpin,
+})
+mends = back && mending({
+  ...workerData.mends, ...back, post: (m) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e) => fail(e),
+  // Whoever is silent while their page loads again comes back to where they stood.
+  people: () => [...folk.values(), ...[...away.values()].filter((a) => mends.clock() - a.t < AWAY_KEPT * 1000)],
+})
 
 // Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()

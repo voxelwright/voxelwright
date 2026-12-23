@@ -200,6 +200,12 @@ export function kept(kind, payload) {
       edits.push(1, (size - 8) / 5)
       for (const v of new Int32Array(w.buffer, w.byteOffset + (i + 8) * 4, size - 8)) edits.push(v)
     }
+    // A house that came down whole is said in boxes, and so is what is cut out of a walk-in's stock (bodies/mod.rs `EDIT_BOXES`, `DISPLAY_CUT`): left out, they stood again after a restart.
+    if (w[i] === 15 || w[i] === 17) {
+      records.push(w.subarray(i, i + size))
+      edits.push(5, (size - 8) / 7)
+      for (const v of new Int32Array(w.buffer, w.byteOffset + (i + 8) * 4, size - 8)) edits.push(v)
+    }
     i += size
   }
   if (!edits.length) return null

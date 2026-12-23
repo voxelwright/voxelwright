@@ -1,0 +1,187 @@
+// When and where the shared city mends itself (#2447): a hole, a crater or a cut closes some minutes after it was made
+// (serve.mjs --mends), once nobody has been within 200 m of it. What people built stays. What a place was, and how it is
+// put back, is put-back.mjs's: there is one call from here to there, `putBack`.
+//
+// All that is kept meanwhile is where something was changed: for each 64³ sector the box of what was touched there.
+// Sectors whose boxes lie close together are one place, and a place is mended whole or left. The world's host
+// (serve/mended.mjs) says what near it people have built, and once it is mended takes the hole and its mending out of
+// the world's file.
+
+import { boxesOfEdit, grow, meets, near, sectorsOf, wider } from './cell-boxes.mjs'
+
+/** Nobody is within this of a place that is mended (cells across the ground: from above it is seen as well). */
+export const NEAR = 2000
+/** How long nobody has been there (ms), and how long a place that could not be mended is left before it is tried again: twice as long each time, an hour at most. */
+const QUIET = 60_000, AGAIN = 60_000, AGAIN_MOST = 3_600_000
+/** Boxes this close are one place (cells), a place is no wider than this, and what falls lies with what was hit this near and this lately. */
+const GAP = 16, WIDE = 2500, FALLS = 300, FALLS_FOR = 60_000
+/** The most sectors remembered: past that, what is done stays until some are mended. */
+const SECTORS_MOST = 50_000
+/** How near someone has to come, once cells are going back, for the rest to go back at once; and how near a rule's actor is in the way. */
+const HURRY = 1000, ACTOR = 20
+
+/** What was touched, as a box for each sector it lies in. `adds`: whether any of it put cells there. */
+export class Touched {
+  boxes = new Map()
+  adds = false
+  #x = NaN; #y = NaN; #z = NaN; #box = null
+  add(b, kind) {
+    if (kind) this.adds = true
+    const x = b[0] >> 6, y = b[1] >> 6, z = b[2] >> 6
+    // Nearly every row lies in one sector, and in the one the row before it was in.
+    if ((b[3] - 1) >> 6 === x && (b[4] - 1) >> 6 === y && (b[5] - 1) >> 6 === z) {
+      if (x !== this.#x || y !== this.#y || z !== this.#z) {
+        const key = `${x},${y},${z}`
+        this.#x = x; this.#y = y; this.#z = z; this.#box = this.boxes.get(key)
+        if (!this.#box) this.boxes.set(key, this.#box = [...b])
+      }
+      grow(this.#box, b)
+      return
+    }
+    for (const [key, part] of sectorsOf(b)) { const has = this.boxes.get(key); if (has) grow(has, part); else this.boxes.set(key, part) }
+    this.#x = NaN
+  }
+  /** One of the core's records of cells changed, rows (tag 1) or boxes (tags 15 and 17), from its first word. */
+  record(w) {
+    const v = new Int32Array(w.buffer, w.byteOffset, w.length)
+    if (v[0] === 1) for (let k = 8; k < v.length; k += 5) this.add([v[k], v[k + 2], v[k + 3], v[k + 1], v[k + 2] + 1, v[k + 3] + 1], v[k + 4])
+    else for (let k = 8; k < v.length; k += 7) this.add([v[k], v[k + 2], v[k + 4], v[k + 1], v[k + 3], v[k + 5]], v[k + 6])
+    return this
+  }
+  /** An edit in the core's own form (page/edits.ts). */
+  words(w) {
+    for (const [b, kind] of boxesOfEdit(w)) this.add(b, kind)
+    return this
+  }
+}
+
+/** The places that wait to be mended. It reads no clock and no world: the time, and where people are, are given to it. */
+export class Mends {
+  #at = new Map()
+  #places = new Set()
+  /** Sectors changed and not remembered, for there were too many; and how many places have been mended. */
+  left = 0
+  mended = 0
+  /** `since`: when this began. Whoever was there before that is not known, so everywhere counts as seen then. */
+  constructor({ after, since = 0, quiet = QUIET, again = AGAIN, most = SECTORS_MOST }) { Object.assign(this, { after, since, quiet, again, most }) }
+  get sectors() { return this.#at.size }
+  get places() { return [...this.#places] }
+  /** How many places wait that have not been tried and left. */
+  get open() { let n = 0; for (const p of this.#places) if (!p.why) n++; return n }
+
+  /** Something was changed there. `fell`: it may be what came down of a place near by, and is that place's then. */
+  touch(boxes, now, fell = false) {
+    for (const [key, box] of boxes) {
+      const here = this.#at.get(key), wide = wider(here ? grow([...box], here.box) : box, GAP)
+      let place = here?.place
+      for (const [k] of sectorsOf(wide)) {
+        const s = this.#at.get(k)
+        if (!s || s.place === place || !meets(wide, s.box)) continue
+        if (!place) { if (fits(s.place.box, box)) place = s.place } else if (fits(s.place.box, place.box)) place = this.#join(place, s.place)
+      }
+      if (!place && fell) place = this.#over(box, now)
+      if (!here && this.#at.size >= this.most) { this.left++; continue }
+      if (!place) this.#places.add(place = { keys: new Set(), box: [...box], at: now, seen: this.since, next: 0, tries: 0, rev: 0, why: '' })
+      if (here) grow(here.box, box); else { this.#at.set(key, { place, box: [...box] }); place.keys.add(key) }
+      grow(place.box, box)
+      place.at = now; place.next = 0; place.tries = 0; place.why = ''; place.rev++
+    }
+  }
+  /** The place nearest to where something fell, of those hit lately, or none. */
+  #over(box, now) {
+    let first, least = FALLS
+    for (const p of this.#places) {
+      if (Math.abs(now - p.at) >= FALLS_FOR || !fits(p.box, box)) continue
+      const off = Math.max(p.box[0] - box[3], box[0] - p.box[3], p.box[2] - box[5], box[2] - p.box[5])
+      if (off < least) [first, least] = [p, off]
+    }
+    return first
+  }
+  #join(a, b) {
+    const [big, small] = a.keys.size >= b.keys.size ? [a, b] : [b, a]
+    for (const k of small.keys) { this.#at.get(k).place = big; big.keys.add(k) }
+    grow(big.box, small.box)
+    big.at = Math.max(a.at, b.at); big.seen = Math.max(a.seen, b.seen); big.rev += small.rev + 1
+    small.rev = -1
+    this.#places.delete(small)
+    return big
+  }
+  /** Something was changed there that stays (what someone built): no hole, but what was found out of a place there no longer holds. */
+  disturb(boxes) { for (const [key, box] of boxes) { const s = this.#at.get(key); if (s && meets(wider(s.box, 1), box)) s.place.rev++ } }
+  /** Where people are now. */
+  watch(now, people) { for (const p of this.#places) if (people.some((at) => near(p.box, at, NEAR))) p.seen = now }
+  /** The place that has waited longest of those whose time has come, or null. */
+  due(now) {
+    let first = null
+    for (const p of this.#places) if (now >= p.at + this.after && now >= p.seen + this.quiet && now >= p.next && (!first || p.at < first.at)) first = p
+    return first
+  }
+  /** The boxes of a place, one a sector: those on one tile of the ground together, bottom up. */
+  boxesOf(place) { return [...place.keys].map((k) => this.#at.get(k).box).sort((a, b) => (a[0] >> 10) - (b[0] >> 10) || (a[2] >> 10) - (b[2] >> 10) || a[1] - b[1] || a[0] - b[0] || a[2] - b[2]) }
+  /** It could not be mended: tried again later. */
+  later(place, now, why) { place.why = why; place.next = now + Math.min(AGAIN_MOST, this.again * 2 ** Math.min(20, place.tries++)) }
+  /** It is as it was: forgotten. */
+  done(place) { for (const k of place.keys) this.#at.delete(k); this.#places.delete(place); this.mended++ }
+}
+/** Whether two boxes together are no wider than a place may be. */
+const fits = (a, b) => Math.max(a[3], b[3]) - Math.min(a[0], b[0]) <= WIDE && Math.max(a[5], b[5]) - Math.min(a[2], b[2]) <= WIDE
+
+/**
+ * The world's process mends by these rules. `minutes`: how long after; `since`: when what is told first was done at the
+ * latest (the world's file as it was found). `people()`: everyone who may see or stand in the way, {at, rule}; `putBack`
+ * and `spent` are put-back.mjs's; `busy()`: the world is not to be changed now; `fail(e)`: what cannot be gone on from.
+ */
+export function mending({ minutes, since, post, people, putBack, spent, busy, fail }) {
+  let ahead = 0, waiting = false, asked = 0, answer = null, at = false, toldMs = 0, toldMost = 0
+  const clock = () => Date.now() + ahead, places = new Mends({ after: minutes * 60_000, since: Date.now() })
+  const seen = (place, by) => people().some((p) => near(place.box, p.at, p.rule ? ACTOR : by))
+
+  /** Mends what is due, one place after another. */
+  async function mend() {
+    at = true
+    try {
+      for (let place; !busy() && (place = places.due(clock()));) {
+        const { rev } = place, boxes = places.boxesOf(place)
+        place.why = ''
+        const built = await new Promise((resolve) => { answer = { n: ++asked, resolve }; post({ mends: { ask: place.box, n: asked } }) })
+        const changed = () => busy() || place.rev !== rev
+        const why = await putBack(boxes, { built, may: () => (changed() ? 'it was changed' : seen(place, NEAR) ? 'someone is there' : ''), gone: busy, hurry: () => seen(place, HURRY) })
+        if (place.rev < 0) continue
+        if (why || changed()) { places.later(place, clock(), why || 'it was changed'); continue }
+        places.done(place)
+        post({ mends: { mended: boxes } })
+        await new Promise((r) => setTimeout(r, 30))
+      }
+    } finally { at = false }
+  }
+  setInterval(() => {
+    if (busy()) return
+    if (places.sectors) places.watch(clock(), people().filter((p) => !p.rule).map((p) => p.at))
+    if (!at) mend().catch(fail)
+    if (waiting !== places.open > 0) post({ mends: { waiting: waiting = !waiting } })
+  }, 1000)
+
+  const timed = (f) => { const t0 = performance.now(); f(); const ms = performance.now() - t0; toldMs += ms; toldMost = Math.max(toldMost, ms) }
+  return {
+    clock,
+    /** The world's process has done an edit, in the core's own form. `how`: 'loose', it may be mended; 'before', it was done before this began; else it stays. */
+    heard: (words, how) => timed(() => {
+      const t = new Touched().words(words)
+      if (how === 'before') places.touch(t.boxes, since, t.adds)
+      else if (how === 'loose' && !t.adds) places.touch(t.boxes, clock())
+      else places.disturb(t.boxes)
+    }),
+    /** The core says cells have changed: one of its records. */
+    record: (r, how) => timed(() => {
+      const t = new Touched().record(r)
+      if (how === 'loose') places.touch(t.boxes, clock(), t.adds); else places.disturb(t.boxes)
+    }),
+    /** What the server says: the boxes of what people built there (`built`); or its question how things stand. `on`: this clock, and no other, is moved on so many ms. */
+    said({ built, n, on }) {
+      if (built) { if (answer?.n === n) answer.resolve(built); return null }
+      if (on) ahead += on
+      const all = places.places, first = all.slice(0, 20).map((p) => ({ box: p.box, minutes: Number(((clock() - p.at) / 60_000).toFixed(1)), ...(p.why ? { why: p.why } : {}) }))
+      return { minutes, places: all.length, waiting: places.open, sectors: places.sectors, mended: places.mended, left: places.left, first, ...spent, toldMs, toldMost }
+    },
+  }
+}

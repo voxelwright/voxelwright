@@ -22,9 +22,10 @@ import { ECHO, LOG, PACKED_MOST, boxRound, frame, words } from './protocol.mjs'
 /** Records of the core's (bodies/mod.rs) that write cells: rows, which are folded, and boxes, which stay as they are (of a house that came down, and cut out of a walk-in's stock). */
 const EDIT = 1, BOXES = new Set([15, 17])
 /** Said of a body, by its number: worth something while it is about. */
-const BORN = 2, GONE = 3, BROKE = 6, FIGURE = 12, SKIN_CLIP = 16, OF_BODY = new Set([BORN, GONE, BROKE, FIGURE, SKIN_CLIP])
+const BORN = 2, GONE = 3, BROKE = 6, FIGURE = 12, SKIN_CLIP = 16
+export const OF_BODY = new Set([BORN, GONE, BROKE, FIGURE, SKIN_CLIP])
 /** Seen once, by whoever was there: dust, sparks, a ghost struck, cells driven through, a mark for the one core. */
-const SEEN = new Set([4, 9, 13, 19, 20])
+export const SEEN = new Set([4, 9, 13, 19, 20])
 /** A frame of folded rows is about this big at the most: a page works through one at a time. */
 const FRAME = 1 << 20
 const ALL = [-(2 ** 31), -(2 ** 31), -(2 ** 31), 2 ** 31 - 1, 2 ** 31 - 1, 2 ** 31 - 1]
@@ -48,27 +49,31 @@ const wordsOf = (f) => new Int32Array(f.buffer.slice(f.byteOffset + 28, f.byteOf
  * Which records of bodies are still worth telling, once all of a log is done: `(which frame, body)`. Those of a body
  * that is about at the end, since it was born; of all it was cut from, whose look it has, though they be no more (a car
  * is said to have broken before its wreck is born of it); and of any that a frame which stays whole speaks of. A piece
- * that fell and lay down is cells by then, and those are rows.
+ * that fell and lay down is cells by then, and those are rows. In pieces, for a log is long: what makes the file shorter by
+ * what has been mended (mended.mjs) goes by this too, and has only the server's own thread.
  */
-function about(log, own) {
+export function* abouts(log, own = () => false) {
   /** Where a body's last life began, whether it is over or not; who is about; what each was cut from, and where that one's life began. */
   const born = new Map(), here = new Set(), from = new Map(), whole = new Set()
-  log.forEach((f, at) => {
-    if (f.readUInt32LE(0) !== LOG) return
-    const w = wordsOf(f)
-    for (const [i] of recordsOf(w)) {
-      const tag = w[i], id = w[i + 2]
+  for (let at = 0; at < log.length; at++) {
+    const f = log[at]
+    if (at % 64 === 63) yield
+    if (f.readUInt32LE(0) !== LOG) continue
+    for (let k = 28; k < f.length; k += 8 + f.readUInt32LE(k + 4) * 4) {
+      const tag = f.readUInt32LE(k)
       if (!OF_BODY.has(tag)) continue
+      const id = f.readUInt32LE(k + 8)
       if (own(at)) whole.add(id)
       if (tag === BORN || tag === FIGURE) { if (!here.has(id)) { here.add(id); born.set(id, at); from.delete(id) } }
-      else if (tag === SKIN_CLIP) { const of = w[i + 3], cuts = from.get(id) ?? from.set(id, new Map()).get(id); cuts.set(of, Math.min(cuts.get(of) ?? Infinity, born.get(of) ?? at)) }
+      else if (tag === SKIN_CLIP) { const of = f.readUInt32LE(k + 12), cuts = from.get(id) ?? from.set(id, new Map()).get(id); cuts.set(of, Math.min(cuts.get(of) ?? Infinity, born.get(of) ?? at)) }
       else here.delete(id)
     }
-  })
+  }
   const since = new Map([...here].map((id) => [id, born.get(id)])), next = [...here]
   for (let id; (id = next.pop()) !== undefined;) for (const [of, at] of from.get(id) ?? []) if (!(since.get(of) <= at)) { since.set(of, at); next.push(of) }
   return (at, id) => whole.has(id) || at >= (since.get(id) ?? Infinity)
 }
+const about = (log, own) => { const work = abouts(log, own); for (;;) { const { done, value } = work.next(); if (done) return value } }
 
 /**
  * The frames of a world's log, folded: each {was, frame}, where `was` is which frame of the log it is, untouched, or

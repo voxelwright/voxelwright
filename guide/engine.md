@@ -96,7 +96,7 @@ A released city's first frames can show opaque glass while the GPU compiles the 
 
 ### Anchor zones
 
-A world server can heal what people do to a world, except inside zones that someone keeps. It is off unless the server starts with `--anchor-regen-ttl`:
+A shared world [mends itself](/multiplayer#the-city-mends-itself) by default. Anchor zones are an older way to heal one, cell by cell, with zones that someone keeps as they are. A server does one or the other. `--anchor-regen-ttl` turns the zones on and mending off:
 
 ```sh
 cd engine
@@ -105,7 +105,7 @@ node serve.mjs --world /tmp/world.log --anchor-regen-ttl 600
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
-| `--anchor-regen-ttl` | none: nothing heals | Seconds a changed cell outside every zone is left alone before it is healed. A number over 0. |
+| `--anchor-regen-ttl` | none: no zones | Seconds a changed cell outside every zone is left alone before it is healed. A number over 0. |
 | `--anchor-regen-cells` | 256 | The most cells one step, once a second, puts back in each world |
 | `--anchor-compact-interval` | 60 | The fewest seconds between compactions of a world's file |
 

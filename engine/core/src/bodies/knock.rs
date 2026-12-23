@@ -185,7 +185,7 @@ impl Bodies {
     }
 
     /// A fallen thing leaves the world, told as gone.
-    fn clear_away(&mut self, id: u32) {
+    pub(super) fn clear_away(&mut self, id: u32) {
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return };
         let old = if self.list[i].asleep { self.take_out_retired_sleeper(i, true) } else { self.take_out(i, true) };
         self.detach_removed_body(id);
