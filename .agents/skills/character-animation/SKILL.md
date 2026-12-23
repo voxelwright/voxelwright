@@ -59,16 +59,16 @@ Use Mixamo first for standard human actions: strafe left/right, walk/run backwar
 
 ### Tier 2 — Kimodo on the local GPU (bespoke actions that ship)
 
-Kimodo (`nvidia/Kimodo-SOMA-RP`) makes every generated clip in the donor pack. It is installed outside the repository in `~/.village/engine/kimodo-local/`, with its scripts in `run/`.
+Kimodo (`nvidia/Kimodo-SOMA-RP`) makes every generated clip in the donor pack. It is installed outside the repository in `~/.village/engine/kimodo-local/`, with its scripts in that folder's `run`.
 
 - Write one sentence per clip, "A person ...", with one or two behaviours. A period starts a new segment.
 - Take 16 samples or more per prompt on the GPU queue and sort them with a program before looking. One take in 32 passed where three samples never did.
-- Its text encoder needs about 17 GB of memory. With other lanes running, `run/embed_streamed.py` encodes the prompts one layer at a time in about 1 GB, and the batch reads them from that file.
+- Its text encoder needs about 17 GB of memory. With other lanes running, `~/.village/engine/kimodo-local/run/embed_streamed.py` encodes the prompts one layer at a time in about 1 GB, and the batch reads them from that file.
 - Ask for a pose the model has seen. "Hovers in midair" and "floats in the air" gave people standing flat on their feet, most with their arms at their sides. "Stands on their tiptoes with both arms held low and slightly out" gave the jetpack's hover (#2451). The game lifts and turns the body itself.
 
 ### Trials only — Tencent HY-Motion 1.0 on local CUDA or Colab
 
-HY-Motion's licence (clause 5c of its `License.txt`) does not allow its outputs to be used or shown in the EU, the UK or South Korea. Nothing it makes goes into a pack.
+HY-Motion's licence (clause 5c) does not allow its outputs to be used or shown in the EU, the UK or South Korea. Nothing it makes goes into a pack.
 
 For a shared 24 GB GPU use the [local setup](../../../tools/animation-colab/README.md#local-cuda-generation). Run from the Voxelwright root. Keep the text encoders on CPU and queue all seeds in one process:
 
