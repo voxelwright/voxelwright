@@ -7,9 +7,9 @@ Cloudflare Workers serve the game at `voxels.world`, the Studio at `https://voxe
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
-| `voxelwright` | voxels.world, www.voxels.world and both legacy `voxelwright.world` bindings | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
+| `voxelwright` | voxels.world, www.voxels.world and both legacy `voxelwright.world` bindings | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, `/api/admin/*`, and any request no file matches |
 | `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1 and, by default, nothing of prod's, and serves `X-Robots-Tag: noindex, nofollow`) |
-| `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | `zahynailo-worker.mjs` for owner-only `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*` (Cloudflare Access gated, GitHub-backed); all public routes stay free static assets |
+| `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | `zahynailo-worker.mjs` for owner-only `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*` (Cloudflare Access gated, GitHub-backed), and for any request no file matches; all public files stay free static assets |
 | `voxelwright-studio-paths`, `voxelwright-studio-dev` | `voxels.world/studio/*`, `dev.voxels.world/studio/*` | `deploy/dist-studio` | `studio-worker.mjs` serves mounted Audio endpoints and Studio assets. |
 | `voxelwright-redirects` | Nine legacy game, Studio and Audio Studio hostname routes | — | `legacy-worker.mjs` redirects by hostname. |
 
@@ -37,7 +37,7 @@ flowchart TD
   SP -- "Hub, podium, finish and Audio UI" --> SS[static assets in dist-studio]
 ```
 
-Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, with `runWorkerFirst` sending the configured dynamic paths to Worker code. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. On `zahynailo.dev`, public traffic hits static assets only (zero Worker invocations); only owner requests to `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*` invoke `zahynailo-worker.mjs` (plus page routes if `negotiateMarkdown: true` is ever enabled).
+Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, with `runWorkerFirst` sending the configured dynamic paths to Worker code. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. On `zahynailo.dev`, every public file is a static asset (zero Worker invocations); only owner requests to `/blog/drafts/*`, `/blog/edit/*`, and `/blog/api/*`, and [requests for files that are not there](#missing-files), invoke `zahynailo-worker.mjs` (plus page routes if `negotiateMarkdown: true` is ever enabled).
 
 ### Blog drafts & one-click publish on zahynailo.dev
 
@@ -87,6 +87,16 @@ Normal release tile and pack requests bypass Cache Storage, including their Brot
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
 Assembly fails when two sources would write the same path, when a `_headers` line reaches 2,000 characters, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers static assets and Free plan limits for one version.
+
+### Missing files
+
+A `_headers` rule matches a path, not a status. With `notFoundHandling: "404-page"`, the assets' own `404` for a chunk that is gone carried the `/assets/*` rule's `immutable`, and a browser could keep that answer for a year (#2432). A page left over from before a deploy asks for exactly such chunks.
+
+So both sites set `notFoundHandling: "none"` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/cloudflare.config.ts): a request that no file, redirect or rewrite matches runs the site's Worker, and [not-found.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/not-found.mjs) answers it with the site's `/404.html`, status `404` and `Cache-Control: no-store`. Files that are there are still sent without the Worker, with the caching above. Each miss, a crawler's guess included, counts as one Worker request against the account's daily 100,000.
+
+One case is left: on voxels.world a missing `.br` copy under `/releases/` or `/bay/` still carries its folder's caching, because the `!/releases/*.br` and `!/bay/*.br` rules that keep the copies free also keep their misses away from the Worker. The Studio Workers keep `404-page`.
+
+`cf-cache-status: HIT` on a `404` says nothing about that address: the assets answer `HIT` the first time a made-up path is asked for.
 
 ## Keeping earlier builds' chunks and releases
 

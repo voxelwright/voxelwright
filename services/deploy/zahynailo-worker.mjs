@@ -1,12 +1,13 @@
 // The zahynailo.dev Worker (`zahynailo`).
 // Public routes (`/`, `/lite/`, `/blog/`, `/blog/<published>/`, `/blog/feed.xml`, static assets)
 // are served directly by Cloudflare Static Assets (zero Worker invocations) unless `negotiateMarkdown`
-// is enabled in site.config.mjs.
+// is enabled in site.config.mjs. A request no file matches runs here too, for a 404 no browser keeps (not-found.mjs).
 //
 // Owner-only blog editor routes (`/blog/drafts/*`, `/blog/edit/*`, `/blog/api/*`) run here behind
 // Cloudflare Zero Trust Access (`verifyAccessJwt`, fail-closed) and read/write posts directly in
 // GitHub (`services/site/posts/<slug>/index.md`), dispatching `deploy.yml` (`target: site`) on publish.
 import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
+import { orNotFoundPage } from './not-found.mjs'
 import siteWorker from '../site/src/worker.mjs'
 import siteConfig from '../site/site.config.mjs'
 import {
@@ -255,7 +256,7 @@ export function createZahynailoWorker({ fetchImpl = null, nowSec = () => Math.fl
 
       if (!isEditorRoute(pathname)) {
         if (siteConfig.negotiateMarkdown) return siteWorker.fetch(request, env, ctx)
-        return env.ASSETS.fetch(request)
+        return orNotFoundPage(await env.ASSETS.fetch(request), request, env)
       }
 
       if (hasUnsafePath(pathname)) {

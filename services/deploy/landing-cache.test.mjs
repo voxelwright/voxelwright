@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
 const DEPLOY_FILES = [
   'assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs',
-  'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png',
+  'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png',
   'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer',
 ]
 
