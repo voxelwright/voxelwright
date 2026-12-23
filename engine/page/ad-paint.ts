@@ -202,9 +202,10 @@ function drawMotif(pen: Pen, art: AdArt, [x, y, w, h]: readonly [number, number,
     case 'glow': glow(w * 0.8, h * 1.1, h * 1.5, c(0)); break
     case 'rings': pen.strokeStyle = c(0); pen.lineWidth = h * 0.02; for (let k = 1; k < 9; k++) { pen.globalAlpha = 0.6 - k * 0.05; pen.beginPath(); pen.arc(w * 0.86, h * 0.5, k * h * 0.16, 0, 7); pen.stroke() } pen.globalAlpha = 1; break
     case 'ruler': pen.fillStyle = c(0); for (let i = 0; i < 80; i++) pen.fillRect((i / 80) * w, 0, Math.max(1, h * 0.012), h * (i % 10 === 0 ? 0.16 : i % 5 === 0 ? 0.11 : 0.06)); break
-    case 'clouds': for (let k = 0; k < 16; k++) { const px = rand() * w, py = h * (0.92 + rand() * 0.2); disc(px, py, h * (0.1 + rand() * 0.12), c(k)) } break
+    // (Clear of the corner the maker's name is in.)
+    case 'clouds': for (let k = 0; k < 16; k++) { const px = rand() * w * 0.8, py = h * (0.92 + rand() * 0.2); disc(px, py, h * (0.1 + rand() * 0.12), c(k)) } break
     case 'scene': {
-      disc(w * 0.72, h * 0.42, h * 0.16, c(0))
+      disc(w * 0.82, h * 0.42, h * 0.16, c(0))
       for (let k = 1; k < 3; k++) { pen.fillStyle = c(k); pen.beginPath(); pen.moveTo(0, h); for (let i = 0; i <= 30; i++) pen.lineTo((i / 30) * w, h * (0.52 + k * 0.14 - 0.1 * Math.sin(i / 4 + k * 2) - 0.05 * Math.sin(i * 0.9 + k))); pen.lineTo(w, h); pen.fill() }
       break
     }
