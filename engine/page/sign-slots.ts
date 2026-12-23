@@ -4,6 +4,7 @@
 // (test/storefront-slots.mjs) and the page can check the signs it has placed (`signConflicts`).
 import type { RawShop } from './places-data.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
+import { CABINET_PAINT, CABINET_REACH, cabinetHeights, cabinetOf, cabinetWidth, inChinatown } from './cabinet-signs.ts'
 
 /** Cells to a metre. */
 const M = 10
@@ -72,12 +73,14 @@ const FASCIA_LEAST = 1.6
 /**
  * Gives every shop a slot of its own on its wall, laid out on a plain wall (`plainWall`): where two fascias would
  * come within `FASCIA_GAP` of each other, both are narrowed to share the wall between them (`fw`), and the smaller
- * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). Run
+ * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). A blade
+ * in Chinatown is first asked for tall (`bl` 2, cabinet-signs.ts), and is an ordinary one again before it is left off. Run
  * where the city's places are compiled (sf/places.mjs), so every page draws the same.
  */
 export function settleSlots<T extends RawShop>(shops: T[]): T[] {
   const style = { bg: '', ink: '', accent: '', trim: '', font: 'clean', glow: false } as SignStyle
-  for (let pass = 0; pass < 4; pass++) {
+  for (const s of shops) if (s.bl && inChinatown(s.x, s.z)) s.bl = 2
+  for (let pass = 0; pass < 5; pass++) {
     const specs: SignSpec[] = [], owner: number[] = []
     shops.forEach((s, i) => { for (const sp of shopSpecs(s, style, plainWall(s))) { specs.push(sp); owner.push(i) } })
     const pairs = conflictPairs(specs)
@@ -87,7 +90,9 @@ export function settleSlots<T extends RawShop>(shops: T[]): T[] {
       if (ka === 'blade' || kb === 'blade') {
         // The later blade gives way (a fascia keeps its place over a blade).
         const loser = ka === 'blade' && kb === 'blade' ? (owner[i] > owner[j] ? a : b) : ka === 'blade' ? a : b
-        loser.bl = 0
+        const tall = specs[loser === a ? i : j].cabinet ? loser : specs[i].cabinet ? a : specs[j].cabinet ? b : null
+        if (tall) tall.bl = 1
+        else loser.bl = 0
         continue
       }
       // Half of each fascia fits in the wall between their middles, less the gap: each as wide as that room at most.
@@ -123,17 +128,25 @@ export function fasciaSpec(s: RawShop, style: SignStyle, m: WallMeasure): SignSp
 /** How far a blade sign's band keeps from its fascia's, metres; the least a blade's bottom may be over the sidewalk, and under the roof. */
 const BLADE_CLEAR = 0.15, BLADE_HEADROOM = 2.5, BLADE_EAVE = 0.35
 
+/** `tall`: the whole height of a cabinet (cabinet-signs.ts) where the wall has room for one, metres. */
+export interface BladePlace { along: number; y: number; tall?: number }
+
 /**
  * Where a shop's blade sign goes: how far along its wall from its middle, its middle's height, metres. Null when the
  * shop has none, or its wall has no room for one. A blade stands a metre out from the wall, so from along the street
  * it covers what is beside it on the wall: it hangs in a band of its own, over the fascia (or under it, over the
  * awning, where the wall is too low), never at the fascia's height beside it (#255: the Caffe Trieste Annex's covered "ANNEX").
  */
-export function bladePlace(s: RawShop, m: WallMeasure): { along: number; y: number } | null {
+export function bladePlace(s: RawShop, m: WallMeasure): BladePlace | null {
   if (!(s.bl && s.sw >= 1.5 && s.w >= 3.2)) return null
   const { w, h } = fasciaSize(s)
   const side = hash01(shopSeed(s), 3) < 0.5 ? 1 : -1
   const along = Math.min(s.w * 0.34, w * 0.45 + 0.35) * side
+  if (s.bl === 2) {
+    const foot = Math.max(m.centerY + h / 2 + BLADE_CLEAR, m.groundM + BLADE_HEADROOM)
+    const tall = cabinetHeights(shopSeed(s)).find((t) => foot + t + BLADE_EAVE <= m.groundM + m.bldgH)
+    if (tall) return { along, y: foot + tall / 2, tall }
+  }
   const over = m.centerY + h / 2 + BLADE_CLEAR + BLADE_H / 2
   if (over + BLADE_H / 2 + BLADE_EAVE <= m.groundM + m.bldgH) return { along, y: over }
   const under = m.centerY - h / 2 - BLADE_CLEAR - BLADE_H / 2
@@ -142,20 +155,23 @@ export function bladePlace(s: RawShop, m: WallMeasure): { along: number; y: numb
 }
 
 /** The shop's blade sign at its place: double-sided, standing out from the wall past the fascia's own offset. */
-export function bladeSpec(s: RawShop, style: SignStyle, m: WallMeasure, place: { along: number; y: number }): SignSpec {
-  const [rx, rz] = rightOf(s), mid = m.outOffsetM + BLADE_W / 2 + 0.02
+export function bladeSpec(s: RawShop, style: SignStyle, m: WallMeasure, place: BladePlace): SignSpec {
+  const [rx, rz] = rightOf(s), w = place.tall ? cabinetWidth(place.tall) : BLADE_W, tall = place.tall ?? BLADE_H
+  const mid = m.outOffsetM + (place.tall ? CABINET_REACH - w / 2 : w / 2 + 0.02)
   const x = s.x + rx * place.along, z = s.z + rz * place.along
+  const cabinet = place.tall ? cabinetOf(s.c, shopSeed(s), mid - w / 2) : null
   return {
     id: `b:${s.x}:${s.z}:${s.n}`,
     title: s.n,
     category: s.c,
     kind: 'blade',
     at: [(x + s.nx * mid) * M, place.y * M, (z + s.nz * mid) * M],
-    hu: [s.nx * BLADE_W * 0.5 * M, 0, s.nz * BLADE_W * 0.5 * M],
-    hv: [0, BLADE_H * 0.5 * M, 0],
+    hu: [s.nx * w * 0.5 * M, 0, s.nz * w * 0.5 * M],
+    hv: [0, tall * 0.5 * M, 0],
     normal: [rx, 0, rz],
     both: true,
-    style,
+    style: cabinet ? { ...style, ...CABINET_PAINT[cabinet.paint], glow: true } : style,
+    ...(cabinet ? { cabinet } : {}),
   }
 }
 

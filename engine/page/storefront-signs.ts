@@ -12,6 +12,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { CABINET_PARTS, CABINET_SHADING, cabinetParts, type Cabinet } from './cabinet-signs.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import { GLOBALS_BYTES, SHADE_EXTRA_BYTES } from './march/config.ts'
 import { createRenderPipelineAsync, warmupBuffer, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
@@ -43,6 +44,8 @@ export interface SignSpec {
   both: boolean
   /** Optional outer draw distance (cells) for smooth screen-space dissolve before culling; 0/omitted = no distance fade. */
   maxDistCells?: number
+  /** A blade that is a tall box with sides (cabinet-signs.ts). `at` and `hv` take in its crown. */
+  cabinet?: Cabinet
   style: SignStyle
 }
 
@@ -121,7 +124,7 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
     skyShIrr = surfaceSkySH(-n);
     fill += 0.85 * ambientLight(-n, ndv, u.sun, u.direct).irrad;
   }
-  var col = surfaceAir(shopFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
+  var col = surfaceAir(signFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
   return col;
@@ -227,32 +230,40 @@ fn signIgn(px: vec2f) -> f32 {
 }
 
 ${STYLE_C ? SHOP_SHADING : ''}
+${CABINET_SHADING}
+fn signFinish(in: Out, sun: vec3f, sky: vec3f) -> vec3f {
+  if (isCabinet(in.glow)) { return cabinetFinish(in, sun, sky); }
+  return ${STYLE_C ? 'shopFinish(in, sun, sky)' : 'vec3f(0.0)'};
+}
 ${atmosphere ? streetAir() : ''}
 fn evalFs(in: Out) -> vec4f {
+  cabinetPx = fwidth(in.uv);
+  let cabinet = isCabinet(in.glow);
   if (in.front < 0.5 && in.both < 0.5) { discard; }
   // Smooth outer distance dissolve (last 22 m before cull) and brief 0.25 s dissolve-in on freshly painted signs.
   let distFade = select(1.0, 1.0 - smoothstep(in.fade.y - 220.0, in.fade.y, in.fade.z), in.fade.y > 0.0);
   let bornFade = select(1.0, clamp((u.timeSec - in.fade.x) / 0.25, 0.0, 1.0), in.fade.x > 0.0 && u.timeSec > 0.0);
   // Keep complete mouldings to the range boundary. Per-pixel dissolve
   // on a one-pixel casing looks like broken white and black stitching.
-  let vis = ${STYLE_C ? 'select(distFade * bornFade, 1.0, in.glow < 0.0)' : 'distFade * bornFade'};
+  let vis = ${STYLE_C ? 'select(distFade * bornFade, 1.0, in.glow < 0.0 && !cabinet)' : 'distFade * bornFade'};
   if (vis < 0.999 && (vis <= 0.001 || signIgn(in.pos.xy) > vis)) { discard; }
   var ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
   ${atmosphere ? `// Only the march can trace a shadow ray through the world. In this
-  // mode leave its voxel surface visible. Atlas lettering is independent.
+  // mode leave its voxel surface visible. Atlas lettering is independent,
+  // and a cabinet has no surface of the world's behind it to leave.
   let shadows = (g.flags & ${SHADOWS}u) != 0u;
-  if (in.glow < 0.0 && shadows && g.sunMaps == 0u) { discard; }
+  if (in.glow < 0.0 && !cabinet && shadows && g.sunMaps == 0u) { discard; }
   if (ndl > 0.0 && shadows && g.sunMaps != 0u) {
     let receiver = g.eye + in.receiver;
     var visibility = sunlit(receiver, in.norm, 0u);
     // When no tile is ready, only the underlying march can trace the blocker.
-    if (visibility < 0.0 && in.glow < 0.0) { discard; }
+    if (visibility < 0.0 && in.glow < 0.0 && !cabinet) { discard; }
     if (visibility > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
       visibility = min(visibility, sampleDynamicSunShadow(receiver + shadeExtra.anchorInfo.xyz, in.norm));
     }
     if (visibility >= 0.0) { ndl *= visibility; }
   }` : ''}
-  ${STYLE_C ? `if (in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour(in, g.lightSun.rgb * ndl)' : 'shopFinish(in, vec3f(u.direct * ndl), vec3f(0.32 + 0.43 * u.day))'}, 1.0); }` : ''}
+  ${`if (cabinet${STYLE_C ? ' || in.glow < 0.0' : ''}) { return vec4f(${atmosphere ? 'streetColour(in, g.lightSun.rgb * ndl)' : 'signFinish(in, vec3f(u.direct * ndl), vec3f(0.32 + 0.43 * u.day))'}, 1.0); }`}
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
   let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
@@ -454,7 +465,8 @@ export async function createStorefrontSigns(
   const atlasView = atlas.createView()
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const capacity = maxSigns + (STYLE_C ? MAX_PANELS : 0)
+  // A cabinet is drawn as several sides where another sign is one.
+  const capacity = maxSigns * CABINET_PARTS + (STYLE_C ? MAX_PANELS : 0)
   const instances = device.createBuffer({
     size: capacity * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -512,7 +524,7 @@ export async function createStorefrontSigns(
   let hasDrawnFrame = false
   let currentSpecs: readonly SignSpec[] = []
   let hasPendingPaints = false
-  const instData = new Float32Array(maxSigns * FLOATS_PER_INST)
+  const instData = new Float32Array(maxSigns * CABINET_PARTS * FLOATS_PER_INST)
   const uData = new Float32Array(44)
   const prevCamZero: [number, number, number] = [0, 0, 0]
   const prevCamWrap = {
@@ -525,6 +537,7 @@ export async function createStorefrontSigns(
   let panels: StreetPanels | undefined
   let panelCount = 0
   let signCount = 0
+  let partCount = 0
   let activeCount = 0
   let preparedBind: GPUBindGroup | null = null
   let preparedCount = 0
@@ -534,7 +547,7 @@ export async function createStorefrontSigns(
   const ask = (slot: number, spec: SignSpec) => {
     const gen = slotGen[slot]
     slotAsked[slot] = true
-    const sign = { title: spec.title, subtitle: spec.subtitle, category: spec.category, kind: spec.kind, style: spec.style }
+    const sign = { title: spec.title, subtitle: spec.subtitle, category: spec.category, kind: spec.kind, cabinet: spec.cabinet, style: spec.style }
     painter.paint({ w: slotW, h: slotH, sign }).then((bitmap) => {
       if (slotGen[slot] !== gen) { bitmap.close(); return }
       device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: atlas, origin: [(slot % COLS) * slotW, Math.floor(slot / COLS) * slotH, 0] }, [slotW, slotH])
@@ -551,6 +564,7 @@ export async function createStorefrontSigns(
     let paintedNow = 0
     let pending = false
     let outIdx = 0
+    let drawn = 0
     for (let i = 0; i < currentSpecs.length; i++) {
       const spec = currentSpecs[i]
       const slot = slotOf.get(spec.id)
@@ -575,6 +589,11 @@ export async function createStorefrontSigns(
       const u1 = ((col + 1) * slotW - 0.5) / atlasW
       const v1 = ((row + 1) * slotH - 0.5) / atlasH
 
+      drawn++
+      if (spec.cabinet) {
+        outIdx += cabinetParts(instData, outIdx, spec, originX, originZ, [u0, v0, u1, v1], slotBornSec[slot])
+        continue
+      }
       const o = outIdx * FLOATS_PER_INST
       instData[o + 0] = spec.at[0] - originX
       instData[o + 1] = spec.at[1]
@@ -599,10 +618,11 @@ export async function createStorefrontSigns(
       outIdx++
     }
     hasPendingPaints = pending
-    signCount = outIdx
-    activeCount = panelCount + signCount
-    if (signCount > 0) {
-      device.queue.writeBuffer(instances, panelCount * FLOATS_PER_INST * 4, instData.subarray(0, signCount * FLOATS_PER_INST))
+    signCount = drawn
+    partCount = outIdx
+    activeCount = panelCount + partCount
+    if (partCount > 0) {
+      device.queue.writeBuffer(instances, panelCount * FLOATS_PER_INST * 4, instData.subarray(0, partCount * FLOATS_PER_INST))
     }
     return paintedNow
   }
@@ -623,6 +643,7 @@ export async function createStorefrontSigns(
       panels = undefined
       panelCount = 0
       signCount = 0
+      partCount = 0
       activeCount = 0
       preparedCount = 0
     },
