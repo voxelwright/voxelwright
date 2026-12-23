@@ -70,6 +70,7 @@ import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { PROTO } from '../page/wire.ts'
+import { adPictures } from './ad-pictures.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -717,6 +718,12 @@ const lockers = JSON.parse(readFileSync(join(root, 'sf/lockers.json'), 'utf8'))
 put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives', 'pdoom'].includes(l.egg))))
 put('sf/eggs/memes.json', JSON.stringify(MEMES))
 for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay, file), join(out, 'sf/eggs', file))
+// The AI billboards' real pictures come with the same private media (#2475); without them the page sets the ads in type.
+const billboards = adPictures(eggOverlay)
+put('sf/eggs/ads.json', JSON.stringify(billboards.index))
+if (billboards.files.length) mkdirSync(join(out, 'sf/eggs/ads'), { recursive: true })
+for (const { id, file } of billboards.files) copyFileSync(file, join(out, 'sf/eggs/ads', `${id}.webp`))
+if (eggOverlay) console.log(`  AI billboards: ${billboards.files.length} real pictures`)
 
 // ── Kept living things ──
 for (const k of realm.kept ?? []) {
@@ -816,6 +823,7 @@ put('sf/CREDITS.txt', [
   ...(manifest.attribution?.path === 'attribution.txt' ? [readFileSync(join(out, 'sf', dirname(pointer.manifest), 'attribution.txt'), 'utf8')] : []),
   ...(farApart ? [`The far model (sf/far.json, far/): ${JSON.parse(readFileSync(join(farFrom, 'far.json'), 'utf8')).credit}.`] : []),
   ...(EGG_VIDEOS.length ? ['', 'The eggs\' videos and music (sf/eggs/), used as parody on the owner\'s ruling, for these eggs only: "Never Gonna Give You Up", Rick Astley (1987), Stock Aitken Waterman, RCA Records / Sony Music, video by Simon West; "Bad Apple!! feat. nomico", Alstroemeria Records (Masayoshi Minoshima, after ZUN), shadow-art PV by Anira; music from the soundtrack of "The Matrix" (1999, the Wachowskis, Warner Bros.), as WMG / The Orchard Music. The meme clips, each as its uploader posted it on YouTube, its rights its makers\': ' + MEMES.filter((m) => EGG_VIDEOS.includes(`${m.id}.mp4`)).map((m) => `"${m.source}" (${m.by}, youtu.be/${m.youtube})`).join('; ') + '.'] : []),
+  ...(billboards.files.length ? ['', 'The AI billboards (sf/eggs/ads/): each ad is the artwork of the company it names, whose logos and trademarks are its own, taken from photographs of San Francisco billboards that The Valley of AI (thevalleyofai.com) and 101 Ads (101ads.org) show. None of those companies has any part in this game.'] : []),
   '',
   'Ground, buildings and trees in the baked squares: public domain (DataSF: PDDL). Planet tiles: ODbL 1.0, a derived database under the same licence; terrain: https://mapterhorn.com/attribution. Street colours from Mapillary: CC BY-SA 4.0. Neighborhood places & plazas: Overture Maps Foundation (CDLA-Permissive-2.0), OpenStreetMap contributors (ODbL 1.0), and DataSF Recreation & Parks (PDDL 1.0).',
   '',

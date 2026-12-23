@@ -2,8 +2,8 @@
 // when it counts as taken down. Nothing here touches the page, so node checks it (test/ad-boards.mjs) and the
 // placement tool (place.mjs) asks the same shape what room a board needs.
 //
-//   pole    a freeway bulletin, 14.6 x 4.4 m, both sides sold, on one column of concrete: a rocket cuts the column and
-//           the board comes down whole, or takes most of the panel out
+//   pole    a freeway bulletin, 14.6 x 4.4 m, or 10 m wide where its ad is squarer (`SHORT`), both sides sold, on one
+//           column of concrete: a rocket cuts the column and the board comes down whole, or takes most of the panel out
 //   roof    the same panel on legs from a roof
 //   kiosk   a poster at the kerb, 1.4 x 2.2 m, on a plinth
 //
@@ -23,6 +23,8 @@ export interface BoardRecord {
   readonly foot: number
   readonly base: number
   readonly bearing: number
+  /** How wide its panel is, where that is not its kind's (`PANEL`): both its ads are that shape. */
+  readonly wide?: number
   /** Where it stands, as a person would say it (the road). */
   readonly where: string
 }
@@ -32,6 +34,10 @@ export const PANEL: Record<BoardKind, { wide: number; high: number; deep: number
   roof: { wide: 146, high: 44, deep: 6 },
   kiosk: { wide: 14, high: 22, deep: 4 },
 }
+/** How wide the squarer big panel is: the shape of half the real boards (ads.ts `panel: 'short'`), not of the long bulletins. */
+export const SHORT = 100
+/** The shape of a picture for a board: a big panel's, the squarer one's, or a poster's (ads.ts `panel`). */
+export const panelOf = (b: Pick<BoardRecord, 'kind' | 'wide'>): 'long' | 'short' | 'poster' => (b.kind === 'kiosk' ? 'poster' : b.wide === SHORT ? 'short' : 'long')
 /** How the panel is looked at to say what still stands: tiles across and up (a bit each in a screen's mask, so 32 at most). */
 export const TILES: Record<BoardKind, readonly [number, number]> = { pole: [8, 3], roof: [8, 3], kiosk: [2, 3] }
 /**
@@ -42,8 +48,10 @@ export const TILES: Record<BoardKind, readonly [number, number]> = { pole: [8, 3
 export const DOWN_AT: Record<BoardKind, number> = { pole: 0.85, roof: 0.85, kiosk: 0.5 }
 /** The share of a pole's column that carries the board: with less of it left somewhere, the board is down too. */
 const CARRIES = 0.5
-/** Half the width of a pole's column, and where the legs of a board on a roof are, along it. */
-const COLUMN = 5, LEGS = [-62, -31, 0, 31, 62], BREAKS = 16
+/** Half the width of a pole's column, where the legs of a board on a roof and the lamps are along a long one, and the last blast. */
+const COLUMN = 5, LEGS = [-62, -31, 0, 31, 62], LAMPS = [-54, -18, 18, 54], BREAKS = 16
+/** Places along a long board, as they are along one `wide`. */
+const along = (places: readonly number[], wide: number) => places.map((u) => Math.round((u * wide) / PANEL.pole.wide))
 
 // Materials (engine/core/src/kinds.rs) and the greys of what holds a board up.
 const CONCRETE = 7, PLASTER = 9, STEEL = 12, LAMP = 15
@@ -88,7 +96,7 @@ export interface BoardShape {
   box: Edit['box']
 }
 export function shapeOf(b: BoardRecord): BoardShape {
-  const { wide, high } = PANEL[b.kind], frame = frameOf(b.bearing), reach = wide / 2 + 14
+  const { high } = PANEL[b.kind], wide = b.wide ?? PANEL[b.kind].wide, frame = frameOf(b.bearing), reach = wide / 2 + 14
   return {
     frame, wide, high, mid: [b.at[0], b.base + high / 2, b.at[1]],
     box: [Math.floor(b.at[0] - reach), b.foot - 8, Math.floor(b.at[1] - reach), Math.ceil(b.at[0] + reach), b.base + high + 4, Math.ceil(b.at[1] + reach)],
@@ -97,7 +105,7 @@ export function shapeOf(b: BoardRecord): BoardShape {
 
 /** A board's cells as one edit. `colours` are the palette bytes of its two faces (kinds.rs `colour`). */
 export function boardEdit(b: BoardRecord, colours: readonly [number, number]): Edit {
-  const { wide, high, deep } = PANEL[b.kind], frame = frameOf(b.bearing), words: number[] = []
+  const { deep } = PANEL[b.kind], { wide, high, frame, box } = shapeOf(b), words: number[] = []
   const block = (u0: number, u1: number, w0: number, w1: number, y0: number, y1: number, kind: number) => {
     if (y1 > y0) for (const [x0, x1, z] of rows(b.at, frame, u0, u1, w0, w1)) words.push(x0, x1, y0, y1, z, z + 1, kind)
   }
@@ -109,21 +117,21 @@ export function boardEdit(b: BoardRecord, colours: readonly [number, number]): E
     block(-half - 1, half + 1, -thick - 1, thick + 1, b.foot - 4, b.base, CONCRETE | DARK)
     block(-half - 1, half + 1, -thick - 1, thick + 1, top, top + 2, CONCRETE | DARK)
     for (const [u0, u1] of [[-half - 1, -half], [half, half + 1]]) block(u0, u1, -thick, thick, b.base, top, CONCRETE | DARK)
-    return boxes(Int32Array.from(words), shapeOf(b).box)
+    return boxes(Int32Array.from(words), box)
   }
   // What it stands on: a beam along its foot, and a walkway under each face with the lamps that light it.
   block(-half, half, -thick, thick, b.base - 3, b.base, STEEL | GREY)
   for (const side of [1, -1]) {
     const from = side > 0 ? thick : -thick - 11, to = side > 0 ? thick + 11 : -thick
     block(-half, half, side > 0 ? to - 4 : from, side > 0 ? to : from + 4, b.base - 3, b.base - 2, STEEL | DARK)
-    for (const u of [-54, -18, 18, 54]) {
+    for (const u of along(LAMPS, wide)) {
       block(u - 1, u + 1, from, to, b.base - 3, b.base - 2, STEEL | GREY)
       block(u - 3, u + 3, side > 0 ? to - 2 : from, side > 0 ? to : from + 2, b.base - 2, b.base, LAMP | PALE)
     }
   }
   if (b.kind === 'pole') block(-COLUMN, COLUMN, -COLUMN, COLUMN, b.foot - 8, b.base - 3, CONCRETE | GREY)
-  else for (const u of LEGS) block(u - 2, u + 2, -thick, thick, b.foot - 2, b.base - 3, CONCRETE | GREY)
-  return boxes(Int32Array.from(words), shapeOf(b).box)
+  else for (const u of along(LEGS, wide)) block(u - 2, u + 2, -thick, thick, b.foot - 2, b.base - 3, CONCRETE | GREY)
+  return boxes(Int32Array.from(words), box)
 }
 
 /**
@@ -136,7 +144,7 @@ export function postsOf(b: BoardRecord): { at: [number, number, number]; radius:
   if (b.kind === 'kiosk') return []
   const { right } = frameOf(b.bearing), y = Math.min(b.foot + 40, Math.max(b.foot + BREAKS + 2, b.base - 24))
   const cut = (u: number, y: number, radius: number) => ({ at: [Math.round(b.at[0] + right[0] * u), Math.round(y), Math.round(b.at[1] + right[1] * u)] as [number, number, number], radius })
-  return [...(b.kind === 'roof' ? LEGS.filter((u) => u).map((u) => cut(u, Math.min(b.foot + 11, b.base - 10), 8)) : []), cut(0, y, BREAKS)]
+  return [...(b.kind === 'roof' ? along(LEGS.filter((u) => u), shapeOf(b).wide).map((u) => cut(u, Math.min(b.foot + 11, b.base - 10), 8)) : []), cut(0, y, BREAKS)]
 }
 
 /** What is left of a board: which tiles of its panel stand (a bit each, across from the reader's left then up), and how much of the panel does. */

@@ -56,7 +56,11 @@ if (existsSync(characterManifest)) {
 }
 // The public first view reads its locker layout. Only the private build reads a clip catalogue.
 const eggIndexes = new Set(['/sf/eggs/lockers.json'])
-if (readFileSync(join(dist, 'sf/index.html'), 'utf8').includes('<body data-egg-media>')) eggIndexes.add('/sf/eggs/memes.json')
+if (readFileSync(join(dist, 'sf/index.html'), 'utf8').includes('<body data-egg-media>')) {
+  for (const file of ['memes', 'ads']) eggIndexes.add(`/sf/eggs/${file}.json`)
+  // The AI billboards' real pictures (#2475): each is asked for when its board is near.
+  for (const id of Object.keys(JSON.parse(readFileSync(join(dist, 'sf/eggs/ads.json'), 'utf8')))) eggIndexes.add(`/sf/eggs/ads/${id}.webp`)
+}
 const isTile = (path) => path.startsWith(releaseAt + 'tiles/')
 
 // ── Faults, for the checks of what the page carries on through ──

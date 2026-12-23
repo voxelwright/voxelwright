@@ -89,9 +89,9 @@ The recipes are the `CARDS` list in `engine/sf/loading-postcards.mjs`. A card wi
 
 ## Private egg media
 
-The realm's and the landing's video eggs read clips from the folder in `VOXELWRIGHT_EGG_MEDIA`: `rick.mp4`, `bad-apple.mp4`, `matrix.m4a` and one `<id>.mp4` per entry in `engine/sf/memes.json`. A build without it ships procedural eggs only. `ship` uses `~/.village/engine/sf/eggs/media` when it exists (unless `--public` is passed). Easter eggs stay enabled in production: keep `EGG_OVERLAY_TAG` set on the repository and never disable them. The public data bundle never holds the clips.
+The realm's and the landing's video eggs read clips from the folder in `VOXELWRIGHT_EGG_MEDIA`: `rick.mp4`, `bad-apple.mp4`, `matrix.m4a` and one `<id>.mp4` per entry in `engine/sf/memes.json`. Its `ads` folder holds the real artwork of the AI billboards (#2475): `<id>.webp` per ad in `games/voxels-world/places/sf/ad-boards/ads.ts`, and `index.json`, the ground colour of each. They are the advertisers' own pictures and logos, so they stay out of this public repository. A build without the folder ships procedural eggs only and sets the ads in type. `ship` uses `~/.village/engine/sf/eggs/media` when it exists (unless `--public` is passed). Easter eggs stay enabled in production: keep `EGG_OVERLAY_TAG` set on the repository and never disable them. The public data bundle never holds the clips or the ads.
 
-CI reads them from a private release. The repository variable `EGG_OVERLAY_TAG` names it (`eggs-overlay-<first 16 hex of the archive's SHA-256>`), `EGG_OVERLAY_REPO` picks the repository (default: this one), and the production secret `EGG_OVERLAY_TOKEN` reads another repository. Leave the tag unset for procedural eggs. When a clip changes, rebuild the archive and upload it:
+CI reads them from a private release. The repository variable `EGG_OVERLAY_TAG` names it (`eggs-overlay-<first 16 hex of the archive's SHA-256>`), `EGG_OVERLAY_REPO` picks the repository (default: this one), and the production secret `EGG_OVERLAY_TOKEN` reads another repository. Leave the tag unset for procedural eggs. When a clip or an ad changes, check the ads with `node games/voxels-world/places/sf/ad-boards/check-pictures.mjs`, then rebuild the archive and upload it:
 
 ```sh
 work=$(mktemp -d)
@@ -102,8 +102,8 @@ import tarfile
 
 media = Path.home() / ".village/engine/sf/eggs/media"
 with tarfile.open(sys.argv[1], "w", format=tarfile.USTAR_FORMAT) as archive:
-    for clip in sorted([*media.glob("*.mp4"), *media.glob("*.m4a")]):
-        entry = tarfile.TarInfo(clip.name)  # fixed epoch mtime, owner/group 0 and mode 0644
+    for clip in sorted([*media.glob("*.mp4"), *media.glob("*.m4a"), *media.glob("ads/*.webp"), media / "ads" / "index.json"]):
+        entry = tarfile.TarInfo(clip.relative_to(media).as_posix())  # fixed epoch mtime, owner/group 0 and mode 0644
         with clip.open("rb") as source:
             entry.size = clip.stat().st_size
             archive.addfile(entry, source)

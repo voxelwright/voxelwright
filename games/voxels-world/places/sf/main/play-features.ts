@@ -1005,6 +1005,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         kind: (x, y, z) => core.world_kind(x, y, z),
         done: () => activeWorld().editCount,
         editsSince: (from) => activeWorld().editsSince(from),
+        media: document.body.hasAttribute('data-egg-media') ? new URL('eggs/', document.baseURI).href : null,
         suspended: () => deps.getPodiumActive() || deps.getResetInProgress(),
         notice: (text, ms) => over.notice(text, ms),
         told: (what, id) => deps.getTelemetry()?.event('ad-board', { what, id }),

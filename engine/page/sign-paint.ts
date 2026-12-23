@@ -23,14 +23,15 @@ export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind'
 /**
  * What a picture shows: words on their ground (a screen's), a storefront sign, a person's name and words over their
  * head (`paintPlate`), a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
- * and `seen`, the pixels it is seen at), or a billboard's ad (ad-paint.ts).
+ * and `seen`, the pixels it is seen at), or a billboard's ad: its real picture from the site (`photo`, an address), or
+ * set in type (ad-paint.ts) where there is none or it does not come.
  */
 export type SignWork =
   | { words: { text: string; style: WordsStyle; aspect: number } }
   | { sign: SignFace }
   | { plate: { name: string; says: string; colour?: string } }
   | { logo: { mark: string; legs: number; seen?: readonly [number, number] } }
-  | { ad: AdArt }
+  | { ad: AdArt; photo?: string }
 /** A picture to paint, `w` x `h` pixels. */
 export type SignJob = SignWork & { w: number; h: number }
 export type SignAsk = SignJob & { id: number }

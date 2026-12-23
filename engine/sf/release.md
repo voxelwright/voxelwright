@@ -45,6 +45,7 @@ node engine/sf/build.mjs --from ROOT --fast --out DIR    # stages ROOT's candida
 node engine/sf/check-carriageway.mjs --dist DIR
 node engine/sf/check-steps.mjs --dist DIR
 node engine/sf/check-spots.mjs --dist DIR
+node games/voxels-world/places/sf/ad-boards/place.mjs --dist DIR --check    # the AI billboards still stand; --settle mends placed.ts
 ```
 
 ## 2. Promote after the panel
