@@ -142,7 +142,7 @@ export async function setupRoute(page, route, { seed = 1, model = 'polygon', hou
   const math = routeMath(), [x, z] = math.pointAt(route.line, ROUTE_START_M), heading = math.along(route.line, x, z).heading
   await page.evaluate(({ x, z, heading, seed, hour, rain }) => {
     const e = globalThis.engine
-    // (The address asks for them too, but the page's own weather can move the rain after it has read the address.)
+    // (The address asks for them too, but builds before #2511 moved light rain on to full rain after reading it.)
     if (hour !== undefined) e.hour = hour
     if (rain !== undefined) e.rain = rain
     // (With no arrival and no first view the page opens on its settings, which hold the game still: put away as Resume does.)
