@@ -1,5 +1,7 @@
 // Reads every page of the built blog in every finish and says which words are too faint for what is drawn
-// under them (WCAG AA, on the pixels). Exits 1 if any is.
+// under them (WCAG AA, on the pixels). Then, at 1440 and 390 px, that the page you are on is in sight in the rail,
+// that Fittings names each chip on one line, and that the page's words for machines keep their keys in one row.
+// Exits 1 if anything is wrong.
 //   npm run build && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-legends.mjs [/blog/about/ ...]
 // Serves dist/ on a loopback port, or uses BASE. FINISH=a,b keeps to those finishes.
 import { createRequire } from "node:module";
@@ -45,6 +47,33 @@ try {
     }
     console.log(`${finish}: ${paths.length} pages, ${count} words and lines, faintest ${faintest.toFixed(2)}:1`);
     await context.close();
+  }
+  for (const [width, height] of [[1440, 810], [390, 844]]) {
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+    const open = (path) => page.goto(new URL(path, base).href, { waitUntil: "networkidle" });
+    const wrong = [];
+    await open("/blog/about/"); // the last in the rail
+    if (!await page.evaluate(() => {
+      const r = document.querySelector(".rack-rail [aria-current]").getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth;
+    })) wrong.push("/blog/about/: the lit key of the rail is out of sight");
+    await page.evaluate(() => document.querySelector('a[data-export="markdown"]').click());
+    await page.locator(".export[open]").waitFor();
+    if (!await page.evaluate(() => {
+      const [strip, close, copy] = [".vx-craft-strip", "[data-close]", "[data-copy]"].map((s) => document.querySelector(`.export ${s}`).getBoundingClientRect());
+      return [strip, copy].some((r) => Math.abs((r.top + r.bottom - close.top - close.bottom) / 2) < 3);
+    })) wrong.push("/blog/about/: Close stands on a row of its own in the export window");
+    await open("/blog/fittings/");
+    for (const name of await page.evaluate(() => [...document.querySelectorAll(".swatches > button")].filter((b) => {
+      b.setAttribute("aria-pressed", "true"); // the lit name is the widest
+      const range = document.createRange(); range.selectNodeContents(b.lastElementChild);
+      const { width, height } = b.firstElementChild.getBoundingClientRect(), across = b.parentElement.getBoundingClientRect().width / b.parentElement.dataset.across;
+      return range.getClientRects().length > 1 || (height && width > across);
+    }).map((b) => b.textContent))) wrong.push(`/blog/fittings/: "${name}" does not fit its chip`);
+    for (const text of wrong) console.log(`LAYOUT  ${width} px ${text}`);
+    console.log(`layout at ${width} px: ${wrong.length} wrong`);
+    bad += wrong.length;
+    await page.close();
   }
 } finally {
   await browser.close();

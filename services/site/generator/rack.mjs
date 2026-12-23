@@ -315,7 +315,7 @@ ${body}</section>`;
 <p><span>Contour</span><output data-contour>46</output></p></div>
 <label class="fit-dial"><span class="fit-dial-row">${etched("←")}<span class="vx-craft-range vx-craft-dial"><input type="range" min="0" max="100" value="80" data-light aria-label="Case light"><span class="vx-craft-dial-face"></span><span class="vx-craft-dial-well"><span class="vx-craft-knob"></span></span></span>${etched("→")}</span><span class="vx-craft-label">Light <output data-percent>80%</output></span></label>
 </div>
-<div class="fit-fader"><span class="vx-craft-label" id="contour-name">Contour</span><span class="vx-craft-range"><input id="contour" type="range" min="0" max="100" value="46" aria-labelledby="contour-name"><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span></div>
+<div class="fit-fader"><span class="vx-craft-label" id="contour-name">Contour</span><span class="vx-craft-range" style="--vx-craft-ticks:20"><input id="contour" type="range" min="0" max="100" value="46" aria-labelledby="contour-name"><span class="vx-craft-scale" aria-hidden="true"></span><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span></div>
 <div class="fit-lamps" role="group" aria-label="Trace colour">${LAMPS.map(([label, colour], i) => capKey(label, `data-lamp="${i}" data-cap style="--cap:${colour}" aria-pressed="${i === 0}"`)).join("")}</div>
 </div></div>
 </div>
