@@ -42,6 +42,13 @@ class Surfaces(unittest.TestCase):
         np.testing.assert_array_equal(whole, contains_xy(shape, x, z))
         np.testing.assert_array_equal(whole[60:130, 90:160], mask(shape, 450, 300, 70, 5))
 
+    def test_a_road_is_wider_than_its_lanes_only_towards_a_kerb(self):
+        # A driveway of 40 cells may reach 115, and only the east side has a kerb, at 60.
+        lane = ([(500, -3000), (500, 3000)], 20, 115)
+        row = city(kerbs=(("CURBS", [(560, -3000), (560, 3000)]),), lots=(), roads=(lane,)).raster(0, 0, 200)[100]
+        road = np.flatnonzero(row == ROAD) * 5
+        self.assertEqual((road.min(), road.max()), (480, 555))
+
     def test_a_kerb_that_does_not_close_still_stops_the_road(self):
         line = [(550, -3000), (550, 3000)]
         row = city(kerbs=(("CURBS", WEST), ("CURBS", line))).raster(0, 0, 200)[100]

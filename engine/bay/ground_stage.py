@@ -37,6 +37,7 @@ WIDE = 5  # metres from the road where a sidewalk ends and a slope counts as ope
 CROSS = 0.02  # a walk's fall towards its kerb
 LEVEL = 1  # cells a walk may stand off its road's grade before it is laid again
 UPPER = 15  # cells. A walk this far off its road's grade at the kerb stands on a wall of its own and stays there
+SERVICE = 20  # half a driveway's or a parking aisle's width, in cells, where no kerb says more
 REACH = 24  # metres of the neighbours' ground a tile reads, so both sides of an edge get one height
 LEAFY = 0.35  # of the picture within 7.5 m. Open ground greener than this is planted
 
@@ -67,7 +68,8 @@ def survey(inputs, graphs, kerbs):
                     lots[g.wkb] = g
         for r in graph["roads"] + graph["closed"]:
             key = tuple(sorted(map(tuple, r["line"])))
-            (roads if ground_way(r) else raised)[key] = (r["line"], half_width(r["lanes"]), furthest(r["lanes"]))
+            (roads if ground_way(r) else raised)[key] = (
+                r["line"], SERVICE if r["highway"] == "service" else half_width(r["lanes"]), furthest(r["lanes"]))
         for e in graph["pavements"]:
             if e["kind"] == "steps" and ground_way(e):
                 steps[tuple(sorted(map(tuple, e["line"])))] = e["line"]
@@ -208,7 +210,7 @@ def around(a, b):
 
 
 def resurface(cls, tint, ground, leaf, seen, held, bank, steep):
-    """New classes and tints. `held` samples (under a bridge or viaduct) stay as baked, and so does a lot but for its banks."""
+    """New classes and tints. `held` samples (under a bridge or viaduct, or outside the survey) stay as baked, and so does a lot but for its banks."""
     kind, out, paint = cls & 7, cls.copy(), tint.copy()
     ours = np.isin(kind, (0, 1, 2, 6)) & ~held & (ground > 0)
     grass = steep | (ground == OPEN) & np.where(seen, leaf > LEAFY, kind == GRASS)
@@ -247,6 +249,16 @@ def under(x0, z0, wide, step):
     return mask(shapely.union_all(over), x0, z0, wide, step) if over else np.zeros((wide, wide), bool)
 
 
+def outside(x0, z0, wide, step):
+    """Samples beyond the squares with a survey. The city's far ground has roads there and no kerbs or lots."""
+    x, z = [origin + step * np.arange(wide) + step / 2 for origin in (x0, z0)]
+    out = np.ones((wide, wide), bool)
+    for name in SQUARES:
+        w, n, e, s = [v * 10 for v in bounds(name)]
+        out &= ~(((z >= n) & (z < s))[:, None] & ((x >= w) & (x < e)))
+    return out
+
+
 def tile(key):
     path = OUT / "tiles/0" / (key + ".bay")
     blob = bytearray(path.read_bytes())
@@ -258,12 +270,14 @@ def tile(key):
     cls = np.frombuffer(blob, np.uint8, wide ** 2, at).reshape(wide, wide)
     tint = np.frombuffer(blob, np.uint8, wide ** 2, at + wide ** 2).reshape(wide, wide)
     ground = CITY.raster(x0, z0, wide)
-    held = under(x0, z0, wide, 5)
+    held = under(x0, z0, wide, 5) | outside(x0, z0, wide, 5)
+    if held.all():
+        return key, 0
     leaf, seen = picture(INPUTS, SQUARES, x0, z0, wide)
     height, steps = around(*map(int, key.split("_")))
     # Heights stand on whole metres. Each reads the surface of the half metre that starts there.
     gx, gz, n = h[6] - REACH * 10, h[7] - REACH * 10, height.shape[0]
-    metres, still = CITY.raster(gx, gz, 2 * n)[::2, ::2], under(gx, gz, 2 * n, 5)[::2, ::2] | steps
+    metres, still = CITY.raster(gx, gz, 2 * n)[::2, ::2], (under(gx, gz, 2 * n, 5) | outside(gx, gz, 2 * n, 5))[::2, ::2] | steps
     laid = relay(height, metres, still)
     j, i = [((origin + 5 * np.arange(wide) - start) // 10).clip(0, n - 1) for origin, start in ((z0, gz), (x0, gx))]
     bank, steep = [a[np.ix_(j, i)] for a in banks(laid, metres, still)]

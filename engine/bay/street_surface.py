@@ -70,25 +70,36 @@ def solid(points):
     return union(found) if found else None
 
 
-def behind(kerb, line, far):
-    """What a kerb hides from a road's centreline, out to `far`. A kerb often just ends, at a driveway or where the
-    survey stops, and a road that only has to be joined to its centreline would run round the end and back along the
-    walk behind it."""
-    hidden = []
+def sides(kerb, line):
+    """A kerb's pieces as (from, to, foot of from, foot of to), the feet on a road's centreline."""
     for piece in parts(kerb, "LineString"):
         points = shapely.points(piece.coords)
         feet = shapely.get_coordinates(shapely.line_interpolate_point(line, shapely.line_locate_point(line, points)))
         points = shapely.get_coordinates(points)
         out = points - feet
         length = np.hypot(*out.T)
-        ends = feet + out / np.maximum(length, 1e-6)[:, None] * (far + 2)
         for i in range(len(points) - 1):
-            if length[i] < 1 or length[i + 1] < 1 or out[i] @ out[i + 1] <= 0:
-                continue  # drawn across the lanes, so it has no side to hide
-            quad = shapely.convex_hull(shapely.multipoints([points[i], points[i + 1], ends[i + 1], ends[i]]))
-            if quad.geom_type == "Polygon":
-                hidden.append(quad)
-    return hidden
+            # One drawn across the lanes has no side.
+            if length[i] >= 1 and length[i + 1] >= 1 and out[i] @ out[i + 1] > 0:
+                yield points[i], points[i + 1], feet[i], feet[i + 1]
+
+
+def quads(corners):
+    hulls = (shapely.convex_hull(shapely.multipoints(c)) for c in corners)
+    return [q for q in hulls if q.geom_type == "Polygon"]
+
+
+def behind(kerb, line, far):
+    """What a kerb hides from a road's centreline, out to `far`. A kerb often just ends, at a driveway or where the
+    survey stops, and a road that only has to be joined to its centreline would run round the end and back along the
+    walk behind it."""
+    end = lambda p, foot: foot + (p - foot) / np.hypot(*(p - foot)) * (far + 2)
+    return quads([a, b, end(b, fb), end(a, fa)] for a, b, fa, fb in sides(kerb, line))
+
+
+def before(kerb, line):
+    """The ground between a kerb and a road's centreline."""
+    return quads([a, b, fb, fa] for a, b, fa, fb in sides(kerb, line))
 
 
 class Layer:
@@ -140,9 +151,13 @@ class Survey:
         land = cut(lots, core)
         kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
         seen = []
-        for line, _, far in roads:
+        for line, half, far in roads:
             full = line.buffer(far)
-            hidden = [q for k in self.kerbs.near(full) for q in behind(k.intersection(full), line, far)]
+            near = [k.intersection(full) for k in self.kerbs.near(full)]
+            hidden = [q for k in near for q in behind(k, line, far)]
+            # A road is as wide as its lanes, and wider only where a kerb says so.
+            edges = [g.boundary.intersection(full) for g in self.blocks.near(full)]
+            full = union([line.buffer(half), *(both(q, full) for k in near + edges for q in before(k, line))])
             walls = [areas(shapely.clip_by_rect(g, *full.bounds)) for g in (blocks, kerbs, land)]
             bed = cut(full, *walls, union(hidden)) if hidden else cut(full, *walls)
             # Only what this centreline runs through is its road. Asked a road at a time, so that where the window
