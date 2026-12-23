@@ -2,7 +2,7 @@
 
 The owner's personal site: the front page at zahynailo.dev and the blog under `/blog/`. A small custom static generator in Node, with no framework. Every page is published twice, as HTML for people and as Markdown for agents, and every page is drawn with the Voxelmorphism kit from `../../engine/kit`.
 
-[The site guide](../../guide/site.md) explains what the build writes (the front page at `/` and `/lite/`), the realm's first view that [deploy](../deploy/landing.mjs) lays over `/`, the embeds, the `ai-session/1` format, feature flags, the kit and the older landing. [The deploy guide](../../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
+[The site guide](../../guide/site.md) explains what the build writes (the front page at `/` and `/lite/`), the live city that [deploy](../deploy/landing.mjs) lays behind the front page's still, the embeds, the `ai-session/1` format, feature flags, the kit and the older landing. [The deploy guide](../../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
 
 ## Commands
 
@@ -102,6 +102,7 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 posts/<slug>/index.md   working copies of posts and their files, ignored by git
 site.config.mjs         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
+generator/home.mjs      the front page at /: the still, the links on its signs, the fog, and all its CSS inlined
 generator/home-controls.mjs  the front page's settings unit and radio: markup, and the one inlined sheet
 generator/trim-css.mjs  the kit's hardware sheets cut to one page's markup, for CSS that is inlined
 generator/render.mjs    Markdown to HTML with no Node in it, so the editor's browser renders a post as the build does
@@ -113,6 +114,7 @@ lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/vali
 lib/flags.mjs           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
 src/worker.mjs          the Markdown negotiation Worker (dev only)
+static/home/            the front page's scripts and sheets, and its stills (scripts/stills.mjs takes them)
 static/rack.js          works the rack: finishes, the Light knob, shortcuts, reading progress
 static/rack/            the search and export windows, the list's contour map and its hero picture (hero.webp, when there is one)
 static/                 site.css and a sheet a page (post, about, fittings), site.js, fonts, the landing, the 404 page, share cards, the support button

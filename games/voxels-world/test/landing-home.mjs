@@ -8,19 +8,19 @@
 //   (c) every link of the page stands on a sign of the realm, and every still it can ask for is there;
 //   (d) the tall tower's crown, a kilometre and a half off, is among the landmarks the folder keeps (it once went dark);
 //   (e) the view's bundle holds no module of the game's, is asked for in few files, and keeps to its weight.
-// The page in a browser is test/landing-front.mjs's.
+// The page in a browser is engine/test/landing-front.mjs's.
 //
-//   node test/landing-home.mjs
+//   node ../games/voxels-world/test/landing-home.mjs
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { faceDetail, lensFor, WIDEST } from '../page/landing-view.ts'
-import { place } from '../runtime/utm.ts'
-import { bundlePage } from '../sf/bundle.mjs'
-import { landmarkShown } from '../sf/landing.mjs'
-import { here } from './kit.mjs'
+import { faceDetail, lensFor, WIDEST } from '../../../engine/page/landing-view.ts'
+import { place } from '../../../engine/runtime/utm.ts'
+import { bundlePage } from '../../../engine/sf/bundle.mjs'
+import { landmarkShown } from '../../../engine/sf/landing.mjs'
+import { here } from '../../../engine/test/kit.mjs'
 
 const site = join(here, '../services/site')
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'))
@@ -32,10 +32,10 @@ console.log('one sky')
 {
   const kept = new Map()
   globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) }
-  const page = await import('../../services/site/static/home/sky.js')
-  const modes = await import('../page/modes.ts')
-  const city = await import('../../games/voxels-world/places/sf/landing/sky.ts')
-  const { heavens, sfHour } = await import('../../games/voxels-world/places/sf/almanac.ts')
+  const page = await import('../../../services/site/static/home/sky.js')
+  const modes = await import('../../../engine/page/modes.ts')
+  const city = await import('../places/sf/landing/sky.ts')
+  const { heavens, sfHour } = await import('../places/sf/almanac.ts')
   await check('the still and the city open in the same sky, for everything a visitor can have kept', () => {
     for (const sky of [null, 'light', 'dark', 'sf', 'nonsense']) for (const theme of [null, 'light', 'dark']) {
       kept.clear()
@@ -91,7 +91,7 @@ console.log('one frame')
   })
 
   console.log('the page\'s links and stills')
-  const { STILLS, SIZES, stillFile } = await import('../../services/site/generator/home.mjs')
+  const { STILLS, SIZES, stillFile } = await import('../../../services/site/generator/home.mjs')
   const signs = new Set(json(join(here, 'sf/boards.json')).boards.map((b) => b.id))
   await check('every link stands on a sign of the realm, in both shapes', () => {
     assert.deepEqual(Object.keys(wide.signs).sort(), Object.keys(tall.signs).sort())
@@ -117,7 +117,7 @@ await check('the tall tower\'s own model, whose crown is lit at night, and not t
 
 console.log('the view\'s bundle')
 {
-  const esbuild = createRequire(import.meta.url)('esbuild'), out = mkdtempSync(join(tmpdir(), 'landing-home-'))
+  const esbuild = createRequire(join(here, 'package.json'))('esbuild'), out = mkdtempSync(join(tmpdir(), 'landing-home-'))
   let outputs
   try {
     await bundlePage({ root: here, out, landing: true, fail: (why) => { throw new Error(why) }, esbuild: { ...esbuild, async build(options) {

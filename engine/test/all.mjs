@@ -138,7 +138,7 @@ let checks = [
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
   // Its still and its live view: one framing, one rule for the sky, and none of the game in its code.
-  ['landing-home', 'node', ['test/landing-home.mjs'], false],
+  ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
