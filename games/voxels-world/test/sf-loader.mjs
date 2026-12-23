@@ -571,10 +571,10 @@ const shadersStage = async (name, view, mobile) => {
       focused: document.activeElement === document.querySelector('#loading .skip button'),
       skipHidden: document.querySelector('#loading .skip')?.hidden,
       lit: document.querySelectorAll('#loading .bar i[data-on]').length,
-      ...(({ card, reel }) => ({ over: Math.round(reel.bottom - card.top), tall: Math.round(card.height), cut: document.querySelector('#loading .job p').scrollWidth - document.querySelector('#loading .job p').clientWidth }))({ card: document.querySelector('#loading .card').getBoundingClientRect(), reel: document.querySelector('#loading .reel').getBoundingClientRect() }),
+      ...(({ card, reel }) => ({ over: Math.round(reel.bottom - card.top), corner: [Math.round(card.top), Math.round(innerWidth - card.right)].join(), tall: Math.round(card.height), cut: document.querySelector('#loading .job p').scrollWidth - document.querySelector('#loading .job p').clientWidth }))({ card: document.querySelector('#loading .card').getBoundingClientRect(), reel: document.querySelector('#loading .reel').getBoundingClientRect() }),
     }))
     check(active.focused && active.skipHidden === false && active.lit === 16, `${name}: Skip button accepts focus inside #loading while shaderProgress updates (${active.lit} LEDs lit at 67%)`)
-    check(active.tall <= 90 && active.cut <= 0 && (!mobile || active.over === 0), `${name}: the strip is compact, its words whole${mobile ? ', and it covers none of the picture' : ''} (${active.tall} px tall, ${active.cut} px cut, ${active.over} px over the reel)`)
+    check(active.tall <= 90 && active.cut <= 0 && (mobile ? active.over === 0 : active.corner === '16,16'), `${name}: the strip is compact, its words whole, and it ${mobile ? 'covers none of the picture' : 'is in the top-right corner, clear of the cars'} (${active.tall} px tall, ${active.cut} px cut, ${active.over} px over the reel)`)
     await page.keyboard.press('Enter')
     const afterSkip = await page.evaluate(() => ({
       skipFired: globalThis.__skipFired,

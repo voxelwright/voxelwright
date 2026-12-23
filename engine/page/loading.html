@@ -10,7 +10,7 @@
 
      The strip: the hardware module that also shows the trip between the game and the Studio (page/load-strip.ts), in the
      player's own finish. An upright window has it along the bottom edge and the reel ends above it, so no picture is
-     covered; a wide one has it in the bottom-right corner.
+     covered; a wide one has it in the top-right corner, over sky and roofs: the cars and the action are always low.
 
      main.ts tells it through page/loading.ts: step(stage) as each ends, stageProgress(share) during one, done(), when
      the reel dissolves into the live picture, and fail() (the page's own words are then shown over it, and it dims). -->
@@ -23,8 +23,8 @@
   #loading .reel { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
   #loading .reel > * { position: absolute; left: 0; top: 0; opacity: 0; transform-origin: 0 0; will-change: transform, opacity; user-select: none; -webkit-user-select: none; pointer-events: none; }
   #loading.failed .reel { filter: brightness(0.38) saturate(0.6); transition: filter 0.4s ease-out; }
-  /* The strip, in the corner of a wide window. */
-  #loading .card { position: absolute; z-index: 1; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); width: min(480px, calc(100vw - 32px)); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; }
+  /* The strip, in the top-right corner of a wide window. */
+  #loading .card { position: absolute; z-index: 1; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); width: min(480px, calc(100vw - 32px)); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; }
   #loading .job { flex: 1; min-width: 0; }
   #loading .job p { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; line-height: 18px; letter-spacing: 0; text-transform: none; }
   /* A phone has no room for both the city and what is being done. */
@@ -40,7 +40,7 @@
   @media (orientation: portrait) {
     #loading { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
     #loading .reel { position: relative; inset: auto; }
-    #loading .card { position: relative; right: auto; bottom: auto; width: auto; animation: none; }
+    #loading .card { position: relative; right: auto; top: auto; width: auto; animation: none; }
     #loading .vx-load { border-width: 1px 0 0; border-radius: 0; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
