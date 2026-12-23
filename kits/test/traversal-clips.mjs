@@ -46,6 +46,19 @@ function stretch(mask, least = 2, from = 0) {
   return null
 }
 
+/** The longest run of true frames: the leap itself, and not the short flight of a running stride before it. */
+const longest = (mask) => {
+  let best = null
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue
+    let j = i
+    while (j + 1 < mask.length && mask[j + 1]) j++
+    if (!best || j - i > best[1] - best[0]) best = [i, j]
+    i = j
+  }
+  return best
+}
+
 /** Reach of a planted wrist from the top's near edge, and height of a shoe's ball over what bears it, in metres. */
 const HAND = { before: 0.22, past: 0.45, under: 0.16, over: 0.24 }, BALL = 0.09
 
@@ -73,8 +86,9 @@ export function measure(row, clip) {
   if (top > 0 && row.foot) { const on = first(top, (p) => p[2] > edge - 0.05 && p[2] < edge + row.depth + 0.05); if (on) { out.footOn = at(on[0]); out.foot = on[1] } }
   if (row.landing !== null) {
     // Past the obstacle if there is one, and after both shoes have been off the ground if not.
-    const up = J.LeftToeBase.map((p, i) => Math.min(p[1], J.RightToeBase[i][1]) > BALL + 0.03), air = stretch(up, 4)
+    const up = J.LeftToeBase.map((p, i) => Math.min(p[1], J.RightToeBase[i][1]) > BALL + 0.03), air = longest(up)
     const down = row.height > 0 && row.depth < 2 ? first(0, (p) => p[2] > edge + row.depth) : first(0, () => true, up[0] ? 0 : air?.[0] ?? 0)
+    if (row.takeOff !== undefined && air) out.takeOff = at(air[0] - 1)
     if (down) { out.landing = at(down[0]); out.landingFoot = down[1] }
   }
   return out
@@ -106,6 +120,9 @@ const DEEPEST = 0.15
 /** A loop's last frame is its first again, up to the way it has travelled, m. */
 const SEAM = 0.03
 
+/** How far to the side of straight on a take may end, m, and a hundredth of the way it goes. */
+const SIDE = 0.06
+
 /** What is wrong with a row, as sentences: none when it says what its clip does. */
 export function faults(row, clip) {
   const is = measure(row, clip), wrong = []
@@ -113,8 +130,11 @@ export function faults(row, clip) {
     if ((row[field] === null) !== (is[field] === null) || (row[field] !== null && Math.abs(row[field] - is[field]) > near)) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   }
   if (row.low && !(is.low && row.low.every((t, i) => Math.abs(t - is.low[i]) <= 0.05))) wrong.push(`low is ${row.low} in the table and ${is.low} in the clip`)
+  if (row.takeOff !== undefined && !(Math.abs(row.takeOff - is.takeOff) <= 0.05)) wrong.push(`takeOff is ${row.takeOff} in the table and ${is.takeOff} in the clip`)
   for (const field of ['foot', 'landingFoot']) if (row[field] !== is[field]) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   if (row.rise) { const H = track(clip).Hips, up = H.at(-1)[1] - H[0][1]; if (Math.abs(up - row.rise) > 0.03) wrong.push(`rise is ${row.rise} in the table and ${up.toFixed(2)} in the clip`) }
+  if (row.name.includes('Shimmy')) { const H = track(clip).Hips; if (Math.abs(H.at(-1)[2]) > 0.02) wrong.push('it leaves the wall as it goes along') }
+  else { const H = track(clip).Hips, side = H.at(-1)[0]; if (Math.abs(side) > SIDE + 0.01 * Math.abs(H.at(-1)[2])) wrong.push(`it ends ${(side * 100).toFixed(0)} cm to the left of where it was heading`) }
   const deep = depthIn(row, clip)
   if (deep > DEEPEST) wrong.push(`a leg or the trunk goes ${(deep * 100).toFixed(0)} cm into the obstacle`)
   if (row.loop) {
@@ -133,7 +153,7 @@ for (const [key, row] of Object.entries(TRAVERSAL_CLIPS)) {
   assert.equal(clip?.name, row.name, `${key}: the pack plays "${clip?.name}" for it, not "${row.name}"`)
   assert.deepEqual(faults(row, clip), [], `${row.name}: the table and the clip part`)
   assert.ok(BORROWED_CLIPS.includes(key), `${key}: a body whose own pack has no such take cannot borrow it`)
-  ok(`${row.name}: ${row.seconds} s, ${row.entrySpeed} -> ${row.exitSpeed} m/s${row.height ? `, top ${row.height} m` : ''}${row.handPlant === null ? '' : `, ${row.hand} hand${row.hand === 'both' ? 's' : ''} ${row.height && row.rise ? `off ${row.handRelease}, on ${row.handPlant}` : `${row.handPlant}-${row.handRelease}`} s`}${row.footOn === null ? '' : `, ${row.foot} foot on at ${row.footOn} s`}${row.low ? `, low ${row.low.join('-')} s` : ''}${row.landing === null ? '' : `, ${row.landingFoot} foot lands at ${row.landing} s`}`)
+  ok(`${row.name}: ${row.seconds} s, ${row.entrySpeed} -> ${row.exitSpeed} m/s${row.height ? `, top ${row.height} m` : ''}${row.handPlant === null ? '' : `, ${row.hand} hand${row.hand === 'both' ? 's' : ''} ${row.height && row.rise ? `off ${row.handRelease}, on ${row.handPlant}` : `${row.handPlant}-${row.handRelease}`} s`}${row.footOn === null ? '' : `, ${row.foot} foot on at ${row.footOn} s`}${row.low ? `, low ${row.low.join('-')} s` : ''}${row.takeOff === undefined ? '' : `, leaves the ground at ${row.takeOff} s`}${row.landing === null ? '' : `, ${row.landingFoot} foot lands at ${row.landing} s`}`)
 }
 assert.equal(pack.clips[pack.clipAliases.vaultLow].name, 'Vault Low Cover')
 ok('the vault over low cover is still the old take')
@@ -148,6 +168,12 @@ ok('the vault over low cover is still the old take')
   const worst = Math.max(off('ledgeClimb', false, 0), off('ledgeHop', false, 0), off('ledgeHop', true, TRAVERSAL_CLIPS.ledgeHop.rise))
   assert.ok(worst < 0.04, `a joint is ${(worst * 100).toFixed(1)} cm away from the hang where another ledge clip meets it`)
   ok(`the climb and the hop start in the hang, and the hop ends in it, within ${(worst * 100).toFixed(1)} cm`)
+}
+
+{
+  const [l, r] = ['shimmyL', 'shimmyR'].map((key) => track(pack.clips[index(key)]).Hips.at(-1)[0])
+  assert.ok(l > 0.4 && l < 0.6 && r < -0.4 && r > -0.6, `the shimmies go ${l.toFixed(2)} m left and ${(-r).toFixed(2)} m right, not about half a metre each`)
+  ok(`the shimmies go ${l.toFixed(2)} m left and ${(-r).toFixed(2)} m right a round`)
 }
 
 // The check itself: a row that is a little out, or an obstacle a little nearer, is refused.

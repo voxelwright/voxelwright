@@ -334,6 +334,7 @@
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
         "cut to 0.00-3.60 s of the take",
+        "its sideways drift taken out",
         "the hips held back from the wall while the legs come up it",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "shoes kept from sinking into the top",
@@ -342,7 +343,7 @@
       "seconds": 3.6,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "022a97f5121e9a3e8db1e9d4c05fc99ef8afaab31f5ed2314c3d047b8b3dfeca"
+      "keyframesSha256": "8a2eee55b9ff433e9a95443dd430c258271166c0b34092109cb9506838220dc1"
     },
     {
       "clip": "Mantle High",
@@ -356,6 +357,7 @@
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
         "cut to 0.00-3.00 s of the take",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "shoes kept from sinking into the top",
@@ -364,7 +366,7 @@
       "seconds": 3,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "f15fe299162bf84cd79642e9daaceef5860ee21f0d60431211140d26590c9451"
+      "keyframesSha256": "9b064ef82d3eb2bc7bae263a66d9b5bc084c2b5db40ea802153804a1f71aa7b4"
     },
     {
       "clip": "Ledge Climb Up",
@@ -378,6 +380,7 @@
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
         "cut to 0.00-2.60 s of the take",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the hips held back from the wall while the legs come up it",
         "the planted wrists held where they meet the edge (two-bone, eased)",
@@ -388,7 +391,7 @@
       "seconds": 2.6,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "bac2e339b5b693022d16767e75e3e6afca12b5927fade3548d2e720cc5607751"
+      "keyframesSha256": "eba61b0f243fc658998149b2440b90b6aad302d68978bbe9c64e570a19c34ea1"
     },
     {
       "clip": "Ledge Hop Up",
@@ -412,7 +415,7 @@
       "seconds": 0.93,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "31ec4add2007a5d2c8f96a5dd2904b0a48e3fa2f66b10a20701791e82c43afdf"
+      "keyframesSha256": "6e04e654837f47d6db4e349585b3f3350a48a8747958be4c34bd4c3c31465d1e"
     },
     {
       "clip": "Vault Step",
@@ -426,6 +429,7 @@
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
         "cut to 0.20-2.20 s of the take",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "planted shoes held still"
@@ -433,7 +437,7 @@
       "seconds": 2,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "e4051ecc4e7c7808e1a53392731c3e9ba8381ccf53dc54fddb2a71d856d9b169"
+      "keyframesSha256": "d4d8d974831580531cd6620bd1f13730765c4a312dd25809f0d3d1cc3023f2cd"
     },
     {
       "clip": "Ledge Hang",
@@ -454,7 +458,7 @@
       "seconds": 2.2,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "2912eef19e9c80706f2ef54bcf00b677fbff34e74a4dbc329879380c4df702ee"
+      "keyframesSha256": "c9a316a1b86c196ceba4f688c8978d038804ab7141d73c7fb59564886aa4c82b"
     },
     {
       "clip": "Wall Up",
@@ -473,7 +477,7 @@
       "seconds": 1.5,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "10b70cebd0d9699625a92737a38898a6617cb9f42f1278ccf8a78f6f37310981"
+      "keyframesSha256": "94c04e85e0c51db3ea695a3c5ba633fc44f62848c65d47c42e2a048abaac990c"
     },
     {
       "clip": "Vault Speed",
@@ -488,6 +492,7 @@
       "changes": [
         "cut to 0.50-2.10 s of the take",
         "played 1.3 times as fast as it was generated",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "planted shoes held still"
@@ -495,7 +500,7 @@
       "seconds": 1.2,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "b53ca8af0b44d25f47487a5d8d423aed9fb456c8097c99d7257f5290d98f593e"
+      "keyframesSha256": "6a9683027dbb37e770494b7b7a210effcfc2269635f658adef8cb62ba13e946a"
     },
     {
       "clip": "Mantle Run",
@@ -503,22 +508,23 @@
       "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
-      "prompt": "A person runs forward, jumps up onto a waist-high platform using one hand and one foot, and keeps running on top of it.",
+      "prompt": "A person runs and quickly climbs up onto a waist-high box, then keeps running forward.",
       "seed": 17,
-      "sample": 11,
+      "sample": 10,
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
-        "cut to 0.35-1.87 s of the take",
-        "played 1.2 times as fast as it was generated, and 1.6 times towards the end",
+        "cut to 0.35-2.10 s of the take",
+        "played 1.2 times as fast as it was generated, and 1.35 times towards the end",
+        "its sideways drift taken out",
         "the run brought down onto its floor",
-        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
         "shoes kept from sinking into the top",
         "planted shoes held still"
       ],
-      "seconds": 1.1,
+      "seconds": 1.4,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "f3fc32a2482d6511f9c2b09dc252602570f7781ecb2eb461de8a9001ec5c61b8"
+      "keyframesSha256": "cc54ce2e1775f06cabc6bc14545844523d1b90fac1259d6f8996ea959ed8c21a"
     },
     {
       "clip": "Vault Kong",
@@ -533,6 +539,7 @@
       "changes": [
         "cut to 0.40-2.15 s of the take",
         "played 1.3 times as fast as it was generated",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "planted shoes held still"
@@ -540,7 +547,7 @@
       "seconds": 1.33,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "8d73ba4f9d23dfd6fba951296321a8dedef0d6b53db72e9792015cb6fde0393f"
+      "keyframesSha256": "e8136c16334bb35be48e5e994b587a4489cd17ab0d9e46443423b48ae9ea4096"
     },
     {
       "clip": "Drop Roll",
@@ -555,13 +562,14 @@
       "changes": [
         "cut to 0.00-2.30 s of the take",
         "played 1.1 times as fast as it was generated",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "planted shoes held still"
       ],
       "seconds": 2.07,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "178053ecb7d2687f9906ce4aa264d08d0b03739b475dcc45ffe91892f2c1b83d"
+      "keyframesSha256": "f2a345f609e2800144a9046ea739cc8e5c88bc8dd77eeda69029431c739b52d4"
     },
     {
       "clip": "Land Heavy",
@@ -584,7 +592,7 @@
       "seconds": 1.87,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "ff94661d69e0b06adc0dc8eaf22e9c308610a3b5671e1968286eaf08f87b2fee"
+      "keyframesSha256": "644426b0115b388f2e44006ff4e3a23a7cfc32907eb897bc702323ac2a17e422"
     },
     {
       "clip": "Slide",
@@ -599,12 +607,13 @@
       "changes": [
         "cut to 0.45-2.80 s of the take",
         "played 1.2 times as fast as it was generated",
+        "its sideways drift taken out",
         "planted shoes held still"
       ],
       "seconds": 1.93,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "909c7eb2202e4dc9e8d582506e5a136902817965ead5623edaf2595c355ff0c5"
+      "keyframesSha256": "1020bdab6f9dc8db6d2abc2cf0aa285db1f37627134d545dcf42d045a2852509"
     },
     {
       "clip": "Hood Slide",
@@ -619,6 +628,7 @@
       "changes": [
         "cut to 0.55-2.40 s of the take",
         "played 1.2 times as fast as it was generated",
+        "its sideways drift taken out",
         "the height of the hips brought to the reference obstacle",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "planted shoes held still"
@@ -626,7 +636,66 @@
       "seconds": 1.53,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "d841c95d842bedd1f5a15b3e69ac963c1a5c7989fe8bc0fafb94d66cf46a6232"
+      "keyframesSha256": "2465f43ffd9431c1e8992cdd0d8cc858d7b9f029c6a9d6014fcb6a9b0f7cd91a"
+    },
+    {
+      "clip": "Ledge Shimmy Left",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person climbs sideways to the left along a wall, moving their hands and feet one after the other.",
+      "seed": 17,
+      "sample": 1,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 1.00-2.00 s of the take",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "e16147a0dd8869fa98f53b067de47848182d562711206865d5cf5810bf6eeb65"
+    },
+    {
+      "clip": "Ledge Shimmy Right",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person hanging from a ledge with both hands moves sideways to the right hand over hand.",
+      "seed": 17,
+      "sample": 1,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 1.00-2.00 s of the take",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "f9c8eae2d6739f9e5805a21c6f19255536a81d99ed770a4b715c89c97be1b1ba"
+    },
+    {
+      "clip": "Running Leap",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person sprints forward, takes off from one foot in a long leap over a gap, lands on the other foot and keeps running.",
+      "seed": 17,
+      "sample": 2,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.20-1.93 s of the take",
+        "played 1.15 times as fast as it was generated",
+        "its sideways drift taken out",
+        "planted shoes held still"
+      ],
+      "seconds": 1.5,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "900be2dfee2471176a7761b5f6c148fbde687dabcf0227dcc468d53a41feb168"
     }
   ]
 }

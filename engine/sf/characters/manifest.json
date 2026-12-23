@@ -657,7 +657,10 @@
         "Drop Roll",
         "Land Heavy",
         "Slide",
-        "Hood Slide"
+        "Hood Slide",
+        "Ledge Shimmy Left",
+        "Ledge Shimmy Right",
+        "Running Leap"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -714,8 +717,11 @@
         "ledgeHang": 58,
         "ledgeClimb": 55,
         "ledgeHop": 56,
+        "shimmyL": 67,
+        "shimmyR": 68,
         "dropRoll": 63,
         "landHeavy": 64,
+        "leap": 69,
         "slide": 65,
         "hoodSlide": 66,
         "getUpSupine": 50,
@@ -726,9 +732,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5733144,
+      "bytes": 5835396,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T18:14:05.704Z"
+      "updatedAt": "2026-12-23T18:24:52.626Z"
     }
   ]
 }
