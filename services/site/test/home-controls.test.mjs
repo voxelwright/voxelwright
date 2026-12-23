@@ -22,7 +22,7 @@ test("the controls fit in the page's first paint", () => {
 
 test("the script finds every part it asks for", () => {
   for (const [, name] of script.matchAll(/\b(?:q|press|say)\("([\w-]+)"/g)) assert.match(html, new RegExp(`data-home="${name}"`), name);
-  for (const name of ["picture", "live", "needs"]) assert.match(html, new RegExp(` data-${name}[ =]`), name);
+  for (const name of ["picture", "glow", "live", "needs"]) assert.match(html, new RegExp(` data-${name}[ =]`), name);
   assert.match(html, /<a href="https:\/\/example\.org\/\?a&amp;b" rel="noopener">A &lt;b&gt;<\/a>/);
   assert.match(html, /<li>No link<\/li>/);
 });

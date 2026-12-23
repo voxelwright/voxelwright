@@ -116,9 +116,14 @@ async function tuneIn() {
 
 // ── The controls ──
 let picture = ["low", "high"].includes(store.get("vx-picture")) ? store.get("vx-picture") : "auto";
+// (Kept under the game's own name for it: places/sf/main/graphics-settings.ts.)
+const GLOW = "village.windowEffect";
+let glow = ["equalizer", "off"].includes(store.get(GLOW)) ? store.get(GLOW) : "ambilight";
+const glowKeys = { get value() { return glow; }, set(to) { glow = to; store.set(GLOW, to); found?.glowChanged(); changed(); } };
 mountControls(document.querySelector(".home-controls"), {
   sky, sound,
   picture: { get value() { return picture; }, set(to) { picture = to; store.set("vx-picture", to === "auto" ? null : to); if (live) live.picture = to; changed(); } },
+  get glow() { return found && glowKeys; },
   get radio() { return radio; },
   get secrets() { return found?.secrets ?? null; },
   credits: [],
@@ -254,7 +259,7 @@ async function goLive(veil) {
   const tuned = tuneIn();
   const later = await import(record.extras);
   if (!live) return;
-  found = await later.extras(live, { layer: $("first"), notice, hush: (on) => radio?.hush(on) });
+  found = await later.extras(live, { layer: $("first"), notice, hush: (on) => radio?.hush(on), glow: () => glow });
   found.changed = changed;
   await Promise.all([tuned, cleared]);
 }

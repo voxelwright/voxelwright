@@ -10,6 +10,8 @@
  *   `hour` is 0 to 24, as it is shown. Before the city is live, `setHour` picks the still nearest that hour.
  * @property {{ readonly volume: number, readonly muted: boolean, set(to: { volume?: number, muted?: boolean }): void }} sound
  * @property {{ readonly value: "auto" | "low" | "high", set(to: "auto" | "low" | "high"): void }} picture
+ * @property {{ readonly value: "ambilight" | "equalizer" | "off", set(to: "ambilight" | "equalizer" | "off"): void } | null} glow
+ *   What the windows below a playing video show; null until there are videos to play.
  * @property {{ readonly on: boolean, readonly station: string, readonly title: string, toggle(): void, step(by: 1 | -1): void } | null} radio
  *   null until the live city brings it, and for good where there is none.
  * @property {{ readonly found: number, readonly total: number, open(): void } | null} secrets  null as `radio` is.
@@ -42,6 +44,7 @@ export function mountControls(root, host) {
   addEventListener("pointerdown", (e) => { if (!panel.hidden && !panel.contains(e.target)) open(false, false); });
 
   for (const b of all("data-picture")) b.addEventListener("click", () => host.picture.set(b.dataset.picture));
+  for (const b of all("data-glow")) b.addEventListener("click", () => host.glow?.set(b.dataset.glow));
   hour.addEventListener("input", () => host.sky.setHour(Number(hour.value)));
   volume.addEventListener("input", () => host.sound.set({ volume: Number(volume.value) / 100, muted: false }));
   press("mute", () => host.sound.set({ muted: !host.sound.muted }));
@@ -97,12 +100,14 @@ export function mountControls(root, host) {
   };
 
   const sync = () => {
-    const { sky, sound, picture, live, wait } = host;
+    const { sky, sound, picture, glow, live, wait } = host;
     // (The keys take the meter's place when it is done, all at once.)
     const radio = wait === null ? host.radio : null, secrets = wait === null ? host.secrets : null;
     showWait(wait);
     ask(host.asking);
     for (const b of all("data-picture")) pressed(b, b.dataset.picture === picture.value);
+    q("glow").hidden = !glow;
+    for (const b of all("data-glow")) pressed(b, b.dataset.glow === glow?.value);
     const minutes = Math.round(sky.hour * 60) % 1440;
     const clock = [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
     slide(hour, sky.hour, clock);

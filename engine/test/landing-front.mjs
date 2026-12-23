@@ -6,6 +6,8 @@
 //   towers whole, its crown lit, its edges filled, its glow there), and the links stay on their signs;
 // - with the eggs' videos in the build, a window of the city opens on one, from the card and pressed in the picture, a
 //   banner plane answers a press, and the radio plays;
+// - a video typed to the city is on drones in the open sky as well as on the windows, and the Window glow keys change
+//   the windows beside it and are kept; a YouTube link's player shows through both;
 // - a sign pressed is flown to and asks before it opens a tab: this page stays, nothing more is fetched for it;
 // - a meter says how far the city has come and when it is there, and the fog goes with it;
 // - it opens by night for everyone, and an hour set while it loads is the one it goes to; a lost device leaves the still with its links;
@@ -14,6 +16,7 @@
 //
 //   node heavy.mjs gpu --label landing-front -- node test/landing-front.mjs --site <deploy/dist, or site/.dev with the
 //     landing overlaid> [--realm <a sf/build.mjs folder>] [--shots <dir>]
+//     [--only picture,sky,wait,signs,eggs,video,youtube,press,lost,still,world] (all of it takes six minutes: a change to one part runs that part)
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
@@ -46,6 +49,10 @@ function serve(dir, page = (html) => html) {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, asked, close: () => server.close() })))
 }
 
+const PARTS = ['picture', 'sky', 'wait', 'signs', 'eggs', 'video', 'youtube', 'press', 'lost', 'still', 'world'], only = arg('only', '')?.split(',').filter(Boolean) ?? []
+const unknown = only.filter((p) => !PARTS.includes(p))
+if (unknown.length) { console.error(`no such part: ${unknown.join(', ')} (${PARTS.join(', ')})`); process.exit(1) }
+const part = (name) => !only.length || only.includes(name)
 let failures = 0
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++ }
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms))
@@ -104,6 +111,25 @@ const apart = (a, b) => bench.evaluate(async ([a, b]) => {
   }
   return { mean: tiles.reduce((s, v) => s + v, 0) / tiles.length, far: tiles.filter((v) => v > 30).length }
 }, [a, b].map((png) => `data:image/png;base64,${png.toString('base64')}`))
+/** What a video does to a desk's picture: the share of small patches of open sky between the pyramid and PLAY that are not
+ * smooth, and how much colour (0 to 255) the windows left and right of the picture's band have; and the shares of magenta pixels in
+ * that band (`through`) and in the sky over it (`above`). */
+const look = (png) => bench.evaluate(async (url) => {
+  const image = new Image(); image.src = url; await image.decode()
+  const c = new OffscreenCanvas(1280, 720), pen = c.getContext('2d'); pen.drawImage(image, 0, 0, 1280, 720)
+  const at = (x, y, w, h) => pen.getImageData(x, y, w, h).data, SIDE = 16
+  let dotted = 0, patches = 0, colour = 0, n = 0
+  for (let y = 84; y + SIDE <= 180; y += SIDE) for (let x = 416; x + SIDE <= 672; x += SIDE) {
+    const d = at(x, y, SIDE, SIDE)
+    let low = 255, high = 0
+    for (let i = 0; i < d.length; i += 4) { const v = (d[i] + d[i + 1] + d[i + 2]) / 3; low = Math.min(low, v); high = Math.max(high, v) }
+    patches++
+    if (high - low > 14) dotted++
+  }
+  for (const x of [10, 1040]) { const d = at(x, 340, 230, 200); for (let i = 0; i < d.length; i += 4) { colour += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]); n++ } }
+  const magenta = (x, y, w, h) => { const d = at(x, y, w, h); let k = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 130 && d[i + 2] > 105 && d[i + 1] < 90 && d[i] - d[i + 1] > 90) k++; return k / (w * h) }
+  return { dotted: dotted / patches, colour: colour / n, through: magenta(300, 80, 600, 350), above: magenta(300, 4, 400, 50) }
+}, `data:image/png;base64,${png.toString('base64')}`)
 /** The picture under the page's own controls and links, which change as the city comes in. */
 const bare = async (page, shoot) => {
   const style = await page.addStyleTag({ content: 'body > :not(main), .signs, .words { visibility: hidden !important }' })
@@ -113,7 +139,7 @@ const put = (name, png) => { if (shots) writeFileSync(join(shots, `${name}.png`)
 
 try {
   // ── The still, then the city, at three shapes ──
-  for (const [name, options] of [['desk', DESK], ['wide', WIDE], ['phone', PHONE]]) {
+  if (part('picture')) for (const [name, options] of [['desk', DESK], ['wide', WIDE], ['phone', PHONE]]) {
     const plain = await visit({ options, query: '?view=2d' })
     await stays(plain.page)
     await sleep(600)
@@ -157,7 +183,7 @@ try {
   }
 
   // ── Night for everyone, and an hour set while the city loads ──
-  {
+  if (part('sky')) {
     const { page, context } = await visit({ kept: { 'vx-sky': 'light', 'vx-theme': 'light' } })
     check((await state(page)).still === 'night', 'someone who had chosen Light here before comes to the night too')
     await page.click('[data-home=settings]')
@@ -172,7 +198,7 @@ try {
   }
 
   // ── The wait: a meter that fills, and is gone with the fog once the city is there ──
-  {
+  if (part('wait')) {
     const { page, context } = await visit({ mirror: false })
     const said = await page.evaluate(() => new Promise((ok) => {
       const out = [], word = document.querySelector('[data-home=wait-word]'), meter = document.querySelector('[data-home=wait-meter]'), box = document.querySelector('[data-home=wait]'), t0 = performance.now()
@@ -190,7 +216,7 @@ try {
   }
 
   // ── A sign is flown to, and asks ──
-  {
+  if (part('signs')) {
     const { page, errors, context } = await visit()
     await comes(page)
     await until(page, () => document.querySelector('[data-home=wait]').hidden, 60_000)
@@ -219,7 +245,7 @@ try {
   }
 
   // ── What may be found, and the radio (a build with the eggs' videos; without them their keys stay away) ──
-  if (existsSync(join(site, 'eggs/lockers.json')) && /data-egg-media/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
+  if (part('eggs') && existsSync(join(site, 'eggs/lockers.json')) && /data-egg-media/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
     const { page, errors, context } = await visit()
     const card = '[aria-label="The windows that hold something"]'
     check(await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 }).then(() => true, () => false), 'the key to what is hidden in the city comes with the extras')
@@ -250,8 +276,68 @@ try {
     await context.close()
   }
 
+  // ── A video on the city: windows, drones between the towers, and what the windows under it do ──
+  if (part('video') && /data-egg-media/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
+    const { page, errors, context } = await visit()
+    await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 })
+    await page.click('[data-home=settings]')
+    const glow = () => page.evaluate(() => [...document.querySelectorAll('[data-glow]')].filter((b) => b.checkVisibility() && b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.glow).join())
+    check(await glow() === 'ambilight', `the settings have the window glow, Ambient at first (${await glow()})`)
+    await page.click('[data-home=close]')
+    const bareSky = (await look(await shotBuffer(page))).dotted
+    await page.keyboard.press('Slash')
+    await page.keyboard.type('rickroll')
+    await page.keyboard.press('Enter')
+    await sleep(5000)
+    // (Several frames: the video has dark ones, and the equalizer its quiet ones.)
+    const most = async () => {
+      const seen = []
+      for (let i = 0; i < 5; i++) { seen.push(await look(await shotBuffer(page))); await sleep(700) }
+      return { dotted: Math.max(...seen.map((s) => s.dotted)), colour: Math.max(...seen.map((s) => s.colour)) }
+    }
+    const playing = await most()
+    put('video', await shotBuffer(page))
+    check(bareSky < 0.2 && playing.dotted > 0.7, `the video is on drones in the open sky too (${Math.round(100 * bareSky)} to ${Math.round(100 * playing.dotted)} of 100 patches dotted)`)
+    const choose = async (id) => { await page.click('[data-home=settings]'); await page.click(`[data-glow=${id}]`); await page.click('[data-home=close]'); await sleep(1500); return most() }
+    const eq = await choose('equalizer')
+    put('video-eq', await shotBuffer(page))
+    const off = await choose('off')
+    put('video-off', await shotBuffer(page))
+    check(eq.colour > 1.4 * off.colour, `EQ lights the windows beside the picture, Off does not (colour ${eq.colour.toFixed(1)} to ${off.colour.toFixed(1)})`)
+    await page.reload()
+    await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 })
+    await page.click('[data-home=settings]')
+    check(await glow() === 'off', `and the choice is kept (${await glow()})`)
+    check(!errors.length, `and no page error${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    await context.close()
+  }
+
+  // ── A YouTube link: its player is behind the canvas and shows through the windows and the drones (a player of the check's own, all magenta) ──
+  if (part('youtube') && existsSync(join(site, 'eggs/lockers.json'))) {
+    const player = () => {
+      globalThis.__vwYouTubePlayerFactory = (cfg) => {
+        cfg.host.style.background = '#ff00d4'
+        const still = () => {}, says = { getCurrentTime: () => 1, getDuration: () => 213, getPlayerState: () => 1, isMuted: () => false, getVideoData: () => ({ video_id: cfg.source.id, title: 'A test clip', author: 'Test' }) }
+        setTimeout(() => { cfg.onReady(); cfg.onStateChange(1) }, 50)
+        return { loadVideoById: still, loadPlaylist: still, playVideo: still, pauseVideo: still, stopVideo: still, seekTo: still, mute: still, unMute: still, destroy: still, ...says }
+      }
+    }
+    const { page, errors, context } = await visit({ init: player })
+    await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 })
+    const before = (await look(await shotBuffer(page))).through
+    await page.keyboard.press('Slash')
+    await page.keyboard.type('https://www.youtube.com/watch?v=jNQXAC9IVRw')
+    await page.keyboard.press('Enter')
+    await sleep(5000)
+    const png = await shotBuffer(page), { through, above } = await look(png)
+    put('youtube', png)
+    check(before < 0.01 && through > 0.08 && above < 0.01, `a YouTube link's picture shows through the windows and the drones, and not above them (${(100 * before).toFixed(1)} to ${(100 * through).toFixed(1)} of 100 pixels, ${(100 * above).toFixed(1)} above)`)
+    check(!errors.length, `and no page error${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    await context.close()
+  }
+
   // ── The city itself, pressed between its signs: a lit window and a banner plane ──
-  if (existsSync(join(site, 'eggs/lockers.json'))) {
+  if (part('press') && existsSync(join(site, 'eggs/lockers.json'))) {
     const { page, errors, context } = await visit()
     await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 })
     // (Whoever answers a press on the picture stops it there: one that gets as far as this was answered by nobody.)
@@ -274,7 +360,7 @@ try {
   }
 
   // ── The device lost ──
-  {
+  if (part('lost')) {
     const { page, errors, context } = await visit({ init: () => { const ask = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...a) { return (globalThis.__device = await ask.apply(this, a)) } } })
     const stood = await links(page)
     await comes(page)
@@ -287,7 +373,7 @@ try {
   }
 
   // ── The still alone ──
-  for (const [name, how] of [['?view=2d', { query: '?view=2d' }], ['less motion', { options: { ...DESK, reducedMotion: 'reduce' } }], ['no WebGPU', { init: () => { delete Navigator.prototype.gpu } }]]) {
+  if (part('still')) for (const [name, how] of [['?view=2d', { query: '?view=2d' }], ['less motion', { options: { ...DESK, reducedMotion: 'reduce' } }], ['no WebGPU', { init: () => { delete Navigator.prototype.gpu } }]]) {
     const { page, errors, context } = await visit({ ...how, mirror: false })
     const cleared = await stays(page)
     await sleep(1500)
@@ -300,7 +386,7 @@ try {
 
   // ── voxels.world's page opens on the map ──
   // (Without the arrival, which has checks of its own, and without a new player's opening mission.)
-  if (realmDir) {
+  if (part('world') && realmDir) {
     const world = await serve(realmDir, (html) => html.replace('<html lang="en"', '<html lang="en" data-opens="map"'))
     for (const [query, wanted] of [['?arrival=0', 'picking'], ['?boards=1&first=1', 'idle']]) {
       const context = await browser.newContext(DESK), page = await context.newPage()

@@ -1,6 +1,6 @@
 // The front page's controls as markup (static/home/controls.js makes them work, controls.css places them), and the one
 // sheet they need. Two pieces of hardware in the blog's default finish: a settings unit behind a gear, top right, and
-// a small radio, bottom left. Every `data-home`, `data-picture`, `data-live` and `data-needs` is what
+// a small radio, bottom left. Every `data-home`, `data-picture`, `data-glow`, `data-live` and `data-needs` is what
 // controls.js looks for.
 import fs from "node:fs";
 import path from "node:path";
@@ -43,6 +43,7 @@ ${key(ICONS.gear, 'data-home="settings" aria-label="Settings" aria-expanded="fal
 <div class="home-set"><label class="vx-craft-label" for="home-volume">Volume</label><div class="home-row">${
   fader('<input type="range" id="home-volume" min="0" max="100" step="1" value="100" data-home="volume">', 1, 20)}${key(ICONS.mute, 'data-home="mute" aria-label="Mute" aria-pressed="false"', { lamp: true })}</div></div>
 ${bank("Picture", "picture", [["auto", "Auto"], ["low", "Low"], ["high", "High"]], " data-live hidden")}
+${bank("Window glow", "glow", [["ambilight", "Ambient"], ["equalizer", "EQ"], ["off", "Off"]], ' data-home="glow" hidden')}
 </div>
 <details class="home-credits"><summary class="vx-craft-key"><span class="vx-craft-cap">${word("Credits")}</span></summary><ul class="vx-craft-well">${
   credits.map((c) => `<li>${c.url ? `<a href="${e(c.url)}" rel="noopener">${e(c.name)}</a>` : e(c.name)}</li>`).join("")}</ul></details>

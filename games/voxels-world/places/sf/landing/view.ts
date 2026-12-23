@@ -26,7 +26,7 @@ import { MIRRORS, SHADOWS, marcher, type MarcherDrawExtra, type View } from '../
 import { confirmPatch, pagedBudget } from '../../../../../engine/page/paged-bricks.ts'
 import { pieces, type Pieces } from '../../../../../engine/page/pieces.ts'
 import { QUALITY_SPECS } from '../../../../../engine/page/perf-mode.ts'
-import { passes } from '../../../../../engine/page/plugins.ts'
+import { passes, type Pass } from '../../../../../engine/page/plugins.ts'
 import { dayLeft, skyFrame, type SkyInput } from '../../../../../engine/page/sky-frame.ts'
 import { createSkyLut } from '../../../../../engine/page/sky-lut.ts'
 import { setSunSide } from '../../../../../engine/page/sun.ts'
@@ -86,6 +86,10 @@ export interface ViewInner {
   readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   /** The lens, degrees down the picture: an egg may close in for a moment. */
   fov: number
+  /** Drawn over the open sky once the skyline stands, before the signs and the planes: the drones that carry an egg's picture between the towers. */
+  overSky: Pass | null
+  /** Pixels drawn for each pixel shown, while an egg asks for its own; null leaves it to the frame rate. */
+  scaled: number | null
   /** Lets the page behind the canvas show through where the picture says so (a video laid under the towers), or not. */
   setPortal(on: boolean): void
   readonly canvas: HTMLCanvasElement
@@ -245,6 +249,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   let picture = o.picture
   const pinned = () => (picture === 'low' ? SCALE.low : picture === 'high' ? SCALE.high : null)
   // (Two pixels drawn for three shown until the GPU has said how long a picture takes.)
+  let egged: number | null = null
   let scale = pinned() ?? (phone ? 0.6 : 1), cloudsReset = true
   const fit = (): Offscreen => {
     const [w, h] = size()
@@ -267,13 +272,13 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   let ready!: () => void
   const shown = new Promise<void>((done) => { ready = done })
   let boards: Boards | null = null
-  const inner: ViewInner = { device, march, farModel, world, core, get pieces() { return things! }, passes: draws, canvas, format: gpu.sceneFormat, pose, get fov() { return fov }, set fov(deg) { lens = deg; frame(); hint() }, setPortal(on) { alphaMode = on ? 'premultiplied' : 'opaque'; configure() }, get boards() { return boards }, view: () => seen, each, mood: null }
+  const inner: ViewInner = { device, march, farModel, world, core, get pieces() { return things! }, passes: draws, canvas, format: gpu.sceneFormat, pose, get fov() { return fov }, set fov(deg) { lens = deg; frame(); hint() }, setPortal(on) { alphaMode = on ? 'premultiplied' : 'opaque'; configure() }, get boards() { return boards }, view: () => seen, each, mood: null, overSky: null, get scaled() { return egged }, set scaled(to) { egged = to; if (to !== null) scale = to; else scale = pinned() ?? (phone ? 0.6 : 1); wait = 60; cloudsReset = true } }
   let things: Pieces | null = null
 
   // How long the GPU has a picture for, by its own answer: the queue says when each is done.
   let timing = false
   const steer = () => {
-    if (pinned() !== null || --wait > 0 || gpuMs <= 0) return
+    if (egged !== null || pinned() !== null || --wait > 0 || gpuMs <= 0) return
     // (A picture at rest is drawn 30 times a second: a third of that time is the page's, and the visitor's other work has the rest.)
     const next = Math.round(Math.max(SCALE.least, Math.min(phone ? 1 : SCALE.high, scale * Math.sqrt(9 / gpuMs))) * 10) / 10
     wait = 60
@@ -312,11 +317,14 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     } satisfies MarcherDrawExtra)
     march.draw(encoder, to, seen, SHADOWS | MIRRORS, seconds, undefined, undefined, undefined, extra)
     farModel.draw(encoder, to, seen)
+    if (inner.overSky) try { inner.overSky(encoder, to, seen, seconds) } catch (e) { inner.overSky = null; console.warn(`the drones were taken out: ${e}`) }
     if (things) things.draw(encoder, to, seen, march.sun.s)
     draws.draw(encoder, to, seen, seconds)
     let view: GPUTextureView
     try { view = context.getCurrentTexture().createView() } catch { configure(); view = context.getCurrentTexture().createView() }
-    blit(encoder, to, view, 0, seconds, inner.mood?.grade ?? atmos.grade, 1 - march.day, inner.mood?.tint ?? [1, 1, 1], 0, 0, null, null, null, null, march.day, 1, light.low, scale < 0.95 ? 0.35 : 0)
+    // (A video laid under the page is seen through the windows and the drones that show it.)
+    const under = alphaMode === 'premultiplied' && march.screen.portal && march.screen.up > 0 ? farModel.portalMask : null, share = (i: 0 | 1) => to.size[i] / to.allocSize[i], edge = (i: 0 | 1) => Math.max(0.5, to.size[i] - 0.5) / to.allocSize[i]
+    blit(encoder, to, view, 0, seconds, inner.mood?.grade ?? atmos.grade, 1 - march.day, inner.mood?.tint ?? [1, 1, 1], 0, 0, null, null, under && { view: under, uvMax: [share(0), share(1)], uvClamp: [edge(0), edge(1)] }, null, march.day, 1, light.low, scale < 0.95 ? 0.35 : 0)
     device.queue.submit([encoder.finish()])
     frames++
     if (frames % 15 === 0 && !flight) tellMoved()
@@ -384,7 +392,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   self = {
     sky,
     get picture() { return picture },
-    set picture(to) { picture = to; scale = pinned() ?? (phone ? 0.6 : 1); wait = 60; cloudsReset = true; page.changed?.() },
+    set picture(to) { picture = to; scale = egged ?? pinned() ?? (phone ? 0.6 : 1); wait = 60; cloudsReset = true; page.changed?.() },
     signs() {
       const out: ReturnType<LiveView['signs']> = {}
       for (const b of boards?.records ?? []) { const w = boards!.where(b.id); if (w) out[b.id] = { x: w.x, y: w.y, wide: w.wide, high: w.high } }

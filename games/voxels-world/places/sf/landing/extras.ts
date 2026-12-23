@@ -6,6 +6,8 @@
 // and the page's own key in its dock opens the grid of windows.
 import { crumbs } from '../../../../../engine/page/crumbs.ts'
 import { eggs } from '../../../../../engine/page/eggs.ts'
+import type { WindowEffect } from '../../../../../engine/page/eggs-pictures.ts'
+import { eggSky } from '../../../../../engine/page/eggs-sky.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { written, type Input, type Mode } from '../../../../../engine/page/input.ts'
 import { puffs } from '../../../../../engine/page/puffs.ts'
@@ -19,10 +21,14 @@ export interface ExtrasOptions {
   notice(text: string, ms: number): void
   /** The page's own sound steps aside while an egg's plays. */
   hush(on: boolean): void
+  /** What the windows below a playing video show (the page's Window glow keys). */
+  glow(): WindowEffect
 }
 
 export interface Extras {
   secrets: { readonly found: number; readonly total: number; open(): void } | null
+  /** Another glow was chosen: called in the press itself, which is what lets the equalizer hear the video. */
+  glowChanged(): void
   changed: (() => void) | null
 }
 
@@ -32,7 +38,7 @@ function keys(canvas: HTMLElement): Input {
   addEventListener('keydown', (e) => {
     if (written(e.target) || modes.some((m) => m.text)) return
     // (A key of the page's own under focus keeps Enter and the space bar.)
-    if (e.target instanceof Element && e.target.closest('a,button,summary,[role="dialog"]')) return
+    if (e.target instanceof Element && e.target.closest(/^(Enter|NumpadEnter|Space)$/.test(e.code) ? 'a,button,summary,[role="dialog"]' : '[role="dialog"]')) return
     if (always.get(e.code)?.(e)) return
     for (let i = modes.length - 1; i >= 0; i--) if (modes[i].key?.(e.code, e)) { e.preventDefault(); return }
   })
@@ -49,7 +55,9 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
   const { inner } = live, { device, march, farModel, core, passes, canvas } = inner, boards = inner.boards
   if (!boards) throw new Error('no signs, so nothing to find')
   const lay = passes as unknown as { add(name: string, draw: Parameters<typeof passes.add>[1]): void }
-  const [debris, smoke] = await Promise.all([crumbs(device, inner.format, { localLights: march.localLights.buffer }), puffs(device, inner.format, march)])
+  const [debris, smoke, drones] = await Promise.all([crumbs(device, inner.format, { localLights: march.localLights.buffer }), puffs(device, inner.format, march), eggSky(device, inner.format, march)])
+  // An egg's picture is on the towers' windows (march.screen) and, between them, on a swarm of drones over a bank of fog.
+  inner.overSky = (encoder, to, view, time) => drones.draw(encoder, to, farModel.depth, view, time, farModel.portalMask)
   inner.each.add((gap) => {
     const dt = Math.min(0.1, gap / 1000)
     debris.step(dt, (x, z) => core.ground_at(Math.round(x), Math.round(z)))
@@ -59,7 +67,7 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
 
   document.documentElement.classList.add('first')
   const { atmos, skies } = live.sky as import('./sky.ts').SkyOwner
-  const self: Extras = { secrets: null, changed: null }
+  const self: Extras = { secrets: null, glowChanged() {}, changed: null }
   const said = eggs({
     device, march, controls: keys(canvas), sky: skies, ui: o.layer, signs,
     hour: () => atmos.hour, setHour: atmos.setHour, ownLight: () => atmos.ownLight(),
@@ -74,8 +82,10 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
     pieces: inner.pieces, smoke, debris, hud: { notice: o.notice, cue: () => ({ text: '', remove() {} }) } as unknown as Hud,
     fov: () => inner.fov, setFov: (deg) => { inner.fov = deg },
     feet: () => null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel,
-    setPortal: inner.setPortal, hush: o.hush,
+    overrideScale: (scale) => { inner.scaled = scale },
+    setPortal: inner.setPortal, hush: o.hush, windowEffect: o.glow,
   })
+  self.glowChanged = () => said.wakeAudio()
   const locks = said.lockers
   if (locks) {
     await locks.ready
