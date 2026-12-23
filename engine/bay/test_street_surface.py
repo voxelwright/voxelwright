@@ -60,6 +60,23 @@ class Surfaces(unittest.TestCase):
         row = city((("CURBS", WEST), ("CURBS", line)), lots).raster(0, 0, 200)[100]
         self.assertEqual({row[x // 5] for x in range(555, 595, 5)}, {WALK})
 
+    def test_a_straight_kerb_past_both_ends_of_a_short_road_widens_all_of_it(self):
+        """Its only points lay beyond the road's ends, on opposite sides seen from there, and the kerb was ignored."""
+        road = ([(500, 460), (500, 1300)], 45, 115)
+        faces = city(kerbs=(("CURBS", [(580, -3000), (580, 3000)]),), lots=(), roads=(road,)).faces(400, 400, 700, 1400)
+        self.assertTrue(faces[ROAD].covers(box(500, 480, 575, 1280)))
+
+    def test_a_junction_without_kerbs_has_round_corners(self):
+        side = ([(500, 1000), (3000, 1000)], 45, 115)
+        got = city(kerbs=(), lots=(), roads=(STREET, side)).raster(0, 500, 200)
+        self.assertEqual(got[(1050 - 500) // 5][550 // 5], ROAD)
+        self.assertEqual(got[(1070 - 500) // 5][570 // 5], WALK)
+        self.assertEqual(got[(1140 - 500) // 5][640 // 5], OPEN)
+        # A corner kerb that nobody closed keeps its walk.
+        kerb = ("CURBS", [(550, 3000), (550, 1060), (560, 1050), (3000, 1050)])
+        got = city(kerbs=(kerb,), lots=(), roads=(STREET, side)).raster(0, 500, 200)
+        self.assertEqual(got[(1060 - 500) // 5][565 // 5], WALK)
+
     def test_a_lot_drawn_over_a_road_yields_its_lanes_and_no_more(self):
         """A frontage 6 m from the centreline was paved as road, because the street might have had parking."""
         road = ([(500, -3000), (500, 3000)], 82, 132)

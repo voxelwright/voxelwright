@@ -27,6 +27,8 @@ MARGIN = 400  # cells asked for past the window, so a shape does not depend on w
 CLOSE = 20  # a kerb whose own ends are this near is a closed block face
 WALK_WIDTH = 30  # a walk beside a road with no surveyed kerb, where no lot ends it sooner
 STRIP = 25  # half the width under which ground left between a walk and a lot is more of the walk, not a bank
+MOUTH = 60  # cells past a road's furthest reach that it still looks for a kerb, for the mouth of a junction
+FLARE = 30  # cells. The curve a road's edge makes into a side street, where no kerb draws it
 PARKING, LANE = 30, 15  # cells of a road's half width that are parking, and the least that is lanes
 GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
 KERB = 1  # half the width a kerb that does not close is cut out with
@@ -86,7 +88,8 @@ def solid(points):
 
 def sides(kerb, line):
     """A kerb's pieces as (from, to, foot of from, foot of to), the feet on a road's centreline."""
-    for piece in parts(kerb, "LineString"):
+    # A long straight kerb may have no point beside the road at all, only one past each end.
+    for piece in parts(shapely.segmentize(kerb, 40), "LineString"):
         points = shapely.points(piece.coords)
         feet = shapely.get_coordinates(shapely.line_interpolate_point(line, shapely.line_locate_point(line, points)))
         points = shapely.get_coordinates(points)
@@ -147,7 +150,7 @@ class Survey:
         self.blocks, self.islands, self.kerbs = Layer(blocks), Layer(islands), Layer(open_kerbs)
         self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
         self.roads = [(LineString(line), half, reach) for line, half, reach in roads]
-        self.road_tree = STRtree([r[0].buffer(r[2]) for r in self.roads])
+        self.road_tree = STRtree([r[0].buffer(r[2] + MOUTH) for r in self.roads])
         self.steps = Layer(LineString(s) for s in steps if len(s) > 1)
 
     def faces(self, x0, z0, x1, z1):
@@ -167,6 +170,7 @@ class Survey:
         kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
         seen = []
         for line, half, far in roads:
+            far += MOUTH
             full = line.buffer(far)
             near = [k.intersection(full) for k in self.kerbs.near(full)]
             hidden = [q for k in near for q in behind(k, line, far)]
@@ -179,6 +183,9 @@ class Survey:
             # ends cannot join or part two pieces.
             seen.extend(g for g in parts(bed) if g.intersects(line))
         road = union(seen)
+        # A junction opens wider than its roads' lanes. Fill its corners as far as a kerb or a lot, on the road's side.
+        corners = cut(road.buffer(FLARE).buffer(-FLARE), road, blocks, kerbs, land)
+        road = union([road, *(g for g in parts(corners) if g.buffer(2).intersection(road).area > 4 * FLARE)])
         road = cut(road.buffer(1.5 * KERB).buffer(-1.5 * KERB), blocks, islands)
         public = cut(area, lots, road, islands)
         walk = both(public, union([blocks, road.buffer(WALK_WIDTH)]))
