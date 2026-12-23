@@ -21,7 +21,7 @@ export interface TraversalClip {
   /** Speed of the hips over the ground, in metres a second: over the first sixth of a second, and over the last. */
   readonly entrySpeed: number
   readonly exitSpeed: number
-  /** The obstacle's top over the ground the clip starts from, 0 for none, and how far it goes back. 9 is a roof: no far side. */
+  /** The obstacle's top over the ground the clip starts from, 0 for none, and how far it goes back. 9 is more than there is: a roof with no far side, a wall with no top. */
   readonly height: number
   readonly depth: number
   /** From the hips at the clip's start to the obstacle's near edge, along the way the body faces. */
@@ -36,7 +36,10 @@ export interface TraversalClip {
   readonly hand: 'left' | 'right' | 'both' | null
   readonly handPlant: number | null
   readonly handRelease: number | null
-  /** A hop between ledges only: how much higher the ledge it catches is. `handRelease` is then off the lower one and `handPlant` on the upper. */
+  /**
+   * How much higher the body is at the end, where that is the point of it: what one round of the wall climb gains, or how much higher the
+   * ledge a hop catches is (`handRelease` is then off the lower one and `handPlant` on the upper).
+   */
   readonly rise?: number
   /** The first shoe on the obstacle, and the first frame of two in which its ball is within 9 cm of the top. */
   readonly foot: 'left' | 'right' | null
@@ -53,4 +56,6 @@ export const TRAVERSAL_CLIPS: Readonly<Partial<Record<TraversalKey, TraversalCli
   ledgeHop: { name: 'Ledge Hop Up', loop: false, seconds: 0.933, entrySpeed: 0.3, exitSpeed: 0.3, height: 2.5, depth: 9, forward: 0.36, hipsUp: 1.57, hand: 'both', handPlant: 0.53, handRelease: 0.35, rise: 0.9, foot: null, footOn: null, landingFoot: null, landing: null },
   ledgeClimb: { name: 'Ledge Climb Up', loop: false, seconds: 2.6, entrySpeed: 0.2, exitSpeed: 0.3, height: 2.5, depth: 9, forward: 0.36, hipsUp: 1.57, hand: 'both', handPlant: 0, handRelease: 0.8, foot: 'right', footOn: 1.2, landingFoot: null, landing: null },
   ledgeHang: { name: 'Ledge Hang', loop: true, seconds: 2.2, entrySpeed: 0, exitSpeed: 0.1, height: 2.5, depth: 9, forward: 0.36, hipsUp: 1.57, hand: 'both', handPlant: 0, handRelease: 2.2, foot: null, footOn: null, landingFoot: null, landing: null },
+  wallUp: { name: 'Wall Up', loop: true, seconds: 1.5, entrySpeed: 0.4, exitSpeed: 0.4, height: 9, depth: 9, forward: 0.42, hipsUp: 2.09, hand: null, handPlant: null, handRelease: null, rise: 0.86, foot: null, footOn: null, landingFoot: null, landing: null },
+  vaultSpeed: { name: 'Vault Speed', loop: false, seconds: 1.2, entrySpeed: 5.9, exitSpeed: 5, height: 0.95, depth: 0.3, forward: 2.67, hipsUp: 0.88, hand: 'left', handPlant: 0.35, handRelease: 0.52, foot: null, footOn: null, landingFoot: 'left', landing: 0.75 },
 }

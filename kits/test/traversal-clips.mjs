@@ -112,6 +112,7 @@ export function faults(row, clip) {
     if ((row[field] === null) !== (is[field] === null) || (row[field] !== null && Math.abs(row[field] - is[field]) > near)) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   }
   for (const field of ['foot', 'landingFoot']) if (row[field] !== is[field]) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
+  if (row.rise) { const H = track(clip).Hips, up = H.at(-1)[1] - H[0][1]; if (Math.abs(up - row.rise) > 0.03) wrong.push(`rise is ${row.rise} in the table and ${up.toFixed(2)} in the clip`) }
   const deep = depthIn(row, clip)
   if (deep > DEEPEST) wrong.push(`a leg or the trunk goes ${(deep * 100).toFixed(0)} cm into the obstacle`)
   if (row.loop) {

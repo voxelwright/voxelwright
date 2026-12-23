@@ -455,6 +455,47 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "2912eef19e9c80706f2ef54bcf00b677fbff34e74a4dbc329879380c4df702ee"
+    },
+    {
+      "clip": "Wall Up",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person climbs up a ladder hand over hand.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.90-2.40 s of the take",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1.5,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "10b70cebd0d9699625a92737a38898a6617cb9f42f1278ccf8a78f6f37310981"
+    },
+    {
+      "clip": "Vault Speed",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person runs forward, places one hand on a waist-high obstacle, vaults over it sideways and continues running.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.50-2.10 s of the take",
+        "played 1.3 times as fast as it was generated",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still"
+      ],
+      "seconds": 1.2,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "b53ca8af0b44d25f47487a5d8d423aed9fb456c8097c99d7257f5290d98f593e"
     }
   ]
 }
