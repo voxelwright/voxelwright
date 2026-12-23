@@ -12,6 +12,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { signLight } from './sign-light.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import { GLOBALS_BYTES, SHADE_EXTRA_BYTES } from './march/config.ts'
 import { createRenderPipelineAsync, warmupBuffer, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
@@ -547,10 +548,13 @@ export async function createStorefrontSigns(
   }
 
   let originX = 0, originZ = 0
+  /** The signs whose pictures are in, which are the ones drawn. */
+  const shown: SignSpec[] = []
   const uploadActiveInstances = (paintBudget: number) => {
     let paintedNow = 0
     let pending = false
     let outIdx = 0
+    shown.length = 0
     for (let i = 0; i < currentSpecs.length; i++) {
       const spec = currentSpecs[i]
       const slot = slotOf.get(spec.id)
@@ -575,6 +579,7 @@ export async function createStorefrontSigns(
       const u1 = ((col + 1) * slotW - 0.5) / atlasW
       const v1 = ((row + 1) * slotH - 0.5) / atlasH
 
+      shown.push(spec)
       const o = outIdx * FLOATS_PER_INST
       instData[o + 0] = spec.at[0] - originX
       instData[o + 1] = spec.at[1]
@@ -601,6 +606,8 @@ export async function createStorefrontSigns(
     hasPendingPaints = pending
     signCount = outIdx
     activeCount = panelCount + signCount
+    // (The street's signs only: a room's are lit by its own lamps.)
+    if (march) signLight.show(self, shown, panels)
     if (signCount > 0) {
       device.queue.writeBuffer(instances, panelCount * FLOATS_PER_INST * 4, instData.subarray(0, signCount * FLOATS_PER_INST))
     }
@@ -613,6 +620,7 @@ export async function createStorefrontSigns(
       return signCount
     },
     clear() {
+      signLight.drop(self)
       slotOf.clear()
       slotOwner.fill(null)
       for (let i = 0; i < maxSigns; i++) freeSlot(i)

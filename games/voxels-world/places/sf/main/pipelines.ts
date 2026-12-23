@@ -358,6 +358,8 @@ export interface PipelinesController {
   ensureVolClouds(): void
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
+  /** Destroys heavy optional GPU passes turned off by a graphics tier downgrade or setting change (#2509). */
+  releaseDisabledPasses(active: { dynShadows: boolean; volClouds: boolean; froxelFog: boolean; gi: boolean; restir: boolean }): number
   ensurePodiumRefl(): void
   updatePhase6Tier(tier: QualityTier): void
   bindSmokeSolidSampler(s: Puffs): void
@@ -917,6 +919,53 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolClouds,
     ensureVolCloudsSize,
     ensureRestirPass,
+    releaseDisabledPasses(active) {
+      if (destroyed) return 0
+      const doomed: { destroy(): void }[] = []
+      let dropDynShadows = false
+      let dropVolClouds = false
+      let dropFroxelFog = false
+      let dropGi = false
+      let dropRestir = false
+      if (!active.dynShadows && ctrl.dynShadows) {
+        doomed.push(ctrl.dynShadows)
+        ctrl.dynShadows = null
+        ctrl.dynShadowsSize = 0
+        dropDynShadows = true
+      }
+      if (!active.volClouds && ctrl.volClouds) {
+        doomed.push(ctrl.volClouds)
+        ctrl.volClouds = null
+        dropVolClouds = true
+      }
+      if (!active.froxelFog && ctrl.froxelFog) {
+        doomed.push(ctrl.froxelFog)
+        ctrl.froxelFog = null
+        dropFroxelFog = true
+      }
+      if (!active.gi && ctrl.giPass) {
+        doomed.push(ctrl.giPass)
+        ctrl.giPass = null
+        dropGi = true
+      }
+      if (!active.restir && ctrl.restirPass) {
+        doomed.push(ctrl.restirPass)
+        ctrl.restirPass = null
+        dropRestir = true
+      }
+      if (!doomed.length) return 0
+      march.setExternalPasses({
+        ...(dropDynShadows ? { dynShadows: null } : {}),
+        ...(dropVolClouds ? { volClouds: null } : {}),
+        ...(dropFroxelFog ? { froxelFog: null } : {}),
+        ...(dropGi ? { gi: null } : {}),
+        ...(dropRestir ? { restir: null } : {}),
+      })
+      const finish = () => { for (const p of doomed) try { p.destroy() } catch { /* ignore */ } }
+      if (typeof device.queue?.onSubmittedWorkDone === 'function') void device.queue.onSubmittedWorkDone().then(finish, finish)
+      else finish()
+      return doomed.length
+    },
     ensurePodiumRefl,
     updatePhase6Tier(tier: QualityTier) {
       if (destroyed) return

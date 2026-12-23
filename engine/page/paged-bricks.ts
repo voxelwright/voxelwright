@@ -14,8 +14,10 @@ import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
 // Phone min used 38.4 MiB committed on the night drive, before prediction and mip scratch.
-// Leave room for denser blocks and edits. Explicit pool requests still obey the adapter ceiling.
+// Phone med/high uses 80 MiB (2x headroom while saving 64 MiB combined GPU + pagedWasm vs 112 MiB, #2509).
+// Explicit pool requests still obey the 112 MiB constrained adapter ceiling.
 export const PHONE_MIN_POOL_MIB = 64
+export const PHONE_DEFAULT_POOL_MIB = 80
 const tierMiB = { min: 96, med: 192, high: 384, ultra: 768 }
 
 // openGpu requests the adapter's two buffer limits. Keep the smaller device
@@ -24,7 +26,7 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
   tier: QualityTier, constrained: boolean, requested?: number): number {
   if (limits.maxStorageBuffersPerShaderStage < 8) throw new Error('The SF renderer requires eight storage bindings')
   const cap = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize, (constrained ? 112 : 1024) * MiB)
-  const wanted = requested ?? (constrained ? 112 : tierMiB[tier])
+  const wanted = requested ?? (constrained ? PHONE_DEFAULT_POOL_MIB : tierMiB[tier])
   const mb = Math.floor(Math.min(wanted, cap / MiB))
   if (mb < 1 || !Number.isFinite(mb)) throw new Error('Insufficient paged storage')
   return mb

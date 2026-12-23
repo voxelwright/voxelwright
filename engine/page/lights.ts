@@ -149,6 +149,8 @@ export interface LocalLightSink {
     range: number, dHalf: number, cosOuter: number, cosInner: number,
     focus: number, shadow: number, spec: number,
     priority: number, kind?: LightKind,
+    /** A saturated light that means to light the street (a neon sign): keep its strength and reach. */
+    keepHue?: boolean,
   ): void
   /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
   addVehicle(
@@ -849,8 +851,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         pushCluster(px, py, pz, 0, -1, 0, cr, cg, cb, range, dHalf, -2.0, -1.0, 0.0, 0.0, score, kind)
       }
     },
-    addSpot(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, priority, kind = LIGHT_EXTRA) {
-      if (kind === LIGHT_EXTRA) {
+    addSpot(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, priority, kind = LIGHT_EXTRA, keepHue = false) {
+      if (kind === LIGHT_EXTRA && !keepHue) {
         const peak = Math.max(cr, cg, cb)
         const minC = Math.min(cr, cg, cb)
         const satRatio = peak > 1e-4 ? (peak - minC) / peak : 0

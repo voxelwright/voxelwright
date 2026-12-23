@@ -91,6 +91,8 @@ export interface HuskStreet extends HuskStreetPass {
   setPriorityModels(names: readonly string[]): void
   /** Residency eviction hook: sculpted cars are never demoted, so it returns false (#1612, #2239). */
   demoteToLod2(name: string): boolean
+  /** Evicts a far sculpted car's GPU tiers when residency sheds models over cap (#2509). */
+  evictModel(name: string): boolean
   /** Resolves once every level of every loaded model is on the GPU. */
   whenReady(): Promise<void>
   /** Resolves once every level of one named model is on the GPU. */
@@ -624,9 +626,27 @@ export function createHuskStreet(
     return false
   }
 
-  /** Sculpted cars stay resident for the street's lifetime (their own tiers stream), so the residency hook never demotes one. */
+  /** Sculpted cars are never demoted to the retired HSK1 LOD2 fleet; use `evictModel` when residency evicts a far model. */
   function demoteToLod2(_modelName: string): boolean {
     return false
+  }
+
+  /** Frees GPU geometry and textures for a far sculpted car evicted by `husk-residency` (#2509). */
+  function evictModel(modelName: string): boolean {
+    const m = byName.get(modelName)
+    if (!m) return false
+    if (sculpted?.handles(modelName)) {
+      const evicted = sculpted.evictModel(modelName)
+      m.loaded = null
+      m.gpuBytes = 0
+      m.shown.length = 0
+      m.activeCars.length = 0
+      m.planned.length = 0
+      m.levelOf.clear()
+      m.lampAt = null
+      return evicted
+    }
+    return demoteToLod2(modelName)
   }
 
   function unload() {
@@ -667,6 +687,7 @@ export function createHuskStreet(
       return byName.get(name)?.loadError ?? null
     },
     demoteToLod2,
+    evictModel,
     get hasVisible() { return totalVisible > 0 },
     get hasGlass() { return hasGlassNow },
     ownsPiece(piece) { return hidden.has(piece) },

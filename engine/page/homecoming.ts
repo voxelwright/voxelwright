@@ -26,6 +26,40 @@ export const SCENIC: Cam & { name: string } = { cx: 52790, cz: 66980, yaw: 2.2, 
 /** Where someone with no place of their own lands: Columbus Ave in North Beach, facing the Transamerica Pyramid (entry.ts's default). */
 export const FIRST_PLACE = { x: 52125, z: 66340, yaw: 2.35, name: 'North Beach' } as const
 
+/**
+ * A start that is asked for by name (`?start=clay`, #2504): free roam from a place chosen for its street, with a car
+ * at the kerb and the weather it was chosen in. It wins over what is saved for that visit only: nothing of the save
+ * is read for it or written during it, so whoever tries one comes back to their own place and car. A first visit is
+ * not sent here on its own.
+ */
+export interface Start {
+  x: number
+  z: number
+  yaw: number
+  name: string
+  /** The car waiting there, and where (cells, facing 0 north). `y` is not read: the road's top is found there. */
+  car: NonNullable<Goal['car']>
+  /** The hour, rain, haze and clouds it opens in, by their names in the address, where any of them wins over it. */
+  sky: { hour: number; rain: number; haze: number; clouds: number }
+}
+/** By Powell on Clay St, looking down the hill past Stockton and Grant to the Pyramid. */
+export const STARTS: Readonly<Record<string, Start>> = {
+  clay: {
+    x: 51997.1, z: 66890.9, yaw: 1.36, name: 'Chinatown',
+    car: { kind: { from: 'summon', model: 'toro_furia_60', color: 'Red' }, left: { x: 520_024, y: 0, z: 668_919, yaw: 1.407 } },
+    sky: { hour: 18.4, rain: 0.7, haze: 0.12, clouds: 0.5 },
+  },
+}
+/** Ways in that say themselves where the visit begins: a start asked for beside one of them is not used. */
+const OWN_WAY = ['at', 'll', 'scenario'] as const
+/** The start the address asks for, or null: an unknown name, or another way in beside it, is none. */
+export function startAsked(query: URLSearchParams): Start | null {
+  const name = query.get('start')
+  if (!name || !Object.hasOwn(STARTS, name)) return null
+  if (OWN_WAY.some((k) => query.has(k)) || query.get('intro') === '1' || query.get('delivery') === '1' || query.get('arrival') === '0' || query.get('first') !== null) return null
+  return STARTS[name]
+}
+
 /** The last car is put back where it was left when that is this close to where the player lands (cells), else at a kerb beside them. */
 export const LEFT_NEAR = 250
 /** A car left further than this from the place (cells) is not the player's to find there: it is brought beside them all the same. */
@@ -41,7 +75,7 @@ export interface Goal {
   z: number
   yaw: number
   name: string
-  from: 'saved' | 'car' | 'first'
+  from: 'saved' | 'car' | 'first' | 'start'
   /** The last car, to be made again, and where it was left (cells), or null. */
   car: { kind: Exclude<CarKind, { from: 'other' }>; left: { x: number; y: number; z: number; yaw: number } } | null
 }
@@ -51,9 +85,11 @@ const finite = (...ns: number[]) => ns.every(Number.isFinite)
 /**
  * Where a player arrives. Their place on foot if it belongs to this realm (any release: a newer one is the same
  * city), else where they left their last car, else North Beach. The car comes along when it can be made again (the
- * garage's car or a street model, not a made thing) and was left in this realm.
+ * garage's car or a street model, not a made thing) and was left in this realm. A `start` asked for by name comes
+ * before them all, with its own car.
  */
-export function goal(place: PlaceRecord | null, car: CarRecord | null, realm: string | null, inside: (xCells: number, zCells: number) => boolean = () => true): Goal {
+export function goal(place: PlaceRecord | null, car: CarRecord | null, realm: string | null, inside: (xCells: number, zCells: number) => boolean = () => true, start: Start | null = null): Goal {
+  if (start && inside(start.x * M, start.z * M)) return { x: start.x, z: start.z, yaw: start.yaw, name: start.name, from: 'start', car: start.car }
   const ours = (r: { realm: string | null }) => r.realm === realm
   const p = place && ours(place) && finite(place.x, place.z, place.yaw) && inside(place.x, place.z) ? place : null
   const c = car && ours(car) && car.car.from !== 'other' && finite(car.pose.x, car.pose.y, car.pose.z, car.pose.yaw) && inside(car.pose.x, car.pose.z) ? car : null
@@ -139,6 +175,8 @@ export interface Needs {
   place: PlaceRecord | null
   car: CarRecord | null
   realm: string | null
+  /** The start the address asked for (`startAsked`), if any. */
+  start?: Start | null
   /** Whether the release lists the finest tile at a column (cells). */
   inside(x: number, z: number): boolean
   /** Where a body could stand at a column (cells; arrival.ts `footing`), or null. */
@@ -183,14 +221,17 @@ export interface Arrived {
 
 /** The arrival for main.ts to hand entry.ts (`arrive`), and what it found (`arrived`). */
 export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
-  const g = goal(n.place, n.car, n.realm, n.inside)
+  const g = goal(n.place, n.car, n.realm, n.inside, n.start)
   const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car && n.restore ? 'asked' : 'none', dropped: 0, landed: false, pointed: false }
+  /** A place of the game's choosing, not one of their own: said by its name. */
+  const named = g.from === 'first' || g.from === 'start'
   // Once they are down and the car is there, whichever comes last.
   let here = false
   const point = () => { if (!here || arrived.car !== 'parked' || arrived.pointed) return; arrived.pointed = true; n.pointOut?.() }
   const arrival: Arrival = {
-    // Standing (not seated), facing the way the map looks from the opening (downtown): the swing need not turn round to them.
-    goal: { x: g.x, z: g.z, yaw: SCENIC.yaw, name: g.name, sub: g.from === 'first' ? 'San Francisco' : undefined, pin: g.from === 'first' ? g.name : 'You', exact: g.from !== 'first' },
+    // Standing (not seated), facing the way the map looks from the opening (downtown): the swing need not turn round to
+    // them. A start is chosen for what it looks at, so it is faced its own way.
+    goal: { x: g.x, z: g.z, yaw: g.from === 'start' ? g.yaw : SCENIC.yaw, name: g.name, sub: named ? 'San Francisco' : undefined, pin: named ? g.name : 'You', exact: g.from !== 'first' },
     from: SCENIC,
     ready(stand) {
       arrived.stand = { at: [stand.at[0], stand.at[1], stand.at[2]], yaw: stand.yaw }
@@ -200,7 +241,8 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed'; point() }, () => { arrived.car = 'failed' })
     },
     spot(stand) {
-      const s = n.spots ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
+      // (At a start they stand where it was chosen, on their feet beside the car: no bench across the square.)
+      const s = n.spots && g.from !== 'start' ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
       arrived.spot = s
       if (!s) return null
       n.claim?.(s)

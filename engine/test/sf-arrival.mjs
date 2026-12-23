@@ -5,13 +5,15 @@
 //     reach of that place, sitting on one of the square's benches, the car made again and parked beside them; nothing
 //     is remembered while it plays; they stand up as they walk off; the map picker never opened.
 //   - A first visit (no save) lands at North Beach, with no car.
+//   - A start asked for by name (`?start=clay`, #2504): on foot exactly where it was chosen, facing its way, its car on
+//     its own spot within a few steps, F drives it, and a save already there is left as it was.
 //   - Reduced motion: fewer drops, still pictures.
 //   - A phone held upright lands the same way.
 //   - On a throttled phone with `boards.js` failing, `#loading` stays up until the 3D arrival map is drawn (never
 //     dismissing early onto the blue veil or Ina Coolbrith Park) and the arrival still completes.
 // Frames along the way are saved for looking at (`--shots`).
 //
-//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--code <engine folder>] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone,throttled] [--headed]
+//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--code <engine folder>] [--shots ~/.village/engine/sf/arrival] [--only desk,first,start,still,phone,throttled] [--headed]
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -19,7 +21,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
-import { SEAT_REACH, SWOOP_CLEAR } from '../page/homecoming.ts'
+import { SEAT_REACH, STARTS, SWOOP_CLEAR } from '../page/homecoming.ts'
 
 /**
  * Only the billboards module itself: `boards.js` (unbundled, `--code`) or its hashed chunk (`c-boards-<hash>.js`,
@@ -66,7 +68,7 @@ export async function closeSafely({ browser = null, contexts = [], cdpSessions =
 async function main() {
 const dist = arg('dist', join(here, 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'arrival'))
-/** Only these cases (`--only desk,phone`): desk, first, still, phone, throttled. */
+/** Only these cases (`--only desk,phone`): desk, first, start, still, phone, throttled. */
 const only = arg('only', null)?.split(',') ?? null
 const runs = (name) => !only || only.includes(name)
 /** Closes a scenario's context without waiting on a stalled one: what did not close stays listed for `cleanup`. */
@@ -106,7 +108,7 @@ const FIRST = { x: 521_250, z: 663_400 }
 const saved = (records) => JSON.stringify({ v: 1, records: Object.fromEntries(Object.entries(records).map(([k, value]) => [k, { at: Date.now() - 3_600_000, value }])) })
 
 /** Opens the page with a save, watches the arrival, and saves a frame every `every` ms while it plays. */
-async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false } = {}) {
+async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false, query = '' } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(reduced ? { reducedMotion: 'reduce' } : {}) })
   openContexts.add(ctx)
   // The eye's height on every frame while it comes down: it never goes back up (as it did when the body was set down, #711).
@@ -140,7 +142,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto(`${site.url}/sf/index.html`)
+  await page.goto(`${site.url}/sf/index.html${query}`)
   await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
   // The loader is held over the map until the game is playable (#1063): the arrival's own time starts when it goes.
   const asked = Date.now()
@@ -253,6 +255,33 @@ try {
     const d = got.feet ? Math.hypot(got.feet[0] - FIRST.x, got.feet[2] - FIRST.z) : Infinity
     check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
     check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
+    check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
+    await shut(r.ctx)
+  }
+
+  if (runs('start')) for (const [name, start] of Object.entries(STARTS)) {
+    console.log(`\na start asked for by name: ?start=${name}, with a save at Washington Square`)
+    const r = await arrive(`start-${name}`, { records: { place: PLACE, car: CAR }, query: `?start=${name}`, every: 600 })
+    const { got } = r, off = (a, x, z) => (a ? Math.hypot(a[0] - x, a[2] - z) / 10 : Infinity)
+    const left = start.car.left, stood = off(got.feet, start.x * 10, start.z * 10), parked = off(got.carAt, left.x, left.z)
+    check(got.landed && got.goal.from === 'start' && !got.spot && !got.sit, `lands on their feet (${got.goal.from}, ${got.sit ?? 'standing'})`)
+    check(stood < 0.5, `where it was chosen (${stood.toFixed(1)} m off)`)
+    check(got.car === 'parked' && parked < 1, `its car on its own spot (${got.car}, ${parked.toFixed(1)} m off)`)
+    const now = () => r.page.evaluate(() => { const e = globalThis.engine, w = e.carSummon.car && e.alive.where(e.carSummon.car); return { yaw: e.pose.yaw, front: w ? Math.atan2(w.front[0], -w.front[2]) : null, mine: !!w && e.alive.riding === e.carSummon.car, hour: e.hour, place: e.save.get('place'), car: e.save.get('car') } })
+    const turned = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+    const at = await now()
+    check(turned(at.yaw, start.yaw) < 0.1 && turned(at.front, left.yaw) < 0.1, `both face its way (they ${at.yaw.toFixed(2)}, the car ${at.front?.toFixed(2)})`)
+    check(Math.abs(at.hour - start.sky.hour) < 0.1, `in its hour (${at.hour})`)
+    // To the car as a player goes: turned to it, W, then F.
+    for (let i = 0; i < 24 && !(await now()).mine; i++) {
+      const far = await r.page.evaluate(() => { const e = globalThis.engine, f = e.me.feet.at, w = e.alive.where(e.carSummon.car).at; e.pose.yaw = Math.atan2(w[0] - f[0], f[2] - w[2]); return Math.hypot(w[0] - f[0], w[2] - f[2]) / 10 })
+      if (far < 3.2) { await r.page.keyboard.up('KeyW'); await r.page.keyboard.press('KeyF'); await r.page.waitForTimeout(1500) } else { await r.page.keyboard.down('KeyW'); await r.page.waitForTimeout(200) }
+    }
+    await r.page.keyboard.up('KeyW')
+    await r.page.waitForTimeout(4000)
+    const after = await now()
+    check(after.mine, 'a few steps and F, and they are at its wheel')
+    check(after.place?.x === PLACE.x && after.place?.z === PLACE.z && after.car?.pose?.x === CAR.pose.x, `the save is as it was (${JSON.stringify(after.place)})`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await shut(r.ctx)
   }
