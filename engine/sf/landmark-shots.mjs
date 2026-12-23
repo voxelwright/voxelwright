@@ -69,6 +69,7 @@ try {
     const { release, tilesFailed, farFailed, eye, forward, lens } = await page.evaluate(async () => {
       const e = globalThis.engine
       e.scale = 1
+      e.realmControls?.fold(true) // Settings rests open on a wide page and is drawn into the picture (#2440)
       const { eye, forward, tanHalf } = e.view()
       return { eye: [...eye], forward: [...forward], lens: 360 * Math.atan(tanHalf) / Math.PI,
         release: (await e.tiles.where()).release, tilesFailed: e.tiles.tally.failed, farFailed: e.far.stats.failed }
@@ -76,6 +77,7 @@ try {
     if (!Number.isFinite(lens) || Math.abs(lens - fov) > 1e-5) {
       throw Error(`${name}, ${view}: requested ${fov} degrees but the renderer drew ${lens}`)
     }
+    await page.waitForTimeout(500) // the panel's fold
     const wasm = await coreHash
     if (!release || !wasm || tilesFailed || farFailed || errors.length || (pin && pin !== release) || (runtime && runtime !== wasm)) {
       throw Error(`Incomplete capture at ${name}, ${view}: ${JSON.stringify({ release, wasm, tilesFailed, farFailed, errors })}`)
