@@ -17,9 +17,16 @@ const doubted = async (what) => {
   total += n[0] + n[1]
   t.check(n[0] + n[1] === 0, `${what}: ${n[0]} and ${n[1]} tellings refused`)
 }
+/** Whether `by` has `p` where they are, and how long that took: a page short of frames draws others late, but one whom the world holds elsewhere would stay there. */
 const agree = async (p, by) => {
-  const is = await p.feet(), seen = await by.eval((e, who) => e.folkHere().find((o) => o.name === who)?.at, p.name)
-  t.check(!!is && !!seen && flat(is.at, seen) < 10, `${by.name} has ${p.name} where they are (${is && seen ? (flat(is.at, seen) / 10).toFixed(1) : '?'} m off)`)
+  const from = Date.now(), offs = []
+  do {
+    const is = await p.feet(), seen = await by.eval((e, who) => e.folkHere().find((o) => o.name === who)?.at, p.name)
+    offs.push(is && seen ? flat(is.at, seen) / 10 : Infinity)
+    if (offs.at(-1) < 1) break
+    await t.wait(250)
+  } while (Date.now() - from < 6000)
+  t.check(offs.at(-1) < 1, `${by.name} has ${p.name} where they are (${offs.map((m) => m.toFixed(1)).join(', ')} m off, ${Date.now() - from} ms)`)
 }
 try {
   t.check(await until(ada, (e) => !!e.me.feet) && await until(bram, (e) => !!e.me.feet), 'both are on their feet')
