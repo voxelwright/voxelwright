@@ -770,13 +770,25 @@ check('a ceramic build: smoked HUD glass keeps light words, ceramic plates dark 
   const css = stripCssComments(read('page/play-hud/play-hud.css'))
   const rule = /html\[data-hud\]\[data-vx-finish="opal"\] :is\(([^{]+)\) \{([^}]*)\}/.exec(css)
   assert.ok(rule, 'no rule for the glass that stays smoked')
-  for (const sel of ['#minimap', '#hood-toast', '.police-hud', '#realm .cue', '#realm .act', '#realm .wheel', '#realm .held:not([data-vx-gpu])']) assert.ok(rule[1].includes(sel), `${sel} is smoked on ceramic`)
+  for (const sel of ['#minimap', '#hood-toast', '.police-hud', '#realm .cue', '#realm .act', '#realm .wheel', '#realm .held']) assert.ok(rule[1].includes(sel), `${sel} is smoked on ceramic`)
+  assert.doesNotMatch(rule[1], /data-vx-gpu/, 'the weapon strip is glass whoever draws it (#2437)')
   const glass = /data-vx-enclosure="glazed-ceramic"\] \{ --dh-enc-glass:[^}]*--dh-enc-solid: rgb\((\d+) (\d+) (\d+)\)/.exec(css).slice(1).map(Number)
   const dark = `#${glass.map((v) => v.toString(16).padStart(2, '0')).join('')}`
   for (const ink of ['--vx-hw-ink', '--vx-hw-cap-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink']) {
     const c = new RegExp(`${ink}:\\s*(#[0-9a-f]{6})`).exec(rule[2])?.[1]
     assert.ok(c && contrast(c, dark) >= 4.5, `${ink} ${c} on ${dark}`)
   }
+  // Every piece that wears the enclosure's glass has light words on ceramic (#2437): the mission and stunt strips were left
+  // with Opal's dark ones. Their keys keep the finish's caps, so the ink of a cap is not theirs to change.
+  const strips = /html\[data-hud\]\[data-vx-finish="opal"\] :is\((\[data-panel="stunts"\][^{]+)\) \{([^}]*)\}/.exec(css)
+  const worn = /html\[data-hud\]\[data-vx-enclosure\] :is\(([^{]+)\) \{ --vx-hw-glass: var\(--dh-enc-glass\)/.exec(css)
+  assert.ok(strips && worn, 'no rule for the strips, or for the pieces that wear the enclosure')
+  for (const sel of worn[1].split(', ')) assert.ok(rule[1].includes(sel) || strips[1].includes(sel), `${sel} wears smoked glass with dark words on ceramic`)
+  for (const ink of ['--vx-hw-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink']) {
+    const c = new RegExp(`${ink}:\\s*(#[0-9a-f]{6})`).exec(strips[2])?.[1]
+    assert.ok(c && contrast(c, dark) >= 4.5, `strips: ${ink} ${c} on ${dark}`)
+  }
+  assert.doesNotMatch(strips[2], /--vx-hw-cap-ink/)
   assert.match(rule[2], /--lit-legend:\s*var\(--vx-hw-cap-ink\)/, 'the thumb keys read their words through --lit-legend')
   for (const sel of ['#realm .held .wp-mag', '#realm .held .ic .tool-ic']) assert.match(ruleBody(css, sel), /(color|fill):\s*var\(--vx-hw-ink/, `${sel} follows its plate`)
   // Each strip has bolts of its own; a glass build cast two more standoffs a side into it, one through the count.

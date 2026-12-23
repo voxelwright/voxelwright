@@ -357,7 +357,7 @@ const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
   'data-on', 'data-lit', 'disabled', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
-  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-mounted', 'data-vx-rails',
+  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-mounted', 'data-vx-rails', 'data-vx-glass',
 ])
 
 export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrument }: HwAdapterOptions): HwAdapter {
@@ -673,6 +673,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     if (part.input?.disabled || (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true')) p.flags |= HW_FLAG.disabled
     p.flags |= part.rack
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+    if (part.el.hasAttribute('data-vx-glass')) p.flags |= HW_FLAG.glass
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
     if (part.kind === 'keycap') {
       if (part.slot) p.flags |= HW_FLAG.slot

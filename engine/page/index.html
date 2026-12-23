@@ -263,7 +263,7 @@
   [data-panel="drive-hud"] .dh-spd { font: 700 26px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: -0.02em; min-width: 44px; text-align: right; color: var(--vx-hw-amber, #ffbe66); text-shadow: 0 0 8px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.45)); }
   [data-panel="drive-hud"] .dh-unit { font: 600 9px/1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255, 190, 102, 0.68); margin-right: auto; }
   [data-panel="drive-hud"] .dh-gear { display: inline-flex; align-items: center; justify-content: center; min-width: 21px; height: 21px; padding: 0 5px; border-radius: 3px; background: rgba(110, 247, 230, 0.12); border: 1px solid rgba(110, 247, 230, 0.42); font: 700 11.5px/1 var(--vx-mono, ui-monospace, monospace); color: var(--vx-hw-cyan, #6ef7e6); text-shadow: 0 0 5px var(--vx-hw-cyan-glow, rgb(92 242 224 / 0.45)); }
-  [data-panel="drive-hud"] .dh-drift { padding: 2px 5px; border-radius: 2px; background: var(--vx-hw-terra-hi, #d47245); color: #fff6f0; font: 800 9px/1.15 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; }
+  [data-panel="drive-hud"] .dh-drift { padding: 4px 7px; color: #ff6a2e; font: 800 9px/1.15 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; }
   [data-panel="drive-hud"] .dh-rpm { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; height: 9px; padding: 2px; border-radius: 3px; background: #0a0d11; box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset; }
   [data-panel="drive-hud"] .dh-rpm i { display: block; width: auto; height: 100%; border-radius: 1px; background: rgba(255, 255, 255, 0.08); }
   [data-panel="drive-hud"] .dh-rpm i.on { background: var(--vx-hw-go, #36d977); box-shadow: 0 0 4px rgb(54 217 119 / 0.45); }
@@ -319,6 +319,10 @@
     [data-panel="drive-hud"].speedo-off .dh-dial { display: none; }
     /* Smoked polycarbonate behind everything, round to the bezel's edge (88 of 100), and the instrument's shadow. */
     [data-panel="drive-hud"] .dh-glass { display: block; position: absolute; inset: 6%; border-radius: 50%; background: var(--dh-glass-bg); backdrop-filter: blur(6px) saturate(1.1); -webkit-backdrop-filter: blur(6px) saturate(1.1); box-shadow: 0 6px 18px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.45); }
+    /* Drawn by the hardware pass, the bezel is glazed: its face is the pass's smoked glass, so the page's own glass and
+       plate step aside (#2437). */
+    [data-panel="drive-hud"] .dh-dial:has(> .dh-bezel[data-vx-gpu]) .dh-glass { display: none; }
+    [data-panel="drive-hud"] .dh-bezel[data-vx-gpu] ~ .dh-face .tc-plate { fill: none; }
     /* The bezel: a ring from the face (81) to the edge (88), cut from the finish's material. */
     [data-panel="drive-hud"] .dh-bezel { display: block; position: absolute; inset: 6%; border-radius: 50%; background: var(--dh-case); -webkit-mask: radial-gradient(closest-side, transparent 91.6%, #000 92.4%); mask: radial-gradient(closest-side, transparent 91.6%, #000 92.4%); }
     [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc, .dh-needle) { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; font-family: var(--vx-font, system-ui, sans-serif); }
@@ -337,7 +341,7 @@
     [data-panel="drive-hud"] .tc-num { fill: var(--dh-bone); font-size: 17px; font-weight: 700; font-style: italic; text-anchor: middle; dominant-baseline: central; }
     [data-panel="drive-hud"] .tc-num.red { fill: #ff8466; }
     [data-panel="drive-hud"] .tc-scale { fill: rgb(244 241 234 / 0.78); font-size: 11px; font-weight: 600; text-anchor: middle; }
-    [data-panel="drive-hud"] .tc-bay { fill: #050506; stroke: rgb(255 255 255 / 0.1); stroke-width: 0.9; }
+    [data-panel="drive-hud"] .tc-bay { fill: rgb(3 4 6 / 0.62); stroke: rgb(214 226 236 / 0.16); stroke-width: 0.9; }
     /* The crown's LEDs: a dark lens in every milled groove, Ice Cyan where charge is left, dark dividers between. */
     [data-panel="drive-hud"] :is(.tc-n2o-track, .dh-n2o, .tc-n2o-gaps) { fill: none; stroke-width: 6; }
     [data-panel="drive-hud"] .tc-n2o-track { stroke: var(--dh-groove); stroke-width: 7; }
@@ -369,7 +373,9 @@
     /* DRIFT stands just off the dial's left rim, clear of the figures (it is placed from the speed's recess, 74 px in). */
     [data-panel="drive-hud"] .dh-drift { position: absolute; right: calc(100% + 78px); top: -8px; white-space: nowrap; }
     /* The camera's name and what to do to start stand beside the dial, only while they have something to say. */
-    [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { position: absolute; right: calc(100% + 6px); bottom: 8px; padding: 5px 9px; border: 0; border-radius: 3px; background: rgb(15 18 22 / 0.86); white-space: nowrap; }
+    /* The dial's tags are the HUD's glass and chamfer too, dark enough on their own for ten-pixel words (#2437). */
+    [data-panel="drive-hud"] :is(.dh-cam, .dh-note, .dh-drift) { --_c: 3px; background: rgb(12 14 17 / 0.84); clip-path: polygon(var(--_c) 0, calc(100% - var(--_c)) 0, 100% var(--_c), 100% calc(100% - var(--_c)), calc(100% - var(--_c)) 100%, var(--_c) 100%, 0 calc(100% - var(--_c)), 0 var(--_c)); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.3)) inset; }
+    [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { position: absolute; right: calc(100% + 6px); bottom: 8px; padding: 5px 9px; border: 0; white-space: nowrap; }
     [data-panel="drive-hud"] .dh-cam { color: rgb(226 235 240 / 0.86); }
     [data-panel="drive-hud"] .dh-note { bottom: 34px; }
     /* Finish & Fittings. The Settings console's four finishes, then the seven enclosures (#1351, hud-shell.ts
@@ -404,37 +410,33 @@
   @keyframes dh-n2o-pulse { from { opacity: 0.8; } to { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { [data-panel="drive-hud"].boost .dh-n2o { animation: none; } }
   html[data-vx-motion="reduce"] [data-panel="drive-hud"].boost .dh-n2o { animation: none; }
-  /* Act 0 shares the mission strip with the free-roam stunt readout. */
-  [data-panel="bay-run"] { position: absolute; inset-block-start: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(480px, calc(100% - 112px)); text-align: center; font-family: var(--vx-font, system-ui); }
-  [data-panel="bay-run"] .vx-event-banner, [data-panel="bay-run"] button, [data-panel="bay-run"] .scanner { background: rgba(18,20,25,.9); color: #fff; border: 1px solid #ffffff29; border-radius: 8px; box-shadow: inset 0 1px #ffffff12, 0 2px 8px #0003; }
-  [data-panel="bay-run"] .vx-event-banner { margin: 0 auto; padding: 7px 14px; width: fit-content; }
-  [data-panel="bay-run"] .vx-event-banner-title { color: #ffb46b; }
-  [data-panel="bay-run"] .vx-event-banner-detail { color: #f4f1ea; }
-  [data-panel="bay-run"] button { pointer-events: auto; cursor: pointer; position: absolute; left: calc(100% + 4px); top: 0; font: 600 12px/1 var(--vx-font,system-ui); min-height: 38px; min-width: 45px; }
+  /* The mission strips: act 0, a street offer and a dare. The kit's .vx-event-banner in the HUD's one housing, with the
+     kit's keys at its height, on the edge line the corner pieces stand on (#2437). They wear the chosen finish: no
+     colours of their own. */
+  [data-panel="bay-run"] { position: absolute; inset-block-start: var(--vx-hud-edge-top, 9px); left: 50%; transform: translateX(-50%); width: min(480px, calc(100% - 112px)); text-align: center; font-family: var(--vx-font, system-ui); }
+  [data-panel="bay-run"] .vx-event-banner { margin: 0 auto; width: fit-content; }
+  :is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner { min-height: var(--vx-banner-h, 30px); padding: 4px 14px 5px; font-variant-numeric: tabular-nums; }
+  :is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"])[data-panel] .vx-event-banner-detail { color: var(--vx-hw-ink, #e2ebf0); }
+  :is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]) .vx-hw-key { pointer-events: auto; touch-action: manipulation; box-sizing: border-box; min-height: var(--strip-key-h, var(--vx-banner-h, 30px)); padding: 0 12px; font-size: 11px; }
+  @media (pointer: coarse) { :is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]) { --strip-key-h: 44px; } }
+  [data-panel="bay-run"] button { position: absolute; left: calc(100% + 6px); top: 0; min-width: 45px; }
   [data-panel="bay-run"] .scanner { margin: 6px auto 0; padding: 7px 13px; width: fit-content; font-size: 14px; line-height: 1.35; text-wrap: pretty; }
-  [data-panel="bay-run"] .scanner b { color: #9bdcff; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
+  [data-panel="bay-run"] .scanner b { color: var(--vx-hw-accent-ink, #ff6a2e); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
   [data-panel="bay-run"] [hidden], html:is(.drawer,.choosing,.map-open,.phone-open) [data-panel="bay-run"] { display: none; }
   @media (max-width: 700px), (max-height: 500px) {
     [data-panel="bay-run"] { inset-block-start: max(5px, env(safe-area-inset-top)); width: min(370px, calc(100% - 132px)); }
-    [data-panel="bay-run"] .vx-event-banner { font-size: 10px; padding: 4px 7px; gap: 6px; }
+    [data-panel="bay-run"] .vx-event-banner { font-size: 10px; padding-inline: 9px; gap: 6px; }
     [data-panel="bay-run"] .scanner { font-size: 12px; margin-top: 4px; padding: 4px 7px; line-height: 1.24; }
   }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) { position:absolute; inset-block-start:max(12px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); display:grid; grid-template-columns:auto auto; justify-content:center; align-items:center; gap:5px; width:min(500px,calc(100% - 60px)); font:600 13px/1.3 var(--vx-font,system-ui); text-align:center; font-variant-numeric:tabular-nums; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) :is(.vx-event-banner,button,.nb-line) { padding:7px 11px; border:1px solid #ffffff26; border-radius:6px; background:var(--vx-hw-face,#172027); color:#f8f6ef; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner-title { color:#ffbb70; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner-detail { color:#f8f6ef; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-line { grid-column:1/-1; grid-row:2; justify-self:center; padding-block:5px; text-wrap:pretty; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) button { pointer-events:auto; cursor:pointer; font:inherit; min-height:38px; touch-action:manipulation; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) button:first-child { background:#ffb266; color:#171e24; }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) button:first-child[data-damage] { background:#ff825c; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) { position:absolute; inset-block-start:var(--vx-hud-edge-top,9px); left:50%; transform:translateX(-50%); display:grid; grid-template-columns:auto auto; justify-content:center; align-items:center; gap:6px; width:min(500px,calc(100% - 60px)); font:600 13px/1.3 var(--vx-font,system-ui); text-align:center; font-variant-numeric:tabular-nums; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-line { grid-column:1/-1; grid-row:2; justify-self:center; padding:5px 11px; text-wrap:pretty; }
   html:has([data-panel="stunts"][data-state="active"]) :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-line { visibility:hidden; }
-  @media (hover: hover) and (pointer: fine) { :is([data-panel="north-beach"],[data-panel="free-roam"]) button:hover { filter: brightness(1.1); } }
-  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-actions { display:flex; gap:4px; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-actions { display:flex; gap:6px; }
   :is([data-panel="north-beach"],[data-panel="free-roam"])[hidden], :is([data-panel="north-beach"],[data-panel="free-roam"]) [hidden], html:is(.drawer,.choosing,.map-open,.phone-open,.garage-work) :is([data-panel="north-beach"],[data-panel="free-roam"]) { display:none; }
   html:has(:is([data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 104px); }
   @media (max-width:700px), (max-height:500px) {
     :is([data-panel="north-beach"],[data-panel="free-roam"]) { inset-block-start:max(5px,env(safe-area-inset-top)); width:min(390px,calc(100% - 90px)); font-size:11px; gap:3px; }
-    :is([data-panel="north-beach"],[data-panel="free-roam"]) :is(.vx-event-banner,.nb-line,button) { padding:4px 6px; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) :is(.vx-event-banner,.vx-hw-key) { padding-inline:9px; }
     :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner { font-size:10px; gap:6px; }
     [data-panel="north-beach"]:has(button + button:not([hidden])) { grid-template-columns:auto; }
     :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-actions { justify-content:center; }
@@ -446,10 +448,11 @@
     [data-panel="bay-run"], :is([data-panel="north-beach"],[data-panel="free-roam"]) { inset-block-start:calc(env(safe-area-inset-top,0px) + 118px); }
     [data-panel="bay-run"] { width:calc(100% - 28px); }
     [data-panel="bay-run"] .vx-event-banner { margin:0 auto 0 0; max-width:calc(100% - 68px); min-height:44px; justify-content:center; }
-    [data-panel="bay-run"] button { left:auto; right:0; min-height:44px; }
+    [data-panel="bay-run"] button { left:auto; right:0; }
     [data-panel="bay-run"] .scanner { margin-top:8px; font-size:13px; padding:6px 10px; }
     :is([data-panel="north-beach"],[data-panel="free-roam"]) { width:calc(100% - 24px); }
-    :is([data-panel="north-beach"],[data-panel="free-roam"]) button { min-height:44px; }
+    /* (The dial's tags hang where the strip stands: they wait, #2437.) */
+    html:has(:is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { visibility:hidden; }
     html:has([data-panel="north-beach"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 225px); }
     html:has([data-panel="free-roam"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 178px); }
   }
@@ -459,42 +462,37 @@
     html[data-hud].driving:has(:is([data-panel="bay-run"],:is([data-panel="north-beach"],[data-panel="free-roam"])):not([hidden])) [data-panel="living"] .drive-util { top:calc(var(--m-top) + 52px); right:var(--m-right); }
     html[data-hud].driving:has(:is([data-panel="bay-run"],:is([data-panel="north-beach"],[data-panel="free-roam"])):not([hidden])) [data-panel="living"] .drive-util [data-act="repair"] { top:calc(var(--m-top) + 104px); }
     [data-panel="bay-run"], :is([data-panel="north-beach"],[data-panel="free-roam"]) { width:min(380px,calc(100% - 472px - env(safe-area-inset-left) - env(safe-area-inset-right))); left:calc(50% + 18px); inset-block-start:max(8px,env(safe-area-inset-top)); }
-    [data-panel="bay-run"] button { min-height:44px; }
   }
   [data-panel="free-roam"] .vx-event-banner { display:grid; gap:2px; line-height:1.25; }
-  [data-panel="free-roam"] .vx-event-banner-title { color:#7deed1; }
-  [data-panel="free-roam"] button { min-width:52px; min-height:44px; }
+  @media (pointer:coarse) { [data-panel="free-roam"] button { min-width:52px; } }
   /* Driving stunt & combo HUD (stunts.ts): slim bolted hardware readout, hidden until scoring, banking, or busting. */
-  [data-panel="stunts"] { position: absolute; left: 50%; top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px)); transform: translateX(-50%) scale(1); display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 180px; max-width: min(340px, calc(100vw - 28px)); padding: 6px 13px 8px; border-radius: 6px; border: 1.5px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%)); color: var(--vx-hw-ink, #f2ede4); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 24px rgba(0, 0, 0, 0.48); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+  [data-panel="stunts"] { position: absolute; left: 50%; top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px)); transform: translateX(-50%) scale(1); display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 180px; max-width: min(340px, calc(100vw - 28px)); padding: 6px 13px 8px; border: 0; --_c: 4px; clip-path: polygon(var(--_c) 0, calc(100% - var(--_c)) 0, 100% var(--_c), 100% calc(100% - var(--_c)), calc(100% - var(--_c)) 100%, var(--_c) 100%, 0 calc(100% - var(--_c)), 0 var(--_c)); background: var(--vx-hw-glass, rgb(26 31 38 / 0.72)); backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); color: var(--vx-hw-ink, #f2ede4); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.3)) inset; overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
   /* On non-plain workshop pages where #hud status line is shown top-left, sit cleanly below it. */
   @media (pointer: fine) { html:not(.plain) [data-panel="stunts"] { top: 48px; } }
   html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"]) { display: flex; }
   html:has(#ask.open) [data-panel="stunts"] { display: none; }
   [data-panel="stunts"].fading { opacity: 0; }
-  [data-panel="stunts"][data-state="active"] { border-color: rgba(255, 174, 52, 0.32); }
-  [data-panel="stunts"][data-state="banked"] { border-color: rgba(98, 235, 159, 0.48); }
-  [data-panel="stunts"][data-state="busted"] { border-color: rgba(255, 69, 58, 0.48); }
   [data-panel="stunts"] .st-row { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; }
-  [data-panel="stunts"] .st-label { font: 800 12px/1.1 -apple-system, system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(244, 247, 251, 0.86); white-space: nowrap; }
+  [data-panel="stunts"] .st-label { font: 800 12px/1.1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; text-transform: uppercase; color: rgba(244, 247, 251, 0.86); white-space: nowrap; }
   [data-panel="stunts"][data-state="banked"] .st-label { color: #62eb9f; }
   [data-panel="stunts"][data-state="busted"] .st-label { color: #ff6961; }
-  [data-panel="stunts"] .st-score { font: 800 24px/1 -apple-system, system-ui, sans-serif; letter-spacing: -0.02em; color: #fff; white-space: nowrap; }
+  [data-panel="stunts"] .st-score { font: 800 24px/1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: -0.02em; color: #fff; white-space: nowrap; }
   [data-panel="stunts"][data-state="banked"] .st-score { color: #62eb9f; }
   [data-panel="stunts"][data-state="busted"] .st-score { color: rgba(244, 247, 251, 0.42); text-decoration: line-through; }
-  [data-panel="stunts"] .st-mult { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(232, 236, 241, 0.16); color: #f4f7fb; font: 800 12px/1 -apple-system, system-ui, sans-serif; letter-spacing: 0.02em; }
+  [data-panel="stunts"] .st-mult { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(232, 236, 241, 0.16); color: #f4f7fb; font: 800 12px/1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.02em; }
   [data-panel="stunts"] .st-mult[data-tier="2"] { background: #ffc845; color: #10141a; }
   [data-panel="stunts"] .st-mult[data-tier="3"] { background: #ff9f2e; color: #10141a; }
   [data-panel="stunts"] .st-mult[data-tier="4"] { background: #ff6b2b; color: #10141a; }
   [data-panel="stunts"] .st-mult[data-tier="5"] { background: #ff453a; color: #fff; }
   [data-panel="stunts"] .st-mult[hidden] { display: none; }
-  [data-panel="stunts"] .st-chain { font: 600 11px/1.2 -apple-system, system-ui, sans-serif; color: rgba(232, 236, 241, 0.68); letter-spacing: 0.02em; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  [data-panel="stunts"] .st-chain { font: 600 11px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif); color: rgba(232, 236, 241, 0.68); letter-spacing: 0.02em; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   [data-panel="stunts"] .st-chain[hidden] { display: none; }
   [data-panel="stunts"] .st-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 255, 255, 0.1); }
   [data-panel="stunts"] .st-bar > i { display: block; width: 100%; height: 100%; transform-origin: left center; background: linear-gradient(90deg, #ffae34, #ff7a1a); will-change: transform; }
   [data-panel="stunts"]:not([data-state="active"]) .st-bar { display: none; }
   [data-panel="stunts"].pop { transform: translateX(-50%) scale(1.06); transition-duration: 0.06s; }
   @media (pointer: coarse) {
-    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 74px); min-width: 164px; padding: 6px 12px 8px; border-radius: 11px; gap: 3px; }
+    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 74px); min-width: 164px; padding: 6px 12px 8px; gap: 3px; }
     [data-panel="stunts"] .st-label { font-size: 11px; }
     [data-panel="stunts"] .st-score { font-size: 19px; }
     [data-panel="stunts"] .st-mult { min-width: 24px; height: 19px; font-size: 11px; }
@@ -503,7 +501,7 @@
     [data-panel="stunts"] .st-row { flex-wrap: wrap; row-gap: 3px; }
   }
   @media (pointer: coarse) and (orientation: portrait) {
-    [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; border-radius: 8px; }
+    [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; }
     [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
     /* Upright the figures never wrap: Apple's wider fonts put the multiplier on a second line, which pushed the notice
        under the panel into the middle of the screen. Smaller type leaves them room on the one line. */
@@ -515,7 +513,9 @@
     html.driving:has([data-panel="phone-toast"].show) #where,
     html.driving:has([data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #where { visibility: hidden; }
     [data-panel="stunts"] .st-chain { display: none; }
-    html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 154px); }
+    /* (Not under a mission strip: that has its own place for the score. Wanted, this rule won and laid the score over the
+       offer's key: test/mobile-hud-craft.mjs, #2437.) */
+    html:not(:has(:is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]):not([hidden]))):has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 154px); }
     /* (A message from the phone has the column's top while it is up.) */
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }
@@ -525,7 +525,7 @@
      When the car is damaged Repair sits at that right-edge slot (44 px + 8 px gap), so the score shifts 52 px left
      beside Repair (#1658 / #1924). */
   @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { box-sizing: border-box; top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; min-width: 0; max-width: min(252px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px)); padding: 4px 10px 6px; border-radius: 8px; }
+    [data-panel="stunts"] { box-sizing: border-box; top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; min-width: 0; max-width: min(252px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px)); padding: 4px 10px 6px; }
     [data-panel="stunts"].pop { transform: scale(1.06); transform-origin: right center; }
     [data-panel="stunts"] .st-row { column-gap: 6px; }
     [data-panel="stunts"] .st-label { font-size: 10.5px; letter-spacing: 0.04em; }
@@ -555,11 +555,10 @@
     html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score) { color: var(--vx-hw-accent-ink, #ff6a2e); }
     html [data-panel="stunts"] .st-chain { display: none; }
     html [data-panel="stunts"] .st-bar { left: 12px; right: 12px; bottom: 3px; height: 2px; }
-    /* Opal's inks are dark: with Reduced Transparency on, its strips go solid light, not the shared solid dark. */
-    html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"]) { background: #e1eaf0; }
+    /* Opal's inks are dark: with Reduced Transparency on, its notices go solid light, not the shared solid dark. (The combo
+       is smoked glass with light words in every finish, #2437.) */
+    html[data-vx-solid="1"][data-vx-finish="opal"] #notices p { background: #e1eaf0; }
     html [data-panel="stunts"] .st-bar > i { background: linear-gradient(90deg, var(--vx-stunt-green, #3ee8a0), var(--vx-nav-teal, #5eead4)); box-shadow: 0 0 6px var(--vx-stunt-green, #3ee8a0); }
-    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar { background: rgb(23 35 45 / 0.14); }
-    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i { background: #086b4a; box-shadow: none; }
   }
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
   [data-panel="radio-trigger"] { position: fixed; top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 46px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }

@@ -130,11 +130,14 @@ const words = (cls: string, [x, y]: [number, number], say: string, extra = '') =
  * wider speed slot stepped out to the left below it, its outer side on the face's curve. In dial units.
  */
 export const BAY = { gearTop: 104, step: 131, left: 111, gearLeft: 131, r: 77, footDeg: 172 } as const
+/** Its corners are turned at one radius, inside ones too: a milled pocket in the glass, not a black step (#2437). */
+const BAY_CORNER = 7
 export function bayPath(): string {
-  const { gearTop, step, left, gearLeft, r, footDeg } = BAY
+  const { gearTop, step, left, gearLeft, r, footDeg } = BAY, c = BAY_CORNER
   const right = r1(CENTRE + Math.sqrt(r * r - (gearTop - CENTRE) ** 2))
-  const [fx, fy] = at(footDeg, r)
-  return `M${gearLeft + 3} ${gearTop}H${right}A${r} ${r} 0 0 1 ${fx} ${fy}H${left + 3}Q${left} ${fy} ${left} ${r1(fy - 3)}V${step + 3}Q${left} ${step} ${left + 3} ${step}H${gearLeft - 3}Q${gearLeft} ${step} ${gearLeft} ${step - 3}V${gearTop + 3}Q${gearLeft} ${gearTop} ${gearLeft + 3} ${gearTop}Z`
+  const topDeg = 90 + (Math.asin((gearTop - CENTRE) / r) * 180) / Math.PI, turn = (c / r) * (180 / Math.PI)
+  const [ax, ay] = at(topDeg + turn, r), [bx, by] = at(footDeg - 1.6 * turn, r), [, fy] = at(footDeg, r)
+  return `M${gearLeft + c} ${gearTop}H${r1(right - c)}Q${right} ${gearTop} ${ax} ${ay}A${r} ${r} 0 0 1 ${bx} ${by}Q${left + 1} ${fy} ${left} ${r1(fy - 1.6 * c)}V${step + c}Q${left} ${step} ${left + c} ${step}H${gearLeft - c}Q${gearLeft} ${step} ${gearLeft} ${step - c}V${gearTop + c}Q${gearLeft} ${gearTop} ${gearLeft + c} ${gearTop}Z`
 }
 
 /** The fixed face: crown housing and its groove, plate and glass, scale, caution hatch, redline, figures, bay. */

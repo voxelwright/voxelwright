@@ -38,8 +38,8 @@ html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
 
 /* The light finish (Opal, on a ceramic build) carries dark words for its light plates. What stays smoked glass there keeps
    light ones (#2436): the key prompts, the thumb's keys, the wheel's panes, and the corner strips, which wear the
-   enclosure's smoked glass. The weapon strip is ceramic where the hardware pass draws it, and smoked where CSS does. */
-html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #realm .cue, #realm .act, #realm .wheel, #realm .held:not([data-vx-gpu])) {
+   enclosure's smoked glass, the weapon strip too (#2437). */
+html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #realm .cue, #realm .act, #realm .wheel, #realm .held) {
   --vx-hw-ink: #f4f1ea;
   --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
   --vx-hw-cap-ink: #f4f1ea;
@@ -48,6 +48,14 @@ html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #r
   --vx-ink: var(--vx-hw-ink);
   --vx-ink-quiet: var(--vx-hw-ink-dim);
   --lit-legend: var(--vx-hw-cap-ink);
+}
+
+/* The mission and stunt strips are the same smoked glass, but their keys keep the finish's own caps, and the words cut in them. */
+html[data-hud][data-vx-finish="opal"] :is([data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) {
+  --vx-hw-ink: #f4f1ea;
+  --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
+  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-stunt-ink: #3ee8a0;
 }
 
 /* The Make composer is a display: its words are light in every finish, so its well stays dark. */
@@ -98,12 +106,12 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
   html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
   /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
      it) stands up by the strip's height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
-  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: var(--mm-w); height: 12px; gap: 4px; padding: 2px 3px 2px 4px; }
-  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; padding: 1.5px; }
+  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: var(--vx-hud-edge-left, 9px); bottom: var(--vx-hud-edge-bottom, 9px); width: var(--mm-w); height: 14px; gap: 5px; padding: 4px 5px; }
+  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; }
   html[data-hud].driving .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 8px; height: 8px; }
   /* (The street's name stands above the minimap and goes up with it. The lift is instant: sliding, the minimap would
      pass over the strip that has just appeared, test/police-hud.mjs.) */
-  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -16px; }
+  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -18px; }
   /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
      Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
   html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }
@@ -127,14 +135,14 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
    district toast, minimap.ts) wears the chosen Finish & Fittings enclosure on foot as it does driving, its standoffs
    and screws the enclosure's metal (brass on Atomic Jade and Purple); their readouts keep their inks. */
 @media (pointer: fine) {
-  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 6px 8px 6px 9px; }
-  html[data-hud]:not(.driving) .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
-  html[data-hud]:not(.driving) .police-hud .ph-stars { padding: 2px 6px; }
-  html[data-hud]:not(.driving) .police-hud .ph-star { width: 16px; height: 16px; }
+  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 7px 9px; }
+  html[data-hud] .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
+  html[data-hud] .police-hud .ph-stars { padding: 2px 6px; }
+  html[data-hud] .police-hud .ph-star { width: 16px; height: 16px; }
   html[data-hud="wheel"]:not(.driving):not(.holstered):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
-  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
-  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
-  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
+  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
 }
 /* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye.
    (Dimmed by filter, never by opacity: a filter's opacity multiplies the piece's own, so whatever is hidden, as the
@@ -346,10 +354,6 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 #realm .held .ic { display: grid; place-items: center; }
 #realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: var(--vx-hw-ink, #eef2f5); opacity: 0.92; }
 #realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
-#realm .held .vx-bolt.tl { top: 3px; left: 3px; }
-#realm .held .vx-bolt.tr { top: 3px; right: 3px; }
-#realm .held .vx-bolt.bl { bottom: 3px; left: 3px; }
-#realm .held .vx-bolt.br { bottom: 3px; right: 3px; }
 #realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 /* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
 @media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
@@ -569,8 +573,8 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(14px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 17px + var(--mm-h, 108px)) !important; left: max(9px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 43px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(9px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -1037,7 +1041,7 @@ html .hud-lens { display: none; }
      driving the stars under that ── */
   html[data-hud]:not(.first):not(.map-open) #minimap { top: var(--m-top); left: var(--m-left); width: var(--m-map-w); height: var(--m-map-h); }
   html[data-hud] .police-hud .ph-health { top: calc(var(--m-top) + var(--m-map-h) + 6px); left: var(--m-left); width: var(--m-map-w); box-sizing: border-box; }
-  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; }
+  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; width: var(--m-map-w); box-sizing: border-box; }
   /* Driving, the street's name is a pod in the minimap's column under the stars (ref 54), cut with an ellipsis: wider,
      it met the camera's name and the hint under the tachometer. */
   html:not(.first)[data-hud].driving #where { max-inline-size: var(--m-map-w) !important; overflow: hidden; }

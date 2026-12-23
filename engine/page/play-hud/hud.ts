@@ -41,17 +41,15 @@ export function playHud(o: HudOptions): PlayHud {
   const held = Object.assign(document.createElement('button'), {
     className: 'vx-machined sm held',
     type: 'button',
-    innerHTML: '<span class="wp-read"><span class="wp-ammo"><b class="wp-mag"></b><span class="wp-res"></span></span><span class="name"></span></span><span class="ic"></span><i class="vx-bolt tl"></i><i class="vx-bolt tr"></i><i class="vx-bolt bl"></i><i class="vx-bolt br"></i>',
+    innerHTML: '<span class="wp-read"><span class="wp-ammo"><b class="wp-mag"></b><span class="wp-res"></span></span><span class="name"></span></span><span class="ic"></span>',
   })
   held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
   held.setAttribute('data-vx-surface', 'hardware')
   held.setAttribute('data-vx-gpu-ready', '')
-  held.setAttribute('data-vx-depth', '1')
-  // Its own four bolts hold it: a glass build's cast-in standoffs have no room in a strip this low and stood in the count.
-  held.setAttribute('data-vx-flush', '')
-  for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
+  held.setAttribute('data-vx-depth', '3')
+  held.setAttribute('data-vx-glass', '')
   const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
   // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)
   const wpMagText = wpMag.appendChild(document.createTextNode('')), wpResText = wpRes.appendChild(document.createTextNode(''))

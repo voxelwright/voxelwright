@@ -3355,7 +3355,8 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
    the GPU's cavities, keycaps, LEDs and glass. Only fills, borders, shadows and backdrop blur go: legends, inputs,
    focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
    prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
-   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
+   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope.
+   (An event banner's ::after is its progress bar, a reading, not chrome: it stays.) */
 @scope ([data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
   :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
   :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-hw-key > .led, .paint-key, .vx-key-socket, .vx-key-bank:not([data-vx-hw="none"]),
@@ -3366,7 +3367,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
       .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), .vx-craft-well:not(dialog .vx-craft-well, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, .vx-craft-octagon, .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]))::before,
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined:not(.vx-event-banner), .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
     border-color: transparent !important;
@@ -4983,6 +4984,17 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   -webkit-backdrop-filter: none;
 }
 
+/* A pod of the HUD in play (data-vx-glass): the hardware pass draws it as smoked glass, dark over any street and in any
+   finish, so what is written on it is light even where the finish's own panels take dark ink (Opal). (#2437) */
+[data-vx-gpu="1"][data-vx-glass],
+[data-vx-gpu="1"] [data-vx-glass],
+.vx-on-glass:has(> [data-vx-glass][data-vx-gpu="1"]) {
+  --vx-hw-ink: #e2ebf0;
+  --vx-hw-ink-dim: rgb(212 226 236 / 0.72);
+  --vx-hw-accent-ink: #ff7b48;
+  --vx-hw-stunt-ink: #3ee8a0;
+}
+
 /* Recessed corner bolt: a hex-socket fastener sunk into the rim. Place with the .tl/.tr/.bl/.br corners. */
 .vx-bolt {
   position: absolute;
@@ -5216,6 +5228,12 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     border-color: rgb(255 255 255 / 0.24) !important;
   }
 }
+
+/* The same by the Comfort switch (html[data-vx-solid="1"]), which no media query sees: every housing's glass goes opaque. */
+html[data-vx-solid="1"] { --vx-hw-glass-blur: none; --vx-hw-glass: #1d232a; }
+html[data-vx-solid="1"][data-vx-finish="smoke"] { --vx-hw-glass: #14181e; }
+html[data-vx-solid="1"][data-vx-finish="walnut"] { --vx-hw-glass: #2f2013; }
+html[data-vx-solid="1"][data-vx-finish="opal"] { --vx-hw-glass: #e4ebf0; }
 
 /* Accessibility: higher contrast borders and crisp ink. */
 @media (prefers-contrast: more) {

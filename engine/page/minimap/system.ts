@@ -27,16 +27,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // ── Minimap HUD DOM ──
   const mmRoot = document.createElement('div')
   mmRoot.id = 'minimap'
+  mmRoot.className = 'vx-on-glass' // its header is written over the housing, not in it
   mmRoot.setAttribute('role', 'button')
   mmRoot.setAttribute('tabindex', '0')
   mmRoot.setAttribute('aria-label', 'Open interactive map (M)')
   mmRoot.hidden = true
   mmRoot.innerHTML = /* html */ `
-    <i class="mm-housing" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-depth="3" data-vx-flush aria-hidden="true"></i>
-    <i class="mm-screw tl" aria-hidden="true"></i>
-    <i class="mm-screw tr" aria-hidden="true"></i>
-    <i class="mm-screw bl" aria-hidden="true"></i>
-    <i class="mm-screw br" aria-hidden="true"></i>
+    <i class="mm-housing vx-machined sm" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-glass data-vx-depth="3" aria-hidden="true"></i>
     <div class="mm-clip">
       <canvas class="mm-gpu"></canvas>
       <div class="mm-rim"></div>
@@ -62,6 +59,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // node (#974); a new neighbourhood counts once two looks in a row agree, so a walk along a border does not flicker it. ──
   const toast = document.createElement('div')
   toast.id = 'hood-toast'
+  toast.className = 'vx-machined sm'
   toast.setAttribute('role', 'status')
   const toastText = toast.appendChild(document.createTextNode(''))
   document.body.append(toast)

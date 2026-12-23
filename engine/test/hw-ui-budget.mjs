@@ -191,11 +191,25 @@ try {
       }
     }
 
+    // The HUD in play as it is drawn (#2437): driving, wanted and hurt, with a street offer up. Its glass is live every frame.
+    const glassHud = [
+      { kind: 'panel', x: 13, y: 822, w: 319, h: 192, depth: 4.4, chamfer: 4.4, flags: HW_FLAG.glass },
+      { kind: 'panel', x: 13, y: 1046, w: 319, h: 21, depth: 4.4, chamfer: 4.4, flags: HW_FLAG.glass },
+      { kind: 'panel', x: 1718, y: 13, w: 189, h: 41, depth: 4.4, chamfer: 4.4, flags: HW_FLAG.glass },
+      { kind: 'panel', x: 638, y: 13, w: 394, h: 44, depth: 4.4, chamfer: 8.8, flags: HW_FLAG.glass },
+      { kind: 'keycap', x: 1041, y: 13, w: 140, h: 44, radius: 6, flags: HW_FLAG.primary },
+      { kind: 'keycap', x: 1190, y: 13, w: 84, h: 44, radius: 6 },
+      { kind: 'panel', x: 1724, y: 884, w: 171, h: 171, radius: 85.5, depth: 4, flags: HW_FLAG.ring | HW_FLAG.glass },
+    ]
     const base = makeSettingsPrims()
     const timings = [
       await benchPaced('play-hud-idle', (cmd, i) => {
         renderer.setPrimitives(playHudPrims)
         renderer.encode(cmd, scene, outView, size, { time: i * 0.016, exposure: 1.08, scale: 1, retained: true })
+      }),
+      await benchPaced('play-hud-glass', (cmd, i) => {
+        renderer.setPrimitives(glassHud)
+        renderer.encode(cmd, scene, outView, size, { time: i * 0.016, exposure: 1.08, scale: 1.48 })
       }),
       await benchPaced('settings-idle', (cmd, i) => {
         renderer.setPrimitives(base)
@@ -339,7 +353,7 @@ try {
         t.validSamples === t.expectedFrames && t.min > 0 && t.p95 <= BUDGET_MS,
         `${t.name}: p50=${t.p50} ms, p95=${t.p95} ms (min=${t.min} ms, max=${t.max} ms, valid=${t.validSamples}/${t.expectedFrames}, bakes=${t.bakes}, guides=${t.guides}) <= ${BUDGET_MS} ms`,
       )
-      if (t.name === 'wheel-open-direct') {
+      if (t.name === 'wheel-open-direct' || t.name === 'play-hud-glass') {
         check(t.bakes === 0, `${t.name}: bakes nothing (got ${t.bakes})`)
         continue
       }
