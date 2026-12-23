@@ -793,7 +793,7 @@ try {
       st.canF16 = useF16
       st.canGroundTrails = true
       st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL
-      st.isPhone = false
+      st.isPhone = false; st.inlineRefl = true
       st.waterCausticsBinding = waterCausticsBinding
       st.world = {
         stride: 1024,
@@ -824,7 +824,7 @@ try {
       st.hasCompute = true
       st.canF16 = useF16
       st.behind = false
-      st.isPhone = true
+      st.isPhone = true; st.inlineRefl = false
       st.maps = true
       st.fastShadeOn = false
       st.autotileOn = true

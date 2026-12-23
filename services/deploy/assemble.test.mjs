@@ -5,7 +5,6 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import vm from 'node:vm'
 import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
 import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './public-routes.mjs'
@@ -487,7 +486,7 @@ test('the two zahynailo-realm rules use only Free-plan constructs and redirect o
   assert.equal(evalRule('https://zahynailo.dev/blog/?at=1'), null)
 })
 
-test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, and voxels.world opens on the map (#708)', (t) => {
+test('assemble puts the live city behind zahynailo.dev\'s front page, and voxels.world opens on the map (#708)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-landing-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (path, text) => {
@@ -498,36 +497,26 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   const page = (attrs, body) => `<!doctype html>\n<html lang="en"${attrs}>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">\n<title>San Francisco</title>\n<style>\n  canvas { position: fixed; }\n</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
   const loader = '<link rel="preload" href="../kit/fonts/face.woff2" as="font" type="font/woff2" crossorigin>\n<div id="loading"></div>\n<script>\n(() => {\n  document.title = "loading"\n})()\n</script>'
   put('realm/sf/index.html', page('', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="../assets/main-deadbeef.js"></script>`))
-  put('realm/landing/index.html', page(' data-play="https://voxels.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
-  put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
+  put('realm/landing/view-0badf00d0bad.json', '{"script":"/assets/view-0badf00d.js"}')
+  put('realm/landing/assets/view-0badf00d.js', 'console.log("landing")')
   put('realm/landing/releases/p/tiles/0/1_2.bay.br', 'stored brotli tile')
   put('realm/landing/current.json', '{"version":1}')
   put('realm/assets/main-deadbeef.js', 'console.log("hi")')
-  const front = (at) => `<!doctype html>\n<html lang="en" data-vx-look="lit">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Personal</title>\n<link rel="canonical" href="https://zahynailo.dev${at}">\n<style>.front-page{color:red}</style>\n<script>document.documentElement.dataset.early = "1"</script>\n</head>\n<body class="front-page" data-page="front">\n<main class="front-column"><h1>Personal</h1></main>\n<script type="module" src="/blog/front/front.js"></script>\n</body>\n</html>\n`
-  put('site/index.html', front('/'))
-  put('site/lite/index.html', front('/lite/'))
+  const home = '<!doctype html>\n<html lang="en" data-play="https://voxels.world/">\n<head><title>Personal</title></head>\n<body class="home" data-page="home">\n<h1>Personal</h1>\n<script type="module" src="/home/home.js"></script>\n</body>\n</html>\n'
+  put('site/index.html', home)
+  put('site/lite/index.html', '<html><body>Lite</body></html>')
   put('site/blog/index.html', '<html><body>Blog</body></html>')
   put('site/blog/favicon.svg', '<svg/>')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
 
-  // zahynailo.dev: "/" holds both pages, the gate choosing one; /lite/ is the front page as it was
-  const index = read('dist/index.html')
-  assert.match(index, /<html lang="en" data-vx-look="lit" data-play="https:\/\/voxels\.world\/">/)
-  assert.match(index, /<main class="front-column"><h1>Personal<\/h1><\/main>/, 'the front page\'s words are in it, for crawlers and as the plain page')
-  assert.match(index, /<style id="front-style">\.front-page\{color:red\}<\/style>/)
-  assert.match(index, /<style id="landing-style" media="not all">/)
-  assert.match(index, /classList\.add\("landing-live"\)/)
-  assert.match(index, /import\("\.\/assets\/landing-0badf00d\.js"\)/)
-  assert.match(index, /import\("\/blog\/front\/front\.js"\)/)
-  assert.doesNotMatch(index, /<script type="module" src=/, 'neither page\'s code is fetched before the gate chooses')
-  assert.doesNotMatch(index, /<link rel="preload"/, 'the loader\'s face is asked for only when live')
-  assert.match(index, /if \(document\.documentElement\.classList\.contains\("landing-live"\)\) \{\n\(\(\) => \{/, 'the loader draws only when live')
-  assert.ok(index.indexOf('document.documentElement.dataset.early') < index.indexOf('classList.add("landing-live")'), 'the gate runs after the front page\'s own early script')
-  assert.match(index, /<script type="application\/json" id="realm">\{"to":"\/blog\/"\}<\/script>/, 'BLOG stays on zahynailo.dev')
-  assert.equal(read('dist/lite/index.html'), front('/lite/'))
-  assert.equal(read('dist/assets/landing-0badf00d.js'), 'console.log("landing")')
+  // zahynailo.dev: "/" is the site's own page, told where the live view's record is, and nothing else of it touched
+  assert.equal(read('dist/index.html'), home.replace('<html', '<html data-view="/view-0badf00d0bad.json"'))
+  assert.equal(read('dist/lite/index.html'), '<html><body>Lite</body></html>')
+  assert.equal(read('dist/view-0badf00d0bad.json'), '{"script":"/assets/view-0badf00d.js"}')
+  assert.equal(read('dist/assets/view-0badf00d.js'), 'console.log("landing")')
+  assert.match(read('dist/_headers'), /\/view-\*\.json\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.equal(read('dist/releases/p/tiles/0/1_2.bay.br'), 'stored brotli tile')
   assert.match(read('dist/_headers'), /\/releases\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
@@ -535,64 +524,22 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
 
   // Public realm: opens on the map and leaves module preloads to the compatibility gate.
   assert.equal(existsSync(join(root, 'dist-world/landing')), false)
-  assert.equal(existsSync(join(root, 'dist-world/assets/landing-0badf00d.js')), false)
+  assert.equal(existsSync(join(root, 'dist-world/assets/view-0badf00d.js')), false)
   assert.match(read('dist-world/index.html'), /<html data-public-release data-opens="map" lang="en">/)
   assert.doesNotMatch(read('dist-world/_headers'), /Link:.*rel=modulepreload/)
-  assert.doesNotMatch(read('dist/_headers'), /Link:.*rel=modulepreload/, 'zahynailo.dev / chooses its bundle inside the head gate')
+  assert.doesNotMatch(read('dist/_headers'), /Link:.*rel=modulepreload/, 'zahynailo.dev / asks for the city once its still is up')
   for (const file of ['dist/_headers', 'dist-world/_headers']) {
     for (const line of read(file).split('\n')) assert.ok(line.length < 2000, `${file} line length ${line.length} >= 2000`)
   }
 })
 
-test('landingFront gate imports landing bundle immediately in <head> when live and keeps DOMContentLoaded for plain', () => {
-  const front = '<!doctype html>\n<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.f{}</style><script>void 0</script></head><body><main class="front-column">Hi</main><script type="module" src="/blog/front/front.js"></script></body></html>'
-  const landing = '<!doctype html>\n<html lang="en" data-play="https://voxels.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
-  const merged = landingFront(front, landing)
-  const gateMatch = merged.match(/<script>\n(\{\n  const r = document\.documentElement[\s\S]*?\n\})\n<\/script>/)
-  assert.ok(gateMatch, 'head gate script found')
-
-  const runGate = ({ gpu }) => {
-    const imported = []
-    const domReady = []
-    const classes = new Set()
-    const dataset = {}
-    const styles = { 'front-style': { media: 'all' }, 'landing-style': { media: 'not all' } }
-    const viewport = { content: 'width=device-width, initial-scale=1' }
-    const sandbox = {
-      URLSearchParams,
-      location: { search: '' },
-      navigator: gpu ? { gpu: {} } : {},
-      matchMedia: () => ({ matches: false }),
-      MutationObserver: class { observe() {} },
-      addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domReady.push(fn) },
-      document: {
-        readyState: 'loading',
-        documentElement: {
-          dataset,
-          hasAttribute: () => false,
-          classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
-        },
-        getElementById: (id) => styles[id],
-        querySelector: () => viewport,
-        createElement: () => ({}),
-        head: { append() {} },
-      },
-    }
-    const code = gateMatch[1].replace(/\bimport\(/g, '__import(')
-    sandbox.__import = (spec) => { imported.push(spec); return Promise.resolve() }
-    vm.runInNewContext(code, sandbox)
-    return { imported, domReady, classes, styles }
-  }
-
-  const liveRun = runGate({ gpu: true })
-  assert.deepEqual(liveRun.imported, ['./assets/landing-0badf00d.js'], 'live visit starts importing landing bundle before DOMContentLoaded')
-  assert.equal(liveRun.domReady.length, 0, 'live visit registers no DOMContentLoaded wait for landing bundle')
-
-  const plainRun = runGate({ gpu: false })
-  assert.deepEqual(plainRun.imported, [], 'plain visit fetches nothing before DOMContentLoaded')
-  assert.equal(plainRun.domReady.length, 1, 'plain visit defers front.js to DOMContentLoaded')
-  plainRun.domReady[0]()
-  assert.deepEqual(plainRun.imported, ['/blog/front/front.js'], 'plain visit loads front.js on DOMContentLoaded')
+test('landingFront names the one view record, marks a build with the eggs\' videos, and fails on a page or folder it does not know', () => {
+  const home = '<html lang="en"><body class="home"><h1>Personal</h1></body></html>'
+  assert.equal(landingFront(home, ['view-0a.json', 'eggs/lockers.json']), '<html data-view="/view-0a.json" lang="en"><body class="home"><h1>Personal</h1></body></html>')
+  assert.match(landingFront(home, ['view-0a.json', 'eggs/rick.mp4']), /<body class="home" data-egg-media>/)
+  assert.throws(() => landingFront(home, ['current.json']), /no view-<hash>\.json/)
+  assert.throws(() => landingFront(home, ['view-0a.json', 'view-0b.json']), /2 view records/)
+  assert.throws(() => landingFront('<html><body>other</body></html>', ['view-0a.json']), /not home\.mjs's/)
 })
 
 // #1732: each Workers deploy replaces the whole asset set, so a page still open on the previous build asked for a lazy
@@ -1156,7 +1103,7 @@ test('assemble removes its temporary --carry-from directory even when assembly f
   put('realm/assets/main-aaaaaaaaaaaa.js', 'console.log(1)')
   put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
   // Triggers fail() after tempCarryDir has been created by --carry-from.
-  put('realm/landing/index.html', '<html></html>')
+  put('realm/landing/view-0a.json', '{}')
   put('realm/landing/dup.txt', 'from-landing')
 
   const server = createServer((req, res) => { res.writeHead(404, { connection: 'close' }); res.end('not found') })

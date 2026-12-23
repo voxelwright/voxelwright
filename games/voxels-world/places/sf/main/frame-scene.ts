@@ -34,8 +34,6 @@ import { M } from '../../../../../engine/page/main/types.ts'
 
 import type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer, MutableMarchExtra } from './frame-scene-contract.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 const ZERO_JITTER: readonly [number, number] = [0, 0]
 
 export type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer } from './frame-scene-contract.ts'
@@ -720,7 +718,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const camAltKm = Math.max(0.005, (v.eye[1] / M) * 0.001)
       // Clear-day golden-hour atmospheric Mie haze (#810): desktop/tablet only when sun is low so
       // sunlit street canyons and distant landmarks get shadowed golden depth without midday froxel cost.
-      const goldenHaze = !phone && !globalThis.VW_LANDING
+      const goldenHaze = !phone
         ? march.day * shown.direct * Math.max(0, Math.min(1, (shown.low - 0.14) / 0.56)) * Math.max(0, 1 - Math.max(fogLvl, march.rain, march.cloud))
         : 0
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04

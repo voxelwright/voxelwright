@@ -277,7 +277,7 @@ if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
+  // `landing` adds the landing's bundle (#2288, places/sf/landing/view.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
   ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } }))

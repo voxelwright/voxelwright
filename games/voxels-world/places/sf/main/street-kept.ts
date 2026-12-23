@@ -53,8 +53,6 @@ import type { CompatHarness } from './compat-global.ts'
 import type { FaceAnswer } from './smoother.ts'
 import { FINE, M, POLISHED_BIT, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 /** Run-length encoded voxel palette and base64 LEB128 runs (`sf/kept.mjs`). */
 export type Runs = { palette: number[]; runs: string; roles?: string[] }
 
@@ -404,7 +402,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   let streetInitPromise: Promise<Street | null> | null = null
-  if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
+  if (LOCAL?.street && lively && !far) {
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
     const streetCfg = LOCAL.street
@@ -511,7 +509,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     console.warn(`no neighborhood places: ${e instanceof Error ? e.message : String(e)}`)
     return null
   })
-  if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
+  if (BAY_ON && !far && query.get('neighborhood') !== '0') {
     neighborhoodWanted = true
     // On playable SF, start neighborhood + storefront-sign pipeline compilation immediately behind the held loader (#1611).
     const startNeighbor = LOCAL && !stageWorkbench ? Promise.resolve() : (arrivalAsked ? nearPicture : afterNearPaint)
@@ -522,7 +520,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
-  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only on the landing (boards-gate.ts):
+  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only when asked (boards-gate.ts):
   // `?boards=1` shows the boards anywhere, `?boards=0` leaves boards and planes out, `?boards=edit` opens their editor
   // (sf/boards.mjs) immediately.
   let signboards: Signboards | null = null
@@ -571,7 +569,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   let keptBootStarted = false
   let keptBootPromise: Promise<boolean> | null = null
   const ensureKeptReady = (): Promise<boolean> => {
-    if (!LOCAL?.kept?.length || far || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (!LOCAL?.kept?.length || far) return Promise.resolve(true)
     if (keptBootPromise) return keptBootPromise
     keptBootStarted = true
     const bootGen = deps.getSetDownGen()
@@ -595,7 +593,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   if (LOCAL) void Promise.all([nearPicture, boardsPromise]).then(([, b]) => {
     for (const p of b?.planes ?? []) p.begin()
     tell('ready', { boards: b?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING && !keptBootStarted) {
+    if (LOCAL?.kept?.length && !far && !keptBootStarted) {
       const bootGen = deps.getSetDownGen()
       setTimeout(() => { if (!keptBootStarted && deps.getSetDownGen() === bootGen && !deps.isResetting()) void ensureKeptReady() }, 0)
     }

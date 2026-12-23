@@ -23,7 +23,7 @@ try {
     const assets = join(root, 'assets')
     mkdirSync(assets, { recursive: true })
     const put = (name, text) => writeFileSync(join(assets, name), text)
-    put('landing-0badf00d.js', 'import("./l-chunk-11111111.js");const s=new URL("./realm-ui-22222222.css",import.meta.url);"./not-an-asset.css"')
+    put('view-0badf00d.js', 'import("./l-chunk-11111111.js");const s=new URL("./realm-ui-22222222.css",import.meta.url);"./not-an-asset.css"')
     put('l-chunk-11111111.js', 'new Worker(new URL("./far-unpack-33333333.js",import.meta.url));new Worker(new URL(`./worker-88888888.js${q}${f}`,import.meta.url));new URL(`./core-44444444.wasm`,import.meta.url);"(./play-hud-55555555.css)"')
     put('far-unpack-33333333.js', 'new URL("./brotli-66666666.wasm",import.meta.url)')
     put('core-44444444.wasm', 'wasm')
@@ -32,7 +32,7 @@ try {
     put('realm-ui-22222222.css', '.esc{}')
     put('play-hud-55555555.css', '.hud{}')
     put('c-unrelated-77777777.js', 'game')
-    const got = reached(assets, 'landing-0badf00d.js')
+    const got = reached(assets, 'view-0badf00d.js')
     check(got.includes('realm-ui-22222222.css') && got.includes('play-hud-55555555.css'), `its stylesheets (${got.filter((f) => f.endsWith('.css')).join(', ') || 'none'})`)
     check(['l-chunk-11111111.js', 'far-unpack-33333333.js', 'worker-88888888.js', 'core-44444444.wasm', 'brotli-66666666.wasm'].every((f) => got.includes(f)), 'its chunks, its workers (one named with a query built at run time), the core and the brotli decoder')
     check(!got.includes('c-unrelated-77777777.js') && !got.includes('not-an-asset.css'), 'nothing it does not name, and no name that is not a file')
@@ -68,8 +68,7 @@ try {
     asked.push(path)
     return has(path) ? new Response(readFileSync(join(dest, path)), { status: 200 }) : new Response('<!doctype html>404', { status: 404, headers: { 'Content-Type': 'text/html' } })
   }
-  // As in a worker: the realm's own build of stored.ts, never told it is the landing.
-  const { fetchStored } = await import('../page/stored.ts?worker')
+  const { fetchStored } = await import('../page/stored.ts')
   for (const [path, body] of Object.entries(files)) {
     if (!/^(releases|bay)\//.test(path)) continue
     asked.length = 0
@@ -81,13 +80,6 @@ try {
     const copied = has(`${path}.br`)
     check(copied ? asked.length === 1 : asked.join() === `${path}.br,${path}`, copied ? `${path} asked once, no 404` : `${path} has no copy: asked as it is after one miss`)
   }
-  // And on the page, which is told.
-  globalThis.VW_LANDING = true
-  const page = await import('../page/stored.ts?page')
-  delete globalThis.VW_LANDING
-  asked.length = 0
-  const r = await page.fetchStored('https://zahynailo.dev/releases/p/packs/landing.pack')
-  check(r.ok && Buffer.from(await r.arrayBuffer()).equals(files['releases/p/packs/landing.pack']) && asked.join() === 'releases/p/packs/landing.pack.br', `the page asks what the worker asks (${asked.join()})`)
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

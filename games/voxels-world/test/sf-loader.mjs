@@ -280,7 +280,7 @@ const runUnitChecks = async () => {
         `background phase after maxMs finishes all slices once (${h.ctrl.shaders.compiled}/${h.ctrl.shaders.total})`)
     }
 
-    // 4. ?shader_warm=0, stageWorkbench, VW_LANDING, and /city (!LOCAL) do not block on loader stage
+    // 4. ?shader_warm=0, stageWorkbench and /city (!LOCAL) do not block on loader stage
     {
       const h0 = await makeHarness({ search: '?shader_warm=0' })
       await h0.ctrl.warmActiveShadersBehindLoader()
@@ -291,13 +291,6 @@ const runUnitChecks = async () => {
       await hWb.ctrl.warmActiveShadersBehindLoader()
       check(hWb.ctrl.shaders.phase === 'boot' && hWb.progressCalls.length === 0,
         'stageWorkbench does not block on loader shader warmup')
-
-      globalThis.VW_LANDING = true
-      const hLand = await makeHarness()
-      await hLand.ctrl.warmActiveShadersBehindLoader()
-      delete globalThis.VW_LANDING
-      check(hLand.ctrl.shaders.phase === 'boot' && hLand.progressCalls.length === 0,
-        'VW_LANDING does not block on loader shader warmup')
 
       const cityCheck = spawnSync(process.execPath, [
         '--input-type=module',

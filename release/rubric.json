@@ -76,7 +76,7 @@
         "games/voxels-world/places/sf/main.ts",
         "engine/page/march.ts",
         "engine/page/arrival.ts",
-        "games/voxels-world/places/sf/landing.ts",
+        "games/voxels-world/places/sf/landing/view.ts",
         "engine/page/auto-detect.ts",
         "engine/page/auto-detect-runtime.ts",
         "engine/page/gpu-frame-cost.ts"

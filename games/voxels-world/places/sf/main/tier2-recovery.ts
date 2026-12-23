@@ -24,7 +24,6 @@ import type { StreetKeptController } from './street-kept.ts'
 import type { createToolsAndApi } from './tools-api.ts'
 
 declare global {
-  var VW_LANDING: boolean | undefined
 }
 
 export interface RetainedFolkProviders {
@@ -340,7 +339,7 @@ export async function wireTier2RacingAndShell(deps: {
     !!alive.riding && (alive.riding.controls ?? 'drive') === 'drive' || racingNow())
   hsm.subscribe(syncPlay)
   frameLoop.watchers.add(syncPlay)
-  if (!globalThis.VW_LANDING) void pipelines.afterLoaderGone.then(() => gameLaunches(link => {
+  void pipelines.afterLoaderGone.then(() => gameLaunches(link => {
     if (link.kind === 'lobby' || link.kind === 'resume') return // boot handles joining and saved arrivals
     first?.engage()
     if (link.kind === 'garage') {

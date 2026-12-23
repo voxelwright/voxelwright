@@ -1,5 +1,5 @@
-// What the landing's still view can see (#708, landing.ts): the one rule for which of the city's cells it makes (main.ts
-// gives it to the world as `unseen`) and which tiles its folder holds (sf/landing.mjs). The first view looks down the
+// What the landing's still view can see (#708, landing/view.ts): the one rule for which of the city's cells it makes (the
+// view gives it to the world as `unseen`) and which tiles its folder holds (sf/landing.mjs). The first view looks down the
 // far model's wedge (far.ts `wedge`: its apex at the arrival, the compass bearings it lies between); the landing's eye
 // never turns, so a column wholly outside that wedge, and not near the eye, is never in its picture; nor one past the
 // wedge's reach (its `far`), where the realm's first view had made no cells either when its picture settled. The wedge

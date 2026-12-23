@@ -70,6 +70,7 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightFillTint: [1, 1, 1],
     nightFillChroma: 0,
     nightFogTint: [0.07, 0.065, 0.075],
+    nightGlow: 0,
     fogBankBreakup: 0,
     fogBankReach: 0,
     fogBankWarm: 0,
@@ -121,7 +122,7 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   assert.deepEqual([0, 0.35, 0.5, 1].map(styleMod.nightWeight), [1, 0, 0, 0])
   const march = readSource(join(here, 'page/march.ts'), 'utf8')
   assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
-  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)/, 'the lamps\' night gain follows daylight, not lamp activation')
   // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
   // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
   assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
@@ -166,10 +167,10 @@ check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {
   assert.ok(styleMod.fogBank(0.25) > 0.4 && styleMod.fogBank(0.25) < 0.6)
 })
 
-check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
-  const src = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
+check('sky-frame.ts fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
+  const src = readFileSync(join(here, 'page/sky-frame.ts'), 'utf8')
   assert.match(src, /styleFade = Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\)/)
-  assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, skyControlsScratch\)/)
+  assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, faded\)/)
   assert.match(src, /horizonWarm = goldenWarmAmount\(skyControls, physSun\[1\], fogLvl\)/)
   assert.match(src, /horizonWhiten = horizonWhitenAmount\(skyControls, styleFade, physSun\[1\]\)/)
 })
@@ -245,9 +246,9 @@ check('style.ts is the sole page module reading ?style from URL query params', (
     if (/\.(?:get|has)\(\s*['"]style['"]\s*\)/.test(src)) offenders.push(file)
   }
   assert.deepEqual(offenders, [], `only style.ts may read ?style: found ${offenders.join(', ')}`)
-  const frameSceneSrc = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
-  assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'frame-scene.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
-  assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'frame-scene.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
+  const frameSceneSrc = readFileSync(join(here, 'page/sky-frame.ts'), 'utf8')
+  assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'sky-frame.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
+  assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'sky-frame.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
 })
 
 // ── 2. Core WASM `bay_style` export and byte-identical sector output ──
@@ -482,8 +483,8 @@ check('omitted sky controls write neutral uniforms in both styles', () => {
     assert.ok(shadeExtraF32, `${label}: shadeExtra written`)
     assert.deepEqual(
       Array.from(globalsF32.slice(GLOBALS_SKY_GAIN_F32, GLOBALS_SKY_GAIN_F32 + 4)),
-      [1, 1, 1, 1],
-      `${label}: Globals.skyGain defaults to [1, 1, 1, 1]`,
+      [1, 1, 0, 1],
+      `${label}: Globals.skyGain defaults to [1, 1, 0, 1]: the city's glow off (#2288)`,
     )
     const baseF32 = Math.fround(1.21)
     assert.equal(shadeExtraF32[35], baseF32, `${label}: shadeExtra.skySunDir.w === base skyExposure`)
@@ -506,7 +507,7 @@ check('decoupled custom knobs move all 4 uniform channels independently', () => 
   const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: got ${a}, want ${b}`)
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 0], 0.65, 'Globals.skyGain.x = visibleSkyGain')
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 1], 0.9, 'Globals.skyGain.y = reflectedSkyGain')
-  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 2], 1.32 / 1.2, 'Globals.skyGain.z = skyShGain')
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 2], 0, 'Globals.skyGain.z = the city\'s glow at night, none here')
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 3], 0.84 / 1.2, 'Globals.skyGain.w = hazeGain')
 
   near(shadeExtraF32[35], 1.2, 'shadeExtra.skySunDir.w stays base skyExposure')

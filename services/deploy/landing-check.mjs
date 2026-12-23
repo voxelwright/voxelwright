@@ -1,14 +1,15 @@
 // Does zahynailo.dev's "/" hold everything its first view asks for (#2288)? Reads an assembled folder (deploy/dist,
 // before the upload) or the live origin (after it), the way the page asks:
 //
-// - the landing's code: from the bundle the gate imports, every emitted asset a file names (`./<name>-<hash>.js`,
-//   `.wasm`, `.css`) and theirs, each answering with itself and not the host's 404 page (#1500's stylesheets were
-//   left out of the landing's folder and the settings panel came unstyled);
+// - the page's own files: its stills, its script and its fonts;
+// - the live view's code: from the two modules its record names (`data-view` on <html>, deploy/landing.mjs), every
+//   emitted asset a file names (`./<name>-<hash>.js`, `.wasm`, `.css`) and theirs, each answering with itself and not
+//   the host's 404 page (#1500's stylesheets were left out of the landing's folder and the settings panel came unstyled);
 // - the city: the release's manifest, the far model's landing cut (its pack, or its tiles), and the bay's road marks,
 //   kerbs and landmarks, each asked as page/stored.ts asks, on the page and in every worker alike: the `.br` copy
 //   first, the plain address when there is none. A binary file must answer as its copy (#974 moved the far tiles into
 //   a worker that never saw the landing's own `.gz` copies: every far tile 404'd until the page gave up, ~75 s);
-// - the eggs' lists, when the page has the eggs' media.
+// - the radio's list, and the eggs' lists, when the page has the eggs' media.
 //
 //   node landing-check.mjs <folder> | <https://origin>
 //
@@ -59,12 +60,20 @@ export async function checkLanding(host) {
 
   const front = await host.get('/')
   const page = front.status === 200 ? await front.text() : ''
-  const entry = /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
-  note(!!entry, `/ holds the landing and its gate imports its bundle${entry ? ` (${entry})` : ''}`)
-  if (!entry) return { ok: false, lines }
+  const own = [...new Set([...page.matchAll(/["'(,\s](\/(?:home|blog|kit|fonts)\/[\w./@-]+\.(?:avif|webp|png|svg|js|css|woff2))/g)].map(([, path]) => path))]
+  const ownMiss = []
+  for (const path of own) if (!answers(await host.get(path))) ownMiss.push(path)
+  note(own.some((path) => /\.avif$/.test(path)) && !ownMiss.length, `/ is the still, and every file it names answers: ${own.length}${ownMiss.length ? `; missing ${ownMiss.length}: ${ownMiss.slice(0, 6).join(', ')}` : ''}`)
+
+  const at = /<html[^>]*\sdata-view="(\/view-[0-9a-f]+\.json)"/.exec(page)?.[1]
+  const recordAnswer = at ? await host.get(at) : null
+  const record = recordAnswer && answers(recordAnswer) ? JSON.parse(await recordAnswer.text()) : null
+  const entries = [record?.script, record?.extras].map((path) => /^\/assets\/([\w.-]+-[0-9a-f]{8}\.js)$/.exec(path ?? '')?.[1])
+  note(!!record?.realm && entries.every(Boolean), `/ names the live view's record, and it the view's modules${at ? ` (${at})` : ''}`)
+  if (!record?.realm || !entries.every(Boolean)) return { ok: false, lines }
 
   // ── The code ──
-  const seen = new Set([entry]), todo = [entry], missing = []
+  const seen = new Set(entries), todo = [...entries], missing = []
   while (todo.length) {
     const file = todo.pop(), a = await host.get(`/assets/${file}`)
     if (!answers(a)) { missing.push(`${file} (${a.status} ${a.type})`); continue }
@@ -87,8 +96,7 @@ export async function checkLanding(host) {
   const pointerAnswer = await host.get('/current.json')
   const pointer = answers(pointerAnswer) ? JSON.parse(await pointerAnswer.text()) : null
   note(!!pointer?.manifest, `/current.json names the release${pointer?.manifest ? ` (${pointer.manifest})` : ''}`)
-  const realm = JSON.parse(/<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(page)?.[1] ?? 'null')
-  note(!!realm, 'the page holds the realm\'s record')
+  const realm = record.realm
   if (pointer?.manifest) {
     const rel = pointer.manifest.replace(/\/[^/]+$/, '')
     const how = await stored(pointer.manifest)
@@ -109,7 +117,8 @@ export async function checkLanding(host) {
     note(h === 'copy', `${path}: ${h}`)
   }
 
-  // ── The eggs' lists ──
+  // ── The radio's list and the eggs' ──
+  note(answers(await host.get('/radio.json')), '/radio.json answers')
   if (/<body[^>]*\sdata-egg-media/.test(page)) {
     for (const path of ['/eggs/lockers.json', '/eggs/memes.json']) note(answers(await host.get(path)), `${path} answers`)
   }

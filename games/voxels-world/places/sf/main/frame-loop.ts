@@ -38,7 +38,6 @@ import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { populateOverlayInput, prepareBlitOptics, readbackActiveShaderProbe, resolveGlowLook, resolveTaaAndFroxel, type ResolvedBlitOptics, type TaaResolveOut } from './frame-optics.ts'
 import { createGpuQueueFence, createHiddenWarmupController, installFrameVisibilityListeners, moonShadowFloor, runFrameBurst, tickFrameSettler } from './frame-settler.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 export { governorBudgetMs, SUN_SHARE, worldTakeBudgetMs } from './frame-budget.ts'
 

@@ -120,7 +120,6 @@ import type { Kept } from './street-kept.ts'
 import { FOV_MAX, FOV_MIN, loadSavedFov, saveFov } from '../../../../../engine/page/fov.ts'
 import { M, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 export type PwaController = ReturnType<typeof initPwa>
 export type RealmControls = ReturnType<typeof realmControlsFn>
@@ -800,7 +799,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
 
     // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
-    if (!(first && !first.engaged && !globalThis.VW_LANDING)) arrivalDropped()
+    if (!(first && !first.engaged)) arrivalDropped()
     else if (arrivalAsked || boardsWanted) {
       void Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
@@ -879,7 +878,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     }
 
     // Load realm-ui.ts and play-hud.ts eagerly for playable SF so the Boot P0 gate (#1611) finishes mounting
-    // them behind the opaque loading cover; keep landing deferred past `afterNearPaint`.
+    // them behind the opaque loading cover.
     const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
     // The Place kept on this device (#1623): offered where the page reads a release; a paused download or a newer
     // release carries on by itself on an unmetered desktop or the installed app (offline.ts `trickle`).
@@ -888,8 +887,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       ? new OfflinePlace({ id: deps.place.id, name: deps.place.name, pointer: offlinePointer }, { tier: offlineTier(), storage: navigator.storage })
       : null
     if (offlinePlace) trickle(offlinePlace)
-    const uiTrigger = globalThis.VW_LANDING ? afterNearPaint : Promise.resolve()
-    uiReady = behind('ui', uiTrigger.then(() => Promise.all([
+    uiReady = behind('ui', Promise.resolve().then(() => Promise.all([
       import('../../../../../engine/page/realm-ui.ts'),
       import('../../../../../engine/page/play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
@@ -949,38 +947,36 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           if (enabled) ensureCarplay()
         },
         say: () => deps.getEggs?.()?.open?.(),
-        ...(!globalThis.VW_LANDING ? {
-          onLookTheme: (theme: LookThemeId) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
-            else {
-              march.setLookTheme(theme, true)
-              void startPillars()
-            }
-          },
-          get dof() { return getPillars()?.realmLookOptions.dof ?? false },
-          get frameInterp() { return getPillars()?.realmLookOptions.frameInterp ?? march.frameInterp },
-          onDof: (on: boolean) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onDof?.(on)
-            else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
-          },
-          onFrameInterp: (on: boolean) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
-            else {
-              march.setFrameInterp(on)
-              void startPillars()
-            }
-          },
-          photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
-          sharePhoto: () => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.sharePhoto?.()
-            else over.notice('Take a cinema photo first.')
-          },
-          snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
-        } : {}),
+        onLookTheme: (theme: LookThemeId) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
+          else {
+            march.setLookTheme(theme, true)
+            void startPillars()
+          }
+        },
+        get dof() { return getPillars()?.realmLookOptions.dof ?? false },
+        get frameInterp() { return getPillars()?.realmLookOptions.frameInterp ?? march.frameInterp },
+        onDof: (on: boolean) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onDof?.(on)
+          else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
+        },
+        onFrameInterp: (on: boolean) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
+          else {
+            march.setFrameInterp(on)
+            void startPillars()
+          }
+        },
+        photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+        sharePhoto: () => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.sharePhoto?.()
+          else over.notice('Take a cinema photo first.')
+        },
+        snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
         // Light, Dark or Place live sky (#524, #1506): timezone, geo, and weather adapter come from `PlaceManifest`.
         modes: localCfg.air?.sun ? {
           almanac: deps.almanac,
@@ -1317,8 +1313,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
   if (introAsked && !highwayTest(query)) remembering.hold('intro', true)
-  if (globalThis.VW_LANDING) remembering.hold('landing', true)
-  else remembering.visit()
+  remembering.visit()
   watchers.add(() => {
     remembering.hold('first', !!first && !first.engaged)
     remembering.tick()

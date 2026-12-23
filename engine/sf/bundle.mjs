@@ -313,8 +313,6 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
-    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
-    define: { 'globalThis.VW_LANDING': 'false' },
     plugins: [assetPlugin],
   })
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
@@ -413,10 +411,8 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFi
     // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
     // builds' chunks of one name can differ.
     chunkNames: 'l-[name]-[hash]',
-    define: { 'globalThis.VW_LANDING': 'true', 'globalThis.VW_SPORTS': 'false' },
     plugins: [assetPlugin],
   })
-  if (process.env.VW_LANDING_META) writeFileSync(process.env.VW_LANDING_META, JSON.stringify(landingBuilt.metafile))
   const workers = await landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, fail })
   const realmNamed = Object.fromEntries(Object.entries({ ...entryFiles, ...workers }).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
   const { files: rawLanding, fromDisk } = readBuiltJs(landingBuilt, apart)
@@ -455,7 +451,7 @@ async function landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, f
   for (const key of LANDING_WORKERS) {
     const built = await esbuild.build({
       absWorkingDir: root, entryPoints: [entries[key]], bundle: true, splitting: false, format: 'esm', minify: true, target: 'es2022', platform: 'browser',
-      write: false, outdir: join(assetDir, '.w'), define: { 'globalThis.VW_LANDING': 'true' }, plugins: [assetPlugin],
+      write: false, outdir: join(assetDir, '.w'), plugins: [assetPlugin],
     })
     let text = built.outputFiles[0].text
     for (const [k, file] of Object.entries(made)) text = text.replaceAll(`__VW_ASSET_${k}__`, `./${file}`)

@@ -34,7 +34,6 @@ import { useFineCore } from '../../../../../engine/page/fine-core.ts'
 import { probeGpuCapacity } from '../../../../../engine/page/gpu-probe.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { gameLink } from '../../../../../engine/page/pwa-play.ts'
 import { startJoin, type JoinTicket } from './start-join.ts'
@@ -73,10 +72,6 @@ import { mergeRows } from '../../../../../engine/page/tidy.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import { SIDE, World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
-
-declare global {
-  var VW_LANDING: boolean | undefined
-}
 
 const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
   query.get(name)?.split(',').map(Number) ?? fallback
@@ -764,7 +759,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const bootSpec = qualitySpecFor(bootTier, phone)
   setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
-  const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
+  const POOL_MB = BUDGET.pool
   // Keep two makers on 4+ core phones. One cannot replenish the driving corridor fast enough.
   const phoneWorkers = Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
   const WORKERS = phone ? phoneWorkers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
@@ -918,7 +913,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const earlyYaw = (earlyLook[0] * Math.PI) / 180
   const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
   const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
-  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only = Boolean(globalThis.VW_LANDING)) => {
+  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only = false) => {
     if (podiumActive) return
     const cp = Math.cos(pitch)
     const aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
@@ -933,21 +928,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     )
   }
   const introRunwayDir: readonly [number, number] | null =
-    query.get('intro') === '1' && !globalThis.VW_LANDING
+    query.get('intro') === '1'
       ? [Math.sin(earlyYaw), -Math.cos(earlyYaw)]
       : null
-  if (!globalThis.VW_LANDING) {
-    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, false)
-    world.update(earlyEye)
-  } else {
-    // Landing ships only the 24 wedge tiles: wait for `manifest.json`'s wedge before dispatching worker fetches.
-    void releasedPromise.then((r) => {
-      const w = (r?.farListing as { wedge?: Parameters<typeof unseen>[0] } | undefined)?.wedge
-      if (w && !world.unseen) world.unseen = (x0, z0, x1, z1) => unseen(w, x0, z0, x1, z1)
-      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, true)
-      world.update(earlyEye)
-    })
-  }
+  applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, false)
+  world.update(earlyEye)
   // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
   // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
   const savedPinnedScale =
