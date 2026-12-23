@@ -1,5 +1,5 @@
 // Two people play in one shared San Francisco as anybody does, and the server never doubts where they are (#2460,
-// rules/honest-place.mjs): they walk, sprint, fall off something high, drive, jump out at speed and travel by the map.
+// rules/honest-place.mjs): they walk, sprint, fall from high up, drive, jump out at speed and travel by the map.
 // Every telling the world did not take is counted by the page that made it (`engine.refused`). None may be.
 //
 //   node test/together-honest.mjs [--out <dir>] [--spot x,z] [--built]
@@ -31,13 +31,14 @@ try {
   await doubted('walking and sprinting')
   await agree(ada, bram)
 
-  // Off something 200 m high: set down there (a leap, so it is said as travel), then down as anything falls, and up again wherever the game puts them.
+  // Down from 650 m up: set down there (a leap of this check's own, so it is said as travel), then down as anything falls
+  // for longer than the ten seconds between two travels, and up again at the hospital, which is the second.
   await t.wait(9000)
-  const top = await ada.eval((e) => { const f = e.me.feet.at; e.me.walk(false); Object.assign(e.pose, { y: f[1] / 10 + 200 }); e.me.walk(true); return f[1] })
+  const top = await ada.eval((e) => { const f = e.me.feet.at; e.me.walk(false); Object.assign(e.pose, { y: f[1] / 10 + 650 }); e.me.walk(true); return f[1] })
   await until(ada, (e) => !!e.me.feet)
   const high = (await ada.feet())?.at[1] ?? NaN
-  await t.wait(9000)
-  t.check(high - top > 1000, `Ada fell from ${((high - top) / 10).toFixed(0)} m up`)
+  await t.wait(16_000)
+  t.check(high - top > 5000, `Ada fell from ${((high - top) / 10).toFixed(0)} m up`)
   t.check(await until(ada, (e) => !!e.me.feet && !e.me.isDown, null, 40_000), 'and is on her feet again')
   await doubted('falling, and getting up after it')
 
@@ -61,9 +62,14 @@ try {
 
   // By the map, to a place some 900 m off, and to a friend.
   const from = (await ada.feet()).at
-  await ada.eval((e, x, z) => e.entry.visit(x, z, 'a place on the map'), from[0] / 10 + 700, from[2] / 10 + 500)
-  t.check(await until(ada, (e) => !!e.me.feet && e.entry.state === 'in', null, 60_000), 'Ada has come down by the map')
-  await t.wait(1500)
+  await ada.eval((e, x, z) => { e.map.toggle(true); e.map.setDestination(x, z, 'a place on the map') }, from[0] / 10 - 500, from[2] / 10 + 700)
+  await ada.page.locator('#world-map .wm-visit').click()
+  t.check(await until(ada, (e, from) => Math.hypot(e.pose.x * 10 - from[0], e.pose.z * 10 - from[2]) > 3000, from, 60_000), 'Ada has gone by the map')
+  // (Someone who came by a friend's link is left over the place, flying: B sets them on their feet.)
+  await t.wait(3000)
+  if (!await ada.feet()) await ada.eval((e) => e.me.walk(true))
+  await until(ada, (e) => !!e.me.feet)
+  await t.wait(5000)
   t.check(flat((await ada.feet()).at, from) > 3000, `${(flat((await ada.feet()).at, from) / 10).toFixed(0)} m from where she was`)
   await doubted('travelling by the map')
   await agree(ada, bram)
