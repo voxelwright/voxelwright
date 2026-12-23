@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { DEFAULT_SPEED_UNIT, EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, EXPERIMENTAL_SETTINGS_KEY, HUD_PREFS_EVENT, loadExperimentalSettings, loadUiAccess, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, UI_ACCESS_PREF } from '../page/hud-shell.ts'
 import { featureWorks, LIMIT_MAX, LIMIT_MIN, QUALITY_TIERS, qualityFeaturesOf, qualityProfileFor } from '../page/perf-mode.ts'
 import {
-  bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarks, faderMarkup, FINISH_TILE_ORDER, finishTilesMarkup, limitFieldCh,
+  bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarks, faderMarkup, limitFieldCh,
   pctText, SETTINGS_TABS, SLIDE_TOGGLE, switchRowMarkup, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
 } from '../page/settings-console.ts'
 import { bindAim } from '../page/realm-ui/aim.ts'
@@ -325,14 +325,6 @@ check('fader scales show only values the fader can reach; UI scale marks match h
   assert.equal((f.match(/style="--at:/g) ?? []).length, 4)
 })
 
-check('four finish tiles in order Alloy, Opal, Walnut (brass trim), Smoke, exactly one pressed', () => {
-  const m = finishTilesMarkup('walnut', { alloy: 'Alloy', opal: 'Opal', walnut: 'Walnut', smoke: 'Smoke' })
-  assert.deepEqual([...m.matchAll(/data-finish="(\w+)"/g)].map((x) => x[1]), [...FINISH_TILE_ORDER])
-  assert.deepEqual([...FINISH_TILE_ORDER], ['alloy', 'opal', 'walnut', 'smoke'])
-  assert.equal((m.match(/aria-pressed="true"/g) ?? []).length, 1)
-  assert.match(m, /data-finish="walnut" aria-pressed="true"><i class="fin-tile" aria-hidden="true"><b class="fin-brass"><\/b>/)
-})
-
 check('tab keys: six rail keys with a milled LED groove (#1372), ids and panes paired, one selected', () => {
   const m = SETTINGS_TABS.map((t, i) => tabKeyMarkup(t, i === 0)).join('')
   assert.deepEqual(SETTINGS_TABS.map((t) => t.label), ['World & Sky', 'Graphics', 'Screen', 'Controls', 'Comfort', 'Audio & Sys'])
@@ -414,7 +406,7 @@ check('all six panes are built, each a tabpanel labelled by its tab, with their 
   assert.match(pane('screen'), /drivingHudMarkup\(loadSpeedUnit\(\), loadShowSpeedo\(\)\)/)
   assert.match(pane('screen'), /gfx\.limit/)
   assert.match(pane('controls'), /sens-range[\s\S]*bind-list/)
-  assert.match(pane('comfort'), /finishTilesMarkup\(currentFinish, FINISH_LABELS\)[\s\S]*class="ui-scale"[\s\S]*acc-captions[\s\S]*acc-motion[\s\S]*acc-solid[\s\S]*acc-sfx/)
+  assert.match(pane('comfort'), /finishTilesMarkup\(enclosure\)[\s\S]*class="ui-scale"[\s\S]*acc-captions[\s\S]*acc-motion[\s\S]*acc-solid[\s\S]*acc-sfx/)
   assert.match(pane('system'), /audio-master/)
   assert.doesNotMatch(pane('system'), /class="foot/, '#1372: "Back to the view" moved to the footer')
   assert.equal((rui.match(/class="[^"]*\bvx-hold(?!-)[^"]*"/g) ?? []).length, 1, 'one hold-to-reset key, in the footer')

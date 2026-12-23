@@ -190,7 +190,8 @@ try {
       const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
       const heads = [...sky.querySelectorAll('.part.gfx .gfx-setup h3, .part.gfx .gfx-level h3')].filter(shown).map((el) => el.textContent.trim())
       const groups = [...sky.querySelectorAll('.part.gfx .gfx-setup, .part.gfx .gfx-level')].filter(shown).map((el) => el.getBoundingClientRect())
-      const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
+      // Bays may stand side by side: each pair's gap is the wider of the two ways they are apart.
+      const gaps = groups.flatMap((a, i) => groups.slice(i + 1).map((b) => Math.round(Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom))))
       const keys = [...sky.querySelectorAll('.setups > label')].map((el) => { const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect(); return { value: el.querySelector('input')?.value, w: Math.round(r.width * 10) / 10, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5 } })
       return { heads, gaps, keys }
     })
@@ -247,11 +248,11 @@ try {
       const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
       const heads = [...sky.querySelectorAll('.part.screen .res-dynamic .r-title, .part.screen .res-upscale h3, .part.screen .res-sharpness h3, .part.screen .blur-amount h3, .part.screen .fps-limit h3')].filter(shown).map((el) => el.textContent.trim())
       const groups = [...sky.querySelectorAll('.part.screen .res-dynamic, .part.screen .res-upscale, .part.screen .res-sharpness, .part.screen .blur-amount, .part.screen .fps-limit')].filter(shown).map((el) => el.getBoundingClientRect())
-      const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
+      const gaps = groups.flatMap((a, i) => groups.slice(i + 1).map((b) => Math.round(Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom))))
       return { heads, gaps }
     })
     check(screenLay.heads.join('|') === 'Dynamic resolution|Upscaling|Sharpness|Motion blur|FPS limit', `${size}: Screen groups ordered cleanly (${screenLay.heads.join(', ')})`)
-    check(screenLay.gaps.every((g) => g >= 8), `${size}: Screen groups stand >= 8 px apart (${screenLay.gaps.join(', ')})`)
+    check(screenLay.gaps.every((g) => g >= 8), `${size}: Screen groups stand >= 8 px apart (${Math.min(...screenLay.gaps)} at the closest)`)
 
     // Editing Screen controls works without changing Graphics preset to Custom.
     await p.fill('#realm input.limit-fps', '500'); await p.dispatchEvent('#realm input.limit-fps', 'change')

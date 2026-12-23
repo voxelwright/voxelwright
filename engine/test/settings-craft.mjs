@@ -17,14 +17,15 @@
 //
 //   node test/settings-craft.mjs
 import { clockFace } from '../page/hw-ui/clock.ts'
+import { ENCLOSURES } from '../page/hw-ui/theme.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import {
-  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindBankCues, bindHardwareBuild, craftHeaderMarkup, createTabRail, faderMarks, FINISH_ROUTE,
+  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindBankCues, bindHardwareBuild, craftHeaderMarkup, createTabRail, faderMarks, FINISH_ROUTE, FINISH_TILES, finishTilesMarkup,
   HARDWARE_BADGES, HARDWARE_BUILD_EVENT, isStudioShortcut, isTextEntry, KBD_HINTS_MARKUP, navigateSettings, SETTINGS_CRAFT_CSS, SETTINGS_TABS,
-  onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
+  onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, wearFinish,
 } from '../page/settings-console.ts'
 import { hardwareCss } from '../kit/tools/css.mjs'
 import { here } from './kit.mjs'
@@ -55,12 +56,12 @@ const events = () => {
 }
 const textEl = () => {
   const attrs = new Map()
-  return { textContent: '', attrs, setAttribute: (k, v) => attrs.set(k, String(v)) }
+  return { textContent: '', attrs, setAttribute: (k, v) => attrs.set(k, String(v)), getAttribute: (k) => attrs.get(k) ?? null }
 }
-/** A stand-in for #realm-sky: attributes, inline custom properties and the badge's three parts. */
+/** A stand-in for #realm-sky: attributes, inline custom properties, the badge's three parts and the finish tiles. */
 function craftRoot({ software = false } = {}) {
   const attrs = new Map(), props = new Map()
-  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()], '.esc-pane > .esc-field': [textEl()] }
+  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()], '.esc-pane > .esc-field': [textEl()], '.fin-chip': FINISH_TILES.map((t) => { const el = textEl(); el.setAttribute('data-enclosure', t.enclosure); return el }) }
   return {
     attrs, props, parts,
     getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -117,7 +118,8 @@ check('the console wears each saved build: hardware surface, its attributes and 
     assert.equal(root.props.get('--vx-craft-led'), preset.build.lightingColor, id)
     assert.equal(root.parts['.esc-badge-long'][0].textContent, badgeFor(preset.build.enclosure).long, id)
     assert.equal(root.parts['.esc-badge-short'][0].textContent, badgeFor(preset.build.enclosure).short, id)
-    assert.match(root.parts['.esc-badge'][0].attrs.get('aria-label'), /Open Finish & Fittings$/)
+    assert.equal(root.parts['.esc-badge'][0].attrs.get('aria-label'), `Hardware finish: ${badgeFor(preset.build.enclosure).long}. Change it`)
+    assert.deepEqual(root.parts['.fin-chip'].filter((el) => el.getAttribute('aria-pressed') === 'true').map((el) => el.getAttribute('data-enclosure')), [preset.build.enclosure], `${id}: its tile is the pressed one`)
     const seeThrough = ['prism-poly', 'atomic-jade', 'atomic-purple'].includes(id)
     assert.equal(root.attrs.has('data-esc-translucent'), seeThrough, `${id} translucent`)
     b.dispose()
@@ -244,10 +246,56 @@ check('a chosen tab or option rebounds and inks up, so builds with their lights 
   }
 })
 
+// ── The finish is chosen here (#2436) ──
+
+check('seven finish tiles, one per build and one pressed: picking one saves the whole build for every surface', () => {
+  assert.deepEqual(FINISH_TILES.map((t) => t.id), Object.keys(HARDWARE_PRESETS))
+  const m = finishTilesMarkup('walnut-bronze')
+  assert.deepEqual([...m.matchAll(/data-finish="([\w-]+)"/g)].map((x) => x[1]), Object.keys(HARDWARE_PRESETS))
+  assert.deepEqual([...m.matchAll(/data-finish="([\w-]+)"[^>]*aria-pressed="true"/g)].map((x) => x[1]), ['bay-mist-horizon'])
+  for (const t of FINISH_TILES) assert.ok(m.includes(`aria-label="${badgeFor(t.enclosure).long}"`), t.id)
+  const sheet = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8')
+  for (const t of FINISH_TILES) assert.match(sheet, new RegExp(`\\.fin-chip\\[data-finish="${t.id}"\\] \\{ --fin-cheek:[^}]*--fin-plate:[^}]*--fin-cap:[^}]*--fin-lamp:`), `${t.id} has its own colours`)
+  assert.match(readFileSync(join(here, 'page/realm-ui/comfort.ts'), 'utf8'), /addEventListener\('click', \(\) => \{ wearFinish\(tile\.dataset\.finish \?\? ''\) \}\)/)
+})
+
+check('wearFinish: the preset goes on whole, the player keeps their switch sound, and the build worn keeps its fittings', () => {
+  const storage = memStorage(), saved = () => JSON.parse(storage.getItem(HARDWARE_BUILD_KEY))
+  assert.equal(wearFinish('atomic-jade', storage), true)
+  assert.deepEqual({ ...saved(), switchSound: 0 }, { ...saved(), ...HARDWARE_PRESETS['atomic-jade'].build, switchSound: 0 })
+  storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify({ ...saved(), switchSound: 'clicky-blue', lightingColor: '#123456' }))
+  assert.equal(wearFinish('atomic-jade', storage), false, 'already on')
+  assert.equal(saved().lightingColor, '#123456', 'its own fittings stay')
+  assert.equal(wearFinish('atomic-purple', storage), true)
+  assert.equal(saved().enclosure, 'purple-poly')
+  assert.equal(saved().switchSound, 'clicky-blue')
+  for (const bad of ['', 'alloy', 'toString']) assert.equal(wearFinish(bad, storage), false, bad)
+  assert.equal(saved().enclosure, 'purple-poly')
+})
+
+check('words on the plate read at 4.5:1 on all seven builds: they take the plate\'s ink, never a cap\'s', () => {
+  // Bay Mist Horizon's headings took the ink of its cream caps, near black on dark bronze (#2436).
+  const kit = hardwareCss(), hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
+  const mix = (a, b, t) => a.map((v, i) => v * t + b[i] * (1 - t))
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0)
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+  const craftInk = (enc) => /--vx-craft-ink:\s*(#[0-9a-f]{6})/.exec([...kit.matchAll(new RegExp(`\\[data-vx-enclosure="${enc}"\\]\\s*\\{([^}]*)\\}`, 'g'))].map((m) => m[1]).join('\n'))?.[1] ?? /--vx-craft-ink:\s*(#[0-9a-f]{6})/.exec(kit)[1]
+  const token = (sel, name) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(rules(sel).map((r) => r.body).join('\n'))?.[1]
+  for (const [enc, spec] of Object.entries(ENCLOSURES)) {
+    const own = new RegExp(`^#realm-sky\\[data-vx-enclosure="${enc}"\\]$`), clear = /^html:not\(\.first\) #realm-sky\[data-esc-translucent\]\[data-vx-gpu\]$/
+    const plate = hex(spec.deep ?? spec.plate), bay = mix([0, 0, 0], plate, 0.18), ink = hex(craftInk(enc))
+    const bright = token(own, '--esc-ink'), dim = token(own, '--esc-ink-dim') ?? token(own, '--vx-hw-ink-dim')
+    const seen = { words: bright ? hex(bright) : ink, hints: dim ? hex(dim) : mix(ink, bay, 0.66) }
+    if (spec.deep) { seen['words (drawn)'] = hex(token(clear, '--esc-ink')); seen['hints (drawn)'] = hex(token(clear, '--esc-ink-dim')) }
+    for (const [what, c] of Object.entries(seen)) assert.ok(ratio(c, bay) >= 4.5, `${enc}: ${what} are ${ratio(c, bay).toFixed(2)}:1`)
+  }
+  for (const r of rules(/\.esc-pane(::before| :is\(h2, h3\))$|\.esc-toggle-copy|\.esc-fader-scale$/)) assert.doesNotMatch(r.body, /[^-]color:\s*var\(--esc-cap-ink/, r.sel)
+})
+
 // ── 3. TIME OF DAY and Hold to reset world ──
 
-check('wide TIME OF DAY uses the same rounded diffusers under the fill and a faceted metal centre', () => {
-  const lights = one(/\.world \.esc-tod \.esc-fader-track::before,\s*#realm-sky \.world \.esc-tod \.esc-fader-fill$/)
+check('every wide fader, TIME OF DAY first, uses the same rounded diffusers under the fill and a faceted metal centre', () => {
+  const lights = one(/\.esc-panes \.esc-fader \.esc-fader-track::before,\s*#realm-sky \.esc-panes \.esc-fader \.esc-fader-fill$/)
   assert.equal(lights.match(/radial-gradient\(circle/g)?.length, 2)
   // The first diffuser sits partly behind the stop. In the full-size
   // drawing the second starts at 1131 and the sixth at 1306.
@@ -256,20 +304,28 @@ check('wide TIME OF DAY uses the same rounded diffusers under the fill and a fac
   for (const [i, x] of [1131, 1175, 1218, 1262, 1306].entries()) {
     assert.ok(Math.abs(1098 + offset + (i + 1) * pitch - x) < 1.5, 'diffuser at ' + x)
   }
-  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
-  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb::after$/), /content: none/)
+  assert.match(one(/\.esc-panes \.esc-fader \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
+  assert.match(one(/\.esc-panes \.esc-fader \.esc-fader-thumb::after$/), /content: none/)
 })
 
-check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, hour ticks 00:00–24:00, a metal cap', () => {
-  const track = one(/^#realm-sky \.esc-tod \.esc-fader-track$/)
+check('every fader is TIME OF DAY\'s: a dark smoked trough (Ceramic too), a segmented LED strip, ticks, a metal cap; its ticks are the hours', () => {
+  const track = one(/^#realm-sky \.esc-fader \.esc-fader-track$/)
   assert.match(track, /linear-gradient\(#030405, #0d0f12\)/, 'hard dark trough, not a plate token')
   assert.doesNotMatch(track, /--vx-craft-plate|--vx-hw-well/)
   assert.match(track, /repeating-linear-gradient\(90deg, #ffffff14 0 14px, #0000 14px 18px\)/, 'unlit segments')
-  assert.match(one(/^#realm-sky \.esc-tod \.esc-fader-fill$/), /repeating-linear-gradient\(90deg,[^;]*var\(--esc-lit\)[^;]*0 14px, #0000 14px 18px\)/)
-  const ticks = one(/^#realm-sky \.esc-tod \.esc-slider::before,\s*#realm-sky \.esc-tod \.esc-slider::after$/)
-  assert.match(ticks, /calc\(\(100% - 1px\) \/ 24\)/, 'a tick each hour')
-  assert.match(ticks, /calc\(\(100% - 1px\) \/ 4\)/, 'a major tick each six hours')
-  assert.match(one(/^#realm-sky \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
+  assert.match(one(/^#realm-sky \.esc-fader \.esc-fader-fill$/), /repeating-linear-gradient\(90deg,[^;]*var\(--esc-lit\)[^;]*0 14px, #0000 14px 18px\)/)
+  const ticks = one(/^#realm-sky \.esc-fader \.esc-slider::before,\s*#realm-sky \.esc-fader \.esc-slider::after$/)
+  assert.match(ticks, /calc\(\(100% - 1px\) \/ var\(--fader-minor/)
+  assert.match(ticks, /calc\(\(100% - 1px\) \/ var\(--fader-major/)
+  const count = (what, name) => { const n = rules(what).map((r) => new RegExp(`--fader-${name}:\\s*(\\d+)`).exec(r.body)?.[1]).filter(Boolean).at(-1); return n && Number(n) }
+  assert.equal(count(/^#realm-sky \.esc-tod \.esc-fader$/, 'minor'), 24, 'a tick each hour')
+  assert.match(ticks, /var\(--fader-major, 4\)/, 'a major tick each six hours')
+  // A printed number has to stand on a major tick.
+  for (const [what, min, max, marks] of [[/\.ui-scale\)$/, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_MARKS], [/input\.res\)$/, 30, 100, [30, 50, 75, 100]]]) {
+    const n = count(what, 'major')
+    for (const m of marks) assert.ok(Number.isInteger((m - min) / (max - min) * n), `${m} is off the ticks of ${min}–${max} in ${n}`)
+  }
+  assert.match(one(/^#realm-sky \.esc-fader \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
   assert.match(rui, /<div class="esc-field esc-tod">[\s\S]*?faderMarks\(0, 24, \[0, 6, 12, 18, 24\], clock\)/)
 })
 
@@ -300,7 +356,7 @@ check('Hold to reset world: a dark groove in the key face (above its words) that
 
 // ── 4. Header, Studio and the S key ──
 
-check('header: brand, build badge to Finish & Fittings, Studio key with a carved S and READY pinhole, close key', () => {
+check('header: brand, build badge to the finish tiles, Studio key with a carved S and READY pinhole, close key', () => {
   for (const enc of Object.keys(HARDWARE_BADGES)) {
     const h = craftHeaderMarkup(enc)
     assert.match(h, /<span class="esc-brand">Voxels\.World<\/span>/, 'the game is called Voxels.World (#2436)')
@@ -339,7 +395,7 @@ check('S opens the Studio unless typing: text, number, search, textarea, select 
   assert.equal(isTextEntry(null), false)
 })
 
-check('the Studio key, S and the badge go same-origin to /studio and /studio/finish, or through the #1367 hook', () => {
+check('the Studio key, S and Fittings go same-origin to /studio and /studio/finish, or through the #1367 hook', () => {
   assert.equal(STUDIO_ROUTE, '/studio')
   assert.equal(FINISH_ROUTE, '/studio/finish')
   const went = []
@@ -354,7 +410,7 @@ check('the Studio key, S and the badge go same-origin to /studio and /studio/fin
   assert.equal(went.length, 2, 'the hook replaces the page load')
 })
 
-check('no page serves /studio yet: the Studio key, S and the badge link wait for the #1367 hook or ?studio', () => {
+check('without the Studio its key, S and Fittings are away; the finish is still chosen here, off the badge (#2436)', () => {
   assert.equal(studioReachable(''), false)
   assert.equal(studioReachable('?studio'), true)
   assert.equal(studioReachable('?x=1&studio=1'), true)
@@ -367,19 +423,16 @@ check('no page serves /studio yet: the Studio key, S and the badge link wait for
   setSettingsNavigator(null)
   assert.equal(heard, 2, 'the console hears the hook come and go')
   assert.match(one(/^#realm-sky\[data-esc-studio="off"\] \.esc-studio-housing$/), /display:\s*none/)
-  assert.match(rui, /panel\.dataset\.escStudio = on \? 'on' : 'off'\s*studioKey\.hidden = !on\s*badgeKey\.disabled = !on/)
+  assert.match(rui, /panel\.dataset\.escStudio = on \? 'on' : 'off'\s*studioKey\.hidden = !on\s*fittingsKey\.hidden = !on/)
+  assert.doesNotMatch(rui, /badgeKey\.disabled/, 'the badge always opens the tiles')
   assert.match(rui, /onSettingsNavigator\(syncStudio\)/)
   assert.match(rui, /isStudioShortcut\(e, document\.activeElement as HTMLElement \| null\) && studioReachable\(\)/)
-  const root = craftRoot()
-  root.attrs.set('data-esc-studio', 'off')
-  bindHardwareBuild({ root, storage: memStorage() })
-  assert.equal(root.parts['.esc-badge'][0].attrs.get('aria-label'), 'Hardware build: Obsidian · Walnut', 'an unlinked badge does not promise to open anything')
 })
 
 check('realm-ui wires it: build binding resynced on open, S after the rebind guard, nav keys, console released from voxels', () => {
   assert.match(rui, /ensureStylesheet\(new URL\('\.\/realm-ui\.css', import\.meta\.url\)\.href, 'realm-ui'\)/)
   assert.match(rui, /style\.textContent = SETTINGS_CRAFT_CSS/)
-  assert.match(rui, /\$\{craftHeaderMarkup\(savedEnclosure\(\)\)\}/)
+  assert.match(rui, /const enclosure = savedEnclosure\(\)[\s\S]*\$\{craftHeaderMarkup\(enclosure\)\}[\s\S]*\$\{finishTilesMarkup\(enclosure\)\}/)
   assert.match(rui, /bindHardwareBuild\(\{ root: panel, win: window, doc: document \}\)/)
   assert.match(rui, /if \(!wasOpen && isOpen\) \{\s*craft\.sync\(\)\s*aperture\.sync\(\)/)
   const controls = readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
@@ -390,7 +443,7 @@ check('realm-ui wires it: build binding resynced on open, S after the rebind gua
   assert.ok(handler > 0 && guard > handler && s > guard, 'S is ignored while a key is being rebound')
   assert.match(controls.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
   assert.match(rui, /studioKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(STUDIO_ROUTE\) \}\)/)
-  assert.match(rui, /badgeKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
+  assert.match(rui, /fittingsKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
   assert.doesNotMatch(rui, /kit\/src\/index\.js/, 'realm-ui does not import legacy kit/src/index.js WebGPU stage (#1490)')
   assert.match(rui, /\.\.\/kit\/src\/core\/sound\.js/, 'realm-ui imports lightweight switch-click audio directly')
   const lobbies = readFileSync(join(here, 'page/lobbies.ts'), 'utf8')

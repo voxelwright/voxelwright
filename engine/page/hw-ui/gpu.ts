@@ -119,6 +119,11 @@ export interface HwUiRenderer {
    */
   wheelReady(): boolean
   /**
+   * Whether the parts last set could be drawn in `build` this frame. A lazy renderer starts compiling what it lacks, so
+   * a build picked in play goes on once its materials are ready, and the one before it stays drawn until then.
+   */
+  themeReady(build: unknown): boolean
+  /**
    * Records the weapon wheel over `target`, after `encode` in the same encoder: the parts round it stay on the path they
    * were on, and the wheel alone reads the picture's pyramid. Returns whether it was drawn.
    */
@@ -703,8 +708,8 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   }
 
   // Keep materials with moving or complex probes on the direct path.
-  function canRetain() {
-    return theme.build.lightingMode !== 'spectrum' && list.every(p => {
+  function canRetain(worn: HwTheme = theme) {
+    return worn.build.lightingMode !== 'spectrum' && list.every(p => {
       if ((p.flags ?? 0) & (HW_FLAG.spectrum | HW_FLAG.ring)) return false
       switch (p.kind) {
         case 'panel': case 'cavity': case 'keycap': case 'grooveLed':
@@ -722,7 +727,18 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       device.queue.writeBuffer(themeBuf, 0, theme.data)
       return theme
     },
-    storageFormat, canRetain,
+    storageFormat,
+    canRetain: () => canRetain(),
+    themeReady(build) {
+      if (!lazy) return true
+      const next = themeFromBuild(build)
+      const bake = canRetain(next)
+      const now = new Set(list.map((p) => uiKey(next.translucent, bake, materialIndex(HW_KIND[p.kind]))))
+      const ready = ensurePipelines([...now, 'guide', ...bake ? ['coverBlend', 'wipe', 'occlude'] : ['down']])
+      // The rest of its materials follow, so closing a panel or meeting a new part does not wait for them.
+      if (ready) ensurePipelines(MATERIALS.flatMap((_, family) => [uiKey(next.translucent, true, family), uiKey(next.translucent, false, family)]))
+      return ready
+    },
     prewarm() {
       // (`cover` is the storage overlay's, which the page's mount never asks for.)
       const keys = ['down', 'guide', 'coverBlend', 'wipe', 'occlude', 'wheel']

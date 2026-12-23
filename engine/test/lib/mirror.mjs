@@ -50,7 +50,7 @@ export async function mirrorPage(context) {
       if (canvas.nextSibling !== k.copy) canvas.after(k.copy)
       // (The world's canvas is fixed too, and not always the size of the window: the podium's reaches above it on a phone.)
       Object.assign(k.copy.style, { position: world ? 'fixed' : 'absolute', inset: 'auto', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` },
-      { margin: '0', pointerEvents: 'none', zIndex: style.zIndex, opacity: style.opacity, objectFit: style.objectFit, borderRadius: style.borderRadius, display: style.display, visibility: style.visibility })
+      { margin: '0', pointerEvents: 'none', zIndex: style.zIndex, opacity: style.opacity, objectFit: style.objectFit, borderRadius: style.borderRadius, display: style.display, visibility: style.visibility === 'visible' ? '' : style.visibility })
     }
     const mirror = (context, texture) => {
       const canvas = context.canvas, k = known.get(context)

@@ -36,6 +36,23 @@ html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --hud-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
+/* The light finish (Opal, on a ceramic build) carries dark words for its light plates. What stays smoked glass there keeps
+   light ones (#2436): the key prompts, the thumb's keys, the wheel's panes, and the corner strips, which wear the
+   enclosure's smoked glass. The weapon strip is ceramic where the hardware pass draws it, and smoked where CSS does. */
+html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #realm .cue, #realm .act, #realm .wheel, #realm .held:not([data-vx-gpu])) {
+  --vx-hw-ink: #f4f1ea;
+  --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
+  --vx-hw-cap-ink: #f4f1ea;
+  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-stunt-ink: #3ee8a0;
+  --vx-ink: var(--vx-hw-ink);
+  --vx-ink-quiet: var(--vx-hw-ink-dim);
+  --lit-legend: var(--vx-hw-cap-ink);
+}
+
+/* The Make composer is a display: its words are light in every finish, so its well stays dark. */
+html[data-vx-finish="opal"] #ask.open #ask-row { background: #17191c; }
+
 /* Fine 2px voxel pitch for sleek low-profile in-play keys; 3px for the Settings enclosure. */
 html[data-hud] #realm .fold,
 html:not(.first)[data-hud] #realm :is(.held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
@@ -65,7 +82,7 @@ html:not(.first)[data-hud] #first .corner { display: none !important; }
 @media not (pointer: coarse) { [data-panel="emote-trigger"] { display: none !important; } }
 html.first [data-panel="emote-trigger"] { display: none !important; }
 /* While the Settings panel or radial pie wheel is open, hide overlapping corner chrome cleanly. */
-html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
+html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held, #entry-title),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
@@ -321,13 +338,13 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 #realm .held .wp-ammo { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
 #realm .held.ammo .name::before { content: '·'; margin-inline-end: 7px; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held:not(.ammo) .wp-ammo { display: none; }
-#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
+#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink, #f6f8fa); }
 #realm .held .wp-res { font: 600 12px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held.low .wp-mag { color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 8px rgb(255 79 36 / 0.45); }
 #realm .held.reloading .wp-mag { opacity: 0.5; }
 #realm .held .name { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vx-hw-ink, #e2ebf0); }
 #realm .held .ic { display: grid; place-items: center; }
-#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: #eef2f5; opacity: 0.92; }
+#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: var(--vx-hw-ink, #eef2f5); opacity: 0.92; }
 #realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
 #realm .held .vx-bolt.tl { top: 3px; left: 3px; }
 #realm .held .vx-bolt.tr { top: 3px; right: 3px; }
@@ -1207,6 +1224,8 @@ html.quick-menu-open #aim { visibility: hidden !important; }
   color: var(--vx-hw-amber, #ffbe66);
   font-variant-numeric: tabular-nums;
 }
+html[data-vx-finish="opal"] #realm .quick-menu .qm-clock { color: var(--vx-hw-accent-ink); }
+html[data-vx-finish="opal"] #realm .quick-menu .qm-empty { background: rgb(10 14 18 / 0.08); }
 #realm .quick-menu .qm-offers,
 #realm .quick-menu .qm-world-grid {
   display: flex;

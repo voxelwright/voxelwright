@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { readPlayHud } from './lib/page-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { HARDWARE_BUILD_EVENT } from '../kit/src/core/hardware-theme.js'
 
 let passed = 0
 const failures = []
@@ -669,7 +670,19 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   const e = new Event('storage'); e.key = 'vw.hwBuild'
   ev.dispatchEvent(e)
   assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
-  assert.match(read('page/realm-ui/comfort.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+  // One choice dresses it all (#2436): the slim finish follows the build, by itself.
+  assert.equal(attrs.get('data-vx-finish'), 'opal')
+  for (const [enclosure, slim] of Object.entries({ 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'smoke-poly': 'smoke', 'forged-carbon': 'smoke', 'jade-poly': 'smoke', 'purple-poly': 'smoke' })) {
+    saved = JSON.stringify({ enclosure })
+    ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+    assert.equal(attrs.get('data-vx-enclosure'), enclosure)
+    assert.equal(attrs.get('data-vx-finish'), slim, enclosure)
+  }
+  saved = null; ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+  assert.equal(attrs.get('data-vx-finish'), 'alloy', 'no build is Alloy')
+  const comfort = read('page/realm-ui/comfort.ts')
+  assert.match(comfort, /applyHudEnclosure\(html\)/)
+  assert.doesNotMatch(comfort, /vxFinish/, 'nothing else picks a slim finish')
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
   assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)

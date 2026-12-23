@@ -669,6 +669,7 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
     pod.setAttribute('data-vx-hw', 'panel')
     pod.setAttribute('data-vx-depth', '1')
     pod.setAttribute('data-vx-gpu-ready', '')
+    pod.setAttribute('data-vx-flush', '')
   }
   stack.append(wantedCard, healthCard)
 

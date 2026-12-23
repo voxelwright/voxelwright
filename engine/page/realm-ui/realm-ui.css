@@ -25,7 +25,11 @@ html.first #realm .esc-backdrop { display: none !important; }
     background: rgb(8 12 16 / 0.28);
   }
 }
+/* The pass draws the console into the canvas, under this scrim (#2436): a tint here would film over its keys and lamps. */
+#realm:has(> #realm-sky[data-vx-gpu]) > .esc-backdrop { background: transparent !important; }
 
+/* Nothing in the Post-processing bay to show: no bay. */
+#realm:not([data-experimental]) .esc-postfx:not(:has(> .vx-toggle:not(.esc-experimental-only))) { display: none; }
 /* The modal may hand off to Report or the map. Tie this suppression to the actual
    Settings panel so closing another dialog cannot reveal the underlying HUD. */
 html:not(.first):has(#realm.open > #realm-sky:not([hidden])) :is(#minimap, #aim, #realm .cues, #where, #hood-toast, .police-hud, [data-panel="drive-hud"], #realm .held, #realm .act) {
@@ -519,7 +523,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
 #realm-sky .setups > label { padding-inline: calc(var(--vx) * 1.5); }
 #realm-sky .setups > label.wide { grid-column: 1 / -1; }
 @media (pointer: coarse) { #realm-sky .setups { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-#realm-sky .auto-detect { inline-size: 100%; justify-content: center; }
+#realm-sky .gfx-setup-row { display: flex; flex-direction: column; gap: 6px; min-inline-size: 0; }
+#realm-sky .auto-detect { justify-content: center; }
 #realm-sky .graphics { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #realm-sky .gfx-toggles {
   display: flex;
@@ -664,7 +669,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   align-items: center;
   gap: 12px;
 }
-#realm-sky .speed-units { grid-auto-flow: column; grid-template-columns: repeat(2, minmax(56px, 1fr)); inline-size: auto; }
+#realm-sky .speed-units { grid-auto-flow: column; grid-template-columns: repeat(2, minmax(66px, 1fr)); inline-size: auto; }
 #realm-sky .esc-postfx {
   display: flex;
   flex-direction: column;
@@ -829,7 +834,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   outline-offset: 1px;
 }
 
-/* ── Comfort tab: four touchable material tiles that switch the finish live ── */
+/* ── Comfort tab: the seven finishes, each a small console of its own cheeks, plate, cap and lamp in a dark socket (#2436) ── */
 #realm-sky .fin-chips {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -844,66 +849,66 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
+  min-inline-size: 0;
   cursor: pointer;
-  color: var(--vx-hw-ink-dim);
-  font: 600 10.5px/1 var(--vx-font);
-  letter-spacing: 0.03em;
+  color: var(--esc-ink-dim, var(--vx-hw-ink-dim));
+  font: 500 11.5px/1.15 var(--vx-craft-font, var(--vx-font));
   text-align: center;
   -webkit-tap-highlight-color: transparent;
 }
 #realm-sky .fin-tile {
+  display: block;
+  box-sizing: border-box;
+  block-size: 52px;
+  padding: 4px;
+  border-radius: 8px;
+  background: linear-gradient(#030405, #0d0f12);
+  box-shadow: inset 0 2px 4px #000c, inset 0 0 0 1px #000a, 0 1px 0 var(--vx-hw-rim-hi);
+  pointer-events: none;
+}
+#realm-sky .fin-slab {
   position: relative;
   display: block;
-  block-size: 44px;
+  block-size: 100%;
+  border-radius: 5px;
+  background: var(--fin-cheek) 0 0 / 11% 100% no-repeat, var(--fin-cheek) 100% 0 / 11% 100% no-repeat, var(--fin-plate);
+  box-shadow: inset 0 1px 0 #ffffff3d, inset 0 -2px 0 #0006, 0 2px 3px #000a;
+}
+#realm-sky .fin-slab::before {
+  content: "";
+  position: absolute;
+  inset: 20% 25% 24%;
   border-radius: 3px;
-  box-shadow:
-    0 0 0 1px rgb(0 0 0 / 0.55),
-    0 1px 0 rgb(255 255 255 / 0.22) inset,
-    0 -2px 0 rgb(0 0 0 / 0.30) inset,
-    0 3px 0 rgb(0 0 0 / 0.38),
-    0 4px 8px rgb(0 0 0 / 0.40);
-  transform: translateY(0);
+  background: linear-gradient(#ffffff2e, #ffffff00 45%), var(--fin-cap);
+  box-shadow: inset 0 1px 0 #ffffff4d, 0 0 0 1.5px #000b, 0 2px 0 1px #0009;
   transition: transform 110ms var(--vx-ease-out);
 }
-#realm-sky .fin-chip[data-finish="alloy"] .fin-tile {
-  background:
-    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.035) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #3d454c 0%, #2a3036 100%);
-}
-#realm-sky .fin-chip[data-finish="opal"] .fin-tile {
-  background: radial-gradient(120% 90% at 30% 20%, #ffffff 0%, #eef2f3 45%, #d6dde1 100%);
-}
-#realm-sky .fin-chip[data-finish="walnut"] .fin-tile {
-  background:
-    repeating-linear-gradient(172deg, rgb(40 20 8 / 0.28) 0 2px, transparent 2px 6px, rgb(255 220 180 / 0.06) 6px 7px, transparent 7px 11px),
-    linear-gradient(180deg, #8a5a36 0%, #6b4226 100%);
-}
-#realm-sky .fin-brass {
+/* The tile's own lamp, dark at rest and lit in the build's colour on the one worn. */
+#realm-sky .fin-slab::after {
+  content: "";
   position: absolute;
-  inset: auto 0 9px;
+  inset: auto 38% 36%;
   block-size: 3px;
-  background: linear-gradient(180deg, #f1d58e, #a87f34);
-  box-shadow: 0 1px 0 rgb(0 0 0 / 0.4);
+  border-radius: 2px;
+  background: linear-gradient(#0009, #0009), var(--fin-lamp);
+  box-shadow: inset 0 0 0 0.5px #0009;
 }
-#realm-sky .fin-chip[data-finish="smoke"] .fin-tile {
-  background:
-    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 6px),
-    linear-gradient(160deg, rgb(70 78 88 / 0.65) 0%, rgb(20 24 30 / 0.78) 70%);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.14) inset,
-    0 0 0 1px rgb(0 0 0 / 0.55),
-    0 3px 0 rgb(0 0 0 / 0.38),
-    0 4px 8px rgb(0 0 0 / 0.40);
-}
-#realm-sky .fin-chip:active .fin-tile { transform: translateY(1.5px); }
-#realm-sky .fin-chip[aria-pressed="true"] { color: var(--vx-hw-ink); }
-#realm-sky .fin-chip[aria-pressed="true"] .fin-tile {
-  transform: translateY(1.5px);
-  outline: 1.5px solid var(--vx-vermilion);
-  outline-offset: 2px;
-}
+#realm-sky .fin-chip[data-finish="obsidian-walnut"] { --fin-cheek: linear-gradient(#8a5636, #5b3420); --fin-plate: linear-gradient(#2d2f32, #1c1d20); --fin-cap: #3a3c40; --fin-lamp: #ff4726; }
+#realm-sky .fin-chip[data-finish="prism-poly"] { --fin-cheek: linear-gradient(#a9cddd99, #4b6b7a99); --fin-plate: repeating-linear-gradient(90deg, #a5d6ea1f 0 1px, #0000 1px 7px), linear-gradient(150deg, #4d6f80, #1c2a33 70%); --fin-cap: #26343c; --fin-lamp: linear-gradient(90deg, #ff5a8a, #ffd24a, #4be8ff, #a06bff); }
+#realm-sky .fin-chip[data-finish="bay-mist-horizon"] { --fin-cheek: linear-gradient(#7d4a2c, #4c2a18); --fin-plate: linear-gradient(#33241a, #1d140e); --fin-cap: #cdb98f; --fin-lamp: #ff9e3b; }
+#realm-sky .fin-chip[data-finish="carbon-low-pro"] { --fin-cheek: linear-gradient(#c3cad1, #7d858d); --fin-plate: repeating-linear-gradient(45deg, #15161a 0 2px, #2b2d32 2px 4px); --fin-cap: #26282e; --fin-lamp: #4be8ff; }
+#realm-sky .fin-chip[data-finish="glossy-white-ceramic"] { --fin-cheek: linear-gradient(#ffffff, #cfcdc6); --fin-plate: linear-gradient(#e9e7e1, #c6c3bb); --fin-cap: #f6f4ee; --fin-lamp: #ff4726; }
+#realm-sky .fin-chip[data-finish="atomic-jade"] { --fin-cheek: linear-gradient(#63cdbb, #1f7d70); --fin-plate: repeating-linear-gradient(90deg, #a6ffe51f 0 1px, #0000 1px 7px), linear-gradient(150deg, #2f9a8b, #0f4a43 75%); --fin-cap: #17675d; --fin-lamp: #ff7a2f; }
+#realm-sky .fin-chip[data-finish="atomic-purple"] { --fin-cheek: linear-gradient(#b797e6, #61408f); --fin-plate: repeating-linear-gradient(90deg, #dcc2ff1f 0 1px, #0000 1px 7px), linear-gradient(150deg, #7a56b0, #34204f 75%); --fin-cap: #4b2f78; --fin-lamp: #4be8ff; }
+#realm-sky .fin-chip:active .fin-slab::before { transform: translateY(1.5px); }
+#realm-sky .fin-chip[aria-pressed="true"] { color: var(--esc-ink, var(--vx-hw-ink)); }
+#realm-sky .fin-chip[aria-pressed="true"] .fin-tile { box-shadow: inset 0 0 0 1px #000a, 0 0 0 1.5px var(--esc-lit, var(--vx-vermilion)), 0 0 9px var(--esc-lit-glow, var(--vx-vermilion-glow)); }
+#realm-sky .fin-chip[aria-pressed="true"] .fin-slab::after { background: var(--fin-lamp); box-shadow: 0 0 5px 1px color-mix(in srgb, var(--esc-lit, var(--vx-vermilion)) 60%, transparent); }
 #realm-sky .fin-chip:focus-visible { outline: none; }
-#realm-sky .fin-chip:focus-visible .fin-tile { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+#realm-sky .fin-chip:focus-visible .fin-tile { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) {
+  #realm-sky .fin-chip:hover { color: var(--esc-ink, var(--vx-hw-ink)); }
+}
 #realm-sky .comfort-switches {
   display: flex;
   flex-direction: column;
@@ -1154,7 +1159,7 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .vx-toggle-group > label,
   #realm-sky .vx-slide-toggle-paddle,
   #realm-sky .vx-led-pip,
-  #realm-sky .fin-tile,
+  #realm-sky .fin-slab::before,
   #realm-sky .vx-hold-fill {
     transition-duration: 0.001ms !important;
   }
@@ -1167,7 +1172,7 @@ html[data-vx-motion="reduce"] #realm-sky .vx-button,
 html[data-vx-motion="reduce"] #realm-sky .vx-toggle-group > label,
 html[data-vx-motion="reduce"] #realm-sky .vx-slide-toggle-paddle,
 html[data-vx-motion="reduce"] #realm-sky .vx-led-pip,
-html[data-vx-motion="reduce"] #realm-sky .fin-tile,
+html[data-vx-motion="reduce"] #realm-sky .fin-slab::before,
 html[data-vx-motion="reduce"] #realm-sky .vx-hold-fill {
   transition-duration: 0.001ms !important;
 }

@@ -12,12 +12,11 @@ import { EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, loadShowSpeedo, loadSpeedUnit, m
 import type { AudioPrefs } from "../sound/audio-prefs.ts"
 import {
   TABS, VISION_OPTIONS, clock, realmCaptureActions, realmGraphicsMarkup, realmLookOptions, realmPostFx,
-  ENGINE_SOUND_NAMES, ENGINE_SOUND_TITLES, FINISH_LABELS, MANUAL_PRESETS, MODE_NAMES, MODE_TITLES, NAMES,
-  UPSCALE_NAMES, UPSCALE_TITLES, WINDOW_FX_NAMES, WINDOW_FX_TITLES, type RealmPage, type UiFinish,
+  ENGINE_SOUND_NAMES, ENGINE_SOUND_TITLES, MANUAL_PRESETS, MODE_NAMES, MODE_TITLES, NAMES,
+  UPSCALE_NAMES, UPSCALE_TITLES, WINDOW_FX_NAMES, WINDOW_FX_TITLES, type RealmPage,
 } from "./options.ts"
 
 interface InitialSettings {
-  currentFinish: UiFinish
   uiAccess: UiAccessPrefs
   shooterPrefs: ShooterPrefs
   experimentalTools: boolean
@@ -27,7 +26,7 @@ interface InitialSettings {
 }
 
 export function mountRealm(page: RealmPage, initial: InitialSettings) {
-  const { currentFinish, uiAccess, shooterPrefs, experimentalTools, experimentalDriverCam, experimentalSettings, initAudio } = initial
+  const { uiAccess, shooterPrefs, experimentalTools, experimentalDriverCam, experimentalSettings, initAudio } = initial
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -42,6 +41,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
   const savedLook = loadSavedLookTheme()
   const lookOpts = realmLookOptions(savedLook)
   const scalePct = Math.round(uiAccess.scale * 100)
+  const enclosure = savedEnclosure()
 
   root.innerHTML = /* html */ `
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
@@ -52,7 +52,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
       <i class="vx-screw bl" aria-hidden="true"></i>
       <i class="vx-screw br" aria-hidden="true"></i>
       <div class="vx-plate esc-plate" data-vx-hw="none">
-        ${craftHeaderMarkup(savedEnclosure())}
+        ${craftHeaderMarkup(enclosure)}
 
         <div class="esc-applying" role="status" aria-live="polite" hidden>
           <i class="esc-applying-led" aria-hidden="true"></i>
@@ -67,7 +67,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
           <div class="vx-craft-aperture esc-aperture" data-vx-hw="none">
           <div class="esc-panes vx-fade-y">
             <!-- 1. WORLD & SKY -->
-            <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world">
+            <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world" data-title="World &amp; sky">
               ${page.modes ? `<div class="esc-field">
                 <div class="esc-field-hdr"><h2>Sky mode</h2></div>
                 <div class="vx-toggle-group modes" role="radiogroup" aria-label="Sky">
@@ -113,14 +113,16 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
             </div>
 
             <!-- 2. GRAPHICS -->
-            <div class="esc-pane part gfx" id="esc-pane-graphics" role="tabpanel" aria-labelledby="esc-tab-graphics" hidden>
+            <div class="esc-pane part gfx" id="esc-pane-graphics" role="tabpanel" aria-labelledby="esc-tab-graphics" data-title="Graphics" hidden>
               ${page.graphics ? `
-                ${page.graphics.resolution ? `<div class="gfx-setup">
+                ${page.graphics.resolution ? `<div class="esc-field gfx-setup">
                   <header class="sub g"><h3>Preset</h3><output class="setup-auto" aria-live="polite"></output></header>
-                  ${gfx.setups}
-                  <button class="vx-button auto-detect" type="button" title="Detect the best graphics tier for this GPU and display">Auto-detect</button>
+                  <div class="gfx-setup-row">
+                    ${gfx.setups}
+                    <button class="vx-button auto-detect" type="button" title="Detect the best graphics tier for this GPU and display">Auto-detect</button>
+                  </div>
                 </div>` : ''}
-                <div class="custom" ${page.graphics.resolution ? 'hidden' : ''}>
+                <div class="esc-field custom" ${page.graphics.resolution ? 'hidden' : ''}>
                   ${page.graphics.resolution ? `<div class="gfx-level">
                     <header class="sub g"><h3>Graphics features</h3></header>
                     ${gfx.toggles}
@@ -131,17 +133,17 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                   </div>`}
                 </div>
               ` : '<p class="esc-sub-note">Graphics controls are not available in this view.</p>'}
-              ${postFxList.length ? '<div class="esc-postfx" role="group" aria-label="Post-processing"></div>' : ''}
+              ${postFxList.length ? '<div class="esc-field esc-postfx" role="group" aria-label="Post-processing"><div class="esc-field-hdr"><h3>Post-processing</h3></div></div>' : ''}
             </div>
 
             <!-- 3. SCREEN -->
-            <div class="esc-pane part screen" id="esc-pane-screen" role="tabpanel" aria-labelledby="esc-tab-screen" hidden>
-              ${page.fov ? `<div class="fov-amount" title="Field of view: how much of the world the camera shows, top to bottom. Wider windows show it no wider than a comfortable angle.">
+            <div class="esc-pane part screen" id="esc-pane-screen" role="tabpanel" aria-labelledby="esc-tab-screen" data-title="Screen" hidden>
+              ${page.fov ? `<div class="esc-field esc-half fov-amount" title="Field of view: how much of the world the camera shows, top to bottom. Wider windows show it no wider than a comfortable angle.">
                 <header class="sub"><h3>Field of view</h3><output class="vx-oled vermilion fov-out" aria-live="off">${page.fov.get()}°</output></header>
                 ${faderMarkup(`<input class="fov" type="range" min="${page.fov.min}" max="${page.fov.max}" step="1" value="${page.fov.get()}" aria-label="Field of view in degrees">`)}
               </div>` : ''}
               ${page.graphics && (page.graphics.resolution || page.graphics.upscaler || page.graphics.motionBlur) ? `
-                ${page.graphics.resolution ? `<div class="res-dynamic">
+                ${page.graphics.resolution ? `<div class="esc-field esc-half res-dynamic">
                   <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
                     <span class="r-title">Dynamic resolution</span>
                     <input type="checkbox" role="switch" class="res-auto">
@@ -155,30 +157,30 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                     ${faderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', faderMarks(30, 100, [30, 50, 75, 100], pctText))}
                   </div>
                 </div>` : ''}
-                ${page.graphics.upscaler ? `<div class="res-upscale">
+                ${page.graphics.upscaler ? `<div class="esc-field esc-half res-upscale">
                   <header class="sub"><h3>Upscaling</h3></header>
                   <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
                     ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
                   </div>
                 </div>
-                <div class="res-sharpness">
+                <div class="esc-field esc-half res-sharpness">
                   <header class="sub"><h3>Sharpness</h3><output class="vx-oled vermilion sharp" aria-live="off"></output></header>
                   ${faderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">')}
                 </div>` : ''}
-                ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
+                ${page.graphics.motionBlur ? `<div class="esc-field esc-half blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
                   <header class="sub"><h3>Motion blur</h3><output class="vx-oled vermilion blur" aria-live="off"></output></header>
                   ${faderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">')}
                 </div>` : ''}
-                ${page.graphics.resolution ? `<div class="fps-limit">
-                  <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
-                  ${gfx.limit}
-                </div>` : ''}
               ` : '<p class="esc-sub-note">Screen controls are not available in this view.</p>'}
               ${drivingHudMarkup(loadSpeedUnit(), loadShowSpeedo())}
+              ${page.graphics?.resolution ? `<div class="esc-field fps-limit">
+                <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
+                ${gfx.limit}
+              </div>` : ''}
             </div>
 
             <!-- 4. CONTROLS -->
-            <div class="esc-pane" id="esc-pane-controls" role="tabpanel" aria-labelledby="esc-tab-controls" hidden>
+            <div class="esc-pane" id="esc-pane-controls" role="tabpanel" aria-labelledby="esc-tab-controls" data-title="Controls" hidden>
               <div class="esc-field mouse-aim">
                 <div class="esc-field-hdr"><h2>Mouse &amp; Aim</h2></div>
                 <div class="aim-row">
@@ -219,12 +221,14 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                   ${SLIDE_TOGGLE}
                 </label>
               </div>
-              <div class="bind-head">
-                <h2>Key bindings</h2>
-                <button class="vx-hw-key esc-reset-keys" type="button" title="Restore all default key bindings">Reset all keys</button>
+              <div class="esc-field bindings">
+                <div class="bind-head">
+                  <h2>Key bindings</h2>
+                  <button class="vx-hw-key esc-reset-keys" type="button" title="Restore all default key bindings">Reset all keys</button>
+                </div>
+                <output class="bind-status" aria-live="polite"></output>
+                <div class="bind-list"></div>
               </div>
-              <output class="bind-status" aria-live="polite"></output>
-              <div class="bind-list"></div>
               ${page.driveControls ? `<div class="esc-field controls-row">
                 <div class="esc-field-hdr"><h3>Touch driving</h3></div>
                 <button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Touch driving controls…</button>
@@ -232,14 +236,17 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
             </div>
 
             <!-- 5. COMFORT -->
-            <div class="esc-pane" id="esc-pane-comfort" role="tabpanel" aria-labelledby="esc-tab-comfort" hidden>
-              <div class="esc-field">
-                <div class="esc-field-hdr"><h2>Hardware finish</h2></div>
-                ${finishTilesMarkup(currentFinish, FINISH_LABELS)}
-                <p class="esc-sub-note">The play HUD's finish. This console wears your Finish &amp; Fittings build: its badge, top left, opens it.</p>
+            <div class="esc-pane" id="esc-pane-comfort" role="tabpanel" aria-labelledby="esc-tab-comfort" data-title="Comfort" hidden>
+              <div class="esc-field esc-finish">
+                <div class="esc-field-hdr">
+                  <h2>Hardware finish</h2>
+                  <button class="vx-hw-key esc-fittings" type="button" data-esc-nav="fittings" title="Keycaps, lighting and metal one by one, in the Studio">Fittings…</button>
+                </div>
+                ${finishTilesMarkup(enclosure)}
+                <p class="esc-sub-note">Dresses the HUD, the wheels, every menu and the Studio.</p>
               </div>
 
-              <div class="esc-field">
+              <div class="esc-field esc-half">
                 <div class="esc-field-hdr">
                   <h2>UI scale</h2>
                   <output class="vx-oled vermilion ui-scale-out" aria-live="off">${scalePct}%</output>
@@ -247,26 +254,27 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                 ${faderMarkup(`<input class="ui-scale" type="range" min="${UI_SCALE_MIN}" max="${UI_SCALE_MAX}" step="5" value="${scalePct}" aria-label="UI scale percentage">`, faderMarks(UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_MARKS, pctText))}
               </div>
 
-              <div class="esc-field">
+              <div class="esc-field esc-half">
                 <div class="esc-field-hdr"><h2>Color vision assist</h2></div>
                 <div class="vx-toggle-group vision-bank" role="radiogroup" aria-label="Color vision assist">
                   ${VISION_OPTIONS.map((v) => `<label title="${v.label}"><input type="radio" name="realm-vision" value="${v.id}"${v.id === uiAccess.vision ? ' checked' : ''}>${v.shortLabel}</label>`).join('')}
                 </div>
               </div>
 
-              <div class="esc-field">
-                <div class="esc-field-hdr"><h2>Speed optics comfort</h2></div>
-                ${page.graphics?.motionBlur ? `<div class="esc-field-hdr"><h3>Motion blur</h3></div>
+              ${page.graphics?.motionBlur ? `<div class="esc-field esc-half">
+                <div class="esc-field-hdr"><h2>Motion blur</h2></div>
                 <div class="vx-toggle-group blur-comfort-bank" role="radiogroup" aria-label="Motion blur comfort level">
                   ${(['off', 'low', 'high'] as const).map((lvl) => `<label title="Motion blur: ${lvl}"><input type="radio" name="realm-blur-comfort" value="${lvl}"${lvl === motionBlurLevelOf(page.graphics?.motionBlur?.get() ?? 0) ? ' checked' : ''}>${lvl === 'off' ? 'Off' : lvl === 'low' ? 'Low' : 'High'}</label>`).join('')}
-                </div>` : ''}
-                <div class="esc-field-hdr"><h3>Boost chromatic fringe</h3></div>
+                </div>
+              </div>` : ''}
+              <div class="esc-field esc-half">
+                <div class="esc-field-hdr"><h2>Boost color fringe</h2></div>
                 <div class="vx-toggle-group chromatic-bank" role="radiogroup" aria-label="Boost peripheral chromatic fringe">
                   ${(['off', 'low', 'high'] as const).map((lvl) => `<label title="Boost peripheral chromatic fringe: ${lvl}"><input type="radio" name="realm-chromatic" value="${lvl}"${lvl === uiAccess.speedChromatic ? ' checked' : ''}>${lvl === 'off' ? 'Off' : lvl === 'low' ? 'Low' : 'High'}</label>`).join('')}
                 </div>
               </div>
 
-              <div class="comfort-switches">
+              <div class="esc-field comfort-switches">
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Captions</strong><small>Show dialogue and audio cue captions</small></span>
                   <input type="checkbox" role="switch" class="acc-captions"${uiAccess.captions ? ' checked' : ''}>
@@ -296,7 +304,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
             </div>
 
             <!-- 6. AUDIO & SYSTEM -->
-            <div class="esc-pane" id="esc-pane-system" role="tabpanel" aria-labelledby="esc-tab-system" hidden>
+            <div class="esc-pane" id="esc-pane-system" role="tabpanel" aria-labelledby="esc-tab-system" data-title="Audio &amp; system" hidden>
               <div class="esc-field audio-levels" role="group" aria-label="Audio volume and mute">
                 <div class="esc-field-hdr"><h2>Audio &amp; Volume</h2></div>
                 <div class="comfort-switches">
@@ -306,24 +314,32 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                     ${SLIDE_TOGGLE}
                   </label>
                 </div>
-                <div class="esc-field-hdr audio-sub">
-                  <h3>Master volume</h3>
-                  <output class="vx-oled vermilion audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
+                <div class="audio-faders">
+                  <div class="audio-fader">
+                    <div class="esc-field-hdr audio-sub">
+                      <h3>Master volume</h3>
+                      <output class="vx-oled vermilion audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
+                    </div>
+                    ${faderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`)}
+                  </div>
+                  <div class="audio-fader">
+                    <div class="esc-field-hdr audio-sub">
+                      <h3>Effects (SFX)</h3>
+                      <output class="vx-oled vermilion audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
+                    </div>
+                    ${faderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`)}
+                  </div>
+                  <div class="audio-fader">
+                    <div class="esc-field-hdr audio-sub">
+                      <h3>Music &amp; radio</h3>
+                      <output class="vx-oled vermilion audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
+                    </div>
+                    ${faderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`)}
+                  </div>
                 </div>
-                ${faderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`)}
-                <div class="esc-field-hdr audio-sub">
-                  <h3>Effects (SFX)</h3>
-                  <output class="vx-oled vermilion audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
-                </div>
-                ${faderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`)}
-                <div class="esc-field-hdr audio-sub">
-                  <h3>Music &amp; radio</h3>
-                  <output class="vx-oled vermilion audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
-                </div>
-                ${faderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`)}
               </div>
 
-              ${page.engineSound ? `<div class="esc-field engine-snd">
+              ${page.engineSound ? `<div class="esc-field esc-half engine-snd">
                 <header class="sub"><h3>Engine sound</h3></header>
                 <div class="vx-toggle-group engine-sound" role="radiogroup" aria-label="Engine sound">
                   ${page.engineSound.modes.map((m) => `<label title="${ENGINE_SOUND_TITLES[m]}"><input type="radio" name="realm-engine-sound" value="${m}">${ENGINE_SOUND_NAMES[m]}</label>`).join('')}
@@ -345,7 +361,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
 
               ${page.offline ? offlineMarkup(page.offline.name, page.offline.iosTab) : ''}
 
-              ${page.saved ? `<div class="esc-field part saved" role="group" aria-label="Saved game">
+              ${page.saved ? `<div class="esc-field esc-half part saved" role="group" aria-label="Saved game">
                 <div class="esc-field-hdr"><h2>Saved place &amp; car</h2></div>
                 <div class="saved-keys">
                   <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
@@ -400,7 +416,6 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'vx-button'
-      button.setAttribute('data-vx-hw', 'keycap')
       button.textContent = action.label
       button.addEventListener('click', () => action.run?.())
       captureRow.append(button)
@@ -438,6 +453,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
 
   const $ = <T extends Element>(s: string) => root.querySelector<T>(s)!
   const panel = $<HTMLElement>('#realm-sky')
+  for (const key of panel.querySelectorAll('.esc-pane .vx-button')) key.setAttribute('data-vx-hw', 'keycap')
   // A physical groove needs a measured box even when its emitter is dark.
   for (const label of panel.querySelectorAll('.vx-toggle-group > label')) {
     label.setAttribute('data-vx-hw', 'keycap')

@@ -155,27 +155,6 @@ export interface RealmPage extends RealmLookOptions {
   saved?: { forget(): void; playIntro(): void }
 }
 
-export const UI_FINISHES = ['alloy', 'walnut', 'smoke', 'opal'] as const
-export type UiFinish = (typeof UI_FINISHES)[number]
-
-export const FINISH_LABELS: Record<UiFinish, string> = {
-  alloy: 'Alloy',
-  walnut: 'Walnut',
-  smoke: 'Smoke',
-  opal: 'Opal',
-}
-export const UI_FINISH_PREF = 'vw.uiFinish' as const
-export const isUiFinish = (v: unknown): v is UiFinish => typeof v === 'string' && (UI_FINISHES as readonly string[]).includes(v)
-
-export const loadSavedFinish = (): UiFinish => {
-  try {
-    const raw = save.prefs.getItem(UI_FINISH_PREF)
-    return isUiFinish(raw) ? raw : 'alloy'
-  } catch {
-    return 'alloy'
-  }
-}
-
 export const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
 export const MODE_TITLES: Record<Mode, string> = { light: 'The city at a quarter past five, the sun low and the towers warm', dark: 'The city at half past nine at night, every window lit', sf: "San Francisco's own time, sun and moon, and its weather as the National Weather Service last saw it at SFO" }
 

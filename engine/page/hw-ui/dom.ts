@@ -82,7 +82,7 @@ const KEY_SELECTOR = ['[data-vx-hw="keycap"]', ...CRAFT_ROLES.filter(([, role]) 
 /** A rack module and a well cut in one, drawn plain in the finish's own colours (HW_FLAG.rack). */
 const RACK = '.vx-craft-module, .vx-craft-well'
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
-const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
+const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, .vx-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
  * Scrollers and wells whose box cuts what they hold. The shared paint selector scrolls its swatch grid
  * (`.paint-chips`, marked `data-paint-grid`) and its family keys (`.paint-families`) sideways inside the podium's

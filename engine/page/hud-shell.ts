@@ -827,10 +827,17 @@ export function speedUnitLabel(unit: SpeedUnit): 'MPH' | 'KM/H' {
  */
 export const HUD_ENCLOSURES: readonly string[] = HARDWARE_OPTIONS.enclosure
 
+/** The kit's slim finish (`data-vx-finish`: the inks, glass and rims of the HUD's plates and strips). */
+export type SlimFinish = 'alloy' | 'walnut' | 'smoke' | 'opal'
+/** The slim finish that suits each enclosure: walnut keeps its wood, light ceramic reads dark ink on opal, resin and carbon smoke. */
+const SLIM_FOR_ENCLOSURE: Readonly<Record<string, SlimFinish>> = { 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'glazed-ceramic': 'opal' }
+/** One choice dresses everything (#2436): the slim finish is read off the build, never picked by itself. No build is Alloy. */
+export const slimFinishOf = (enclosure: string | null): SlimFinish => enclosure === null ? 'alloy' : SLIM_FOR_ENCLOSURE[enclosure] ?? 'smoke'
+
 /**
  * The enclosure the HUD wears: `?hw=<preset>` (a preview for captures, e.g. `?hw=atomic-purple`, never saved), else
- * the build the player saved in a hardware surface (the kit's `vw.hwBuild`), else none, and the Settings console's
- * finish (`data-vx-finish`) dresses the HUD alone. Reads the kit's own key in the kit's own form; a blocked or broken
+ * the build the player saved in a hardware surface (the kit's `vw.hwBuild`: Settings, the Studio), else none, and the
+ * HUD is plain Alloy. Reads the kit's own key in the kit's own form; a blocked or broken
  * store reads as none. The key is per origin: a build saved by a Studio served from another origin reaches the game
  * only once both share one (`voxels.world/studio`, #1354).
  */
@@ -848,8 +855,9 @@ export function hudEnclosure(search = '', storage?: Pick<Storage, 'getItem'> | n
 }
 
 /**
- * Sets `data-vx-enclosure` on `root` (the page's `<html>`) from {@link hudEnclosure}, or takes it away, and keeps it so:
- * a build saved in another tab (the studio's Finish & Fittings) reaches the HUD at once through the `storage` event.
+ * Sets `data-vx-enclosure` on `root` (the page's `<html>`) from {@link hudEnclosure}, or takes it away, with the slim
+ * finish that suits it in `data-vx-finish`, and keeps both so: a build saved in this tab (Settings) or in another (the
+ * studio's Finish & Fittings) reaches the HUD at once, through `HARDWARE_BUILD_EVENT` and the `storage` event.
  * Returns what it set.
  */
 export function applyHudEnclosure(root: HTMLElement, search = typeof location === 'object' ? location.search : '', events: Pick<EventTarget, 'addEventListener'> | null = typeof addEventListener === 'function' ? globalThis : null, storage?: Pick<Storage, 'getItem'> | null): string | null {
@@ -857,6 +865,7 @@ export function applyHudEnclosure(root: HTMLElement, search = typeof location ==
     const enclosure = hudEnclosure(search, storage)
     if (enclosure) root.setAttribute('data-vx-enclosure', enclosure)
     else root.removeAttribute('data-vx-enclosure')
+    root.setAttribute('data-vx-finish', slimFinishOf(enclosure))
     return enclosure
   }
   events?.addEventListener(HARDWARE_BUILD_EVENT, set)

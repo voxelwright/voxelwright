@@ -230,7 +230,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1', 'vw.experimentalSettings.v1']) {
+  for (const k of ['vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1', 'vw.experimentalSettings.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = readPlayHud()
@@ -762,6 +762,31 @@ check('slide toggle keeps paddle and pip in agreement and a >=44px hit target', 
   assert.match(css, /\.vx-slide-toggle\[aria-checked="true"\]\s+\.vx-slide-toggle-paddle\s*\{[^}]*transform:\s*translateX\(/)
   assert.match(css, /\[aria-checked="true"\]\s+\.vx-slide-toggle-paddle\s*>\s*\.vx-led-pip/)
   assert.match(ruleBody(css, '.vx-slide-toggle'), /width:\s*44px/)
+})
+
+check('a ceramic build: smoked HUD glass keeps light words, ceramic plates dark ones, and no strip wears two sets of bolts (#2436)', () => {
+  // Choosing Ceramic in Settings put Opal's dark ink on the thumb keys, the key prompts and the district's strip, and left
+  // the weapon strip's count and silhouette white on white.
+  const css = stripCssComments(read('page/play-hud/play-hud.css'))
+  const rule = /html\[data-hud\]\[data-vx-finish="opal"\] :is\(([^{]+)\) \{([^}]*)\}/.exec(css)
+  assert.ok(rule, 'no rule for the glass that stays smoked')
+  for (const sel of ['#minimap', '#hood-toast', '.police-hud', '#realm .cue', '#realm .act', '#realm .wheel', '#realm .held:not([data-vx-gpu])']) assert.ok(rule[1].includes(sel), `${sel} is smoked on ceramic`)
+  const glass = /data-vx-enclosure="glazed-ceramic"\] \{ --dh-enc-glass:[^}]*--dh-enc-solid: rgb\((\d+) (\d+) (\d+)\)/.exec(css).slice(1).map(Number)
+  const dark = `#${glass.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  for (const ink of ['--vx-hw-ink', '--vx-hw-cap-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink']) {
+    const c = new RegExp(`${ink}:\\s*(#[0-9a-f]{6})`).exec(rule[2])?.[1]
+    assert.ok(c && contrast(c, dark) >= 4.5, `${ink} ${c} on ${dark}`)
+  }
+  assert.match(rule[2], /--lit-legend:\s*var\(--vx-hw-cap-ink\)/, 'the thumb keys read their words through --lit-legend')
+  for (const sel of ['#realm .held .wp-mag', '#realm .held .ic .tool-ic']) assert.match(ruleBody(css, sel), /(color|fill):\s*var\(--vx-hw-ink/, `${sel} follows its plate`)
+  // Each strip has bolts of its own; a glass build cast two more standoffs a side into it, one through the count.
+  assert.match(read('page/play-hud/hud.ts'), /held\.setAttribute\('data-vx-flush', ''\)/)
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /pod\.setAttribute\('data-vx-flush', ''\)/)
+})
+
+check('nothing on the page stands over the Settings console: the arrival\'s title goes too (#2436)', () => {
+  const rule = /:has\(#realm\.open\) :is\(([^{]*)\{ visibility: hidden !important; \}/.exec(stripCssComments(read('page/play-hud/play-hud.css')))
+  for (const sel of ['#entry-title', '#realm .held', '#ask:not(.open)']) assert.ok(rule?.[1].includes(sel), sel)
 })
 
 check('HUD edge margin is ~50% tighter: 9 px at 720p, 12-16 px at 1080p, honours safe areas', () => {
