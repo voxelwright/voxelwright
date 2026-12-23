@@ -1,14 +1,59 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { HERE } from './play-server/update.mjs'
 
 const read = (name) => readFileSync(new URL(`./play-server/${name}`, import.meta.url), 'utf8')
 /** The body of the Caddy site block that opens with `head`. */
 const block = (text, head) => { const from = text.indexOf(`\n${head} {\n`); assert.ok(from >= 0, `no block ${head}`); return text.slice(from, text.indexOf('\n}\n', from)).replace(/^\s*#.*$/gm, '') }
+/** What install.sh makes of front.caddy, by its own lines, and the flags for pages it leaves the master, with this given as --page-origins (and --host). */
+function installed(origins = /^PLAY_PAGE_ORIGINS='(.*)'$/m.exec(read('install.sh'))[1], host = '') {
+  const install = read('install.sh'), kept = mkdtempSync(join(tmpdir(), 'voxelwright-front-'))
+  const makes = install.slice(install.indexOf('\nsed "s/__MASTER_HOST__/'), install.indexOf('\ngrep -vxF "import $route"')), flags = /^printf 'PLAY_PAGES=.*$/m.exec(install)[0]
+  try {
+    execFileSync('bash', ['-euo', 'pipefail', '-c', `${makes}\n${flags}`], { env: { ...process.env, here: fileURLToPath(new URL('./play-server', import.meta.url)), kept, etc: kept, phrase: 'foggy-pelican-trolley', PLAY_MASTER_HOST: 'master.example', PLAY_HOST: host, PLAY_ADDRESS: '203.0.113.9', PLAY_PING_PORT: '50032', PLAY_PAGE_ORIGINS: origins } })
+    const route = readFileSync(join(kept, 'route'), 'utf8')
+    return { route, front: `\n${route}`, env: readFileSync(join(kept, 'env'), 'utf8') }
+  } finally { rmSync(kept, { recursive: true, force: true }) }
+}
+
+test('no page can host a game through this master until the owner says so', () => {
+  const shut = installed(), paths = (front) => [...block(front, 'https://master.example').matchAll(/^\t\tpath (.+)$/gm)].map((m) => m[1])
+  assert.deepEqual(paths(shut.front), ['/ice /lobbies /lobbies/*'], 'as shipped, its address is not there')
+  assert.doesNotMatch(shut.front, /__|\/host\/page/)
+  assert.equal(shut.env, 'PLAY_PAGES=""\n', 'and the master is given no origin')
+  // One option opens both, and nothing else with them.
+  const open = installed('https://game.example https://dev.game.example')
+  assert.deepEqual(paths(open.front), ['/ice /lobbies /lobbies/*', '/host/page'])
+  assert.doesNotMatch(open.front, /__/)
+  assert.equal(open.env, 'PLAY_PAGES="--page-origin https://game.example --page-origin https://dev.game.example --page-ice stun:203.0.113.9:50032"\n', 'with the ping port for two homes to find each other by')
+  const master = read('voxelwright-master.service')
+  assert.match(master, /^ExecStart=(.*\\\n)*.* \$PLAY_PAGES$/m, 'a word of its own, which systemd leaves out when it is empty')
+  assert.match(master, /^EnvironmentFile=\/etc\/voxelwright-play\/env$/m)
+  assert.doesNotMatch(master, /--page-origin /)
+  // Twice 200 games' lines and every connection, each a file: they fit in what the unit may open.
+  assert.ok(Number(/^LimitNOFILE=(\d+)$/m.exec(master)[1]) > 2 * 200 + Number(/--max-connections (\d+)/.exec(master)[1]) + 32)
+  const asked = /\[\[ \$PLAY_PAGE_ORIGINS =~ (\S+( \S+)*?) \]\]/.exec(read('install.sh'))[1]
+  const taken = (v) => { try { execFileSync('bash', ['-c', `[[ $v =~ ${asked} ]]`], { env: { v } }); return true } catch { return false } }
+  for (const yes of ['', 'https://game.example', 'https://game.example https://dev.game.example']) assert.equal(taken(yes), true, yes)
+  for (const no of ['*', 'http://game.example', 'https://game.example/', 'https://game.example --listen 0.0.0.0:80', 'https://a.example"', '$(id)']) assert.equal(taken(no), false, no)
+})
+
+test('with no page let in, the public route is the one that is out there already, to the byte', () => {
+  // install.sh touches the public Caddy only where this differs, and a Caddy whose unit has no reload is restarted for it,
+  // with whatever else it serves. So a change here is one to make on purpose: these are the route's sums before pages.
+  const sum = (host) => createHash('sha256').update(installed('', host).route).digest('hex')
+  assert.equal(sum(''), 'acbae822c673622ffaaecb85b0361c26f5759835ea7852adceb7d4806ac29d31')
+  assert.equal(sum('play.example'), '96275d34104583748846a0a0f43e61bc613071a800231483d349aacdc1a0b3e2')
+})
 
 test('a stranger cannot register a server beside this one, and collect its password', () => {
-  const front = read('front.caddy'), open = block(front, 'https://__MASTER_HOST__')
+  const front = installed().front.replaceAll('master.example', '__MASTER_HOST__'), open = block(front, 'https://__MASTER_HOST__')
   assert.deepEqual([...front.matchAll(/reverse_proxy (\S+)/g)].map((m) => m[1]), ['127.0.0.1:8790'], 'the public address goes to the master\'s public listener alone')
   assert.deepEqual([...open.matchAll(/^\t\tpath (.+)$/gm)].map((m) => m[1]), ['/ice /lobbies /lobbies/*'])
   assert.deepEqual([...open.matchAll(/^\t\tmethod (.+)$/gm)].map((m) => m[1]), ['GET OPTIONS', 'POST OPTIONS'], 'and no DELETE, which is the operator\'s')
@@ -20,7 +65,7 @@ test('a stranger cannot register a server beside this one, and collect its passw
 
 test('a join\'s address is only a join\'s', () => {
   const said = /path_regexp (\S+)/.exec(read('front.caddy'))[1], re = new RegExp(said)
-  for (const yes of ['/lobbies/foggy-pelican-trolley/join', '/lobbies/04PV7Y1CRD0P/join']) assert.match(yes, re)
+  for (const yes of ['/lobbies/foggy-pelican-trolley/join', '/lobbies/04PV7Y1CRD0P/join', `/lobbies/${'a'.repeat(48)}/join`]) assert.match(yes, re)
   for (const no of ['/lobbies/x/join/y', '/lobbies//join', '/lobbies/../host', '/host', '/bans', `/lobbies/${'a'.repeat(49)}/join`]) assert.doesNotMatch(no, re)
 })
 
