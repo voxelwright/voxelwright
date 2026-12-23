@@ -392,8 +392,11 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
   display: flex;
 }
-html.shooter-hud [data-panel="radio-toast"] {
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+/* A mouse only: by touch the station notice hangs from `top` (index.html), and a `bottom` here would stretch it. */
+@media (pointer: fine) {
+  html.shooter-hud [data-panel="radio-toast"] {
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+  }
 }
 #realm [data-panel="ammo-vitals"] .av-head {
   display: flex;
@@ -1060,6 +1063,8 @@ html .hud-lens { display: none; }
   }
   @media (orientation: landscape) {
     html[data-hud]:not(.driving) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
+    /* On foot with a weapon out, clear the weapon strip (var(--m-top) + 52px) and wanted stars (+ 86px). */
+    html[data-hud="wheel"]:not(.first):not(.driving):not(.holstered) [data-panel="radio-toast"] { top: calc(var(--m-top) + 114px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
     html[data-hud].driving #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }

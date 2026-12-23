@@ -272,6 +272,30 @@ try {
     const foot = await look(page, `${ARC}, ${TOP}, ${PODS}, #entry-title`)
     await shot('on-foot-armed')
     layout(foot, 'on foot, armed, beside a car')
+    // The station notice shows as the place loads, gun in hand: a pill, never stretched between a top and a bottom,
+    // and clear of the weapon strip and wanted stars in both upright and landscape layouts.
+    const armedToast = await page.evaluate(async () => {
+      const el = document.querySelector('[data-panel="radio-toast"]')
+      el.hidden = false
+      el.classList.add('show')
+      await new Promise((r) => requestAnimationFrame(r))
+      const r = el.getBoundingClientRect()
+      const held = document.querySelector('#realm .held')?.getBoundingClientRect()
+      const wanted = document.querySelector('.police-hud .ph-wanted')?.getBoundingClientRect()
+      const arcTop = Math.min(...[...document.querySelectorAll('#realm .act button')].filter((b) => b.checkVisibility()).map((b) => b.getBoundingClientRect().top))
+      const out = {
+        armed: document.documentElement.classList.contains('shooter-hud'),
+        height: Math.round(r.height),
+        belowHeld: held ? Math.round(r.top - held.bottom) : null,
+        belowWanted: wanted && wanted.height > 0 ? Math.round(r.top - wanted.bottom) : null,
+        aboveArc: Number.isFinite(arcTop) ? Math.round(arcTop - r.bottom) : null,
+      }
+      el.classList.remove('show')
+      el.hidden = true
+      return out
+    })
+    check(armedToast.armed && armedToast.height > 0 && armedToast.height < 64, `armed on foot, radio-toast does not stretch vertically (${JSON.stringify(armedToast)})`)
+    check((armedToast.belowHeld ?? 0) >= 0 && (armedToast.belowWanted ?? 0) >= 0 && (armedToast.aboveArc ?? 0) >= 0, `armed on foot, radio-toast clears the weapon strip, wanted stars, and thumb arc (${JSON.stringify(armedToast)})`)
     const names = foot.map((k) => k.name)
     check(['.shoot', '.aim', '.reload', '.up', '.toolkey', '.drive'].every((n) => names.includes(n)), `the arc: Shoot, Aim, Reload, Jump, the weapon key and the get-in lens (${names.join(' ')})`)
     const gone = await page.evaluate(() => ['#ask', '#ask-row', '[data-panel="summon"] button', '#realm .act .walks', '[data-panel="ammo-vitals"]'].filter((s) => document.querySelector(s)?.checkVisibility({ visibilityProperty: true, opacityProperty: true })))
