@@ -19,6 +19,7 @@ const ICONS = {
   power: icon('<path d="M12 3v8M7 6.6a7.6 7.6 0 1 0 10 0"/>'),
   next: icon('<path d="M6 5.5v13l9.5-6.5z" fill="currentColor"/><path d="M19 5v14"/>'),
   mute: icon('<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5"/>'),
+  out: icon('<path d="M9 6h9v9M18 6 6 18"/>'),
   windows: icon('<path d="M5 3.5h14v17H5zM12 3.5v17M5 12h14"/><path d="M12 12h7v8.5h-7z" fill="currentColor"/>'),
 };
 const LED = '<i class="vx-craft-led"></i>';
@@ -47,11 +48,16 @@ ${bank("Picture", "picture", [["auto", "Auto"], ["low", "Low"], ["high", "High"]
   credits.map((c) => `<li>${c.url ? `<a href="${e(c.url)}" rel="noopener">${e(c.name)}</a>` : e(c.name)}</li>`).join("")}</ul></details>
 </section>
 <div class="vx-craft-cheeks home-dock" data-home="dock" role="group" aria-label="Radio and secrets" hidden>
+<div class="home-wait" data-home="wait" hidden><span class="vx-craft-label" data-home="wait-word" role="status">Loading city</span><span class="vx-craft-meter" data-home="wait-meter" role="progressbar" aria-label="Loading the live city" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">${"<i></i>".repeat(16)}</span></div>
 ${key(ICONS.power + word("Radio"), 'data-home="radio" data-needs="radio" aria-pressed="false" hidden', { lamp: true, className: "home-radio" })}
 <output class="vx-craft-display home-station" data-needs="radio-on" hidden><span class="vx-craft-label" data-home="station"></span><span data-home="title"></span></output>
 ${key(ICONS.next, 'data-home="radio-next" data-needs="radio-on" aria-label="Next station" hidden')}
 <button class="vx-craft-key home-secrets" type="button" data-home="secrets" hidden><span class="vx-craft-cap">${ICONS.windows}</span><span class="vx-craft-display home-count" data-home="count"></span></button>
 </div>
+<section class="vx-craft-cheeks home-leave" data-home="leave" role="dialog" aria-labelledby="home-leave-word" hidden>
+<p id="home-leave-word" data-home="leave-word"></p>
+<div><a class="vx-craft-key" data-vx-kind="main" data-home="leave-go" href="/" target="_blank" rel="noopener"><span class="vx-craft-cap"><span class="vx-craft-legend" data-home="leave-name"></span>${ICONS.out}</span></a>${key(word("Back"), 'data-home="leave-back" aria-label="Back to the view" aria-keyshortcuts="Escape"')}</div>
+</section>
 </div>`;
 }
 
@@ -62,5 +68,7 @@ ${key(ICONS.next, 'data-home="radio-next" data-needs="radio-on" aria-label="Next
  */
 export function homeControlsCss(base = "/") {
   const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/home/controls.css"), "utf8");
-  return trimmedHardwareCss(homeControls([{ name: "a", url: "https://a" }]), own.replaceAll("url(../fonts/", `url(${sitePath(base, "/fonts/")}`));
+  // (With what controls.js puts on the meter as it fills.)
+  const states = '<div class="home-wait" data-ready><i data-next></i><span class="vx-craft-meter"><i data-next></i></span></div>';
+  return trimmedHardwareCss(homeControls([{ name: "a", url: "https://a" }]) + states, own.replaceAll("url(../fonts/", `url(${sitePath(base, "/fonts/")}`));
 }

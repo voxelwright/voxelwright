@@ -15,6 +15,9 @@
  * @property {{ readonly found: number, readonly total: number, open(): void } | null} secrets  null as `radio` is.
  * @property {readonly { name: string, url?: string }[]} credits
  * @property {boolean} live  Whether the city is drawn live (else the still is the page: hide what only a live city has).
+ * @property {number | null} wait  How far the live city has come, 0 to 1 (1: it is all there); null when nothing is waited for.
+ * @property {{ readonly name: string, readonly href: string } | null} asking  The sign the eye stands before: a card asks whether to open it.
+ * @property {() => void} back  Back from that sign to the view.
  * @property {(changed: () => void) => () => void} subscribe  Called whenever anything above changed.
  */
 
@@ -45,6 +48,13 @@ export function mountControls(root, host) {
   press("radio", () => host.radio?.toggle());
   press("radio-next", () => host.radio?.step(1));
   press("secrets", () => host.secrets?.open());
+  press("leave-back", () => host.back());
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !host.asking || !panel.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    host.back();
+  }, true);
 
   const pressed = (el, on) => el.setAttribute("aria-pressed", String(on));
   // The cap stands where the hand has it while it is being moved, not where a late answer puts it.
@@ -64,8 +74,34 @@ export function mountControls(root, host) {
   };
   const say = (name, text) => { const el = q(name); if (el.textContent !== text) el.textContent = text; };
 
+  let asked = null;
+  const ask = (asking) => {
+    if (asking === asked) return;
+    asked = asking;
+    q("leave").hidden = !asking;
+    if (!asking) return;
+    say("leave-word", `Open ${asking.name} in a new tab?`);
+    say("leave-name", `Open ${asking.name}`);
+    q("leave-go").href = asking.href;
+    q("leave-go").focus({ preventScroll: true });
+  };
+  const lamps = [...q("wait-meter").children];
+  const showWait = (wait) => {
+    q("wait").hidden = wait === null;
+    if (wait === null) return;
+    const lit = Math.floor(wait * lamps.length), ready = wait >= 1;
+    lamps.forEach((lamp, i) => { lamp.toggleAttribute("data-on", i < lit); lamp.toggleAttribute("data-next", i === lit); });
+    q("wait").toggleAttribute("data-ready", ready);
+    q("wait-meter").setAttribute("aria-valuenow", String(Math.round(wait * 100)));
+    say("wait-word", ready ? "Ready" : "Loading city");
+  };
+
   const sync = () => {
-    const { sky, sound, picture, radio, secrets, live } = host;
+    const { sky, sound, picture, live, wait } = host;
+    // (The keys take the meter's place when it is done, all at once.)
+    const radio = wait === null ? host.radio : null, secrets = wait === null ? host.secrets : null;
+    showWait(wait);
+    ask(host.asking);
     for (const b of all("data-picture")) pressed(b, b.dataset.picture === picture.value);
     const minutes = Math.round(sky.hour * 60) % 1440;
     const clock = [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
@@ -84,7 +120,7 @@ export function mountControls(root, host) {
       say("count", `${secrets.found}/${secrets.total}`);
       q("secrets").setAttribute("aria-label", `Windows found: ${secrets.found} of ${secrets.total}`);
     }
-    q("dock").hidden = !radio && !secrets;
+    q("dock").hidden = wait === null && !radio && !secrets;
   };
   host.subscribe(sync);
   sync();

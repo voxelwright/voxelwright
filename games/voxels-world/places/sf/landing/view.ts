@@ -7,8 +7,10 @@
 // or loader. What a visitor may ask for once the picture is there (the radio, what is hidden in the windows) is in
 // modules of its own, fetched then.
 //
-// The eye never moves. That is why it can be quick: the march is compiled in the one form a frame here draws, only the
+// The eye stands still. That is why it can be quick: the march is compiled in the one form a frame here draws, only the
 // cells the view sees are made (landing-view.ts), and the makers rest once it is whole (world.ts `restsWhenWhole`).
+// It leaves only to look at a sign (`fly`): part of the way there and the rest by its lens, over the same cells and
+// faces, so nothing more of the city is fetched for it.
 import { offscreen, openGpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import { BUDGET, DEVICE, compiledCore, marks, need, openPageCore, setTileArrived, surveyReady, where } from '../../../../../engine/page/bay.ts'
 import { atmosphereAt, type SkyOwner } from './sky.ts'
@@ -53,6 +55,14 @@ export interface LiveView {
   signs(): Record<string, { x: number; y: number; wide: number; high: number }>
   /** Lights a sign as one under the pointer, or none. */
   hot(id: string | null): void
+  /** Flies the eye up to a sign. True when it is there, false if there is none or another flight took over. */
+  fly(id: string): Promise<boolean>
+  /** Flies the eye back to where the page opened. */
+  back(): Promise<boolean>
+  /** Whether the eye is on its way, so that what is laid over the signs goes with them. */
+  readonly flying: boolean
+  /** A click on a sign beside the link laid over it: the page follows its link. */
+  onSign: ((id: string) => void) | null
   /** Called with every change the page's controls show. */
   changed: (() => void) | null
   /** For whoever measures: nothing of the page's own reads it. */
@@ -86,6 +96,15 @@ export interface ViewInner {
   /** Laid over the picture's own colours by whoever has the sky for a while (an egg), or null. */
   mood: { grade?: readonly [number, number]; tint?: readonly [number, number, number] } | null
 }
+
+/**
+ * The share of the way to a sign the eye goes (the lens does the rest), how near it comes at most (metres: nearer, the
+ * roofs before a sign are drawn by their cells and not by the far model's faces, and stood plain and bright), and how
+ * long a flight takes, ms.
+ */
+const GO = 0.5, NEAREST = 175, FLIGHT_MS = 2200
+/** How much of the picture's half height and half width a sign flown to takes at most, and how far over the middle it stands. */
+const FILLS = { high: 0.34, wide: 0.5, raised: 0.16 }
 
 type LandingCore = Core & CoreSubset<never, 'paged_room' | 'paged_confirm'>
 
@@ -123,26 +142,36 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   let fov = place.fov ?? 70, aspect = 1, seen: View
   /** A lens asked for in place of the view's own (`inner.fov`). */
   let lens: number | null = null
+  /** Where an eye is and how it looks: metres, radians, and the tangent of half its lens. */
+  interface Eye { x: number; y: number; z: number; yaw: number; pitch: number; tan: number }
+  const park: Eye = { ...pose, tan: 1 }
+  /** Where the eye is while it is not in the park, the sign it went to, and its flight. */
+  let away: Eye | null = null, visited: string | null = null
+  let flight: { from: Eye; to: () => Eye; began: number; home: boolean; done(there: boolean): void } | null = null
   /** Frames the view for how the page is held now: an upright phone sees a taller strip (local.ts `upright`). */
   const frame = () => {
     const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, tall = h > w ? place.upright : undefined
     aspect = w / Math.max(1, h)
-    pose.yaw = tall?.yaw ?? arrive.yaw; pose.pitch = tall?.pitch ?? arrive.pitch; fov = lens ?? tall?.fov ?? place.fov ?? 70
+    fov = lens ?? tall?.fov ?? place.fov ?? 70
     const { tanHalf, up } = lensFor(Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360), aspect)
-    pose.pitch += up
+    park.yaw = tall?.yaw ?? arrive.yaw; park.pitch = (tall?.pitch ?? arrive.pitch) + up; park.tan = tanHalf
+    const { tan, ...stands } = away ?? park
+    Object.assign(pose, stands)
     const cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch), cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), cr = Math.cos(roll), sr = Math.sin(roll)
     const level = [cy, 0, sy] as const, forward = [sy * cp, sp, -cy * cp] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
-    const eye = [at[0], at[1], at[2]!] as const
+    const eye = away ? [pose.x * M, pose.y * M, pose.z * M] as const : [at[0], at[1], at[2]!] as const
     seen = {
       eye, eyeFine: eye, forward,
       right: [level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr],
       up: [plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr],
-      tanHalf,
+      tanHalf: tan,
     }
     return seen
   }
   frame()
+  /** The city's cells are the park's wherever the eye is: a flight makes none. */
+  const eyeInPark = seen!.eye
 
   // ── The cells near the eye ──
   setSunSide(phone ? 512 : 1024)
@@ -163,13 +192,13 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   const nearLevels = (reach: number) => world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < reach * M)
   // Only what the picture shows until it is there, then what stands round it too (what shades it).
   let nearIn = false
-  const hint = () => world.setFrustum({ eye: seen.eye, forward: seen.forward, right: seen.right, tanHalfX: seen.tanHalf * Math.max(0.25, aspect) }, !nearIn)
+  const hint = () => { if (!away) world.setFrustum({ eye: seen.eye, forward: seen.forward, right: seen.right, tanHalfX: seen.tanHalf * Math.max(0.25, aspect) }, !nearIn) }
   const opened = releasing.then((release) => {
     const wedge = (release?.farListing as { wedge?: Wedge } | undefined)?.wedge
     if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
     world.farFrom = nearLevels(250).length
     hint()
-    world.update(seen.eye)
+    world.update(eyeInPark)
     return release
   })
   const underfoot = Promise.all([need(core, at[0] - 250, at[2]! - 250, at[0] + 250, at[2]! + 250, 1), surveyReady(core)])
@@ -219,7 +248,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   let scale = pinned() ?? (phone ? 0.6 : 1), cloudsReset = true
   const fit = (): Offscreen => {
     const [w, h] = size()
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; frame(); hint(); cloudsReset = true }
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; frame(); if (away && !flight && visited) { away = before(visited); frame() } hint(); cloudsReset = true }
     const px: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
     farModel.detail = faceDetail(px[1], seen.tanHalf)
     if (!target) target = offscreen(gpu, px, gpu.sceneFormat)
@@ -264,7 +293,8 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     sky.step(dt)
     for (const f of each) f(gap)
     steer()
-    world.update(seen.eye)
+    if (flight) { fly(now); stirred = now }
+    world.update(eyeInPark)
     if (over) return
     const to = fit(), encoder = device.createCommandEncoder()
     for (let i = 0; i < world.moved.length; i++) march.sun.age(world.moved[i], world.movedShifts[i])
@@ -289,6 +319,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     blit(encoder, to, view, 0, seconds, inner.mood?.grade ?? atmos.grade, 1 - march.day, inner.mood?.tint ?? [1, 1, 1], 0, 0, null, null, null, null, march.day, 1, light.low, scale < 0.95 ? 0.35 : 0)
     device.queue.submit([encoder.finish()])
     frames++
+    if (frames % 15 === 0 && !flight) tellMoved()
     if (!timing) {
       timing = true
       const from = performance.now()
@@ -312,6 +343,37 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     }
     if (!stats.whole && stats.near && world.stats.wanted === 0 && world.stats.stale === 0) stats.whole = now
   }
+  /** A sign takes its place when its face has come (PLAY's own on an upright phone): the page lays its link again. */
+  let stoodAt = ''
+  const tellMoved = () => {
+    const now = Object.values(self?.signs() ?? {}).map((s) => `${Math.round(s.x)},${Math.round(s.y)},${Math.round(s.wide)},${Math.round(s.high)}`).join(' ')
+    if (now === stoodAt) return
+    stoodAt = now
+    page.changed?.()
+  }
+  /** A step of the flight. The lens closes evenly to the eye: by its logarithm. */
+  const fly = (now: number) => {
+    const { from, began, home, done } = flight!, to = flight!.to(), t = Math.min(1, (now - began) / FLIGHT_MS), e = t * t * (3 - 2 * t)
+    const turn = Math.atan2(Math.sin(to.yaw - from.yaw), Math.cos(to.yaw - from.yaw)), mix = (a: number, b: number) => a + (b - a) * e
+    away = { x: mix(from.x, to.x), y: mix(from.y, to.y), z: mix(from.z, to.z), yaw: from.yaw + turn * e, pitch: mix(from.pitch, to.pitch), tan: from.tan * (to.tan / from.tan) ** e }
+    cloudsReset = true
+    if (t === 1) { flight = null; if (home) away = null }
+    frame()
+    if (t === 1) done(true)
+  }
+  const setOff = (to: () => Eye, home: boolean) => {
+    flight?.done(false)
+    return new Promise<boolean>((done) => { flight = { from: { ...(away ?? park) }, to, began: performance.now(), home, done } })
+  }
+  /** The eye before a sign, for the window as it is now. */
+  const before = (id: string): Eye | null => {
+    const face = boards?.face(id)
+    if (!face) return null
+    const d = face.middle.map((v, i) => v / M - [park.x, park.y, park.z][i]!), whole = Math.hypot(d[0]!, d[1]!, d[2]!), go = Math.max(0, Math.min(GO, 1 - NEAREST / whole)), left = whole * (1 - go)
+    const tan = Math.min(park.tan, Math.max(face.high / FILLS.high, face.wide / FILLS.wide / aspect) / 2 / M / left)
+    return { x: park.x + d[0]! * go, y: park.y + d[1]! * go, z: park.z + d[2]! * go, yaw: Math.atan2(d[0]!, -d[2]!), pitch: Math.atan2(d[1]!, Math.hypot(d[0]!, d[2]!)) - Math.atan(FILLS.raised * tan), tan }
+  }
+  let self: LiveView | null = null
   let footed = false
   void underfoot.finally(() => { footed = true })
   const stir = () => { stirred = performance.now() }
@@ -319,7 +381,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   asked = requestAnimationFrame(draw)
   await shown
 
-  const self: LiveView = {
+  self = {
     sky,
     get picture() { return picture },
     set picture(to) { picture = to; scale = pinned() ?? (phone ? 0.6 : 1); wait = 60; cloudsReset = true; page.changed?.() },
@@ -329,6 +391,14 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       return out
     },
     hot(id) { if (boards) boards.glow.hot = id },
+    fly(id) {
+      if (over || !before(id)) return Promise.resolve(false)
+      visited = id
+      return setOff(() => before(id)!, false)
+    },
+    back() { return over || !away ? Promise.resolve(false) : setOff(() => park, true) },
+    get flying() { return flight !== null },
+    onSign: null,
     get changed() { return page.changed }, set changed(f) { page.changed = f },
     stats, inner,
     settled: () => stats.signs > 0 && !sky.moving && boards!.glow.settled,
@@ -360,6 +430,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       pose, began: { ...pose }, view: () => seen, canvas,
       input: { locked: false, always: () => () => {} } as unknown as BoardNeeds['input'], hud: { notice() {} } as unknown as BoardNeeds['hud'],
       day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => Promise.resolve(null), aloft() {}, edit: false,
+      visit: (b) => self?.onSign?.(b.id),
     }
     boards = await stand(needs)
     for (const p of boards.planes) p.begin()
@@ -367,6 +438,6 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     page.changed?.()
   })().catch((e: unknown) => console.warn(`no signs: ${e instanceof Error ? e.message : String(e)}`))
 
-  return self
+  return self!
 }
 

@@ -46,7 +46,8 @@ export function fog(root) {
     // fog thins evenly through them, and a little by itself, so that it never stands still.
     const waited = 0.8 * (1 - Math.exp((start - now) / 7000));
     shown += (Math.max(share, waited) - shown) * (1 - Math.exp(-1.6 * dt));
-    root.style.opacity = (1 - 0.6 * shown).toFixed(3);
+    // (Never thin enough to be taken for gone: that it goes is how the page says the city is there.)
+    root.style.opacity = (1 - 0.45 * shown).toFixed(3);
   };
   asked = requestAnimationFrame(frame);
 
@@ -69,7 +70,7 @@ export function fog(root) {
         };
         share = shown = 0;
         // (The banks go on answering the pointer while they lift: only the whole is animated.)
-        const lift = root.animate([{ opacity: at || 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(1.18)" }], { duration: 2400, easing: "cubic-bezier(.45,0,.25,1)", fill: "forwards" });
+        const lift = root.animate([{ opacity: at || 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(1.18)" }], { duration: 1500, easing: "cubic-bezier(.45,0,.25,1)", fill: "forwards" });
         lift.finished.then(end, end);
       });
     },

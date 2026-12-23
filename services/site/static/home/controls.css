@@ -61,6 +61,29 @@
   .home-secrets { grid-template-columns: 36px auto; }
   .home-count { display: grid; place-items: center; margin-inline-start: 3px; padding-inline: 9px; color: #ff9a46; font-variant-numeric: tabular-nums; }
 
+  /* What stands in the dock until the city is there: a meter that fills, its next lamp beating while a long step runs. */
+  .home-wait { display: grid; grid-template-columns: auto 9.5rem; align-items: center; gap: 12px; block-size: 46px; }
+  .home-wait > .vx-craft-label { min-inline-size: 5.6rem; padding: 0; color: var(--vx-craft-ink); }
+  .home-wait > .vx-craft-meter { --vx-lamp: #ff9a46; }
+  .home-wait[data-ready] > .vx-craft-meter { --vx-lamp: #2ee578; }
+  .home-wait i[data-next] { background: var(--vx-lamp); animation: home-next .8s ease-in-out infinite alternate; }
+  @keyframes home-next { from { opacity: .2; } to { opacity: .95; } }
+
+  /* Before a sign: whether to open it. Over the dock and whatever an egg plays in. */
+  .home-leave {
+    --vx-craft-cheek: 12px;
+    position: absolute; inset: auto auto calc(max(var(--_edge), env(safe-area-inset-bottom)) + 76px) 50%; translate: -50% 0;
+    box-sizing: border-box; inline-size: max-content; max-inline-size: calc(100vw - 2 * var(--_edge)); padding: 14px 26px 16px;
+    animation: home-rise .3s cubic-bezier(.2, .8, .2, 1);
+  }
+  .home-leave > p { margin: 0 0 11px; font-size: .9375rem; }
+  .home-leave > div { display: flex; flex-wrap: wrap; gap: 8px; }
+  .home-leave a { color: inherit; text-decoration: none; }
+  .home-leave .vx-craft-cap { grid-auto-flow: column; gap: 7px; padding-inline: 14px; }
+  .home-leave .home-icon { inline-size: 15px; block-size: 15px; }
+  @keyframes home-rise { from { opacity: 0; translate: -50% 10px; } }
+  @media (prefers-reduced-motion: reduce) { .home-leave, .home-wait i[data-next] { animation: none; } }
+
   @media (max-width: 30rem) {
     /* the display takes a row of its own, over the keys */
     .home-dock:has(> .home-station:not([hidden])) { flex-wrap: wrap; inline-size: 17.75rem; }

@@ -4,7 +4,10 @@
 //   missing, few files are, and none is the game's;
 // - the city is its still's own picture, tile by tile, on a desk, on a very wide window and on an upright phone (its
 //   towers whole, its crown lit, its edges filled, its glow there), and the links stay on their signs;
-// - with the eggs' videos in the build, a window of the city opens on one and the radio plays;
+// - with the eggs' videos in the build, a window of the city opens on one, from the card and pressed in the picture, a
+//   banner plane answers a press, and the radio plays;
+// - a sign pressed is flown to and asks before it opens a tab: this page stays, nothing more is fetched for it;
+// - a meter says how far the city has come and when it is there, and the fog goes with it;
 // - it opens by night for everyone, and an hour set while it loads is the one it goes to; a lost device leaves the still with its links;
 // - `?view=2d`, less motion and no WebGPU keep the still and ask for nothing of the engine;
 // - and voxels.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
@@ -74,6 +77,15 @@ const state = (page) => page.evaluate(() => ({
 const until = async (page, f, ms) => page.waitForFunction(f, null, { timeout: ms }).then(() => true, () => false)
 const comes = (page) => until(page, () => 'live' in document.documentElement.dataset && !document.getElementById('fog'), 90_000)
 const stays = (page) => until(page, () => !document.getElementById('fog'), 20_000)
+/** The city's own answer to the pointer, looked for over a part of the window (shares of it): where the picture says it can be pressed. */
+const findPress = async (page, [x0, y0, x1, y1], step = 9) => {
+  const { width, height } = page.viewportSize()
+  for (let round = 0; round < 6; round++) for (let y = y0 * height; y < y1 * height; y += step) for (let x = x0 * width; x < x1 * width; x += step) {
+    await page.mouse.move(x, y)
+    if (await page.evaluate(([x, y]) => { const c = document.getElementById('city'); return document.elementFromPoint(x, y) === c && c.style.cursor === 'pointer' }, [x, y])) return [x, y]
+  }
+  return null
+}
 const links = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('a[data-sign]')].filter((a) => a.checkVisibility()).map((a) => { const r = a.getBoundingClientRect(); return [a.dataset.sign, [r.x + r.width / 2, r.y + r.height / 2, r.width, r.height]] })))
 
 const bench = await (await browser.newContext()).newPage()
@@ -159,6 +171,53 @@ try {
     await context.close()
   }
 
+  // ── The wait: a meter that fills, and is gone with the fog once the city is there ──
+  {
+    const { page, context } = await visit({ mirror: false })
+    const said = await page.evaluate(() => new Promise((ok) => {
+      const out = [], word = document.querySelector('[data-home=wait-word]'), meter = document.querySelector('[data-home=wait-meter]'), box = document.querySelector('[data-home=wait]'), t0 = performance.now()
+      const look = () => {
+        if (box.checkVisibility()) out.push([word.textContent, Number(meter.getAttribute('aria-valuenow')), 'live' in document.documentElement.dataset, !!document.getElementById('fog')])
+        if ((out.length && !box.checkVisibility()) || performance.now() - t0 > 90_000) ok(out); else setTimeout(look, 50)
+      }
+      look()
+    }))
+    const loading = said.filter(([w]) => w === 'Loading city'), ready = said.filter(([w]) => w === 'Ready')
+    check(loading.length > 5 && loading.every(([, n], i) => i === 0 || n >= loading[i - 1][1]), `the meter fills and never goes back (${[...new Set(loading.map((l) => l[1]))].join(', ')})`)
+    check(ready.length > 5 && ready.every(([, n, live, fog]) => n === 100 && live && !fog), 'it says Ready once the city stands and the fog is gone, and not before')
+    check(await page.locator('[data-home=radio]').isVisible(), 'then the radio takes its place')
+    await context.close()
+  }
+
+  // ── A sign is flown to, and asks ──
+  {
+    const { page, errors, context } = await visit()
+    await comes(page)
+    await until(page, () => document.querySelector('[data-home=wait]').hidden, 60_000)
+    const words = await page.evaluate(() => { getSelection().selectAllChildren(document.querySelector('.signs')); return [...document.querySelectorAll('a[data-sign] *')].map((el) => el.getBoundingClientRect()).every((r) => r.width <= 1 && r.height <= 1) && [...document.querySelectorAll('a[data-sign]')].every((a) => ![...a.childNodes].some((n) => n.nodeType === 3)) && getComputedStyle(document.querySelector('a[data-sign]')).userSelect === 'none' })
+    check(words, 'no words of a link show over its sign, selected or dragged')
+    const before = host.asked.length, home = await links(page), card = page.locator('[data-home=leave]')
+    for (const id of ['github', 'blog']) {
+      await page.mouse.click(home[id][0], home[id][1])
+      const asks = await card.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)
+      check(asks && new URL(page.url()).pathname === '/', `${id}: the eye goes to the sign and a card asks, on this page`)
+      const at = (await links(page))[id], { width, height } = page.viewportSize()
+      check(!!at && Math.abs(at[0] - width / 2) < 0.05 * width && at[1] > 0.2 * height && at[1] < 0.6 * height && at[2] > 0.12 * width, `${id}: the sign stands large in the middle (${at?.slice(0, 3).map(Math.round)})`)
+      await sleep(600)
+      put(`sign-${id}`, await shotBuffer(page))
+      const go = await page.locator('[data-home=leave-go]').evaluate((a) => [a.target, a.href])
+      check(go[0] === '_blank' && go[1] === await page.locator(`a[data-sign=${id}]`).evaluate((a) => a.href), `${id}: its key opens the sign's address in a tab of its own (${go[1]})`)
+      if (id === 'github') await page.keyboard.press('Escape'); else await page.click('[data-home=leave-back]')
+      check(!await card.isVisible(), `${id}: the card is put away`)
+      await sleep(2800)
+      const back = await links(page)
+      check(Math.hypot(back[id][0] - home[id][0], back[id][1] - home[id][1]) < 1, `${id}: and the eye is back in the park`)
+    }
+    check(host.asked.length - before <= 2, `the flights fetch nothing of the city (${host.asked.length - before} files)`)
+    check(!errors.length, `no page errors in flight${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    await context.close()
+  }
+
   // ── What may be found, and the radio (a build with the eggs' videos; without them their keys stay away) ──
   if (existsSync(join(site, 'eggs/lockers.json')) && /data-egg-media/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
     const { page, errors, context } = await visit()
@@ -177,6 +236,7 @@ try {
     await page.locator(`${card} button[data-slot="${fresh}"]`).click()
     await sleep(6000)
     put('eggs-open', await shotBuffer(page))
+    // (Below, the same by a press on the picture itself: the links' layer once lay over all of it.)
     check(squares > 2 && before.startsWith('0/') && (await count()).startsWith('1/'), `a window opens and is counted (${squares} squares, ${before} to ${await count()})`)
     check(host.asked.some((p) => /^\/eggs\/.*\.(mp4|m4a)$/.test(p)), 'and its video or sound is asked for')
     await page.keyboard.press('Escape')
@@ -186,6 +246,29 @@ try {
     const radio = await page.evaluate(() => [document.querySelector('[data-home=radio]').getAttribute('aria-pressed'), document.querySelector('[data-home=station]').textContent, document.querySelector('[data-home=title]').textContent])
     put('radio', await shotBuffer(page))
     check(radio[0] === 'true' && radio[1] && radio[2], `the radio plays (${radio.slice(1).join(', ')})`)
+    check(!errors.length, `and no page error${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    await context.close()
+  }
+
+  // ── The city itself, pressed between its signs: a lit window and a banner plane ──
+  if (existsSync(join(site, 'eggs/lockers.json'))) {
+    const { page, errors, context } = await visit()
+    await page.waitForSelector('[data-home=secrets]', { state: 'visible', timeout: 90_000 })
+    // (Whoever answers a press on the picture stops it there: one that gets as far as this was answered by nobody.)
+    await page.evaluate(() => { globalThis.__unheard = 0; addEventListener('click', () => { globalThis.__unheard++ }, true) })
+    // (Left of PLAY, whose own edge is pressed too.)
+    const plane = await findPress(page, [0.02, 0.03, 0.5, 0.2])
+    if (plane) await page.mouse.click(...plane)
+    await sleep(700)
+    put('plane-pressed', await shotBuffer(page))
+    check(plane && await page.evaluate(() => globalThis.__unheard) === 0, `a banner plane answers a press (at ${plane?.map(Math.round)})`)
+    await page.keyboard.press('Escape')
+    await sleep(1500)
+    const window_ = await findPress(page, [0.05, 0.45, 0.95, 0.8], 7), count = () => page.evaluate(() => document.querySelector('[data-home=count]').textContent), had = Number((await count()).split('/')[0])
+    if (window_) await page.mouse.click(...window_)
+    await sleep(5000)
+    put('window-pressed', await shotBuffer(page))
+    check(window_ && Number((await count()).split('/')[0]) === had + 1, `a lit window pressed in the picture opens (at ${window_?.map(Math.round)}, ${await count()})`)
     check(!errors.length, `and no page error${errors.length ? ` (${errors.join('; ')})` : ''}`)
     await context.close()
   }

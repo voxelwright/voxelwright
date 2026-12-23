@@ -27,6 +27,13 @@ test("the script finds every part it asks for", () => {
   assert.match(html, /<li>No link<\/li>/);
 });
 
+test("the meter says when the city is ready", () => {
+  assert.match(css, /\.home-wait\[data-ready\]>\.vx-craft-meter\{--vx-lamp: ?#2ee578/);
+  assert.match(css, /\.home-wait i\[data-next\]\{[^}]*animation/);
+  assert.match(html, /data-home="wait" hidden>/);
+  assert.match(html, /data-home="leave"[^>]* hidden>/);
+});
+
 test("nothing glows, opens or is missing before the script runs", () => {
   assert.doesNotMatch(html, /aria-(?:pressed|expanded)="true"/);
   assert.match(html, /data-home="panel"[^>]* hidden>/);

@@ -30,6 +30,10 @@ body::before { content: ""; position: fixed; inset: 0; background: linear-gradie
   transform: translate(-50%, -50%); left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); width: calc(var(--w) * 1%); height: calc(var(--h) * 1%);
 }
 .sign[hidden] { display: none; }
+/* Between the links the city itself is pressed: its windows, its planes. And no drag picks up a link or its words. */
+.signs { pointer-events: none; }
+.signs > .sign { pointer-events: auto; }
+.stage { -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
 /* A finger's worth to press, however small the sign. */
 .sign::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2); }
 .sign::before { content: ""; position: absolute; inset: -30%; border-radius: 50%; opacity: 0; transition: opacity .2s; background: radial-gradient(closest-side, rgb(255 226 190 / .42), transparent); pointer-events: none; }

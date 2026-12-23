@@ -23,6 +23,8 @@ const heard = new Set();
 const changed = () => { for (const f of heard) f(); };
 /** The live city, and what is found in it; null while the still is the page. */
 let live = null, found = null;
+/** How far the live city has come (controls.js `wait`), and the sign the eye stands before. */
+let coming = null, asking = null;
 
 // ── The still ──
 const stage = $("stage");
@@ -120,6 +122,9 @@ mountControls(document.querySelector(".home-controls"), {
   get radio() { return radio; },
   get secrets() { return found?.secrets ?? null; },
   credits: [],
+  get wait() { return coming; },
+  get asking() { return asking; },
+  back: () => leave(),
   get live() { return !!live; },
   subscribe(f) { heard.add(f); return () => heard.delete(f); },
 });
@@ -157,6 +162,38 @@ for (const a of links) {
   a.addEventListener("pointerleave", () => hot(false));
   a.addEventListener("focus", () => hot(true));
   a.addEventListener("blur", () => hot(false));
+  // (The city's own listener puts out a sign that is not under the pointer, and to it a link is not a sign.)
+  a.addEventListener("mousemove", (e) => { if (live) e.stopPropagation(); });
+  // With the city live the eye goes up to the sign and a card asks. PLAY is its own answer: it opens the game.
+  // What asks the browser for a tab or a window of its own gets that.
+  a.addEventListener("click", (e) => {
+    if (!live || a.dataset.sign === "explore" || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    void visit(a);
+  });
+}
+/** The links go with their signs while the eye flies. */
+function follow() {
+  lay();
+  if (live?.flying) requestAnimationFrame(follow);
+}
+async function visit(a) {
+  if (asking) { asking = null; changed(); }
+  const there = live.fly(a.dataset.sign);
+  follow();
+  if (!await there || !live) return;
+  lay();
+  asking = { name: a.dataset.sign === "blog" ? "the blog" : a.getAttribute("aria-label"), href: a.href, from: a };
+  changed();
+}
+function leave() {
+  const { from } = asking;
+  asking = null;
+  changed();
+  void live?.back().then(lay);
+  follow();
+  from.focus({ preventScroll: true });
+  from.blur();
 }
 
 const asks = (query) => matchMedia(query).matches;
@@ -164,6 +201,12 @@ const calm = asks("(prefers-reduced-motion: reduce)");
 const wanted = new URLSearchParams(location.search).get("view");
 const able = !!root.dataset.view && !!navigator.gpu && !calm && wanted !== "2d"
   && (wanted === "3d" || !(navigator.connection?.saveData || asks("(forced-colors: active)") || store.get("vx-plain") === "1"));
+
+/** The meter goes one way. */
+function reach(share) {
+  coming = Math.max(coming ?? 0, share);
+  changed();
+}
 
 async function goLive(veil) {
   const record = await fetch(root.dataset.view).then((r) => { if (!r.ok) throw new Error(`${root.dataset.view}: ${r.status}`); return r.json(); });
@@ -177,12 +220,12 @@ async function goLive(veil) {
   const view = await import(record.script);
   const city = await view.open({
     canvas, picture,
-    progress: (share) => veil.thin(share),
+    progress(share) { veil.thin(share); reach(0.85 * share); },
     lost(why) {
       console.warn(`the live city stopped: ${why}`);
       // The hour it stood at, as near as a still has it. The page goes on as it does where nothing is live.
       if (live) hour = live.sky.hour;
-      live = found = null;
+      live = found = coming = asking = null;
       canvas.hidden = true;
       delete root.dataset.live;
       for (const a of links) { a.hidden = false; Object.assign(a.style, { left: "", top: "", width: "", height: "" }); }
@@ -197,20 +240,23 @@ async function goLive(veil) {
   for (let i = 0; i < 80 && !city.settled(); i++) await wait(100);
   live = city;
   live.changed = () => { lay(); changed(); };
+  live.onSign = (id) => links.find((a) => a.dataset.sign === id)?.click();
   canvas.hidden = false;
   root.dataset.live = "";
   addEventListener("resize", () => { requestAnimationFrame(() => requestAnimationFrame(lay)); });
   lay();
-  changed();
-  // The eggs and the radio: no one waits for them.
-  await wait(1500);
+  reach(0.9);
+  // The fog goes now, whatever else is to come: that is what says the city is there.
+  const cleared = veil.clear();
+  // The eggs and the radio, once the picture has faded in: the meter's last lamps.
+  await wait(1200);
   await idle();
-  void tuneIn();
+  const tuned = tuneIn();
   const later = await import(record.extras);
   if (!live) return;
   found = await later.extras(live, { layer: $("first"), notice, hush: (on) => radio?.hush(on) });
   found.changed = changed;
-  changed();
+  await Promise.all([tuned, cleared]);
 }
 
 const painted = $("still").querySelector("img");
@@ -221,7 +267,9 @@ if (able) {
   await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
   // However long the city takes, the fog does not stand for ever over a page that works.
   const patience = setTimeout(() => void veil.clear(), 25000);
-  goLive(veil).catch((e) => console.warn(`the live city did not come: ${e instanceof Error ? e.message : e}`)).finally(() => { clearTimeout(patience); void veil.clear(); });
+  reach(0);
+  goLive(veil).then(async () => { if (live) { reach(1); await wait(1400); } }, (e) => console.warn(`the live city did not come: ${e instanceof Error ? e.message : e}`))
+    .finally(() => { clearTimeout(patience); coming = null; changed(); void veil.clear(); });
 } else {
   await wait(calm ? 0 : 900);
   void veil.clear();

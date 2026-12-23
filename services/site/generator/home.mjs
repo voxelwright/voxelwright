@@ -42,7 +42,7 @@ function signLinks(site) {
   };
   for (const id of ["x", "github", "linkedin", "twitch"]) {
     const l = social.get(id);
-    if (l) to[id] = { href: l.url, label: l.name, attrs: ' rel="me"' };
+    if (l) to[id] = { href: l.url, label: l.name, attrs: ' target="_blank" rel="me noopener"' };
   }
   return to;
 }
@@ -54,7 +54,7 @@ function signs(site) {
     const wide = placed.wide.signs[id], tall = placed.tall.signs[id];
     if (!wide || !tall) throw new Error(`static/home/stills/signs.json places no "${id}" sign: node scripts/stills.mjs`);
     const at = (r, names) => names.map((name, i) => `--${name}:${share(r[i])}`).join(";");
-    return `<a class="sign" data-sign="${id}" href="${e(l.href)}"${l.attrs} aria-label="${e(l.label)}" title="${e(l.label)}" style="${at(wide, ["wx", "wy", "ww", "wh"])};${at(tall, ["tx", "ty", "tw", "th"])}">${e(l.label)}</a>`;
+    return `<a class="sign" data-sign="${id}" href="${e(l.href)}"${l.attrs} aria-label="${e(l.label)}" title="${e(l.label)}" style="${at(wide, ["wx", "wy", "ww", "wh"])};${at(tall, ["tx", "ty", "tw", "th"])}" draggable="false"><span class="words">${e(l.label)}</span></a>`;
   }).join("\n");
 }
 
