@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { passiveAnswer } from '../page/link.ts'
 import { PASSIVE_WORDS, passiveSwitch, passiveTag } from '../page/passive.ts'
+import { blows } from '../rules/blows.mjs'
 import { harm } from '../rules/harm.mjs'
 import { ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/passive.mjs'
 import { shooting } from '../rules/shooting.mjs'
@@ -207,6 +208,19 @@ for (let seed = 1; seed <= 40; seed++) {
   // A way a little short of one does not carry a round of a passive player's past the car it hits.
   t += 60_000; h.step(t); h.ask({ by: 'ada', on: true }, t)
   for (const long of [0.981, 1, 1.019]) assert.equal(h.reaches('ada', [ROUND, 1, x0, 8, -1200, 0, 0, long, 0, 0], t), false, `a way ${long} long`)
+}
+// ── A body the core has only now for somebody passive: spared before anything can meet it ──
+{
+  const said = [], bram = { by: 'bram', name: 'Bram', at: [0, 0, 0], yaw: 0 }, folk = new Map([['bram', bram]])
+  let last = 8, t = 3e6
+  const core = { living_spare: (body, how) => said.push([body, how]), living_ghost: () => ++last, living_place() {}, living_vanish() {}, living_through: (body, car) => said.push([body, 'through', car]) }
+  const h = harm({ core: () => core, folk, alive: new Map(), driver: () => null, ghostOf: () => 0, tell() {} })
+  const blow = blows({ harm: h, core: () => core, folk, tell() {}, post() {}, told() {}, happen() {}, hear() {}, thing: () => undefined, bodyOf: () => 5 })
+  blow.seen(bram, t); assert.deepEqual(said, [], 'nobody who is not passive')
+  h.ask({ by: 'bram', on: true }, t); said.length = 0
+  bram.riding = 'car'; blow.seen(bram, t += 100); delete bram.riding
+  blow.seen(bram, t += 100); assert.deepEqual(said, [[10, 1], [10, 'through', 5]], 'out of a car again: spared, and through the one they leave')
+  said.length = 0; h.recored(); blow.recored(t); assert.deepEqual(said, [[11, 1]], 'and in a core swapped in')
 }
 // What a server sends is a stranger's word too.
 for (const v of [null, 7, 'x', [], {}, { passive: 1 }, { wait: 4 }]) assert.equal(passiveAnswer(v), null)
