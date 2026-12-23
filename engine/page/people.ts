@@ -2638,8 +2638,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
           }
         }
-        // (A ghost casts nothing into the sun's map: this is all the shadow it has.)
-        if ((!skipGroundDecal || (p.ghost ?? 0) > 0.5) && lies < 1024 && off < 1500) {
+        // (A ghost casts nothing into the sun's map: this is all the shadow it has, and only where it stands on something: in the air or at a wheel there is no ground at its feet.)
+        if ((!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar)) && lies < 1024 && off < 1500) {
           const o = lies++ * 8, lying = p.down ?? 0
           shade[o] = at[0] - anchor[0]; shade[o + 1] = at[1] - anchor[1]; shade[o + 2] = at[2] - anchor[2]; shade[o + 3] = (p.umbrella ? 5 : 2.6) + lying * 2
           shade[o + 4] = -sun[0] / flat; shade[o + 5] = -sun[2] / flat; shade[o + 6] = reach * (1 - lying * 0.8); shade[o + 7] = p.ghost ?? 0

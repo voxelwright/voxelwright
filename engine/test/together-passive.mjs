@@ -203,7 +203,7 @@ try {
   if (!night) {
     const fell = rocket(120)
     await fell
-    await t.shots('rocket-passive')
+    await t.shots('rocket-passive', both, 'picture')
     t.check(!await fell, 'Ada\'s rocket at his feet leaves him standing')
   }
 
@@ -256,7 +256,7 @@ try {
         await bram.press('KeyF'); await until(() => bram.eval((e) => !e.alive.riding), 12_000)
       }
       const down = await rocket(420)
-      await t.shots('rocket-after')
+      await t.shots('rocket-after', both, 'picture')
       t.check(down, 'and the same rocket puts him down')
     }
   }

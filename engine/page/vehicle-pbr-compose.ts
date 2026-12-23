@@ -569,7 +569,11 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 
 // ── Active LOD cross-fade entry points (complementary IGN dither after uniform shading) ──
 fn sculptedBlended(in: SculptedV) -> bool { return sculptedPose[in.car].lodDither.y < -2.5; }
-fn sculptedGhostCover(in: SculptedV) -> f32 { return ghostCover(sculptedPose[in.car].lodDither.x, in.n, in.p - u.eye.xyz); }
+// (Thinner than a person: it is big enough to be seen all the same, and most of what one sees of it from the street, its bonnet and roof, is seen edge-on.)
+fn sculptedGhostCover(in: SculptedV) -> f32 {
+  let ghost = sculptedPose[in.car].lodDither.x;
+  return ghostCover(ghost, in.n, in.p - u.eye.xyz) - 0.2 * clamp(ghost, 0.0, 1.0);
+}
 fn sculptedVelocity(in: SculptedV) -> vec2f {
   if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) { return (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5); }
   return vec2f(0.0);

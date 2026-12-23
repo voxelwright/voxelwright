@@ -1,13 +1,14 @@
 // How somebody in passive mode is drawn, and the car they drive (#2447, rules/passive.mjs): see-through like a ghost.
-// The middle of a body is thin and its outline nearly whole, and far away all of it is thicker: that keeps a figure at
-// forty metres a figure. A person and what they hold are blended over the city, by pipelines of their own that are made
-// when the first ghost is near (characters.ts). Until those are ready, and for a car, pixels are left out in a fine
-// pattern that moves on every frame for the temporal filter to even out; without one it stands still (phase 0).
+// The middle of a body is thin and its outline thicker (not whole: over something bright that would be a broken black
+// line), and far away all of it is thicker, which keeps a figure at forty metres a figure. A person, what they hold and
+// their car are blended over the city by pipelines of their own, made when the first ghost is near (characters.ts,
+// sculpted-car-runtime/pipelines.ts). Until those are ready pixels are left out in a fine pattern that moves on every
+// frame for the temporal filter to even out; without one it stands still (phase 0).
 //
 // An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended.
 
 /** How much of the middle of a ghost is drawn, near and at forty metres, and of its outline, seen edge-on. */
-const INSIDE = 0.45, FAR_INSIDE = 0.7, RIM = 0.9
+const INSIDE = 0.5, FAR_INSIDE = 0.7, RIM = 0.8
 /** Seconds from whole to ghost and back. */
 export const GHOST_SECONDS = 2
 
@@ -25,7 +26,7 @@ fn ghostCover(amount: f32, normal: vec3f, seen: vec3f) -> f32 {
   let far = max(length(seen), 0.001);
   let edge = 1.0 - clamp(abs(dot(normalize(normal), seen)) / far, 0.0, 1.0);
   let inside = mix(${INSIDE}, ${FAR_INSIDE}, smoothstep(100.0, 400.0, far));
-  return mix(1.0, mix(inside, ${RIM}, smoothstep(0.1, 0.9, edge)), clamp(amount, 0.0, 1.0));
+  return mix(1.0, mix(inside, ${RIM}, smoothstep(0.3, 0.95, edge)), clamp(amount, 0.0, 1.0));
 }
 fn ghostGone(pix: vec2f, amount: f32, normal: vec3f, seen: vec3f, phase: f32) -> bool {
   if (amount <= 0.0) { return false; }
