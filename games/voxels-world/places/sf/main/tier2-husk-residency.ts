@@ -169,6 +169,7 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
     host: {
       loadModel: (id, from) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from) },
       demoteToLod2: (id) => { delete loads[id]; delete stamps.models[id]; return hs.demoteToLod2(id) },
+      evictModel: (id) => { delete loads[id]; delete stamps.models[id]; return hs.evictModel ? hs.evictModel(id) : hs.demoteToLod2(id) },
       whenModelReady: (id) => hs.whenModelReady(id),
     },
     urls, variant: huskVariant,

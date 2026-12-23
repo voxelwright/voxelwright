@@ -638,7 +638,7 @@ fn main() {
     for job in SF_JOBS {
         let jt = Instant::now();
         let pack = bake_landmark(job);
-        let bricks: usize = pack.volumes.iter().map(|v| v.bricks.len()).sum();
+        let bricks: usize = pack.volumes.iter().map(LandmarkVolume::brick_count).sum();
         let pool_words: usize = pack.volumes.iter().map(|v| v.pool.len()).sum();
         let encoded_len = pack.encode_lnd1().len();
         eprintln!(

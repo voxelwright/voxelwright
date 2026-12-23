@@ -3,6 +3,7 @@ import { STYLE_C } from '../style.ts'
 import { installMarks, wasmView } from '../wasm.ts'
 import { untilCancelled, type Core, type StreamContext, type TileBuffer } from './context.ts'
 import { take } from './ingest.ts'
+import { LANDMARK_STUB_STEP } from './landmark-demand.ts'
 import type { StaticPacks } from './packs.ts'
 import type { Residency } from './residency.ts'
 import type { Tiles } from './tiles.ts'
@@ -11,8 +12,15 @@ const LNDB_MAGIC = 0x42444e4c
 const LNDB_VERSION = 1
 const LNDB_MAX_PACKS = 256
 
-export function streamLandmarksInto(core: Pick<Core, 'memory' | 'bay_room' | 'world_landmark_load'>, bytes: TileBuffer | null): void {
-  if (!bytes || !core.world_landmark_load) return
+export function streamLandmarksInto(
+  core: Pick<Core, 'memory' | 'bay_room' | 'world_landmark_load' | 'world_landmark_load_min_step'>,
+  bytes: TileBuffer | null,
+  minStep = 1,
+): void {
+  const load = minStep > 1 && core.world_landmark_load_min_step
+    ? () => core.world_landmark_load_min_step!(minStep)
+    : core.world_landmark_load
+  if (!bytes || !load) return
   const total = bytes.byteLength
   // Stream LNDB bundles one LND1 pack at a time, largest-first, so `bay_room` only ever stages one
   // pack (~7 MiB max) while decoded Rust structures grow, avoiding a 2x (~55 MiB) Wasm linear-memory peak (#1595).
@@ -39,7 +47,7 @@ export function streamLandmarksInto(core: Pick<Core, 'memory' | 'bay_room' | 'wo
           const { offset, len } = slices[i]
           const at = core.bay_room(len)
           wasmView(Uint8Array, core.memory, at, len).set(new Uint8Array(bytes, offset, len))
-          if (core.world_landmark_load() < 0) console.warn('streamed landmarks pack rejected by core')
+          if (load() < 0) console.warn('streamed landmarks pack rejected by core')
         }
         return
       }
@@ -47,7 +55,7 @@ export function streamLandmarksInto(core: Pick<Core, 'memory' | 'bay_room' | 'wo
   }
   const at = core.bay_room(total)
   wasmView(Uint8Array, core.memory, at, total).set(new Uint8Array(bytes))
-  if (core.world_landmark_load() < 0) console.warn('streamed landmarks pack rejected by core')
+  if (load() < 0) console.warn('streamed landmarks pack rejected by core')
 }
 
 type PrepareOptions = { signal?: AbortSignal; deferSurvey?: boolean; roadMarks?: Uint8Array }
@@ -57,8 +65,8 @@ export function createPreparation(
   bridgesWait: WeakMap<object, Promise<void>>, query: URLSearchParams,
 ) {
   const { BASE, FRAME, SQUARES } = env
-  const { heroes, markedSquares, surveyedBridges, surveyedKerbs, streamedLandmarks, streamedRules,
-    streamedTunnels, mainPackReleaseGuard } = packs
+  const { heroes, markedSquares, surveyedBridges, surveyedKerbs, streamedLandmarks, landmarkDemandBoxes,
+    streamedRules, streamedTunnels, mainPackReleaseGuard } = packs
   const surveyWait = new WeakMap<object, Promise<void>>()
   /** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
   const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
@@ -77,9 +85,9 @@ export function createPreparation(
     if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
   }
 
-  function applyLandmarksPack(core: Core, bytes: TileBuffer | null): void {
+  function applyLandmarksPack(core: Core, bytes: TileBuffer | null, minStep = 1): void {
     if (!opened.includes(core)) return
-    streamLandmarksInto(core, bytes)
+    streamLandmarksInto(core, bytes, minStep)
   }
 
   function applyTunnelsPack(core: Core, bytes: TileBuffer | null): void {
@@ -145,8 +153,8 @@ export function createPreparation(
         void kerbsP.then((v) => { kerbsReadyNow = true; kerbsNow = v }, () => {})
         void bridgesP.then((v) => { bridgesReadyNow = true; bridgesNow = v }, () => {})
       }
-      const [hList, lines, lndBytes, tunBytes, rulBytes] = await untilCancelled(
-        Promise.all([heroes(), markedSquares(), landmarksP, tunnelsP, rulesP]),
+      const [hList, lines, lndBytes, lmBoxes, tunBytes, rulBytes] = await untilCancelled(
+        Promise.all([heroes(), markedSquares(), landmarksP, landmarkDemandBoxes(), tunnelsP, rulesP]),
         opts?.signal,
       )
       applyRulesPack(core, rulBytes)
@@ -169,7 +177,7 @@ export function createPreparation(
         kerbsAppliedEarly = true
         bridgesAppliedEarly = true
       }
-      applyLandmarksPack(core, lndBytes)
+      applyLandmarksPack(core, lndBytes, lmBoxes ? LANDMARK_STUB_STEP : 1)
       for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
       // A server has the full graph up front. If it is damaged, keep the
       // independent coverage file so the world can still start and swap cores.
@@ -225,7 +233,9 @@ export function createPreparation(
     if (!env.ON || FRAME !== '10n4250') return
     const c = core as Partial<Core>
     if (!c.memory || !c.bay_room) return
-    const [rulBytes, tunBytes, lndBytes] = await Promise.all([streamedRules(), streamedTunnels(), streamedLandmarks()])
+    const [rulBytes, tunBytes, lndBytes, lmBoxes] = await Promise.all([
+      streamedRules(), streamedTunnels(), streamedLandmarks(), landmarkDemandBoxes(),
+    ])
     const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string) => {
       if (!bytes || !fn) return
       const at = c.bay_room!(bytes.byteLength)
@@ -234,7 +244,11 @@ export function createPreparation(
     }
     stage(rulBytes, c.world_rules_load, 'place rules')
     stage(tunBytes, c.world_tunnel_load, 'tunnels')
-    streamLandmarksInto({ memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load }, lndBytes)
+    streamLandmarksInto(
+      { memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load, world_landmark_load_min_step: c.world_landmark_load_min_step },
+      lndBytes,
+      lmBoxes ? LANDMARK_STUB_STEP : 1,
+    )
   }
 
   return { prepare, surveyReady, applyPlacePacks }
