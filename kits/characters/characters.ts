@@ -42,6 +42,7 @@ import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
 import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
+import { followerRig, poseFollowers, type FollowerRig } from '../../engine/page/character-followers.ts'
 import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, MIRRORED_CLIPS, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
@@ -444,13 +445,27 @@ export function shadowCascadeMask(
   if (near1 <= radii[1] + CASTER_REACH && !((mask & 1) && far0 + CASTER_REACH <= alone0)) mask |= 2
   return mask
 }
-/** Floats per MatU (12 material + 16 bind transform + 4 eye landmarks). */
-const MAT_UNIFORM_FLOATS = 32
+/** Floats per MatU (12 material + 16 bind transform + 4 eye landmarks + 4 of map flags). */
+const MAT_UNIFORM_FLOATS = 36
 
 interface GpuMaterial {
   readonly uniform: GPUBuffer
   readonly group: GPUBindGroup
   readonly doubleSided: boolean
+}
+
+/** One index list over a model's vertices, and what it draws. */
+interface MeshLevel {
+  readonly buf: GPUBuffer
+  readonly primitives: readonly CharacterPrimitive[]
+  readonly triangleCount: number
+}
+
+/** The mesh a body is drawn with at a tier: the pack's own levels, or the one built at load, or the full mesh. */
+function meshAt(m: GpuCharacterModel, lod: CharacterLodTier): MeshLevel {
+  if (lod > 0 && m.levels.length) return m.levels[Math.min(lod, m.levels.length) - 1]
+  if (lod >= 2 && m.lodIndexBuf && m.lodPrimitives) return { buf: m.lodIndexBuf, primitives: m.lodPrimitives, triangleCount: m.lodTriangleCount }
+  return { buf: m.indexBuf, primitives: m.asset.primitives, triangleCount: m.asset.triangleCount }
 }
 
 interface GpuCharacterModel {
@@ -477,6 +492,10 @@ interface GpuCharacterModel {
   lodIndexBuf: GPUBuffer | null
   lodPrimitives: readonly CharacterPrimitive[] | null
   lodTriangleCount: number
+  /** A pack's own lighter levels, nearest first (#2498): drawn at tiers 1 and 2 and into the sun's shadow. Empty on packs without. */
+  readonly levels: readonly MeshLevel[]
+  /** How the pack's extra finger joints follow the shared rig's (#2498). */
+  readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
   readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
@@ -942,7 +961,7 @@ interface CharGpuState {
   giProbeBuf: GPUBuffer
 }
 
-/** Reuse the spare bytes of the AO stream for exposed skin, head and painted-material masks. */
+/** The AO stream's spare bytes: exposed skin, head and painted masks for a painted pack, a surface id for one that has them. */
 export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer> {
   const surface = new Uint8Array(asset.vertexCount * 4)
   const [mat] = asset.materials
@@ -970,6 +989,8 @@ export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer>
   for (let v = 0; v < asset.vertexCount; v++) {
     const i = v * 4
     surface[i] = asset.ao?.[v] ?? 255
+    // A pack that names its surfaces (#2498) has the id in the second byte; the painted masks stay empty for it.
+    if (asset.materialIds) { surface[i + 1] = asset.materialIds[v]; continue }
     if (!painted) continue
     let exposed = 0, head = 0
     for (let k = i; k < i + 4; k++) {
@@ -1346,13 +1367,13 @@ export function createCharacterRenderer(
   }
 
   function drawBody(pass: GPURenderPassEncoder, g: CharGpuState, q: QueuedDraw, kind: CharKind, fmt: GPUTextureFormat): void {
-    const m = q.model, useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
+    const m = q.model, mesh = meshAt(m, q.lod)
     pass.setVertexBuffer(0, m.staticBuf)
     if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
     else pass.setVertexBuffer(1, m.skinBuf)
     pass.setVertexBuffer(2, m.aoBuf)
-    pass.setIndexBuffer(useLod ? m.lodIndexBuf! : m.indexBuf, 'uint32')
-    for (const prim of useLod ? m.lodPrimitives! : m.asset.primitives) {
+    pass.setIndexBuffer(mesh.buf, 'uint32')
+    for (const prim of mesh.primitives) {
       const mat = m.materials[prim.materialIndex] ?? m.materials[0]
       pass.setPipeline(pipelineFor(g, kind, fmt, mat.doubleSided))
       pass.setBindGroup(2, mat.group)
@@ -1521,6 +1542,7 @@ export function createCharacterRenderer(
     m.batch?.buffer.destroy()
     m.indexBuf.destroy()
     m.lodIndexBuf?.destroy()
+    for (const l of m.levels) l.buf.destroy()
     m.aoBuf.destroy()
     for (const t of m.textures) t.destroy()
     for (const mat of m.materials) mat.uniform.destroy()
@@ -1583,6 +1605,8 @@ export function createCharacterRenderer(
     queueDrop(asset.skinWeights.buffer)
     queueDrop(asset.indices.buffer)
     queueDrop(asset.ao?.buffer)
+    queueDrop(asset.materialIds?.buffer)
+    for (const l of asset.levels ?? []) queueDrop(l.indices.buffer)
     for (const img of asset.images) queueDrop(img.bytes.buffer)
     for (const buf of toDrop) releaseBuffer(buf)
     return {
@@ -1592,6 +1616,8 @@ export function createCharacterRenderer(
       skinWeights: new Uint16Array(0),
       indices: new Uint32Array(0),
       ao: undefined,
+      materialIds: undefined,
+      levels: undefined,
       images: [],
     }
   }
@@ -1642,6 +1668,7 @@ export function createCharacterRenderer(
     let lodIndexBuf: GPUBuffer | null = null
     let meshLod: SkeletalMeshLod | null = null
     let aoBuf: GPUBuffer
+    const levels: MeshLevel[] = []
     const materials: GpuMaterial[] = []
 
     try {
@@ -1695,6 +1722,12 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(indexBuf)
       device.queue.writeBuffer(indexBuf, 0, asset.indices)
+      for (const [i, l] of (asset.levels ?? []).entries()) {
+        const buf = device.createBuffer({ label: `char-idx-level${i + 1}-${id}`, size: Math.max(4, l.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+        createdBuffers.push(buf)
+        device.queue.writeBuffer(buf, 0, l.indices)
+        levels.push({ buf, primitives: l.primitives, triangleCount: l.triangleCount })
+      }
 
       for (let mi = 0; mi < asset.materials.length; mi++) {
         const m: CharacterMaterial = asset.materials[mi]
@@ -1717,6 +1750,8 @@ export function createCharacterRenderer(
         ])
         mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, words, 12)
         words.set(eyeCentres(asset.name), 28)
+        // The map's red channel is occlusion only where the pack says so: in other files it holds anything (#2498).
+        words[32] = m.occlusionImage !== undefined && m.occlusionImage >= 0 && m.occlusionImage === m.metallicRoughnessImage ? 1 : 0
         device.queue.writeBuffer(uniform, 0, words)
 
         const group = device.createBindGroup({
@@ -1753,7 +1788,7 @@ export function createCharacterRenderer(
     // Build candidate LOD indices while CPU buffers are still present (errors isolated to fallback to full mesh).
     let candidateLod: SkeletalMeshLod | null = null
     try {
-      candidateLod = buildSkeletalLodIndices(asset)
+      candidateLod = asset.levels?.length ? null : buildSkeletalLodIndices(asset)
     } catch {
       candidateLod = null
     }
@@ -1778,6 +1813,8 @@ export function createCharacterRenderer(
       lodIndexBuf: null,
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
+      levels,
+      followers: followerRig(slimAsset),
       aoBuf,
       textures,
       materials,
@@ -2250,11 +2287,15 @@ export function createCharacterRenderer(
       }
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
+      if (model.followers) {
+        poseFollowers(model.followers, currJointData, jointCursor * 16)
+        poseFollowers(model.followers, prevJointData, jointCursor * 16)
+      }
       jointCursor += jCount
 
       queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0) })
       if (!p.own) npcQueuedCount++
-      lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
+      lastDrawnTris += meshAt(model, lod).triangleCount
       if (p.own) {
         playerInst = inst; playerDrawn = frameNo
         lastPlayerClip = pose.activeClipName
@@ -2280,6 +2321,8 @@ export function createCharacterRenderer(
         if (driver?.seenFrame === frameNo && driver !== brace.player) {
           braceDriverArm(brace.player, driver, brace.weight)
           currJointData.set(brace.player.currJoints, brace.offset)
+          const own = queued.find((q) => q.own)?.model.followers
+          if (own) poseFollowers(own, currJointData, brace.offset)
         }
         brace = undefined
       }
@@ -2373,8 +2416,7 @@ export function createCharacterRenderer(
         const q = queued[i]
         if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) continue
         const m = q.model
-        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
-        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
+        const mesh = meshAt(m, q.lod)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           if (!cached) pass.setVertexBuffer(1, m.skinBuf)
@@ -2382,11 +2424,11 @@ export function createCharacterRenderer(
           lastModel = m
         }
         if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
-        if (idxBuf !== lastIndexBuf) {
-          pass.setIndexBuffer(idxBuf, 'uint32')
-          lastIndexBuf = idxBuf
+        if (mesh.buf !== lastIndexBuf) {
+          pass.setIndexBuffer(mesh.buf, 'uint32')
+          lastIndexBuf = mesh.buf
         }
-        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        const prims = mesh.primitives
         for (let pi = 0; pi < prims.length; pi++) {
           const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
@@ -2419,8 +2461,7 @@ export function createCharacterRenderer(
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
         const m = q.model
-        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
-        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
+        const mesh = meshAt(m, q.lod)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           if (!cached) pass.setVertexBuffer(1, m.skinBuf)
@@ -2428,11 +2469,11 @@ export function createCharacterRenderer(
           lastModel = m
         }
         if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
-        if (idxBuf !== lastIndexBuf) {
-          pass.setIndexBuffer(idxBuf, 'uint32')
-          lastIndexBuf = idxBuf
+        if (mesh.buf !== lastIndexBuf) {
+          pass.setIndexBuffer(mesh.buf, 'uint32')
+          lastIndexBuf = mesh.buf
         }
-        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        const prims = mesh.primitives
         for (let pi = 0; pi < prims.length; pi++) {
           const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
@@ -2498,14 +2539,16 @@ export function createCharacterRenderer(
         if (!(shadowCascades[i] & bit)) continue
         const q = queued[i]
         const m = q.model
+        // The pack's first lighter level is plenty for a shadow, even for the player in full detail (#2498).
+        const mesh = m.levels[0] ?? meshAt(m, 0)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
-          pass.setIndexBuffer(m.indexBuf, 'uint32')
+          pass.setIndexBuffer(mesh.buf, 'uint32')
           lastModel = m
         }
-        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
-          const prim = m.asset.primitives[pi]
+        for (let pi = 0; pi < mesh.primitives.length; pi++) {
+          const prim = mesh.primitives[pi]
           // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
           // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
           if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue

@@ -199,6 +199,8 @@ struct MatU {
   roughness: f32, alphaCutoff: f32, hasNormalMap: f32, isMask: f32,
   bindModel: mat4x4f,
   eyes: vec4f,
+  // x: the roughness map's red channel is ambient occlusion (#2498)
+  maps: vec4f,
 }
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
@@ -412,6 +414,8 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   if (instances[in.slot].hasAo > 0.5) {
     open = clamp(in.surface.x, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
   }
+  // The folds' own occlusion, painted at the maps' resolution, over the bake's broad one.
+  open *= mix(1.0, mrSample.r, mat.maps.x);
   // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
   if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
   // Ambient light from the world's voxel GI at this body (#1066): its ambient cube, blended by the normal, goes through
