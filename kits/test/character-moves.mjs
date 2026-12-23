@@ -40,7 +40,7 @@ function run({ seconds, keys, blocks = [], floor = 700 }) {
     const pts = skin(last), hips = last.joints.hips
     rows.push({ t: i / 60, take: last.take, clip: last.pose.activeClipName, at: last.at, y: hips[1], low: Math.min(...pts.map((p) => p[1] - under(p))), hips: hips[1] - FLOOR - under([hips[0] - START[0], hips[1] - FLOOR, START[1] - hips[2]]) })
   }
-  return rows
+  return Object.assign(rows, { heard: c.heard })
 }
 const of = (rows, take) => rows.filter((r) => r.take === take)
 const say = (name, rows) => rows.length ? `${name}: ${rows.length} frames, skin ${Math.min(...rows.map((r) => r.low)).toFixed(1)}..${Math.max(...rows.map((r) => r.low)).toFixed(1)}, hips ${Math.min(...rows.map((r) => r.hips)).toFixed(1)}..${Math.max(...rows.map((r) => r.hips)).toFixed(1)} cells over the ground` : `${name}: none`
@@ -71,4 +71,14 @@ for (const [what, rows] of Object.entries({ slide: slid, 'slide held': held, rol
   const from = rows.findIndex((r) => ['slide', 'dropRoll', 'landHeavy'].includes(r.take)) - 2, steps = rows.slice(from + 1).map((r, i) => Math.abs(r.y - rows[from + i].y)), most = Math.max(...steps)
   ok(`${what}: the hips never jump`, most < 2.6, `${most.toFixed(2)} cells in a frame at ${rows[from + 1 + steps.indexOf(most)].t.toFixed(2)} s`)
 }
+// What is heard is what is seen: a shoe or a palm as it comes down.
+const heard = (rows, kind) => rows.heard.filter((e) => e.kind === kind).map((e) => +e.t.toFixed(2))
+const jogged = run({ seconds: 5, keys: () => ['KeyW'] }), gaps = heard(jogged, 'step').filter((t) => t > 1.5).map((t, i, all) => t - all[i - 1]).slice(1)
+ok('a jog is heard shoe by shoe', gaps.length >= 9 && Math.min(...gaps) > 0.18 && Math.max(...gaps) < 0.42, `${gaps.length} steps, ${Math.min(...gaps).toFixed(2)}-${Math.max(...gaps).toFixed(2)} s apart`)
+const vaulted = run({ seconds: 3.2, blocks: [[-60, 0, 120, 60, 10, 123]], keys: (s) => s.at[2] > 100 && s.at[2] < 115 ? [...RUN, 'Space'] : RUN }), overs = of(vaulted, 'vaultSpeed')
+const steps = heard(vaulted, 'step').filter((t) => overs.some((r) => Math.abs(r.t - t) < 0.01))
+ok('a vault is a push, a palm and a landing', overs.length > 20 && heard(vaulted, 'scuff').length === 1 && heard(vaulted, 'grab').length === 1 && heard(vaulted, 'land').length === 1 && !steps.length, `scuff ${heard(vaulted, 'scuff')}, grab ${heard(vaulted, 'grab')}, land ${heard(vaulted, 'land')}`)
+ok('a slide scrapes for as long as it lasts, and is no landing', heard(held, 'slide').length > heard(slid, 'slide').length && heard(slid, 'slide').length >= 3 && !heard(slid, 'land').length, `${heard(slid, 'slide').length} scrapes, held ${heard(held, 'slide').length}`)
+const wall = run({ seconds: 7, blocks: [[-60, 0, 60, 60, 95, 200]], keys: () => [...RUN, 'Space'] }), palms = heard(wall, 'grab'), between = palms.slice(1).map((t, i) => t - palms[i])
+ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >= 0.23 && heard(wall, 'scuff').length >= 9, `${palms.length} palms at least ${Math.min(...between).toFixed(2)} s apart, ${heard(wall, 'scuff').length} shoes`)
 console.log(`character-moves: ${checks} checks passed`)

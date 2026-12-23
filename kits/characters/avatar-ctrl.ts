@@ -5,7 +5,7 @@
 import type { CharacterClipOverride } from './character-anim.ts'
 import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './characters.ts'
 import { mySkin, onSkin } from '../../engine/page/player-look.ts'
-import { sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
 export type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry }
@@ -41,6 +41,9 @@ function slugFromName(name: string): string {
   return name.replace(/\.(chr|glb)$/i, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'character'
 }
 
+/** Who has the recorded man's breath (`world_effort`). Anyone else climbs without one until there is a recording for them. */
+const MEN: ReadonlySet<string> = new Set([SF_PLAYER_SKIN, 'player-one'])
+
 function safeQuerySlug(query: URLSearchParams, paramName: string): string | null {
   const raw = query.get(paramName)?.trim() ?? ''
   if (!raw || raw === '0' || raw === 'false') return null
@@ -58,6 +61,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   let renderer: CharacterRenderer | null = null
   // What the body it wears can climb by (#2498): more as the clips it is lent arrive.
   me.takes = () => renderer?.playerTakes() ?? NO_TAKES
+  me.treads = () => renderer?.playerTreads() ?? NaN
   let rendererPromise: Promise<CharacterRenderer> | null = null
   let savedPlayerAvatar: { nameOrUrl: string; opts?: { force?: boolean } } | null = null
   let savedNpcDefault: string | null = null
@@ -116,6 +120,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const r = await ensureRenderer()
       const info = await r.setPlayerAvatar(nameOrUrl, opts)
       if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
+      me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
       resetTaa()
       return info
     },

@@ -56,12 +56,14 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     core.world_edit(-1)
   }
 
+  /** What was heard of the body: steps, landings, hands and shoes on things (`FootSound`), each with its time. */
+  const heard = []
   const from = [], keys = new Set(), stick = [0, 0]
-  let pushed = null, asks = [], ticks = []
+  let pushed = null, asks = [], ticks = [], t = 0
   const pose = { x: sx / 10, y: FLOOR / 10 + 1.7, z: sz / 10, yaw, pitch: 0 }
   const me = person({
     send(msg) { if (msg.walk) ticks.push(msg); else asks.push(msg) },
-    onFoot() {}, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
+    onFoot(event) { heard.push({ ...event, t }) }, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
     columns: (...q) => { const at = core.world_columns(...q); return at ? new Uint32Array(core.memory.buffer, at, q[5] * q[6] * 3) : null },
     pose,
     input: { push: (l) => { pushed = l; return () => {} }, turn: () => [0, 0], held: (code) => keys.has(code), stick, thumb: null },
@@ -91,7 +93,9 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     me.heard({ bodies: 1 }, first)
   }
   const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true))
-  let t = 0, p = null
+  let p = null
+  // (As in a page: a step is told by the drawn shoe.)
+  me.treads = () => inst.matched ? inst.treads : NaN
   const step = (held = [], push = [0, 0]) => {
     for (const k of held) if (!keys.has(k)) { keys.add(k); pushed?.key?.(k) }
     for (const k of [...keys]) if (!held.includes(k)) keys.delete(k)
@@ -113,5 +117,5 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     const pose = stepCharacterAnim(inst, p, anchor, t)
     return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }
-  return { me, step, core, asset, inst, pose }
+  return { me, step, core, asset, inst, pose, heard }
 }

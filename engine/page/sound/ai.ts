@@ -645,6 +645,9 @@ export function createAiAudio(
   const CORE_WARMUP = [
     'world_step',
     'world_step_soft',
+    'world_run',
+    'world_grab',
+    'world_scuff',
     'world_land',
     'world_landing_voice',
     'world_npc_laugh',

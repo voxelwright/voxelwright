@@ -1104,6 +1104,8 @@ export function createCharacterRenderer(
   let preparedWriteVel = false
   let preparedPanes: GPUTextureView | null = null
   let lastPlayerClip: string | null = null
+  /** The player's own figure as it was drawn last, and in which frame. */
+  let playerInst: CharacterAnimInstance | null = null, playerDrawn = -1
   let lastPlayerUpperClip: string | null = null
   let lastPlayerTime = 0
   let lastDrawnTris = 0
@@ -2065,6 +2067,7 @@ export function createCharacterRenderer(
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
     },
+    playerTreads: () => playerInst?.matched && frameNo - playerDrawn <= 1 ? playerInst.treads : NaN,
     playerTakes() {
       const model = playerAvatarId ? models.get(playerAvatarId) : undefined
       return model ? takesOf(model.asset) : NO_TAKES
@@ -2253,6 +2256,7 @@ export function createCharacterRenderer(
       if (!p.own) npcQueuedCount++
       lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
+        playerInst = inst; playerDrawn = frameNo
         lastPlayerClip = pose.activeClipName
         lastPlayerUpperClip = pose.upperClipName
         lastPlayerTime = pose.activeTime

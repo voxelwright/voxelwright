@@ -82,6 +82,8 @@ export interface CharacterRenderer {
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
   /** The recordings the player's body can climb by (traverse.ts): none for the voxel figure. */
   playerTakes(): Takes
+  /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */
+  playerTreads(): number
   /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
   setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
   /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */

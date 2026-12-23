@@ -1,4 +1,5 @@
 import type { FootSound } from './sound/environment.ts'
+import { createMoveSounds } from './move-sounds.ts'
 // A person's own body (#264, the bodies lane): someone at a page walks the world on their feet.
 //
 // The body is a living thing of the core's (bodies/living.rs `figure`): a box on a leg that is a spring, taken to
@@ -160,6 +161,8 @@ const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 const CLIMBS = { back: 24, over: -9 } as const
 /** Moves that are over before the eye has got anywhere, or keep to the ground: it stays where it was. In a slide it goes down with the body. */
 const PASSING: ReadonlySet<string> = new Set(['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'dropRoll', 'landHeavy', 'slide', 'hoodSlide']), SLIDES = { back: -3, over: -6 } as const
+/** Moves that never leave the ground: there is no coming down out of them. */
+const GROUNDED: ReadonlySet<string | undefined> = new Set(['dropRoll', 'landHeavy', 'slide'])
 /** How fast the eye catches up with a body that a move throws about, and comes back from a landing (a second). */
 const FOLLOWS = 11, SETTLES = 13
 /** How long after a floor's edge a jump is still from it, and how early before a landing one is kept for it (seconds). */
@@ -277,6 +280,10 @@ export interface Me {
   wayRound: ((at: readonly number[], dir: readonly [number, number]) => readonly [number, number]) | null
   /** The recordings the figure it has can climb by (#2498, traverse.ts): none, and Space only jumps. */
   takes: () => Takes
+  /** How often a shoe of the drawn figure has come down: a footstep is heard as one does. NaN where nothing says, and steps are by the way gone. */
+  treads: () => number
+  /** Whose voice the figure it has goes with, or null where that is not known: then an effort is not heard. */
+  voice: 'man' | null
   /** What it is climbing or going over, by the name of the recording, or null. */
   readonly climbing: TakeName | null
   /** How fast time goes for this body: 1, or the world's clock when a rule has slowed it and has not spared this person. */
@@ -393,7 +400,9 @@ export function person(o: {
   let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
   const struckWay: [number, number, number] = [0, 0, -1]
   // Climbing and going over things (#2498): while `held` the way it goes is traverse.ts's, and the core's body is put after it.
+  let treads = () => NaN, trod = NaN, voice: 'man' | null = null
   let takes: () => Takes = () => NO_TAKES, posed: Posed | null = null
+  const moveSounds = o.onFoot ? createMoveSounds((event) => o.onFoot!(event), () => takes()) : null
   const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
@@ -1070,6 +1079,10 @@ export function person(o: {
     set wayRound(fn) { wayRound = fn },
     get takes() { return takes },
     set takes(t) { takes = t },
+    get voice() { return voice },
+    set voice(v) { voice = v },
+    get treads() { return treads },
+    set treads(t) { treads = t },
     get climbing() { return posed?.take ?? null },
     get clock() { return clock },
     set clock(rate) { clock = rate },
@@ -1305,8 +1318,9 @@ export function person(o: {
         if (isEnd(climbing)) {
           carried = { vel: [...climbing.speed], grounded: climbing.grounded, reel: 0 }
           if (climbing.feet) for (let a = 0; a < 3; a++) at[a] = climbing.feet[a] + (a === 1 ? com[1] + LEG : 0)
+          const from = posed?.take
           put = null; posed = null; off = !climbing.grounded; airborne = playClock.now() / 1000; heading = climbing.yaw - Math.PI / 2; course = heading
-          if (off) { leftY = peakY = at[1] - com[1] - LEG } else o.onFoot?.({ kind: 'land', at: [at[0], at[1] - com[1] - LEG, at[2]], speed: 20 })
+          if (off) { leftY = peakY = at[1] - com[1] - LEG } else if (!GROUNDED.has(from)) o.onFoot?.({ kind: 'land', at: [at[0], at[1] - com[1] - LEG, at[2]], speed: 20 })
         }
         ask = { id, heading, go: posed ? 0 : Math.min(1, long), side: 0, rise: 0, jump: false }
         pressed = -Infinity; jump = false
@@ -1413,10 +1427,13 @@ export function person(o: {
           moveSpeed = groundSpeed(moveSpeed, instSpeed, dt)
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
-        const halfStride = Math.floor(stride * 2)
-        if (halfStride !== footfall) {
-          footfall = halfStride
-          if (feetKnown && !off && !isDown && !jet.on && step < STEP_MOST && moveSpeed > 3) {
+        // A step is heard as the drawn shoe comes down, where the figure says when it does. Else by how far it has gone.
+        const halfStride = Math.floor(stride * 2), down = treads(), isDrawn = !Number.isNaN(down) && !Number.isNaN(trod)
+        const steps = isDrawn ? down !== trod : halfStride !== footfall
+        trod = down; footfall = halfStride
+        moveSounds?.(posed, dt)
+        if (steps) {
+          if (feetKnown && !posed && !off && !isDown && !jet.on && step < STEP_MOST && moveSpeed > 3) {
             o.onFoot?.({ kind: 'step', at: f.at, speed: moveSpeed })
           }
         }

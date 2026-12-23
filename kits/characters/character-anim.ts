@@ -342,6 +342,9 @@ export interface CharacterAnimInstance {
   /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
   matcher: Matcher | null
   matched: boolean
+  /** How often a shoe has come down in what plays, and how long each has been up (seconds): what a footstep is heard by. */
+  treads: number
+  readonly shoeUp: [number, number]
   /** How far the drawn body stands from the page's (world cells), and the left and right shoe on the ground. */
   offX: number
   offZ: number
@@ -508,6 +511,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     letDown: { since: Infinity, dy: 0 },
     matcher: null,
     matched: false,
+    treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
     shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0 }],
@@ -1988,8 +1992,15 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
   const now = inst.matcher.step(dt * (motion?.timeScale ?? 1), BOUND, from), take = worn.index.set.takes[now.take]
   inst.matched = true
   inst.offX = now.offX; inst.offZ = now.offZ
+  for (const k of [0, 1] as const) {
+    if (!(now.contacts & (k ? 12 : 3))) inst.shoeUp[k] += dt
+    else { if (inst.shoeUp[k] > SHOE_UP) inst.treads++; inst.shoeUp[k] = 0 }
+  }
   return { clip: worn.first + now.take, rate: now.rate, loop: take.loop, drivenTime: now.time, restartToken: now.cuts }
 }
+
+/** A shoe up for less than this (seconds) has not been up: a recording gone over to can have it a frame off the ground. */
+const SHOE_UP = 0.09
 
 /** The pose as it was last drawn, as the motion set knows its frames. */
 function readPose(inst: CharacterAnimInstance, yaw: number): void {
