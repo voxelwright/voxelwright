@@ -15,6 +15,7 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
+  [/^engine\/sf\/(?:release-files|build-aside)\.mjs$/, "how the realm's build places the city's files and shares its work (#2423)", ['types', 'sf-release-files', 'landing-folder']],
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
