@@ -144,6 +144,7 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
             return fn ? fn(sx, sy, sz, axis, step, maxCells) : -1
           },
           riding: () => !!deps.getPlayHooks()?.alive.riding,
+          voice: () => deps.getPlayHooks()?.me.voice ?? null,
           inside: () => !!deps.getPlayHooks()?.alive.inside,
           cabinSeal,
           person: (id) => id !== 0 && id === deps.getPlayHooks()?.me.id,

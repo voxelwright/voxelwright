@@ -10,6 +10,8 @@ import type { Scene } from './world.ts'
 export type FootSound =
   | { kind: 'step'; at: readonly [number, number, number]; speed: number }
   | { kind: 'land'; at: readonly [number, number, number]; speed: number }
+  /** Of a move over things (move-sounds.ts): a palm on an edge, a shoe that pushes off or treads on a wall, one scrape of a slide, cloth on the ground, a breath. */
+  | { kind: 'grab' | 'scuff' | 'slide' | 'cloth' | 'effort'; at: readonly [number, number, number]; speed: number }
 
 const extra = {
   stepGrass: { ...HIT.grass },
@@ -20,6 +22,17 @@ const extra = {
   stepLeaves: { ...HIT.leaves },
   stepMud: { ...WORLD.stepSoft, pitch: 55 },
   stepWater: { ...HIT.water },
+  run: { ...WORLD.step },
+  runSoft: { ...WORLD.stepSoft },
+  runLoose: { ...WORLD.stepLoose },
+  runGrass: { ...HIT.grass },
+  runWood: { ...WORLD.step, pitch: 155 },
+  runMetal: { ...WORLD.step, pitch: 260 },
+  grab: { ...WORLD.stepSoft, pitch: 120 },
+  scuff: { ...WORLD.stepLoose, pitch: 90 },
+  slide: { ...WORLD.stepLoose, pitch: 60 },
+  cloth: { ...WORLD.stepSoft, pitch: 80 },
+  effort: { ...WORLD.bodyBump },
   land: { ...WORLD.bodyBump },
   landSoft: { ...HIT.earth },
   landGrass: { ...HIT.grass },
@@ -55,6 +68,10 @@ const LOOSE = [WORLD.stepLoose, extra.landSoft] as const
 const WATER = [extra.stepWater, extra.landWater] as const
 
 /** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
+/** From this many cells a second a foot comes down as a run's does, ball first and harder: another recording, where there is one. */
+const RUNS_FROM = 26
+const RUNNING = new Map<Patch, Patch>([[WORLD.step, extra.run], [WORLD.stepSoft, extra.runSoft], [WORLD.stepLoose, extra.runLoose], [extra.stepGrass, extra.runGrass], [extra.stepWood, extra.runWood], [extra.stepMetal, extra.runMetal]])
+
 function surface(scene: Scene, { at, kind }: FootSound) {
   const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
   const here = scene.kind(x, y, z)
@@ -140,10 +157,19 @@ export function environmentSound(voice: Sound, scene: Scene) {
     },
     feet(event: FootSound) {
       if (scene.riding?.() || scene.under()) return
-      const [step, land] = surface(scene, event)
+      // (Off the body's own middle: heard close, not placed in the world.)
+      if (event.kind === 'grab') return void play(extra.grab, { force: Math.min(0.8, 0.5 + event.speed / 160), size: 0.92 + Math.random() * 0.16 })
+      if (event.kind === 'scuff') return void play(extra.scuff, { force: 0.5 + 0.15 * Math.random(), size: 0.9 + Math.random() * 0.2 })
+      if (event.kind === 'slide') return void play(extra.slide, { force: Math.min(0.75, 0.25 + event.speed / 130), size: 1 + Math.random() * 0.25 })
+      if (event.kind === 'cloth') return void play(extra.cloth, { force: 0.6, size: 0.95 + Math.random() * 0.1 })
+      if (event.kind === 'effort') return void (scene.voice?.() === 'man' && play(extra.effort, { force: 0.45, size: 0.97 + Math.random() * 0.06 }))
+      const [walk, land] = surface(scene, event)
       if (event.kind === 'step') {
         side = -side
-        play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
+        const step = event.speed >= RUNS_FROM ? RUNNING.get(walk) ?? walk : walk
+        const how: Play = { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 }
+        // (One not loaded yet is asked for by being played.)
+        if (!play(step, how) && step !== walk) play(walk, how)
       } else {
         play(land, { force: Math.min(0.95, 0.35 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
         const cue = cueOf(extra.landingVoice)

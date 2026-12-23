@@ -69,6 +69,8 @@ pub(super) struct Instance {
     pub(super) rubble_cols: Vec<RubbleCol>,
     /// Reusable solidity output buffer for `world_solid_box` (32 KB for a 32³ smoke grid).
     pub(super) solid_box: Vec<u8>,
+    /// What stands ahead of a body on foot, as `world_columns` last said it.
+    pub(super) columns: Vec<u32>,
     /// True when `bodies_hang_tick` emitted `EDIT`/`BORN`/`DUST` records into `bodies.out` waiting for the
     /// following `bodies_advance`/`bodies_flush` response to deliver them (#334).
     pub(super) out_pending: bool,
@@ -128,6 +130,7 @@ thread_local! {
         rubble_heights: Vec::new(),
         rubble_cols: Vec::new(),
         solid_box: Vec::new(),
+        columns: Vec::new(),
         out_pending: false,
         run_buf: Vec::new(),
         box_buf: Vec::new(),

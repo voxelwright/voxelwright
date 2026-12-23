@@ -8,6 +8,7 @@
 //      Left out while all are 0
 //   f  flags, `IS`
 //   c  a car's door they are on their way through (car-told.ts)
+//   m  what they are going up or over (traverse.ts), and how far into it
 //
 // Whoever draws someone draws them a little in the past, between two places told (person-track.ts). What they do is kept
 // with the time it was so and played at that same moment, so that a gun goes off where they stood when it did, and the
@@ -18,6 +19,7 @@ import { type Act, DOWN, OUT } from './act.ts'
 import type { Move } from './moves.ts'
 import { createWeaponAnimTracker, type Person } from './people.ts'
 import { WEAPON_MESHES, type WeaponToolName } from './weapon-mesh.ts'
+import { TOLD_TAKES, type TakeName } from './traverse.ts'
 import { weaponPose, type WeaponAction } from './weapon-pose.ts'
 
 /** `falling` is out to the air, past a jump. `phone`: held up and looked at. `lit`: the saber's blade is out. `out`: knocked out, and down until the hospital (said with `down`, which an older page knows). */
@@ -32,14 +34,15 @@ export const VAULT_SECONDS = 1.15, RISE_SECONDS = 1.65, CANOPY_SECONDS = 0.5
 /** What a weapon is doing, as the page that plays them has it (combat-spells.ts `arms`). */
 export interface Arms { tool: WeaponToolName; raised: boolean; lit: boolean; /** From the chest to what is aimed at: up, and round from north. */ aim: readonly [number, number]; shots: number; swings: number; reloads: number }
 /** What the body itself is doing (person.ts). */
-export interface Doings { readonly crouching: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; /** Knocked out (engine/page/person.ts `out`). */ readonly out?: boolean; readonly rising: boolean; readonly vaulting: boolean; readonly phone: boolean }
+export interface Doings { readonly crouching: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; /** Knocked out (engine/page/person.ts `out`). */ readonly out?: boolean; readonly rising: boolean; readonly vaulting: boolean; readonly phone: boolean; /** Going up or over something (traverse.ts), and seconds into the recording of it. */ readonly climbing?: { readonly take: TakeName; readonly t: number } }
 
 const three = (v: number) => Math.round(v * 1000) / 1000
 export function actOf(body: Doings, arms: Arms | null, car?: Act['c']): Act | undefined {
   const f = (body.crouching ? IS.crouch : 0) | (body.aloft ? IS.aloft : 0) | (body.falling ? IS.falling : 0) | (body.canopy ? IS.canopy : 0) |
     (body.down || body.out ? IS.down : 0) | (body.out ? IS.out : 0) | (body.rising ? IS.rising : 0) | (body.vaulting ? IS.vault : 0) | (body.phone ? IS.phone : 0) | (arms?.lit ? IS.lit : 0)
-  if (!f && !arms && !car) return undefined
-  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}), ...(car ? { c: car } : {}) }
+  const m = body.climbing ? TOLD_TAKES.indexOf(body.climbing.take) : -1
+  if (!f && !arms && !car && m < 0) return undefined
+  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}), ...(car ? { c: car } : {}), ...(m >= 0 ? { m: [m, Math.max(0, Math.min(6000, Math.round(body.climbing!.t * 100)))] as [number, number] } : {}) }
 }
 
 /** Something that happened once: a shot, a swing, a reload. */
@@ -80,7 +83,7 @@ export function figureActs(): FigureActs {
   const rows: { t: number; act: Act }[] = [], waiting: { t: number; kind: number }[] = []
   let cur: { t: number; act: Act } = { t: -Infinity, act: {} }, last: { t: number; act: Act } | null = null
   let tool: WeaponToolName | null = null, heldFor = 0, now = 0, drawn = -Infinity
-  let pitch = 0, yaw = 0, raised = false
+  let pitch = 0, yaw = 0, raised = false, climbing: Person['climbing'] | null = null
   /** When each last happened, on this figure's own clock, seconds; and on the clock drawn by, ms. */
   const at = [-Infinity, -Infinity, -Infinity], did = [-Infinity, -Infinity, -Infinity]
   /** When each flag's state began, on the figure's own clock. */
@@ -139,6 +142,13 @@ export function figureActs(): FigureActs {
         pitch += (p - pitch) * k; yaw += round(yaw, y) * k
       }
       raised = !!to
+      // Going up or over something, the same way: between two tellings of one take its time runs from one to the other.
+      const m = cur.act.m, on = rows[0]?.act.m
+      if (!m || !TOLD_TAKES[m[0]]) climbing = null
+      else {
+        const same = on && on[0] === m[0] && on[1] >= m[1], since = Math.max(0, drawn - cur.t) / 1000
+        climbing = { take: TOLD_TAKES[m[0]], t: m[1] / 100 + (same ? (on[1] - m[1]) / 100 * Math.min(1, since * 1000 / Math.max(1, rows[0].t - cur.t)) : Math.min(0.3, since)), left: null, right: null }
+      }
       due.length = 0
       for (let i = 0; i < waiting.length;) {
         const w = waiting[i]
@@ -151,6 +161,7 @@ export function figureActs(): FigureActs {
     wear(person: Person, dt: number, busy: boolean, on?: (deed: Deed) => void) {
       const f = cur.act.f ?? 0, up = (flag: number) => (f & flag) !== 0, air = up(IS.canopy) || up(IS.falling), phone = up(IS.phone) && !busy
       person.crouching = up(IS.crouch); person.aloft = up(IS.aloft)
+      person.climbing = busy ? undefined : climbing ?? undefined
       person.canopy = up(IS.canopy) ? Math.min(1, (now - began.canopy) / CANOPY_SECONDS) : 0
       const vault = now - began.vault, rise = now - began.rising
       person.vaulting = vault < VAULT_SECONDS ? { t: vault, duration: VAULT_SECONDS } : undefined

@@ -11,7 +11,7 @@ export const motionTools = [
     name: 'motion_replay',
     description: 'Record a deterministic offline street replay. Returns a local run ID, trace path, take provenance and observed transition counts.',
     inputSchema: schema({
-      rig: { type: 'string', description: 'Shipped pack name. Defaults to style-c.' },
+      rig: { type: 'string', description: 'Shipped pack name. Defaults to player-one, who the player wears.' },
       donor: { type: 'string', description: 'Restrict missing gait slots to one shipped donor. Embedded takes win.' },
       fps: { enum: [30, 60, 120], type: 'integer' },
       seed: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'Interruption fuzzer seed.' },

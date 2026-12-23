@@ -1343,6 +1343,12 @@ impl Ground {
 
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        self.kind_over_bay(x, y, z, || crate::bay::kind_single(x, y, z))
+    }
+
+    /// `kind_unpredicted_no_alloc`, told what the unedited Bay has there by whoever read its column already.
+    #[inline]
+    fn kind_over_bay(&mut self, x: i32, y: i32, z: i32, bay: impl FnOnce() -> Kind) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
@@ -1375,14 +1381,14 @@ impl Ground {
             return self.kind_unpredicted(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {
-            return crate::bay::kind_single(x, y, z);
+            return bay();
         }
         let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
             return self.kind_unpredicted(x, y, z);
         };
         let (start_pos, k) = match base {
             Some((pos, kind)) => (pos + 1, kind),
-            None => (0, crate::bay::kind_single(x, y, z)),
+            None => (0, bay()),
         };
         if saw_blast && k != 0 {
             self.apply_blasts_at(x, y, z, key, start_pos, k)
@@ -1912,6 +1918,88 @@ impl Ground {
         free
     }
 
+    /// What stands ahead of a body on foot (`engine/page/traverse.ts`, #2498): `lanes` rows of `steps` columns, a cell apart
+    /// along the unit way `(dx, dz)` from `(x, z)`, the rows `gap` cells apart with the first the furthest to the left. Each
+    /// column is three words, bit `n` set where the cell `y0 + n` stands: what the eye's ray takes for solid, so neither
+    /// water nor leaves. Empty when more is asked for than one look needs, or for a place that is no number.
+    pub fn world_columns(&mut self, from: [f64; 2], y0: i32, way: [f64; 2], steps: usize, lanes: usize, gap: f64, out: &mut Vec<u32>) {
+        out.clear();
+        let ([x, z], [dx, dz]) = (from, way);
+        if ![x, z, dx, dz, gap].iter().all(|v| v.is_finite()) || y0.checked_add(96).is_none() || steps.saturating_mul(lanes) > 1024 {
+            return;
+        }
+        out.reserve(steps * lanes * 3);
+        let place = |lane: usize, step: usize| {
+            let aside = (lane as f64 - (lanes as f64 - 1.0) / 2.0) * gap;
+            [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32]
+        };
+        let mut read = |region: &mut Option<&mut crate::bay::BayRegion<'_>>| {
+            let mut last = [i32::MAX; 2];
+            for lane in 0..lanes {
+                for step in 0..steps {
+                    let at = place(lane, step);
+                    if at == last {
+                        out.extend_from_within(out.len() - 3..);
+                        continue;
+                    }
+                    last = at;
+                    let words = self.column_words(at[0], y0, at[1], region);
+                    out.extend_from_slice(&words);
+                }
+            }
+        };
+        if !crate::bay::on() || steps == 0 || lanes == 0 {
+            return read(&mut None);
+        }
+        let ends = [place(0, 0), place(0, steps - 1), place(lanes - 1, 0), place(lanes - 1, steps - 1)];
+        let (lo, hi) = ends.iter().fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        crate::bay::with_region(lo[0], lo[1], hi[0], hi[1], |region| read(&mut Some(region)));
+    }
+
+    /// The three words of one column of `world_columns`. In the Bay the column is built once and read all the way up: a cell
+    /// at a time it cost 150 us beside a facade. One nobody has edited is remembered, for the next look asks most of them again.
+    fn column_words(&mut self, x: i32, y0: i32, z: i32, region: &mut Option<&mut crate::bay::BayRegion<'_>>) -> [u32; 3] {
+        let eye = |k: Kind| { let m = material(k); (m != 0 && m != WATER && m != LEAVES) as u32 };
+        let mut words = [0u32; 3];
+        let Some(region) = region else {
+            for (n, word) in words.iter_mut().enumerate() {
+                for bit in 0..32 {
+                    *word |= (self.eye_stands(x, y0 + (n * 32) as i32 + bit, z) as u32) << bit;
+                }
+            }
+            return words;
+        };
+        // Whole words from a multiple of 32, so that a body going up asks for the same ones.
+        let low = y0 & !31;
+        if !self.unedited_bay_span(x, z, y0, y0 + 95) {
+            let mut bay = [0 as Kind; 96];
+            region.eval_column(x, z, |q| for (n, k) in bay.iter_mut().enumerate() { *k = q.kind(y0 + n as i32) });
+            for (n, &k) in bay.iter().enumerate() {
+                let y = y0 + n as i32;
+                let k = self.kind_over_bay(x, y, z, || k);
+                let k = if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k };
+                words[n / 32] |= eye(k) << (n % 32);
+            }
+            return words;
+        }
+        let key = ColumnKey { x, z, low, packs: crate::bay::pack_gen(), origin: crate::world_source::origin().origin_cells };
+        let slot = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663) ^ (low >> 5).wrapping_mul(83492791)) as usize & (COLUMNS_KEPT - 1);
+        if self.columns.is_empty() {
+            self.columns.resize(COLUMNS_KEPT, (None, [0; 4]));
+        }
+        if self.columns[slot].0 != Some(key) {
+            let mut four = [0u32; 4];
+            region.eval_column(x, z, |q| for n in 0..128 { four[n / 32] |= eye(q.kind(low + n as i32)) << (n % 32) });
+            self.columns[slot] = (Some(key), four);
+        }
+        let four = &self.columns[slot].1;
+        let shift = (y0 - low) as u32;
+        for (n, word) in words.iter_mut().enumerate() {
+            *word = ((four[n] as u64 | (four[n + 1] as u64) << 32) >> shift) as u32;
+        }
+        words
+    }
+
     /// Single-call axis-aligned voxel raycast for vehicle acoustics (`engine/page/sound/vehicle-probe.ts`).
     /// Marches from `(sx, sy, sz)` along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`) for `1..=max_cells` cells.
     /// Returns `(material << 16) | cell` for the first non-air cell (`material = kind & 15 != 0`), or `0` if clear.
@@ -2093,6 +2181,47 @@ mod tests {
             !ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
             "concrete wall must block world_los"
         );
+    }
+
+    #[test]
+    fn world_columns_says_what_stands_ahead() {
+        let mut ground = Ground::new();
+        // High over everything of the city's own: a slab to stand on.
+        let floor = 5000;
+        // A wall 9 high from 10 to 12 cells east, with a gap under its top, and nothing beside it to the right.
+        let mut runs: Vec<Run> = (90..=110).map(|z| Run { x0: 90, x1: 130, y: floor - 1, z, kind: kind(BRICK, OWN) }).collect();
+        for z in 96..=101 {
+            for y in floor..floor + 9 {
+                if y != floor + 5 {
+                    runs.push(Run { x0: 110, x1: 112, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+        }
+        ground.push(Edit::Runs(runs), false, None);
+        let mut out = Vec::new();
+        ground.world_columns([100.5, 100.5], floor - 10, [1.0, 0.0], 16, 3, 2.0, &mut out);
+        assert_eq!(out.len(), 3 * 16 * 3);
+        let column = |lane: usize, step: usize| &out[(lane * 16 + step) * 3..][..3];
+        let ground_only = column(1, 0)[0];
+        assert_eq!(ground_only >> 10 & 1, 0, "nothing stands on the floor here");
+        assert_eq!(ground_only >> 9 & 1, 1, "the floor stands");
+        for step in 0..16 {
+            let wall = if (10..12).contains(&step) { 0b1_1101_1111 << 10 } else { 0 };
+            // Facing east the right hand is to the south: lanes at z 98.5, 100.5 and 102.5.
+            assert_eq!(column(0, step)[0] & !0x3ff, wall, "left lane, step {step}");
+            assert_eq!(column(1, step)[0] & !0x3ff, wall, "middle lane, step {step}");
+            assert_eq!(column(2, step)[0] & !0x3ff, 0, "right lane, step {step}");
+        }
+        // Cells asked one at a time say the same.
+        for (n, step) in [(0, 10), (15, 11), (19, 10), (40, 3)] {
+            assert_eq!(column(1, step)[n / 32] >> (n % 32) & 1 == 1, ground.eye_stands(100 + step as i32, floor - 10 + n as i32, 100));
+        }
+        ground.world_columns([f64::NAN, 0.0], 0, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], 0, [1.0, 0.0], 1025, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], i32::MAX - 5, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

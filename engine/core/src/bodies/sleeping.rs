@@ -165,11 +165,11 @@ fn an_island_that_is_woken_meets_itself_and_the_road_in_the_step_it_wakes() {
 fn someone_standing_on_a_block_does_not_keep_it_a_body() {
     let mut bodies = Bodies::new();
     level(&mut bodies);
-    // A metre high: their legs, which look for the world alone, do not reach the road through it.
+    // A metre high: their legs do not reach the road through it, and stand on it (`living/decks.rs`).
     let block = body(&mut bodies, [12, 10, 12], CONCRETE, [X, ROAD, Z]);
     let walker = person(&mut bodies, [X + 4, ROAD + 10, Z + 4], 45.0);
     steps(&mut bodies, 3);
-    assert!(has(&bodies, block) && bodies.touches.iter().any(|t| t.b != NONE), "they are on the block from the first, while it is a body yet");
+    assert!(has(&bodies, block) && the(&bodies, walker).hold.is_against(block), "they are on the block from the first, while it is a body yet");
     steps(&mut bodies, 600);
     assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 12, ROAD + 10, Z + 12]), "the block is cells of the world again, with someone standing on it");
     let stood = spot(&bodies, walker)[1];

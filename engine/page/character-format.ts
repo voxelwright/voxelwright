@@ -73,6 +73,23 @@ export type CanonicalClipKey =
   | 'rifleToPistol'
   | 'pistolToRifle'
   | 'vaultLow'
+  | 'vaultSpeed'
+  | 'vaultKong'
+  | 'vaultStep'
+  | 'mantleRun'
+  | 'mantleHigh'
+  | 'wallClimb'
+  | 'wallUp'
+  | 'ledgeHang'
+  | 'ledgeClimb'
+  | 'ledgeHop'
+  | 'shimmyL'
+  | 'shimmyR'
+  | 'dropRoll'
+  | 'landHeavy'
+  | 'leap'
+  | 'slide'
+  | 'hoodSlide'
   | 'getUpProne'
   | 'getUpSupine'
   | 'carOpen'
@@ -574,7 +591,25 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['hitArmed', [/hit.*reaction.*armed/i, /hit.*reaction/i]],
   ['hitUnarmed', [/^unarmed hit$/i, /hit.*unarmed/i, /unarmed.*hit/i]],
   ['hit', [/^hit$/i, /hit.*reaction/i, /impact/i, /flinch/i]],
-  ['vaultLow', [/vault.*low/i, /\bvault\b/i]],
+  ['vaultLow', [/^vault low cover$/i, /vault.*low/i, /\bvault\b/i]],
+  // Getting over, onto and off things (#2498): one take each, by its whole name.
+  ['vaultSpeed', [/^vault speed$/i]],
+  ['vaultKong', [/^vault kong$/i]],
+  ['vaultStep', [/^vault step$/i]],
+  ['mantleRun', [/^mantle run$/i]],
+  ['mantleHigh', [/^mantle high$/i]],
+  ['wallClimb', [/^wall climb$/i]],
+  ['wallUp', [/^wall up$/i]],
+  ['ledgeHang', [/^ledge hang$/i]],
+  ['ledgeClimb', [/^ledge climb up$/i]],
+  ['ledgeHop', [/^ledge hop up$/i]],
+  ['shimmyL', [/^ledge shimmy left$/i]],
+  ['shimmyR', [/^ledge shimmy right$/i]],
+  ['dropRoll', [/^drop roll$/i]],
+  ['landHeavy', [/^land heavy$/i]],
+  ['leap', [/^running leap$/i]],
+  ['slide', [/^slide$/i]],
+  ['hoodSlide', [/^hood slide$/i]],
   ['getUpSupine', [/get.*up.*supine/i]],
   ['getUpProne', [/get.*up.*prone/i, /get[- ]?up/i, /stand.*up/i]],
   // Physical car entry sequence (#1279)

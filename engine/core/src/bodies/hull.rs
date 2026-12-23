@@ -226,7 +226,7 @@ impl Hull {
     }
 
     /// Highest Y (COM frame) where `inside` is solid across `(cx, cz)` overlapping `[x0..=x1, z0..=z1]` in `b`'s grid.
-    fn local_top_y(&self, b: &Body, lo_x: f32, hi_x: f32, lo_z: f32, hi_z: f32) -> f32 {
+    pub(super) fn local_top_y(&self, b: &Body, lo_x: f32, hi_x: f32, lo_z: f32, hi_z: f32) -> f32 {
         let [sx, sy, sz] = b.size;
         let x0 = ((lo_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;
         let x1 = ((hi_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;

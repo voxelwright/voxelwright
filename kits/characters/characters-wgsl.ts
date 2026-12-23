@@ -312,6 +312,23 @@ fn projectVertex(instIdx: u32, p: vec3f, signT: f32, uv: vec2f, aoIn: vec4f, pos
 
 ${PEOPLE_LAMPLIGHT_WGSL}
 
+// The sun's map holds a body in texels of 2 to 4 cm, coarser than a sleeve's folds. So a named body reads it a little
+// off its own skin, over a disc turned by the camera's jitter (TAA makes eight reads into many), and leaves the last
+// of the turn away from the sun to its own normals, where a map this coarse draws bars.
+fn bodySunShadow(at: vec3f, n: vec3f, pix: vec2f) -> f32 {
+  let c = dynShadow.cascades[0];
+  let texel = c.axisUTexel.w;
+  let start = at + n * texel * 0.9 + g.sun * texel * 0.8;
+  let turn = 6.2831853 * fract(blueNoiseDither(pix) + dot(u.ndcJitter * u.res, vec2f(3.7321, 2.2361)));
+  var sum = 0.0;
+  for (var k = 0u; k < 8u; k++) {
+    let a = turn + f32(k) * 2.3999632;
+    let r = sqrt((f32(k) + 0.5) / 8.0) * 1.5 * texel;
+    sum += sampleDynamicSunShadow(start + (c.axisUTexel.xyz * cos(a) + c.axisVInvDepth.xyz * sin(a)) * r, n);
+  }
+  return mix(1.0, sum * 0.125, smoothstep(0.02, 0.32, dot(n, g.sun)));
+}
+
 // The centre ray of the upward ambient probe already measures sky
 // visibility. Use it for untagged roofs, including above the local player.
 fn characterRain(in: VertOut) -> f32 {
@@ -327,19 +344,15 @@ fn fadedOut(in: VertOut) -> bool {
   let shown = instances[in.slot].fade * cameraNearDitherFade(max(length(in.worldPos - u.eye), 0.001), ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   return shown < 1.0 && shown <= blueNoiseDither(in.pos.xy);
 }
-/**
- * Whether a cut-out leaves this pixel empty. Hair of a named surface (#2498) moves its threshold about from frame to
- * frame, so that with temporal anti-aliasing a strand's edge comes out soft; without it the threshold stands still.
- */
-fn cutAway(in: VertOut, alpha: f32) -> bool {
+/** Whether a cut-out's pixel is left out. Hair's edge is a dither that moves with the camera's jitter, so TAA draws it as soft as it is. */
+fn cutAway(in: VertOut, alpha: f32, alphaWidth: f32, uvWidth: vec2f) -> bool {
   if (mat.isMask < 0.5) { return false; }
-  var cutoff = mat.alphaCutoff;
   let id = surfaceOf(in.surface);
-  if (id > 0u && u32(LOOK_B[id].w) == KIND_HAIR && any(u.ndcJitter != vec2f(0.0))) {
-    let turn = dot(u.ndcJitter * u.res, vec2f(5.37, 9.71));
-    cutoff = mix(0.18, 0.72, fract(blueNoiseDither(in.pos.xy) + turn));
-  }
-  return alpha < cutoff;
+  if (id == 0u || u32(LOOK_B[id].w) != KIND_HAIR) { return alpha < mat.alphaCutoff; }
+  let texels = max(uvWidth.x, uvWidth.y) * f32(textureDimensions(baseTex).x);
+  let cover = cutCover(alpha, mat.alphaCutoff, alphaWidth, texels);
+  let turn = dot(u.ndcJitter * u.res, vec2f(3.7321, 2.2361));
+  return cover < 0.02 || cover < fract(blueNoiseDither(in.pos.xy) + turn);
 }
 fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // Sample all textures in uniform control flow before any discard or per-fragment branch (WGSL uniformity).
@@ -348,10 +361,11 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let nrmSample = textureSample(normalTex, texSampler, in.uv);
   let uvWidth = fwidth(in.uv);
   let bindWidth = fwidth(in.bindPos);
+  let alphaWidth = fwidth(baseSample.a);
   // The screen Y axis points down. Recover the posed triangle plane before any discard.
   let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
   let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
-  if (cutAway(in, baseSample.a)) { discard; }
+  if (cutAway(in, baseSample.a, alphaWidth, uvWidth)) { discard; }
   let seen = in.worldPos - u.eye;
   let dist = max(length(seen), 0.001);
   if (fadedOut(in)) { discard; }
@@ -425,7 +439,11 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       let geomN = formN;
       // Absolute cells, as dynamic-shadows.ts keeps its cascade origins (f32 spacing is 0.06 cells at SF's far corner,
       // 0.3 of an Ultra texel). If those origins become anchor-relative, pass in.worldPos alone.
-      visibility *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
+      if (named && lod.x > 0.0 && !low) {
+        visibility *= bodySunShadow(in.worldPos + u.anchor, geomN, in.pos.xy);
+      } else {
+        visibility *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
+      }
     }
   }
   let direct = max(nl, 0.0) * visibility;
@@ -480,7 +498,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
   }
   if (named) {
-    return namedSurface(in, Made(albedo, rough, n, kind, formN, metal, cross(n, in.worldTan.xyz), 0.0, LOOK_A[id], look),
+    return namedSurface(in, Made(albedo, rough, n, kind, formN, metal, cross(n, in.worldTan.xyz), 0.0, LOOK_A[id], look), LOOK_C[id],
       rd, dist, visibility, sunward, open, rain, lod);
   }
   // Fade to diffuse direct + the same ambient cube. Keep the exposure,
@@ -567,7 +585,7 @@ fn behindGlass(in: VertOut, col: vec3f, dist: f32) -> vec3f {
 }
 
 /** A named surface (#2498) in all the light there is: the sun and sky, the street's lamps, the night and the lights near by. */
-fn namedSurface(in: VertOut, given: Made, rd: vec3f, dist: f32, seen: f32, sky: f32, open: f32, rain: f32, lod: vec2f) -> vec4f {
+fn namedSurface(in: VertOut, given: Made, wet: vec2f, rd: vec3f, dist: f32, seen: f32, sky: f32, open: f32, rain: f32, lod: vec2f) -> vec4f {
   var s = given;
   let inst = instances[in.slot];
   s.strand *= inverseSqrt(max(dot(s.strand, s.strand), 1e-6));
@@ -575,18 +593,18 @@ fn namedSurface(in: VertOut, given: Made, rd: vec3f, dist: f32, seen: f32, sky: 
     // Skin is never metal: its map keeps there how thin the flesh is, for light through an ear.
     s.thin = s.metal;
     s.metal = 0.0;
-    s.rough = mix(s.rough, s.rough * 0.62, rain);
   } else if (s.kind == KIND_EYE) {
     s.metal = 0.0;
   } else if (s.kind == KIND_HAIR) {
     s.metal = 0.0;
-    s.albedo *= 1.0 - 0.45 * rain;
   } else {
     let worn = character_eval(CharacterIn(s.albedo, s.rough, 1.0 - s.metal, inst.turn, inst.wear, 0.0, in.bindPos.y, rain,
       0.0, 0.0, 0.0, 0.0, 0.0, 0.0), CharacterParams());
     s.albedo = max(worn.albedo, vec3f(0.0));
     s.rough = worn.roughness;
   }
+  s.albedo *= 1.0 - wet.x * rain;
+  s.rough = mix(s.rough, min(s.rough, wet.y), rain);
   var col = madeDaylight(s, rd, seen, sky, open, lod.x);
   giOverride = vec4f(0.0);
   col += mat.emissive * 1.5;
@@ -639,7 +657,8 @@ fn velocityOf(in: VertOut) -> vec2f {
 
 // A ghost (ghost-look.ts): first its depth alone, then its nearest surface once, blended over what stands behind.
 @fragment fn fs_under(in: VertOut) {
-  if (cutAway(in, textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a)) { discard; }
+  let alpha = textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a;
+  if (cutAway(in, alpha, fwidth(alpha), fwidth(in.uv))) { discard; }
   // (As their colour is left out close to the eye and at the edge of what is drawn: or their depth stands there with nothing in it.)
   if (fadedOut(in)) { discard; }
 }
@@ -651,7 +670,7 @@ fn ghostly(colour: vec4f, in: VertOut) -> vec4f { return vec4f(colour.rgb, ghost
 
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
-  if (cutAway(in, baseSample.a)) { discard; }
+  if (cutAway(in, baseSample.a, fwidth(baseSample.a), fwidth(in.uv))) { discard; }
   if (fadedOut(in)) { discard; }
   if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye, u.ghostPhase)) { discard; }
   // Demodulate against the same low-frequency pigment as the colour pass.

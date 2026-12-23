@@ -23,27 +23,29 @@ export interface SurfaceLook {
   readonly sheenRough: number
   /** Sky caught at grazing angles, which draws the silhouette against the street. */
   readonly rim: number
+  /** How much darker water makes it, and how rough it is when wet: water stands on nylon and soaks into jersey. */
+  readonly wet: readonly [dark: number, rough: number]
 }
 
 /** One row for every name in SURFACES but 'none'. */
 export const SURFACE_LOOKS: Readonly<Record<string, SurfaceLook>> = {
-  skin: { kind: 'skin', f0: 0.028, sun: 0.50, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35 },
-  eye: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0 },
-  hair: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.12, sheen: 1, sheenRough: 0.32, rim: 0.7 },
-  nylon: { kind: 'cloth', f0: 0.048, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.16, sheenRough: 0.45, rim: 1 },
-  cotton: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.20, fill: 0.09, sheen: 0.42, sheenRough: 0.75, rim: 0.55 },
-  rib: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.24, fill: 0.09, sheen: 0.50, sheenRough: 0.8, rim: 0.6 },
-  cargo: { kind: 'cloth', f0: 0.036, sun: 0.62, wrap: 0.12, fill: 0.08, sheen: 0.28, sheenRough: 0.6, rim: 0.6 },
-  rubber: { kind: 'hard', f0: 0.040, sun: 0.62, wrap: 0.04, fill: 0.06, sheen: 0, sheenRough: 0.5, rim: 0.5 },
-  metal: { kind: 'hard', f0: 0.050, sun: 0.80, wrap: 0, fill: 0.02, sheen: 0, sheenRough: 0.5, rim: 0.4 },
-  leather: { kind: 'hard', f0: 0.045, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.06, sheenRough: 0.5, rim: 0.6 },
-  lace: { kind: 'cloth', f0: 0.032, sun: 0.60, wrap: 0.15, fill: 0.08, sheen: 0.30, sheenRough: 0.7, rim: 0.4 },
-  cornea: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0 },
-  lash: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.06, sheen: 0, sheenRough: 0.3, rim: 0 },
+  skin: { kind: 'skin', f0: 0.028, sun: 0.50, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35, wet: [0.05, 0.3] },
+  eye: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
+  hair: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.12, sheen: 1, sheenRough: 0.32, rim: 0.7, wet: [0.35, 0.4] },
+  nylon: { kind: 'cloth', f0: 0.048, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.16, sheenRough: 0.45, rim: 1, wet: [0.14, 0.24] },
+  cotton: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.20, fill: 0.09, sheen: 0.42, sheenRough: 0.75, rim: 0.55, wet: [0.42, 0.52] },
+  rib: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.24, fill: 0.09, sheen: 0.50, sheenRough: 0.8, rim: 0.6, wet: [0.38, 0.55] },
+  cargo: { kind: 'cloth', f0: 0.036, sun: 0.62, wrap: 0.12, fill: 0.08, sheen: 0.28, sheenRough: 0.6, rim: 0.6, wet: [0.36, 0.48] },
+  rubber: { kind: 'hard', f0: 0.040, sun: 0.62, wrap: 0.04, fill: 0.06, sheen: 0, sheenRough: 0.5, rim: 0.5, wet: [0.1, 0.22] },
+  metal: { kind: 'hard', f0: 0.050, sun: 0.80, wrap: 0, fill: 0.02, sheen: 0, sheenRough: 0.5, rim: 0.4, wet: [0, 0.2] },
+  leather: { kind: 'hard', f0: 0.045, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.06, sheenRough: 0.5, rim: 0.6, wet: [0.1, 0.22] },
+  lace: { kind: 'cloth', f0: 0.032, sun: 0.60, wrap: 0.15, fill: 0.08, sheen: 0.30, sheenRough: 0.7, rim: 0.4, wet: [0.42, 0.52] },
+  cornea: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
+  lash: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.06, sheen: 0, sheenRough: 0.3, rim: 0, wet: [0, 0.4] },
 }
 
 const f = (n: number) => n.toFixed(4)
-const NONE: SurfaceLook = { kind: 'hard', f0: 0.04, sun: 1, wrap: 0, fill: 0, sheen: 0, sheenRough: 0.5, rim: 0 }
+const NONE: SurfaceLook = { kind: 'hard', f0: 0.04, sun: 1, wrap: 0, fill: 0, sheen: 0, sheenRough: 0.5, rim: 0, wet: [0, 0.2] }
 const rows = SURFACES.map((name) => SURFACE_LOOKS[name] ?? NONE)
 
 /** Needs GLOBALS, LIGHT, `character_eval`, `skinTable` and `texSampler` in scope (characters-wgsl.ts). */
@@ -53,10 +55,20 @@ ${SURFACE_KINDS.map((k, i) => `const KIND_${k.toUpperCase()} = ${i}u;`).join('\n
 const LOOK_A = array<vec4f, ${rows.length}>(${rows.map((r) => `vec4f(${f(r.f0)}, ${f(r.sun)}, ${f(r.wrap)}, ${f(r.fill)})`).join(', ')});
 // sheen, its roughness, rim, kind
 const LOOK_B = array<vec4f, ${rows.length}>(${rows.map((r) => `vec4f(${f(r.sheen)}, ${f(r.sheenRough)}, ${f(r.rim)}, ${SURFACE_KINDS.indexOf(r.kind)}.0)`).join(', ')});
+// darker when wet, roughness when wet
+const LOOK_C = array<vec2f, ${rows.length}>(${rows.map((r) => `vec2f(${f(r.wet[0])}, ${f(r.wet[1])})`).join(', ')});
 
 /** The surface under a pixel: 0 where the pack names none, or is a painted one. */
 fn surfaceOf(surface: vec4f) -> u32 {
   return select(0u, min(u32(surface.y * 255.0 + 0.5), ${rows.length - 1}u), surface.w < 0.5);
+}
+
+/** A fold's own shadow, which no shadow map is fine enough for: the open cone over it against the sun (Chan 2018). */
+fn foldShadow(open: f32, nl: f32) -> f32 { return saturate(nl + 2.0 * open * open - 1.0); }
+/** A cut-out's cover, to compare with a dither: as wide as one pixel whatever the size, and no thinner far away. */
+fn cutCover(alpha: f32, cutoff: f32, perPixel: f32, texels: f32) -> f32 {
+  let a = alpha * (1.0 + 0.25 * max(0.0, log2(max(texels, 1e-4))));
+  return saturate((a - cutoff) / max(perPixel, 1e-4) + 0.5);
 }
 
 struct Made {
@@ -178,7 +190,9 @@ fn madeDaylight(s: Made, rd: vec3f, seen: f32, sky: f32, open: f32, near: f32) -
   let nv = max(dot(s.n, v), 0.001);${STYLE_C ? '\n  nightAlbedo = dot(max(s.albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));' : ''}
   let nl = max(dot(s.n, g.sun), 0.0);
   let sun = g.lightSun.rgb * (3.6 * mix(1.0, s.a.y, g.day));
-  let lit = made(s, g.sun, v, seen, sky);
+  // Hair and eyes have no folds of cloth or flesh to shade them.
+  let folds = select(mix(1.0, foldShadow(open, nl), 0.6), 1.0, s.kind == KIND_HAIR || s.kind == KIND_EYE);
+  let lit = made(s, g.sun, v, seen * folds, sky);
   let hidden = saturate(pow(nv + open, exp2(-16.0 * s.rough - 1.0)) - 1.0 + open);
   let crease = creased(s.albedo, open);
   var col = s.albedo * lit.diffuse * sun * mix(vec3f(0.75), vec3f(1.0), crease) + lit.spec * sun * (hidden * near);

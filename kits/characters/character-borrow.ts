@@ -33,7 +33,10 @@ export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'getUpProne', 'getUpSupine', 'hitArmed', 'hitUnarmed', 'hit', 'drive', 'sit', 'phoneRead', 'film', 'yell',
   'crouch', 'crouchWalk', 'cower', 'startle', 'fall', 'jetHover', 'jetCruise', 'land', 'idleFidget1', 'idleFidget2',
   'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
-  'briskWalk', 'stroll', ...ACTION_CLIPS,
+  'briskWalk', 'stroll',
+  // Getting over, onto and off things (#2498): the numbers of each take are in traversal-clips.ts.
+  'vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'mantleHigh', 'wallClimb', 'wallUp', 'ledgeHang', 'ledgeClimb', 'ledgeHop', 'shimmyL', 'shimmyR',
+  'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide', ...ACTION_CLIPS,
 ]
 
 /** The takes for a car's right-hand doors: the left one's as a mirror shows them, made from the rig's own clip (#2447). */

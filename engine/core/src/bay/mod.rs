@@ -50,7 +50,7 @@ pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, tunnel_y,
 };
-pub(crate) use query::{ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
+pub(crate) use query::{BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
     solid_single, span, street_probe,

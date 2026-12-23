@@ -77,13 +77,13 @@ const { city, check: kitCheck, finish } = await start()
 try {
   // Reproduce a local import shadowing the donor on a clean checkout too.
   // The shipped-only request must still reach the real server.
-  const bytes = readFileSync(new URL('../../engine/sf/characters/style-c.chr', import.meta.url))
+  const bytes = readFileSync(new URL('../../engine/sf/characters/player-one.chr', import.meta.url))
   const pack = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
   const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) })
   let legacyLoads = 0
   const page = await city('fire=0&people=0&hour=11&scale=0.5&seat=1', {
     size: [1280, 720], dpr: 1,
-    beforeGoto: p => p.route('**/characters/style-c.chr', route => {
+    beforeGoto: p => p.route('**/characters/player-one.chr', route => {
       legacyLoads++
       return route.fulfill({ body: Buffer.from(legacy) })
     }),
@@ -93,12 +93,12 @@ try {
   await page.waitForFunction(() => globalThis.engine.avatar?.use !== undefined)
   await page.evaluate(async () => {
     const e = globalThis.engine, x = 660, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
-    await e.avatar.use('/characters/style-c.chr')
+    await e.avatar.use('/characters/player-one.chr')
     globalThis.car = await e.alive.spawn(e.car([x, ground + 5, z]))
   })
   kitCheck(legacyLoads > 0, 'the player loaded the older pack without the door takes')
   const waitForEntry = () => page.waitForFunction(() => globalThis.engine.avatar.status().loadedModels
-    .some(m => m.id === 'style-c' && m.clipAliases.carEnter !== undefined))
+    .some(m => m.id === 'player-one' && m.clipAliases.carEnter !== undefined))
   await waitForEntry()
   await page.waitForFunction(() => globalThis.engine.bodies === 0 && globalThis.engine.alive.where(globalThis.car), null, { timeout: 20_000 })
 
@@ -199,11 +199,11 @@ try {
 
   const drop = () => page.evaluate(async () => {
     const avatar = globalThis.engine.avatar
-    const raw = await (await fetch('/characters/style-c.chr')).arrayBuffer()
-    const model = await avatar.loadFile(new File([raw], 'style-c.chr'))
+    const raw = await (await fetch('/characters/player-one.chr')).arrayBuffer()
+    const model = await avatar.loadFile(new File([raw], 'player-one.chr'))
     return { count: model.clips.length, hasEntry: model.clipAliases.carEnter !== undefined }
   })
-  const shipped = '**/characters/style-c.chr?shipped=1'
+  const shipped = '**/characters/player-one.chr?shipped=1'
   await page.route(shipped, route => route.fulfill({ status: 404, body: '' }))
   const failed = await drop()
   await page.waitForFunction(() => globalThis.engine.avatar.status().lastError?.includes('HTTP 404'))
@@ -213,7 +213,7 @@ try {
   await drop()
   await waitForEntry()
   const restored = await page.evaluate(() => globalThis.engine.avatar.status())
-  kitCheck(restored.loadedModels.find(m => m.id === 'style-c').clips.length > failed.count && !restored.lastError,
+  kitCheck(restored.loadedModels.find(m => m.id === 'player-one').clips.length > failed.count && !restored.lastError,
     'dropping the older file again restores the missing door clips and clears the warning')
 } catch (err) {
   kitCheck(false, err instanceof Error ? err.stack : String(err))

@@ -2,6 +2,7 @@ import type { VehicleShotResolution } from './combat-api.ts'
 import type { DrivingSide, GameplayLoopId, PlaceActivityProfile, PlaceManifest, SpeedUnit } from '../runtime/place-manifest.ts'
 import type { VehicleHero } from './hero-vehicle.ts'
 import type { StreetCarHit } from './ray-hit.ts'
+import type { DecksNear } from './decks.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -737,8 +738,11 @@ export interface Street {
   huskNeeds(eye: readonly number[], out: Map<string, number>): void
   reset(): void
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
-  /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405). */
-  drawnCars(near: readonly (readonly number[])[]): Float32Array<ArrayBuffer>
+  /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405).
+   * `reach`: how near, from a car's side (cells). */
+  drawnCars(near: readonly (readonly number[])[], reach?: number): Float32Array<ArrayBuffer>
+  /** The same cars, for somebody on foot who climbs one or stands on it (decks.ts, #2498). */
+  decks: DecksNear
   /**
    * A weapon strikes a street car. `shot.origin` is the round's start, kept through a parked car's wake so its
    * glass is tested along the real ray (#2266); `shot.glass` is what the caller's own glass probe already did
@@ -780,6 +784,8 @@ export interface Street {
   carsToStrike(x: number, z: number, r: number, out: StrikeCar[]): readonly StrikeCar[]
   /** A car in traffic brakes for two and a half seconds and then drives on, as after a blast further off. False for any other car. */
   startle(carId: number): boolean
+  /** How far the cars near by put somebody whose feet are at a place aside: what of a car stands higher than they step up, so that one on
+   * a bonnet is stopped by the windscreen and not put off it. */
   pushOutFoot(x: number, y: number, z: number, radius?: number, out?: [number, number, number]): [number, number, number] | null
   trafficAiStats(): TrafficAiStats
   readonly macro: {

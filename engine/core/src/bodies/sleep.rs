@@ -1396,7 +1396,11 @@ impl Bodies {
         }
         for b in &mut self.list {
             if let Some(live) = b.live.as_ref().filter(|live| !b.asleep && !live.ghost) {
-                (b.hold.ground, b.hold.aloft) = (b.hold.ground || live.on > 0, live.holds_itself_up());
+                let (ground, decks) = live.stands_on();
+                (b.hold.ground, b.hold.aloft) = (b.hold.ground || ground, live.holds_itself_up());
+                for id in decks {
+                    b.hold.rest_on(id);
+                }
             }
         }
         // What rests on top of a body is not something that body leans against: a stepped edge contact under
@@ -1995,6 +1999,17 @@ impl Bodies {
         for &k in hits.iter() {
             let Some(c) = self.list.get(k).filter(|_| k != i) else { continue };
             if reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75)) {
+                out.push(k);
+            }
+        }
+        // And what somebody stands on by their legs, their box being clear of it (`living/decks.rs`).
+        let Some(live) = b.live.as_ref().filter(|live| live.figure) else { return };
+        let mut below = reach;
+        below.min[1] -= LEGS;
+        self.broadphase.query_aabb(below, hits);
+        for &k in hits.iter() {
+            let Some(c) = self.list.get(k).filter(|c| k != i && !c.ghostly()) else { continue };
+            if !out.contains(&k) && live.foot_rays(b).iter().any(|&(from, _, reach)| super::living::decks::top_of(c, from, reach + 0.5).is_some_and(|far| far <= reach + 0.5)) {
                 out.push(k);
             }
         }

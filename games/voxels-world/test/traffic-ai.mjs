@@ -149,7 +149,7 @@ function createMockCarModel(id, kind, long = 44, wide = 18, tall = 15) {
     name: `grey ${id}`,
     kind,
     size: [long, tall, wide],
-    body: { palette: [0, 12], runs },
+    body: { palette: [0, 12], runs: encodeSingleRun(long * tall * wide, 1) },
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [long, tall, wide], per: 1, low: [0, 0, 0], palette: [0, 12], runs }],
     variants: [{ name: 'white', body: [0, 12], looks: [[0, 12]] }],
@@ -1545,7 +1545,7 @@ console.log('12. Zero-overlap putOnRoad, hidden police spawns, wake repulsion & 
       name: 'grey saloon',
       kind: 'car',
       size: [44, 15, 18],
-      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18, 0) },
+      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18, 1) },
       motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
       // Worn fine look (per=8): old code blocked on bornOf/fineCells forever with mocked Worker!
       looks: [{ size: [88, 30, 36], per: 2, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(88 * 30 * 36, 0) }],

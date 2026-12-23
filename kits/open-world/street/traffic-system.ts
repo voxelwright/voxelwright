@@ -864,7 +864,7 @@ export function createTrafficSystem(
     },
     pushOutFoot: tc.pushOutFoot,
     raycast: tc.raycast,
-    drawnCars: createDrawnCars(tc),
+    ...createDrawnCars(tc),
     hitCar: tc.hitCar,
     glassAt: tc.glassAt,
     lights(sink: LocalLightSink) {

@@ -66,7 +66,7 @@ try {
   let told = ''
   for (let i = 0; i < 20 && !/someone at a page/.test(told); i++) { await ada.waitForTimeout(300); told = JSON.stringify((await rules()).find((r) => r.id === 'powers')) }
   check(/someone at a page/.test(told), 'a rule that tries to set the body of an actor is told it is for someone at a page')
-  check(before.can.pace === 45 && before.can.climb === 0 && before.can.fly === 0 && before.can.fall === 1, 'as she is: runs at 4.5 m/s, climbs steps only, does not fly')
+  check(before.can.pace === 70 && before.can.climb === 0 && before.can.fly === 0 && before.can.fall === 1, 'as she is: runs at 7 m/s, climbs steps only, does not fly')
   // Quick.
   await say(ada, 'quick', () => globalThis.engine.me.can.pace === 120)
   await ada.keyboard.down('ShiftLeft'); await ada.keyboard.down('KeyW')
@@ -75,7 +75,7 @@ try {
   await ada.keyboard.up('ShiftLeft'); await ada.keyboard.up('KeyW')
   check(quick.speed > 80, `said "quick", the rule gives her a pace of 120 and she runs at ${(quick.speed / 10).toFixed(1)} m/s`)
   await settled(ada)
-  await say(ada, 'as it was', () => globalThis.engine.me.can.pace === 45)
+  await say(ada, 'as it was', () => globalThis.engine.me.can.pace === 70)
   // Lighter: a jump of 4 m, and slow to come down.
   await say(ada, 'lighter', () => globalThis.engine.me.can.jump === 40)
   const ground = (await feet(ada)).at[1]

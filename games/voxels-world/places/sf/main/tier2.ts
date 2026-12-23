@@ -543,6 +543,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
+      // (A hand or a shoe on a wall leaves no track, and is no fall.)
+      if (event.kind !== 'step' && event.kind !== 'land') return
       const [x, y, z] = event.at
       const gt = pipelines.groundTrails
       if (gt) {
