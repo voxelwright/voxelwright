@@ -7,11 +7,12 @@ use super::{FastMap, Key, codec::*, mutation::{Image, index}};
 use crate::{Scratch, kinds::FINE, tree::Kind};
 use std::cell::RefCell;
 
-/// The bytes kept: a 32nd of the arena the device opened, so a phone keeps little. A tower's sector is mostly air
-/// and whole bricks, and takes about 100 KB.
+/// The bytes kept: a tenth of the arena the device opened, 11 MB of a phone's 112. A tower's sector is mostly air
+/// and whole bricks, and takes about 100 KB. A burning tower was worked out 525 times with 24 MB, 2,262 with 12 and
+/// 6,764 with 8, where rockets waited 3 s again (#2443).
 const fn share(arena_words: usize) -> usize {
-    let bytes = arena_words / 8;
-    if bytes < 2 << 20 { 2 << 20 } else if bytes > 24 << 20 { 24 << 20 } else { bytes }
+    let bytes = arena_words * 4 / 10;
+    if bytes < 4 << 20 { 4 << 20 } else if bytes > 24 << 20 { 24 << 20 } else { bytes }
 }
 
 /// All that the answer depends on beside the key.
