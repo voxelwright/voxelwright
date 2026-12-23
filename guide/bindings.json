@@ -1647,6 +1647,7 @@
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
     "services/master/src/lib.rs": "lines:^pub mod",
     "services/master/test/e2e.mjs": "lines:^// (Usage|Ports|node|E2E_STUN)",
+    "services/master/test/page-host.mjs": "lines:^// (Usage|Ports)|^//   node",
     ".github/workflows/master.yml": "lines:^if: github\\.event_name|^- \\{ os:",
     "services/master/Dockerfile": "lines:^(FROM|ENTRYPOINT)"
   },

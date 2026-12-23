@@ -93,6 +93,12 @@ const HOP = { least: 5, most: 16, leap: 23 } as const
 /** Hand over hand on a bare wall, and along it (cells a second); how long bare hands hold there (seconds), and how fast a ledge rests them. */
 export const WALL = { up: 13, down: 16, along: 11, grip: 11, rest: 3 } as const
 const PULL = 98
+/** How far down a slide or a roll follows the ground at once: further than this it is in the air (cells). */
+const FOLLOWS_DOWN = 6
+/** The part of a body that is never in anything, whatever its limbs do: its chest, over its place (cells). */
+const CHEST = { from: 11, to: 15 } as const, CHEST_ROWS = (1 << (CHEST.to - CHEST.from)) - 1
+/** How long the hands leave be what did not hold them, a move something stopped or one over in under half a second (seconds). */
+const BALKS = 0.6
 
 /** A slide: how fast one has to be going, what the drop to the ground adds, the most it comes to down a hill, what the ground takes of it
  * (cells a second, a second), when it is over, and how quickly it is steered (radians a second). */
@@ -135,6 +141,11 @@ export class Section {
     for (let h = from; h > to; h--) if (this.solid(lane, step, h - 1)) return h
     return NaN
   }
+  /** Whether a body with its feet there has its chest in something. */
+  chestIn(feet: Readonly<Vec3>): boolean {
+    const x = feet[0] - this.x, z = feet[2] - this.z, step = Math.floor(x * this.dx + z * this.dz + 0.5), lane = MIDDLE + Math.round(z * this.dx - x * this.dz), h = Math.round(feet[1] - this.floor)
+    return !this.clear(lane, step, h + CHEST.from, h + CHEST.to)
+  }
   /** A place `step` ahead and `aside` to the right, `h` over the floor. */
   place(step: number, aside: number, h: number): Vec3 {
     return [this.x + this.dx * step - this.dz * aside, this.floor + h, this.z + this.dz * step + this.dx * aside]
@@ -151,6 +162,8 @@ export interface Edge {
   readonly beyond: number
   /** How much room is over its top (up to a standing body's). */
   readonly room: number
+  /** How much higher than its edge it is where somebody up on it stands: a car's roof is, over its flank. */
+  readonly up: number
   /** The edge itself in the world, and the way square into the face. */
   readonly at: Vec3
   readonly into: [number, number]
@@ -200,18 +213,19 @@ function edgesAt(s: Section, step: number, ground: number): Edge[] {
     for (let i = -Math.min(5, step - 1); i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
     if (at < 0 || !s.clear(MIDDLE, at, h, h + 5) || !s.clear(MIDDLE, at - 1, h - 1, h + 5)) continue
     let depth = 1, level = h
+    const levels = [h]
     while (at + depth < STEPS - 6) {
       const top = s.top(MIDDLE, at + depth, level + 3, level - 4)
       if (Number.isNaN(top)) break
-      level = top; depth++
+      level = top; depth++; levels.push(top)
     }
     let room = STANDS
-    for (let i = 0; i < Math.min(depth, 6); i++) for (let up = 0; up < room; up++) if (s.solid(MIDDLE, at + i, h + up + (i ? 3 : 0))) room = up
+    for (let i = 0; i < Math.min(depth, 6); i++) for (let up = 0; up < room; up++) if (s.solid(MIDDLE, at + i, levels[i] + up)) room = up
     const past = at + depth, blocked = s.solid(MIDDLE, past, level + 3)
     const beyond = blocked ? NaN : s.top(MIDDLE, Math.min(STEPS - 1, past + 3), level + 2, -DOWN)
     const into = square(s, at, h - 1)
     if (!into) continue
-    edges.push({ ahead: at, rise: h, depth, beyond, room, at: s.place(at, 0, h), into })
+    edges.push({ ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into })
     h += 4
   }
   return edges
@@ -220,6 +234,13 @@ function edgesAt(s: Section, step: number, ground: number): Edge[] {
 /** Whether the body has room for it over an edge `wide` lanes to each side, from `lo` over the top, as far as `to` past the face. */
 function roomOver(s: Section, edge: Edge, lo: number, hi: number, to: number, wide = 2): boolean {
   for (let lane = MIDDLE - wide; lane <= MIDDLE + wide; lane++) for (let step = Math.max(0, edge.ahead - 1); step <= Math.min(STEPS - 1, edge.ahead + to); step++) if (!s.clear(lane, step, edge.rise + lo, edge.rise + hi)) return false
+  return true
+}
+
+/** Whether a body that goes over an edge has room where it comes down past it, and to be up on its feet there. */
+function comesDown(s: Section, edge: Edge, take: Take): boolean {
+  const down = Math.ceil(edge.depth + Math.max(2, wayAt(take, take.land)[0] - take.depth)), floor = Number.isFinite(edge.beyond) ? edge.beyond : edge.rise - 5
+  for (let a = -1; a <= 1; a++) for (let i = edge.depth + 1; i <= down + 2; i++) if (!s.clear(MIDDLE + a, Math.min(STEPS - 1, edge.ahead + i), i < down - 2 ? edge.rise + 1 : floor + 5, Math.max(edge.rise + TUCKED, floor + STANDS))) return false
   return true
 }
 
@@ -248,6 +269,8 @@ export function movesFor(edge: Edge, speed: number): TakeName[] {
   return rise <= REACH.climb ? ['wallClimb', 'mantleHigh'] : []
 }
 
+/** What is done down on the ground. */
+const LOW: ReadonlySet<string> = new Set(['dropRoll', 'landHeavy', 'slide'])
 interface Move { step(dt: number, asks: Asks): Posed | Ends }
 export const isEnd = (p: Posed | Ends): p is Ends => 'grounded' in p
 
@@ -265,7 +288,7 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
   const own = Math.hypot(...[0, 2].map((a) => (wayAt(take, t + 0.05)[a] - wayAt(take, t)[a]) / 0.05))
   const haste = clamp(entry / Math.max(own, 12), 0.8, 1.3)
   // The floor it comes down on, from the edge: the recording is lifted or let down by what this one differs from its own.
-  const floor = take.past ? edge.beyond - edge.rise : 0, lower = take.past ? floor - take.floor : 0
+  const floor = take.past ? edge.beyond - edge.rise : edge.up, lower = take.past ? floor - take.floor : floor
   const deeper = take.past ? Math.max(0, edge.depth - take.depth) : 0
   // Further down past it than the recording lands, the body is let go into the air: the fall is the core's.
   const falls = take.past && !(lower >= -5)
@@ -306,38 +329,54 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
   }
 }
 
+/** Whether a move has room for the body all the way, gone through beforehand as it is about to be. */
+function fits(s: Section, move: Move, asks: Asks): boolean {
+  let out = s.chestIn(asks.feet)
+  for (let i = 0; i < 120; i++) {
+    const p = move.step(1 / 30, asks), shut = !!p.feet && s.chestIn(p.feet)
+    // (Out of something it is in already it may go.)
+    if (shut && !out) return false
+    out &&= shut
+    if (isEnd(p)) return true
+  }
+  return true
+}
+
 /** Through the air from one place to another, the recording spread over the flight. */
-function flight(name: TakeName, take: Take | undefined, from: Readonly<Vec3>, to: Vec3, up: number, yaw0: number): Move {
+function flight(name: TakeName, take: Take | undefined, from: Readonly<Vec3>, to: Vec3, up: number, yaw0: number, pull: number): Move {
   // The time it takes to come down to there, having gone up at `up`.
-  const fall = from[1] - to[1], seconds = (up + Math.sqrt(Math.max(0, up * up + 2 * PULL * fall))) / PULL
+  const fall = from[1] - to[1], seconds = (up + Math.sqrt(Math.max(0, up * up + 2 * pull * fall))) / pull
   const along: [number, number] = [(to[0] - from[0]) / seconds, (to[2] - from[2]) / seconds], turn = wrap(yawOf(along) - yaw0)
   let t = 0
   return {
     step(dt, asks) {
       t += dt
-      const speed: Vec3 = [along[0], up - PULL * t, along[1]]
+      const speed: Vec3 = [along[0], up - pull * t, along[1]]
       if (t >= seconds) {
         const pace = asks.wish ? Math.min(asks.top, Math.hypot(...along)) : 20, long = Math.hypot(...along) || 1
         return { speed: [along[0] / long * pace, 0, along[1] / long * pace], grounded: true, yaw: yaw0 + turn, feet: to }
       }
-      const at: Vec3 = [from[0] + along[0] * t, from[1] + up * t - PULL / 2 * t * t, from[2] + along[1] * t]
+      const at: Vec3 = [from[0] + along[0] * t, from[1] + up * t - pull / 2 * t * t, from[2] + along[1] * t]
       return { feet: at, yaw: yaw0 + turn * smooth(t / 0.15), take: name, t: take ? take.plant + (take.land - take.plant) * (t / seconds) : t, left: null, right: null, speed }
     },
   }
 }
 
 /** Where a leap over a drop comes down: the near edge of the next floor within the body's leap, and how fast it goes up. */
-export function landing(s: Section, drop: Drop, speed: number, jump: number): { to: Vec3; up: number } | null {
+export function landing(s: Section, drop: Drop, speed: number, jump: number, pull = PULL): { to: Vec3; up: number } | null {
   let best: { to: Vec3; up: number } | null = null
   for (const up of [jump * 0.8, jump, jump * 1.15]) {
     for (let step = drop.ahead + 4; step < STEPS - 4; step++) {
       // (Higher than a jump's own height is caught by the hands, not the feet.)
-      const h = s.top(MIDDLE, step, Math.floor(up * up / (2 * PULL)) - 1, -DOWN)
+      const h = s.top(MIDDLE, step, Math.floor(up * up / (2 * pull)) - 1, -DOWN)
       if (Number.isNaN(h) || h < -30) continue
       if (![-2, 0, 2].every((a) => Math.abs(s.top(MIDDLE + a, step + 3, h + 4, h - 5) - h) <= 4)) continue
       if (!s.clear(MIDDLE, step + 3, h + 4, h + STANDS)) continue
-      const to = step + 4, seconds = (up + Math.sqrt(Math.max(0, up * up - 2 * PULL * h))) / PULL, needs = to / seconds
+      const to = step + 4, seconds = (up + Math.sqrt(Math.max(0, up * up - 2 * pull * h))) / pull, needs = to / seconds
       if (needs > Math.max(speed, 30) * 1.18 || needs < speed * 0.55) break
+      // Nothing may stand in the way there, from the knees to the head.
+      const shut = Array.from({ length: to }, (_, i) => i + 1).some((i) => { const t = i / needs, y = Math.round(up * t - pull / 2 * t * t); return [-1, 0, 1].some((a) => !s.clear(MIDDLE + a, i, Math.max(y, h) + 5, Math.max(y, h) + STANDS)) })
+      if (shut) return null
       best = { to: s.place(to, 0, h), up }
       return best
     }
@@ -367,7 +406,7 @@ function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: numb
       const go = (wayAt(take, t)[0] - f) * rate
       const x = at[0] + way[0] * go, z = at[2] + way[1] * go, floor = ground.floorAt(x, at[1] + STEP_UP, z)
       if (go > 0 && ground.shut(at, way, 8)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
-      if (Number.isNaN(floor)) return { speed: [way[0] * entry * 0.8, 0, way[1] * entry * 0.8], grounded: false, yaw: asks.yaw }
+      if (!(at[1] - floor <= FOLLOWS_DOWN)) return { speed: [way[0] * entry * 0.8, 0, way[1] * entry * 0.8], grounded: false, yaw: asks.yaw }
       at[0] = x; at[2] = z
       at[1] += clamp(floor - at[1], -40 * dt, 30 * dt)
       if (t >= take.land) { const pace = asks.wish ? clamp(out * entry, 0, asks.top) : 10; return { speed: [way[0] * pace, 0, way[1] * pace], grounded: true, yaw: yawOf(way) } }
@@ -396,7 +435,7 @@ function slides(take: Take, asks: Asks, ground: Ground): Move {
       const x = at[0] + way[0] * pace * dt, z = at[2] + way[1] * pace * dt, floor = ground.floorAt(x, at[1] + STEP_UP, z)
       if (ground.shut(at, way, 7)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
       // Off an edge, or up against something: the legs have it.
-      if (Number.isNaN(floor)) return { speed: [way[0] * pace, 0, way[1] * pace], grounded: false, yaw: yawOf(way) }
+      if (!(at[1] - floor <= FOLLOWS_DOWN)) return { speed: [way[0] * pace, 0, way[1] * pace], grounded: false, yaw: yawOf(way) }
       const rise = clamp(floor - at[1], -60 * dt, 30 * dt)
       // (How steep it is, over a metre and a half: the ground is in steps of a cell.)
       const over = ground.floorAt(x + way[0] * 8, at[1] + 9, z + way[1] * 8), under = ground.floorAt(x - way[0] * 8, at[1] + 9, z - way[1] * 8), up = (over - under) / 16
@@ -414,7 +453,7 @@ interface Holds { readonly step: number; readonly h: number; readonly aside: num
 
 /** On a wall by the hands: hanging from a ledge, hopping to the next, hand over hand where there is none. */
 function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, number], ledge: boolean, asks: Asks, begin: (edge: Edge, name: TakeName) => Move | null): Move {
-  let into = into0, hands: Vec3 = [...face], held = ledge, grip: number = WALL.grip, t = 0, phase = 0
+  let into = into0, hands: Vec3 = [...face], held = ledge, grip: number = WALL.grip, t = 0, phase = 0, reach = 0
   let hop: { from: Vec3; to: Vec3; out: number; t: number; seconds: number; ledge: boolean } | null = null
   const section = new Section(), right = (): [number, number] => [-into[1], into[0]]
   const placeOf = (h: Vec3): Vec3 => [h[0] - into[0] * HANGS.out, h[1] - HANGS.under, h[2] - into[1] * HANGS.out]
@@ -438,6 +477,9 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
       if (through) continue
       const stands = section.clear(lane, i + 2, h + 3, h + STANDS) && section.clear(lane, i + 5, h + 3, h + STANDS) && !Number.isNaN(section.top(lane, i + 3, h + 3, h - 4))
       const found = { step: i, h, aside, stands }
+      // (Nor is there a hold where the body has no room to hang from it, or to get there.)
+      const to = placeOf(section.place(i, aside, h)), from = placeOf(hands)
+      if ([0.25, 0.5, 0.75, 1].some((u) => section.chestIn(from.map((v, a) => v + (to[a] - v) * u - (a === 1 ? 0 : into[a >> 1] * Math.sin(u * Math.PI) * Math.max(0, 12 - i) * 0.4)) as Vec3))) continue
       // The top of the wall is what they are after; short of it, the furthest a hand gets, straight up before aside.
       if (!best || (stands && !best.stands) || (stands === best.stands && h - Math.abs(aside) > best.h - Math.abs(best.aside))) best = found
       break
@@ -467,12 +509,19 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
         if (u >= 1) { hands = [...hop.to]; held = hop.ledge; hop = null; t = 0; next = since + 0.06 }
       } else if (since > settles * 0.8 && since >= next && look()) {
         const going = asks.jump || up > 0.35
+        // (What it holds on to may be gone: shot away, or dug out from under it.)
+        // (A lip is open over it and before it: the wall behind one that is gone is none.)
+        if (held && ![-2, 0, 2].some((a) => [10, 11, 12, 13, 14, 15].some((i) => [-1, 0, 1].some((h) => section.solid(MIDDLE + a, i, h - 1) && !section.solid(MIDDLE + a, i - 1, h - 1) && section.clear(MIDDLE + a, i, h, h + 3))))) held = false
+        // Down to the ground by its feet it stands on it.
+        const floor = section.floor + section.top(MIDDLE, 8, -17, -30)
+        if (!going && hands[1] - HANGS.under <= floor + 0.3) { const [x, , z] = placeOf(hands); return { speed: [0, 0, 0], grounded: true, yaw: yawOf(into), feet: [x, floor, z] } }
         const best = going ? holdsOver(asks.pressed ? HOP.leap : HOP.most) : null
         const over: Holds | null = held ? { step: 12, h: 0, aside: 0, stands: section.clear(MIDDLE, 14, 3, STANDS) && section.clear(MIDDLE, 17, 3, STANDS) && !Number.isNaN(section.top(MIDDLE, 15, 3, -4)) } : null
         if (going && over?.stands && takes.ledgeClimb) {
-          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, at: [...hands], into }
+          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, up: 0, at: [...hands], into }
           const move = begin(edge, 'ledgeClimb')
-          if (move) { onto = move; return move.step(dt, asks) }
+          const again = move && begin(edge, 'ledgeClimb')
+          if (move && again && fits(section, again, { ...asks, feet: placeOf(hands) })) { onto = move; return move.step(dt, asks) }
         }
         if (going && best) goTo(best, asks.pressed)
         else {
@@ -486,7 +535,11 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
           if (vy) { hands[1] += vy * dt; held = false; take = 'wallUp' }
           if (vx || vy) phase += Math.hypot(vx && open ? vx : 0, vy) * dt
           if (!held) {
-            const at = faceAt(0), low = faceAt(-9), near = Math.min(Number.isNaN(at) ? 99 : at, Number.isNaN(low) ? 99 : low + 1)
+            const at = faceAt(0)
+            // The body keeps outside of all it hangs before, a cornice it has just come up over as well; the hands reach in to the wall.
+            let near = Number.isNaN(at) ? 99 : at
+            for (let h = -1; h >= -18; h--) { const low = faceAt(h); if (low + 1 < near) near = low + 1 }
+            reach += clamp((Number.isNaN(at) ? 0 : clamp(at - near, 0, 5)) - reach, -30 * dt, 30 * dt)
             if (near === 99) return ends([into[0] * 4, 0, into[1] * 4])
             const by = clamp((near - 12) * Math.min(1, dt * 12), -30 * dt, 30 * dt)
             hands[0] += into[0] * by; hands[2] += into[1] * by
@@ -505,7 +558,8 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
       const r = right(), hand = (s: number): Hold => {
         // On a bare wall each hand stays where it took hold and is moved by turns; on a ledge both are on its lip.
         const lift = held || take === 'ledgeHang' ? 0 : 3.2 * Math.sin((phase / 7 + (s > 0 ? 0 : 0.5)) * Math.PI * 2)
-        return { at: [hands[0] + r[0] * 2 * s + into[0], hands[1] + (held ? 0 : lift), hands[2] + r[1] * 2 * s + into[1]], weight: smooth(since / (settles * 0.8)) * (hop && take === 'ledgeHop' ? 1 - Math.sin(Math.PI * clamp(hop.t / hop.seconds, 0, 1)) : 1) }
+        const far = 1 + (held ? 0 : reach)
+        return { at: [hands[0] + r[0] * 2 * s + into[0] * far, hands[1] + (held ? 0 : lift), hands[2] + r[1] * 2 * s + into[1] * far], weight: smooth(since / (settles * 0.8)) * (hop && take === 'ledgeHop' ? 1 - Math.sin(Math.PI * clamp(hop.t / hop.seconds, 0, 1)) : 1) }
       }
       return { feet, yaw: yaw0 + wrap(yawOf(into) - yaw0) * smooth(since / settles), take, t: clip, left: hand(-1), right: hand(1), speed }
     },
@@ -526,7 +580,7 @@ export interface Traverse {
   lands(asks: Asks, impact: number): boolean
 }
 /** `push`: how far cars and people put a body at a place aside, or null for not at all. `decks`: the cars round the body, looked for by whoever asks for a step. */
-export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number; decks?: Decks; push?: (at: Readonly<Vec3>) => readonly number[] | null | undefined }): Traverse {
+export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number; /** What falls gain here (cells a second, a second): 98, unless a rule says otherwise. */ pull?: () => number; decks?: Decks; push?: (at: Readonly<Vec3>) => readonly number[] | null | undefined }): Traverse {
   const section = new Section()
   // The car the move is about, if it is about one: the move knows nothing of its going, and all it asks and says is put right here.
   let ride: Ride | null = null
@@ -556,7 +610,20 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [x, z] = ride.wayOut(p.speed[0], p.speed[2]), on = { yaw: p.yaw + ride.turn, speed: [x + ride.speed[0], p.speed[1] + ride.speed[1], z + ride.speed[2]] as Vec3 }
     return isEnd(p) ? { ...p, ...on, feet: p.feet && ride.out(p.feet) } : { ...p, ...on, feet: ride.out(p.feet), left: held(p.left), right: held(p.right) }
   }
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0
+  /** Where the move had the body last, as the move has it: the way on from there is looked along before it is gone. */
+  let last: Vec3 | null = null
+  /** Whether a body with its feet there has its chest in something. */
+  const shutAt = (feet: Readonly<Vec3>): boolean => { const found = columns(feet[0], Math.round(feet[1]) + CHEST.from, feet[2], 1, 0, 1, 1, 1); return !!found && (found[0] & CHEST_ROWS) !== 0 }
+  const through = (from: Readonly<Vec3>, to: Readonly<Vec3>): boolean => {
+    const dx = to[0] - from[0], dz = to[2] - from[2], far = Math.hypot(dx, dz)
+    if (far > 1.5) {
+      const steps = Math.min(STEPS, Math.ceil(far)), found = columns(from[0], Math.round(Math.max(from[1], to[1])) + CHEST.from, from[2], dx / far, dz / far, steps, 1, 1)
+      if (found) for (let i = 1; i < steps; i++) if (found[i * 3] & CHEST_ROWS) return !shutAt(from)
+    }
+    // (Out of something it is in already it may always go.)
+    return shutAt(to) && !shutAt(from)
+  }
   const floorAt = (x: number, y: number, z: number) => {
     const found = columns(x, Math.floor(y) - 64, z, 1, 0, 1, 1, 1)
     if (!found) return NaN
@@ -582,7 +649,12 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
   }
   const pick = (names: TakeName[]): [TakeName, Take] | null => { const takes = o.takes(); for (const n of names) { const t = takes[n]; if (t) return [n, t] } return null }
   const begin = (edge: Edge, name: TakeName, asks: Asks): Move | null => { const take = o.takes()[name]; return take ? overEdge(name, take, edge, asks) : null }
-  const climb = (edge: Vec3, into: [number, number], ledge: boolean) => about([edge[0] + into[0], edge[1], edge[2] + into[1]], (asks) => onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) })))
+  const climb = (edge: Vec3, into: [number, number], ledge: boolean) => about([edge[0] + into[0], edge[1], edge[2] + into[1]], (asks) => {
+    // (No room to hang there, or none on the way up to it.)
+    const hangs: Vec3 = [edge[0] - into[0] * HANGS.out, edge[1] - HANGS.under, edge[2] - into[1] * HANGS.out]
+    if (!shutAt(asks.feet) && [0.25, 0.5, 0.75, 1].some((u) => shutAt(asks.feet.map((v, a) => v + (hangs[a] - v) * u) as Vec3))) return null
+    return onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
+  })
   /** What a body on its feet does about what is ahead, if it is near enough; `waits` where it soon will be. */
   const fromGround = (asks: Asks): Move | null => {
     const speed = Math.hypot(asks.speed[0], asks.speed[2]), way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
@@ -601,8 +673,8 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       if (drop.ahead > Math.max(3, speed * 0.07)) { waits = drop.ahead < soon; return null }
       // (Off a car that goes it is thrown as far as that adds. Carried aside faster than it can make up for, no place it picked would be there.)
       const [wx, , wz] = told.speed, along = wx * way[0] + wz * way[1], aside = Math.abs(wx * way[1] - wz * way[0])
-      const to = aside > 25 ? null : landing(section, drop, Math.max(speed, along), o.jump())
-      return to && about(to.to, (asks) => flight('leap', o.takes().leap, asks.feet, to.to, to.up, asks.yaw))
+      const to = aside > 25 ? null : landing(section, drop, Math.max(speed, along), o.jump(), o.pull?.())
+      return to && about(to.to, (asks) => flight('leap', o.takes().leap, asks.feet, to.to, to.up, asks.yaw, o.pull?.() ?? PULL))
     }
     const facing = edges[0] ? edges[0].into[0] * way[0] + edges[0].into[1] * way[1] : 0
     if (!edges.length || facing < 0.6) return null
@@ -614,10 +686,11 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     for (const edge of edges) for (const name of movesFor(edge, speed)) {
       const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide'
       if (!take) continue
-      if (lets ? !roomOver(section, edge, 1, TUCKED, edge.depth + 4) : !roomOver(section, edge, 3, STANDS, 4)) continue
+      if (lets ? !roomOver(section, edge, 1, TUCKED, edge.depth + 4) || !comesDown(section, edge, take) : !roomOver(section, edge, edge.up + 3, edge.up + STANDS, 4)) continue
       // (`f` of its first sample is how far off it sets out; slower, it needs less of a run.)
       const starts = -wayAt(take, 0)[0] * clamp(speed / 45, 0.35, 1)
       if (edge.ahead - 0.5 > Math.max(starts, 5)) { waits = edge.ahead < Math.max(soon, starts + 8); return null }
+      if (!fits(section, overEdge(name, take, edge, asks), asks)) continue
       doing = name
       return about(edge.at, (asks) => overEdge(name, take, edge, asks))
     }
@@ -645,8 +718,17 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const faceAt = (h: number) => { for (let i = 0; i < STEPS; i++) if (above.solid(MIDDLE, i, h)) return i; return Infinity }
     let foot = 0
     const wall = faceAt(12)
-    for (let h = STANDS; h <= REACH.climb - 2 && !foot; h++) if (faceAt(h) < wall - 3) foot = h
+    for (let h = STANDS; h < REACH.climb && !foot; h++) if (faceAt(h) < wall - 3) foot = h
     if (!foot) return undefined
+    // A shelf with nothing over it, a balcony or an awning: its lip is caught, and up onto it where there is room.
+    const lip = faceAt(foot)
+    let top = foot + 1
+    while (top <= REACH.climb + 1 && above.solid(MIDDLE, lip, top)) top++
+    if (top <= REACH.climb + 1 && [0, 1, 2].every((i) => above.solid(MIDDLE, lip + i, top - 1) && above.clear(MIDDLE, lip + i, top, top + 4)) && above.clear(MIDDLE, Math.max(0, lip - 5), 2, top + 4)) {
+      if (lip > BACK + 8) { waits = lip - BACK < Math.max(12, Math.hypot(asks.speed[0], asks.speed[2]) * 0.65); return null }
+      const into = square(above, lip, top - 1)
+      if (into && into[0] * way[0] + into[1] * way[1] >= 0.6) return climb(above.place(lip, 0, top), into, true)
+    }
     // (Its foot may have a sill round it: the hands go to the face over that.)
     const h = clamp(foot + 3, 25, REACH.climb), face = faceAt(h)
     // Something else than this wall's own: a wire, a branch, an awning with nothing over it.
@@ -680,9 +762,9 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const into = square(section, best.step, best.h - 1)
     if (!into || into[0] * way[0] + into[1] * way[1] < 0.5) return null
     const at = section.place(best.step, 0, best.h), stands = section.clear(MIDDLE, best.step + 2, best.h + 3, best.h + STANDS) && !Number.isNaN(section.top(MIDDLE, best.step + 3, best.h + 3, best.h - 4))
-    const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, at, into }
+    const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, up: 0, at, into }
     const picked = stands && best.h < 17 ? pick(best.h < 10 ? ['mantleRun', 'mantleHigh'] : ['mantleHigh', 'wallClimb']) : null
-    if (picked) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
+    if (picked && fits(section, overEdge(picked[0], picked[1], edge, asks), asks)) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
     return best.h >= 10 ? climb(at, into, true) : null
   }
   return {
@@ -695,17 +777,26 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       if (ride && move) ride.goes(o.decks!.again(ride.of))
       else ride = null
       const asks = overGround(now)
-      airFor = asks.off ? airFor + dt : 0
+      airFor = asks.off ? airFor + dt : 0; balked = asks.pressed ? 0 : Math.max(0, balked - dt)
+      if (!move) lasted = 0
       const drops = asks.crouch && !crouched, slide = o.takes().slide
       crouched = asks.crouch
       if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = about(now.feet, (asks) => slides(slide, asks, ground))
-      if (!move) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
+      if (!move && balked === 0) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
       if (!move) { doing = null; return null }
-      const out = move.step(dt, asOnIt(now)), said = inWorld(out)
-      if (isEnd(out)) { move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
+      const asked = asOnIt(now)
+      let out = move.step(dt, asked)
+      // Through a wall it does not go, whatever the move had in mind: it stops where it last was, and falls from there.
+      // (A roll and a slide are lower than that, and look for themselves.)
+      const to = out.feet, from: Readonly<Vec3> = last ?? asked.feet
+      if (to && !LOW.has(doing ?? '') && through(from, to)) { balked = BALKS; out = { speed: [0, Math.min(0, asked.speed[1]), 0], grounded: false, yaw: out.yaw, feet: [...from] } }
+      last = isEnd(out) || !to ? null : [...to]
+      const said = inWorld(out)
+      lasted += dt
+      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
       return said
     },
-    drop() { move = null; ride = null; doing = null; waits = false },
+    drop() { move = null; ride = null; doing = null; waits = false; last = null },
     lands(now, impact) {
       if (move) return false
       told = now; ride = null

@@ -57,7 +57,7 @@ node $T finish $P ~/trailer.mp4 && node $T check $P ~/trailer.mp4
 | File | What it is |
 | --- | --- |
 | `rig/director.js`, `rig/cast.js` | `d`, in the page: camera, places, cars, the player, officers, scanners, cafés, `d.scene`, `d.film`. Read their comments: they are the reference. |
-| `rig/clock.mjs`, `rig/set.mjs` | The page's clock (every frame is 1/60 s and waits for the physics) and the film set that keeps the city loaded. |
+| `rig/clock.mjs`, `rig/set.mjs` | The page's clock (every frame is 1/60 s and waits for the physics) and the film set that keeps the city loaded. `--code <checkout>` plays a branch's own page, core and clips over a city that is already built. |
 | `rig/edit.mjs` | `film.json`: shots on film frames, overlays, wanted jumps. It refuses a plan that does not add up. |
 | `rig/desk.py` | The sound desk: `hit`, `bed`, `engine`, `duck`, `hush`, `master`. |
 | `rig/overlay.mjs`, `rig/lapse.py` | The phone notification and the browser pull-back; the long-exposure time-lapse. |

@@ -24,6 +24,7 @@ import { actOf, type Arms } from '../../../../../engine/page/figure-told.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { read as readFn } from '../../../../../engine/page/told.ts'
 import type { rehireDelay as rehireDelayFn } from '../../../../../engine/page/worker-recovery.ts'
+import { wasmView } from '../../../../../engine/page/wasm.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
 import { M, type Core } from '../../../../../engine/page/main/types.ts'
@@ -255,7 +256,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     },
     columns: (x, y0, z, dx, dz, steps, lanes, gap) => {
       const at = core.world_columns?.(x, y0, z, dx, dz, steps, lanes, gap)
-      return at ? new Uint32Array(core.memory.buffer, at, steps * lanes * 3) : null
+      return at ? wasmView(Uint32Array, core.memory, at, steps * lanes * 3) : null
     },
     send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask),
     wake: () => { if (!far) wakeBodies() },

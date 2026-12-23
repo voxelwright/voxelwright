@@ -2,15 +2,21 @@
 //!
 //! Close codes the master uses (the reason says more, as text):
 //! 4400 a message the master cannot take, 4403 taken off or refused,
-//! 4408 no hello in time, or silent too long, 4409 its key said hello on another socket.
+//! 4408 no hello in time, or silent too long, 4409 its key said hello on another socket,
+//! 4429 this address hosts as many games as it may, 4503 the master holds as many as it may (both to pages only).
+//!
+//! A player's page says the same at GET /host/page, where --page-origin allows it, and is held to more: never listed,
+//! no code, few players, few games. A program can send any Origin, so nothing rests on that: it keeps other sites'
+//! pages from using their visitors to host, and the limits are what holds against everyone else.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
@@ -19,7 +25,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::api::{ApiError, caller_ip};
 use crate::config::secs;
-use crate::state::{Kind, Lobby, Record, Reply, Shared, SlotGuard, ToHost, unix_now};
+use crate::state::{
+    Host, Kind, Lobby, Record, Refused, Reply, Shared, SlotGuard, ToHost, unix_now,
+};
 use crate::{phrase, text};
 
 #[derive(Deserialize)]
@@ -75,10 +83,49 @@ pub async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let ip = caller_ip(&st, &headers, peer)?;
+    take_line(st, peer, &headers, ws, Host::Server)
+}
+
+/// The same for a page that hosts its own game. Its origin comes first: a stranger's site must not use up what its
+/// visitors may open.
+pub async fn upgrade_page(
+    State(st): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let ours = match (origins.next(), origins.next()) {
+        (Some(o), None) => st
+            .cfg
+            .page_origin
+            .iter()
+            .any(|p| p.as_bytes() == o.as_bytes()),
+        _ => false,
+    };
+    if !ours {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "no page of this origin may host here".into(),
+        ));
+    }
+    match ws {
+        Ok(ws) => take_line(st, peer, &headers, ws, Host::Page),
+        Err(e) => Ok(e.into_response()),
+    }
+}
+
+fn take_line(
+    st: Shared,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    ws: WebSocketUpgrade,
+    host: Host,
+) -> Result<Response, ApiError> {
+    let ip = caller_ip(&st, headers, peer)?;
     let addr = text::addr_key(ip);
     st.charge(addr, Kind::Registration)?;
-    let slot = st.slot(addr)?;
+    let slot = st.slot(addr, host)?;
     let frame = 2 * st.cfg.max_sdp + 4096;
     Ok(ws
         .max_message_size(frame)
@@ -127,6 +174,22 @@ async fn bye(st: &Shared, sock: &mut WebSocket, code: u16, why: &str) {
     let _ = send(st, sock, close(code, why)).await;
 }
 
+/// A lobby that is up. It goes with this, however its socket's task ends: a panic leaves no lobby behind either.
+struct Up {
+    st: Shared,
+    id: String,
+    code: String,
+}
+
+impl Drop for Up {
+    fn drop(&mut self) {
+        let mut g = self.st.lock();
+        if g.lobbies.get(&self.id).is_some_and(|l| l.code == self.code) {
+            g.remove(&self.id);
+        }
+    }
+}
+
 async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     // The hello, within its time.
     let hello_by = Instant::now() + secs(st.cfg.hello_wait);
@@ -152,14 +215,23 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
         return bye(&st, &mut sock, 4400, "this master speaks proto 1").await;
     }
     let cfg = &st.cfg;
+    let page = slot.host == Host::Page;
+    let listed = hello.listed && !page;
     let checked = (|| {
         let name = text::field(&hello.name, "name", cfg.max_name, false)?;
         let about = text::field(&hello.about, "about", cfg.max_about, true)?;
         let pin = text::pin(&hello.pin)?;
-        if hello.most == 0 || hello.most > cfg.max_most {
-            return Err(format!("most is not 1 to {}", cfg.max_most));
+        let most = cfg.most(slot.host);
+        if hello.most == 0 || hello.most > most {
+            return Err(format!("most is not 1 to {most}"));
         }
         let key = hello.key.as_deref().map(phrase::key).transpose()?;
+        if page && key.is_none() {
+            return Err("a page's hello has a key, which its words are made from".into());
+        }
+        if page && hello.ping.is_some() {
+            return Err("a page has no ping".into());
+        }
         let ping = hello
             .ping
             .map(|p| text::ping(ip, p.port, p.ip))
@@ -174,10 +246,13 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     let (tx, mut rx) = mpsc::channel(st.cfg.max_pending_joins + 2);
     let made = {
         let mut g = st.lock();
-        if g.banned(slot.addr, std::time::Instant::now()) {
-            None
-        } else {
-            let phrase = key.and_then(|k| g.claim(&st.phrases, &k));
+        let room = match key {
+            _ if g.banned(slot.addr, std::time::Instant::now()) => Err(Refused::Banned),
+            Some(k) if page => g.page_room(cfg, slot.addr, &k),
+            _ => Ok(()),
+        };
+        room.map(|()| {
+            let phrase = key.and_then(|k| g.claim(&st.phrases, &k, slot.host));
             let (id, code) = g.fresh();
             let rec = Record {
                 id: id.clone(),
@@ -191,18 +266,21 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
                 phrase: phrase.clone(),
                 ping,
             };
-            g.listed += usize::from(hello.listed);
-            g.codes.insert(code.clone(), id.clone());
+            g.listed += usize::from(listed);
+            if !page {
+                g.codes.insert(code.clone(), id.clone());
+            }
             if let Some(p) = &phrase {
                 g.phrases.insert(p.clone(), id.clone());
             }
             g.lobbies.insert(
                 id.clone(),
                 Lobby {
+                    host: slot.host,
                     rec,
                     code: code.clone(),
                     key,
-                    listed: hello.listed,
+                    listed,
                     addr: slot.addr,
                     tx,
                     pending: HashMap::new(),
@@ -211,14 +289,28 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
                     counted: std::time::Instant::now(),
                 },
             );
-            Some((id, code, phrase))
+            (id, code, phrase)
+        })
+    };
+    let (id, code, phrase) = match made {
+        Ok(made) => made,
+        Err(Refused::Banned) => return bye(&st, &mut sock, 4403, "refused").await,
+        Err(full) => {
+            let ApiError(status, why) = full.into();
+            return bye(&st, &mut sock, 4000 + status.as_u16(), &why).await;
         }
     };
-    let Some((id, code, phrase)) = made else {
-        return bye(&st, &mut sock, 4403, "refused").await;
+    let up = Up {
+        st: st.clone(),
+        id: id.clone(),
+        code: code.clone(),
     };
-    eprintln!("lobby {id} up (listed: {})", hello.listed);
-    let mut welcome = json!({ "welcome": { "id": id, "code": code } });
+    // Of a page's game nothing is written down, not even that there was one.
+    let mut welcome = json!({ "welcome": { "id": id } });
+    if !page {
+        eprintln!("lobby {id} up (listed: {listed})");
+        welcome["welcome"]["code"] = code.as_str().into();
+    }
     if let Some(p) = phrase {
         welcome["welcome"]["phrase"] = p.into();
     }
@@ -228,13 +320,10 @@ async fn run(st: Shared, mut sock: WebSocket, slot: SlotGuard, ip: IpAddr) {
     } else {
         "write timed out"
     };
-    {
-        let mut g = st.lock();
-        if g.lobbies.get(&id).is_some_and(|l| l.code == code) {
-            g.remove(&id);
-        }
+    drop(up);
+    if !page {
+        eprintln!("lobby {id} gone ({why})");
     }
-    eprintln!("lobby {id} gone ({why})");
     drop(slot);
 }
 
@@ -310,11 +399,12 @@ fn take(st: &Shared, id: &str, msg: FromHost) -> Result<(), String> {
                 .map(|s| text::field(s, "about", cfg.max_about, true))
                 .transpose()?;
             let pin = now.pin.as_deref().map(text::pin).transpose()?;
-            if now.most.is_some_and(|m| m == 0 || m > cfg.max_most) {
-                return Err(format!("most is not 1 to {}", cfg.max_most));
+            let most = cfg.most(l.host);
+            if now.most.is_some_and(|m| m == 0 || m > most) {
+                return Err(format!("most is not 1 to {most}"));
             }
-            if now.players.is_some_and(|p| p > cfg.max_most) {
-                return Err(format!("players is over {}", cfg.max_most));
+            if now.players.is_some_and(|p| p > most) {
+                return Err(format!("players is over {most}"));
             }
             let r = &mut l.rec;
             if let Some(v) = name {
@@ -335,7 +425,8 @@ fn take(st: &Shared, id: &str, msg: FromHost) -> Result<(), String> {
             if let Some(v) = now.locked {
                 r.locked = v
             }
-            if let Some(v) = now.listed {
+            // A page's game is off the list for good.
+            if let Some(v) = now.listed.filter(|_| l.host == Host::Server) {
                 let was = l.listed;
                 l.listed = v;
                 g.listed = g.listed - usize::from(was) + usize::from(v);

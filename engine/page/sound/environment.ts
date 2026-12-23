@@ -9,7 +9,7 @@ import type { Scene } from './world.ts'
 /** Contact position in cells and body speed in cells per second. */
 export type FootSound =
   | { kind: 'step'; at: readonly [number, number, number]; speed: number }
-  | { kind: 'land'; at: readonly [number, number, number]; speed: number }
+  | { kind: 'land'; at: readonly [number, number, number]; speed: number; /** It goes on in a roll. */ rolls?: boolean }
   /** Of a move over things (move-sounds.ts): a palm on an edge, a shoe that pushes off or treads on a wall, one scrape of a slide, cloth on the ground, a breath. */
   | { kind: 'grab' | 'scuff' | 'slide' | 'cloth' | 'effort'; at: readonly [number, number, number]; speed: number }
 

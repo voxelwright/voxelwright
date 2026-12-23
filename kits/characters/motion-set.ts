@@ -43,13 +43,31 @@ export interface MotionSet {
   readonly contacts: Uint8Array<ArrayBuffer>
 }
 
+const whole = (v: unknown, least: number, most: number): boolean => Number.isInteger(v) && (v as number) >= least && (v as number) <= most
+/** A table that asks for frames the file has not got, or for no end of them, is refused before anything is made of it. */
+function check({ fps, frames, joints, takes }: Pick<MotionSet, 'fps' | 'frames' | 'joints' | 'takes'>): void {
+  if (!Number.isFinite(fps) || fps < 1 || fps > 240 || !whole(frames, 1, 1 << 24) || !Array.isArray(joints) || !whole(joints.length, 1, 256) || !Array.isArray(takes) || !takes.length) throw new Error('motion set: its table is not one')
+  let all = 0
+  for (const t of takes) {
+    if (!t || typeof t.name !== 'string' || !Array.isArray(t.tags)) throw new Error('motion set: a take with no name or tags')
+    if (!whole(t.count, 2, frames) || !whole(t.first, 0, frames - t.count)) throw new Error(`motion set: "${t.name}" is not in its ${frames} frames`)
+    if (t.loop && !(Array.isArray(t.wrap) && t.wrap.length === 3 && t.wrap.every(Number.isFinite))) throw new Error(`motion set: "${t.name}" goes round to nowhere`)
+    all += t.count
+  }
+  // (Each take has its own frames.)
+  if (all > frames) throw new Error(`motion set: its takes ask for ${all} frames of ${frames}`)
+}
+
 export function parseMotionSet(buffer: ArrayBuffer): MotionSet {
   const head = new DataView(buffer)
   let magic = ''
   for (let i = 0; i < 4 && i < buffer.byteLength; i++) magic += String.fromCharCode(head.getUint8(i))
   if (magic !== MOT_MAGIC) throw new Error(`not a motion set: starts with "${magic}"`)
+  if (buffer.byteLength < 8) throw new Error('motion set too short')
   const size = head.getUint32(4, true)
+  if (8 + size > buffer.byteLength) throw new Error(`motion set's table is ${size} bytes, in a file of ${buffer.byteLength}`)
   const table = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, size))) as Pick<MotionSet, 'fps' | 'frames' | 'joints' | 'takes'>
+  check(table)
   const n = table.frames, j = table.joints.length, at = (8 + size + 3) & ~3
   const want = at + n * 24 + n * j * 6 + n
   if (buffer.byteLength !== want) throw new Error(`motion set is ${buffer.byteLength} bytes, its table asks for ${want}`)

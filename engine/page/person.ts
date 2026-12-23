@@ -413,7 +413,7 @@ export function person(o: {
   /** The top of a car under a shoe, for one who stands on it (`Person.footGround`). */
   const topUnder = (x: number, z: number, y = 0): number => { const on = decks.under(x, y, z, 4, 4); return on ? on.at[1] + topOf(on, x, z) : y }
   let decksNear: Me['decks'] = null
-  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
+  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), pull: () => 98 * Math.max(can.fall, 0.05), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */
@@ -421,7 +421,7 @@ export function person(o: {
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
   const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
-  let climbOut = 0, slideOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
+  let overCars = 0, climbOut = 0, slideOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
   const lens = { wide: 0, roll: 0 }
   const GETUP_DURATION = RISE_SECONDS
   const STRUCK_DURATION = 0.85
@@ -465,7 +465,7 @@ export function person(o: {
     return playClock.now() / 1000 - begun.at < long ? m : undefined
   }
   /** Whether the player is asking the body to go, jump or stoop. */
-  const stirring = () => jump || actions.held(o.input, 'moveForward') || actions.held(o.input, 'moveBack') || actions.held(o.input, 'moveLeft') || actions.held(o.input, 'moveRight') || actions.held(o.input, 'crouch') || o.input.held('ControlLeft') || Math.hypot(o.input.stick[0], o.input.stick[1]) > 0.01
+  const stirring = () => jump || pressed > -Infinity || actions.held(o.input, 'moveForward') || actions.held(o.input, 'moveBack') || actions.held(o.input, 'moveLeft') || actions.held(o.input, 'moveRight') || actions.held(o.input, 'crouch') || o.input.held('ControlLeft') || Math.hypot(o.input.stick[0], o.input.stick[1]) > 0.01
   /** Standing on its feet, alive, with nothing else to do with its body: what an emote needs to start and to go on. */
   const free = () => on && !!at && !o.dead?.() && !flying() && !canopy && !(off && playClock.now() / 1000 - airborne > 0.25) && playClock.now() >= downUntil && lying < 0.2 && !posed && !carEntryPose && !carry && !phoneReading && !ruleMove() && !stirring()
   const moved = () => {
@@ -940,7 +940,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -1196,13 +1196,13 @@ export function person(o: {
         // The suspension ray can regain contact before the body settles. Keep light jumps audible.
         if (tumble) fallSpeed = airSeconds = 0
         if (feetKnown && wasOff && !off && can.fly === 0 && !jet.on && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
-          const landing = feet()
-          if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
+          const landing = feet(), felt = fallSpeed
           if (fallSpeed > 30) dips -= Math.min(120, fallSpeed) * 0.5
           // Down from a height it rolls on, or takes it on its hands.
           // (At once: drawn on its feet for a frame first, the roll began from that and went a third of a metre into the road.)
           const asks = landing && playClock.now() >= downUntil && asksOf(hasMoveInput ? [Math.cos(heading), Math.sin(heading)] : null, false, false)
           if (asks && climbs?.lands(asks, fallSpeed)) { const first = climbs.step(0, asks); if (first && !isEnd(first)) taken(first) }
+          if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: felt, ...(climbs?.doing === 'dropRoll' ? { rolls: true } : {}) })
         }
         feetKnown = true
       }
@@ -1531,7 +1531,12 @@ export function person(o: {
         if (Math.abs(lens.roll) < 1e-5) lens.roll = 0
         o.pose.lens = lens
         const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
-        const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
+        const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside]
+        // Over a car that would hide the body, once it is off it or past it.
+        const hides = inHead || !decks.some ? 0 : decks.hides(head, eyeOffset, deck)
+        overCars += (hides - overCars) * (1 - Math.exp(-dt * (hides > overCars ? 9 : 3)))
+        if (!inHead) eyeOffset[1] += overCars
+        const far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).
         const room = behindHead.room(head, eyeOffset, dt)
         backNow = inHead ? 0 : far * room

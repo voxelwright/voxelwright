@@ -85,7 +85,7 @@ if (!listed) { check(false, 'the master lists the server'); finish(1) }
 wanted = listed.phrase
 check(listed.locked === true && !!listed.ping, `the master lists "${listed.name}" as ${wanted}, locked, with a way to ask how far it is`)
 for (const [method, path] of [['GET', '/host'], ['GET', '/bans'], ['GET', '/'], ['DELETE', `/lobbies/${wanted}`]]) check((await fetch(`${target.master}${path}`, { method })).status === 404, `${method} ${path.replace(wanted, '<phrase>')} is closed to a stranger`)
-check(await new Promise((done) => { const ws = new WebSocket(`${target.master.replace(/^http/, 'ws')}/host`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) }), 'a stranger cannot register a server of their own beside this one')
+for (const line of ['/host', '/host/page']) check(await new Promise((done) => { const ws = new WebSocket(`${target.master.replace(/^http/, 'ws')}${line}`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) }), `a stranger cannot register a server of their own beside this one (${line})`)
 
 const browser = await chrome()
 stops.push(() => browser.close())

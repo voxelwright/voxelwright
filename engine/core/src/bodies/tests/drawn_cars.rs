@@ -297,6 +297,24 @@ fn words_that_are_no_cars_are_not_taken() {
     assert_eq!(bodies.set_drawn_cars(&[]), Some(0));
 }
 
+/// A row whose far side is nearer than its near one is a gap in the car, whichever way it is told: a walker beside it is
+/// pushed by the rest, and the core goes on.
+#[test]
+fn a_row_the_wrong_way_round_is_a_gap() {
+    let mut bodies = Bodies::new();
+    living::tests::level(&mut bodies);
+    let mut car = Drawn::new([2000.0, ROAD, 4075.0], 0.0, 0.0);
+    car.rows.iter_mut().skip(3).for_each(|row| *row = [-10.0, 10.0, 5.0, -5.0]);
+    assert!(car.rows.len() > 6);
+    let id = living::tests::person(&mut bodies, [1998, ROAD as i32 + 3, 4058], 70.0);
+    for _ in 0..90 {
+        assert_eq!(bodies.set_drawn_cars(&car.words()), Some(1));
+        bodies.walk(id, std::f32::consts::FRAC_PI_2, 0.4, 0.0, 0.0, false);
+        bodies.advance(DT);
+    }
+    assert!(feet(&bodies, id)[2] > 4062.0, "they walked into it: {:?}", feet(&bodies, id));
+}
+
 /// Where somebody's feet are: under the middle of their box, as far down as the leg holds them.
 fn feet(bodies: &Bodies, id: u32) -> [f32; 3] {
     let b = living::tests::the(bodies, id);

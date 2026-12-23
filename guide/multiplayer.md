@@ -44,7 +44,7 @@ flowchart LR
 | [engine/page/body-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/body-track.ts) | Draws cars and other loose bodies between the places the server told, and the car you drive on from its last. |
 | [engine/page/lateness.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lateness.ts) | How late the line is, for both. |
 
-A page can't host a world. The **Host a server** view in the Servers panel shows the command that starts a dedicated server. The game offers it only where the master takes servers from players. [Host a server](/hosting) covers running one from an archive.
+A page can't host a world yet. (The master can [take one that does](/master#a-page-that-hosts), where its operator allows it.) The **Host a server** view in the Servers panel shows the command that starts a dedicated server. The game offers it only where the master takes servers from players. [Host a server](/hosting) covers running one from an archive.
 
 There is a second, trusted way to share: `serve.mjs --world <file>` alone keeps one shared world that any page it serves joins with `?shared=1`. Those pages come from the same machine (or the owner's tailnet) and talk to the world server directly, with no door. Everything below is about strangers.
 

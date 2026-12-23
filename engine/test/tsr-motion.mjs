@@ -84,6 +84,7 @@ fn railingColour(front: bool) -> vec3f { return vec3f(select(0.68, 0.075, front)
     let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
     return vec4u(vec3u(u32(u.gain)), (1u << 23u) | (face << 20u));
   }
+  if (u.mode == 21.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
   if (u.mode != 15.0) { return vec4u(0u); }
   let front = railing((pixel.xy + u.jitter) / u.size * OUTPUT + u.offset);
   return select(vec4u(48u, 48u, 48u, (1u << 23u) | (1u << 20u)),
@@ -179,6 +180,15 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     z = select(u.z, 10.0, front);
     vel = select(vec2f(u.gain, 0.0), u.stepPx, front) / OUTPUT;
   }
+  // A sunlit white shoe crosses grainy asphalt as the eye follows, and comes down.
+  let shoe = u.mode == 21.0 && all(abs(uv * OUTPUT + u.offset - vec2f(242.0, 80.0)) < vec2f(17.0, 9.0));
+  if (u.mode == 21.0) {
+    let road = vec2f(u.prevZ, 0.3 * u.prevZ);
+    let grain = floor((uv * OUTPUT + road * u.gain) / 1.5);
+    col = select(vec3f(0.05 + 0.07 * fract(sin(dot(grain, vec2f(12.9898, 78.233))) * 43758.5453)), vec3f(u.z / 30.0), shoe);
+    z = select(30.0, 29.6, shoe);
+    vel = select(road, u.stepPx, shoe) / OUTPUT;
+  }
   var mask = 0.0;
   if (u.mode == 11.0) {
     // A reactive sprite crosses the sky without changing its depth or motion.
@@ -195,7 +205,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   // on the right. Only a matching vis1.w means that the march supplied depth.
   let fine = u.mode == 10.0 && pixel.x < 160.0;
   let depth = 1.0 / select(z, z * 4.0, fine);
-  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0)), mask, depth);
+  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
@@ -241,7 +251,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         pass.end()
       }
       scene(draw, targets)
-      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || (mode === 14 && gain !== 1)
+      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || mode === 21 || (mode === 14 && gain !== 1)
       if (mode === 10 || tagged) scene(drawPlanes, [vis0])
       if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
@@ -527,6 +537,31 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       cable.push({ mode, speed, maxTrail, trail: Math.sqrt(trail / n), edge: Math.sqrt(edge / Math.max(1, ne)) })
     }
 
+    // The road a sunlit shoe has left, four pixels and more from it. The road has a grain of its own, so finer samples are
+    // kept there for its detail, and the shoe's edge must not be taken for some of it (#2498): hardly a pixel is brighter
+    // than the lightest grain (0.12).
+    const steps = [], legacy = await createTaa(device, size, { prepared: false, depthHistory: true })
+    for (const [pass, name] of [[taa, 'prepared'], [legacy, 'full-resolution']]) for (const [scale, speed, road] of [[0.67, 3.375, 1.3], [0.8, 5.25, 1.3], [1, 1.375, 1.3], [0.8, 5.25, 4.2]]) {
+      let worst = 0, over = 0, n = 0, last
+      for (let f = 0; f < 26; f++) {
+        const going = f <= 16, dx = Math.min(f, 16) * speed
+        const data = await render(pass, f, { mode: 21, gain: f, z: 90, prevZ: road, delta: 0, scale, jitter: upscaleJitter(f, Math.round(scale * W), W),
+          step: [going ? speed : 0, 0], offset: [dx, 0], voxelHistory: 'steady', pixels: f >= 6 })
+        if (!data) continue
+        last = data
+        for (let y = 66; y < 94; y++) for (let x = 100; x < 300; x++) {
+          const ax = Math.abs(x + 0.5 + dx - 242) - 17, ay = Math.abs(y + 0.5 - 80) - 9
+          if (Math.max(ax, ay) < 4) continue
+          const bright = Math.sqrt(data[(y * W + x) * 4 + 1]) - Math.sqrt(0.12)
+          worst = Math.max(worst, bright); n++
+          if (bright > 0.04) over++
+        }
+      }
+      await save(last, `step-${name}-${road}-${scale}`)
+      steps.push({ name, road, scale, speed, worst, over: over / n })
+    }
+    legacy.destroy()
+
     // Known input radiance and nontrivial exposure steps make accidental pre-exposure or
     // double tone mapping observable. Exposure alone must never drop the surface's confidence.
     let exposureError = 0, lastConfidence = 0
@@ -552,7 +587,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -616,6 +651,9 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       check(c.trail < 0.005 && c.maxTrail < 0.03,
         `no trail during motion or after stopping, ${surface}, ${fmt(c.speed - 2.375)} px relative speed, RMS ${fmt(c.trail)}, max ${fmt(c.maxTrail)}`)
     }
+  }
+  for (const s of report.steps) {
+    check(s.worst < 0.1 && s.over < 5e-4, `${s.name} no outline of a shoe on the asphalt it left, ${s.speed} px a frame at ${s.scale}x with the road going by at ${s.road}, brightest ${fmt(s.worst)} over the grain, ${(s.over * 1e4).toFixed(1)} of 10,000 pixels`)
   }
   check(report.exposureError < 0.003 && report.lastConfidence > 0.9, `exposure changes keep scene radiance and history, max error ${fmt(report.exposureError)}, confidence ${fmt(report.lastConfidence)}`)
   check(report.jitterOK, 'per-view jitter continues across scale changes, resets on cuts, and leaves photo phases in order')

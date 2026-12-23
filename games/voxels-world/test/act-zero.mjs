@@ -13,7 +13,7 @@ import { BAY_DAWN_SKY } from '../../../engine/page/style.ts'
 import { GARAGE_SITES } from '../places/sf/garage-sites.ts'
 
 test('solo start, interrupted game, return, opt-out and explicit replay', () => {
-  const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true)
+  const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true, true)
   for (const windows of [true, false]) assert.ok(!open(buildingQuery('', windows)), 'opening chase must leave the building camera alone')
   assert.ok(open(''))
   assert.ok(open('', { state: 'unseen' }, true))
@@ -25,6 +25,15 @@ test('solo start, interrupted game, return, opt-out and explicit replay', () => 
   }
   for (const q of ['at=1,2,3', 'intro=0', 'first=0', 'll=1,2', 'scenario=hill', 'shared=1', 'delivery=1', 'arrival=1', 'intro=1&join=room']) assert.ok(!open(q), q)
   assert.equal(afterOpening('https://example.org/sf?intro=1&route=101&sound=0#test'), 'https://example.org/sf?sound=0#test')
+})
+
+test('the opening is off: no visit starts it unasked, only an explicit ask does (owner, 2026-12-23)', () => {
+  for (const publicGame of [true, false]) for (const [saved, seen] of [[null, false], [null, true], [{ state: 'unseen' }, true], [{ state: 'completed' }, true]]) {
+    const open = (q) => startOpening(new URLSearchParams(q), saved, seen, publicGame)
+    for (const q of ['', 'hour=14', 'debug=1', 'at=1,2,3', 'intro=0']) assert.ok(!open(q), `"${q}" ${JSON.stringify(saved)}`)
+    assert.ok(open('intro=1'), 'the settings\' "Play the intro" still plays it')
+    assert.ok(!open('intro=1&join=room'))
+  }
 })
 
 test('the westbound lane leads to Fremont Street without reaching the freeway interchange', () => {

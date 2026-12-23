@@ -147,4 +147,28 @@ refuse('a body 3 cm down', good().map(f => ({ ...f, hip: [f.hip[0], f.hip[1] - 0
 refuse('a knee from another frame', good().map((f, i, a) => i !== 20 ? f : { ...f, local: f.local.map((q, j) => j === rig.index.LeftLeg ? a[29].local[j] : q) }), /snaps|turns/)
 refuse('a jog at a run', good().map(f => ({ ...f, root: [f.root[0], f.root[1] * 1.3, f.root[2]] })), /goes/)
 ok('a slid, floating, sunk, snapped or hurried take is refused')
+
+// ── It refuses a table that asks for what the file has not got ──
+
+{
+  const size = file.readUInt32LE(4), table = () => JSON.parse(file.subarray(8, 8 + size).toString()), rest = file.subarray((8 + size + 3) & ~3)
+  const made = (t) => { const text = Buffer.from(JSON.stringify(t)), head = Buffer.alloc((8 + text.length + 3) & ~3); head.write('MOT1'); head.writeUInt32LE(text.length, 4); text.copy(head, 8); const all = Buffer.concat([head, rest]); return all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength) }
+  assert.equal(parseMotionSet(made(table())).frames, set.frames, 'written again it is read again')
+  const bad = {
+    'a take of a hundred million frames': (t) => { t.takes[0].count = 1e8 },
+    'a take that begins past the end': (t) => { t.takes[0].first = t.frames },
+    'a take that begins before the start': (t) => { t.takes[0].first = -1 },
+    'takes that share frames': (t) => { t.takes[1].first = 0; t.takes[1].count = t.frames },
+    'a take with no name': (t) => { delete t.takes[0].name },
+    'a loop that goes nowhere': (t) => { Object.assign(t.takes[0], { loop: true, wrap: [0, null, 0] }) },
+    'a million million frames a second': (t) => { t.fps = 1e12 },
+    'no frames a second': (t) => { t.fps = 0 },
+    'no takes': (t) => { t.takes = [] },
+    'no joints': (t) => { t.joints = [] },
+  }
+  for (const [what, spoil] of Object.entries(bad)) { const t = table(); spoil(t); assert.throws(() => parseMotionSet(made(t)), /^Error: motion set/, what) }
+  const long = Buffer.from(file); long.writeUInt32LE(0xfffffff0, 4)
+  for (const b of [long, file.subarray(0, 6)]) assert.throws(() => parseMotionSet(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)), /^Error: motion set/, 'cut short')
+  ok(`${Object.keys(bad).length + 2} broken files are refused before anything is made of them`)
+}
 console.log(`motion-set: ${passed} checks passed`)

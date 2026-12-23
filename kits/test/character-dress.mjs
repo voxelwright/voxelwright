@@ -116,9 +116,21 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   ok(`a compact pack puts every vertex within ${(far * 1760).toFixed(3)} mm of where it was, and leaves the clips alone`)
   assert.throws(() => parseCharacterPack(writeCharacterPack({ ...body, followers: [{ joint: 99, source: 0, gain: 1 }] }).buffer), /follower names a joint out of range/)
   assert.throws(() => parseCharacterPack(writeCharacterPack({ ...body, materialIds: new Uint8Array(4) }).buffer), /surface ids truncated/)
+  // Each lighter mesh is one, and there are a few: a file cannot ask for its own mesh over and over.
+  assert.throws(() => parseCharacterPack(writeCharacterPack({ ...body, levels: [{ ...body.levels[0], indices: new Uint32Array(body.indices.length + 3) }] }).buffer), /heavier than the mesh/)
+  assert.throws(() => parseCharacterPack(writeCharacterPack({ ...body, levels: Array(5).fill(body.levels[1]) }).buffer), /5 lighter meshes/)
+  {
+    const pack = Buffer.from(bytes('player-one.chr')), from = pack.indexOf('"levels"'), names = [...pack.subarray(from, from + 4000).toString('latin1').matchAll(/"section":"([^"]+)"/g)].map((m) => m[1]).slice(0, 2)
+    assert.equal(names[0].length, names[1].length)
+    pack.write(names[0], pack.indexOf(`"section":"${names[1]}"`, from) + 11, 'latin1')
+    assert.throws(() => parseCharacterPack(pack.buffer.slice(pack.byteOffset, pack.byteOffset + pack.length)), /another over again/)
+  }
+  // One that follows a joint which hangs from none is told before the body that is worn is taken off (characters.ts).
+  const top = [...body.jointNodes].findIndex((n) => ![...body.jointNodes].includes(body.nodes[n].parent))
+  assert.throws(() => followerRig({ ...body, followers: [{ joint: body.followers[0].joint, source: top, gain: 1 }] }), /its parent is not a joint/)
   assert.throws(() => reclip({ ...body, nodes: body.nodes.slice(1) }, rig), /the rig's is/)
   assert.deepEqual(['nylon', 'jacket:nylon', 'Nylon.001', 'plastic'].map(surfaceId), [4, 4, 4, 0])
-  ok('a follower without a joint, short surface ids and a foreign skeleton are refused; a material name gives its surface')
+  ok('a follower without a joint, short surface ids, a lighter mesh that is not and a foreign skeleton are refused; a material name gives its surface')
 }
 
 // ── Followers ──

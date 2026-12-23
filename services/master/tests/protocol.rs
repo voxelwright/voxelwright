@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use village_master::config::Config;
-use village_master::state::{Lobby, Record, Shared, State};
+use village_master::state::{Host, Kind, Lobby, Record, Refused, Shared, State};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -1009,6 +1009,7 @@ fn fake_lobbies(st: &Shared, n: usize, name_len: usize, pin: &str) -> Vec<String
         };
         g.codes.insert(code.clone(), id.clone());
         let lobby = Lobby {
+            host: Host::Server,
             rec,
             code,
             key: None,
@@ -1459,4 +1460,561 @@ async fn a_server_elsewhere_cannot_aim_pings_at_someone_else() {
         say(&mut ws, h).await;
         assert_eq!(closed(&mut ws).await.0, want, "{from} says {ip}");
     }
+}
+
+// ── A page that hosts its own game (--page-origin) ──
+
+const SITE: &str = "https://game.example";
+
+/// A master where pages of SITE may host, behind a proxy that names callers.
+fn pages() -> Config {
+    Config {
+        page_origin: vec![SITE.into()],
+        behind_proxy: Some("x-real-ip".into()),
+        ..cfg()
+    }
+}
+
+/// What a page says first, with a key of its own.
+fn page_hello(key: u8) -> Value {
+    let mut h = hello("Ada's city");
+    h["hello"]["key"] = json!(format!("{key:02x}").repeat(32));
+    h
+}
+
+impl M {
+    /// A page's line from `ip`, with these Origin headers; or the status and body it was refused with.
+    async fn page_line(&self, ip: &str, origins: &[&str]) -> Result<Ws, (u16, String)> {
+        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+        let mut r = format!("{}/page", self.ws).into_client_request().unwrap();
+        r.headers_mut().insert("x-real-ip", ip.parse().unwrap());
+        for o in origins {
+            r.headers_mut().append("origin", o.parse().unwrap());
+        }
+        match connect_async(r).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(Error::Http(r)) => Err((
+                r.status().as_u16(),
+                String::from_utf8_lossy(r.body().as_deref().unwrap_or_default()).into(),
+            )),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    /// A page of SITE that said this hello, and the master's answer: its welcome, or {"closed": [code, why]}.
+    async fn page(&self, ip: &str, hello: Value) -> (Ws, Value) {
+        let mut ws = self.page_line(ip, &[SITE]).await.expect("a page's line");
+        say(&mut ws, hello).await;
+        let w = next(&mut ws).await;
+        (ws, w.get("welcome").cloned().unwrap_or(w))
+    }
+    /// As `get`, asked from `ip`.
+    async fn get_from(&self, ip: &str, path: &str) -> (u16, Value) {
+        let r = self.http.get(format!("{}{path}", self.base));
+        let r = r.header("x-real-ip", ip).send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn join_from(&self, ip: &str, key: &str) -> u16 {
+        let r = self.http.post(format!("{}/lobbies/{key}/join", self.base));
+        let r = r.header("x-real-ip", ip).json(&json!({ "sdp": SDP }));
+        r.send().await.unwrap().status().as_u16()
+    }
+}
+
+fn words(w: &Value) -> String {
+    w["phrase"].as_str().expect("words").to_string()
+}
+
+#[tokio::test]
+async fn no_page_hosts_unless_the_operator_says_so() {
+    let m = start(Config {
+        behind_proxy: Some("x-real-ip".into()),
+        ..cfg()
+    })
+    .await;
+    assert!(Config::default().page_origin.is_empty(), "off by default");
+    // Its address answers a stranger as any other that is not there.
+    let refused = m.page_line("192.0.2.1", &[SITE]).await.err().unwrap();
+    assert_eq!(refused, (404, r#"{"why":"not found"}"#.into()));
+    let bytes = async |path: &str| {
+        let r = m
+            .http
+            .get(format!("{}{path}", m.base))
+            .header("x-real-ip", "192.0.2.1");
+        let r = r.send().await.unwrap();
+        let mut headers = r.headers().clone();
+        headers.remove("date");
+        (r.status(), headers, r.bytes().await.unwrap())
+    };
+    assert_eq!(bytes("/host/page").await, bytes("/nothing-here").await);
+    // And wrong words cost no more than any lookup.
+    for _ in 0..30 {
+        assert_eq!(
+            m.get_from("192.0.2.2", "/lobbies/able-badger-comet")
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            m.get_from("192.0.2.2", "/lobbies/able-badger-comet-able-badger")
+                .await
+                .0,
+            404
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_page_of_an_allowed_origin_hosts() {
+    let m = start(Config {
+        registrations_per_minute: 1,
+        ..pages()
+    })
+    .await;
+    for origins in [
+        &[][..],
+        &["https://evil.example"],
+        &["http://game.example"],
+        &["https://game.example.evil.example"],
+        &["https://game.example:8443"],
+        &["https://game.example/"],
+        &["null"],
+        &[SITE, "https://evil.example"],
+        &["https://evil.example", SITE],
+    ] {
+        let (status, why) = m
+            .page_line("192.0.2.1", origins)
+            .await
+            .expect_err("refused");
+        assert_eq!(status, 403, "{origins:?}");
+        assert_eq!(why, r#"{"why":"no page of this origin may host here"}"#);
+    }
+    // Another site's page has not used up what this visitor may open.
+    let (_ws, w) = m.page("192.0.2.1", page_hello(1)).await;
+    assert_eq!(words(&w).split('-').count(), 5);
+    assert_eq!(
+        m.page_line("192.0.2.1", &[SITE]).await.err().unwrap().0,
+        429
+    );
+    // The hosts' own listener is for servers.
+    let hosts = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = hosts.local_addr().unwrap();
+    tokio::spawn(village_master::serve_hosts(hosts, m.st.clone()));
+    let there = M {
+        base: String::new(),
+        ws: format!("ws://{at}/host"),
+        http: m.http.clone(),
+        st: m.st.clone(),
+    };
+    assert_eq!(
+        there.page_line("192.0.2.9", &[SITE]).await.err().unwrap().0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn a_pages_game_is_never_listed_and_only_its_words_find_it() {
+    let m = start(pages()).await;
+    // It asks to be listed, at first and later.
+    let (mut ws, w) = m.page("192.0.2.1", page_hello(1)).await;
+    say(&mut ws, json!({ "now": { "players": 3, "listed": true } })).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (id, said) = (w["id"].as_str().unwrap(), words(&w));
+    assert!(w.get("code").is_none(), "words, and no other key");
+    let you = "192.0.2.2";
+    assert_eq!(m.get_from(you, "/lobbies").await.1["lobbies"], json!([]));
+    assert_eq!(m.get_from(you, "/").await.1["lobbies"], 0);
+    let nobody = m.get_from(you, "/lobbies/zzzzzzzzzzzz").await;
+    assert_eq!(m.get_from(you, &format!("/lobbies/{id}")).await, nobody);
+    assert_eq!(m.join_from(you, id).await, 404);
+    let code = m.st.lock().lobbies[id].code.clone();
+    assert_eq!(m.get_from(you, &format!("/lobbies/{code}")).await, nobody);
+    // Its words do, however they were typed, and lead a friend in.
+    let (s, v) = m
+        .get_from(you, &format!("/lobbies/{}", said.to_uppercase()))
+        .await;
+    assert_eq!(
+        (s, &v["name"], &v["players"]),
+        (200, &json!("Ada's city"), &json!(3))
+    );
+    assert!(v.get("key").is_none() && v.get("ping").is_none());
+    let (joined, _) = tokio::join!(m.join_from(you, &said), async {
+        let n = next(&mut ws).await["offer"]["n"].clone();
+        say(&mut ws, json!({ "answer": { "n": n, "sdp": SDP } })).await;
+    });
+    assert_eq!(joined, 200);
+}
+
+#[tokio::test]
+async fn a_pages_game_takes_eight_at_most() {
+    let m = start(pages()).await;
+    let refused = async |change: (&str, Value)| {
+        let mut h = page_hello(1);
+        h["hello"][change.0] = change.1;
+        m.page("192.0.2.1", h).await.1["closed"].clone()
+    };
+    assert_eq!(
+        refused(("most", json!(9))).await,
+        json!([4400, "most is not 1 to 8"])
+    );
+    assert_eq!(refused(("most", json!(0))).await[0], 4400);
+    // It has a key to come back with, and no address of its own to show.
+    assert_eq!(refused(("key", Value::Null)).await[0], 4400);
+    assert_eq!(refused(("ping", json!({ "port": 50_000 }))).await[0], 4400);
+    for (more, why) in [
+        ("most", "most is not 1 to 8"),
+        ("players", "players is over 8"),
+    ] {
+        let (mut ws, w) = m.page("192.0.2.2", page_hello(2)).await;
+        assert_eq!(
+            m.get_from("192.0.2.3", &format!("/lobbies/{}", words(&w)))
+                .await
+                .1["most"],
+            8
+        );
+        say(&mut ws, json!({ "now": { more: 9 } })).await;
+        assert_eq!(closed(&mut ws).await, (4400, why.into()));
+    }
+}
+
+#[tokio::test]
+async fn pages_host_a_few_games_an_address_and_so_many_in_all() {
+    let m = start(Config {
+        max_page_games: 9,
+        max_lobbies: 1,
+        silence: 5.0,
+        ..pages()
+    })
+    .await;
+    let code = |w: &Value| w["closed"][0].as_u64().unwrap_or(0);
+    let mut held = Vec::new();
+    // Two from one address, which in IPv6 is a /64; four times that from the /48 around it.
+    for (i, ip) in ["2001:db8:1:1::1", "2001:db8:1:1:ffff::2"]
+        .iter()
+        .enumerate()
+    {
+        held.push(m.page(ip, page_hello(i as u8)).await);
+    }
+    let (_ws, w) = m.page("2001:db8:1:1::3", page_hello(2)).await;
+    assert_eq!(
+        w["closed"],
+        json!([4429, "over the limit of games hosted from one address"])
+    );
+    for i in 2..8u8 {
+        held.push(
+            m.page(&format!("2001:db8:1:{}::1", i / 2 + 1), page_hello(i))
+                .await,
+        );
+    }
+    let (_ws, w) = m.page("2001:db8:1:9::1", page_hello(8)).await;
+    assert_eq!(
+        w["closed"],
+        json!([4429, "over the limit of games hosted from one IPv6 /48"])
+    );
+    // One more fills the master, wherever the next one comes from.
+    held.push(m.page("192.0.2.1", page_hello(8)).await);
+    assert!(held.iter().all(|(_, w)| code(w) == 0));
+    assert_eq!(code(&m.page("192.0.2.2", page_hello(9)).await.1), 4503);
+    // Nobody's page has taken a server's place, and no server a page's.
+    let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        m.ws.as_str(),
+    )
+    .unwrap();
+    r.headers_mut()
+        .insert("x-real-ip", "192.0.2.3".parse().unwrap());
+    let mut server = connect_async(r).await.expect("the server's own place").0;
+    say(&mut server, hello("The Server")).await;
+    assert!(next(&mut server).await["welcome"]["code"].is_string());
+    drop(held.pop());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(code(&m.page("192.0.2.2", page_hello(9)).await.1), 0);
+}
+
+/// Sockets that never say hello are bounded too.
+#[tokio::test]
+async fn silent_lines_of_pages_are_counted() {
+    let m = start(Config {
+        max_page_games: 3,
+        ..pages()
+    })
+    .await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(m.page_line("192.0.2.1", &[SITE]).await.unwrap());
+    }
+    assert_eq!(
+        m.page_line("192.0.2.1", &[SITE]).await.err().unwrap().0,
+        429
+    );
+    for _ in 0..2 {
+        held.push(m.page_line("192.0.2.2", &[SITE]).await.unwrap());
+    }
+    assert_eq!(
+        m.page_line("192.0.2.3", &[SITE]).await.err().unwrap().0,
+        503
+    );
+}
+
+/// The whole of a /48 is bounded as well, whatever its addresses have left.
+#[tokio::test]
+async fn silent_lines_across_one_48_are_counted() {
+    let m = start(Config {
+        hello_wait: 5.0,
+        ..pages()
+    })
+    .await;
+    let mut held = Vec::new();
+    for i in 0..16 {
+        let ip = format!("2001:db8:1:{}::1", i / 4 + 1);
+        held.push(m.page_line(&ip, &[SITE]).await.unwrap());
+    }
+    let (status, why) = m
+        .page_line("2001:db8:1:5::1", &[SITE])
+        .await
+        .expect_err("a 17th");
+    assert_eq!(status, 429);
+    assert!(why.contains("one IPv6 /48"), "{why}");
+    let next_door = m.page_line("2001:db8:2:1::1", &[SITE]).await;
+    assert!(next_door.is_ok(), "another /48");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(m.page_line("2001:db8:1:5::1", &[SITE]).await.is_ok());
+}
+
+#[tokio::test]
+async fn wrong_words_cost_whoever_guesses_and_nobody_else() {
+    let m = start(Config {
+        wrong_words_per_minute: 3,
+        silence: 5.0,
+        ..pages()
+    })
+    .await;
+    let (_ws, w) = m.page("192.0.2.1", page_hello(1)).await;
+    let right = format!("/lobbies/{}", words(&w));
+    let wrong = "/lobbies/able-badger-comet-able-badger";
+    let guesser = "192.0.2.66";
+    // Right ones cost nothing of it, however many.
+    for _ in 0..20 {
+        assert_eq!(m.get_from(guesser, &right).await.0, 200);
+    }
+    // A lookup and a join spend the same few, of five words or a server's three.
+    assert_eq!(m.get_from(guesser, wrong).await.0, 404);
+    assert_eq!(m.join_from(guesser, "able-badger-comet").await, 404);
+    assert_eq!(
+        m.get_from(guesser, "/lobbies/able-badger-comet").await.0,
+        404
+    );
+    // Then it hears nothing: the same answer whether it has guessed right or not.
+    let spent = m.get_from(guesser, wrong).await;
+    assert_eq!(
+        spent,
+        (
+            429,
+            json!({ "why": "over the limit of wrong words a minute" })
+        )
+    );
+    assert_eq!(m.get_from(guesser, &right).await, spent);
+    assert_eq!(m.join_from(guesser, &words(&w)).await, 429);
+    // What is no guess goes on, there and everywhere else.
+    assert_eq!(m.get_from(guesser, "/lobbies").await.0, 200);
+    assert_eq!(m.get_from("192.0.2.67", &right).await.0, 200);
+    assert_eq!(m.get_from("192.0.2.67", wrong).await.0, 404);
+    // In IPv6 a /64 is one guesser, and strangers in the same /48 are not charged for it.
+    for host in 1..=3 {
+        let ip = format!("2001:db8:1:1::{host}");
+        assert_eq!(m.get_from(&ip, wrong).await.0, 404);
+    }
+    assert_eq!(m.get_from("2001:db8:1:1::4", &right).await.0, 429);
+    assert_eq!(m.get_from("2001:db8:1:2::1", &right).await.0, 200);
+    // Only somebody who holds the /48 can spend what the whole of it has: 64 addresses' worth.
+    for net in 2..=64 {
+        for _ in 0..3 {
+            let ip = format!("2001:db8:1:{net:x}::1");
+            assert_eq!(m.get_from(&ip, wrong).await.0, 404, "{ip}");
+        }
+    }
+    assert_eq!(m.get_from("2001:db8:1:99::1", &right).await.0, 429);
+    assert_eq!(m.get_from("2001:db8:2:1::1", &right).await.0, 200);
+}
+
+const WRONG: &str = "able-badger-comet-able-badger";
+
+/// A master where pages host, with room for the counts of `most` addresses and one wrong phrase for each.
+async fn crowded(most: usize) -> M {
+    start(Config {
+        max_tracked_addrs: most,
+        wrong_words_per_minute: 1,
+        silence: 5.0,
+        ..pages()
+    })
+    .await
+}
+
+impl M {
+    /// What `ip` is told about a phrase: found or not, or the status it is refused with.
+    fn seek(&self, ip: &str, key: &str) -> Result<bool, u16> {
+        let ip = village_master::text::addr_key(ip.parse().unwrap());
+        match self.st.lock().seek(&self.st.cfg, ip, key) {
+            Ok(id) => Ok(id.is_some()),
+            Err(Refused::Limit(_)) => Err(429),
+            Err(Refused::Busy) => Err(503),
+            Err(Refused::Banned) => Err(403),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_flood_of_addresses_gives_no_guesser_a_new_budget_and_shuts_out_no_server() {
+    let m = crowded(10).await;
+    let (_page, w) = m.page("192.0.2.1", page_hello(1)).await;
+    let right = words(&w);
+    let hosts = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = hosts.local_addr().unwrap();
+    tokio::spawn(village_master::serve_hosts(hosts, m.st.clone()));
+    let mut server = connect_async(format!("ws://{at}/host")).await.unwrap().0;
+    let mut h = hello("The Server");
+    h["hello"]["key"] = json!("0e".repeat(32));
+    say(&mut server, h).await;
+    let of_server = words(&next(&mut server).await["welcome"]);
+
+    assert_eq!(m.seek("198.51.100.66", WRONG), Ok(false));
+    assert_eq!(m.seek("198.51.100.66", WRONG), Err(429));
+    // Many more addresses than there is room for, each asking for something and guessing once.
+    for i in 1..=30 {
+        let ip = format!("203.0.113.{i}");
+        let _ = m.st.charge(ip.parse().unwrap(), Kind::Lookup);
+        let _ = m.seek(&ip, WRONG);
+    }
+    assert_eq!(m.seek("198.51.100.66", &right), Err(429), "still spent");
+    assert_eq!(m.seek("203.0.113.1", &right), Err(429), "and so are they");
+    // Whoever cannot be counted is told nothing about a page's words, right or wrong.
+    assert_eq!(m.seek("198.51.100.7", &right), Err(503));
+    assert_eq!(m.seek("198.51.100.7", WRONG), Err(503));
+    // A server's players find it by its words, and by the list. (The table every request needs a place in is
+    // another. It is full too, and then lets its oldest go for one newcomer a second, whether pages host or not.)
+    assert_eq!(m.seek("198.51.100.7", &of_server), Ok(true));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(m.get_from("198.51.100.7", "/lobbies").await.0, 200);
+}
+
+/// An IPv6 guess counts for its /64 and its /48, or it is not taken at all.
+#[tokio::test]
+async fn a_wrong_word_is_counted_everywhere_or_nowhere() {
+    let m = crowded(1).await;
+    assert_eq!(m.seek("2001:db8:1:1::1", WRONG), Err(503));
+    assert_eq!(m.seek("2001:db8:1:1::1", WRONG), Err(503));
+    // The one place is still free: nothing was counted by halves.
+    assert_eq!(m.seek("192.0.2.7", WRONG), Ok(false));
+    assert_eq!(m.seek("192.0.2.7", WRONG), Err(429));
+    let m = crowded(2).await;
+    assert_eq!(m.seek("2001:db8:1:1::1", WRONG), Ok(false));
+    assert_eq!(m.seek("2001:db8:1:1::1", WRONG), Err(429));
+}
+
+/// Its first words were somebody else's when it came, so it has its second. Those stay its own.
+#[tokio::test]
+async fn a_page_with_its_second_choice_of_words_comes_back_to_them() {
+    let m = start(Config {
+        max_page_games: 1,
+        silence: 5.0,
+        ..pages()
+    })
+    .await;
+    let first = m.st.phrases.of_page(&[1; 32], 0);
+    m.st.lock().phrases.insert(first.clone(), "another".into());
+    let (mut old, was) = m.page("192.0.2.1", page_hello(1)).await;
+    assert_eq!(words(&was), m.st.phrases.of_page(&[1; 32], 1));
+    m.st.lock().phrases.remove(&first);
+    let (_back, now) = m.page("192.0.2.1", page_hello(1)).await;
+    assert_eq!(m.st.lock().lobbies.len(), 1, "one key, one game");
+    assert_eq!(words(&now), words(&was));
+    assert_eq!(closed(&mut old).await.0, 4409);
+}
+
+/// A wait the clock cannot hold ends the socket's task just after its welcome (the flags refuse one).
+#[tokio::test]
+async fn a_task_that_panics_leaves_no_game_behind() {
+    let m = start(Config {
+        silence: f64::INFINITY,
+        ..pages()
+    })
+    .await;
+    let (_ws, w) = m.page("192.0.2.1", page_hello(1)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = m
+        .get_from("192.0.2.2", &format!("/lobbies/{}", words(&w)))
+        .await;
+    assert_eq!(gone.0, 404);
+    let g = m.st.lock();
+    assert!(g.lobbies.is_empty() && g.phrases.is_empty() && g.slots == [0; 2]);
+}
+
+#[tokio::test]
+async fn stun_for_pages_is_handed_out_to_who_asks_for_it() {
+    let none = json!({ "iceServers": [] });
+    let you = "192.0.2.2";
+    let m = start(pages()).await;
+    assert_eq!(m.get_from(you, "/ice").await.1, none);
+    assert_eq!(m.get_from(you, "/ice?host=page").await.1, none);
+    let m = start(Config {
+        page_ice: vec!["stun:192.0.2.1:3478".into()],
+        ..pages()
+    })
+    .await;
+    // A server's own door asks the plain one, which stays as it was.
+    assert_eq!(m.get_from(you, "/ice").await.1, none);
+    assert_eq!(m.get_from(you, "/ice?host=server").await.1, none);
+    assert_eq!(
+        m.get_from(you, "/ice?host=page").await.1,
+        json!({ "iceServers": [{ "urls": ["stun:192.0.2.1:3478"] }] })
+    );
+}
+
+#[tokio::test]
+async fn a_page_that_comes_back_has_its_words_again() {
+    let m = start(Config {
+        max_page_games: 1,
+        max_page_games_per_addr: 1,
+        ..pages()
+    })
+    .await;
+    let (mut old, was) = m.page("192.0.2.1", page_hello(1)).await;
+    let at = format!("/lobbies/{}", words(&was));
+    // Its line died and the master has not found out: with the master full, it still takes its own place.
+    let (back, now) = m.page("192.0.2.1", page_hello(1)).await;
+    assert_eq!(words(&now), words(&was));
+    assert_eq!(closed(&mut old).await.0, 4409);
+    let id = m.get_from("192.0.2.2", &at).await.1["id"].clone();
+    assert_eq!(id, now["id"]);
+    // Another page gets neither its place nor its words.
+    assert_eq!(
+        m.page("192.0.2.3", page_hello(2)).await.1["closed"][0],
+        4503
+    );
+    // From another address too, as when a laptop changes networks; and after the old line has closed.
+    drop(back);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(m.get_from("192.0.2.2", &at).await.0, 404);
+    let (_back, now) = m.page("192.0.2.4", page_hello(1)).await;
+    assert_eq!(words(&now), words(&was));
+}
+
+#[tokio::test]
+async fn a_pages_game_is_gone_when_a_servers_would_be_and_leaves_nothing() {
+    let m = start(pages()).await;
+    let (mut ws, w) = m.page("192.0.2.1", page_hello(1)).await;
+    let at = format!("/lobbies/{}", words(&w));
+    // Any word keeps it past --silence (0.8 s here).
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        say(&mut ws, json!({ "now": { "players": 1 } })).await;
+    }
+    assert_eq!(m.get_from("192.0.2.2", &at).await.0, 200);
+    assert_eq!(closed(&mut ws).await, (4408, "silent too long".into()));
+    assert_eq!(m.get_from("192.0.2.2", &at).await.0, 404);
+    let (ws, _) = m.page("192.0.2.1", page_hello(2)).await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let g = m.st.lock();
+    assert!(g.lobbies.is_empty() && g.phrases.is_empty() && g.codes.is_empty());
+    assert!(g.groups.is_empty() && g.slots == [0; 2] && g.listed == 0);
 }

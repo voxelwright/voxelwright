@@ -179,12 +179,19 @@ export interface Decks {
   at(x: number, y: number, z: number): Deck | null
   /** One of an earlier look, as it is now. */
   again(of: object): Deck | null
+  /** How much higher an eye `off` from a head has to be to see somebody over the cars between (cells): none for what it
+   * cannot rise over, a van or a tram, nor for the one they stand on. */
+  hides(head: readonly number[], off: readonly number[], on: Deck | null): number
   /** The cells ahead with those of the cars among them (`Columns`). */
   over(columns: Columns): Columns
   /** The cars in the words of `bodies_drawn_cars` (drawn.rs `DRAWN_HEAD`), for a core that steps none itself. */
   words(): Float32Array<ArrayBuffer>
 }
 
+/** The most cars there are to a body at once, and the most rows of one (drawn.rs `DRAWN_MOST`, `DRAWN_ROWS_MOST`): told one more, the core takes none. */
+const MOST = 32, ROWS_MOST = 96
+/** The eye over the cars: how far down a body it is to see, how clear of a roof it looks, and the most it rises for one (cells). */
+const EYE_OVER = { chest: 6, clear: 1.5, most: 12 } as const
 const SLACK = [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]] as const
 export function createDecks(): Decks {
   const found: Deck[] = []
@@ -194,6 +201,13 @@ export function createDecks(): Decks {
     get some() { return count > 0 },
     look(near, at, reach, ahead) {
       count = near ? near(at[0], at[2], reach, found) : 0
+      // The nearest of them, by their sides and not their middles: a bus stood on is nearer than a car beside it.
+      if (count > MOST || found.some((d, i) => i < count && d.rows.length > ROWS_MOST * 4)) {
+        const off = (d: Deck) => { let half = 0; for (const v of d.rows) half = Math.max(half, Math.abs(v)); return Math.hypot(d.at[0] - at[0], d.at[2] - at[2]) - half }
+        const best = found.slice(0, count).filter((d) => d.rows.length <= ROWS_MOST * 4).map((d) => [off(d), d] as const).sort((a, b) => a[0] - b[0]).slice(0, MOST)
+        const rest = found.filter((d) => !best.some((b) => b[1] === d))
+        found.length = 0; found.push(...best.map((b) => b[1]), ...rest); count = best.length
+      }
       if (ahead > 0) for (let i = 0; i < count; i++) {
         const d = found[i]
         for (let a = 0; a < 3; a++) d.at[a] += d.vel[a] * ahead
@@ -220,6 +234,22 @@ export function createDecks(): Decks {
       return null
     },
     again: (of) => { for (let i = 0; i < count; i++) if (found[i].of === of) return found[i]; return null },
+    hides(head, off, on) {
+      const n = Math.ceil(Math.hypot(off[0], off[2]) / 3)
+      let most = 0
+      for (let i = 0; i < count; i++) {
+        const d = found[i]
+        if (d === on) continue
+        for (let k = Math.ceil(n * 0.2); k <= n; k++) {
+          // From the chest: over the bonnet with only a head to see over it is no view of anybody.
+          const t = k / n, top = d.at[1] + topOf(d, head[0] + off[0] * t, head[2] + off[2] * t) + EYE_OVER.clear
+          const more = (top - (head[1] - EYE_OVER.chest) * (1 - t)) / t - head[1] - off[1]
+          if (more > EYE_OVER.most) { most = 0; break }
+          if (more > most) most = more
+        }
+      }
+      return most
+    },
     over: (columns) => (x, y0, z, dx, dz, steps, lanes, gap) => {
       const cells = columns(x, y0, z, dx, dz, steps, lanes, gap)
       if (!cells || !count) return cells
