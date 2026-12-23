@@ -157,7 +157,9 @@ const WINDS_UP = 0.9, WINDS_DOWN = 0.35
 /** What a sprint does to the eye behind it: how much wider it opens (degrees), how far it falls back (cells), and how far it leans into a bend (radians). */
 const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 /** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
-const CLIMBS = { back: 16, over: 5 } as const
+const CLIMBS = { back: 24, over: -9 } as const
+/** Moves that are over before the eye has got anywhere, or keep to the ground: it stays where it was. In a slide it goes down with the body. */
+const PASSING: ReadonlySet<string> = new Set(['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'dropRoll', 'landHeavy', 'slide', 'hoodSlide']), SLIDES = { back: -3, over: -6 } as const
 /** How fast the eye catches up with a body that a move throws about, and comes back from a landing (a second). */
 const FOLLOWS = 11, SETTLES = 13
 /** How long after a floor's edge a jump is still from it, and how early before a landing one is kept for it (seconds). */
@@ -400,7 +402,7 @@ export function person(o: {
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
   const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
-  let climbOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
+  let climbOut = 0, slideOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
   const lens = { wide: 0, roll: 0 }
   const GETUP_DURATION = RISE_SECONDS
   const STRUCK_DURATION = 0.85
@@ -804,6 +806,15 @@ export function person(o: {
   }
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
   /** Lets go of whatever it climbs: struck, put down, or something else has the body. It falls from there. */
+  /** What was on its way to the core and what it was drawn between are for a body that walks. */
+  const sayNothing = () => { emote(null); drew = null; drawnAt = null; flung = null; sent = unsaid(); inStep = unsaid(); settling.fill(0) }
+  /** A move has the body: it is where that says. */
+  const taken = (by: Posed) => {
+    if (!posed) sayNothing()
+    for (let a = 0; a < 3; a++) at![a] = by.feet[a] + (a === 1 ? com[1] + LEG : 0)
+    carried = { vel: [...by.speed], grounded: false, reel: 0 }
+    put = null; posed = by; off = false; fallSpeed = 0; airSeconds = 0; sinking = 0; heading = by.yaw - Math.PI / 2
+  }
   const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
   /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
   /** Whether its speed comes and goes as legs bring it: behind the eye. In the head, or aiming, it goes at once as it is told. */
@@ -1144,7 +1155,9 @@ export function person(o: {
           if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
           if (fallSpeed > 30) dips -= Math.min(120, fallSpeed) * 0.5
           // Down from a height it rolls on, or takes it on its hands.
-          if (landing && playClock.now() >= downUntil) climbs?.lands(asksOf(hasMoveInput ? [Math.cos(heading), Math.sin(heading)] : null, false, false), fallSpeed)
+          // (At once: drawn on its feet for a frame first, the roll began from that and went a third of a metre into the road.)
+          const asks = landing && playClock.now() >= downUntil && asksOf(hasMoveInput ? [Math.cos(heading), Math.sin(heading)] : null, false, false)
+          if (asks && climbs?.lands(asks, fallSpeed)) { const first = climbs.step(0, asks); if (first && !isEnd(first)) taken(first) }
         }
         feetKnown = true
       }
@@ -1287,13 +1300,9 @@ export function person(o: {
       } else if (posed) letGo()
       if (climbing && ask && at) {
         const on = isEnd(climbing) ? null : climbing
-        if (!wasHeld) { emote(null); drew = null; drawnAt = null; flung = null; sent = unsaid(); inStep = unsaid(); settling.fill(0) }
-        if (on) {
-          for (let a = 0; a < 3; a++) at[a] = on.feet[a] + (a === 1 ? com[1] + LEG : 0)
-          carried = { vel: [...on.speed], grounded: false, reel: 0 }
-          put = null; posed = on; off = false; fallSpeed = 0; airSeconds = 0; sinking = 0
-          heading = on.yaw - Math.PI / 2; course = NaN
-        } else if (isEnd(climbing)) {
+        if (on) { taken(on); course = NaN }
+        else if (!wasHeld) sayNothing()
+        if (isEnd(climbing)) {
           carried = { vel: [...climbing.speed], grounded: climbing.grounded, reel: 0 }
           if (climbing.feet) for (let a = 0; a < 3; a++) at[a] = climbing.feet[a] + (a === 1 ? com[1] + LEG : 0)
           put = null; posed = null; off = !climbing.grounded; airborne = playClock.now() / 1000; heading = climbing.yaw - Math.PI / 2; course = heading
@@ -1455,15 +1464,16 @@ export function person(o: {
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
         seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
-        climbOut += ((posed && !posed.take.startsWith('vault') && posed.take !== 'dropRoll' ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
+        climbOut += ((posed && !PASSING.has(posed.take) ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
+        slideOut += ((posed?.take === 'slide' ? 1 : 0) - slideOut) * (1 - Math.exp(-dt * 7))
         rushGoes += ((wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60) - rushes) * 14 - rushGoes * 7.5) * dt; rushes += rushGoes * dt
         const near = behind()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
         if (near === BEHIND.touchWide) shoulder += ((weapon?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
         else shoulder = 0
-        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut
-        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut
+        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut + SLIDES.back * slideOut
+        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut + SLIDES.over * slideOut
         lens.wide = scoped ? 0 : RUSH.wide * rushes; lens.roll += (RUSH.roll * lean * rushes - lens.roll) * (1 - Math.exp(-dt * 6))
         if (lens.wide < 0.01) lens.wide = 0
         if (Math.abs(lens.roll) < 1e-5) lens.roll = 0

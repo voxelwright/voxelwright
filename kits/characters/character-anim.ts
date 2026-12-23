@@ -831,13 +831,13 @@ function restOf(asset: CharacterAsset, clip: CharacterClip, end: number): Rest {
   return rest
 }
 
-/** Holds a posed take by its hips where a standing body has them, whatever way the take went (`ClipChoice.centred`). */
-function centreHips(asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array): void {
+/** Holds a posed take by its hips where a standing body has them, whatever way the take went (`ClipChoice.centred`): `along`, only over the ground. */
+function centreHips(asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array, how: true | 'along'): void {
   const { hips } = asset.bones
   if (hips < 0) return
   forwardKinematics(asset, t, r, s, wm)
   const o = hips * 16 + 12
-  translateNodeModel(asset, wm, t, hips, -wm[o], asset.bounds.standHipYCells - wm[o + 1], -wm[o + 2])
+  translateNodeModel(asset, wm, t, hips, -wm[o], how === 'along' ? 0 : asset.bounds.standHipYCells - wm[o + 1], -wm[o + 2])
 }
 
 function restAtEnd(asset: CharacterAsset, clip: CharacterClip, end: number, t: Float32Array, r: Float32Array): void {
@@ -944,15 +944,17 @@ function evalClipTrs(
   }
 }
 
+const HANGS = { walking: 0.62, running: 0.08 } as const
 // Build the layer against the current gait before crossfading it. Do this for
 // the outgoing layer and the inertializer's look-ahead sample too, so a quick
 // interruption never blends through a frame of standing shoulders.
+// `hangs`: how much of the right arm hangs with a pistol in it instead of swinging as the gait has it, or 0 for a layer that is no such carry.
 function composeUpper(
-  asset: CharacterAsset, lowCarry: boolean,
+  asset: CharacterAsset, hangs: number,
   baseT: Float32Array, baseR: Float32Array, baseS: Float32Array,
   t: Float32Array, r: Float32Array, s: Float32Array,
 ): void {
-  const arm = lowCarry && limbRigFor(asset).armR
+  const arm = hangs > 0 && limbRigFor(asset).armR
   if (!arm) {
     compensateSpineForHips(baseR, r, asset.bones.hips, asset.bones.spine)
     return
@@ -961,7 +963,7 @@ function composeUpper(
   s.set(baseS)
   for (let i = 0; i < asset.nodes.length; i++) {
     if (i === arm[0] || i === arm[1]) {
-      blendRotation(baseR, r, i * 4, 0.62)
+      blendRotation(baseR, r, i * 4, hangs)
     } else if (i !== arm[2] && asset.upperBodyMask[i]) {
       const j = i * 4
       r[j] = baseR[j]; r[j + 1] = baseR[j + 1]; r[j + 2] = baseR[j + 2]; r[j + 3] = baseR[j + 3]
@@ -2456,6 +2458,16 @@ function legsOverFloor(inst: CharacterAnimInstance, weight: number): void {
   forwardKinematics(asset, localT, localR, localS, w)
 }
 
+/** A roll goes over the ground, not through it: a recorded neck went 16 cm under, and more as one pose blends into another. */
+function overGround(inst: CharacterAnimInstance): void {
+  const { asset, worldMats: w, localT, localR, localS } = inst, { hips } = limbRigFor(asset)
+  sampleSkinFloor(inst, false)
+  const under = Math.min(...low)
+  if (hips < 0 || !(under < 0)) return
+  translateNodeModel(asset, w, localT, hips, 0, -under, 0)
+  forwardKinematics(asset, localT, localR, localS, w)
+}
+
 /** Phase is a normalized fraction of the recorded take. Heights are in model cells. `since`: the seconds since a ragdoll
  * let go of the body, whose hands are then brought to the floor, not put there. `lie`: how the ground lies, where not level. */
 function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTake = RISES.prone, since = Infinity, lie?: readonly [number, number, number, number]): void {
@@ -3491,7 +3503,7 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.localR)
-    if (want.centred) centreHips(asset, inst.localT, inst.localR, inst.localS, inst.worldMats)
+    if (want.centred) centreHips(asset, inst.localT, inst.localR, inst.localS, inst.worldMats, want.centred)
     if (want.restsAtEnd && !override?.clip) restAtEnd(asset, activeClipObj, inst.activeMaxTime, inst.localT, inst.localR)
     if (!override?.clip && inst.activeClip === asset.clipAliases.drive) {
       if (p.carEntry?.phase === 'climb') restArms(inst, 1 - (p.carEntry.climb?.u ?? 0), inst.localR)
@@ -3563,6 +3575,8 @@ export function stepCharacterAnim(
     inst.upperRate = 0
   }
 
+  // At a walk the arm with the pistol hangs; at a run it swings with the other, which hanging it looked lamed by.
+  const hangs = HANGS.walking + (HANGS.running - HANGS.walking) * smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
   let upperAlpha = 1
   if (inst.upperBlendElapsed < inst.upperBlendDuration) {
     inst.upperBlendElapsed += dt
@@ -3586,14 +3600,14 @@ export function stepCharacterAnim(
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
       fitFreeArms(asset, inst.upperClip, inst.upperR)
-      composeUpper(asset, inst.upperLowCarry, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
+      composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
           fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-          composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+          composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
       } else if (upperAlpha < 1) {
@@ -3615,7 +3629,7 @@ export function stepCharacterAnim(
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
         fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-        composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+        composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
     }
@@ -3653,7 +3667,7 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
-    if (want.centred) centreHips(asset, inst.blendT, inst.blendR, inst.blendS, inst.worldMats)
+    if (want.centred) centreHips(asset, inst.blendT, inst.blendR, inst.blendS, inst.worldMats, want.centred)
     if (!stance && spineNode >= 0 && upperClipObj) {
       const nextUpperT = inst.upperRate !== 0
         ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
@@ -3661,7 +3675,7 @@ export function stepCharacterAnim(
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
       if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
-      composeUpper(asset, inst.upperLowCarry, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+      composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
       for (let i = 0; i < nNodes; i++) {
         if (!mask[i]) continue
         const o3 = i * 3, o4 = i * 4
@@ -3755,6 +3769,8 @@ export function stepCharacterAnim(
         if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
         SNAP_MODEL_SCRATCH.set(inst.snapModel)
         for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * inst.modelBlendElapsed - anchor[k]
+        // (What it was falling at ends at the ground it has come down on.)
+        if (want.centred === 'along') SNAP_MODEL_SCRATCH[13] = Math.max(SNAP_MODEL_SCRATCH[13], inst.model[13])
         const w = mu * mu * (3 - 2 * mu)
         blendSimilarity(SNAP_MODEL_SCRATCH, inst.model, w, inst.model)
       }
@@ -3806,6 +3822,7 @@ export function stepCharacterAnim(
     if (phase !== undefined && phase < 0.57 && inst.activeClip === asset.clipAliases.getUpProne) groundLanding(inst, phase)
     if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
     const grip = p.carEntry?.grip, climb = p.carEntry?.climb
+    if (want.centred === 'along') overGround(inst)
     if (p.climbing) {
       const m = inst.model, { left, right } = p.climbing
       for (const hand of [left, right]) if (hand) reachForGrip(inst, hand === right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)

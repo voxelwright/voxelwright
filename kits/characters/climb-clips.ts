@@ -23,9 +23,14 @@ export interface TakeMarks {
   /** A landing: when its feet meet the ground. A slide or a roll: from when to when it is right down. */
   readonly down?: number
   readonly low?: readonly [number, number]
+  /** It keeps to the ground (a roll, a slide): how high its hips are over it is the clip's, and not the way the body goes. */
+  readonly keepsLow?: boolean
 }
 /** When a body that landed or slid is up enough for its legs to have it again (seconds into the clip), where that is before its end. */
 const UP: Partial<Record<CanonicalClipKey, number>> = { dropRoll: 1.62, landHeavy: 1.3, slide: 1.7 }
+
+/** The takes that stay on the ground they start from. (A leap does not: the page has its flight.) */
+const KEEPS_LOW: ReadonlySet<CanonicalClipKey> = new Set(['dropRoll', 'landHeavy', 'slide'])
 
 /** A measured row of the traversal clips, as marks. */
 function marksOf(clip: CanonicalClipKey, c: TraversalClip): TakeMarks {
@@ -33,7 +38,7 @@ function marksOf(clip: CanonicalClipKey, c: TraversalClip): TakeMarks {
   const grips = held ? [false, true].filter((right) => c.hand === 'both' || right === (c.hand === 'right')).map((right) => ({ right, from: c.handPlant!, to: c.handRelease! })) : []
   return {
     clip, past, grips, loop: c.loop, depth: c.depth * 10, plant: c.handPlant ?? c.footOn ?? 0, land: past ? c.landing! : c.height > 0 ? NaN : UP[clip] ?? c.landing ?? c.seconds,
-    ...(c.height === 0 && c.landing !== null && { down: c.landing }), ...(c.low && { low: c.low }),
+    ...(c.height === 0 && c.landing !== null && { down: c.landing }), ...(c.low && { low: c.low }), ...(KEEPS_LOW.has(clip) && { keepsLow: true }),
     ...(c.height > 0 && { edge: { ahead: c.forward * 10, rise: c.height * 10 } }),
   }
 }

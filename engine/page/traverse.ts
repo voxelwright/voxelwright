@@ -347,10 +347,16 @@ interface Ground { floorAt(x: number, y: number, z: number): number; shut(at: Re
 /** Along the ground on a recording that keeps to it: a roll, a slide. */
 function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: number): Move {
   const way: [number, number] = [Math.sin(asks.yaw), -Math.cos(asks.yaw)], entry = Math.hypot(asks.speed[0], asks.speed[2])
-  // (It has been falling: it comes in where the recording's own feet meet the ground.)
-  const began = take.down ?? 0
+  const at: Vec3 = [...asks.feet], below = ground.floorAt(at[0], at[1] + STEP_UP, at[2])
+  // (Its feet are felt a little before they are down. The recording falls that last bit itself: it comes in as far over the ground as the body is.)
+  let began = take.down ?? 0
+  if (take.down !== undefined && at[1] - below > 0 && at[1] - below < 8) {
+    const feet = wayAt(take, began)[1] + at[1] - below
+    while (began > 0 && wayAt(take, began)[1] < feet) began -= 1 / 120
+    at[1] = below
+  }
   let t = began
-  const at: Vec3 = [...asks.feet], own = (wayAt(take, take.land)[0] - wayAt(take, began)[0]) / Math.max(0.1, take.land - began), rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
+  const own = (wayAt(take, take.land)[0] - wayAt(take, began)[0]) / Math.max(0.1, take.land - began), rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
   return {
     step(dt, asks) {
       const f = wayAt(take, t)[0]

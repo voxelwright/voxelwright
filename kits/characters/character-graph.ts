@@ -71,7 +71,7 @@ const MAX_INERTIAL_SCALE_VEL = 4
 const CURB_PENETRATION_SLACK = 0.08
 
 export type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
-import { takeClip, takeTime } from './climb-clips.ts'
+import { TAKES, takeClip, takeTime } from './climb-clips.ts'
 import type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
 
 export interface ClipChoice {
@@ -84,8 +84,8 @@ export interface ClipChoice {
   readonly maxTime?: number
   /** Pin hips horizontal XZ translation to frame 0 so physics capsule owns horizontal movement (e.g. Vault). */
   readonly pinHipsXZ?: boolean
-  /** Drawn about its hips, which are kept where a standing body's are: the page moves the body the way the clip's own hips go (#2498). */
-  readonly centred?: boolean
+  /** Drawn about its hips, which are kept where a standing body's are: the page moves the body the way the clip's own hips go (#2498). `along`: only over the ground, their height is the clip's. */
+  readonly centred?: boolean | 'along'
   /** The whole take turned and moved so that it ends (at `maxTime`) where idle stands: one that travels hands over in place. */
   readonly restsAtEnd?: boolean
   /** Incrementing token (e.g. `fireSeq` or transition start) forcing an immediate restart when the same clip re-fires. */
@@ -655,7 +655,7 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       if (!c || clip < 0) return null
       return {
         state: 'climb',
-        base: { clip, loop: false, rate: 1, drivenTime: takeTime(asset, c.take, c.t), centred: true },
+        base: { clip, loop: false, rate: 1, drivenTime: takeTime(asset, c.take, c.t), centred: TAKES[c.take]?.keepsLow ? 'along' : true },
         upper: null,
         blendDuration: CLIMB_BLEND_SECONDS,
         transitionMode: 'inertialize',
