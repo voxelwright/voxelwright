@@ -140,6 +140,8 @@ export interface SculptedModelSlot {
   damagedSettledCount: number
   fadingCount: number
   damagedFadingCount: number
+  /** Whether a passive player's car is among the fading ones, blended (mode -3). */
+  ghosts: boolean
   casts: number
   boundLightBuf: GPUBuffer | null
   boundKnobBuf: GPUBuffer | null

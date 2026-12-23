@@ -128,8 +128,15 @@ try {
   await ask({ seat: { op: 'say', by: 'target', text: 'hazard' } })
   const hazard = await until('rule damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'hazard'))
   check(hazard?.blow.hit.damage.speed >= 300 && hazard.blow.hit.from.x === 705, `a rule projectile reaches the intended page as a hazard (${JSON.stringify(hazard ?? null)})`)
-  w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
-  await ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
+  const cannon = () => {
+    w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
+    return ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
+  }
+  // (Nothing of another player's reaches someone in their first five seconds: rules/passive.mjs `FRESH`.)
+  await cannon()
+  for (let i = 0; i < 11; i++) { await wait(500); w.postMessage({ here: { by: 'cannon-target', name: 'Target', at: shotAt, yaw: 0 } }) }
+  check(!messages.some((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'weapon'), 'the cannon does not reach someone who has only just come')
+  await cannon()
   const shot = await until('cannon damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'weapon'))
   check(shot?.blow.hit.damage.speed >= 300 && shot.blow.hit.from.z === shotAt[2],
     `the cannon contacts the target as a weapon (${JSON.stringify(shot ?? null)})`)

@@ -470,6 +470,8 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     },
     /** What someone rides, if they ride. */
     seatOf: (by) => seats.get(by)?.thing ?? null,
+    /** Who is at the wheel of a thing, or null. */
+    driver(thing) { for (const [by, s] of seats) if (s.thing === thing && s.as === 'driver') return by; return null },
     /** The name of the seat they are in, if it is not the driver's: told with where they are. */
     passenger: (by) => { const as = seats.get(by)?.as; return as === 'driver' ? undefined : as },
     /** What the radio of the car someone drives plays (car-seats.mjs `radioOf`): the driver's page says it, and it goes with where they are. */

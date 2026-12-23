@@ -6,7 +6,7 @@ import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
 import { clamp, drawMarkers, rayOnRoundedRect, wrapAngle } from "./helpers.ts"
-import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, placeNames, type Box, type Keep, type Named } from "./people.ts"
+import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, PASSIVE_MARK, placeNames, type Box, type Keep, type Named } from "./people.ts"
 import type { MapShared } from "./state.ts"
 
 /** Friends' names on the full map, and half a mark there. */
@@ -35,11 +35,13 @@ export function createMapOverlays(s: MapShared) {
   const drawCornerPeople = (ctx: CanvasRenderingContext2D, w: number, pad: number) => {
     const people = s.opts.people?.(), r = w < 130 ? 6.2 : 7.6
     if (people) for (let i = 0; i < people.length; i++) {
-      const { colour, riding } = people[i], m = s.cornerMarks[i]
+      const { colour, riding, passive } = people[i], m = s.cornerMarks[i]
       if (!m) break
+      ctx.globalAlpha = passive ? PASSIVE_MARK : 1
       if (m.rim) drawAway(ctx, m.x + pad, m.y + pad, r, m.out, colour, riding)
       else drawPerson(ctx, m.x + pad, m.y + pad, r, m.turn, colour, riding)
     }
+    ctx.globalAlpha = 1
   }
 
   /** Which side of its mark each name was written last, so that it stays there while there is room. */
@@ -86,9 +88,11 @@ export function createMapOverlays(s: MapShared) {
     }
     for (const m of s.fullMarks) {
       const p = m.by === null ? null : people.find((o) => o.by === m.by)
+      ctx.globalAlpha = p?.passive ? PASSIVE_MARK : 1
       if (p) drawPerson(ctx, m.x, m.y, MARK_R, markTurn(p.yaw, cam.yaw), p.colour, p.riding)
       else if (car) drawMyCar(ctx, m.x, m.y, MARK_R - 0.5, markTurn(car.yaw, cam.yaw), BAYOS_MAP_TOKENS.accent, null)
     }
+    ctx.globalAlpha = 1
     ctx.font = NAME_FONT
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'

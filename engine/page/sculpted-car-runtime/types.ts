@@ -23,8 +23,8 @@ export interface SculptedCrossFadeDraw {
   readonly planned: HuskPlanned
   /** Target fixed LOD tier index (`0..4`) for this half of the complementary cross-fade pair. */
   readonly tier: number
-  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut). */
-  readonly mode: -1 | 1
+  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut), `-2` no cross-fade but a passive player's car, `cut` of a ghost (ghost-look.ts), and `-3` the same one blended. */
+  readonly mode: -3 | -2 | -1 | 1
   /** Cut threshold `1 - t` in `(0, 1)`. */
   readonly cut: number
 }

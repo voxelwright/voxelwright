@@ -56,6 +56,7 @@ import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../
 import { FINE, M } from '../../../../../engine/page/main/types.ts'
 import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
 import { cellDrawnAt } from '../../../../../engine/page/world.ts'
+import { sparedPassenger, wirePassive } from './passive-mode.ts'
 
 declare global {
 }
@@ -430,6 +431,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       }
     },
     onCollision: (speed, at, inVehicle) => {
+      if (inVehicle && sparedPassenger(livingWiring.alive.riding, livingWiring.alive.driving)) return
       // Thrown out of a car, what hits them is felt by the ragdoll (car-bailout.ts), not by the body waiting under it nor,
       // in the answer that brings both, by the seat they have just left: the empty car's crash was theirs a second time.
       const hit = () => {
@@ -727,6 +729,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
   if (others) others.cars = carDoorsTold((ref) => { const car = alive.things.find((t) => t.ref === ref && t.alive); return car && carEntry ? carEntry.targetOf(car) : null }, (x, z, refY) => groundUnder(x, refY + 10, z))
+  if (far && others) wirePassive({ far, others, folk, alive, say: (line) => over.notice(line, 5000) })
   if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {

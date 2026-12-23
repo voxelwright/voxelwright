@@ -1,0 +1,35 @@
+// How somebody in passive mode is drawn, and the car they drive (#2447, rules/passive.mjs): see-through like a ghost.
+// The middle of a body is thin and its outline nearly whole, and far away all of it is thicker: that keeps a figure at
+// forty metres a figure. A person and what they hold are blended over the city, by pipelines of their own that are made
+// when the first ghost is near (characters.ts). Until those are ready, and for a car, pixels are left out in a fine
+// pattern that moves on every frame for the temporal filter to even out; without one it stands still (phase 0).
+//
+// An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended.
+
+/** How much of the middle of a ghost is drawn, near and at forty metres, and of its outline, seen edge-on. */
+const INSIDE = 0.4, FAR_INSIDE = 0.7, RIM = 0.95
+/** Seconds from whole to ghost and back. */
+export const GHOST_SECONDS = 2
+
+/** One frame nearer to being a ghost, or whole again. */
+export function towardGhost(now: number, passive: boolean, dt: number): number {
+  const step = Math.max(0, dt) / GHOST_SECONDS
+  return passive ? Math.min(1, now + step) : Math.max(0, now - step)
+}
+/** Which of the pattern's 64 places a frame has: none of them where nothing averages the frames. */
+export const ghostPhase = (frame: number, temporal: boolean): number => (temporal ? frame & 63 : 0)
+
+/** `amount` 0 is whole and 1 a ghost, `normal` the surface's and `seen` the way to it from the eye (cells). */
+export const GHOST_WGSL = /* wgsl */ `
+fn ghostCover(amount: f32, normal: vec3f, seen: vec3f) -> f32 {
+  let far = max(length(seen), 0.001);
+  let edge = 1.0 - clamp(abs(dot(normalize(normal), seen)) / far, 0.0, 1.0);
+  let inside = mix(${INSIDE}, ${FAR_INSIDE}, smoothstep(100.0, 400.0, far));
+  return mix(1.0, mix(inside, ${RIM}, smoothstep(0.35, 0.95, edge)), clamp(amount, 0.0, 1.0));
+}
+fn ghostGone(pix: vec2f, amount: f32, normal: vec3f, seen: vec3f, phase: f32) -> bool {
+  if (amount <= 0.0) { return false; }
+  let p = floor(pix) + 5.588238 * phase;
+  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) >= ghostCover(amount, normal, seen);
+}
+`

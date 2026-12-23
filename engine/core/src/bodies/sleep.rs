@@ -224,6 +224,16 @@ impl Body {
         self.live.as_ref().is_some_and(|live| live.ghost)
     }
 
+    /// Whether shots, blasts, blades and fire pass it by (`Live::spared`).
+    pub(crate) fn spared(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.spared != living::Spared::No)
+    }
+
+    /// Whether it and `other` pass through each other: a thing nothing touches, or whoever a ghost stands for and what rolls.
+    pub(in crate::bodies) fn passes(&self, other: &Body) -> bool {
+        self.spared() && (!self.ghostly() || other.live.as_ref().is_some_and(|live| live.rides()))
+    }
+
     /// Awake, with nothing counted towards sleeping again and nothing known to hold it. The rest of its island is
     /// woken as the next step begins (`propagate_wakes`).
     pub(crate) fn rouse(&mut self) {

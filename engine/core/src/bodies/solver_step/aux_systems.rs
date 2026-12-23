@@ -26,7 +26,7 @@ impl Bodies {
             let views: Vec<crate::fire::DynamicFireBodyView<'_>> = self
                 .list
                 .iter()
-                .filter(|b| !b.live.as_ref().is_some_and(|l| l.figure || l.ghost))
+                .filter(|b| !b.live.as_ref().is_some_and(|l| l.figure || l.ghost) && !b.spared())
                 .map(|b| crate::fire::DynamicFireBodyView { pos: o.told(b.pos), ..crate::fire::DynamicFireBodyView::from_body(b) })
                 .collect();
             self.fire.step_dynamic_bodies(dt, &views, self.sea_level, &self.water, self.rain_intensity)
@@ -270,7 +270,7 @@ impl Bodies {
         // Shots and shockwaves fly in the world's own cells (`Origin`): what they may hit is told to them there.
         let o = self.origin;
         for b in &self.list {
-            if b.live.as_ref().is_some_and(|l| l.ghost) || b.count == 0 {
+            if b.live.as_ref().is_some_and(|l| l.ghost) || b.spared() || b.count == 0 {
                 continue;
             }
             let aabb = b.aabb();

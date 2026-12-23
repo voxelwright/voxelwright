@@ -358,6 +358,24 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
       }
     }
 
+    // A ghost's car among them (mode -3, only once these are made): its depth, then its nearest surface, blended.
+    if (kind === 'solid' && slots.some((s) => s.ghosts)) {
+      const vel = frame.velocityFlag ? 1 : 0
+      for (const damaged of [false, true]) {
+        for (const pipe of damaged ? [pipes[`underDamaged${vel}`], pipes[`ghostDamaged${vel}`]] : [pipes[`under${vel}`], pipes[`ghost${vel}`]]) {
+          if (!pipe) continue
+          const boundRef = { bound: false }
+          for (const slot of slots) {
+            if (!slot.ghosts || !hasAnyLoadedTier(slot)) continue
+            for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
+              const tier = slot.tiers[tierIdx], ranges = damaged ? slot.damagedFadingRanges : slot.fadingRanges
+              if (tier && ranges[tierIdx].count) recordTierBatches(pass, pipe, slot, tier, ranges[tierIdx], false, boundRef, damaged)
+            }
+          }
+        }
+      }
+    }
+
     // 5. Selectively revealed mechanical under-structure (`understructure.glb`, 0 intact draws, W3.4).
     if (!wantGlass) {
       for (const slot of slots) {

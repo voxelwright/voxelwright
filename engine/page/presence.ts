@@ -21,6 +21,7 @@ import { moveOf, NAMED, type Move } from './moves.ts'
 import { save } from './save.ts'
 import { colourOf, seedOf } from '../rules/player-colour.mjs'
 export { colourOf, seedOf }
+import { towardGhost } from './ghost-look.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; /** Where they are drawn, from the places told (person-track.ts). */ track: PersonTrack; /** What they do, as it is played (figure-told.ts). */ acts: FigureActs; /** What people.ts is given of them: one object for as long as they are here, filled in anew each frame. */ person: Person; /** The body they say they wear, once it is known for one there is: the player's default until then. */ skin: string; now: Doing; then: Doing; struck: NonNullable<Person['struck']>; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
@@ -32,6 +33,10 @@ export interface Here {
   readonly at: readonly [number, number, number]; readonly yaw: number
   /** The living thing that carries them, by its record's id. */
   readonly riding?: string
+  /** Whether they are at the wheel of it, not in another seat. */
+  readonly drives: boolean
+  /** Passive (rules/passive.mjs): players cannot hurt them, nor they players. And how much of a ghost they are drawn as, 0 to 1. */
+  readonly passive: boolean; readonly ghost: number
   /** Whether someone plays them (a page), not a seat an agent holds nor a rule's actor. */
   readonly player: boolean
   /** The body they say they wear (player-look.ts), and the one drawn now: another while its file is on its way, null where nobody has drawn them by one. */
@@ -50,6 +55,9 @@ export interface Here {
 }
 /** Whether this realm draws players by bodies of their own (player-look.ts): the city does, the game's own page and a view of its world alike. */
 const BODIES = !!(LOCAL?.playerAvatar || WORLD?.release)
+
+/** Whether the world says someone is passive: 1 is on, 2 is about to end, and nothing else is anything. */
+const passiveOf = (who: Someone): boolean => who.passive === 1 || who.passive === 2
 
 /** Asked to think, someone shows dots that come and go. */
 const DOTS = ['.', '..', '...']
@@ -173,6 +181,8 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       person.move = doing; person.moveName = o.who.move?.name; person.was = was
       person.inCar = doing?.move === NAMED.drive
       person.passenger = person.inCar && o.who.sits !== undefined
+      // (Someone passive already when they came is a ghost from the first.)
+      person.ghost = person.ghost === undefined ? (passiveOf(o.who) ? 1 : 0) : towardGhost(person.ghost, passiveOf(o.who), dt)
       if (o.who.was === undefined && !o.who.seat) o.acts.wear(person, dt, track.riding || !!person.look?.carry || (!!doing && doing.move !== REST), (deed) => self.ondeed?.(deed, person.seed))
       if (self.cars && o.who.was === undefined && !o.who.seat) self.cars.wear(by, person, actTold(o.who.act) ?? undefined, track.at, o.who.riding, dt)
       shown.push(person)
@@ -181,6 +191,6 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   })
   const stood: [number, number, number][] = []
   const here: Here[] = []
-  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, cars: null as CarDoorsTold | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { goOn(); here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, door: o.person.carEntry ?? null, seed: o.person.seed, player: plays(by, o), colour: colourOf(by) }); return here } }
+  const self = { ondeed: null as ((deed: Deed, seed: number) => void) | null, cars: null as CarDoorsTold | null, get count() { return others.size }, name, say, /** Where everyone else stands now, as they are shown: the town's residents go round them. */ standing: () => { stood.length = 0; for (const o of others.values()) stood.push(o.track.at); return stood }, /** Where someone is shown now (their feet), by the name the world knows them by: for what is heard on them (#247). */ where: (by: string) => others.get(by)?.track.at ?? null, /** Everyone else here as they are shown now. The list is this page's own: read it, do not keep it. */ everyone: () => { goOn(); here.length = 0; for (const [by, o] of others) here.push({ by, name: o.who.name, at: o.track.at, yaw: o.track.yaw, riding: o.who.riding, drives: o.who.riding !== undefined && o.who.sits === undefined, passive: passiveOf(o.who), ghost: o.person.ghost ?? 0, skin: o.skin, wears: folk.characters?.avatarFor(o.person) ?? null, holds: o.acts.tool, aims: o.acts.raised, pitch: o.acts.pitch, played: o.acts.played, doing: { crouch: !!o.person.crouching, aloft: !!o.person.aloft, falling: o.acts.is(IS.falling), canopy: (o.person.canopy ?? 0) > 0, down: o.down > 0.5, rising: !!o.person.gettingUp, vault: !!o.person.vaulting, phone: (o.person.reading ?? 0) > 0 }, door: o.person.carEntry ?? null, seed: o.person.seed, player: plays(by, o), colour: colourOf(by) }); return here } }
   return self
 }

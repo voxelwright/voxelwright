@@ -259,12 +259,12 @@ export function writeSculptedModelParams<T extends Float32Array>(out: T, manifes
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0)
 
-/** Writes complementary IGN LOD cross-fade state `(cut, mode, phase, tier)` into `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. */
+/** Writes complementary IGN LOD cross-fade state (mode -2 and, blended, -3: how much of a ghost it is, in `cut`) `(cut, mode, phase, tier)` into `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. */
 export function writeSculptedLodDither(
   out: Float32Array,
   offset: number,
   cut: number,
-  mode: -1 | 0 | 1,
+  mode: -3 | -2 | -1 | 0 | 1,
   phase: number,
   tier: number,
 ): void {

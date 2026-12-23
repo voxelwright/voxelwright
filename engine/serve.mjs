@@ -556,6 +556,7 @@ const server = createServer((req, res) => {
       if (req.method === 'POST' && route === '/world/pick') return await world.pick(req, res)
       if (req.method === 'POST' && route === '/world/valet') return await world.valet(req, res)
       if (req.method === 'POST' && route === '/world/drive') return await world.drive(req, res)
+      if (req.method === 'POST' && route === '/world/passive') return await world.passive(req, res)
       const op = route.slice(7)
       if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return await world.body(req, 2048).then((b) => world.seat(op, b, res))
       if (req.method === 'GET' && (op === 'me' || op === 'around')) return await world.seat(op, Object.fromEntries(url.searchParams), res)

@@ -19,6 +19,7 @@ import type { PersonShadowController } from './person-shadow.ts'
 import type { PlayFeaturesController } from './play-features.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
+import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { GameServices, GpuRebindPayload } from './services.ts'
 import type { StreetKeptController } from './street-kept.ts'
 import type { createToolsAndApi } from './tools-api.ts'
@@ -225,7 +226,7 @@ export function wireTier2Recovery(deps: {
       prepare: prepareLanding,
       jumpEye,
       onPlayerDeath: () => getPlayFeat()?.police?.onPlayerDeath(),
-      onFacilityRecovered: () => playerHealth.restore(),
+      onFacilityRecovered: () => { playerHealth.restore(); passiveMode()?.back() },
       onRelocate() {
         jumped()
         pipelines.resetTaa()

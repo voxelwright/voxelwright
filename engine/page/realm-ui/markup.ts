@@ -243,6 +243,13 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                 <div class="esc-field-hdr"><h2>Character</h2></div>
                 ${faceMarkup((words, cls, label) => `<button class="vx-button ${cls}" type="button" aria-label="${label}">${words}</button>`, 'vx-craft-display')}
               </div>` : ''}
+              <div class="esc-field comfort-switches esc-passive" hidden>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Passive mode</strong><small>Players can't hurt you or the car you drive, and you can't hurt them</small></span>
+                  <input type="checkbox" role="switch" class="passive-on">
+                  ${SLIDE_TOGGLE}
+                </label>
+              </div>
               <div class="esc-field esc-finish">
                 <div class="esc-field-hdr">
                   <h2>Hardware finish</h2>

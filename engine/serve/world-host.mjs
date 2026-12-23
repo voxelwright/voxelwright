@@ -506,6 +506,17 @@ function open(of) {
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
+    /** Passive mode (#2447, rules/passive.mjs): someone goes passive, leaves it, or is back from the hospital. */
+    async passive(req, res) {
+      if (down) return send(res, 503, 'the world has stopped')
+      const b = await body(req, 256), by = text(b?.by, 24)
+      if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
+      if ((b.on === undefined) === (b.back === undefined) || (b.on !== undefined && typeof b.on !== 'boolean') || (b.back !== undefined && b.back !== true)) return send(res, 400, 'passive mode is "on": true or false, or "back": true')
+      const id = questions++
+      const { error, status, ...m } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ passive: { by, ...(b.back ? { back: true } : { on: b.on }) }, id }) })
+      if (error) return send(res, status || 409, error)
+      send(res, 200, JSON.stringify({ passive: m.passive, ...(m.ends ? { ends: m.ends } : {}), ...(m.wait ? { wait: m.wait } : {}) }), MIME_TYPES['.json'])
+    },
     /** Someone picks from a choice a rule shows them (rules/hands.mjs): the rule hears which. */
     async pick(req, res) {
       if (down) return send(res, 503, 'the world has stopped')

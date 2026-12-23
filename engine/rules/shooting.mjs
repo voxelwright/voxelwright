@@ -12,17 +12,18 @@ const SHORT = 8
  * `core()`: the world's core. `look(from, way)`: the first solid cell along a line ({far}, `at` null for none).
  * `carved(rows)`: cells taken out, [x0, x1, y, z, 0] each. `told(n)`: what the core's last call wrote is said.
  * `alive`: the living things by their record's id. `dent(id, a, hit)`, `pane(id, a, hit)`: a car's damage, kept and said.
- * `heard(at, radius)`: a shot was fired there.
+ * `heard(at, radius)`: a shot was fired there. `may(by, shot)`: whether it is to be done at all (rules/harm.mjs).
  */
-export function shooting({ core, look, carved, told, alive, dent, pane, heard }) {
+export function shooting({ core, look, carved, told, alive, dent, pane, heard, may = () => true }) {
   const car = (id) => { const a = alive.get(id); return a?.body && a.controls.scheme === 'drive' ? a : null }
   /** `shots` as `shotsTold` lets them through; `guard`: for a line that would meet what someone else built, how far off that is, by its place in the list. */
-  return (shots, guard = {}) => {
+  return (shots, guard = {}, by = null) => {
     const c = core()
     let bang = null
     shots.forEach((s, i) => {
       const line = lineOf(s)
       if (line && guard[i] !== undefined) { const met = look(line.from, line.way); if (!met.at || met.far > guard[i] - SHORT) return }
+      if (!may(by, s)) return
       switch (s[0]) {
         case ROUND: c.ballistics_fire(s[1], s[2], s[3], s[4], s[5], s[6], s[7]); bang ??= [[s[2], s[3], s[4]], s[1] === 2 || s[1] === 6 ? 28 : s[1] === 1 ? 22 : 18]; break
         case WAVE: c.shockwave_blast(s[1], s[2], s[3], s[4], s[5], s[6]); break

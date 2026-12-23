@@ -706,7 +706,7 @@ impl Bodies {
 
         for (idx, b) in self.list.iter().enumerate() {
             // Not a person's own body, nor whoever it stands for: they are not cut as cells are (#332).
-            if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.count == 0 {
+            if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.spared() || b.count == 0 {
                 continue;
             }
             let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];

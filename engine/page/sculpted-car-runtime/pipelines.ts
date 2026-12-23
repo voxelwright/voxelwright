@@ -30,6 +30,14 @@ export type SculptedPipeKey =
   | 'auxDamagedDither'
   | 'shadow'
   | 'shadowDamaged'
+  | 'under0'
+  | 'under1'
+  | 'ghost0'
+  | 'ghost1'
+  | 'underDamaged0'
+  | 'underDamaged1'
+  | 'ghostDamaged0'
+  | 'ghostDamaged1'
 
 const VERTEX_LAYOUT: GPUVertexBufferLayout = {
   arrayStride: SCULPTED_VERTEX_STRIDE,
@@ -227,7 +235,37 @@ export function createCarPipelines(
     return warmInFlight
   }
 
-  return { pipes, warm }
+  /** The format whose ghost pipelines are asked for, with a velocity target or without. */
+  const ghostsFor: [GPUTextureFormat | null, GPUTextureFormat | null] = [null, null]
+  /**
+   * Whether the car of somebody in passive mode can be blended (ghost-look.ts). Its pipelines are made when the first one
+   * is drawn, behind play; until then it is drawn by the cross-fade's pattern.
+   */
+  function ghosts(format: GPUTextureFormat, vel: 0 | 1): boolean {
+    const keys = [`under${vel}`, `ghost${vel}`, `underDamaged${vel}`, `ghostDamaged${vel}`] as const
+    if (ghostsFor[vel] === format) return keys.every((k) => pipes[k])
+    const module = colorModuleCache
+    if (!module || warmedFormat !== format) return false
+    ghostsFor[vel] = format
+    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+    for (const key of keys) {
+      const under = key.startsWith('under'), constants = { SCULPTED_CRASH_DEFORM: key.includes('Damaged') ? 1 : 0 }
+      const targets: GPUColorTargetState[] = [under ? { format, writeMask: 0 } : { format, blend: { color: over, alpha: over } }]
+      if (vel) targets.push({ format: VELOCITY_FORMAT, ...(under ? { writeMask: 0 } : {}) })
+      delete pipes[key]
+      createRenderPipelineAsync(device, {
+        label: `sculpted-car-${key}`,
+        layout: colorLayout,
+        vertex: { module, entryPoint: 'vs_sculpted', buffers: [VERTEX_LAYOUT], constants },
+        fragment: { module, entryPoint: under ? 'fs_sculpted_under' : vel ? 'fs_sculpted_ghost_vel' : 'fs_sculpted_ghost', targets, constants },
+        primitive: { cullMode: 'none' },
+        depthStencil: { format: DEPTH, depthWriteEnabled: under, depthCompare: under ? 'greater' : 'greater-equal' },
+      }, { warmPhase: 'first5m' }).then((p) => { if (!state.unloaded && ghostsFor[vel] === format) pipes[key] = p }, (e) => console.warn('sculpted-car: a ghost\'s car is drawn by the pattern', e))
+    }
+    return false
+  }
+
+  return { pipes, warm, ghosts }
 }
 
 export type CarPipelines = ReturnType<typeof createCarPipelines>['pipes']

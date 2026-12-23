@@ -102,6 +102,7 @@ const ROUTES = [
   { m: 'POST', p: '/world/pick', who: 'all', by: 'body', rate: 'act', why: 'picking from what a rule shows' },
   { m: 'POST', p: '/world/valet', who: 'all', by: 'body', rate: 'valet', most: 1 << 20, why: 'a car of one\'s own brought near, or the one they sit in mended: the world holds each person to one (rules/valet.mjs)' },
   { m: 'POST', p: '/world/drive', who: 'all', by: 'drive', rate: 'drive', why: 'riding a living thing: only the one this connection is on' },
+  { m: 'POST', p: '/world/passive', who: 'all', by: 'body', rate: 'act', why: 'going passive and leaving it: only for oneself' },
   // Asking about the world: answers, nothing changed
   { m: 'GET', p: '/world/at', who: 'all', q: ['x', 'y', 'z'], rate: 'look', why: 'what a cell is' },
   { m: 'GET', p: '/world/look', who: 'all', q: ['x', 'y', 'z', 'dx', 'dy', 'dz'], rate: 'look', why: 'what a line meets' },

@@ -39,9 +39,10 @@ const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number
  * @param rested  a held thing that was thrown has come to rest as cells again: (thing id, who threw it, its rows) => it is a made thing where it lies, to be picked up again
  * @param bodyOf  the core's body of a living thing, by its thing's id, or nothing when it is gone
  * @param lost    a held thing that was thrown broke, or never came to rest: (thing id, who threw it) => its record goes
+ * @param harm    whose doing a blow on a player is, and whether it reaches them (rules/harm.mjs); without it all of them do
  * @param letGo   what someone holds leaves their hand to be thrown (rules/holding.mjs): (by) => its cells as the core takes a living thing's ({cells, size}), or nothing
  */
-export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {}, bodyOf = () => undefined }) {
+export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {}, bodyOf = () => undefined, harm = null }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt)
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** How many blasts and fires each rule asked for this second. */
@@ -167,6 +168,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     let pieces = null
     // The rows of cells the core last put into the world, one after another: a body that came to rest is told as those, then as gone.
     let laid = []
+    /** Ghosts of players whom something met in this call that is not to hurt them: nor is it to push them. */
+    const spared = new Set()
     const i32 = new Int32Array(words.buffer, words.byteOffset, words.length)
     for (let i = 0; i < words.length;) {
       const tag = words[i], n = words[i + 1], at = i + 2
@@ -195,6 +198,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
           lately.set(pair, simTime(now))
           thrown.get(other)?.hit.add(hit)
           const from = thrown.get(other), living = thing(other), kind = words[at + (hit === a ? 8 : 7)]
+          // Whose doing it is: a rule's reaches everyone; anything else is a player's, though it may not be known whose.
+          if (harm && !p.rule && !p.seat && !from?.rule && !harm.strikes(from ? from.from ?? null : living ? harm.ownerOf(living, now) : harm.whose([f[at + 2], f[at + 3], f[at + 4]], now), p.by, now)) { spared.add(hit); i = at + n; continue }
           const thrower = from?.from && folk.get(from.from)
           const by = from && !from.cannon ? { kind: 'thrown', rule: from.rule, ...(thrower ? { from: who(thrower) } : {}), material: MATERIALS[kind & 15], ...(from.thing ? { thing: from.thing, called: from.called } : {}), ...(from.tag ? { tag: from.tag } : {}) } : living ? { kind: 'thing', id: living } : { kind: 'loose', material: MATERIALS[kind & 15] }
           const where = [f[at + 2], f[at + 3], f[at + 4]]
@@ -214,13 +219,15 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       } else if (tag === 13) {
         const p = folk.get(whose.get(words[at]))
         // Someone at a page: their own page moves their body, and is sent the speed the blow gives it.
-        if (p && !p.rule && !p.seat) post({ blow: { by: p.by, push: [f[at + 1], f[at + 2], f[at + 3]].map((v) => Math.round(v * 10) / 10) } })
+        if (p && !p.rule && !p.seat && !spared.has(words[at])) post({ blow: { by: p.by, push: [f[at + 1], f[at + 2], f[at + 3]].map((v) => Math.round(v * 10) / 10) } })
       }
       i = at + n
     }
   }
   return {
     seen, sweep, heed, track, recored,
+    /** The core's body that stands for someone, or 0. */
+    ghostOf: (by) => ghosts.get(by) ?? 0,
     /** Register a player's cannon ball before its first contact. It cannot hit its own thrower. */
     cannon(n, by, now) {
       const c = getCore(), words = new Uint32Array(c.memory.buffer, c.bodies_words(), n)

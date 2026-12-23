@@ -144,6 +144,8 @@ export interface HuskCarPose {
   readonly wrecked?: boolean
   /** Current ground speed in m/s (used for wheel scrape sparks & panel airflow lift). */
   readonly speedMps?: number
+  /** How much of a ghost it is, 0 to 1: driven by somebody in passive mode (ghost-look.ts). */
+  readonly ghost?: number
   /** True when vehicle wheels are grounded on pavement/terrain (suppresses airborne scrape sparks). */
   readonly grounded?: boolean
 }

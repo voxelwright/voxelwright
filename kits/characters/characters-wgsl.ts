@@ -1,5 +1,6 @@
 // The skinned characters' WGSL: instancing, skinning compute, shadows, the GI probe and the lit surface (#1603: split from characters.ts).
 import { CAMERA_NEAR_DITHER_WGSL, CHAR_NEAR_FADE_END, CHAR_NEAR_FADE_START } from '../../engine/page/husk-materials.ts'
+import { GHOST_WGSL } from '../../engine/page/ghost-look.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, dynamicShadowBindings, DYNAMIC_SHADOW_WGSL } from '../../engine/page/march-shade-wgsl.ts'
 import { giSpecularBindings, GI_SPECULAR_WGSL } from '../../engine/page/gi.ts'
 import { GLOBALS, SUNLIT, LIGHT } from '../../engine/page/march.ts'
@@ -28,6 +29,8 @@ struct CharInst {
   // How much of the body is drawn: 1 whole, falling to 0 over the outer band of the draw radius (#1097), dithered
   fade: f32,
   turn: f32, wear: f32, exposure: f32,
+  // How far they are gone into passive mode, 0 to 1: drawn see-through (ghost-look.ts)
+  ghost: f32, _g0: f32, _g1: f32, _g2: f32,
 }
 `
 export const CHAR_COMMON_WGSL = /* wgsl */ `
@@ -41,11 +44,12 @@ struct FrameU {
   debugAo: f32,
   // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
   anchor: vec3f, dynOn: f32,
-  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, z: phone or minimum quality
-  giOn: f32, giGain: f32, low: f32, _gi1: f32,
+  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, z: phone or minimum quality, w: ghost-look.ts ghostPhase
+  giOn: f32, giGain: f32, low: f32, ghostPhase: f32,
 }
 ${CHAR_INST_WGSL}
 ${CAMERA_NEAR_DITHER_WGSL}
+${GHOST_WGSL}
 // Screen-door dither for a fading body: delegates to shared temporally-stable blue-noise IGN (#1557).
 fn fadeDither(pix: vec2f) -> f32 {
   return blueNoiseDither(pix);
@@ -306,6 +310,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let dist = max(length(seen), 0.001);
   let effFade = instances[in.slot].fade * cameraNearDitherFade(dist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
+  if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, seen, u.ghostPhase)) { discard; }
   var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
   var albedo = baseSample.rgb * (1.0 - metal * 0.45);
@@ -502,13 +507,25 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   return evalCharacter(in, front);
 }
 
-@fragment fn fs_vel(in: VertOut, @builtin(front_facing) front: bool) -> VelOut {
-  let colour = evalCharacter(in, front);
+fn velocityOf(in: VertOut) -> vec2f {
   var vel = vec2f(0.0);
   if (u.hasPrevCam >= 0.5 && min(in.prevClip.w, in.currClip.w) > 0.0001) {
     vel = (in.prevClip.xy / in.prevClip.w - in.currClip.xy / in.currClip.w) * vec2f(0.5, -0.5);
   }
-  return VelOut(colour, vel);
+  return vel;
+}
+@fragment fn fs_vel(in: VertOut, @builtin(front_facing) front: bool) -> VelOut {
+  return VelOut(evalCharacter(in, front), velocityOf(in));
+}
+
+// A ghost (ghost-look.ts): first its depth alone, then its nearest surface once, blended over what stands behind.
+@fragment fn fs_under(in: VertOut) {
+  if (textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a < mat.alphaCutoff && mat.isMask > 0.5) { discard; }
+}
+fn ghostly(colour: vec4f, in: VertOut) -> vec4f { return vec4f(colour.rgb, ghostCover(-instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye)); }
+@fragment fn fs_ghost(in: VertOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return ghostly(evalCharacter(in, front), in); }
+@fragment fn fs_ghost_vel(in: VertOut, @builtin(front_facing) front: bool) -> VelOut {
+  return VelOut(ghostly(evalCharacter(in, front), in), velocityOf(in));
 }
 
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
@@ -517,6 +534,7 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   let camDist = length(in.worldPos - u.eye);
   let effFade = instances[in.slot].fade * cameraNearDitherFade(camDist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
+  if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye, u.ghostPhase)) { discard; }
   // Demodulate against the same low-frequency pigment as the colour pass.
   var base = baseSample.rgb;
   if (in.surface.w > 0.5) {

@@ -6,6 +6,7 @@
 // All fragment hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`).
 // Zero vehicle-specific constants or runtime interpolations live here.
 import { HUSK_SHADOW_WGSL, HUSK_WORLD_WGSL } from './husk-view.ts'
+import { GHOST_WGSL } from './ghost-look.ts'
 import { LIT_INSTANCED_SHADER_WGSL } from './oracle-glb.ts'
 import { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from './vehicle-damage-wgsl.ts'
 import { VEHICLE_PBR_GLASS_WGSL } from './vehicle-pbr-glass.ts'
@@ -312,8 +313,15 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
 // Complementary screen-door Interleaved Gradient Noise (IGN) with temporal frame offset.
 // Outgoing mesh (mode < 0) keeps mask < cut; incoming mesh (mode > 0) keeps mask >= cut.
 // Used exclusively by the dedicated *_dither entry points so settled pipelines contain zero discard.
-fn sculptedLodDitherReject(pix: vec2f, lodDither: vec4f) -> bool {
+// Mode -2: no cross-fade, but the car of somebody in passive mode, see-through by as much as the cut says (ghost-look.ts).
+// Mode -3: the same one blended, by the entry points *_under and *_ghost once those are made: its solid parts are not
+// drawn here, and its glass is thinned.
+${GHOST_WGSL}
+fn sculptedLodDitherReject(in: SculptedV, lodDither: vec4f) -> bool {
   let mode = lodDither.y;
+  let pix = in.position.xy;
+  if (mode < -2.5) { return false; }
+  if (mode < -1.5) { return ghostGone(pix, lodDither.x, in.n, in.p - u.eye.xyz, lodDither.z); }
   var reject = false;
   if (abs(mode) >= 0.5) {
     let p = floor(pix) + vec2f(5.588238, 5.588238) * lodDither.z;
@@ -560,15 +568,33 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 }
 
 // ── Active LOD cross-fade entry points (complementary IGN dither after uniform shading) ──
+fn sculptedBlended(in: SculptedV) -> bool { return sculptedPose[in.car].lodDither.y < -2.5; }
+fn sculptedGhostCover(in: SculptedV) -> f32 { return ghostCover(sculptedPose[in.car].lodDither.x, in.n, in.p - u.eye.xyz); }
+fn sculptedVelocity(in: SculptedV) -> vec2f {
+  if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) { return (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5); }
+  return vec2f(0.0);
+}
+// A ghost's car: its depth alone, then its nearest surface once, blended over what stands behind (premultiplied, as the glass).
+@fragment fn fs_sculpted_under(in: SculptedV) { if (!sculptedBlended(in)) { discard; } }
+@fragment fn fs_sculpted_ghost(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, false);
+  if (!sculptedBlended(in)) { discard; }
+  return vec4f(color.rgb, 1.0) * sculptedGhostCover(in);
+}
+@fragment fn fs_sculpted_ghost_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
+  let color = sculptedLit(in, front, false);
+  if (!sculptedBlended(in)) { discard; }
+  return LitVelOut(vec4f(color.rgb, 1.0) * sculptedGhostCover(in), sculptedVelocity(in));
+}
 @fragment fn fs_sculpted_dither(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let color = sculptedLit(in, front, false);
-  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  if (sculptedBlended(in) || sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
   return color;
 }
 
 @fragment fn fs_sculpted_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
   let color = sculptedLit(in, front, false);
-  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  if (sculptedBlended(in) || sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
   var velocity = vec2f(0.0);
   if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) {
     velocity = (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5);
@@ -578,19 +604,19 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 
 @fragment fn fs_sculpted_glass_dither(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let color = sculptedLit(in, front, true);
-  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
-  return color;
+  if (sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
+  return color * select(1.0, sculptedGhostCover(in), sculptedBlended(in));
 }
 
 @fragment fn fs_sculpted_glass_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
   let color = sculptedLit(in, front, true);
-  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
-  return LitVelOut(color, vec2f(0.0));
+  if (sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
+  return LitVelOut(color * select(1.0, sculptedGhostCover(in), sculptedBlended(in)), vec2f(0.0));
 }
 
 @fragment fn fs_sculpted_aux_dither(in: SculptedV) -> @location(0) vec4f {
   let out = vec4f(clamp(sculptedBase(in, sculptedFinish[in.ids.y]).rgb, vec3f(0.25), vec3f(1.0)), 0.0);
-  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  if (sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
   return out;
 }
 

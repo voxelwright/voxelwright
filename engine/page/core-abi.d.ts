@@ -149,6 +149,7 @@ export interface CoreBrowserExports {
   living_mass(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number, front: number): number
   living_slides(id: number, on: number): number
   living_breaks(id: number, on: number): number
+  living_spare(id: number, how: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux(id: number, boost: number, wetness: number, surface_grip: number): number
   living_repair(id: number): number

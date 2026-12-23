@@ -224,7 +224,7 @@ impl Bodies {
             return 0;
         };
         // A person's own body (and whoever it stands for elsewhere) is not cut as cells are (#332).
-        if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) {
+        if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) || self.list[idx].spared() {
             return 0;
         }
         let (old_pos, old_rot, old_com, old_radius, old_born, orig_born, skin_parent) = {

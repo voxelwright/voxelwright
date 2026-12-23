@@ -107,7 +107,7 @@ export function createSculptedCarRuntime(
   }
   const { frame } = state
   const hasVlodModels = slots.some((s) => s.vlodMode)
-  const { pipes, warm } = createCarPipelines(state, gpu, bindings, hasVlodModels)
+  const { pipes, warm, ghosts } = createCarPipelines(state, gpu, bindings, hasVlodModels)
   const residency = createResidency(state, gpu, opts, bindings)
   const { loadModel, ensureHiLoaded, tickStreams, destroyAllTiers } = residency
   const damage = createRigDamage(frame)
@@ -184,7 +184,7 @@ export function createSculptedCarRuntime(
     resetInstances(slot)
     slot.preparedThisFrame = true
     const hasDetached = hasDetachedWheels(slot, origin, input)
-    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned)
+    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned, () => ghosts(input.format, input.writeVelocity ? 1 : 0))
     if (!effectiveShown.length && !fadeList && !hasDetached) {
       return emptyDrawStats()
     }
