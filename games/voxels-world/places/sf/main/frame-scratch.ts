@@ -136,6 +136,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
   const eyeWasScratch: [number, number, number] = [0, 0, 0]
   const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
   const hwUiSizeScratch: [number, number] = [1, 1]
+  const hudLightScratch: [number, number] = [0, 0]
   const taaPrevFwdScratch: [number, number, number] = [0, 0, 1]
   const frustumScratch: {
     eye: readonly [number, number, number]
@@ -329,6 +330,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     eyeWasScratch,
     taaPrevEyeScratch,
     hwUiSizeScratch,
+    hudLightScratch,
     taaPrevFwdScratch,
     frustumScratch,
     canvasSizeScratch,

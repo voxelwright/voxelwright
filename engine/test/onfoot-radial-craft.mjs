@@ -254,7 +254,8 @@ check('the wanted pod is the strip\'s height and tucks directly under the weapon
 check('the weapon strip goes while holstered, and stays (dimmed and blurred with the other pods) while the wheel is open', () => {
   assert.match(playCss, /html:not\(\.first\)\[data-hud="wheel"\]\.holstered #realm \.held \{ display: none !important; \}/)
   assert.doesNotMatch(playCss, /\.choosing #realm \.held[^{]*\{[^}]*display: none/)
-  const dim = /html\[data-hud\]\.choosing :is\(([^)]*)\) \{([^}]*)\}/.exec(playCss)
+  // Only while the CSS draws the wheel: with the GPU's, the hardware pass keeps these pods on the canvas (#2414).
+  const dim = /html\[data-hud\]\.choosing:not\(\[data-vx-wheel-gpu\]\) :is\(([^)]*)\) \{([^}]*)\}/.exec(playCss)
   assert.ok(dim, 'a dim and blur rule while the wheel is open')
   for (const sel of ['#minimap', '.police-hud .ph-health', '.police-hud .ph-wanted', '#realm .held', '#hood-toast']) assert.ok(dim[1].includes(sel), `it covers ${sel}`)
   assert.match(dim[2], /filter: blur\([^;]*opacity\(0\.\d+\)/, 'dimmed by a filter')

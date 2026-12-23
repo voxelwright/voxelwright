@@ -357,7 +357,7 @@ const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
   'data-on', 'data-lit', 'disabled', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
-  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
+  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-mounted', 'data-vx-rails',
 ])
 
 export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrument }: HwAdapterOptions): HwAdapter {
@@ -680,7 +680,6 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       else if (finePointer?.matches && part.el.matches(':hover')) p.flags |= HW_FLAG.hover
     }
     if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
-    if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
     if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
     if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
     // A lamp may move to the bottom of the same key on a phone. Clear cached emitter geometry on layout passes

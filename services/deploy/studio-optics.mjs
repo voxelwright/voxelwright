@@ -9,7 +9,7 @@ try {
   await p.goto(url + '/optics')
   const result = await p.evaluate(async () => {
     const { createHwUiRenderer } = await import('/page/hw-ui/gpu.ts')
-    const { HW_FLAG } = await import('/page/hw-ui/primitives.ts')
+    const { HW_FLAG, wheelPrimitive } = await import('/page/hw-ui/primitives.ts')
     const { HARDWARE_PRESETS } = await import('/kit/src/core/hardware-theme.js')
     const adapter = await navigator.gpu.requestAdapter()
     const device = await adapter.requestDevice()
@@ -38,7 +38,11 @@ try {
       renderer.setPrimitives(parts)
       const cmd = device.createCommandEncoder()
       const storage = renderer.canRetain() && parts.some(p => p.kind === 'panel')
-      renderer.encode(cmd, scene, view, size, { time: 0, exposure: 1, scale, clear: true, storage })
+      if (parts[0].kind === 'wheel') {
+        // The wheel has a pass of its own, over whatever is there: over nothing, here.
+        cmd.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] }).end()
+        renderer.encodeWheel(cmd, parts[0], scene, view, size, { time: 0, exposure: 1, scale })
+      } else renderer.encode(cmd, scene, view, size, { time: 0, exposure: 1, scale, clear: true, storage })
       cmd.copyTextureToBuffer({ texture: out }, { buffer: read, bytesPerRow: 1024 }, size)
       device.queue.submit([cmd.finish()])
       await read.mapAsync(GPUMapMode.READ)
@@ -115,11 +119,11 @@ try {
       }
     }
     try {
-      const wheel = { kind: 'panel', flags: HW_FLAG.wheel, x: 68, y: 4, w: 120, h: 120 }
+      const wheel = (lit) => wheelPrimitive(68, 4, 120, { lit, held: -1, empty: 0 }, [1, 0.08, 0.02])
       const purple = HARDWARE_PRESETS['atomic-purple'].build
-      const rest = await draw('left', 0, true, [wheel], purple)
+      const rest = await draw('left', 0, true, [wheel(-1)], purple)
       const sweeps = []
-      for (let i = 1; i <= 8; i++) sweeps.push(await draw('left', 0, true, [{ ...wheel, value: i / 8 }], purple))
+      for (let i = 0; i < 8; i++) sweeps.push(await draw('left', 0, true, [wheel(i)], purple))
       const key = { kind: 'keycap', x: 56, y: 36, w: 144, h: 56, radius: 7,
         flags: HW_FLAG.emitter | HW_FLAG.upright, value: 0.08, emitterY: 0.5 }
       const left = await draw('left', 0)

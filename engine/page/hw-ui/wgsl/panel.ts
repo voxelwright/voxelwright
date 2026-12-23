@@ -35,7 +35,7 @@ fn boltMetal() -> vec3f {
 /** A hex socket screw seated in its countersink, q from its centre in CSS px. The same drawing as the CSS's. */
 fn rackScrew(under: vec3f, q: vec2f, scale: f32) -> vec3f {
   let r = length(q);
-  let toLamp = dot(q / max(r, 0.01), KEY_N_XY);
+  let toLamp = dot(q / max(r, 0.01), keyXy());
   let bolt = boltMetal();
   // The cone falls away from the plate, so its far side is the one turned to the lamp.
   var col = under * mix(0.16, 0.55, smoothstep(0.9, -0.2, toLamp)) + vec3f(0.16 * smoothstep(0.0, -1.0, toLamp));
@@ -73,7 +73,7 @@ fn shadeRackPlate(p: Prim, amb: vec3f) -> Shaded {
   }
   if (deep < 4.0) {
     let g = sdGrad(p.q, p.b, p.r, 0.0);
-    let toLamp = dot(g, KEY_N_XY);
+    let toLamp = dot(g, keyXy());
     let away = mix(mix(tile, vec3f(1.0), 0.045), tile * 0.62, pale);
     let edge = mix(away, mix(tile, vec3f(1.0), mix(0.15, 0.8, pale)), smoothstep(-0.55, 0.85, toLamp));
     // Under the chamfer the face starts with a hairline: light below the upper one, shade above the lower one.
@@ -95,7 +95,6 @@ fn shadeRackPlate(p: Prim, amb: vec3f) -> Shaded {
 }
 
 fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
-  if (!BAKE && (p.flags & 1024u) != 0u) { return shadeWheel(p, amb); }
   if ((p.flags & RACK) != 0u) { return shadeRackPlate(p, amb); }
   var o: Shaded;
   // A spun ring with a curved section. The dial face and its moving

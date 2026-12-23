@@ -6,7 +6,11 @@
 // and zero idle rebakes. Also verifies bit-for-bit partial-diff round-trip parity, resize
 // recovery, and real `device.lost` recovery.
 //
-//   node engine/test/hw-ui-budget.mjs [--budget 0.60]
+// With the weapon wheel open (#2414) the span runs from the pass's first work to the wheel's own pass: the HUD plates, the
+// picture's pyramid the glass reads, and the wheel, still, turning with the sun, and on a phone's direct path. What the
+// softened picture behind it costs is the tone map's, with the veil and without, and is told apart from that budget.
+//
+//   node engine/test/hw-ui-budget.mjs [--budget 0.60] [--igpu]
 
 import { arg, start } from './kit.mjs'
 
@@ -18,9 +22,10 @@ try {
   await p.goto(url + '/hw-ui-budget')
   const report = await p.evaluate(async () => {
     const { createHwUiRenderer } = await import('/page/hw-ui/gpu.ts')
-    const { HW_FLAG } = await import('/page/hw-ui/primitives.ts')
+    const { HW_FLAG, wheelPrimitive } = await import('/page/hw-ui/primitives.ts')
+    const { KEY_REST, KEY_STEP } = await import('/page/hw-ui/key-light.ts')
     const { HARDWARE_PRESETS } = await import('/kit/src/core/hardware-theme.js')
-    const { DISPLAY_TRANSFORM_WGSL } = await import('/page/glow.ts')
+    const { DISPLAY_TRANSFORM_WGSL, glow } = await import('/page/glow.ts')
 
     const adapter = await navigator.gpu?.requestAdapter()
     if (!adapter) return { skipped: 'No WebGPU adapter' }
@@ -127,7 +132,8 @@ try {
     const resBuf = device.createBuffer({ size: N * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const rdBuf = device.createBuffer({ size: N * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
 
-    async function benchPaced(name, frameFn) {
+    /** `last` names the pass the span ends with; it starts with the first, or with `begin`. */
+    async function benchPaced(name, frameFn, last = 'hw-ui', begin = null) {
       for (let i = 0; i < 32; i++) {
         const cmd = device.createCommandEncoder()
         frameFn(cmd, i)
@@ -140,22 +146,22 @@ try {
         let sawEnd = false
         const origR = cmd.beginRenderPass.bind(cmd)
         const origC = cmd.beginComputePass.bind(cmd)
-        const stamp = (d, last) => {
-          const isFirst = first
-          first = false
-          if (last) sawEnd = true
-          if (!isFirst && !last) return d
+        const stamp = (d, isLast) => {
+          const isFirst = first && (!begin || d.label === begin)
+          if (isFirst) first = false
+          if (isLast) sawEnd = true
+          if (!isFirst && !isLast) return d
           const tw = { querySet: qs }
           if (isFirst) tw.beginningOfPassWriteIndex = i * 2
-          if (last) tw.endOfPassWriteIndex = i * 2 + 1
+          if (isLast) tw.endOfPassWriteIndex = i * 2 + 1
           return { ...d, timestampWrites: tw }
         }
         cmd.beginRenderPass = (d) => {
           if (d.label === 'hw-ui-bake') bakes++
           if (d.label === 'hw-ui-guides') guides++
-          return origR(stamp(d, d.label === 'hw-ui'))
+          return origR(stamp(d, d.label === last))
         }
-        cmd.beginComputePass = (d) => origC(stamp(d, d.label === 'hw-ui'))
+        cmd.beginComputePass = (d) => origC(stamp(d, d.label === last))
         frameFn(cmd, i + 32)
         if (first || !sawEnd) throw new Error(`${name} frame ${i}: missing hardware-ui passes`)
         // Submit each frame individually BEFORE encoding the next so queue.writeBuffer
@@ -216,6 +222,42 @@ try {
         renderer.encode(cmd, scene, outView, size, { time: i * 0.016, exposure: 1.08, scale: 1, retained: true })
       }),
     ]
+
+    // The wheel, 560 px across as on a 1080p desk, over the HUD that stays beside it.
+    const wheelAt = (lit) => wheelPrimitive((W - 560) / 2, (H - 560) / 2, 560, { lit, held: 2, empty: 0b10000 }, [0.55, 0.2, 1])
+    const wheelFrame = (cmd, i, { retained = true, key = KEY_REST } = {}) => {
+      const frame = { time: i * 0.016, exposure: 1.08, scale: 1, retained, key }
+      renderer.setPrimitives(playHudPrims)
+      renderer.encode(cmd, scene, outView, size, frame)
+      if (!renderer.encodeWheel(cmd, wheelAt((i >> 3) % 8), scene, outView, size, frame)) throw new Error('the wheel was not drawn')
+    }
+    for (const preset of ['atomic-jade', 'atomic-purple', 'obsidian-walnut']) {
+      renderer.setTheme(HARDWARE_PRESETS[preset].build)
+      timings.push(await benchPaced(`wheel-open-${preset}-idle`, (cmd, i) => wheelFrame(cmd, i), 'hw-ui-wheel'))
+    }
+    renderer.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+    timings.push(await benchPaced('wheel-open-direct', (cmd, i) => wheelFrame(cmd, i, { retained: false }), 'hw-ui-wheel'))
+    // The sun's side moving a step every frame: the HUD is baked again each time, which no real sun asks for.
+    timings.push(await benchPaced('wheel-open-turning', (cmd, i) => wheelFrame(cmd, i, { key: KEY_REST + (1 + (i & 1)) * KEY_STEP }), 'hw-ui-wheel'))
+    const parts = {
+      pyramid: await benchPaced('pyramid', (cmd, i) => wheelFrame(cmd, i), 'hw-ui-pyramid', 'hw-ui-pyramid'),
+      wheel: await benchPaced('wheel', (cmd, i) => wheelFrame(cmd, i), 'hw-ui-wheel', 'hw-ui-wheel'),
+    }
+    // The picture's own softening, in the tone map: the same frame with it and without.
+    const blit = await glow({ device, format: outFormat, canF16: false }, { autoExposure: false })
+    const passes = []
+    {
+      const cmd = device.createCommandEncoder(), begun = cmd.beginRenderPass.bind(cmd)
+      cmd.beginRenderPass = (d) => { passes.push(d.label); return begun(d) }
+      blit(cmd, { texture: hdr, color: scene.color, size, allocSize: size }, outView, 0, 1, [1.1, 0.1], 0)
+      device.queue.submit([cmd.finish()])
+    }
+    for (const veil of [false, true]) {
+      parts[veil ? 'veiled' : 'clear'] = await benchPaced(veil ? 'tone map, veiled' : 'tone map', (cmd, i) => {
+        blit.setVeil(veil)
+        blit(cmd, { texture: hdr, color: scene.color, size, allocSize: size }, outView, 0, 1 + i * 0.016, [1.1, 0.1], 0)
+      }, passes.at(-1), passes.at(-1))
+    }
 
     // Parity & recovery checks on the live GPU
     async function capture(prims, tex = out, sz = size) {
@@ -284,7 +326,7 @@ try {
     renderer.destroy(); hdr.destroy(); out.destroy(); device.destroy()
     return {
       adapter: adapter.info ? `${adapter.info.vendor}/${adapter.info.architecture}` : 'unknown',
-      timings, roundTripDiff, resizeDiff, resizeErr, preLossDrew, lostReason, reopenedDrew, reopenErr,
+      timings, parts, roundTripDiff, resizeDiff, resizeErr, preLossDrew, lostReason, reopenedDrew, reopenErr,
     }
   })
 
@@ -297,6 +339,10 @@ try {
         t.validSamples === t.expectedFrames && t.min > 0 && t.p95 <= BUDGET_MS,
         `${t.name}: p50=${t.p50} ms, p95=${t.p95} ms (min=${t.min} ms, max=${t.max} ms, valid=${t.validSamples}/${t.expectedFrames}, bakes=${t.bakes}, guides=${t.guides}) <= ${BUDGET_MS} ms`,
       )
+      if (t.name === 'wheel-open-direct') {
+        check(t.bakes === 0, `${t.name}: bakes nothing (got ${t.bakes})`)
+        continue
+      }
       if (t.name.endsWith('-idle')) {
         check(t.bakes === 0, `${t.name}: zero idle retained bakes (got ${t.bakes})`)
       } else {
@@ -304,10 +350,14 @@ try {
       }
       if (t.name === 'settings-fader') {
         check(t.guides === 0, `${t.name}: zero guide passes on non-emitter fader drag (got ${t.guides})`)
-      } else if (!t.name.endsWith('-idle')) {
+      } else if (!t.name.endsWith('-idle') && !t.name.startsWith('wheel-open')) {
         check(t.guides === t.expectedFrames, `${t.name}: expected ${t.expectedFrames} guide passes (got ${t.guides})`)
       }
     }
+    const { pyramid, wheel, clear, veiled } = report.parts
+    const told = (t) => `${t.p50} ms (p95 ${t.p95})`
+    console.log(`  wheel open, by part: picture's pyramid ${told(pyramid)}, wheel ${told(wheel)}; tone map ${told(clear)}, softened ${told(veiled)}: the softening costs ${(veiled.p50 - clear.p50).toFixed(4)} ms`)
+    check([pyramid, wheel, clear, veiled].every((t) => t.validSamples === t.expectedFrames && t.min > 0), 'every part of the open wheel was timed')
     check(report.roundTripDiff === 0, `partial tab-transition round-trip matches cold bake bit-for-bit (maxDiff=${report.roundTripDiff})`)
     check(report.resizeDiff === 0 && !report.resizeErr, `1080p -> 720p -> 1080p resize recovery matches cold bake cleanly (maxDiff=${report.resizeDiff}, err=${report.resizeErr})`)
     check(report.preLossDrew && report.lostReason === 'destroyed' && report.reopenedDrew && !report.reopenErr, `device.lost recovery after populated retained bake recreates renderer cleanly (pre=${report.preLossDrew}, reason=${report.lostReason}, drew=${report.reopenedDrew}, err=${report.reopenErr})`)

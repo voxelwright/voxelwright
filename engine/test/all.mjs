@@ -247,6 +247,7 @@ let checks = [
   ['hardware-light', 'node', ['test/hardware-light.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
   ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
+  ['wheel-glass', 'node', ['test/wheel-glass.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],

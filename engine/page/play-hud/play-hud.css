@@ -122,8 +122,11 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
 }
 /* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye.
    (Dimmed by filter, never by opacity: a filter's opacity multiplies the piece's own, so whatever is hidden, as the
-   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.) */
-html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); pointer-events: none; }
+   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.)
+   Where the hardware pass draws the wheel (#2414) they stay as they are: their plates are on the canvas, out of a
+   filter's reach, and in the wheel's mocks they stand sharp beside it. */
+html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { pointer-events: none; }
+html[data-hud].choosing:not([data-vx-wheel-gpu]) :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); }
 @media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); } }
 html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); }
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */

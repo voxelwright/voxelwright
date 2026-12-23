@@ -142,7 +142,7 @@ fn cs_hist_reduce(@builtin(local_invocation_index) lid: u32) {
 }
 `
 
-export const UNIFORM_BYTES = 96
+export const UNIFORM_BYTES = 112
 
 export const EXPOSURE_OFFSET = 60
 
@@ -220,7 +220,7 @@ export async function createExposureAndBloom(gs: GlowState): Promise<void> {
     usage: GPUTextureUsage.STORAGE_BINDING,
   }))
   gs.spdScratchViews = gs.spdScratchTexs.map((t) => t.createView())
-  gs.scratch = new Float32Array(24)
+  gs.scratch = new Float32Array(UNIFORM_BYTES / 4)
   gs.qActiveScratch = [1, 1]
   gs.motionWorkSizeScratch = [1, 1]
   gs.motionWorkAllocScratch = [1, 1]

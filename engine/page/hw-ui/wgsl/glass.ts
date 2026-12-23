@@ -57,7 +57,7 @@ fn shadeTouchKey(p: Prim, amb: vec3f) -> Shaded {
   let deep = -sd / k;
 
   // The bezel falls away to the plate; its faces toward the light are the bright ones.
-  let toLight = max(dot(normalize(vec3f(g, 0.8)), KEY_N), 0.0);
+  let toLight = max(dot(normalize(vec3f(g, 0.8)), keyN()), 0.0);
   let edge = 1.0 - smoothstep(0.0, 0.9, abs(deep - 0.55));
   let bezel = (mix(T.plate.rgb, T.cap.rgb, 0.5) * (0.10 + 0.42 * toLight) + vec3f(0.004 + 0.10 * edge * toLight)) * key
     + hue * (power * 0.16 * white) * smoothstep(0.6, 2.2, deep);

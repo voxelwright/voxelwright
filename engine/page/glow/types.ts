@@ -186,6 +186,8 @@ export type GlowPass = GlowDraw & {
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
   setExposureScale(scale: number): void
+  /** Softens and dims the picture from the next draw on, or stops: the world behind a weapon wheel the hardware pass draws (#2414). */
+  setVeil(on: boolean): void
   /** Enable or disable 64-bin compute HDR log-luminance histogram auto-exposure live (#1557). */
   setAutoExposure(enabled: boolean): void
   /** Reset temporal eye-adaptation state on the next draw (e.g. camera cuts or teleports). */

@@ -157,6 +157,7 @@ export const RULES = [
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
   [/^engine\/page\/(emotes|moves|play-hud\/emote-wheel)\.ts$/, "the moves there are, the player's emotes and their wheel (#1968)", ['types', 'emotes', 'moves', 'character-motion', 'keys', 'ui-gates', ...REALM]],
   [/^engine\/page\/(mover|step-budget|step-stats)\.ts$/, 'the worker that moves what is loose, how much time a step of it takes and what it says it was slow at (#1924)', ['types', 'mover-pace', 'foot-late', 'city-demolition', 'step-stats', 'frame-worker-fixes', 'mover-memory-soak', 'worker-resilience', ...REALM]],
+  [/^engine\/(page\/(radial|hw-ui\/(wheel-shape|wgsl\/wheel))\.ts|test\/wheel-glass\.mjs)$/, "the radial wheel: its shape, its own SVG, and its glass on the hardware pass (#2414)", ['types', 'wheel-glass', 'weapon-wheel', 'onfoot-radial-craft', 'hw-ui-gpu', 'hw-ui-budget', 'emotes', 'ui-gates']],
   [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'emotes', 'person-pace', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
