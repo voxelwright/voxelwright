@@ -162,6 +162,25 @@ class Surfaces(unittest.TestCase):
         got = city(kerbs=(("ISLANDS", ring(480, -2000, 520, 2000)),), lots=(), roads=(street,)).raster(0, 0, 300)
         self.assertEqual(at(got, 500), ISLAND)
 
+    def test_an_old_kerb_across_a_street_gives_way(self):
+        """Where a street was laid or moved after the survey, the old kerb cut it in two."""
+        across = ("CURBS", [(300, -100), (700, 100)])
+        got = city(kerbs=(across,), lots=()).raster(0, -500, 200)
+        self.assertEqual({got[(z + 500) // 5, 100] for z in range(-400, 400, 20)}, {ROAD})
+        # A centreline that drifts over its own kerb does not make a road of the walk.
+        drift = ([(560, -3000), (560, -200), (530, 200), (530, 3000)], 60, 110)
+        kerbs = (("CURBS", [(545, -3000), (545, 3000)]), ("CURBS", [(430, -3000), (430, 3000)]))
+        survey = city(kerbs=kerbs, lots=(), roads=(drift,))
+        self.assertEqual((len(survey.gone), len(survey.kerbs.shapes)), (0, 2))
+
+    def test_a_centreline_drawn_on_a_kerb_moves_into_its_street(self):
+        """Palace Drive and Minna Street: the road was laid on the walk, and the street beside it was not road."""
+        west, east = ("CURBS", [(500, -3000), (500, 3000)]), ("CURBS", [(620, -3000), (620, 3000)])
+        beside = [box(-600, -2970, 460, 2970), box(660, -2970, 1700, 2970)]
+        for x, lots in ((492, beside), (508, beside), (492, [box(-600, -2970, 1700, 2970)])):
+            got = city(kerbs=(west, east), lots=lots, roads=(([(x, -3000), (x, 3000)], 60, 110),)).raster(0, 0, 200)
+            self.assertEqual([got[100, at // 5] == ROAD for at in (480, 510, 560, 610, 640)], [False, True, True, True, False])
+
     def test_a_lot_that_crosses_itself(self):
         """Repairing such an outline leaves lines beside its polygons, which stopped seven tiles of the city."""
         from shapely.geometry import Polygon

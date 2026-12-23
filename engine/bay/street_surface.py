@@ -38,6 +38,7 @@ GAP = 300  # the widest mouth of an unbuilt street that a kerb line is carried a
 PARKING, LANE = 30, 15  # cells of a road's half width that are parking, and the least that is lanes
 GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
 KERB = 1  # half the width a kerb that does not close is cut out with
+SEAM = 10  # cells one piece of a street reaches over the next, so no notch is left where it bends
 
 
 def parts(geometry, kind="Polygon"):
@@ -175,6 +176,39 @@ def heading(line, point):
     return (b - a) / max(np.hypot(*(b - a)), 1e-6)
 
 
+def squarely(a, b, point):
+    """Whether two lines cross at more than half a right angle's sine there."""
+    (x, z), (u, v) = heading(a, point), heading(b, point)
+    return abs(x * v - z * u) > 0.5
+
+
+def between(line, half, kerbs, private):
+    """A street's own line and the ground between its two kerbs, or None for that where it has not got both. A centreline
+    drawn on top of a kerb is moved between the two. `kerbs` are the edges near it, and `private` the lots and blocks,
+    which no street lies in."""
+    spans, wide = [], 2 * (half + PARKING)
+    places = np.arange(min(25, line.length / 2), line.length, 50)
+    for at in places:
+        x, z = shapely.get_coordinates(shapely.line_interpolate_point(line, at))[0]
+        u, v = heading(line, (x, z))
+        out = np.array([-v, u])
+        across = LineString([(x, z) - out * 2 * wide, (x, z) + out * 2 * wide])
+        met = sorted(float(np.dot(np.subtract(p.coords[0], (x, z)), out)) for p in parts(kerbs.intersection(across), "Point"))
+        close = [m for m in met if abs(m) < LANE]
+        left = lambda of: min((m for m in met if m > of), default=math.inf)
+        right = lambda of: max((m for m in met if m < of), default=-math.inf)
+        found = ([(close[0], left(close[0] + 2 * LANE)), (right(close[0] - 2 * LANE), close[0])] if close
+                 else [(right(0), left(0))])
+        found = [(lo, hi) for lo, hi in found if hi - lo < wide and not private.intersects(Point((x, z) + out * (lo + hi) / 2))]
+        if len(found) == 1:
+            spans.append(found[0])
+    if len(spans) <= len(places) / 2:
+        return line, None
+    lo, hi = np.median(spans, axis=0)
+    middle = shapely.offset_curve(line, (lo + hi) / 2)
+    return line if lo < -LANE and hi > LANE else middle, middle.buffer((hi - lo) / 2, cap_style="flat").buffer(SEAM)
+
+
 def bed(line, half, sides=None):
     """A road's own width about its centreline."""
     left, right = sides or (half, half)
@@ -239,9 +273,32 @@ class Survey:
                 blocks.append(face)
             else:
                 open_kerbs.append(LineString(points))
+        whole, open_kerbs = open_kerbs, []
+        for kerb in whole:
+            # No kerb runs across a street. One that does was there before the street was, or is drawn past its mouth.
+            # One that only drifts over the centreline is a kerb, and it is the centreline that is drawn beside its road.
+            over = [streets[i] for i in crossing.query(kerb, predicate="intersects")]
+            lanes = [line.buffer(half) for line, half, *_ in over
+                     if any(squarely(kerb, line, p.coords[0]) for p in parts(kerb.intersection(line), "Point"))]
+            lanes = union(lanes) if lanes else Polygon()
+            open_kerbs.extend(parts(kerb.difference(lanes), "LineString"))
+            self.gone.extend(parts(kerb.intersection(lanes), "LineString"))
         self.blocks, self.islands, self.kerbs = Layer(blocks), Layer(islands), Layer(open_kerbs)
         self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
-        self.inside = Layer(inside)
+        moved = []
+        for k, (line, half, reach, *more) in enumerate(roads):
+            if not any(more[:1]):
+                around = line.buffer(2 * reach)
+                # A lot over the centreline is drawn across the street, and says nothing.
+                lots = self.lots.near(around)
+                private = shapely.union_all([*self.blocks.near(around), *(g for g in lots if not g.intersects(line))])
+                kerbs = shapely.union_all([*(g.boundary for g in self.blocks.near(around)), *self.kerbs.near(around)])
+                line, street = between(line, half, kerbs, private)
+                if street is not None and any(g.intersects(line) for g in lots):
+                    inside.append(street)
+            moved.append((line, half, reach, *more))
+        self.moved = [(a[0], b[0]) for a, b in zip(roads, moved) if a[0] is not b[0]]
+        roads, self.inside = moved, Layer(inside)
         self.roads = [road[:3] for road in roads]
         self.beds = [bed(line, half, *more[1:]) for line, half, _, *more in roads]
         self.road_tree = STRtree([r[0].buffer(r[2] + MOUTH) for r in self.roads])
