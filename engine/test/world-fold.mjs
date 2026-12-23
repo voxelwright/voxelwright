@@ -16,14 +16,14 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { link, unpacked } from '../page/link.ts'
-import { fold, folded, install, pack, sweep } from '../serve/fold.mjs'
-import { ECHO, LOG, frame, kept, words } from '../serve/protocol.mjs'
+import { FOLD_LEAST, fold, foldNext, folded, install, pack, sweep } from '../serve/fold.mjs'
+import { ECHO, LOG, LOG_MOST, frame, kept, words } from '../serve/protocol.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url)), core = async () => (await WebAssembly.instantiate(bytes, {})).instance.exports
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, BROKE = 6, FELLED = 18, EDIT_BOXES = 15, EARTH = 1 | 4 << 8, BRICK = 8, GLASS = 11
+const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, BROKE = 6, SKIN_CLIP = 16, FELLED = 18, EDIT_BOXES = 15, DISPLAY_CUT = 17, EARTH = 1 | 4 << 8, BRICK = 8, GLASS = 11
 const round = (rows) => rows.reduce((b, [x0, x1, y, z]) => [Math.min(b[0], x0), Math.min(b[1], y), Math.min(b[2], z), Math.max(b[3], x1), Math.max(b[4], y + 1), Math.max(b[5], z + 1)], [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity])
 const record = (rows) => [EDIT, 6 + rows.length * 5, ...round(rows), ...rows.flat()]
 const log = (...records) => frame(LOG, 0, words([1, 2, 3, 0], Uint32Array.from(records.flat())))
@@ -89,6 +89,12 @@ function history(n) {
   check(again === 0, `and folded twice, and with a car's own frames taken out (${again} wrong)`)
   check(order === 0, `asks, things and what else is said beside the rows stay as they were and in order, and dust is not told again (${frames} frames, ${left} left)`)
   check(bodies === 0, `whoever joins has the same bodies about (${bodies} wrong)`)
+  // A car that broke is said to have before its wreck is born of it, and a door of it may be cut again long after: whoever joins needs the car's look for both.
+  const [born, broke, clip] = [(id) => [BORN, 2, id, 1], (id) => [BROKE, 1, id], (id, of) => [SKIN_CLIP, 2, id, of]], brief = (l) => fold(c, l.map((r) => log(...r))).flatMap((m) => said([m.frame])).map(([tag, , ...ids]) => `${tag}:${tag === SKIN_CLIP ? ids.join('<') : ids[0]}`).join(' ')
+  const wreck = brief([[born(10)], [born(9)], [[GONE, 1, 9]], [broke(10), born(11), clip(11, 10)]]), door_ = brief([[born(10)], [born(11), clip(11, 10)], [broke(10)], [clip(11, 10)]]), none = brief([[born(10)], [broke(10), born(11), clip(11, 10)], [[GONE, 1, 11]]])
+  check(wreck === '2:10 6:10 2:11 16:11<10' && door_ === '2:10 2:11 16:11<10 6:10 16:11<10' && none === '', `a wreck comes with the car it was, and neither once it is gone (${wreck}; ${door_}; ${none || 'nothing'})`)
+  const cut = fold(c, [log(record([[655, 656, 151, 4055, BRICK]])), log([DISPLAY_CUT, 13, 655, 151, 4055, 656, 152, 4056, 655, 656, 151, 152, 4055, 4056, 0])]).flatMap((m) => said([m.frame])).map(([tag]) => tag).join()
+  check(cut === `${EDIT},${DISPLAY_CUT}`, `and what is cut out of a walk-in's stock is not laid over again by what came before (${cut})`)
   const boxes = [EDIT_BOXES, 13, 650, 150, 4050, 660, 152, 4060, 650, 660, 150, 152, 4050, 4060, 0], row = [655, 656, 151, 4055, BRICK]
   const both = fold(c, [log(record([row]), boxes), log(boxes, record([row]))]).map((m) => Array.from(new Uint32Array(m.frame.buffer.slice(m.frame.byteOffset + 28, m.frame.byteOffset + m.frame.length))).filter((v, i, w) => i === 0 || i === 2 + w[1]).join('+'))
   check(both.join() === `${EDIT},${EDIT_BOXES},${EDIT_BOXES},${EDIT}`, `a house said in boxes is not passed by rows of its own cells (${both.join()})`)
@@ -121,6 +127,8 @@ const dir = mkdtempSync(join(tmpdir(), 'engine-fold-')), file = join(dir, 'world
   install(two, Buffer.alloc(0), file)
   check(one.into !== two.into && statSync(file).size === two.size, 'two folds of one file never write to the same one: what the first clears away is its own')
   check(await folded({ core: bytes, file, bytes: was.length, count: 9, own: [] }).done.then(() => false, () => true), 'a file that is not what the world says it has done is not folded')
+  const sizes = Array.from({ length: 200 }, (_, i) => (i * LOG_MOST) / 200)
+  check(sizes.every((n) => foldNext(n) >= n + FOLD_LEAST && foldNext(n) <= n + (32 << 20)) && foldNext(8 << 20) === 12 << 20, 'a world is folded again when it has grown by half, and by 32 MB however big it is')
   writeFileSync(`${file}.fold-left`, 'x')
   sweep(file)
   check(readdirSync(dir).join() === 'world.log', `what a stopped server left half made is cleared away (${readdirSync(dir).join()})`)

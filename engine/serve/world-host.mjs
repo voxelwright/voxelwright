@@ -21,7 +21,7 @@ import {
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
-import { FOLD_APART, FOLD_LEAST, folded, install, sweep } from "./fold.mjs"
+import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -220,23 +220,24 @@ function open(of) {
   /** What is sent for a frame of folded rows, to a page that can read it packed (fold.mjs). */
   const packs = new WeakMap()
   const renumbered = (f, i) => { const out = Buffer.from(f), car = frameOf.get(f), packed = packs.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); if (packed) packs.set(out, packed); return out }
-  /** How often the file was made shorter, so work begun on what it was is known for old; the fold under way; how big the file was after the last one. */
+  /** How often the file was made shorter, so work begun on what it was is known for old; the fold under way; how big the file is to be for the next. */
   let shortened = 0, folding = null, foldAt = FOLD_LEAST, stopFold = null
-  /** Has the file folded once it has grown enough since it last was: what was done to its cells, as the last word on each (fold.mjs). */
+  /** Has the file folded once it is as big as `foldAt`: what was done to its cells, as the last word on each (fold.mjs). */
   function foldSoon(wait = FOLD_APART) {
     if (folding || closing || down || logBytes < foldAt) return
-    folding = setTimeout(() => foldNow().catch((e) => console.error(`the world's file was not folded: ${e.stack ?? e}`)).finally(() => { folding = null; foldAt = Math.max(foldAt, logBytes * 1.5, logBytes + FOLD_LEAST); foldSoon() }), wait)
+    // One that was not to be (the file was made shorter by someone else meanwhile) is tried again as soon as it may; one that failed, once there is more.
+    folding = setTimeout(() => foldNow().then((done) => { if (done) foldAt = foldNext(logBytes) }, (e) => { foldAt = foldNext(logBytes); console.error(`the world's file was not folded: ${e.stack ?? e}`) }).finally(() => { folding = null; foldSoon() }), wait)
     folding.unref()
   }
   async function foldNow() {
-    if (closing || down) return
+    if (closing || down) return false
     const began = performance.now(), turn = shortened, count = log.length, bytes = logBytes
     const work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, count, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])) })
     stopFold = work.stop
     try {
-      // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither: this is done again when there is enough to do.)
+      // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither.)
       const made = await work.done.catch((e) => { if (turn === shortened) throw e })
-      if (!made || closing || down || turn !== shortened) return
+      if (!made || closing || down || turn !== shortened) return false
       const { frames, was } = made, now = new Map()
       was.forEach((old, i) => { if (old >= 0) { now.set(old, i); const car = frameOf.get(log[old]); if (car) frameOf.set(frames[i], car) } if (made.packs[i]) packs.set(frames[i], made.packs[i]) })
       // What was done meanwhile goes behind it, and it takes the old one's place, all at once.
@@ -244,8 +245,8 @@ function open(of) {
       install(made, Buffer.concat(tail), worldFile)
       relog([...frames, ...tail], (at) => (at < count ? now.get(at) : at - count + kept))
     } finally { stopFold = null; rmSync(work.into, { force: true }) }
-    foldAt = 0
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was folded: ${count} frames, ${bytes} bytes, and now ${log.length}, ${logBytes} bytes, in ${(performance.now() - began).toFixed(0)} ms`)
+    return true
   }
   /** Has the world's file, and what a page that joins is sent, be these frames of it alone: [which it was, the frame]. */
   function shorten(left) {
