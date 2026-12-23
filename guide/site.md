@@ -189,7 +189,7 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 
 Every deploy of zahynailo.dev runs `services/deploy/landing-check.mjs` on the assembled folder before the upload and on the live origin after it. The check follows every asset the view's code names, stylesheets included. It then asks for the release's manifest, the far model's landing cut and the bay's marks, kerbs and landmarks as `stored.ts` asks, and checks the eggs' lists. A miss fails the deploy, and after the upload it rolls the Worker back. `engine/test/landing-folder.mjs` checks the same layout without a build.
 
-**Seeing it here.** `npm --prefix services/site run preview` builds the live city with the eggs' videos into `engine/dist-sf-home/` and serves the page with it at <http://localhost:4321/>; `-- --no-build` serves the last build again. `npm run dev` lays the live view over `/` when `engine/dist-sf/landing/` exists, and says so when only the still will show. `SITE_LANDING=<folder>` names another build, and the server stops if that folder has no live city. `SITE_LANDING=0` turns it off.
+**Seeing it here.** `npm --prefix services/site run preview` builds the live city with the eggs' videos into `engine/dist-sf-home/` and serves the page with it at `http://localhost:4321/`; `-- --no-build` serves the last build again. `npm run dev` lays the live view over `/` when `engine/dist-sf/landing/` exists, and says so when only the still will show. `SITE_LANDING=<folder>` names another build, and the server stops if that folder has no live city. `SITE_LANDING=0` turns it off.
 
 ## The older landing
 
