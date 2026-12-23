@@ -20,7 +20,7 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPatioBreakage, type PatioBreakageOptions } from './patio-breakage.ts'
-import { BLADE_H, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
+import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
 const M = 10 // 10 world cells per metre
 const GRID_CELL = 100 // 100 m spatial index bucket
@@ -371,6 +371,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (hasWallBacking(s.x - rx * span, wallY, s.z - rz * span, s.nx, s.nz)) wallBits |= 1
     if (hasWallBacking(s.x, wallY, s.z, s.nx, s.nz)) wallBits |= 2
     if (hasWallBacking(s.x + rx * span, wallY, s.z + rz * span, s.nx, s.nz)) wallBits |= 4
+    // A tall cabinet (`bl` 2) hangs by arms 4 to 7.5 m up, near one end of its shop: the wall there counts too.
+    if (s.bl === 2) for (let i = 0, u = bladeAlong(s); i < 8; i++) {
+      if (hasWallBacking(s.x + rx * u, gRef / M + 4 + i * 0.5, s.z + rz * u, s.nx, s.nz)) wallBits |= 8 << i
+    }
     return ((gWall >> 1) * 73856093) ^ ((gFront >> 1) * 19349663) ^ (topF << 4) ^ (k1 << 8) ^ (k2 << 12) ^ (wallBits << 16)
   }
 
@@ -516,19 +520,26 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, STYLE_C ? { ...st, glow: true } : st, measure))
 
     // Projecting perpendicular double-sided blade sign (for eateries, cafés, bookshops, florists, bars, corner stores)
-    const blade = bladePlace(s, measure)
+    const solid = (x: number, y: number, z: number) => {
+      const kind = o.land.world_kind(Math.round(x * M), Math.round(y * M), Math.round(z * M)) & 15
+      return kind !== 0 && kind !== 13 && kind !== 5
+    }
+    const blade = bladePlace(s, measure, solid)
     if (blade) {
       const bxWall = s.x + rx * blade.along
       const bzWall = s.z + rz * blade.along
       const bladeY = blade.y
       if (hasWallBacking(bxWall, bladeY, bzWall, s.nx, s.nz, outOffsetM) || hasWallBacking(bxWall, bladeY + 0.3, bzWall, s.nx, s.nz, outOffsetM)) {
-        // Bracket mounted flush at wall, projecting outward along (nx, nz)
-        const bracket = o.pieces.add(kkit.bladeBracket.born, true)
-        bracket.cell = kkit.bladeBracket.cell
-        bracket.pos = [(bxWall + s.nx * (outOffsetM - 0.10)) * M, (bladeY + BLADE_H * 0.5 + 0.08) * M, (bzWall + s.nz * (outOffsetM - 0.10)) * M]
-        // bladeBracket extends along +X; rotate +X to (nx, nz) via yaw = atan2(-nz, nx)
-        bracket.rot = yawQuat(Math.atan2(-s.nz, s.nx))
-        pieces.push(bracket)
+        // A cabinet brings arms of its own.
+        if (!blade.tall) {
+          // Bracket mounted flush at wall, projecting outward along (nx, nz)
+          const bracket = o.pieces.add(kkit.bladeBracket.born, true)
+          bracket.cell = kkit.bladeBracket.cell
+          bracket.pos = [(bxWall + s.nx * (outOffsetM - 0.10)) * M, (bladeY + BLADE_H * 0.5 + 0.08) * M, (bzWall + s.nz * (outOffsetM - 0.10)) * M]
+          // bladeBracket extends along +X; rotate +X to (nx, nz) via yaw = atan2(-nz, nx)
+          bracket.rot = yawQuat(Math.atan2(-s.nz, s.nx))
+          pieces.push(bracket)
+        }
         signs.push(bladeSpec(s, STYLE_C ? { ...st, glow: true } : st, measure, blade))
       }
     }

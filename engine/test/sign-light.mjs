@@ -10,8 +10,8 @@ const bits = new Proxy({}, { get: () => 1 })
 for (const n of ['GPUBufferUsage', 'GPUTextureUsage', 'GPUShaderStage']) globalThis[n] = bits
 globalThis.location ??= { search: '', href: 'http://localhost/' }
 
-const { createSignLight, boardLight, BLADE_PINK, BLADE_CYAN } = await import('../page/sign-light.ts')
-const { shopJoinery, RUN_FLOATS } = await import('../page/shop-joinery.ts')
+const { createSignLight, boardLight, BLADE_LIGHTS } = await import('../page/sign-light.ts')
+const { shopJoinery, neonPick, RUN_FLOATS } = await import('../page/shop-joinery.ts')
 const { createLocalLights } = await import('../page/lights.ts')
 
 let n = 0
@@ -35,7 +35,10 @@ const front = (seed) => {
 }
 
 ok('a neon blade the joinery hangs is a light of its tube\'s colour, out over the pavement', () => {
-  for (const [seed, tube] of [[32, BLADE_PINK], [4, BLADE_CYAN]]) {
+  // The seeds the joinery hangs a blade for (seed % 7 is 4), one for each tube.
+  const seeds = BLADE_LIGHTS.map((_, tube) => Array.from({ length: 200 }, (_, i) => 4 + 7 * i).find((s) => Math.trunc(neonPick(s) / 5) === tube))
+  for (const [t, seed] of seeds.entries()) {
+    const tube = BLADE_LIGHTS[t]
     const light = createSignLight(), panels = front(seed)
     light.show({}, [], panels)
     assert.equal(light.count, 1, `seed ${seed}`)
@@ -49,8 +52,13 @@ ok('a neon blade the joinery hangs is a light of its tube\'s colour, out over th
 
 ok('the shader still paints the tubes the way the lights read them', () => {
   const src = readFileSync(new URL('../page/shop-shading.ts', import.meta.url), 'utf8')
-  assert.match(src, /let pattern = u32\(seed\) % 6u;/)
-  assert.match(src, /if \(mat == 9\.0\) \{[\s\S]{0,200}select\(vec3f\(0\.025,0\.85,1\.0\),vec3f\(1\.0,0\.044,0\.26\),pattern < 3u\)/)
+  assert.match(src, /mat == 9\.0\) \{ return neonBlade\([^;]*u32\(i\.uvRect\.w\)/)
+  const tubes = [...src.match(/let tubes = array<vec3f,5>\(([\s\S]*?)\);/)[1].matchAll(/vec3f\(([^)]*)\)/g)].map((m) => m[1].split(',').map(Number))
+  assert.equal(tubes.length, BLADE_LIGHTS.length)
+  const order = (c) => [0, 1, 2].sort((a, b) => c[b] - c[a]).join()
+  const seen = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  for (const [i, l] of BLADE_LIGHTS.entries()) assert.ok(seen(l) <= seen(BLADE_LIGHTS[0]) + 1e-9, `tube ${i} washes no house brighter than the cyan`)
+  for (const [i, tube] of tubes.entries()) assert.equal(order(BLADE_LIGHTS[i]), order(tube), `tube ${i} and its light are one hue`)
 })
 
 ok('a board lights the road as bright as its face, and in its colour', () => {
@@ -60,6 +68,16 @@ ok('a board lights the road as bright as its face, and in its colour', () => {
   const light = createSignLight()
   light.show({}, [{ ...board([0, 134, 0]), style: { ...cream, glow: false } }])
   assert.equal(light.count, 0, 'a painted board throws none')
+})
+
+ok('a cabinet lights by its letters and tube, not its enamel', () => {
+  const box = style('#9c2420', '#fff1cf', '#ffc24a')
+  assert.deepEqual(boardLight(box, true), boardLight({ ...box, bg: '#000000' }, true))
+  const sign = { kind: 'blade', at: [0, 160, 20], hu: [0, 0, 3.5], hv: [0, 16, 0], normal: [1, 0, 0], style: box, cabinet: { paint: 0 } }
+  const light = createSignLight()
+  light.show({}, [sign])
+  const [s] = lit(light)
+  assert.ok(peak(s) > 0.1 && s.at[2] > 23 && s.dir[2] > 0.5, 'out over the pavement')
 })
 
 ok('none by day, none on Min, none when turned off', () => {
