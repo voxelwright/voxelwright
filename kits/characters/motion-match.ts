@@ -10,7 +10,7 @@
  * Lengths are cells, headings radians. In the set a heading is positive to the left; `yaw` (people.ts) is clockwise.
  */
 import type { CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
-import { setsOff } from '../../engine/page/people.ts'
+import { BENDS, CORNERS, pullsUp, setsOff } from '../../engine/page/people.ts'
 import { forwardKinematics, limbRigFor } from './character-ik.ts'
 import { rotationInto, type MotionSet, type MotionTake } from './motion-set.ts'
 
@@ -212,14 +212,21 @@ const SEARCH = 0.1, SEARCH_LEAST = 0.05
 /** What is asked has changed when the speed asked for did by this much (cells a second), or its way by this (radians). */
 const CHANGED = 9
 /** How much nearer another frame has to be than going on is. */
-const STAYS = 0.86, STAYS_BY = 0.35
+const STAYS = 0.86, STAYS_BY = 0.8
+/** How much more where a planted shoe is counts than where a swinging one is. */
+const PLANTED = 1.5
 /** A frame this near to the one playing is the one playing (frames). */
 const SAME = 9
 /** How far the drawn body may stand from the page's (cells), and how fast it is let back (a second). */
 export const STRAYS = 2.4
 const RETURNS = 3.2, RETURNS_STANDING = 1.6
-/** The drawn facing goes to the one asked for beside the recording's own turning (a second), and is never further from it than this. */
-const TURNS = 4.5, TURNS_MOST = 1.9
+/** A body comes round to a new way as a person does, not at once: this share of what is left a second, and never quicker than this (radians a second). */
+const ROUND = 5, ROUND_MOST = 6.6
+/** The drawn facing goes to that beside the recording's own turning (a second), and is never further from it than this. */
+const TURNS = 2, TURNS_MOST = 1.2
+/** Told to turn right round (radians), it goes by whichever side the feet are ready for. */
+const ABOUT = 2.5
+const comesRound = (left: number, dt: number) => Math.sign(left) * Math.min(Math.abs(left) * (1 - Math.exp(-dt * ROUND)), ROUND_MOST * dt)
 /** A recording is played this much slower or faster to keep up with the body. */
 const SLOWEST = 0.8, FASTEST = 1.25
 
@@ -253,24 +260,38 @@ export function createMatcher(index: MotionIndex): Matcher {
   const { set, features, scale, takeOf, open, goes } = index, D = SIZE
   const query = new Float32Array(D), minds = new Float32Array(D).fill(1), cost = { stay: 0, best: 0, name: '' }
   const now: Matched = { take: 0, time: 0, rate: 1, cuts: 0, yaw: 0, offX: 0, offZ: 0, contacts: 0 }
-  let since = Infinity, goalX = 0, goalZ = 0, goalYaw = 0, x = 0, z = 0, on = false
+  // `aim`: the way the body faces as it comes round (it may be more than half a turn from the one asked for: it goes by that side).
+  let since = Infinity, goalX = 0, goalZ = 0, goalYaw = 0, x = 0, z = 0, on = false, aim = 0, left = 0
   const frameNow = () => { const take = set.takes[now.take], f = Math.round(now.time * set.fps); return take.first + (take.loop ? f % take.count : Math.min(take.count - 1, f)) }
 
   /** Where the body will be and face at each of `AHEAD`, as the drawn body sees it. */
-  const foresee = (b: Bound) => {
+  const foresee = (b: Bound, round: number) => {
     const c = Math.cos(now.yaw), s = Math.sin(now.yaw)
-    let vx = b.vx, vz = b.vz, px = 0, pz = 0, yaw = now.yaw, t = 0
-    const h = 1 / 30, gains = Math.hypot(b.goalX, b.goalZ) > Math.hypot(b.vx, b.vz)
+    let vx = b.vx, vz = b.vz, px = 0, pz = 0, yaw = aim, to = round, t = 0
+    const h = 1 / 30, wants = Math.hypot(b.goalX, b.goalZ), has = Math.hypot(b.vx, b.vz), legged = b.quick < 130
+    // (Turned back on itself, or told off all its grip, it changes as quickly as it can; else as legs do.)
+    const back = b.goalX * b.vx + b.goalZ * b.vz < -has * wants * 0.3, rate = (far: number) => !legged || back && far > wants ? b.quick : wants > has || back ? setsOff(far) : pullsUp(far)
     // A cell a second is much to a body standing and nothing to one that runs: how far off a way is goes by how fast it is.
     const near = 1 / (NEAR + Math.max(Math.hypot(b.vx, b.vz), Math.hypot(b.goalX, b.goalZ)) / 70)
     minds[12] = minds[14] = near ** 2
+    // A shoe that carries the body stays where it is: another recording has to have it there too.
+    for (const [a, on] of [[0, now.contacts & 3], [3, now.contacts & 12]] as const) minds[a] = minds[a + 2] = on ? PLANTED : 1
     // (How fast the body goes is the page's, whatever has been playing.)
     query[12] = (c * b.vx + s * b.vz) * scale[12]; query[14] = (-s * b.vx + c * b.vz) * scale[14]
     AHEAD.forEach((until, w) => {
       while (t < until - 1e-6) {
-        const dx = b.goalX - vx, dz = b.goalZ - vz, far = Math.hypot(dx, dz), k = far > 0 ? Math.min(1, (gains ? Math.min(b.quick, setsOff(far)) : b.quick) * h / far) : 0
-        vx += dx * k; vz += dz * k; px += vx * h; pz += vz * h
-        yaw += wrap(b.yaw - yaw) * (1 - Math.exp(-h * 9))
+        const v = Math.hypot(vx, vz), bend = wants > 1 && v > BENDS.from && legged ? wrap(Math.atan2(b.goalZ, b.goalX) - Math.atan2(vz, vx)) : 0
+        if (Math.abs(bend) > 0.02 && Math.abs(bend) < BENDS.most) {
+          // Swinging round at a run, as the page takes it: no slower for that, by so much at once.
+          const to = Math.atan2(vz, vx) + Math.sign(bend) * Math.min(Math.abs(bend), CORNERS / v * h), on = v < wants ? Math.min(wants, v + setsOff(wants - v) * h) : Math.max(wants, v - pullsUp(v - wants) * h)
+          vx = Math.cos(to) * on; vz = Math.sin(to) * on
+        } else {
+          const dx = b.goalX - vx, dz = b.goalZ - vz, far = Math.hypot(dx, dz), k = far > 0 ? Math.min(1, rate(far) * h / far) : 0
+          vx += dx * k; vz += dz * k
+        }
+        px += vx * h; pz += vz * h
+        const by = comesRound(to, h)
+        yaw += by; to -= by
         t += h
       }
       // Right and back of the drawn body: `yaw` is clockwise from -z.
@@ -291,7 +312,7 @@ export function createMatcher(index: MotionIndex): Matcher {
     index, now, cost,
     step(dt, b, from) {
       if (from || !on) {
-        now.yaw = from?.yaw ?? b.yaw; now.offX = now.offZ = 0
+        now.yaw = aim = from?.yaw ?? b.yaw; goalYaw = b.yaw; left = wrap(b.yaw - aim); now.offX = now.offZ = 0
         x = b.x; z = b.z; since = Infinity; on = true
       }
       const take0 = set.takes[now.take], f0 = frameNow()
@@ -305,28 +326,47 @@ export function createMatcher(index: MotionIndex): Matcher {
         const back = Math.exp(-dt * (body > 4 ? RETURNS : RETURNS_STANDING)), far = Math.hypot(now.offX, now.offZ) * back, k = far > STRAYS ? STRAYS / far : 1
         now.offX *= back * k; now.offZ *= back * k
         now.yaw -= goes[f0 * 3 + 2] * by
-        const turn = wrap(b.yaw - now.yaw), eased = turn * (1 - Math.exp(-dt * TURNS))
-        now.yaw = wrap(Math.abs(turn - eased) > TURNS_MOST ? b.yaw - Math.sign(turn) * TURNS_MOST : now.yaw + eased)
+        const by2 = comesRound(left, dt)
+        aim = wrap(aim + by2); left -= by2
+        const turn = wrap(aim - now.yaw), eased = turn * (1 - Math.exp(-dt * TURNS))
+        const was = now.yaw, on = now.contacts & 15, l = on & 3 ? 1 : 0, r = on & 12 ? 1 : 0
+        now.yaw = wrap(Math.abs(turn - eased) > TURNS_MOST ? aim - Math.sign(turn) * TURNS_MOST : now.yaw + eased)
+        if (l + r) {
+          // Turned about the shoe that carries it, not about its own middle: that shoe stays where it is.
+          const o = f0 * D, tx = (features[o] * l + features[o + 3] * r) / (l + r) / scale[0], tz = (features[o + 2] * l + features[o + 5] * r) / (l + r) / scale[2]
+          const c1 = Math.cos(was), s1 = Math.sin(was), c2 = Math.cos(now.yaw), s2 = Math.sin(now.yaw)
+          now.offX += (c1 - c2) * tx - (s1 - s2) * tz; now.offZ += (s1 - s2) * tx + (c1 - c2) * tz
+        }
         now.time += by
         if (take0.loop) now.time %= take0.count / set.fps
       }
       x = b.x; z = b.z
       since += dt
       const ended = !take0.loop && now.time * set.fps >= take0.count - 2
-      const changed = Math.hypot(b.goalX - goalX, b.goalZ - goalZ) > CHANGED || Math.abs(wrap(b.yaw - goalYaw)) > 0.5
+      // The way asked for goes on by the side it was going round by, unless it has gone past it.
+      const news = wrap(b.yaw - goalYaw)
+      left += news; goalYaw = b.yaw
+      if (Math.abs(left) > Math.PI + 0.4) left = wrap(left)
+      const changed = Math.hypot(b.goalX - goalX, b.goalZ - goalZ) > CHANGED || Math.abs(news) > 0.5
       if (from || ended || since >= SEARCH || changed && since >= SEARCH_LEAST) {
-        since = 0; goalX = b.goalX; goalZ = b.goalZ; goalYaw = b.yaw
+        since = 0; goalX = b.goalX; goalZ = b.goalZ
         const f = frameNow()
         if (from) for (let d = 0; d < POSE; d++) query[d] = from.pose[d] * scale[d]
         else for (let d = 0; d < POSE; d++) query[d] = features[f * D + d]
-        foresee(b)
-        const stay = from || ended ? Infinity : costOf(f, Infinity)
-        let best = stay === Infinity ? Infinity : stay * STAYS - STAYS_BY, at = -1
-        for (let g = 0; g < set.frames; g++) {
-          if (!open[g] || Math.abs(g - f) < SAME && takeOf[g] === now.take && !from && !ended) continue
-          const v = costOf(g, best)
-          if (v < best) { best = v; at = g }
+        let best = Infinity, at = -1, stay = Infinity
+        const search = (round: number) => {
+          foresee(b, round)
+          const own = from || ended ? Infinity : costOf(f, Infinity)
+          let least = own === Infinity ? Infinity : own * STAYS - STAYS_BY, found = -1
+          for (let g = 0; g < set.frames; g++) {
+            if (!open[g] || Math.abs(g - f) < SAME && takeOf[g] === now.take && !from && !ended) continue
+            const v = costOf(g, least)
+            if (v < least) { least = v; found = g }
+          }
+          if (least < best) { best = least; at = found; stay = own; left = round }
         }
+        search(left)
+        if (Math.abs(left) > ABOUT && Math.abs(news) > 0.5) search(left - Math.sign(left) * Math.PI * 2)
         cost.stay = stay; cost.best = at < 0 ? stay : best
         if (at >= 0) {
           now.take = takeOf[at]; now.time = (at - set.takes[now.take].first) / set.fps; now.cuts++

@@ -1118,12 +1118,17 @@ const GIVE = 0.16
 const smooth = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
 /** What `smooth` was given, from what it gave (0 to 1). */
 const unsmooth = (v: number) => 0.5 - Math.sin(Math.asin(1 - 2 * Math.max(0, Math.min(1, v))) / 3)
-/** How fast legs bring a body behind the eye up to a run, and to a stand again when they are let go (cells a second, a second): what a
- * runner's own feet do in the recordings. Turned back on itself, or aiming, it has all of its grip (`FOOTING`, person.ts). */
-export const SETS_OFF = 125, PULLS_UP = 105
-/** The same with `far` still to go to the speed asked for: the last of a sprint comes slower than its first steps. The motion set's
- * search foresees the body by it. */
-export const setsOff = (far: number): number => Math.min(SETS_OFF, 25 + far * 3.5)
+/** How fast legs bring a body behind the eye up to a run with `far` still to go to the speed asked for, and to a lesser one or a stand
+ * with `far` over (cells a second, a second): as a runner's own feet do in the recordings, the last of it slower than the first.
+ * Turned back on itself it plants a foot (`COMES_BACK`). The motion set's search foresees the body by the same. Aiming, or in the
+ * head, it has all of its grip (`FOOTING`, person.ts). */
+export const setsOff = (far: number): number => Math.min(125, 40 + far * 4)
+export const pullsUp = (far: number): number => 70 + far * 0.75
+export const COMES_BACK = 118
+/** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
+export const CORNERS = 215
+/** Above what speed it swings round like that, and up to how much of a turn (radians): more than that it plants a foot and comes back. */
+export const BENDS = { from: 20, most: 1.9 } as const
 /** How long a pair of steps is at a pace (cells a second): a walker's 14.4 cells, a runner's up to seven metres. Whoever moves a figure gives distance over this as `stride`. */
 export const strideAt = (pace: number) => STRIDE + Math.max(0, Math.min(56, (pace - 16) * 0.5))
 /** How much of a run a pace is, 0 a walk to 1 a run. */

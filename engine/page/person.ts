@@ -21,7 +21,7 @@ import { numbers, type Motor } from './living.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
-import { PULLS_UP, runningAt, SETS_OFF, setsOff, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
+import { BENDS, COMES_BACK, CORNERS, pullsUp, runningAt, setsOff, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
 import type { CarEntryPose } from './car-entry.ts'
 import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
@@ -154,8 +154,6 @@ export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 :
 const UNARMED = 45
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
-/** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
-const CORNERS = 215
 /** What a sprint does to the eye behind it: how much wider it opens (degrees), how far it falls back (cells), and how far it leans into a bend (radians). */
 const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 /** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
@@ -397,7 +395,7 @@ export function person(o: {
   const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
-  /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`SETS_OFF`). */
+  /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */
   const legs: [number, number] = [0, 0]
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
@@ -1253,7 +1251,7 @@ export function person(o: {
         let bend = Number.isNaN(course) ? 0 : wants - course
         bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2
         const most = CORNERS / Math.max(1, fast) * dt * scale
-        const bends = long > 0.01 && fast > 20 && Math.abs(bend) < 1.9 && Math.abs(bend) > most
+        const bends = long > 0.01 && fast > BENDS.from && Math.abs(bend) < BENDS.most && Math.abs(bend) > most
         course = long > 0.01 ? (bends ? course + Math.sign(bend) * most : wants) : NaN
         const goes = long > 0.01 ? course : wants
         lean += ((bends ? Math.sign(bend) * Math.min(1, fast / 70) : 0) - lean) * (1 - Math.exp(-dt * 7))
@@ -1267,10 +1265,10 @@ export function person(o: {
           if (out > 30) for (const a of [0, 1] as const) legs[a] = felt[a * 2] + (legs[a] - felt[a * 2]) * 30 / out
           let on = legs[0] * c + legs[1] * s, aside = legs[1] * c - legs[0] * s
           if (long > 0.01) {
-            on = on < asks ? Math.min(asks, on + (on < 0 ? FOOTING : setsOff(asks - on)) * by) : Math.max(asks, on - PULLS_UP * by)
+            on = on < asks ? Math.min(asks, on + (on < 0 ? COMES_BACK : setsOff(asks - on)) * by) : Math.max(asks, on - pullsUp(on - asks) * by)
             aside -= Math.sign(aside) * Math.min(Math.abs(aside), CORNERS * by)
-          } else { const goesAt = Math.hypot(on, aside), k = goesAt > 0 ? Math.max(0, goesAt - PULLS_UP * by) / goesAt : 0; on *= k; aside *= k }
-          footMotion.quick = long > 0.01 ? on < 0 ? FOOTING : SETS_OFF : PULLS_UP
+          } else { const goesAt = Math.hypot(on, aside), k = goesAt > 0 ? Math.max(0, goesAt - pullsUp(goesAt) * by) / goesAt : 0; on *= k; aside *= k }
+          footMotion.quick = COMES_BACK
           legs[0] = on * c - aside * s; legs[1] = on * s + aside * c
           // (What a wall holds it up from is what it is told, not what it is on its way to.)
           footMotion.requested = Math.min(footMotion.requested, Math.hypot(on, aside))
