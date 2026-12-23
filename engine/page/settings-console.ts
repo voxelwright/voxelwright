@@ -971,6 +971,7 @@ html[data-vx-hwui="1"] #realm-sky[data-vx-gpu-ready] .esc-rail .esc-tab {
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-field { flex: 1 1 240px; }
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-tod { flex: 2 1 360px; }
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-look { flex-basis: 100%; }
+#realm-sky .esc-pane.world > .sky-shared { flex: 0 0 100%; grid-column: 1 / -1; }
 
 @media (min-width: 1000px) and (min-height: 620px) and (pointer: fine) {
   /* Both desktop cases span 89.5% of the 16:9 view. Leave more sky
@@ -1489,7 +1490,7 @@ html:not(.first) #realm-sky[data-esc-translucent][data-vx-gpu] .esc-brand { colo
     translate: -50% 0;
   }
   #realm-sky[data-vx-surface="hardware"] .esc-pane.world { flex-direction: column; }
-  #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-field { flex: none; }
+  #realm-sky[data-vx-surface="hardware"] .esc-pane.world > :is(.esc-field, .sky-shared) { flex: none; }
   /* The aperture: a recessed window whose machined upper and lower lips clip what scrolls under them. */
   #realm-sky .esc-aperture.vx-craft-aperture {
     display: grid;

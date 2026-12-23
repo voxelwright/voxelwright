@@ -42,8 +42,21 @@ const asks = async (ask) => {
 /** A picture of what all of them see, looking one way. */
 const picture = async (what, yaw, pitch) => {
   for (let i = 0; i < 4; i++) { await Promise.all(t.players.map((p) => p.look(yaw, pitch))); await t.wait(500) }
-  await t.shots(what)
+  // (Off the graphics card: a browser's own screenshot of two busy pages is now and then seconds old.)
+  await t.shots(what, t.players, 'picture')
 }
+/** While the sky comes round to a change the page goes on drawing: the longest it stood still, and how many frames it drew. */
+const drawn = (p, ms) => p.page.evaluate((ms) => new Promise((ok) => {
+  const e = globalThis.engine, from = performance.now(), first = e.frames
+  let at = from, seen = first, longest = 0
+  const step = () => {
+    const now = performance.now()
+    if (e.frames !== seen) { longest = Math.max(longest, now - at); seen = e.frames; at = now }
+    if (now - from < ms) return void requestAnimationFrame(step)
+    ok({ frames: e.frames - first, longest: Math.round(Math.max(longest, now - at)), hour: e.hour, yaw: e.pose.yaw })
+  }
+  requestAnimationFrame(step)
+}), ms)
 
 try {
   await t.ada.eval(async (e) => { if (!e.realmControls) await new Promise((r) => setTimeout(r, 3000)) })
@@ -97,7 +110,9 @@ try {
     await same('a third, who came later', { weather: 'clear' })
     await picture('late', -1.2, 0.1)
     await asks({ hour: 22 })
-    await t.wait(13_000)
+    const went = await drawn(t.ada, 11_000)
+    t.check(went.frames > 100 && went.longest < 500, `Ada's city goes on being drawn as night falls (${went.frames} frames in 11 s, the longest ${went.longest} ms)`)
+    await t.wait(2000)
     await same('night', { hour: 22.2 })
     await picture('night', 0.9, 0.02)
     await asks({ hour: 15, weather: 'fog' })
@@ -111,7 +126,7 @@ try {
     await picture('rain', 0.9, -0.2)
 
     await asks({ weather: 'auto' })
-    await other().eval((e) => e.realmControls.fold(false))
+    await other().press('Escape')
     await t.wait(1500)
     const pane = await other().page.evaluate(() => ({ note: document.querySelector('.sky-shared')?.checkVisibility() ? document.querySelector('.sky-shared').textContent : '', free: [...document.querySelectorAll('#esc-pane-world input[type=range], input[name=realm-weather], input[name=realm-mode]')].filter((i) => !i.disabled).length }))
     t.check(/server/.test(pane.note) && pane.free === 0, `Settings says "${pane.note}", and nothing there sets the sky (${pane.free} do)`)

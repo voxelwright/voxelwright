@@ -139,10 +139,10 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   }
   for (const [i, n] of names.entries()) await comes(n, i)
 
-  /** What everyone sees now, side by side in one picture, by name. */
-  const shots = async (what, who = players) => {
+  /** What everyone sees now, side by side in one picture, by name: their screens, or with `how` 'picture' the drawn city alone, which is never an old frame. */
+  const shots = async (what, who = players, how = 'shot') => {
     const taken = []
-    for (const p of who) taken.push({ name: p.name, png: (await p.shot()).toString('base64'), size: p.page.viewportSize() })
+    for (const p of who) taken.push({ name: p.name, png: (await p[how]()).toString('base64'), size: p.page.viewportSize() })
     const context = await browser.newContext({ deviceScaleFactor: 1, viewport: { width: taken.reduce((w, t) => w + t.size.width + 8, 0), height: Math.max(...taken.map((t) => t.size.height)) + 26 } }), sheet = await context.newPage()
     await sheet.setContent(`<body style="margin:0;background:#111;color:#eee;font:16px sans-serif;display:flex;gap:8px">${taken.map((t) => `<div><div style="height:26px;padding-left:6px">${t.name} sees</div><img src="data:image/png;base64,${t.png}"></div>`).join('')}</body>`)
     const path = join(out, `${what}.png`)
