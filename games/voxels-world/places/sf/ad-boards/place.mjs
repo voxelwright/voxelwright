@@ -2,6 +2,11 @@
 // and writes placed.ts, which is what the game reads and what counts. Run it by hand when a sighting is added:
 //
 //   node games/voxels-world/places/sf/ad-boards/place.mjs --dist <realm build> [--dry]
+//   node games/voxels-world/places/sf/ad-boards/place.mjs --dist <realm build> --check [--settle]
+//
+// After a new release of the city's ground, --check says which boards no longer stand right where they are. --settle then
+// sets the feet of those whose ground only rose or sank, finds a new place for those that cannot stay (where their ad was
+// seen, by the same rules), and leaves every other board alone. Ids, ads and shapes stay.
 //
 // A photo tells where the reader was, not where the board stands. So a board's place is searched for beside the road
 // ahead of that point: open ground for its column or a roof for its legs, no road or deck through it, its whole panel
@@ -16,6 +21,7 @@ import { openCity } from '../../../../../engine/test/lib/city.mjs'
 import { place } from '../../../../../engine/runtime/utm.ts'
 import { ADS } from './ads.ts'
 import { PANEL, SHORT, frameOf } from './board.ts'
+import { PLACED } from './placed.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? null : process.argv[i + 1] }
@@ -58,6 +64,20 @@ const named = (ad) => { const n = (used.get(ad) ?? 0) + 1; used.set(ad, n); retu
 const shape = (ad) => { const a = ADS.find((a) => a.id === ad); if (!a) throw Error(`${ad}: no such ad`); return a.panel ?? 'long' }
 const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
+/** What a big board's column, or its legs, stand on: open ground or one flat roof, never a road (`clear`). */
+function footingOf(land, at) {
+  let clear = true, roof = false
+  const footing = []
+  for (let i = -9; i <= 9; i += 3) for (let j = -9; j <= 9; j += 3) {
+    const x = at[0] + i, z = at[1] + j, f = land.feet(x, z), g = land.ground(x, z)
+    if (land.deck(x, z) > NONE + 1 || (f - g < 20 && (land.top(x, z) === ROAD || land.top(x, z) === LEAVES))) clear = false
+    if (f - g >= 20) roof = true
+    footing.push(f)
+  }
+  const foot = Math.min(...footing)
+  return { clear, roof, foot, rise: Math.max(...footing) - foot }
+}
+
 function bulletin(land, p, sight) {
   const deckHere = land.deck(...p), onDeck = deckHere > NONE + 1
   const level = onDeck ? deckHere : land.ground(...p)
@@ -79,19 +99,9 @@ function bulletin(land, p, sight) {
       low = Math.min(low, f); high = Math.max(high, f)
       return true
     }, 6)) continue
-    // Its column, or its legs: on open ground or on one flat roof, never on a road.
-    let clear = true, roof = false
-    const footing = []
-    for (let i = -9; i <= 9; i += 3) for (let j = -9; j <= 9; j += 3) {
-      const x = at[0] + i, z = at[1] + j, f = land.feet(x, z), g = land.ground(x, z)
-      if (land.deck(x, z) > NONE + 1 || (f - g < 20 && (land.top(x, z) === ROAD || land.top(x, z) === LEAVES))) clear = false
-      if (f - g >= 20) roof = true
-      footing.push(f)
-    }
-    if (!clear || over > NONE + 1) continue
-    const foot = Math.min(...footing)
-    if (roof && (high - low > 34 || low < land.ground(...at) + 20)) continue
-    if (!roof && Math.max(...footing) - foot > 14) continue
+    if (over > NONE + 1) continue
+    const { clear, roof, foot, rise } = footingOf(land, at)
+    if (!clear || (roof ? high - low > 34 || low < land.ground(...at) + 20 : rise > 14)) continue
     const base = Math.max(level + 58, high + (roof ? 16 : 22)), kind = roof ? 'roof' : 'pole'
     const post = base - (roof ? low : foot)
     if (base > level + 190 || post > (roof ? 120 : 330)) continue
@@ -136,8 +146,64 @@ function kiosk(land, p) {
   return null
 }
 
+function write(all) {
+  writeFileSync(join(HERE, 'placed.ts'), `// Where the AI billboards stand (#2450). Written by place.mjs from sightings.json; board.ts says what each field is. An id
+// is kept in players' saves: never rename one, and never give a gone board's id to another.
+import type { BoardRecord } from './board.ts'
+
+export const PLACED: readonly BoardRecord[] = [
+${all.map(({ cost, ...b }) => `  ${JSON.stringify(b)},`).join('\n')}
+]
+`)
+}
+
+/** Where a placed board's foot and base belong on this ground, or why it cannot stand where it is. */
+function standsNow(land, b) {
+  let low = Infinity, high = -Infinity, why = null
+  under(b.at, b.bearing, b.kind, (x, z) => {
+    const f = land.feet(x, z)
+    if (b.kind === 'kiosk' && !flat(land, x, z)) why ??= `not on pavement (${land.top(x, z) === ROAD ? 'on the road' : `material ${land.top(x, z)}, ${f - land.ground(x, z)} over the ground`})`
+    if (b.kind !== 'kiosk' && land.deck(x, z) > NONE + 1) why ??= 'over a deck'
+    low = Math.min(low, f); high = Math.max(high, f)
+  }, b.kind === 'kiosk' ? 2 : 6)
+  if (b.kind === 'kiosk') return { why: why ?? (high - low > 3 ? `on a slope of ${high - low}` : null), foot: low, base: high + 5 }
+  const { clear, roof, foot, rise } = footingOf(land, b.at)
+  if (!clear) why ??= 'on a road, under a deck or in a tree'
+  if (roof !== (b.kind === 'roof')) why ??= roof ? 'its column is in a building' : 'its roof is gone'
+  if (!roof && rise > 14) why ??= `its column is on a step of ${rise}`
+  return { why, foot: roof ? low : foot, base: Math.max(b.base, high + (roof ? 16 : 22)) }
+}
 const points = seen.map((s) => { const { x, z } = place(...s.at); return { ...s, p: [round(x), round(z)] } })
 const kept = points.filter((s, i) => !points.some((o, j) => j < i && o.ad === s.ad && gap(o.p, s.p) < 1500))
+if (process.argv.includes('--check')) {
+  const settle = process.argv.includes('--settle'), big = PLACED.filter((b) => b.kind !== 'kiosk'), street = (at, r) => open([at[0] - r, at[1] - r, at[0] + r, at[1] + r])
+  const land = await open([0, 1].map((a) => Math.min(...big.map((b) => b.at[a])) - 3000).concat([0, 1].map((a) => Math.max(...big.map((b) => b.at[a])) + 3000)))
+  const wrong = [], sunk = [], now = new Map()
+  for (const b of PLACED) {
+    const { why, foot, base } = standsNow(b.kind === 'kiosk' ? await street(b.at, 200) : land, b)
+    if (why) wrong.push({ b, why })
+    else if (foot !== b.foot || base !== b.base) sunk.push(`${b.id} (${b.kind}): foot ${b.foot} -> ${foot}, base ${b.base} -> ${base}`)
+    now.set(b.id, why ? null : { ...b, foot, base })
+  }
+  // Those that stay come first: a board that moves keeps clear of them.
+  boards.push(...[...now.values()].filter(Boolean))
+  let stuck = 0
+  for (const { b, why } of wrong) {
+    let to = ''
+    if (settle) {
+      const s = kept.filter((s) => s.ad === b.ads[0] && !!s.street === (b.kind === 'kiosk')).sort((m, n) => gap(m.p, b.at) - gap(n.p, b.at))[0]
+      const got = s && (s.street ? kiosk(await street(s.p, 900), s.p) : bulletin(land, s.p, s))
+      if (got) { const { cost, ...rest } = got, moved = { ...b, ...rest }; now.set(b.id, moved); boards.push(moved); to = `; moved ${Math.round(gap(b.at, moved.at) / 10)} m, to a ${moved.kind} at ${moved.at}` }
+      else { now.set(b.id, b); stuck++; to = '; NO OTHER PLACE' }
+    }
+    console.log(`${b.id} (${b.kind}, ${b.at}): ${why}${to}`)
+  }
+  for (const line of sunk) console.log(line)
+  console.log(`${PLACED.length} boards: ${wrong.length} cannot stand where they are, ${sunk.length} have their ground at another height`)
+  if (settle && wrong.length + sunk.length) write([...now.values()])
+  process.exit((settle ? stuck : wrong.length + sunk.length) ? 1 : 0)
+}
+
 // Freeway ads together (one city for all of them), and each poster with the streets round it.
 const main = kept.filter((s) => !s.street), wide = [0, 1].map((a) => Math.min(...main.map((s) => s.p[a])) - 3000).concat([0, 1].map((a) => Math.max(...main.map((s) => s.p[a])) + 3000))
 const missed = []
@@ -171,13 +237,5 @@ for (const ad of [...new Set(lost), ...away]) {
 for (const b of boards) if (b.kind === 'kiosk') b.ads[1] ??= b.ads[0]
 console.log(`${seen.length} sightings, ${kept.length} places, ${boards.length} boards (${['pole', 'roof', 'kiosk'].map((k) => `${boards.filter((b) => b.kind === k).length} ${k}`).join(', ')}); on a neighbour's back: ${missed.map((s) => s.ad).join(', ') || 'none'}; no place: ${lost.join(', ') || 'none'}; bare backs: ${boards.filter((b) => !b.ads[1]).length}`)
 console.log(`worst: ${[...boards].sort((a, b) => b.cost - a.cost).slice(0, 8).map((b) => `${b.id} ${b.cost}`).join(', ')}`)
-const text = `// Where the AI billboards stand (#2450). Written by place.mjs from sightings.json; board.ts says what each field is. An id
-// is kept in players' saves: never rename one, and never give a gone board's id to another.
-import type { BoardRecord } from './board.ts'
-
-export const PLACED: readonly BoardRecord[] = [
-${boards.map(({ cost, ...b }) => `  ${JSON.stringify(b)},`).join('\n')}
-]
-`
 if (process.argv.includes('--dry')) process.exit(0)
-writeFileSync(join(HERE, 'placed.ts'), text)
+write(boards)
