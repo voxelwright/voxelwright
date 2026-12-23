@@ -225,7 +225,7 @@ impl Store {
                 }
                 let s = cold.get_or_insert_with(crate::Scratch::new);
                 if loaded != Some(child) {
-                    crate::fill(s, child.x, child.y, child.z, child.level, &[]);
+                    super::pristine::fill(s, child);
                     for layer in [&self.overlay.sectors, &*staged] {
                         if let Some(blocks) = layer.get(&child) {
                             for (&id, image) in blocks {

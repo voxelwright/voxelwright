@@ -327,15 +327,21 @@ impl Store {
     }
 
     pub(super) fn kind(&self, x: i32, y: i32, z: i32) -> Kind {
+        self.held_kind(x, y, z).unwrap_or_else(|| Self::survey_kind(x, y, z))
+    }
+
+    /// The cell as a resident sector or an earlier write has it. `None` where only the survey knows.
+    fn held_kind(&self, x: i32, y: i32, z: i32) -> Option<Kind> {
         let key = Key { x: x >> 6, y: y >> 6, z: z >> 6, level: 0 };
         let p = [x, y, z].map(|n| n as usize & 63);
         let id = brick_id(p.map(|v| v >> 2));
         if let Some(r) = self.active.get(&key).filter(|r| !r.provisional) {
-            return r.sector.cell(&self.arena, id, lane(p));
+            return Some(r.sector.cell(&self.arena, id, lane(p)));
         }
-        if let Some(b) = self.overlay.sectors.get(&key).and_then(|m| m.get(&id)) {
-            return b.cells[lane(p)];
-        }
+        self.overlay.sectors.get(&key).and_then(|m| m.get(&id)).map(|b| b.cells[lane(p)])
+    }
+
+    fn survey_kind(x: i32, y: i32, z: i32) -> Kind {
         if crate::podium::on() {
             return crate::podium::kind_single(x, y, z);
         }
@@ -433,7 +439,7 @@ impl Store {
             } else {
                 // A cold or provisional sector needs the real survey. No
                 // maker request or old edit stream is required.
-                crate::fill(s, key.x, key.y, key.z, 0, &[]);
+                super::pristine::fill(s, key);
                 let saved = self.overlay.sectors.get(&key);
                 if let Some(saved) = saved {
                     for (&id, image) in saved {
@@ -613,18 +619,24 @@ impl Store {
                 }
             }
         }
-        for (j, mask) in dirty.into_iter().enumerate() {
-            for i in bits(mask) {
-                let x = x0 + 4 * i as i32;
-                let z = z0 + 4 * j as i32;
-                let height = &mut out[j * 64 + i];
-                *height = if self.kind(x, from, z) != 0 {
-                    (from + 1..=high).find(|&y| self.kind(x, y, z) == 0).unwrap_or(from + 1000) as f32
-                } else {
-                    (low..from).rev().find(|&y| self.kind(x, y, z) != 0).map_or_else(|| height.min(low as f32), |y| (y + 1) as f32)
-                };
+        super::pristine::with_floor(x0, z0, low, |survey| {
+            for (j, mask) in dirty.into_iter().enumerate() {
+                for i in bits(mask) {
+                    let x = x0 + 4 * i as i32;
+                    let z = z0 + 4 * j as i32;
+                    let height = &mut out[j * 64 + i];
+                    let mut solid = |y| match self.held_kind(x, y, z) {
+                        Some(k) => k != 0,
+                        None => survey.solid(j * 64 + i, y, || Self::survey_kind(x, y, z) != 0),
+                    };
+                    *height = if solid(from) {
+                        (from + 1..=high).find(|&y| !solid(y)).unwrap_or(from + 1000) as f32
+                    } else {
+                        (low..from).rev().find(|&y| solid(y)).map_or_else(|| height.min(low as f32), |y| (y + 1) as f32)
+                    };
+                }
             }
-        }
+        });
     }
 }
 

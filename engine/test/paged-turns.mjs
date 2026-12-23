@@ -271,6 +271,60 @@ for (const [form, piece] of [
   } finally { PagedRuntime.turnMs = saved }
 })
 
+// A fire writes one edit a sector ten times a second for as long as it burns (#2443). One commit a write let the
+// queue grow for minutes after the last rocket.
+test('a fire that has queued 2,000 writes over eight sectors catches up in a few commits', async () => {
+  const { r, c } = runtime()
+  const saved = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0
+  try {
+    const burnt = Array.from({ length: 2000 }, (_, i) => {
+      const x = i % 8 * 64 + (i >> 3) % 60, y = 520 + (i >> 3) % 40
+      return { type: 'edit', intent: i + 1, group: 0, request: { upper: false },
+        edit: rows([x, x + 1, y, 31, i % 5 ? 0 : 0x5518], [x, y, 31, x + 1, y + 1, 32]) }
+    })
+    const answered = []
+    let turns = 0
+    for (let commands = burnt; turns < 8 && answered.length < 2000; commands = [], turns++) {
+      answered.push(...(await r.run({ commands, budget: 0 })).reactions.map(x => x.intent))
+    }
+    assert.equal(answered.length, 2000, `only ${answered.length} of 2,000 writes landed in ${turns} one-op turns`)
+    assert.deepEqual(answered.toSorted((a, b) => a - b), burnt.map(b => b.intent), 'a write was answered twice or not at all')
+    assert.equal(c.paged_stat(5), 2000, 'every write acknowledges one intent')
+  } finally { PagedRuntime.turnMs = saved }
+})
+
+test('folded debris leaves the world as the writes in order would', async () => {
+  let state = 7
+  const random = n => (state = Math.imul(state, 1103515245) + 12345 >>> 0) % 65521 % n
+  const some = Array.from({ length: 1500 }, (_, i) => {
+    const kind = random(3) ? 0 : 0x5518 + (random(2) << 8), wide = random(20) === 0
+    const x = random(780), y = 545 + random(8), z = 24 + random(10), w = 1 + random(wide ? 180 : 40), d = 1 + random(6)
+    const box = [x, y, z, x + w, y + d, z + d]
+    if (random(9) === 0) return { type: 'rubbleStamp', intent: i + 1, words: rows([x, x + w, y, z, 0x5518], box).words, box: [x, y, z, x + w, y + 1, z + 1] }
+    if (random(40) === 0) return { type: 'edit', intent: i + 1, group: 0, edit: ball(x, y, z, 4, 0), request: { upper: false } }
+    return { type: 'edit', intent: i + 1, group: 0, request: { upper: false },
+      edit: random(2) ? boxes(Int32Array.of(x, x + w, y, y + d, z, z + d, kind), box) : rows([x, x + w, y, z, kind], [x, y, z, x + w, y + 1, z + 1]) }
+  })
+  const world = async batches => {
+    const { r, c } = runtime()
+    let commits = 0
+    for (const commands of batches) {
+      const turn = await r.run({ commands: structuredClone(commands), budget: 0 })
+      commits += turn.reactions.length
+      for (let left = turn.remaining; left;) { const next = await r.run({ commands: [], budget: 0 }); commits += next.reactions.length; left = next.remaining }
+    }
+    assert.equal(commits, some.length)
+    const cells = []
+    for (let y = 540; y < 562; y++) for (let z = 20; z < 42; z++) for (let x = 0; x < 1000; x++) cells.push(c.paged_kind(x, y, z))
+    return cells
+  }
+  const between = i => i % 50 ? [] : i % 100 ? [seed(i / 50 % 4)] : [drop(i / 100 % 4)]
+  const queue = some.flatMap((cmd, i) => [...between(i), cmd])
+  const [alone, folded] = [await world(queue.map(c => [c])), await world([queue])]
+  assert.equal(folded.findIndex((k, i) => k !== alone[i]), -1, 'folding changed a cell')
+})
+
 test('debris inside the crater still lands before the rocket', async () => {
   const { r, c } = runtime()
   const at = [31, 550, 31]

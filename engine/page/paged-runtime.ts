@@ -1,9 +1,9 @@
 // One writer in the world worker. Makers provide immutable snapshots. Only
 // this core allocates GPU addresses or advances world_rev/last_ack_intent.
 import type { CoreBrowserExports } from './core-abi.d.ts'
-import type { Edit } from './edits.ts'
-import { PagedEffects, type FloorImage, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
-import { evict, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
+import { stream, type Edit } from './edits.ts'
+import { PagedEffects, type Floor, type FloorImage, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
+import { evict, fold, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
@@ -25,14 +25,16 @@ export interface Drop {
   z: number
 }
 
-interface Write {
+export interface Write {
   type: 'edit'
   intent: number
   group: number
   edit: Edit
   request?: ReactionRequest
+  /** The queued writes this one now stands for, itself first (`fold`). `edit` is all of them. */
+  folded?: Write[]
 }
-interface RubbleStamp {
+export interface RubbleStamp {
   type: 'rubbleStamp'
   box: Edit['box']
   intent: number
@@ -73,6 +75,8 @@ export interface Result {
 export type Load = (box: Edit['box']) => Promise<boolean>
 
 const FULL = -4, BUDGET = -5, REFUSED = -6
+// No rows: changes no cell, and still acknowledges its own intent.
+const NOTHING = Int32Array.of(1, 0)
 export class PagedRuntime {
   private readonly effects: PagedEffects
   private commands: Command[] = []
@@ -132,6 +136,23 @@ export class PagedRuntime {
     return { byType, surveying: this.survey?.state === 'pending', blocked: this.blocked }
   }
 
+  /** Folds the debris queued behind `at` into it, unless its survey or its reactions already hold its own cells. */
+  private gather(at: number) {
+    const cmd = this.commands[at]
+    if (cmd.type !== 'edit' || this.preparedFor === cmd || this.survey?.cmd === cmd) return
+    const more = fold(this.commands, at)
+    if (!more.length) return
+    const all = [...(cmd.folded ?? [{ ...cmd }]), ...more]
+    const box: [number, number, number, number, number, number] = [...cmd.edit.box], floors = new Map<string, Floor>()
+    for (const { edit: { box: b }, request } of all) {
+      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], b[a]); box[a + 3] = Math.max(box[a + 3], b[a + 3]) }
+      for (const f of request?.floors ?? []) floors.set(`${f.x}/${f.z}/${f.from}`, f)
+    }
+    cmd.folded = all
+    cmd.edit = { words: stream(all.map(w => w.edit)), box }
+    cmd.request = { ...cmd.request, floors: [...floors.values()] }
+  }
+
   private mutate(cmd: Write | RubbleStamp, words: Int32Array): number {
     const c = this.core
     try {
@@ -182,7 +203,7 @@ export class PagedRuntime {
     const heldBoxes: Edit['box'][] = []
     const delayed = new Set<string>()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, barrier = this.commands.length, ran = 0
+    let seedsHeld = false, opsHeld = false, barrier = Infinity, ran = 0
     const install = (cmd: Seed, budget: number) => {
       const { data, ...key } = cmd
       const at = c.paged_room(data.length)
@@ -260,7 +281,10 @@ export class PagedRuntime {
         if (n === REFUSED) {
           this.effects.discard()
           this.lastDelta = 0
-          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [] })
+          for (const w of cmd.folded ?? [cmd]) {
+            if (w !== (cmd.folded?.[0] ?? cmd)) this.mutate(w, NOTHING)
+            reactions.push({ intent: w.intent, refused: true, rooms: [], far: [] })
+          }
           return 'done'
         }
         if (n < 0) throw new Error('Rejected paged edit ' + cmd.intent + ' (' + n + ')')
@@ -269,11 +293,17 @@ export class PagedRuntime {
         const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
         if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
         const mutated = performance.now()
-        const reply = this.effects.commit(cmd.intent, cmd.edit, prepared, cmd.group, cmd.request)
+        const [first, ...rest] = cmd.folded ?? [cmd]
+        const reply = this.effects.commit(first.intent, first.edit, prepared, first.group, first.request)
         if (reply.impact) reply.work = { prepare: this.prepareMs, mutation: mutated - start, effects: performance.now() - mutated }
         reply.patch = patch
         if (patch) reply.damage = wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice()
         reactions.push(reply)
+        // Their cells went in with the first. Each still answers for itself.
+        for (const w of rest) {
+          if (this.mutate(w, NOTHING) < 0) throw new Error('Rejected folded paged edit ' + w.intent)
+          reactions.push(this.effects.commit(w.intent, w.edit, prepared, w.group, w.request))
+        }
       }
       if (cmd.type === 'smoke') this.survey = undefined
       return 'done'
@@ -304,6 +334,7 @@ export class PagedRuntime {
         kept.push(cmd)
       } else {
         ran++
+        this.gather(i)
         let result = await op(cmd)
         if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }

@@ -8,6 +8,7 @@ pub(crate) use confirmed::Confirmed;
 mod ffi;
 mod mutation;
 mod predict;
+mod pristine;
 pub(crate) use predict::PredictedOpenings;
 mod retire;
 mod sector;

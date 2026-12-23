@@ -2,7 +2,7 @@
 // A write can pass independent debris, but never a read of its pre-image.
 import type { Edit } from './edits.ts'
 import type { Floor, ReactionRequest } from './paged-effects.ts'
-import type { Command, Drop, Seed } from './paged-runtime.ts'
+import type { Command, Drop, Seed, Write } from './paged-runtime.ts'
 import { columnKey } from './world-types.ts'
 
 type Box = Edit['box']
@@ -143,6 +143,49 @@ export function promote(queue: Command[]) {
   for (const s of pending) {
     if (s.type !== 'seed' || s.level !== 0 || !touches(s, box)) queue[put++] = s
   }
+}
+
+// How far one commit may grow: sectors of its joint box, words of its edits, and commands looked at to find them.
+const FOLD_SECTORS = 8, FOLD_WORDS = 1 << 18, FOLD_REACH = 1024
+
+const sectorBox = (b: Box): Box => [b[0] >> 6, b[1] >> 6, b[2] >> 6, (b[3] + 63) >> 6, (b[4] + 63) >> 6, (b[5] + 63) >> 6]
+const volume = (b: Box) => (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2])
+const join = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]),
+  Math.max(a[3], b[3]), Math.max(a[4], b[4]), Math.max(a[5], b[5])]
+
+// Take out of the queue the debris behind `at` that changes the same sectors.
+// A commit costs by the sector, not by the write, and a fire writes to each
+// sector it burns in ten times a second for as long as it burns. Folded, the
+// longer the queue the more each commit does, so it cannot run away (#2443).
+// A write stays behind anything skipped that shares its cells, and behind
+// every write that is not debris. Seeds and drops it may pass: the overlay
+// puts every write back onto a later seed.
+export function fold(queue: Command[], at: number): Write[] {
+  const head = queue[at]
+  if (head.type !== 'edit' || !bulk(head)) return []
+  const taken: Write[] = [], skipped: Box[] = []
+  let sectors = sectorBox(head.edit.box), words = head.edit.words.length
+  const limit = Math.max(FOLD_SECTORS, volume(sectors))
+  const end = Math.min(queue.length, at + FOLD_REACH)
+  let put = at + 1, i = put
+  for (; i < end; i++) {
+    const cmd = queue[i]
+    if (cmd.type === 'edit' && bulk(cmd)) {
+      const box = cmd.edit.box, joint = join(sectors, sectorBox(box))
+      if (volume(joint) <= limit && words + cmd.edit.words.length <= FOLD_WORDS
+        && !skipped.some(b => overlaps(b, box))) {
+        sectors = joint
+        words += cmd.edit.words.length
+        taken.push(cmd)
+        continue
+      }
+      skipped.push(box)
+    } else if (cmd.type === 'rubbleStamp') skipped.push(cmd.box)
+    else if (cmd.type !== 'seed' && cmd.type !== 'drop') break
+    queue[put++] = cmd
+  }
+  if (taken.length) queue.splice(put, i - put)
+  return taken
 }
 
 // Re-score held snapshots against the current view. Sort only road inputs,

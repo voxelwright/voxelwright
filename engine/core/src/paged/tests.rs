@@ -1758,3 +1758,89 @@ fn overlapping_runs_cover_handles_i32_max_positive_sector_boundary_without_overf
     s.retire(4, 18, &mut packet).unwrap();
     assert_eq!(s.kind(x, y, 0), 0x1107, "retiring group 18 must restore base at i32::MAX - 1");
 }
+
+fn image_of(s: &crate::Scratch) -> Vec<mutation::Image> {
+    (0..4096).map(|id| mutation::Image::read(s, id)).collect()
+}
+
+#[test]
+fn a_remembered_sector_is_the_one_the_survey_gives() {
+    let (mut kept, mut fresh) = (crate::Scratch::new(), crate::Scratch::new());
+    for finer in [false, true] {
+        kept.finer = finer;
+        fresh.finer = finer;
+        let mut filled = 0;
+        for (x, y, z, level) in [(0, 4, 28, 0), (1, 4, 28, 0), (0, 5, 29, 0), (0, 2, 14, 1), (0, 1, 7, 2), (0, 90, 0, 0)] {
+            let key = Key { x, y, z, level };
+            crate::fill(&mut fresh, x, y, z, level, &[]);
+            let truth = image_of(&fresh);
+            filled += truth.iter().filter(|i| i.cells != [0; 64]).count();
+            pristine::fill(&mut kept, key);
+            // What an edit left in the scratch must not reach the next sector.
+            kept.cells.fill(0x2203);
+            pristine::fill(&mut kept, key);
+            assert!(image_of(&kept) == truth, "{key:?} differs from its survey");
+            assert_eq!((kept.low, kept.lod, kept.refused), (fresh.low, fresh.lod, fresh.refused));
+        }
+        assert!(filled > 1000, "the sectors compared are nearly empty");
+    }
+}
+
+// The owner's report (#2443): a burning tower writes to each sector ten times a second. Working its survey out again for
+// every write took 5 to 15 ms a sector, and the queue outgrew the worker until rockets stopped showing.
+#[test]
+fn writes_to_one_cold_sector_ask_the_survey_once_until_it_changes() {
+    let builds = crate::bodies::stats::sector_builds;
+    let mut store = Store::new(4 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let row = |i: i32| [1, 1, i % 60, i % 60 + 1, 300 + i / 60, 1820, 0x5508];
+    let before = builds();
+    for i in 0..200 {
+        store.mutate(i as u32 + 1, 0, &mut scratch, &row(i), &mut packet).unwrap();
+    }
+    let asked = builds().wrapping_sub(before);
+    assert!(asked <= 2, "200 writes to one or two sectors worked the survey out {asked} times");
+    assert_eq!(store.kind(5, 300, 1820), 0x5508);
+    // New ground under the same sector: the old answer must go.
+    crate::bay::bump_public_gen();
+    let before = builds();
+    store.mutate(201, 0, &mut scratch, &row(200), &mut packet).unwrap();
+    assert_ne!(builds(), before, "a changed survey was answered from memory");
+}
+
+#[test]
+fn a_rubble_floor_follows_writes_and_a_changed_survey() {
+    crate::podium::set(true);
+    let mut store = Store::new(4 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let (x0, z0) = (-68, 1692);
+    let ground = crate::ground_at(60, 1820);
+    let from = ground + 8;
+    let tile = |store: &Store| {
+        let mut out = vec![from as f32; 64 * 64];
+        store.patch_floor(x0, z0, from, &mut out);
+        out
+    };
+    let at = (32 * 64 + 32) as usize;
+    // A shallow pit, then a deeper one: the second look must not answer with the first's cells.
+    for (intent, depth) in [(1, 6), (2, 20)] {
+        let pit = [5, 1, 52, 68, ground - depth, ground + 1, 1812, 1828, 0];
+        store.mutate(intent, 0, &mut scratch, &pit, &mut packet).unwrap();
+        for _ in 0..2 {
+            assert_eq!(tile(&store)[at], (ground - depth) as f32, "pit {depth} cells deep");
+        }
+    }
+    let lay = [1, 1, 52, 68, ground - 10, 1820, 0x5518];
+    store.mutate(3, 0, &mut scratch, &lay, &mut packet).unwrap();
+    assert_eq!(tile(&store)[at], (ground - 9) as f32, "rubble laid in the pit");
+    // Emptied past every written cell, the floor is the survey's, which is asked again once it changes.
+    let shaft = [5, 1, 52, 68, ground - 40, ground + 1, 1812, 1828, 0];
+    store.mutate(4, 0, &mut scratch, &shaft, &mut packet).unwrap();
+    let deep = tile(&store)[at];
+    assert!(deep <= (ground - 40) as f32, "the shaft's floor is at {deep}");
+    crate::bay::bump_public_gen();
+    assert_eq!(tile(&store)[at], deep);
+    crate::podium::set(false);
+}

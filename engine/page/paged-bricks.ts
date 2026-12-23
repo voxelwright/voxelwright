@@ -138,7 +138,8 @@ export class BrickPages {
   private needsAdvance = false
   private nextIntent = 0
   // Submission IDs route callbacks and predictions. The worker may interleave
-  // the two queues, preserving FIFO within each. Rust numbers actual commits.
+  // the two queues, and debris in one sector with debris elsewhere. Edits stay
+  // FIFO. Rust numbers actual commits.
   private readonly edits = new Set<number>()
   private readonly debris = new Set<number>()
   road?: Map<number, number>
@@ -241,9 +242,11 @@ export class BrickPages {
     const isGap = r.stats[4] > expectedRev
     revision = this.status[4]
     for (const { intent: id, patch, damage } of r.reactions) {
-      const lane = this.debris.has(id) ? this.debris : this.edits
-      if (lane.values().next().value !== id) return 'fault'
-      lane.delete(id)
+      // The worker folds debris that shares a sector, past debris elsewhere.
+      if (!this.debris.delete(id)) {
+        if (this.edits.values().next().value !== id) return 'fault'
+        this.edits.delete(id)
+      }
       intent++
       if (patch) {
         if (!damage?.length || patch[3] !== intent || patch[2] <= revision || patch[2] > r.stats[4]) return 'fault'
