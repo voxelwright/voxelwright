@@ -48,6 +48,7 @@ import { createToolsAndApi } from './tools-api.ts'
 import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
 
 declare global {
 }
@@ -463,6 +464,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     localUi?.remembering.hold('pickup', false)
   })
   const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
+  // A shared city's hour and weather, before anything else of a frame (shared-sky.ts). (Its middle is where people meet, realm.json.)
+  if (far) {
+    const skyStep = sharedSky({ far, march, atmos, middle: 516_150 })
+    skyStep()
+    frameLoop.watchers.add(skyStep)
+  }
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({

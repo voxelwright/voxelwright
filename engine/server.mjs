@@ -8,6 +8,7 @@
 //                   [--asks 30] [--up-mb 24] [--columns 65536] [--backlog-mb 32]
 //                   [--things-minute 6] [--changes-minute 30] [--shots 4] [--things 40] [--cells 4000000] [--reach 1200]
 //                   [--waiting-per-address 2] [--leave-wait 300]
+//                   [--day-minutes 48] [--hour 8] [--weather auto]
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
 //
 // --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
@@ -16,6 +17,9 @@
 // shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes
 // to things a minute, things standing and their cells all told, and how far from where their page says they are (cells
 // of 10 cm); admins are held to none of it. Passwords are read from their files, never from the command line.
+// Everyone here is under one sky (serve/sky.mjs): a day of --day-minutes (0: the hour stands still) from --hour, and a
+// --weather of its own (auto), or one that stays: clear, overcast, fog, rain. What is not given is as it was last, and
+// an admin may change it from the game.
 // SIGHUP ends the server once nobody plays, and SIGUSR2 after --leave-wait seconds at most: a newer one is in its place.
 // --most, and the last five, go to serve.mjs as they are (a value that starts with "-" is given with "=").
 // What the server keeps lies beside the world's file unless a flag says otherwise (the release's objects in
@@ -27,6 +31,7 @@ import { parseArgs } from 'node:util'
 import { door } from './door.mjs'
 import { onlyRelease } from './ground.mjs'
 import { answerPings } from './ping.mjs'
+import { readSkyAsk } from './page/world-sky.ts'
 
 const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {
@@ -34,6 +39,7 @@ const { values: a } = parseArgs({ options: {
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
   'ice-ports': string, 'ice-address': string, 'ping-port': string, asks: string, 'up-mb': string, columns: string, 'backlog-mb': string, 'tiles-most': string, 'ground-wait': string,
   'leave-wait': string, 'things-minute': string, 'changes-minute': string, shots: string, things: string, cells: string, reach: string, 'waiting-per-address': string,
+  'day-minutes': string, hour: string, weather: string,
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
 const ownCache = a['release-cache'] === undefined
@@ -46,6 +52,10 @@ const addresses = a['ice-address']?.split(',').map((v) => v.trim()) ?? null
 if (addresses && !addresses.every((v) => isIP(v))) { console.error('--ice-address is an IP address of this machine, or several with commas between them'); process.exit(1) }
 if (a['waiting-per-address'] !== undefined && !(Number.isInteger(Number(a['waiting-per-address'])) && Number(a['waiting-per-address']) >= 1)) { console.error('--waiting-per-address is a whole number, 1 or more'); process.exit(1) }
 
+const skyFlags = { ...(a['day-minutes'] !== undefined ? { day: a['day-minutes'].trim() ? Number(a['day-minutes']) : NaN } : {}), ...(a.hour !== undefined ? { hour: a.hour.trim() ? Number(a.hour) : NaN } : {}), ...(a.weather !== undefined ? { weather: a.weather } : {}) }
+const sky = Object.keys(skyFlags).length ? readSkyAsk(skyFlags) : true
+if (typeof sky === 'string') { console.error(`--day-minutes, --hour or --weather: ${sky}`); process.exit(1) }
+
 const pingPort = a['ping-port'] === undefined ? null : Number(a['ping-port'])
 if (pingPort !== null && !(Number.isInteger(pingPort) && pingPort >= 1024 && pingPort <= 65535)) { console.error('--ping-port is a UDP port, 1024 to 65535'); process.exit(1) }
 if (a['leave-wait'] !== undefined && !(Number(a['leave-wait']) >= 0)) { console.error('--leave-wait is a number of seconds'); process.exit(1) }
@@ -53,7 +63,7 @@ if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
 // there is to stop.
-process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port,
+process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
   // The most players is the door's and the world's alike: the world holds the ground of that many (world.mjs `owners`).
   ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
 const { endings, shutdown } = await import('./serve.mjs')

@@ -101,6 +101,7 @@ export function populateOverlayInput(
   scratch.view = v
   scratch.overlayTemporal = sceneOut.overlayTemporal
   scratch.seconds = sceneOut.seconds
+  scratch.airSeconds = sceneOut.airSeconds
   scratch.dt = dt
   scratch.worldRate = worldRate
   scratch.qualityTier = activeTierNow

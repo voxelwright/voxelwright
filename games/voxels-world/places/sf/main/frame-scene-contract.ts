@@ -65,6 +65,8 @@ export interface SceneRendererDeps {
   readonly seen: { readonly first: number }
   readonly off: ReadonlySet<string>
   readonly started: number
+  /** A shared world's time for what moves in the air (shared-sky.ts), or null: the page's own. */
+  readonly getAirTime?: () => ((now: number) => number) | null
   readonly phone: boolean
   readonly eagerAll: boolean
   readonly spaceY: number
@@ -156,6 +158,7 @@ export interface ScenePassOut {
   overlayTemporal: OverlayTemporal
   activeProbe: ActiveShaderProbe | null
   seconds: number
+  airSeconds: number
   aspect: number
   isDebugOrPlain: boolean
   fogLvl: number

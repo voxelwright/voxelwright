@@ -735,7 +735,16 @@ export function door(o) {
       case 'build': { if (!['everyone', 'admins'].includes(l.who)) return { why: 'who may build is "everyone" or "admins"' }; kept.build = l.who; save(); return { ok: true, build: kept.build } }
       case 'say': { const words = text(l.text, 200); if (!words) return { why: 'say something' }; for (const w of welcomed()) tell(w, { told: { text: words } }); return { ok: true } }
       case 'rename': { const name = text(l.name, 48); if (!name) return { why: 'a server has a name' }; kept.name = name; if (l.about !== undefined) kept.about = text(l.about, 200); save(); now({ name, about: kept.about }); return { ok: true, name } }
-      default: return { why: 'an op is who, kick, ban, unban, bans, password, most, build, say or rename' }
+      // The sky everyone here is under (serve/sky.mjs), as it is now; with an hour, a day's minutes or a weather, changed first.
+      case 'sky': {
+        const { hour, day, weather } = l, asks = hour !== undefined || day !== undefined || weather !== undefined
+        try {
+          const r = await fetch(`${o.world}/world/sky`, { ...(asks ? { method: 'POST', body: JSON.stringify({ hour, day, weather }) } : {}), signal: AbortSignal.timeout(3000) })
+          if (!r.ok) return { why: text(await r.text(), 160) || 'the sky did not change' }
+          return { ok: true, sky: await r.json() }
+        } catch { return { why: 'the world did not answer' } }
+      }
+      default: return { why: 'an op is who, kick, ban, unban, bans, password, most, build, say, rename or sky' }
     }
   }
 

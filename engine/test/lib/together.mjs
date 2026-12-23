@@ -47,7 +47,8 @@ function built() {
  * else where the game sets each of them down. `apart`: metres between one and the next, along x, from `spot`. `query`:
  * more of the address (`&hour=21`). `size`: of a page. `phone`: names whose page is a phone's.
  * `wears`: the body someone chose before they came, by name (`{ Ada: 'resident-03-marina-runner' }`, player-look.ts). `out`: where pictures go.
- * `server`: more flags of server.mjs.
+ * `server`: more flags of server.mjs. The city's sky stands still for these pictures, clear, at `&hour=` of `query` (14 with
+ * none; `&rain=1` rains): `--hour`, `--day-minutes` or `--weather` among the flags are the server's own again (together-sky.mjs).
  */
 export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', null)?.split(',').map(Number) ?? null, apart = 3, query = '', size = [960, 540], phone = [], wears = {}, server: flags = [], out = resolve(arg('out', join(homedir(), '.village', 'engine', 'together'))) } = {}) {
   mkdirSync(out, { recursive: true })
@@ -78,8 +79,10 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   const m = spawn(binary, ['--listen', `127.0.0.1:${masterPort}`, '--registrations-per-minute', '100', '--joins-per-minute', '1000', '--lookups-per-minute', '5000', '--max-connections-per-addr', '64'], { stdio: 'ignore' })
   stops.push(() => m.kill('SIGKILL'))
   for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
+  // (A shared city has its server's hour and weather, not the address's.)
+  const asked = new URLSearchParams(query), steady = ['--hour', '--day-minutes', '--weather'].some((f) => flags.includes(f)) ? [] : ['--hour', asked.get('hour') ?? '14', '--day-minutes', '0', '--weather', Number(asked.get('rain')) > 0 ? 'rain' : 'clear']
   const ice = 20_000 + Math.floor(Math.random() * 1500) * 20
-  const [, , code] = await started('node', ['server.mjs', '--world', join(scratch, 'world.log'), '--release', folder, '--port', String(worldPort), '--master', MASTER, '--name', 'Together', '--ice-ports', `${ice}-${ice + 19}`, ...flags], /lobby ([0-9a-z]{12}), code ([0-9a-z]{20})/)
+  const [, , code] = await started('node', ['server.mjs', '--world', join(scratch, 'world.log'), '--release', folder, '--port', String(worldPort), '--master', MASTER, '--name', 'Together', '--ice-ports', `${ice}-${ice + 19}`, ...steady, ...flags], /lobby ([0-9a-z]{12}), code ([0-9a-z]{20})/)
   const site = await plain(folder, '127.0.0.1', 0)
   stops.push(() => site.stop())
   const browser = await chrome()
@@ -136,10 +139,10 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   }
   for (const [i, n] of names.entries()) await comes(n, i)
 
-  /** What everyone sees now, side by side in one picture, by name. */
-  const shots = async (what, who = players) => {
+  /** What everyone sees now, side by side in one picture, by name: their screens, or with `how` 'picture' the drawn city alone, which is never an old frame. */
+  const shots = async (what, who = players, how = 'shot') => {
     const taken = []
-    for (const p of who) taken.push({ name: p.name, png: (await p.shot()).toString('base64'), size: p.page.viewportSize() })
+    for (const p of who) taken.push({ name: p.name, png: (await p[how]()).toString('base64'), size: p.page.viewportSize() })
     const context = await browser.newContext({ deviceScaleFactor: 1, viewport: { width: taken.reduce((w, t) => w + t.size.width + 8, 0), height: Math.max(...taken.map((t) => t.size.height)) + 26 } }), sheet = await context.newPage()
     await sheet.setContent(`<body style="margin:0;background:#111;color:#eee;font:16px sans-serif;display:flex;gap:8px">${taken.map((t) => `<div><div style="height:26px;padding-left:6px">${t.name} sees</div><img src="data:image/png;base64,${t.png}"></div>`).join('')}</body>`)
     const path = join(out, `${what}.png`)

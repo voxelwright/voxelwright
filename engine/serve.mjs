@@ -299,6 +299,8 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
 const HOME = 'home'
 const realmsDir = arg('realms', worldFile ? `${worldFile.replace(/\.log$/, '')}.realms` : '')
 const IDLE = Number(arg('idle', '300'))
+/** The sky of home (serve/sky.mjs): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */
+const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map()
 function recordOf(f) {
@@ -385,7 +387,7 @@ const { open } = createWorldHost({
   getPlugins: () => plugins,
   pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
   anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
-  guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL,
+  guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY,
 })
 
 if (worldFile || realmsDir) {
@@ -583,6 +585,7 @@ const server = createServer((req, res) => {
       if (req.method === 'GET' && route === '/world/rules') return await world.rules(url, res)
       if (req.method === 'GET' && route === '/world/realm') return world.realm(res)
       if (req.method === 'GET' && route === '/world/city') return await world.city(res)
+      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/sky') return await world.sky(req, res)
       if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return await world.anchors(req, res)
       const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
       if (req.method === 'DELETE' && anchor) return await world.anchors(req, res, anchor[1])

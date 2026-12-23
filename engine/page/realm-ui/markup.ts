@@ -69,6 +69,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
           <div class="esc-panes vx-fade-y">
             <!-- 1. WORLD & SKY -->
             <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world" data-title="World &amp; sky">
+              <p class="esc-sub-note sky-shared" hidden>The server sets the time and weather here.</p>
               ${page.modes ? `<div class="esc-field">
                 <div class="esc-field-hdr"><h2>Sky mode</h2></div>
                 <div class="vx-toggle-group modes" role="radiogroup" aria-label="Sky">

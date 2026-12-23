@@ -433,7 +433,7 @@ if (!['join', 'game'].includes(only)) {
     await p.waitForFunction(() => window.bench?.ready)
     await p.evaluate(([odd, phrase, master]) => {
       const yes = async () => ({ ok: true }), people = [{ name: 'Ada', me: true, you: 'ada1', admin: true }, { name: odd, me: false, you: 'bram' }]
-      const lobby = { admin: yes, kick: yes, ban: yes, unban: yes, lock: yes, most: yes, build: yes, say: yes, rename: yes, who: async () => ({ ok: true, people }), bans: async () => ({ ok: true, bans: [{ you: 'cy', name: odd }] }) }
+      const lobby = { admin: yes, kick: yes, ban: yes, unban: yes, lock: yes, most: yes, build: yes, say: yes, rename: yes, sky: async () => ({ ok: true, sky: { hour: 14.5, rain: 0, cloud: 0, fog: 0, day: 48, plan: 'auto' } }), who: async () => ({ ok: true, people }), bans: async () => ({ ok: true, bans: [{ you: 'cy', name: odd }] }) }
       const door = window.door = { you: 'ada1', name: 'Ada', pin: null, spot: 0, server: { name: `Fern ${odd}`, about: odd, most: 8, build: 'everyone', admins: true, phrase }, people: async () => people.map(({ name, me }) => ({ name, me })), lobby, ongone: null, ontold: null, lost() {} }
       bench.L.inside({ master, hud: bench.hud, input: bench.input, door })
     }, [TURNED, PHRASE, at])

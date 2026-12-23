@@ -387,6 +387,8 @@ export interface Marcher {
   maps: boolean
   /** Whether the sun follows the real sky: it then empties the maps every minute, and what they miss is traced (#1880). */
   liveSun: boolean
+  /** Set when the light goes on by itself, a little at a time (main/atmosphere.ts `follow`): shadows are kept until those of the light's new place are drawn. */
+  sunFollows: boolean
   /**
    * What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty
    * air. It traces one ray with a visibility pipeline the frames already use, and compiles one only if none is ready (#1877).

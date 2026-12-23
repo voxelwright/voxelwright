@@ -11,6 +11,7 @@ import { where } from './bay.ts'
 import { FRAME_MOST } from './link.ts'
 import { isPhrase } from './join-link.ts'
 import { doorClock, sane } from './door-clock.ts'
+import type { SkyAsk } from './world-sky.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, plain, signed, unlike } from './wire.ts'
 
 export interface Door {
@@ -58,6 +59,8 @@ export interface Lobby {
   most(n: number): Promise<Answer>
   /** Who may build: everyone, or admins only (walking and talking stay everyone's). */
   build(who: 'everyone' | 'admins'): Promise<Answer>
+  /** The sky everyone there is under (world-sky.ts), as it is now, once what is asked of it is done: `{ok, sky: {hour, rain, cloud, fog, day, plan}}`. */
+  sky(ask?: SkyAsk): Promise<Answer>
   say(text: string): Promise<Answer>
   rename(name: string, about?: string): Promise<Answer>
   /** A request through the door, for the console and the checks: the same the page's own modules make. */
@@ -303,7 +306,7 @@ export function admitted(pc: RTCPeerConnection, ch: { ctl: RTCDataChannel; down:
     you, name, server,
     admin: (password) => ask({ admin: password }),
     who: () => op({ op: 'who' }), kick: (you) => op({ op: 'kick', you }), ban: (you, b) => op({ op: 'ban', you, address: !!b?.address }), unban: (you) => op({ op: 'unban', you }), bans: () => op({ op: 'bans' }),
-    lock: (password) => op({ op: 'password', password }), most: (most) => op({ op: 'most', most }), build: (who) => op({ op: 'build', who }), say: (text) => op({ op: 'say', text }), rename: (name, about) => op({ op: 'rename', name, about }),
+    lock: (password) => op({ op: 'password', password }), most: (most) => op({ op: 'most', most }), build: (who) => op({ op: 'build', who }), say: (text) => op({ op: 'say', text }), rename: (name, about) => op({ op: 'rename', name, about }), sky: (ask) => op({ op: 'sky', ...ask }),
     fetch,
   }
   const end = (why: string, back = false) => {

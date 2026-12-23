@@ -217,7 +217,7 @@ export function quickMenu(
     const dev = o.input.device === 'pad' ? 'pad' : coarse.matches ? 'touch' : 'keyboard'
     const eng = getGlobalEngine()
     const sky = eng?.realmControls?.sky
-    const raining = sky?.weather === 'rain'
+    const raining = sky?.weather === 'rain', shared = sky?.shared === true
     const clockText = formatQuickHour(sky?.hour)
     const bindPill = actions.glyph('quickMenu', dev)
     const summonGlyph = actions.glyph('grab', 'keyboard')
@@ -231,7 +231,7 @@ export function quickMenu(
       : dev === 'touch'
         ? 'Tap action · × Close'
         : '↑↓ Navigate · ↵ Select · Esc Close'
-    const sig = `${dev}|${raining ? 1 : 0}|${clockText}|${bindPill}|${summonGlyph}|${canSummon ? 1 : 0}|${canRepair ? 1 : 0}|${repairGlyph}|${phoneGlyph}|${settingsGlyph}|${hintText}`
+    const sig = `${dev}|${raining ? 1 : 0}|${clockText}|${bindPill}|${summonGlyph}|${canSummon ? 1 : 0}|${canRepair ? 1 : 0}|${repairGlyph}|${phoneGlyph}|${settingsGlyph}|${hintText}|${shared ? 1 : 0}`
     if (!force && sig === lastQuickWorldSig) return
     lastQuickWorldSig = sig
     qmBindPill.textContent = bindPill
@@ -246,7 +246,9 @@ export function quickMenu(
     qmClockOut.value = clockText
     qmPhoneKbd.textContent = phoneGlyph
     qmSettingsKbd.textContent = settingsGlyph
-    qmHint.textContent = hintText
+    // (A shared city's sky is everyone's.)
+    for (const b of [qmRainBtn, qmHourBackBtn, qmHourFwdBtn]) b.disabled = shared
+    qmHint.textContent = shared ? 'The server sets the time and weather here' : hintText
   }
 
   const syncQuickMenu = (force = false) => {

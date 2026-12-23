@@ -52,6 +52,7 @@ import { residents, whereabouts } from './page/residents.ts'
 import { PASSING } from './page/told.ts'
 import { createWalkGraph, squareBounds } from './sf-walks.mjs'
 import { lookOf, ownLook } from './page/wear.ts'
+import { skyAt } from './page/world-sky.ts'
 import { plugger } from './plugins.mjs'
 import { blows } from './rules/blows.mjs'
 import { bodies, CAN } from './rules/bodies.mjs'
@@ -1707,9 +1708,13 @@ const utter = (p, words, now = Date.now()) => { const v = { n: ++spoken, by: p.b
 let realmIs = null
 /** The hour of the day and rain here (#264, #164): the realm's own if set, else 11h and dry. Pages go by the same clock and schedule. */
 const HOUR = 11
-const hourNow = () => (typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
-const rainNow = () => (typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
-const syncEnv = (c = core) => { c.bodies_set_env?.(1, 0, rainNow()) }
+/** The hour and the rain of the sky everyone is under (serve/sky.mjs), where this world has one; else what its record says. */
+const hourNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).hour : typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
+const rainNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).rain : typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
+let rainTold = -1
+const syncEnv = (c = core) => { rainTold = rainNow(); c.bodies_set_env?.(1, 0, rainTold) }
+// A sky's rain comes and goes by itself: the wheels are told as it does.
+setInterval(() => { if (realmIs?.sky && Math.abs(rainNow() - rainTold) > 0.02) syncEnv() }, 1000)
 const minds = thinking({ actor: (rule, id) => { const p = folk.get(`${rule}/${id}`); return p?.rule === rule ? p : undefined }, say: utter, show: (p) => tell(p), hand: (think) => parentPort.postMessage({ think }), happen, spoke, answering: () => during, realm: () => realmIs })
 setInterval(() => minds.tidy(Date.now()), 1000)
 /** Makes an actor of the rule's, or changes one. */

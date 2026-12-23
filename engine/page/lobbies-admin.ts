@@ -18,6 +18,12 @@ export const hostCommand = (master: string): string => [
 /** A word for a POSIX shell, in single quotes: whatever it holds is one argument, never a command. */
 const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`
 
+/** What the weather may be told to do, and what is said once it has been. */
+const PLANS = [['auto', 'Changes by itself', 'The weather changes by itself now.'], ['clear', 'Clear', 'It is clearing up.'], ['overcast', 'Overcast', 'It is clouding over.'], ['fog', 'Fog', 'The fog is coming in.'], ['rain', 'Rain', 'It is starting to rain.']] as const
+/** An hour (0 to 24) as a clock's field has it, and back: null for a field with nothing in it. */
+const clockOf = (hour: number) => { const m = Math.round(hour * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
+const hourOf = (clock: string) => { const m = /^(\d\d):(\d\d)/.exec(clock); return m ? Number(m[1]) + Number(m[2]) / 60 : null }
+
 /** An admin's controls, in `sec`. */
 export function adminControls(sec: HTMLElement, door: Door, srv: { name: string; about: string; most: number; build: string }, changed: () => void) {
   sec.innerHTML = /* html */ `
@@ -37,6 +43,12 @@ export function adminControls(sec: HTMLElement, door: Door, srv: { name: string;
             <label><input type="radio" name="lobbies-build" value="everyone">Everyone</label>
             <label><input type="radio" name="lobbies-build" value="admins">Admins only</label>
           </div><p class="done d-build" role="status"></p></div>
+        <div class="sky"><h3><label for="lobbies-hour">Time of day</label></h3>
+          <div class="key"><input class="vx-craft-display" id="lobbies-hour" type="time" style="color-scheme: dark">${key('Set', 'hour-go')}</div>
+          <h3>Weather</h3>
+          <div class="build" role="radiogroup" aria-label="Weather">
+            ${PLANS.map(([plan, word]) => `<label><input type="radio" name="lobbies-weather" value="${plan}">${word}</label>`).join('')}
+          </div><p class="done d-sky" role="status"></p></div>
         <div><h3><label for="lobbies-most">Player limit</label></h3>
           <div class="key"><input class="vx-craft-display" id="lobbies-most" type="number" min="1" max="64" step="1" inputmode="numeric">${key('Set', 'most-go')}</div><p class="done d-most" role="status"></p></div>
         <div><h3><label for="lobbies-lock">Server password</label></h3>
@@ -95,6 +107,30 @@ export function adminControls(sec: HTMLElement, door: Door, srv: { name: string;
   const setMost = async () => { const n = Math.floor(Number(most.value)); const a = await door.lobby.most(n); if (done('most', a, `At most ${n} players now.`)) { srv.most = n; changed() } }
   $<HTMLButtonElement>('.most-go').addEventListener('click', () => void setMost())
   most.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void setMost() } })
+  const skyPart = $<HTMLElement>('.sky'), hourIn = $<HTMLInputElement>('#lobbies-hour'), weathers = [...sec.querySelectorAll<HTMLInputElement>('input[name=lobbies-weather]')]
+  let plan = ''
+  /** What the server says of its sky, shown: its answer is a stranger's. A server from before there was one has none to set. */
+  const skyShown = (a: { ok?: true; sky?: unknown }) => {
+    const s = a.ok === true && a.sky && typeof a.sky === 'object' ? (a.sky as Record<string, unknown>) : null
+    skyPart.hidden = !s
+    if (!s) return
+    if (typeof s.hour === 'number' && s.hour >= 0 && s.hour <= 24 && document.activeElement !== hourIn) hourIn.value = clockOf(s.hour)
+    plan = typeof s.plan === 'string' ? s.plan : ''
+    for (const x of weathers) x.checked = x.value === plan
+  }
+  const setHour = async () => {
+    const hour = hourOf(hourIn.value)
+    if (hour === null) return line($<HTMLElement>('.d-sky'), 'Type a time first.', true)
+    done('sky', await door.lobby.sky({ hour }), `It is ${hourIn.value} for everyone now.`)
+  }
+  $<HTMLButtonElement>('.hour-go').addEventListener('click', () => void setHour())
+  hourIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void setHour() } })
+  for (const r of weathers) r.addEventListener('change', async () => {
+    const to = PLANS.find(([p]) => p === r.value)
+    if (!r.checked || !to) return
+    if (done('sky', await door.lobby.sky({ weather: to[0] }), to[2])) plan = to[0]
+    for (const x of weathers) x.checked = x.value === plan
+  })
   const lock = $<HTMLInputElement>('#lobbies-lock')
   const setLock = async (on: boolean) => {
     const password = on ? lock.value : null
@@ -123,7 +159,7 @@ export function adminControls(sec: HTMLElement, door: Door, srv: { name: string;
       most.value = String(srv.most)
       nameIn.value = srv.name; aboutIn.value = srv.about
       for (const d of sec.querySelectorAll<HTMLElement>('.done')) line(d, '')
-      void who(); void banned()
+      void who(); void banned(); void door.lobby.sky().then(skyShown)
       setTimeout(() => sec.querySelector<HTMLElement>('.players button, .most-go')?.focus())
     },
   }

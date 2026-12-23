@@ -492,6 +492,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     overlayTemporal: overlayTemporalScratch,
     activeProbe: null,
     seconds: 0,
+    airSeconds: 0,
     aspect: 1,
     isDebugOrPlain: false,
     fogLvl: 0,
@@ -614,8 +615,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.restirRan = false
 
       const seconds = (now - started) / 1000
+      // What moves in the air and on the water goes by the shared world's clock where there is one, so it is in the same place for everyone in it.
+      const airSeconds = deps.getAirTime?.()?.(now) ?? seconds
       const aspect = to.size[0] / Math.max(1, to.size[1])
       out.seconds = seconds
+      out.airSeconds = airSeconds
       out.aspect = aspect
 
       if (pose.y > spaceY) {
@@ -774,7 +778,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 2 and 3. The sky and its clouds (sky-frame.ts), which the front page's view draws too.
       skyInputScratch.v = v; skyInputScratch.aspect = aspect; skyInputScratch.size = to.size
-      skyInputScratch.at = pose; skyInputScratch.camAltKm = camAltKm; skyInputScratch.seconds = seconds
+      skyInputScratch.at = pose; skyInputScratch.camAltKm = camAltKm; skyInputScratch.seconds = airSeconds
       skyInputScratch.fogLvl = fogLvl; skyInputScratch.fogSky = fogSky; skyInputScratch.overcast = overcast; skyInputScratch.dayFade = dayFade
       skyInputScratch.goldenHaze = froxelFogActive ? goldenHaze : 0
       skyInputScratch.bayDawn = deps.bayDawn?.() ?? false
@@ -875,9 +879,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.eye = v.eye
           windParamsScratch.marchAnchor = marchAnchorScratch
           windParamsScratch.dt = simDt
-          windParamsScratch.time = seconds
+          windParamsScratch.time = airSeconds
           // Onshore San Francisco Bay WNW breeze that rotates subtly with overcast/fog/rain.
-          const breezeAngle = 0.56 + 0.14 * Math.sin(seconds * 0.03)
+          const breezeAngle = 0.56 + 0.14 * Math.sin(airSeconds * 0.03)
           windParamsScratch.windDirX = Math.cos(breezeAngle)
           windParamsScratch.windDirZ = Math.sin(breezeAngle)
           windParamsScratch.windSpeedMs = 5.4 + march.rain * 5.2 + fogLvl * 2.1
@@ -1121,7 +1125,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         to,
         v,
         flags,
-        seconds,
+        airSeconds,
         timed ? marchTimingScratch : undefined,
         undefined,
         undefined,
@@ -1156,9 +1160,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         // farModel and portalDraw overwrite sky pixels cleanly on top.
         if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, v, sceneVelocity)
         if (skyEggs && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask, sceneVelocity)
-        if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, v, seconds)
+        if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, v, airSeconds)
       }
-      if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, v, seconds)
+      if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, v, airSeconds)
       // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
       if (rubble && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.

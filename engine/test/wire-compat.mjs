@@ -118,7 +118,7 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   const door = admitted(pc, ch, { you: 'ada', name: 'Ada' }, null), quiet = (p) => p.catch(() => {})
   void quiet(door.fetch('/world/ask', { method: 'POST', body: '{}' })); void door.may(); void door.people()
   const { lobby } = door
-  void lobby.admin('x'); void lobby.who(); void lobby.kick('x'); void lobby.ban('x'); void lobby.unban('x'); void lobby.bans(); void lobby.lock('x'); void lobby.most(2); void lobby.build('admins'); void lobby.say('x'); void lobby.rename('x', 'y')
+  void lobby.admin('x'); void lobby.who(); void lobby.kick('x'); void lobby.ban('x'); void lobby.unban('x'); void lobby.bans(); void lobby.lock('x'); void lobby.most(2); void lobby.build('admins'); void lobby.say('x'); void lobby.rename('x', 'y'); void lobby.sky({ hour: 8, day: 48, weather: 'auto' })
   await settle()
   for (const m of ch.ctl.sent) if (m.ping !== undefined) m.ping = typeof m.ping
   parts['what a page says to the door'] = { ctl: ch.ctl.sent, up: ch.up.sent }

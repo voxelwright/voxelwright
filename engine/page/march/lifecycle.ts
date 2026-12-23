@@ -172,6 +172,7 @@ export function destroyMarcher(st: MarchState) {
   safe(() => st.waterCausticsFeed?.destroy()); st.waterCausticsFeed = null
   for (const tile of st.sunTiles) safe(() => tile.buffer.destroy())
   safe(() => st.sunMaps.destroy?.())
+  safe(() => st.sunSwap?.destroy()); st.sunSwap = null
   safe(() => st.localLights.destroy?.())
   safe(() => st.tubeLights.destroy())
   safe(() => st.knobs.buffer.destroy())

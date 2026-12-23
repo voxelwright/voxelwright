@@ -74,6 +74,8 @@ export interface OverlayFrameInput {
   readonly view: View
   readonly overlayTemporal: OverlayTemporal
   readonly seconds: number
+  /** The time what moves in the air is drawn at: a shared world's where there is one, else `seconds`. */
+  readonly airSeconds?: number
   readonly dt: number
   readonly worldRate?: number
   readonly qualityTier?: QualityTier

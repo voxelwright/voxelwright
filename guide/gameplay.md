@@ -544,7 +544,7 @@ The settings gear ("Weather, time of day and graphics", `engine/page/realm-ui.ts
 
 SF now also asks `/weather` every 10 minutes. On the public site a Worker answers it from the National Weather Service's latest SFO report (`services/deploy/worker.mjs`), and `weatherOf` turns the report into one of **clear**, **overcast**, **fog** or **rain**. A report older than 3 h is ignored. `./world` and the page server have no `/weather`, so there the sky keeps the weather it has.
 
-`engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on.
+`engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on. On a server the hour and the weather are [the server's](/multiplayer#one-sky-for-everyone).
 
 The Golden Gate has fog of its own on a clear day too (`gateFog`). It comes in with the evening, lies in the strait all night with its top about the roadway's height, and burns off to a tongue under the deck by noon. In fog weather it rises over the roadway and only the towers and cables stand out of it. Rain washes most of it away.
 
