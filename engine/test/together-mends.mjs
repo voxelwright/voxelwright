@@ -9,10 +9,11 @@ const t = await together(['Ada', 'Bram'])
 const { ada, bram } = t, both = [ada, bram]
 /** What a page has of a box of cells, as text to be compared: each cell's kind. */
 const cells = (p, [x, y, z], r) => p.eval((e, at, r) => { const s = []; for (let y = -r; y <= r; y++) for (let z = -r; z <= r; z++) for (let x = -r; x <= r; x++) s.push(e.kind(at[0] + x, at[1] + y, at[2] + z)); return s.join() }, [x, y, z], r)
-/** How many cells are not as they were. `graded`: a page that saw the place touched answers there with what it draws, the
- *  street's slope in finer cells and all (core paged/confirmed.rs), where before it answered with the plain ones; so for
- *  such a page road and pavement that carry the finer cells' mark (kinds.rs FINE, which nobody's edit makes here) pass. */
-const differ = (a, b, graded = false) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i] && !(graded && y[i] & 64 && [6, 7].includes(y[i] & 15))), 0) }
+/** How many cells are not as they were. `graded`: a page that saw the place touched answers there with what it draws
+ *  (core paged/confirmed.rs), and it draws road, pavement and verge with their slope in finer cells, touched or not, where
+ *  an untouched place is answered with the plain ones. So for such a page a cell with the finer cells' mark (kinds.rs FINE,
+ *  which nobody's edit makes here) passes. Who joins later saw nothing, and has to have every cell as it was. */
+const differ = (a, b, graded = false) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i] && !(graded && y[i] & 64)), 0) }
 /** What the cells that are not the same were and are, and where the first of them is. */
 const which = (a, b, [x, y, z], r) => { const p = a.split(','), q = b.split(','), n = {}, w = 2 * r + 1; let first = null; p.forEach((k, i) => { if (k === q[i]) return; const way = `${k}>${q[i]}`; n[way] = (n[way] ?? 0) + 1; first ??= [x - r + i % w, y - r + Math.floor(i / w / w), z - r + Math.floor(i / w) % w] }); return `${Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => `${k} x${v}`).join(' ')} from ${first}` }
 const until = async (f, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(250)) { const v = await f(); if (v) return v } return null }
