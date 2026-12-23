@@ -10,7 +10,7 @@ fn fullHue(c: vec3f) -> vec3f { return c / max(max(c.r, max(c.g, c.b)), 1e-4); }
 fn lampLens(dark: vec3f, lit: vec3f, power: f32, e: f32, n: vec3f, amb: vec3f) -> vec3f {
   let white = 1.0 / max(F.exposure, 1e-3);
   let key = keyLevel(amb);
-  let smoked = (dark * mix(0.080, 0.140, e) + vec3f(0.009)) * (0.45 + 0.75 * max(dot(n, KEY_N), 0.0)) * key;
+  let smoked = (dark * mix(0.080, 0.140, e) + vec3f(0.009)) * (0.45 + 0.75 * max(dot(n, keyN()), 0.0)) * key;
   let sheen = keySpec(n, 0.42, vec3f(0.04)) * (0.14 * key);
   // The eye takes half the power for most of the light.
   let drive = power * (1.6 - 0.6 * power);

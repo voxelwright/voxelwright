@@ -116,6 +116,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
 
 
   gs.exposureScale = 1.0
+  gs.veiled = false
   gs.lastExposure = DAY_EXPOSURE
   gs.combatOpticsPass = null
   gs.drivingOpticsPass = null
@@ -129,6 +130,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     warmFx: (() => warmFx(gs)),
     warmLook: (() => warmLook(gs)),
     setExposureScale: ((scale: number) => setExposureScale(gs, scale)),
+    setVeil: (on: boolean) => { gs.veiled = on },
     setAutoExposure: (enabled: boolean) => {
       if (enabled && !gs.autoExposureOn) { gs.resetEyeNext = true; gs.lastEyeTime = -1 }
       gs.autoExposureOn = enabled

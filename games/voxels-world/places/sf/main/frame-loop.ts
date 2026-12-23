@@ -14,6 +14,7 @@ import { isDofActive, isLookCompositeActive } from '../../../../../engine/page/l
 import type { GlowSource } from '../../../../../engine/page/glow.ts'
 import { weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
+import { lightInView } from '../../../../../engine/page/hw-ui/key-light.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { View } from '../../../../../engine/page/march.ts'
 import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
@@ -461,6 +462,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     eyeWasScratch,
     taaPrevEyeScratch,
     hwUiSizeScratch,
+    hudLightScratch,
     taaPrevFwdScratch,
     frustumScratch,
     sunTendTimingScratch,
@@ -1073,6 +1075,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           activeSpecNow, lowTierNow, podiumActive, pose.y, spaceY, rainTime, glowNight, shown.direct, ph, getDriveEnergy,
         )
         const underCover = march.rain > 0 && rainSheltered()
+        blit.setVeil(!off.has('hwui') && !!getHwUi?.()?.wheelNow())
         blit(
           encoder,
           blitSrc,
@@ -1117,7 +1120,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const uiBegan = performance.now()
       if (drawUi) {
         hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
-        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure(),
+          // The HUD's one light leans to the side the sun is on, or at night the moon; where there is neither it rests.
+          getWalkInSys()?.inside || march.under || pose.y > spaceY || podiumActive || ph?.alive.inside ? null : lightInView(shown.sun, v.right, v.up, hudLightScratch))
       } else hwUi?.deactivate()
       // DOM measurement and encoding are CPU work, even after the scene submit.
       const uiEnd = performance.now()

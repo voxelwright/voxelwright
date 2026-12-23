@@ -9,9 +9,16 @@
 // emote-wheel.ts). A direction picks: from the middle, past the display, anywhere on the screen. While it is open a
 // single-player world runs at `WHEEL_TIME_SCALE` (`wheelTimeScale`, folded into the world's one pace by
 // main/combat-spells.ts `worldPace`).
-// The page draws it as SVG on every machine: the hardware pass draws under the page, where the wheel's blur would cover it.
-import { HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
+// Where the hardware pass runs it draws the chassis, the glass and the LEDs under the page (hw-ui/wgsl/wheel.ts, #2414),
+// bending the live picture, and marks the wheel `data-vx-wheel-gpu`: then the disc here, the veil and the blur step aside,
+// and the silhouettes, names and input stay. Everywhere else (the lowest tier, reduced transparency, forced colours, no
+// WebGPU) the page draws all of it as SVG. Both read their walls from hw-ui/wheel-shape.ts.
+import { HARDWARE_OPTIONS } from '../kit/src/core/hardware-theme.js'
+import { wheelAccent } from './hw-ui/theme.ts'
+import { CHAMFER, CHASSIS, CORNER_WORDS, GLASS, GROOVE, INNER, LED, OUTER, RING, ROUND, SCREW, SEAM, UPRIGHT_WORDS, WHEEL_ATTR, WHEEL_BAYS } from './hw-ui/wheel-shape.ts'
 import { WEAPON_SILHOUETTES } from './weapon-silhouettes.ts'
+
+export { wheelAccent }
 
 const SVG = 'http://www.w3.org/2000/svg'
 
@@ -95,16 +102,6 @@ export const WHEEL_FINISHES: Readonly<Record<string, WheelFinish>> = {
 /** The wheel with no enclosure chosen: ~84% smoked machined polycarbonate and its Vermilion. */
 const WHEEL_SMOKE: WheelFinish = { chassis: '24 27 32', chassisA: 0.84, cavity: '13 15 19', cavityA: 0.76, rim: 'rgb(196 214 226 / 0.22)', bolt: '#6f7d87' }
 
-/**
- * The LED accent each enclosure's groove lights in: its preset's lighting colour (hardware-theme.js), so a preset's
- * accent has one owner. Obsidian & Walnut and Glossy White Ceramic light Golden Gate Vermilion, Atomic Purple electric
- * cyan. An enclosure no preset wears lights Vermilion.
- */
-export function wheelAccent(enclosure: string): string {
-  for (const { build } of Object.values(HARDWARE_PRESETS) as { build: { enclosure: string; lightingColor: string } }[]) if (build.enclosure === enclosure) return build.lightingColor
-  return '#FF4F24'
-}
-
 /** The colour an accent throws on a lit bay's walls: the LED's own, dimmed until the bay's white name reads over it (a cyan or an amber at full strength washed it out). */
 function wallGlow(led: string): string {
   const rgb = [1, 3, 5].map((k) => Number.parseInt(led.slice(k, k + 2), 16) / 255), light = 0.2126 * rgb[0] ** 2.2 + 0.7152 * rgb[1] ** 2.2 + 0.0722 * rgb[2] ** 2.2
@@ -132,6 +129,11 @@ ${FINISH_CSS}
 .radial .pie { --d: min(92cqw, 70.6cqh); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .radial.on .pie { opacity: 1; pointer-events: auto; }
 @media (pointer: coarse) { .radial .pie { --d: min(420px, 94cqw, calc(100cqh - 12px)); } }
+/* Drawn by the hardware pass, under the page: the disc is still laid out, for pointers and readers, and not painted. */
+.radial[data-vx-wheel-gpu] .veil { display: none; }
+.radial[data-vx-wheel-gpu] .pie::before { display: none; }
+.radial[data-vx-wheel-gpu] svg.disc { visibility: hidden; }
+.radial[data-vx-wheel-gpu] .slot .tag { color: rgb(238 242 245 / 0.96); }
 /* The street through the glass: frosted, inside the octagon only. */
 .radial .pie::before { content: ''; position: absolute; inset: 0; clip-path: polygon(29.29% 0, 70.71% 0, 100% 29.29%, 100% 70.71%, 70.71% 100%, 29.29% 100%, 0 70.71%, 0 29.29%); backdrop-filter: blur(11px) saturate(1.25); -webkit-backdrop-filter: blur(11px) saturate(1.25); }
 .radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
@@ -221,7 +223,7 @@ html[data-vx-solid="1"] .radial .hole { fill: #05070a; }
 `
 
 /** How many bays a wheel has. */
-export const BAYS = 8
+export const BAYS = WHEEL_BAYS
 
 export interface RadialOptions {
   /** What a thing is, by its name (`Assault rifle`): the hub says it under the silhouette. */
@@ -268,11 +270,6 @@ export interface Radial {
 let styled = false
 /** Wheels made so far: each one's gradients get ids of their own. */
 let wheels = 0
-// The apothems of the wheel's octagons, in units of a 208 box: the chassis and its chamfer, the line of the LEDs, the bays'
-// outer and inner walls, the hub's ring and its glass. SEAM is the chassis from a joint to a bay's side.
-const CHASSIS = 104, CHAMFER = 101.2, GROOVE = 97, OUTER = 90.2, INNER = 46.6, RING = 42.4, GLASS = 38.4, SEAM = 4.6
-/** Half an LED's length, a bay's corner radius, and where a joint's two screws stand from it, along the rim. */
-const LED = 26, ROUND = 4.4, SCREW = 34.8
 const STEP = (Math.PI * 2) / BAYS, TAN = Math.tan(STEP / 2)
 /** The light is above and a little to the left, as the kit's is (hardware-light.css). */
 const LIGHT = [-0.34, -0.94] as const
@@ -316,7 +313,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
   veil.setAttribute('aria-hidden', 'true')
   const pie = document.createElement('div')
   pie.className = 'pie'
-  // (Read by hw-ui/mount.ts: while a wheel is open the hardware pass stands aside for it.)
+  // (Read by hw-ui/mount.ts: this wheel's disc may be drawn by the hardware pass.)
   pie.setAttribute('data-vx-gpu-ready', '')
   el.append(veil, pie)
 
@@ -424,9 +421,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     b.className = 'slot'
     b.dataset.i = String(i)
     b.setAttribute('aria-keyshortcuts', String(i + 1))
-    // (What a bay holds stands where its glass is widest: a corner bay's is out at its side, level with the hub's corner, the
-    // top and bottom bays' by the rim.)
-    const [nx, ny] = i % 2 ? [Math.sign(x) * 3.6, Math.sign(y) * -2.8] : [0, Math.abs(y) > 1 ? Math.sign(y) * 2.6 : 0]
+    const [nx, ny] = i % 2 ? [Math.sign(x) * CORNER_WORDS[0], Math.sign(y) * CORNER_WORDS[1]] : [0, Math.abs(y) > 1 ? Math.sign(y) * UPRIGHT_WORDS : 0]
     b.style.left = `${50 + ((x + nx) / 208) * 100}%`
     b.style.top = `${50 + ((y + ny) / 208) * 100}%`
     pie.append(b)
@@ -461,6 +456,8 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     tiles.forEach((t, i) => t.classList.toggle('at', i === on))
     slots.forEach((s, i) => s.classList.toggle('at', i === on))
     leds.forEach((l, i) => { l.classList.toggle('on', i === on); l.classList.toggle('mine', i === inHand) })
+    pie.setAttribute(WHEEL_ATTR.lit, String(on))
+    pie.setAttribute(WHEEL_ATTR.held, String(inHand))
     tell()
   }
   const mark = (i: number) => { if (i !== marked) { marked = i; light() } }
@@ -493,6 +490,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     empty(i, on) {
       if (blank.has(i) === on) return
       if (on) blank.add(i); else blank.delete(i)
+      pie.setAttribute(WHEEL_ATTR.empty, String([...blank].reduce((bits, bay) => bits | (1 << bay), 0)))
       tiles[i].classList.toggle('empty', on); slots[i].classList.toggle('empty', on)
       slots[i].disabled = on
       paint(i)
