@@ -383,12 +383,12 @@
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "shoes kept from sinking into the top",
         "planted shoes held still",
-        "the first 0.2 s eased out of the shared hanging pose"
+        "the first 0.27 s eased out of the shared hanging pose"
       ],
       "seconds": 2.6,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "b70332c42f4075da36152a50d5f6b7bc9dfb5be7fc70cf872c17520077cd31dd"
+      "keyframesSha256": "bac2e339b5b693022d16767e75e3e6afca12b5927fade3548d2e720cc5607751"
     },
     {
       "clip": "Ledge Hop Up",
@@ -406,13 +406,13 @@
         "the hips held back from the wall while the legs come up it",
         "the planted wrists held where they meet the edge (two-bone, eased)",
         "planted shoes held still",
-        "the first 0.1 s eased out of the shared hanging pose",
+        "the first 0.2 s eased out of the shared hanging pose",
         "the last 0.3 s eased into the shared hanging pose"
       ],
       "seconds": 0.93,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "f27771bcc572f286643f0c448b43057433ea703c1e65c2b766f7d4aa9e22cb2b"
+      "keyframesSha256": "31ec4add2007a5d2c8f96a5dd2904b0a48e3fa2f66b10a20701791e82c43afdf"
     },
     {
       "clip": "Vault Step",
@@ -434,6 +434,68 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "e4051ecc4e7c7808e1a53392731c3e9ba8381ccf53dc54fddb2a71d856d9b169"
+    },
+    {
+      "clip": "Ledge Hang",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person hangs from a ledge by both hands with their feet against the wall, staying still.",
+      "seed": 17,
+      "sample": 13,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.50-2.70 s of the take",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "the last 0.45 s blended so that it comes round"
+      ],
+      "seconds": 2.2,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "2912eef19e9c80706f2ef54bcf00b677fbff34e74a4dbc329879380c4df702ee"
+    },
+    {
+      "clip": "Wall Up",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person climbs up a ladder hand over hand.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.90-2.40 s of the take",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1.5,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "10b70cebd0d9699625a92737a38898a6617cb9f42f1278ccf8a78f6f37310981"
+    },
+    {
+      "clip": "Vault Speed",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person runs forward, places one hand on a waist-high obstacle, vaults over it sideways and continues running.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.50-2.10 s of the take",
+        "played 1.3 times as fast as it was generated",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still"
+      ],
+      "seconds": 1.2,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "b53ca8af0b44d25f47487a5d8d423aed9fb456c8097c99d7257f5290d98f593e"
     }
   ]
 }
