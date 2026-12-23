@@ -26,45 +26,69 @@
  * @param {HomeHost} host
  */
 export function mountControls(root, host) {
-  const q = (s) => root.querySelector(s);
-  const panel = q("[data-home=panel]"), gear = q("[data-home=settings]");
-  const open = (on) => {
+  const q = (name) => root.querySelector(`[data-home="${name}"]`);
+  const all = (attribute) => root.querySelectorAll(`[${attribute}]`);
+  const panel = q("panel"), gear = q("settings"), hour = q("hour"), volume = q("volume");
+  const press = (name, does) => q(name).addEventListener("click", does);
+  const open = (on, focus = true) => {
     panel.hidden = !on;
     gear.setAttribute("aria-expanded", String(on));
-    (on ? panel.querySelector("button, input") : gear).focus({ preventScroll: true });
+    if (focus) (on ? q("close") : gear).focus({ preventScroll: true });
   };
-  gear.addEventListener("click", () => open(panel.hidden));
-  q("[data-home=close]").addEventListener("click", () => open(false));
+  press("settings", () => open(panel.hidden));
+  press("close", () => open(false));
   root.addEventListener("keydown", (e) => { if (e.key === "Escape" && !panel.hidden) { e.stopPropagation(); open(false); } });
-  addEventListener("pointerdown", (e) => { if (!panel.hidden && !root.contains(e.target)) { panel.hidden = true; gear.setAttribute("aria-expanded", "false"); } });
+  addEventListener("pointerdown", (e) => { if (!panel.hidden && !panel.contains(e.target)) open(false, false); });
 
-  for (const b of root.querySelectorAll("[data-sky]")) b.addEventListener("click", () => host.sky.choose(b.dataset.sky));
-  q("[data-home=hour]").addEventListener("input", (e) => host.sky.setHour(Number(e.target.value)));
-  q("[data-home=volume]").addEventListener("input", (e) => host.sound.set({ volume: Number(e.target.value) / 100, muted: false }));
-  q("[data-home=mute]").addEventListener("click", () => host.sound.set({ muted: !host.sound.muted }));
-  for (const b of root.querySelectorAll("[data-picture]")) b.addEventListener("click", () => host.picture.set(b.dataset.picture));
-  q("[data-home=radio]").addEventListener("click", () => host.radio?.toggle());
-  q("[data-home=radio-next]").addEventListener("click", () => host.radio?.step(1));
-  q("[data-home=secrets]").addEventListener("click", () => host.secrets?.open());
+  for (const b of all("data-sky")) b.addEventListener("click", () => host.sky.choose(b.dataset.sky));
+  for (const b of all("data-picture")) b.addEventListener("click", () => host.picture.set(b.dataset.picture));
+  hour.addEventListener("input", () => host.sky.setHour(Number(hour.value)));
+  volume.addEventListener("input", () => host.sound.set({ volume: Number(volume.value) / 100, muted: false }));
+  press("mute", () => host.sound.set({ muted: !host.sound.muted }));
+  press("radio", () => host.radio?.toggle());
+  press("radio-next", () => host.radio?.step(1));
+  press("secrets", () => host.secrets?.open());
+
+  const pressed = (el, on) => el.setAttribute("aria-pressed", String(on));
+  // The cap stands where the hand has it while it is being moved, not where a late answer puts it.
+  const slide = (input, value, says) => {
+    if (!input.matches(":active")) input.value = String(value);
+    input.setAttribute("aria-valuetext", says);
+    input.parentElement.style.setProperty("--vx-craft-position", String((input.value - input.min) / (input.max - input.min)));
+  };
+  let shown = "";
+  const showClock = (clock) => {
+    if (clock === shown) return;
+    shown = clock;
+    const digits = clock.replace(":", "");
+    q("clock").querySelectorAll("g").forEach((figure, i) => {
+      for (const segment of figure.children) segment.toggleAttribute("data-on", segment.dataset.n.includes(digits[i]));
+    });
+  };
+  const say = (name, text) => { const el = q(name); if (el.textContent !== text) el.textContent = text; };
 
   const sync = () => {
-    for (const b of root.querySelectorAll("[data-sky]")) b.setAttribute("aria-pressed", String(b.dataset.sky === host.sky.mode));
-    for (const b of root.querySelectorAll("[data-picture]")) b.setAttribute("aria-pressed", String(b.dataset.picture === host.picture.value));
-    const hour = q("[data-home=hour]"), minutes = Math.round(host.sky.hour * 60) % 1440;
-    const clock = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-    if (document.activeElement !== hour) hour.value = String(host.sky.hour);
-    hour.setAttribute("aria-valuetext", clock);
-    q("[data-home=clock]").textContent = clock;
-    q("[data-home=volume]").value = String(Math.round(host.sound.volume * 100));
-    q("[data-home=mute]").setAttribute("aria-pressed", String(host.sound.muted));
-    for (const el of root.querySelectorAll("[data-live]")) el.hidden = !host.live;
-    for (const el of root.querySelectorAll("[data-needs=radio]")) el.hidden = !host.radio;
-    if (host.radio) {
-      q("[data-home=radio]").setAttribute("aria-pressed", String(host.radio.on));
-      q("[data-home=station]").textContent = host.radio.on ? host.radio.title || host.radio.station : "";
+    const { sky, sound, picture, radio, secrets, live } = host;
+    for (const b of all("data-sky")) pressed(b, b.dataset.sky === sky.mode);
+    for (const b of all("data-picture")) pressed(b, b.dataset.picture === picture.value);
+    const minutes = Math.round(sky.hour * 60) % 1440;
+    const clock = [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
+    slide(hour, sky.hour, clock);
+    showClock(clock);
+    const percent = Math.round(sound.volume * 100);
+    slide(volume, percent, sound.muted ? "Muted" : `${percent}%`);
+    pressed(q("mute"), sound.muted);
+    for (const el of all("data-live")) el.hidden = !live;
+    for (const el of all("data-needs")) el.hidden = !(el.dataset.needs === "radio" ? radio : radio?.on);
+    pressed(q("radio"), !!radio?.on);
+    say("station", radio?.on ? radio.station : "");
+    say("title", radio?.on ? radio.title : "");
+    q("secrets").hidden = !secrets;
+    if (secrets) {
+      say("count", `${secrets.found}/${secrets.total}`);
+      q("secrets").setAttribute("aria-label", `Windows found: ${secrets.found} of ${secrets.total}`);
     }
-    q("[data-home=secrets]").hidden = !host.secrets;
-    if (host.secrets) q("[data-home=count]").textContent = `${host.secrets.found}/${host.secrets.total}`;
+    q("dock").hidden = !radio && !secrets;
   };
   host.subscribe(sync);
   sync();

@@ -3278,7 +3278,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
 /* ==== css/hardware-display.css ==== */
 
 /* ---------- Displays and apertures ----------
-   Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
+   Dark glass let into a plate: a readout, the figures on it, and a scrolling view behind a frame. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-display {
     /* Smoked glass in a machined bezel, the same in every finish: the bezel's upper face turned from the lamp, its
@@ -3297,6 +3297,10 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     box-shadow: var(--vx-sunk);
     border-radius: 4px;
   }
+  /* Seven segments a digit (src/core/seven-segment.js), each a dark lens until it is driven. */
+  .vx-craft-digits { --vx-lamp: #ff9a46; display: block; block-size: 24px; fill: none; stroke: var(--vx-lens-dark); stroke-width: 2.25; stroke-linecap: round; }
+  .vx-craft-digits > g > path:not([data-on]) { opacity: .6; }
+  .vx-craft-digits [data-on] { stroke: var(--vx-lamp); }
 
   /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
   .vx-craft-aperture {
@@ -3344,7 +3348,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   }
 
   .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) { outline: 2px solid var(--vx-focus); outline-offset: 1px; }
-  @media (forced-colors: active) { .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
+  @media (forced-colors: active) { .vx-craft-digits, .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
 }
 
 /* ==== css/hardware-gpu.css ==== */
@@ -3413,6 +3417,10 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     -webkit-tap-highlight-color: transparent;
   }
   .vx-craft-key:active:not(:disabled, [aria-disabled="true"]) { --vx-press: 1; }
+  /* what opened a panel stays down while the panel is open (SPEC.md, disclosure triggers) */
+  .vx-craft-key[aria-expanded="true"], [open] > summary.vx-craft-key { --vx-press: 1; }
+  summary.vx-craft-key { list-style: none; }
+  summary.vx-craft-key::-webkit-details-marker { display: none; }
   .vx-craft-cap {
     position: relative;
     isolation: isolate;
@@ -4356,6 +4364,19 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     box-shadow: var(--vx-raised);
   }
 
+  /* The scale engraved either side of the slot, from one end of the cap's travel to the other: --vx-craft-ticks steps,
+     the quarters cut deeper. It goes between the input and the track. */
+  .vx-craft-scale {
+    --_ink: var(--vx-craft-ink);
+    position: absolute;
+    inset: calc(50% - 16px) calc(var(--vx-craft-thumb) / 2 - .5px);
+    background:
+      repeating-linear-gradient(90deg, color-mix(in srgb, var(--_ink) 66%, transparent) 0 1px, #0000 0 calc((100% - 1px) / 4)),
+      repeating-linear-gradient(90deg, color-mix(in srgb, var(--_ink) 34%, transparent) 0 1px, #0000 0 calc((100% - 1px) / var(--vx-craft-ticks, 12)));
+    mask: linear-gradient(#000 6px, #0000 0 calc(100% - 6px), #000 0);
+    pointer-events: none;
+  }
+
   :is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled) {
     opacity: .62;
     cursor: default;
@@ -5269,9 +5290,11 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     --vx-light-well: #000000c4;
     --vx-light-seam: #07080a;
     --vx-depth: 12px;
+    /* how wide the wood is: a small unit has narrow cheeks */
+    --_cheek: var(--vx-craft-cheek, 27px);
     position: relative;
     box-sizing: border-box;
-    padding: 16px 40px;
+    padding: 16px calc(var(--_cheek) + 13px);
     background: linear-gradient(#31353c, #23262b 20%, #1b1d21);
     box-shadow: var(--vx-raised);
   }
@@ -5283,7 +5306,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
     content: "";
     position: absolute;
     inset-block: -4px;
-    inline-size: 27px;
+    inline-size: var(--_cheek);
     border-radius: 4px;
     background:
       linear-gradient(#ffe0bc73 0 1px, #ffe0bc1f 1px 3px, #120703a6 3px 4px, #ffe0bc2e 4px, transparent 9px calc(100% - 12px), #0000004d calc(100% - 4px), #ffe0bc1f calc(100% - 4px) calc(100% - 3px), #00000080 calc(100% - 3px)),
@@ -5330,7 +5353,7 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   }
   .vx-craft-window:has(> picture, > img)::before { content: ""; position: absolute; z-index: 1; inset: 30% 0 0; background: linear-gradient(transparent, #060a0fb8 58%, #060a0fe6); pointer-events: none; }
   @media (forced-colors: active) {
-    .vx-craft-window { border: 1px solid CanvasText; }
+    .vx-craft-window, .vx-craft-cheeks { border: 1px solid CanvasText; }
     .vx-craft-cheeks::before, .vx-craft-cheeks::after { forced-color-adjust: none; }
   }
 }
