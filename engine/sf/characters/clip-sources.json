@@ -413,6 +413,27 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "f27771bcc572f286643f0c448b43057433ea703c1e65c2b766f7d4aa9e22cb2b"
+    },
+    {
+      "clip": "Vault Step",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person jogs up to a low wall, puts one hand and the opposite foot on top of it, steps over and keeps jogging.",
+      "seed": 17,
+      "sample": 5,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.20-2.20 s of the take",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still"
+      ],
+      "seconds": 2,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "e4051ecc4e7c7808e1a53392731c3e9ba8381ccf53dc54fddb2a71d856d9b169"
     }
   ]
 }

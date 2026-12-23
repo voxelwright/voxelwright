@@ -647,7 +647,8 @@
         "Wall Climb",
         "Mantle High",
         "Ledge Climb Up",
-        "Ledge Hop Up"
+        "Ledge Hop Up",
+        "Vault Step"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -694,6 +695,7 @@
         "hitUnarmed": 44,
         "hit": 12,
         "vaultLow": 20,
+        "vaultStep": 57,
         "mantleHigh": 54,
         "wallClimb": 53,
         "ledgeClimb": 55,
@@ -706,9 +708,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5307256,
+      "bytes": 5356644,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T17:50:42.144Z"
+      "updatedAt": "2026-12-23T17:52:49.803Z"
     }
   ]
 }
