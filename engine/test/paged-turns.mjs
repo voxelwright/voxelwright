@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ball, rows } from '../page/edits.ts'
+import { ball, boxes, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { columnKey } from '../page/world-types.ts'
 
@@ -244,6 +244,124 @@ test('a blast passes 200 unrelated stamps and 5,000 expired seeds on a one-op tu
   } finally { PagedRuntime.turnMs = saved }
 })
 
+// The owner's report (#2443): a volley into a building already coming down.
+// Every piece is inside the blast's 51 m rubble column, none in its crater.
+for (const [form, piece] of [
+  ['rows', (x, y, z) => rows([x, x + 4, y, z, 0], [x, y, z, x + 4, y + 1, z + 1])],
+  ['boxes', (x, y, z) => boxes(Int32Array.of(x, x + 4, y, y + 1, z, z + 1, 0), [x, y, z, x + 4, y + 1, z + 1])],
+]) test(`eight rockets pass 2,500 ${form} of debris falling beside them`, async () => {
+  const { r } = runtime()
+  const saved = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0
+  try {
+    const debris = Array.from({ length: 2500 }, (_, i) => ({ type: 'edit', intent: i + 1, group: 0,
+      edit: piece(200 + i % 60, 520 + i % 40, i % 64), request: { upper: false } }))
+    const volley = Array.from({ length: 8 }, (_, i) => {
+      const at = [10 + i, 550, 31]
+      return { type: 'edit', intent: 3001 + i, group: 0, edit: ball(...at, 12, 0),
+        request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+    })
+    const landed = []
+    let turn = await r.run({ commands: [...debris, ...volley], budget: 0 })
+    for (let i = 0; i < 8; i++) {
+      landed.push(...turn.reactions.map(x => x.intent))
+      turn = await r.run({ commands: [], budget: 0 })
+    }
+    assert.deepEqual(landed, volley.map(v => v.intent), 'one rocket lands a turn, ahead of the debris')
+  } finally { PagedRuntime.turnMs = saved }
+})
+
+// A fire writes one edit a sector ten times a second for as long as it burns (#2443). One commit a write let the
+// queue grow for minutes after the last rocket.
+test('a fire that has queued 2,000 writes over eight sectors catches up in a few commits', async () => {
+  const { r, c } = runtime()
+  const saved = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0
+  try {
+    const burnt = Array.from({ length: 2000 }, (_, i) => {
+      const x = i % 8 * 64 + (i >> 3) % 60, y = 520 + (i >> 3) % 40
+      return { type: 'edit', intent: i + 1, group: 0, request: { upper: false },
+        edit: rows([x, x + 1, y, 31, i % 5 ? 0 : 0x5518], [x, y, 31, x + 1, y + 1, 32]) }
+    })
+    const answered = []
+    let turns = 0
+    for (let commands = burnt; turns < 8 && answered.length < 2000; commands = [], turns++) {
+      answered.push(...(await r.run({ commands, budget: 0 })).reactions.map(x => x.intent))
+    }
+    assert.equal(answered.length, 2000, `only ${answered.length} of 2,000 writes landed in ${turns} one-op turns`)
+    assert.deepEqual(answered.toSorted((a, b) => a - b), burnt.map(b => b.intent), 'a write was answered twice or not at all')
+    assert.equal(c.paged_stat(5), 2000, 'every write acknowledges one intent')
+  } finally { PagedRuntime.turnMs = saved }
+})
+
+test('folded debris leaves the world as the writes in order would', async () => {
+  let state = 7
+  const random = n => (state = Math.imul(state, 1103515245) + 12345 >>> 0) % 65521 % n
+  const some = Array.from({ length: 1500 }, (_, i) => {
+    const kind = random(3) ? 0 : 0x5518 + (random(2) << 8), wide = random(20) === 0
+    const x = random(780), y = 545 + random(8), z = 24 + random(10), w = 1 + random(wide ? 180 : 40), d = 1 + random(6)
+    const box = [x, y, z, x + w, y + d, z + d]
+    if (random(9) === 0) return { type: 'rubbleStamp', intent: i + 1, words: rows([x, x + w, y, z, 0x5518], box).words, box: [x, y, z, x + w, y + 1, z + 1] }
+    if (random(40) === 0) return { type: 'edit', intent: i + 1, group: 0, edit: ball(x, y, z, 4, 0), request: { upper: false } }
+    return { type: 'edit', intent: i + 1, group: 0, request: { upper: false },
+      edit: random(2) ? boxes(Int32Array.of(x, x + w, y, y + d, z, z + d, kind), box) : rows([x, x + w, y, z, kind], [x, y, z, x + w, y + 1, z + 1]) }
+  })
+  const world = async batches => {
+    const { r, c } = runtime()
+    let commits = 0
+    for (const commands of batches) {
+      const turn = await r.run({ commands: structuredClone(commands), budget: 0 })
+      commits += turn.reactions.length
+      for (let left = turn.remaining; left;) { const next = await r.run({ commands: [], budget: 0 }); commits += next.reactions.length; left = next.remaining }
+    }
+    assert.equal(commits, some.length)
+    const cells = []
+    for (let y = 540; y < 562; y++) for (let z = 20; z < 42; z++) for (let x = 0; x < 1000; x++) cells.push(c.paged_kind(x, y, z))
+    return cells
+  }
+  const between = i => i % 50 ? [] : i % 100 ? [seed(i / 50 % 4)] : [drop(i / 100 % 4)]
+  const queue = some.flatMap((cmd, i) => [...between(i), cmd])
+  const [alone, folded] = [await world(queue.map(c => [c])), await world([queue])]
+  assert.equal(folded.findIndex((k, i) => k !== alone[i]), -1, 'folding changed a cell')
+})
+
+test('debris inside the crater still lands before the rocket', async () => {
+  const { r, c } = runtime()
+  const at = [31, 550, 31]
+  const lay = { type: 'edit', intent: 1, group: 0, edit: paint(1, 31, 0x5518).edit, request: { upper: false } }
+  const blast = { type: 'edit', intent: 2, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+  const turn = await r.run({ commands: [lay, blast], budget: 0 })
+  assert.deepEqual(turn.reactions.map(x => x.intent), [1, 2])
+  assert.equal(c.paged_kind(...at), 0, 'rubble laid before the blast was left standing in the crater')
+})
+
+test('a rubble floor is sampled once for all the writes that reached it, a few a turn', async () => {
+  const { r, c } = runtime()
+  const floors = Array.from({ length: 16 }, (_, i) => ({ x: -128 + i, z: -97, from: 560 }))
+  const falling = Array.from({ length: 100 }, (_, i) => ({ type: 'edit', intent: i + 1, group: 0,
+    edit: paint(i + 1, 20 + i % 30, i === 99 ? 0x5518 : 0).edit, request: { upper: false, floors } }))
+  const savedTurn = PagedRuntime.turnMs, savedFloor = PagedRuntime.floorMs
+  PagedRuntime.turnMs = Infinity
+  PagedRuntime.floorMs = 0
+  try {
+    const first = await r.run({ commands: falling, budget: 0 })
+    assert.equal(first.reactions.length, 100)
+    assert.equal(first.floors.length, 1, 'a floor past the budget was sampled in the same turn')
+    assert.equal(first.floorsDue, true)
+    const seen = [...first.floors]
+    for (let i = 0; i < 40; i++) {
+      const next = await r.run({ commands: [], budget: 0 })
+      seen.push(...next.floors)
+      if (!next.floorsDue) break
+    }
+    assert.deepEqual(seen.map(f => f.x), floors.map(f => f.x), 'each floor comes once, the longest waiting first')
+    // The painted cell (29, 550, 31) is the last write. The floor that samples it has it.
+    assert.equal(c.paged_kind(29, 550, 31), 0x5518)
+    const f = seen.find(f => (29 - f.x) % 4 === 0)
+    assert.equal(f.heights[(31 - f.z) / 4 * 64 + (29 - f.x) / 4], 551)
+  } finally { PagedRuntime.turnMs = savedTurn; PagedRuntime.floorMs = savedFloor }
+})
+
 test('a pending stamp holds only its own drop and re-ask, and an overlapping cut observes the stamp', async () => {
   let release
   const slow = new Promise(resolve => { release = resolve })
@@ -325,4 +443,57 @@ test('a full arena can reclaim an overlapping address and still finish the logic
   assert.equal(retry.remaining, 0)
   assert.equal(retry.roots.at(-2), 8)
   assert.equal(c.paged_kind(31, 550, 31), 0)
+})
+
+test('a blast skips trailing debris and floor sweeps on its own turn (#2443)', async () => {
+  const { r } = runtime()
+  const floor = { x: -128, z: -97, from: 560 }
+  const savedTurn = PagedRuntime.turnMs, savedFloor = PagedRuntime.floorMs
+  PagedRuntime.turnMs = Infinity
+  PagedRuntime.floorMs = 100
+  try {
+    // Queue a non-overlapping debris edit (marks the rubble floor stale), a blast, and 100 trailing debris edits.
+    const at = [31, 550, 31]
+    const blast = { type: 'edit', intent: 1, group: 0, edit: ball(...at, 12, 0), request: { upper: true, floors: [floor], impact: { at, radius: 12, rubble: true } } }
+    const trailing = Array.from({ length: 100 }, (_, i) => ({
+      type: 'edit', intent: i + 2, group: 0,
+      edit: paint(i + 2, 1200 + (i % 50) * 64, 0x5518).edit,
+      request: { upper: false, floors: [floor] },
+    }))
+    const first = await r.run({ commands: [blast, ...trailing], budget: 0 })
+    assert.deepEqual(first.reactions.map(x => x.intent), [1], 'blast replies immediately without running trailing debris')
+    assert.equal(first.floors.length, 0, 'floor sweeps defer off the blast turn')
+    assert.equal(first.floorsDue, true)
+    assert.equal(first.remaining, 100)
+    // Next turn drains the deferred stale floor and trailing debris.
+    let drained = 0, gotFloors = 0
+    for (let i = 0; i < 20; i++) {
+      const next = await r.run({ commands: [], budget: 0 })
+      drained += next.reactions.length
+      gotFloors += next.floors.length
+      if (!next.remaining && !next.floorsDue) break
+    }
+    assert.equal(drained, 100)
+    assert.equal(gotFloors, 1)
+  } finally { PagedRuntime.turnMs = savedTurn; PagedRuntime.floorMs = savedFloor }
+})
+
+test('a blast pulls an overlapping debris edit ahead of thousands of unrelated debris writes (#2443)', async () => {
+  const { r, c } = runtime()
+  const savedTurn = PagedRuntime.turnMs
+  PagedRuntime.turnMs = Infinity
+  try {
+    const unrelated = Array.from({ length: 2000 }, (_, i) => ({
+      type: 'edit', intent: i + 1, group: 0,
+      edit: paint(i + 1, 1200 + (i % 40) * 64, 0x5518).edit,
+      request: { upper: false },
+    }))
+    const overlap = { type: 'edit', intent: 2001, group: 0, edit: paint(2001, 31, 0x5518).edit, request: { upper: false } }
+    const at = [31, 550, 31]
+    const blast = { type: 'edit', intent: 2002, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+    const turn = await r.run({ commands: [...unrelated, overlap, blast], budget: 0 })
+    assert.deepEqual(turn.reactions.map(x => x.intent), [2001, 2002], 'overlapping debris and blast jump ahead of 2,000 unrelated writes in order')
+    assert.equal(turn.remaining, 2000)
+    assert.equal(c.paged_kind(...at), 0, 'blast crater clears the overlapping debris')
+  } finally { PagedRuntime.turnMs = savedTurn }
 })

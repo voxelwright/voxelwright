@@ -1,9 +1,9 @@
 // One writer in the world worker. Makers provide immutable snapshots. Only
 // this core allocates GPU addresses or advances world_rev/last_ack_intent.
 import type { CoreBrowserExports } from './core-abi.d.ts'
-import type { Edit } from './edits.ts'
-import { PagedEffects, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
-import { evict, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
+import { stream, type Edit } from './edits.ts'
+import { PagedEffects, type Floor, type FloorImage, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
+import { evict, fold, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
@@ -25,14 +25,16 @@ export interface Drop {
   z: number
 }
 
-interface Write {
+export interface Write {
   type: 'edit'
   intent: number
   group: number
   edit: Edit
   request?: ReactionRequest
+  /** The queued writes this one now stands for, itself first (`fold`). `edit` is all of them. */
+  folded?: Write[]
 }
-interface RubbleStamp {
+export interface RubbleStamp {
   type: 'rubbleStamp'
   box: Edit['box']
   intent: number
@@ -58,6 +60,9 @@ export interface Result {
   rejected: (Omit<Seed, 'data'> & { reason: number })[]
   reactions: Reaction[]
   samples: Uint8Array<ArrayBuffer>[]
+  /** Rubble floors sampled after this turn's writes, and whether more are stale. */
+  floors: FloorImage[]
+  floorsDue: boolean
   blocked: boolean
   remaining: number
   stats: number[]
@@ -70,6 +75,8 @@ export interface Result {
 export type Load = (box: Edit['box']) => Promise<boolean>
 
 const FULL = -4, BUDGET = -5, REFUSED = -6
+// No rows: changes no cell, and still acknowledges its own intent.
+const NOTHING = Int32Array.of(1, 0)
 export class PagedRuntime {
   private readonly effects: PagedEffects
   private commands: Command[] = []
@@ -79,7 +86,9 @@ export class PagedRuntime {
   // (`need` waits up to 8 s) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
   /** A turn that has spent this long (ms) runs no further op; seeds still go in. */
-  static turnMs = 24
+  static turnMs = 12
+  /** How long (ms) a turn samples rubble floors. In a real city one costs < 1 ms cached (#2443). */
+  static floorMs = 4
   /** How long (ms) a turn waits for the head op's survey before it replies without it. */
   static surveyGraceMs = 30
   private prepareMs = 0
@@ -125,6 +134,23 @@ export class PagedRuntime {
     const byType: Record<string, number> = {}
     for (const c of this.commands) byType[c.type] = (byType[c.type] ?? 0) + 1
     return { byType, surveying: this.survey?.state === 'pending', blocked: this.blocked }
+  }
+
+  /** Folds the debris queued behind `at` into it, unless its survey or its reactions already hold its own cells. */
+  private gather(at: number) {
+    const cmd = this.commands[at]
+    if (cmd.type !== 'edit' || this.preparedFor === cmd || this.survey?.cmd === cmd) return
+    const more = fold(this.commands, at)
+    if (!more.length) return
+    const all = [...(cmd.folded ?? [{ ...cmd }]), ...more]
+    const box: [number, number, number, number, number, number] = [...cmd.edit.box], floors = new Map<string, Floor>()
+    for (const { edit: { box: b }, request } of all) {
+      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], b[a]); box[a + 3] = Math.max(box[a + 3], b[a + 3]) }
+      for (const f of request?.floors ?? []) floors.set(`${f.x}/${f.z}/${f.from}`, f)
+    }
+    cmd.folded = all
+    cmd.edit = { words: stream(all.map(w => w.edit)), box }
+    cmd.request = { ...cmd.request, floors: [...floors.values()] }
   }
 
   private mutate(cmd: Write | RubbleStamp, words: Int32Array): number {
@@ -177,7 +203,14 @@ export class PagedRuntime {
     const heldBoxes: Edit['box'][] = []
     const delayed = new Set<string>()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, barrier = this.commands.length, ran = 0
+    let seedsHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0
+    const hasImpactFrom = (from: number) => {
+      for (let j = from; j < this.commands.length; j++) {
+        const c = this.commands[j]
+        if (c.type === 'edit' && c.request?.impact) return true
+      }
+      return false
+    }
     const install = (cmd: Seed, budget: number) => {
       const { data, ...key } = cmd
       const at = c.paged_room(data.length)
@@ -224,7 +257,7 @@ export class PagedRuntime {
         this.survey = undefined
         if (n === REFUSED) {
           this.lastDelta = 0
-          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
+          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [] })
           return 'done'
         }
         if (n < 0) throw new Error('Rejected paged rubble stamp ' + cmd.intent + ' (' + n + ')')
@@ -233,7 +266,7 @@ export class PagedRuntime {
         const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
         if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
         const damage = patch ? wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice() : undefined
-        reactions.push({ intent: cmd.intent, rooms: [], far: [], floors: [], patch, damage })
+        reactions.push({ intent: cmd.intent, rooms: [], far: [], patch, damage })
       } else {
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
@@ -255,7 +288,10 @@ export class PagedRuntime {
         if (n === REFUSED) {
           this.effects.discard()
           this.lastDelta = 0
-          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
+          for (const w of cmd.folded ?? [cmd]) {
+            if (w !== (cmd.folded?.[0] ?? cmd)) this.mutate(w, NOTHING)
+            reactions.push({ intent: w.intent, refused: true, rooms: [], far: [] })
+          }
           return 'done'
         }
         if (n < 0) throw new Error('Rejected paged edit ' + cmd.intent + ' (' + n + ')')
@@ -264,11 +300,17 @@ export class PagedRuntime {
         const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
         if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
         const mutated = performance.now()
-        const reply = this.effects.commit(cmd.intent, cmd.edit, prepared, cmd.group, cmd.request)
+        const [first, ...rest] = cmd.folded ?? [cmd]
+        const reply = this.effects.commit(first.intent, first.edit, prepared, first.group, first.request)
         if (reply.impact) reply.work = { prepare: this.prepareMs, mutation: mutated - start, effects: performance.now() - mutated }
         reply.patch = patch
         if (patch) reply.damage = wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice()
         reactions.push(reply)
+        // Their cells went in with the first. Each still answers for itself.
+        for (const w of rest) {
+          if (this.mutate(w, NOTHING) < 0) throw new Error('Rejected folded paged edit ' + w.intent)
+          reactions.push(this.effects.commit(w.intent, w.edit, prepared, w.group, w.request))
+        }
       }
       if (cmd.type === 'smoke') this.survey = undefined
       return 'done'
@@ -291,17 +333,21 @@ export class PagedRuntime {
         // Seeds behind a furniture switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs)) {
+      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
         // The first op of a turn always runs, so writes progress even when
-        // seeds spent the time; no later op starts past the turn's time.
+        // seeds spent the time; no later op starts past the turn's time, and
+        // once a blast finishes (with no further blast waiting behind it) reply
+        // immediately instead of burning the turn budget on trailing debris (#2443).
         opsHeld = true
         if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
       } else {
         ran++
+        this.gather(i)
         let result = await op(cmd)
         if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
+        if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) hadImpact = true
         if (result === 'held') {
           opsHeld = true
           if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
@@ -310,12 +356,16 @@ export class PagedRuntime {
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept
-    if (!this.blocked && c.paged_stat(3)) {
+    // Keep cascade reductions and stale floor refreshes off blast turns so the impact reply
+    // reaches the page immediately; `stats[3]` and `floorsDue` schedule the follow-up turn (#2443).
+    const deferHousekeeping = hadImpact || this.commands.some(c => c.type === 'edit' && c.request?.impact)
+    if (!this.blocked && !deferHousekeeping && c.paged_stat(3)) {
       const n = c.paged_advance(32)
       if (n === FULL) this.blocked = true
       else if (n < 0) throw new Error('Invalid paged cascade')
       else publish(n)
     }
+    const floors = deferHousekeeping ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)
@@ -331,7 +381,7 @@ export class PagedRuntime {
       data.set(source.subarray(from, from + n), at)
       at += n
     }
-    return { roots: Int32Array.from(roots), ranges, data, rejected, reactions, samples, blocked: this.blocked,
+    return { roots: Int32Array.from(roots), ranges, data, rejected, reactions, samples, floors, floorsDue: this.effects.floorsDue, blocked: this.blocked,
       remaining: this.commands.length, stats: Array.from({ length: 22 }, (_, i) => c.paged_stat(i)), bytes: c.memory.buffer.byteLength,
       deltaBytes: this.deltaBytes, deltas: this.deltas, lastDelta: this.lastDelta }
   }

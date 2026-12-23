@@ -2,21 +2,21 @@
 // A write can pass independent debris, but never a read of its pre-image.
 import type { Edit } from './edits.ts'
 import type { Floor, ReactionRequest } from './paged-effects.ts'
-import type { Command, Drop, Seed } from './paged-runtime.ts'
+import type { Command, Drop, Seed, Write } from './paged-runtime.ts'
 import { columnKey } from './world-types.ts'
 
 type Box = Edit['box']
 type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' }>
 export const sectorKey = (s: Seed | Drop) => `${s.level}/${s.x}/${s.y}/${s.z}`
 
-// Solver row batches also reach the page as ordinary writes with upper
-// windows explicitly disabled. Keep replay, group changes and far-state
+// Solver batches of rows (1) and boxes (5) also reach the page as ordinary
+// writes with upper windows explicitly disabled. Keep replay, group changes and far-state
 // initialization in submission order.
 export function bulk(cmd: Command): boolean {
   if (cmd.type === 'rubbleStamp') return true
   if (cmd.type !== 'edit') return false
   const r = cmd.request
-  return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && cmd.edit.words[0] === 1
+  return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && (cmd.edit.words[0] === 1 || cmd.edit.words[0] === 5)
 }
 
 export const touchesFloor = (b: Box, f: Floor) =>
@@ -56,6 +56,15 @@ export function footprint(cmd: Op): Box {
   const floor = r.floors?.some(f => b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256) || (r.impact?.rubble && r.impact.radius >= 10)
   return [b[0] - pad, floor ? -Infinity : Math.min(b[1] - pad, region?.origin[1] ?? Infinity), b[2] - pad,
     b[3] + pad, floor ? Infinity : Math.max(b[4] + pad, region ? region.origin[1] + region.step * region.side : -Infinity), b[5] + pad]
+}
+
+// What a write must not pass: cells it changes, with the room behind a
+// breached window. Smoke, canopy and rubble floors are only looks. Waiting
+// for all debris in their 51 m column held blasts for half a minute (#2443).
+export function conflictBox(cmd: Op): Box {
+  if (cmd.type !== 'edit') return footprint(cmd)
+  const b = cmd.edit.box, pad = cmd.request?.upper || cmd.request?.breach ? 128 : 0
+  return [b[0] - pad, b[1] - pad, b[2] - pad, b[3] + pad, b[4] + pad, b[5] + pad]
 }
 
 export function touches(s: Seed | Drop, b: Box) {
@@ -107,33 +116,96 @@ export function evict(queue: Command[], release: (drop: Drop) => void) {
   queue.length = kept
 }
 
-// Give the next interactive write the first op of the turn. Bring any
-// earlier L0 inputs with it. A later seed must never supply its pre-image.
+// Give the next interactive write (and only the earlier bulk writes it actually depends on)
+// the front of the turn, jumping past all independent debris. Bring any earlier L0 inputs
+// they read with them. A later seed must never supply an op's pre-image.
 export function promote(queue: Command[]) {
   const at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
   const cmd = queue[at]
   if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
-  const box = footprint(cmd)
+  const depBoxes: Box[] = [conflictBox(cmd)]
+  const readBoxes: Box[] = [footprint(cmd)]
+  const pulled = new Set<number>([at])
   let start = at
-  while (start) {
-    const prev = queue[start - 1]
-    if (prev.type === 'seed' || (prev.type === 'drop' && !touches(prev, box))) { start--; continue }
+  for (let i = at - 1; i >= 0; i--) {
+    const prev = queue[i]
+    if (prev.type === 'seed') {
+      if (!prev.level && readBoxes.some(b => touches(prev, b))) pulled.add(i)
+      start = i
+      continue
+    }
+    if (prev.type === 'drop') {
+      if (readBoxes.some(b => touches(prev, b))) break
+      start = i
+      continue
+    }
     if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
-    if (!bulk(prev) || overlaps(box, footprint(prev))) break
-    start--
+    if (!bulk(prev)) break
+    const pb = conflictBox(prev)
+    if (depBoxes.some(b => overlaps(b, pb))) {
+      pulled.add(i)
+      depBoxes.push(pb)
+      readBoxes.push(footprint(prev))
+    }
+    start = i
   }
   if (start === at) return
-  const pending = queue.slice(start, at)
+  // Check whether anything actually moves ahead of an unpulled command.
+  let moved = false, seenUnpulled = false
+  for (let i = start; i <= at; i++) {
+    if (pulled.has(i)) { if (seenUnpulled) { moved = true; break } }
+    else seenUnpulled = true
+  }
+  if (!moved) return
+  const slice = queue.slice(start, at + 1)
   let put = start
-  for (const s of pending) {
-    if (s.type === 'seed' && !s.level && touches(s, box)) queue[put++] = s
+  // Preserve relative order among pulled commands (L0 seeds and overlapping deps before cmd)
+  // and among the bypassed debris/seeds behind them.
+  for (let i = 0; i < slice.length; i++) if (pulled.has(start + i)) queue[put++] = slice[i]
+  for (let i = 0; i < slice.length; i++) if (!pulled.has(start + i)) queue[put++] = slice[i]
+}
+
+// How far one commit may grow: sectors of its joint box, words of its edits, and commands looked at to find them.
+const FOLD_SECTORS = 8, FOLD_WORDS = 1 << 18, FOLD_REACH = 1024
+
+const sectorBox = (b: Box): Box => [b[0] >> 6, b[1] >> 6, b[2] >> 6, (b[3] + 63) >> 6, (b[4] + 63) >> 6, (b[5] + 63) >> 6]
+const volume = (b: Box) => (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2])
+const join = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]),
+  Math.max(a[3], b[3]), Math.max(a[4], b[4]), Math.max(a[5], b[5])]
+
+// Take out of the queue the debris behind `at` that changes the same sectors.
+// A commit costs by the sector, not by the write, and a fire writes to each
+// sector it burns in ten times a second for as long as it burns. Folded, the
+// longer the queue the more each commit does, so it cannot run away (#2443).
+// A write stays behind anything skipped that shares its cells, and behind
+// every write that is not debris. Seeds and drops it may pass: the overlay
+// puts every write back onto a later seed.
+export function fold(queue: Command[], at: number): Write[] {
+  const head = queue[at]
+  if (head.type !== 'edit' || !bulk(head)) return []
+  const taken: Write[] = [], skipped: Box[] = []
+  let sectors = sectorBox(head.edit.box), words = head.edit.words.length
+  const limit = Math.max(FOLD_SECTORS, volume(sectors))
+  const end = Math.min(queue.length, at + FOLD_REACH)
+  let put = at + 1, i = put
+  for (; i < end; i++) {
+    const cmd = queue[i]
+    if (cmd.type === 'edit' && bulk(cmd)) {
+      const box = cmd.edit.box, joint = join(sectors, sectorBox(box))
+      if (volume(joint) <= limit && words + cmd.edit.words.length <= FOLD_WORDS
+        && !skipped.some(b => overlaps(b, box))) {
+        sectors = joint
+        words += cmd.edit.words.length
+        taken.push(cmd)
+        continue
+      }
+      skipped.push(box)
+    } else if (cmd.type === 'rubbleStamp') skipped.push(cmd.box)
+    else if (cmd.type !== 'seed' && cmd.type !== 'drop') break
+    queue[put++] = cmd
   }
-  if (put === at) return
-  // Preserve both the order of snapshots for a key and the order of debris.
-  queue[put++] = cmd
-  for (const s of pending) {
-    if (s.type !== 'seed' || s.level !== 0 || !touches(s, box)) queue[put++] = s
-  }
+  if (taken.length) queue.splice(put, i - put)
+  return taken
 }
 
 // Re-score held snapshots against the current view. Sort only road inputs,

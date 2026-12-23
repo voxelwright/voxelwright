@@ -26,6 +26,7 @@ import type {
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE } from './bay.ts'
 import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
+import type { FloorImage } from './paged-effects.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
 // slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
@@ -142,6 +143,8 @@ export interface PagedEvent {
 export class World {
   levels: Level[]
   paged?: BrickPages
+  /** Told of each rubble floor the world worker sampled again after writes near it (#2443). */
+  onFloor?: (tile: FloorImage) => void
   onPagePatch: ((patch: Uint32Array | null, damage?: Uint32Array) => void) | null = null
   /** Told when the paged world stalls, is opened again after losing its worker, or halts for good (#1658/#1924). */
   onPagedEvent: ((event: PagedEvent) => void) | null = null
@@ -816,6 +819,7 @@ export class World {
   }
 
   private readonly pageHooks: PageHooks = {
+    floor: tile => this.onFloor?.(tile),
     confirm: (patch, damage) => this.onPagePatch?.(patch, damage),
     commit: (edit, reply, breach) => {
       // A room and its opening are one ordered intent. Keep separate

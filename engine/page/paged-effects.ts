@@ -44,7 +44,6 @@ export interface Reaction {
   rooms: Room[]
   lamps?: PlacedLamp[]
   far: FarEdit[]
-  floors: FloorImage[]
   impact?: PreparedImpact
   work?: { prepare: number; mutation: number; effects: number }
 }
@@ -56,6 +55,9 @@ export class PagedEffects {
   private readonly exclusions: number[][] = []
   private readonly upper
   private rooms: Room[] = []
+  // Rubble floors a write reached, the longest waiting first. Many writes
+  // reach the same floor, so it is sampled once for all of them (#2443).
+  private readonly staleFloors = new Map<string, Floor>()
 
   private readonly core: CoreBrowserExports
 
@@ -108,9 +110,22 @@ export class PagedEffects {
     return wasmView(Float32Array, c.memory, ptr, 64 * 64).slice()
   }
 
+  get floorsDue() { return this.staleFloors.size > 0 }
+
+  /** Samples the stale floors for about `ms`, at least one. The rest wait for the next turn. */
+  takeFloors(ms: number): FloorImage[] {
+    const out: FloorImage[] = [], started = performance.now()
+    for (const [key, floor] of this.staleFloors) {
+      if (out.length && performance.now() - started >= ms) break
+      this.staleFloors.delete(key)
+      out.push({ ...floor, heights: this.tile(floor) })
+    }
+    return out
+  }
+
   commit(intent: number, edit: Edit, prepared: ReturnType<PagedEffects['prepare']>, group: number, request?: ReactionRequest): Reaction {
     const { rooms, kind } = prepared
-    const reply: Reaction = { intent, rooms, far: [], floors: [] }
+    const reply: Reaction = { intent, rooms, far: [] }
     const c = this.core
     const changes = request?.breach ? rooms.map(r => r.edit) : [...rooms.map(r => r.edit), edit]
     const hadLights = this.lamps.length
@@ -141,7 +156,7 @@ export class PagedEffects {
     if (request?.floors) {
       for (const f of request.floors) {
         if (changes.some(e => touchesFloor(e.box, f))) {
-          reply.floors.push({ ...f, heights: this.tile(f) })
+          this.staleFloors.set(`${f.x}/${f.z}/${f.from}`, f)
         }
       }
     }

@@ -22,12 +22,12 @@ self.addEventListener('message', async (event: MessageEvent<Turn>) => {
     const result = await world.run(turn)
     const transfer: Transferable[] = [result.data.buffer, result.ranges.buffer, result.roots.buffer]
     for (const sample of result.samples) transfer.push(sample.buffer)
+    for (const tile of result.floors) transfer.push(tile.heights.buffer)
     for (const r of result.reactions) {
       if (r.patch) transfer.push(r.patch.buffer)
       if (r.damage) transfer.push(r.damage.buffer)
       if (r.impact?.floor) transfer.push(r.impact.floor.buffer)
       if (r.impact?.smoke) transfer.push(r.impact.smoke.buffer)
-      for (const tile of r.floors) transfer.push(tile.heights.buffer)
       for (const room of r.rooms) transfer.push(room.edit.words.buffer)
     }
     self.postMessage(result, { transfer })

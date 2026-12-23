@@ -518,7 +518,8 @@ test('World.trade rejects mixed paged/unpaged worlds and swaps poolCapacity (#18
 
 test('the worker samples material before the blast and obstacles, lamps, far exclusions and rubble after it', async () => {
   const { world } = setup(MiB, { podium: true })
-  const replies = []
+  const replies = [], floors = []
+  world.onFloor = tile => floors.push(tile)
   const region = { origin: [28, 547, 28], step: 2, side: 4 }
   const at = [31, 550, 31]
   try {
@@ -542,8 +543,8 @@ test('the worker samples material before the blast and obstacles, lamps, far exc
     assert.equal(blast.impact.floor.length, 4096)
     assert.ok(blast.impact.floor.every(Number.isFinite))
     assert.equal(blast.impact.leaves, 0)
-    assert.equal(blast.floors.length, 1)
-    assert.equal(blast.floors[0].heights.length, 4096)
+    assert.equal(floors.length, 1, 'only the floor the blast reached is sampled')
+    assert.equal(floors[0].heights.length, 4096)
     assert.equal(world.paged.stats.writes, 3)
   } finally { world.destroy() }
 })
