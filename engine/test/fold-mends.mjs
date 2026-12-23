@@ -1,0 +1,137 @@
+// A shared world's file is made short in two ways, and both are at work at once (#2447): it is folded (serve/fold.mjs),
+// on a thread of its own while the world goes on, and what was done to a place since mended goes out of it
+// (serve/mended.mjs). Each has the log be other frames under the other.
+//
+// On the real server, with a field burnt before it started, somebody standing in it, and holes dug far from there:
+//  - a fold that was under way when the file was made shorter is dropped, and tried again;
+//  - none begins while a mended place waits to go out of the file, and the next begins straight after;
+//  - a place mended while a fold is under way still goes, and a hole dug there again after that does not go with it;
+//  - started again it is, cell by cell, the world that all of it leaves when nothing is ever made shorter.
+// The fold's thread is held at its end until the check lets it go (a preload), so that nothing depends on how long it takes.
+//
+//   node test/fold-mends.mjs            the core must be built (npm run core)
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { ECHO, LOG, NOW, frame, kept, words } from '../serve/protocol.mjs'
+import { serve } from './kit.mjs'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
+const fresh = async () => { const c = (await WebAssembly.instantiate(bytes, {})).instance.exports; c.fine_cells(1); return c }
+const put = (c, w) => { const room = c.edits_room(w.length); new Int32Array(c.memory.buffer, room, w.length).set(w); c.world_edit(-1) }
+const cells = (c, [x0, y0, z0, x1, y1, z1]) => { const out = []; for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) out.push(c.world_kind(x, y, z)); return out }
+const differ = (a, b) => a.reduce((n, k, i) => n + (k !== b[i]), 0)
+
+const dir = mkdtempSync(join(tmpdir(), 'fold-mends-')), file = join(dir, 'world.log'), begun = join(dir, 'begun'), go = join(dir, 'go'), hold = join(dir, 'hold.mjs')
+// Every fold says that it has begun, and what comes of it is heard once `go` is there.
+writeFileSync(hold, `
+import { appendFileSync, existsSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import threads from 'node:worker_threads'
+const Real = threads.Worker
+threads.Worker = class extends Real {
+  constructor(url, how) { super(url, how); if (how?.workerData?.folds) { appendFileSync(${JSON.stringify(begun)}, 'x'); this.held = new Promise((r) => { const t = setInterval(() => { if (existsSync(${JSON.stringify(go)})) { clearInterval(t); r() } }, 20) }) } }
+  on(event, f) { return super.on(event, this.held ? (...a) => void this.held.then(() => f(...a)) : f) }
+}
+syncBuiltinESMExports()
+`)
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(hold)}`
+
+// The field: 360 by 360 cells of the town's ground, burnt a cell at a time in no order, as a fire says it.
+const EARTH = 1 | 4 << 8, SIDE = 360, X = 5000, Z = 4100, bare = await fresh(), want = await fresh(), burnt = []
+const round = (rows) => rows.reduce((b, [x0, x1, y, z]) => [Math.min(b[0], x0), Math.min(b[1], y), Math.min(b[2], z), Math.max(b[3], x1), Math.max(b[4], y + 1), Math.max(b[5], z + 1)], [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity])
+for (let n = 0; n < SIDE * SIDE;) {
+  const rows = []
+  for (let k = 0; k < 90; k++, n++) { const c = (n * 7919) % (SIDE * SIDE), x = X + (c % SIDE), z = Z + Math.floor(c / SIDE); rows.push([x, x + 1, bare.feet_at(x, z) - 1, z, EARTH]) }
+  burnt.push(frame(LOG, burnt.length, words([1, 2, 3, 0], Uint32Array.from([1, 6 + rows.length * 5, ...round(rows), ...rows.flat()]))))
+}
+writeFileSync(file, Buffer.concat(burnt))
+utimesSync(file, new Date(), new Date())
+for (const f of burnt) put(want, kept(LOG, f.subarray(12)).edit)
+
+// A second after it was dug a hole's time has come, wherever nobody has been since the server started.
+let server = await serve('/dev/null', ['--world', file, '--mends', '0.02'])
+const ask = async (path, body) => { const how = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }, r = await fetch(server.url + path, how).catch(() => fetch(server.url + path, how)), t = await r.text(); if (!r.ok) throw new Error(`${path}: ${r.status} ${t}`); return t ? JSON.parse(t) : null }
+const until = async (what, ready, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await ready(); if (v) return v } throw new Error(`${what}: not within ${ms / 1000} s`) }
+const stands = (ahead) => ask('/world/mends', ahead ? { ahead } : undefined), folds = () => (existsSync(begun) ? statSync(begun).size : 0)
+const people = new Map([['fay', [X + SIDE / 2, Z + SIDE / 2]]])
+const here = () => Promise.all([...people].map(([by, [x, z]]) => ask('/world/here', { by, name: by, at: [x, bare.ground_at(x, z) + 16.5, z], yaw: 0 })))
+const keeping = setInterval(() => here().catch(() => {}), 500)
+/** A hole two cells deep in the street, and how many of its cells are open now, as the server has them. */
+const hole = (x, z) => { const top = bare.ground_at(x, z), rows = []; for (const y of [top - 2, top - 1]) for (let k = 0; k < 9; k++) rows.push(x, x + 9, y, z + k, 0); return { edit: [1, rows.length / 5, ...rows], box: [x, top - 2, z, x + 9, top, z + 9], at: [x + 4, z + 4] } }
+const dig = async ({ edit, box: [x, y, z] }) => { await ask('/world/ask', { by: 'ada', edit, release: [x, y, z] }) }
+const kindAt = async (x, y, z) => (await ask(`/world/at?x=${x}&y=${y}&z=${z}`)).kind, open = async ({ box: [x, y, z] }) => (await kindAt(x + 4, y + 1, z + 4)) === 0
+/** Until every hole there is has been mended: all but the field, where somebody stands. */
+let had = 0
+const mended = async (what) => { had = (await until(`${what} is mended`, async () => { const s = await stands(); return s.mended > had && s.places === 1 && s })).mended }
+/** The world as a page that joins now makes it. */
+async function joined() {
+  const c = await fresh(), res = await fetch(`${server.url}/world/stream?from=0`)
+  let had = Buffer.alloc(0), frames = 0
+  for await (const chunk of res.body) {
+    had = Buffer.concat([had, chunk])
+    while (had.length >= 12 && had.length >= 12 + had.readUInt32LE(8)) {
+      const kind = had.readUInt32LE(0), size = 12 + had.readUInt32LE(8), k = kind === ECHO || kind === LOG ? kept(kind, had.subarray(12, size)) : null
+      if (kind === NOW) return { c, frames }
+      if (kind === ECHO || kind === LOG) frames++
+      if (k?.edit) put(c, k.edit)
+      had = had.subarray(size)
+    }
+  }
+}
+const [A, B, C, D] = [700, 800, 900, 1000].map((x) => hole(x, 4070)), STREET = [690, A.box[1] - 6, 4060, 1020, A.box[4] + 6, 4090], FIELD = [X, bare.ground_at(X, Z) - 12, Z, X + 60, bare.ground_at(X, Z) + 12, Z + 60]
+try {
+  await here()
+  await until('the first fold begins', () => folds() === 1)
+  await stands(61_000)
+  // The file is made shorter while a fold is under way.
+  await dig(A)
+  await mended('the first hole')
+  await until('it is out of the file', async () => { const s = await stands(); return s.places === 1 && s.file.runs === 1 && s })
+  // The next time is a minute off. A place mended now waits for it, and so do folds.
+  await dig(B)
+  await mended('the second hole')
+  writeFileSync(go, '')
+  await sleep(1000)
+  const dropped = await stands()
+  check(dropped.file.runs === 1 && dropped.file.frames >= burnt.length, `a fold under way when the file was made shorter is dropped (${dropped.file.frames} frames)`)
+  rmSync(go)
+  await sleep(11_000)
+  check(folds() === 1, `none begins while a mended place waits to go out of the file (${folds() - 1} did)`)
+  await stands(61_000)
+  await until('the file is made shorter again', async () => (await stands()).file.runs === 2)
+  const soon = await until('a fold begins', () => folds() === 2, 5000).catch(() => false)
+  check(soon, 'and one does straight after')
+  // One is mended while that fold is under way; and once it is done, dug again with somebody beside it.
+  await dig(C)
+  await mended('the third hole')
+  await dig(D)
+  await mended('the fourth hole')
+  const before = (await stands()).file
+  writeFileSync(go, '')
+  const after = await until('the fold is done', async () => { const { file: f } = await stands(); return f.frames < before.frames && f }, 10_000).catch(() => null)
+  check(after?.frames * 5 < before.frames && after.runs === 2, `with one that waits, a fold under way since before it was mended is still good (${before.frames} frames, now ${after?.frames})`)
+  people.set('ada', C.at)
+  await here()
+  await dig(C)
+  await until('the third hole is dug again', () => open(C))
+  const again = await stands()
+  await stands(61_000)
+  const last = await until('the file is made shorter once more', async () => { const { file: f } = await stands(); return f.runs > again.file.runs && f })
+  check(again.file.runs === 2 && last.frames < again.file.frames, `and what waited goes out of the folded file (${again.file.frames} frames, now ${last.frames})`)
+  put(want, C.edit)
+  const live = await Promise.all([A, B, C, D].map(open))
+  check(live.join() === 'false,false,true,false', `the hole dug again is open, and no other (${live.join()})`)
+  const page = await joined(), said = [STREET, FIELD].map((b) => differ(cells(want, b), cells(page.c, b)))
+  check(said.join() === '0,0', `a page that joins has every cell as if nothing had been made shorter (${said.join(' and ')} not, of the street and of the burnt field)`)
+  server.stop(); await sleep(1500)
+  server = await serve('/dev/null', ['--world', file, '--mends', '0'])
+  const page2 = await joined(), left = [STREET, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b)))
+  check(left.join() === '0,0' && await open(C) && !await open(D), `and so has the world started again (${left.join(' and ')} not)`)
+} catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true }) }
+console.log(failures.length ? `fold-mends: ${failures.length} FAILED` : 'fold-mends: ok')
+process.exit(failures.length ? 1 : 0)

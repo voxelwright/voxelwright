@@ -103,12 +103,12 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   // Someone else takes frames out of the file as well (a car of the valet that went), before it is made shorter and right in the middle of it.
   const dir = mkdtempSync(join(tmpdir(), 'server-mends-')), file = join(dir, 'log'), log = [], c = await fresh()
   const say = (ask) => { log.push(frame(ECHO, log.length, Buffer.from(JSON.stringify(ask)))); const k = kept(ECHO, log.at(-1).subarray(12)); if (k?.edit) put(c, k.edit) }
-  let gone = 0, middle = 0
-  const other = () => {
-    const left = log.map((f, i) => [i, f]).filter(([, f]) => gone === 0 || !f.includes(`"car${gone}"`)).map(([i, f], n) => { const out = Buffer.from(f); out.writeUInt32LE(n, 4); return [i, out] })
-    log.splice(0, log.length, ...left.map(([, f]) => f)); short.renumbered(left.map(([i]) => i))
-  }
-  const short = mended({ log, file, moved: () => {}, became: () => { if (!middle++) setTimeout(() => { gone = 2; other() }, 0) }, size: () => {}, say: () => {} })
+  let gone = 0, middle = 0, turn = 0, rested = 0
+  const renumbered = (f, n) => { const out = Buffer.from(f); out.writeUInt32LE(n, 4); return out }
+  const relog = (next, _, first) => { turn++; short.renumbered(first); log.splice(0, log.length, ...next) }
+  const other = () => { const left = [...log.entries()].filter(([, f]) => !f.includes(`"car${gone}"`)); relog(left.map(([, f], n) => renumbered(f, n)), null, (n) => left.filter(([i]) => i < n).length) }
+  const short = mended({ log, file, own: () => false, relog, turn: () => turn, rested: () => { rested++ }, became: () => {}, say: () => {},
+    renumbered: (f, n) => { if (!middle++) setTimeout(() => { gone = 2; other() }, 0); return renumbered(f, n) } })
   const car = (n) => say({ by: 'a', edit: [1, 0], thing: { id: `car${n}` } }), hole = [1, 2, X, X + 9, Y, Z, 0, X, X + 9, Y + 1, Z, 0], box = [X, Y, Z, X + 9, Y + 2, Z + 1], ground = [1, 0]
   for (let y = Y; y < Y + 2; y++) for (let x = X; x < X + 9; x++) ground.push(x, x + 1, y, Z, bare.world_kind(x, y, Z))
   ground[1] = 18
@@ -119,11 +119,12 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   for (const end = Date.now() + 9000; short.busy && Date.now() < end;) await sleep(50)
   const d = await fresh()
   for (const f of log) { const k = kept(ECHO, f.subarray(12)); if (k?.edit) put(d, k.edit) }
-  check(!short.busy && middle > 0 && gone === 2 && log.length === 2 && log.every((f, i) => f.readUInt32LE(4) === i) && readFileSync(file).equals(Buffer.concat(log)) && differ(cells(c, all), cells(d, all)) === 0, `frames taken out by someone else meanwhile are out, and what was done after the mending is in (${log.length} frames)`)
+  check(!short.busy && rested === 1 && middle > 0 && gone === 2 && log.length === 2 && log.every((f, i) => f.readUInt32LE(4) === i) && readFileSync(file).equals(Buffer.concat(log)) && differ(cells(c, all), cells(d, all)) === 0, `frames taken out by someone else meanwhile are out, and what was done after the mending is in (${log.length} frames)`)
   rmSync(dir, { recursive: true, force: true })
   // A house brought down whole is said in boxes: it stays down over a restart.
   const boxes = Uint32Array.from([15, 13, 0, 0, 0, 4, 4, 4, 0, 4, 0, 4, 0, 4, 0]), k = kept(LOG, told([1, 0, 0, 1], boxes))
-  check(JSON.stringify([...(k?.edit ?? [])]) === '[5,1,0,4,0,4,0,4,0]' && k.payload.length === 16 + boxes.length * 4, 'what the core says in boxes is kept over a restart')
+  const stock = kept(LOG, told([1, 0, 0, 1], boxes.with(0, 17)))
+  check([k, stock].every((is) => JSON.stringify([...(is?.edit ?? [])]) === '[5,1,0,4,0,4,0,4,0]' && is.payload.length === 16 + boxes.length * 4) && stock.payload.readUInt32LE(16) === 17, 'what the core says in boxes is kept over a restart, and what it cut out of a stock as that')
 }
 
 // ── The server ───────────────────────────────────────────────────────────

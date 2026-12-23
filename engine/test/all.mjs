@@ -572,6 +572,7 @@ let checks = [
   ['blast-reach', 'node', ['test/blast-reach.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['server-mends', 'node', ['test/server-mends.mjs'], false],
+  ['fold-mends', 'node', ['test/fold-mends.mjs'], false],
   ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],
   ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],
   ['eqs-perception', 'node', ['test/eqs-perception.mjs'], false],
