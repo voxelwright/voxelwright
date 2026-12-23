@@ -2534,7 +2534,7 @@ function armed(p: Person): boolean {
 // aim point (including the grapple) still allows independent leg steering.
 function followsTravel(p: Person): boolean {
   const wa = p.weaponAnim
-  return !!p.own && !!wa && !wa.ads && !p.move?.aim && weaponAnimFamilyOf(wa.tool) !== 'other'
+  return !!(p.own || p.avatar) && !!wa && !wa.ads && !p.move?.aim && weaponAnimFamilyOf(wa.tool) !== 'other'
 }
 
 function isAimingFacing(p: Person): boolean {
@@ -3472,7 +3472,7 @@ export function stepCharacterAnim(
   const sidearmCarry = plan.upper?.lowCarry && !wa?.transition && !p.move?.aim
   const targetGrip = sidearmCarry ? 1 : 0
   const remaining = targetGrip - inst.carryWeight
-  const gripStep = !remaining || snapImmediate || teleported || !p.own || !isPistolAnimTool(wa?.tool)
+  const gripStep = !remaining || snapImmediate || teleported || !(p.own || p.avatar) || !isPistolAnimTool(wa?.tool)
     ? 1 : Math.min(1, dt / (COMBAT_BLEND_SECONDS * Math.abs(remaining)))
   inst.carryWeight += remaining * gripStep
   if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)

@@ -322,7 +322,7 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
   const { asset, person: p, deps } = ctx
   let lowCarryFallback: ClipChoice | null = null
   if (p.weaponAnim) {
-    const w = resolveWeaponLayerClip(asset, p.weaponAnim, !!p.own)
+    const w = resolveWeaponLayerClip(asset, p.weaponAnim, !!(p.own || p.avatar))
     if (w) {
       if (!w.lowCarry) return w
       lowCarryFallback = w
@@ -480,7 +480,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   } else if (isMoving) {
     // Sprint holds both hands at chest height. Keep the same free-swinging Run
     // underneath a one-handed carry even as the other layer changes.
-    const braced = p.weaponAnim?.tool && !(p.own && isPistolAnimTool(p.weaponAnim.tool))
+    const braced = p.weaponAnim?.tool && !((p.own || p.avatar) && isPistolAnimTool(p.weaponAnim.tool))
     if (gait === 3 && asset.clipAliases.sprint !== undefined && (braced || asset.clipAliases.run === undefined)) {
       const c = asset.clipAliases.sprint
       base = { clip: c, loop: true, rate: playback * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
