@@ -85,9 +85,9 @@ impl Studio {
             }
             self.fir.iter().zip(&self.past[c][self.pos..self.pos + TAPS]).map(|(h, x)| h * x).sum()
         });
-        for c in 0..2 {
-            self.ground[c].write(s[c]);
-            s[c] += 0.30 * self.ground[c].read(self.ground_at[c]);
+        for ((x, ground), at) in s.iter_mut().zip(&mut self.ground).zip(self.ground_at) {
+            ground.write(*x);
+            *x += 0.30 * ground.read(at);
         }
         let f: [f64; 4] = std::array::from_fn(|i| self.dull[i].lp(self.space[i].read(self.space_at[i])) * 0.80);
         let half = 0.5 * f.iter().sum::<f64>();

@@ -187,6 +187,12 @@
     "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."
   },
+  "CREDITS.md": {
+    "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
+  },
+  "engine/page/sound/README.md": {
+    "page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
+  },
   "engine/podium/README.md": {
     "page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503).",
     "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
