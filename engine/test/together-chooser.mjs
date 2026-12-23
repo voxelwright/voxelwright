@@ -16,7 +16,8 @@ try {
   await bram.lookAt('Ada')
   /** What Bram's page draws Ada in. */
   const seen = (slug) => bram.page.waitForFunction((slug) => globalThis.engine.folkHere().find((o) => o.name === 'Ada')?.wears === slug, slug, { timeout: 30_000, polling: 200 }).then(() => true, () => false)
-  t.check(await seen(FIRST), 'and Bram sees her in it')
+  const drawnBy = () => bram.eval((e) => JSON.stringify({ ada: e.folkHere().map((o) => [o.name, o.skin, o.wears]), own: e.avatar.status()?.playerAvatar, error: e.avatar.status()?.lastError }))
+  t.check(await seen(FIRST), `and Bram sees her in it (${await drawnBy()})`)
   await t.shots('chooser-before')
   const from = (await ada.feet()).at
 
@@ -35,7 +36,7 @@ try {
   t.check(await wears(PICKED), `what is picked in Settings is what is drawn (${await drawn()}, ${((Date.now() - pressed) / 1000).toFixed(1)} s)`)
   await t.wait(1500)
   t.check(await drawn() === PICKED, 'and it stays: nobody passed on the way is put on after it')
-  t.check(await seen(PICKED), 'Bram sees her change')
+  t.check(await seen(PICKED), `Bram sees her change (${await drawnBy()})`)
   await t.shots('chooser-picked')
   await ada.press('Escape')
   await t.wait(3000)
