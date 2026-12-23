@@ -310,10 +310,12 @@ const looksLikeOffer = (sdp) =>
   /^a=fingerprint:sha-256 (?:[0-9a-f]{2}:){31}[0-9a-f]{2}\r?$/im.test(sdp) &&
   /^a=ice-ufrag:\S+\r?$/m.test(sdp) &&
   /^a=ice-pwd:\S+\r?$/m.test(sdp)
-/** Whether a hello's key signed this connection's fingerprint. */
-function proves(h, fingerprint) {
+/** Whether a public key (SPKI) signed some bytes (ECDSA P-256, SHA-256, IEEE P1363). */
+const signedBy = (bytes, key, sig) => verify('sha256', bytes, { key: createPublicKey({ key, format: 'der', type: 'spki' }), dsaEncoding: 'ieee-p1363' }, sig)
+/** Whether a hello's key signed this connection's fingerprint, by a check that may answer later (`o.signedBy`). */
+async function proves(h, fingerprint, check) {
   if (!fingerprint || typeof h.key !== 'string' || typeof h.sig !== 'string' || h.key.length > 200 || h.sig.length > 200) return false
-  try { return verify('sha256', Buffer.from(signed(fingerprint)), { key: createPublicKey({ key: Buffer.from(h.key, 'base64'), format: 'der', type: 'spki' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(h.sig, 'base64')) } catch { return false }
+  try { return (await check(Buffer.from(signed(fingerprint)), Buffer.from(h.key, 'base64'), Buffer.from(h.sig, 'base64'))) === true } catch { return false }
 }
 /** A name someone typed, as others see it: no invisible or direction-turning characters, and no "/" (a rule's actor has one). */
 const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu, ' ').replace(/\//g, ' ').trim() || 'someone'
@@ -322,10 +324,14 @@ const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu,
  * Opens the door. `o`: {world (the world's server, http://127.0.0.1:port), master (address, or null), name, about,
  * most, listed, ping ({port, ip?}, where pings are answered: ping.mjs), pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
  * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code, phrase?}>, close()}.
+ * For a page that hosts a world (#2447), and as a server has them where they are left out: `fetch`, how the world is asked
+ * (as the global one, with an address under `world`), and `signedBy`, the check of a signature, which may answer later.
  * A file of settings that is there and cannot be read stops it: written again, its bans and key would be lost.
  */
 export function door(o) {
   const log = console.log
+  /** Asks the world something, by its path. */
+  const askWorld = (path, how) => (o.fetch ?? fetch)(`${o.world}${path}`, how)
   const limits = { ...LIMITS, ...o.limits }
   // ── What is kept beside the world's file ──
   const fresh = { secret: randomBytes(32).toString('hex'), bans: [], password: null, known: [], most: 8, build: 'everyone', name: '', about: '' }
@@ -535,6 +541,39 @@ export function door(o) {
   void hold()
 
   // ── A join ──
+  /** A connection as the door keeps it, heard from here on: a join's, or that of the page this door runs beside (`sit`). */
+  function connection(pc, n) {
+    const c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Line(), placed: 0, again: null, gone: Promise.withResolvers(),
+      pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), valet: pool(limits.valet), drive: pool(limits.drive), look: pool(limits.look) } }
+    conns.add(c)
+    // However it stalls (channels never open, open and silent, a hello never finished), it is gone by then.
+    // (One whose hello is being checked is left to that: it is welcomed or refused in a moment, with the true reason.)
+    c.joinBy = setTimeout(() => { if (c.you || (c.greeting && !c.refused)) return; if (c.ready && !c.refused) refuse(c, 'no hello came'); else close(c) }, JOIN_WAIT)
+    pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') counted(c); if (['failed', 'closed'].includes(pc.connectionState)) close(c) })
+    pc.addEventListener('datachannel', ({ channel }) => {
+      if (!['ctl', 'down', 'up'].includes(channel.label) || c.ch[channel.label]) return channel.close()
+      c.ch[channel.label] = channel
+      channel.addEventListener('close', () => close(c))
+      // Heard from the moment the channel is here: a page may say hello before the door has seen all three open, and
+      // a message with nobody listening is lost.
+      if (channel.label === 'ctl') channel.addEventListener('message', (e) => void ctl(c, e.data))
+      if (channel.label === 'up') channel.addEventListener('message', (e) => up(c, e.data))
+      if (channel.label === 'down') channel.addEventListener('bufferedamountlow', () => flush(c))
+      channel.addEventListener('open', () => {
+        if (c.ready || !['ctl', 'down', 'up'].every((k) => c.ch[k]?.readyState === 'open')) return
+        c.ready = Date.now()
+        const most = pc.sctp.maxMessageSize
+        // A peer that says it takes tiny messages would have every frame sent a byte at a time, or never.
+        if (!(most >= CHUNK_LEAST)) return close(c)
+        c.chunk = Math.min(CHUNK, most)
+        counted(c)
+        // Asked again once its own hello's time is up, for the joins of its address that were not yet over it.
+        setTimeout(() => counted(c), HELLO_GRACE + 10).unref()
+        c.ch.down.bufferedAmountLowThreshold = LOW
+      })
+    })
+    return c
+  }
   /** Answers [what the master is told, the join when it has one]. */
   async function answer(n, sdp) {
     if (!looksLikeOffer(sdp)) return [{ refuse: { n, why: 'that is not an offer' } }]
@@ -562,39 +601,11 @@ export function door(o) {
         }
       }
       if (stopped) { try { pc.close() } catch { /* already */ } pc = null; unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
-      c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Line(), placed: 0, again: null,
-        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), valet: pool(limits.valet), drive: pool(limits.drive), look: pool(limits.look) } }
+      c = connection(pc, n)
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
-      c.gone = Promise.withResolvers()
       const unless = (step) => Promise.race([step, c.gone.promise])
-      conns.add(c); unplace()
-      // However it stalls (channels never open, open and silent, a hello never finished), it is gone by then.
-      // (One whose hello is being checked is left to that: it is welcomed or refused in a moment, with the true reason.)
-      c.joinBy = setTimeout(() => { if (c.you || (c.greeting && !c.refused)) return; if (c.ready && !c.refused) refuse(c, 'no hello came'); else close(c) }, JOIN_WAIT)
-      pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') counted(c); if (['failed', 'closed'].includes(pc.connectionState)) close(c) })
-      pc.addEventListener('datachannel', ({ channel }) => {
-        if (!['ctl', 'down', 'up'].includes(channel.label) || c.ch[channel.label]) return channel.close()
-        c.ch[channel.label] = channel
-        channel.addEventListener('close', () => close(c))
-        // Heard from the moment the channel is here: a page may say hello before the door has seen all three open, and
-        // a message with nobody listening is lost.
-        if (channel.label === 'ctl') channel.addEventListener('message', (e) => void ctl(c, e.data))
-        if (channel.label === 'up') channel.addEventListener('message', (e) => up(c, e.data))
-        if (channel.label === 'down') channel.addEventListener('bufferedamountlow', () => flush(c))
-        channel.addEventListener('open', () => {
-          if (c.ready || !['ctl', 'down', 'up'].every((k) => c.ch[k]?.readyState === 'open')) return
-          c.ready = Date.now()
-          const most = pc.sctp.maxMessageSize
-          // A peer that says it takes tiny messages would have every frame sent a byte at a time, or never.
-          if (!(most >= CHUNK_LEAST)) return close(c)
-          c.chunk = Math.min(CHUNK, most)
-          counted(c)
-          // Asked again once its own hello's time is up, for the joins of its address that were not yet over it.
-          setTimeout(() => counted(c), HELLO_GRACE + 10).unref()
-          c.ch.down.bufferedAmountLowThreshold = LOW
-        })
-      })
+      unplace()
       await unless(pc.createAnswer().then((a) => pc.setLocalDescription(a)))
       await unless(gathered(pc, iceServers.length > 0))
       if (c.closed) return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }]
@@ -618,7 +629,7 @@ export function door(o) {
     c.gone?.resolve()
     conns.delete(c)
     const seat = c.riding ?? c.boarding ?? c.seat
-    if (seat && c.you) void fetch(`${o.world}/world/drive`, { method: 'POST', body: JSON.stringify({ by: c.you, id: seat, on: false }), signal: AbortSignal.timeout(3000) }).catch(() => {})
+    if (seat && c.you) void askWorld('/world/drive', { method: 'POST', body: JSON.stringify({ by: c.you, id: seat, on: false }), signal: AbortSignal.timeout(3000) }).catch(() => {})
     c.riding = c.boarding = c.seat = null
     clearTimeout(c.joinBy)
     for (const a of c.aborts) a.abort()
@@ -669,9 +680,9 @@ export function door(o) {
     if (!h || typeof h !== 'object') return refuse(c, 'a hello is an object')
     if (h.proto !== PROTO) return refuse(c, unlike(h.proto, PROTO)?.words ?? `this server speaks protocol ${PROTO}`, { proto: PROTO })
     if (h.pin !== o.pin) return refuse(c, o.pin === 'town' ? 'this server is the generated town, and your page was made for another world' : `this server holds San Francisco release ${String(o.pin).slice(0, 12)}, and your page was made for another`)
-    if (!proves(h, c.fingerprint)) return refuse(c, 'a hello is signed by the page\'s own key')
+    if (!(await proves(h, c.fingerprint, o.signedBy ?? signedBy))) return refuse(c, 'a hello is signed by the page\'s own key')
     counted(c)
-    if (!c.address) return refuse(c, 'the peer address is not ready: join again')
+    if (!c.address && !c.beside) return refuse(c, 'the peer address is not ready: join again')
     const you = youOf(h.key), place = placeOf(c.address)
     const banned = () => kept.bans.some((b) => b.you === you || (b.place && b.place === place))
     if (banned()) return refuse(c, 'you are banned from this server')
@@ -757,7 +768,7 @@ export function door(o) {
       case 'sky': {
         const { hour, day, weather } = l, asks = hour !== undefined || day !== undefined || weather !== undefined
         try {
-          const r = await fetch(`${o.world}/world/sky`, { ...(asks ? { method: 'POST', body: JSON.stringify({ hour, day, weather }) } : {}), signal: AbortSignal.timeout(3000) })
+          const r = await askWorld('/world/sky', { ...(asks ? { method: 'POST', body: JSON.stringify({ hour, day, weather }) } : {}), signal: AbortSignal.timeout(3000) })
           if (!r.ok) return { why: text(await r.text(), 160) || 'the sky did not change' }
           return { ok: true, sky: await r.json() }
         } catch { return { why: 'the world did not answer' } }
@@ -867,7 +878,7 @@ export function door(o) {
     const abort = new AbortController(), telling = route.by === 'here' ? c.tellings = (c.tellings ?? 0) + 1 : 0
     c.aborts.add(abort)
     try {
-      const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
+      const r = await askWorld(path, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
       let bytes = Buffer.from(await r.arrayBuffer())
       // Where this page's person is: a thing it makes is made near there (serve.mjs `stranger`). It is where the world has
       // them, not what the page wrote (rules/honest-place.mjs); an admin's word is taken. The page is told only if it is held.
@@ -906,7 +917,7 @@ export function door(o) {
     const put = (f) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
     c.newest = { of: newest, put }
     try {
-      const r = await fetch(`${o.world}${path}`, { signal: abort.signal })
+      const r = await askWorld(path, { signal: abort.signal })
       if (!r.ok || !r.body) { reply(c, n, r.status, await r.text()); return }
       if (c.ch.up?.readyState === 'open') c.ch.up.send(JSON.stringify({ n, s: 200, stream: true }))
       // What has come and is not yet a whole frame, in a room that grows by doubling: a big frame is copied about twice in all, not once for every piece.
@@ -985,6 +996,12 @@ export function door(o) {
 
   return {
     lobby,
+    /**
+     * Seats the page of whoever hosts, which this door runs beside: `pc` is a peer connection as far as the door sees one
+     * (its three channels come as `datachannel`), and `fingerprint` what that page signs in its hello where a visitor signs
+     * its connection's. It is let in by the same hello and held to the same limits as anyone; only an address it has not.
+     */
+    sit(pc, fingerprint) { if (stopped) return; held++; Object.assign(connection(pc, 'host'), { fingerprint, beside: true }) },
     /** How many are playing, and a word to all of them, for who runs the server (server.mjs). */
     people: () => welcomed().length,
     say(words) { for (const w of welcomed()) tell(w, { told: { text: words } }) },
