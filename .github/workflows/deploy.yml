@@ -146,7 +146,6 @@ jobs:
       # Generated Brotli copies (release packs and bay/ files) not carried by the data bundle; content-hashed so
       # restore-keys reuses unchanged packs on misses. The data bundle itself is fetched from Releases in parallel below.
       - name: cache sf brotli
-        id: sf-br
         if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -154,19 +153,6 @@ jobs:
           key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
-      # Once only (#2423): with no sf-br cache yet, its copies come out of the 6 GB cache it replaces, not from ~40 minutes of
-      # compressing. Without the old stamp, data.mjs restores in full: it links the release's copies and prunes the rest.
-      # Remove both steps when an sf-br-v1 cache is saved.
-      - name: seed sf brotli from the old data cache
-        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.sf-br.outputs.cache-hit == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.village/engine
-          key: sf-data-v2-${{ runner.os }}-seed
-          restore-keys: sf-data-v2-${{ runner.os }}-
-      - name: drop the old data stamp
-        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.sf-br.outputs.cache-hit == ''
-        run: rm -f ~/.village/engine/sf-data.stamp.json
       - name: install rust toolchain
         if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
