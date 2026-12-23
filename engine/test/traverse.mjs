@@ -171,3 +171,24 @@ for (const own of [false, true]) {
   console.log(`  cars parked on streets that lean: a way up or over in ${looks - none} of ${looks} places`)
   assert.equal(none, 0, 'there is one everywhere along them')
 }
+
+// The eye behind somebody who has just come off a car sees them over it (their chest, not a head over its roof).
+{
+  const rows = outline('rove'), car = { rows, at: [-3, 0, 130], heading: Math.PI / 2, vel: 0 }, c = course({ takes: RULED, cars: () => [car] })
+  let last = { at: [0, 0, 0] }, hidden = 0, longest = 0, high = 0, was = NaN, leap = 0
+  for (let i = 0; i < 300; i++) {
+    last = c.step(last.at[2] < 132 ? [...FAST, ...(last.at[2] > 104 && last.at[2] < 130 ? ['Space'] : [])] : [])
+    const { p, at } = last, eye = [c.pose.x * 10 - p.at[0] + at[0], c.pose.y * 10 - p.at[1] + at[1], at[2] + p.at[2] - c.pose.z * 10], chest = [at[0], at[1] + 10.5, at[2]]
+    const inTheWay = at[2] > 140 && !last.take && Array.from({ length: 60 }, (_, k) => k / 60).some((t) => {
+      const [a, u, w] = onCar(chest.map((v, n) => v + (eye[n] - v) * t), car), n = Math.floor(u) * 4
+      return n >= 0 && n < rows.length && a > rows[n] && a < rows[n + 1] && w > rows[n + 2] && w < rows[n + 3]
+    })
+    hidden = inTheWay ? hidden + 1 : 0; longest = Math.max(longest, hidden)
+    high = Math.max(high, eye[1] - at[1])
+    if (at[2] > 140) { leap = Math.max(leap, Math.abs(eye[1] - was) || 0); was = eye[1] }
+  }
+  console.log(`  off the far side of a car: hidden behind it for ${(longest / 60).toFixed(2)} s at the most, the eye ${(high / 10).toFixed(1)} m over their feet at its highest, ${(leap / 10).toFixed(2)} m a frame at the most`)
+  assert.ok(last.at[2] > 141 && Math.abs(last.at[1]) < 1.5, 'they stand past it, on the road')
+  assert.ok(longest <= 15, 'the eye has risen over it in a quarter of a second')
+  assert.ok(leap < 1.6, 'and is not thrown there')
+}
