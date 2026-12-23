@@ -93,6 +93,109 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   return room * mix(vec3f(1.25,1.03,0.83), vec3f(0.61,0.72,0.8), day) + day * reflection + vec3f(0.012,0.015,0.024);
 }
 
+// A wordless neon blade over a shop with no name in the directory. Each has
+// one of five pictures and five tubes, so neighbours differ (#2504).
+fn neonBlade(p: vec2f, seed: f32, light: vec3f, night: f32) -> vec3f {
+  let pick = u32(shopHash(seed + 3.0) * 25.0);
+  let tubes = array<vec3f,5>(vec3f(0.025,0.85,1.0), vec3f(1.0,0.044,0.26), vec3f(1.0,0.42,0.05),
+    vec3f(0.10,0.95,0.42), vec3f(0.62,0.16,1.0));
+  let tube = tubes[pick / 5u];
+  let other = tubes[(pick / 5u + 1u + pick % 3u) % 5u];
+  let warm = vec3f(1.0,0.60,0.085);
+  let hot = 1.25 + night * 3.4;
+  let edge = min(4.0 - abs(p.x), 9.0 - abs(p.y));
+  var col = vec3f(0.022,0.043,0.086) * (0.6 + light) + hot * tube / (1.0 + edge * edge * 30.0);
+  var d = 9.0;
+  var ink = warm;
+  switch (pick % 5u) {
+    case 0u: {
+      // Two stars and a checked band.
+      if (abs(p.y) < 2.9 && abs(p.x) < 2.26 && (floor(p.y / 1.45) + floor(p.x / 1.5 + 0.5)) % 2.0 == 0.0) {
+        col += other * 0.8 * hot;
+      }
+      let q = vec2f(p.x, abs(p.y) - 5.7);
+      d = abs(length(q) - (1.85 + 0.59 * cos(5.0 * atan2(q.x, q.y))));
+    }
+    case 1u: {
+      // Three paper lanterns on one cord, ribbed, with a tassel.
+      let k = clamp(round(p.y / 5.2), -1.0, 1.0);
+      let q = vec2f(p.x, (p.y - k * 5.2) * 1.3);
+      d = min(abs(length(q) - 2.15), abs(length(q * vec2f(2.3,1.0)) - 2.15));
+      if (length(q) < 2.15) { col += vec3f(1.0,0.09,0.03) * 0.28 * hot; }
+      if (abs(q.y) > 2.15) { d = min(d, abs(p.x)); }
+    }
+    case 2u: {
+      // The sun over four rows of waves.
+      d = abs(length(p - vec2f(0.0,5.2)) - 2.0);
+      if (p.y < 2.3 && p.y > -8.0 && abs(p.x) < 3.2) {
+        d = abs(fract((p.y + 0.55 * cos(p.x * 1.96)) / 2.5) - 0.5) * 2.5;
+        ink = other;
+      }
+    }
+    case 3u: {
+      // A cup, its saucer and three curls of steam.
+      let q = p - vec2f(0.0,-2.4);
+      if (q.y < 0.0) { d = min(abs(length(q) - 2.5), max(abs(q.y + 4.0), abs(q.x) - 3.0)); }
+      else {
+        d = max(q.y, abs(q.x) - 2.5);
+        let x = q.x + 0.5 * sin(q.y * 1.25);
+        let curl = max(abs(x - clamp(round(x / 1.5), -1.0, 1.0) * 1.5), max(1.4 - q.y, q.y - 8.4));
+        if (curl < d) { d = max(curl,0.0); ink = other; }
+      }
+    }
+    default: {
+      // Five chevrons, pointing down to the door.
+      let v = p.y - abs(p.x) * 0.75;
+      if (abs(p.x) < 2.7 && abs(p.y) < 7.9) { d = abs(fract(v / 3.1) - 0.5) * 3.1; }
+      if (u32(floor(v / 3.1) + 40.0) % 2u == 0u) { ink = other; }
+    }
+  }
+  return col + ink * hot / (1.0 + d * d * 27.0);
+}
+
+// The gilt picture on the fascia of a shop with no name in the directory.
+fn giltBadge(p: vec2f, seed: f32) -> bool {
+  let r = length(p);
+  let d = abs(p);
+  switch (u32(shopHash(seed + 11.0) * 7.0)) {
+    case 0u: {
+      let rays = abs(fract(atan2(p.y,p.x) * 1.91) - 0.5);
+      return r < 0.84 || (r > 1.1 && r < 2.10 && rays < 0.17) || abs(r-2.42) < 0.105;
+    }
+    case 1u: {
+      // Handle, bowl, saucer and three curls of steam.
+      return (abs(length(p - vec2f(1.19,0.0))-0.63) < 0.16)
+        || (r < 1.48 && p.y < 0.41) || (d.x < 1.88 && abs(p.y+1.79)<0.13)
+        || (p.y>0.78 && p.y<2.25 && d.x < 1.01 && abs(fract(p.x*1.5+0.5+0.14*sin(p.y*3.5))-0.5)<0.14);
+    }
+    case 2u: { return r < 1.52 + 0.64 * cos(5.0*atan2(p.x,p.y)) || abs(r-2.53)<0.1; }
+    case 3u: {
+      // A ribbed lantern with its cap, foot and tassel.
+      let body = length(p * vec2f(0.82,1.1));
+      return (body < 1.6 && abs(fract(p.x * 1.15 + 0.5) - 0.5) > 0.13)
+        || (d.x < 0.75 && d.y > 1.5 && d.y < 1.85) || (d.x < 0.12 && d.y > 1.8 && d.y < 2.6);
+    }
+    case 4u: {
+      // An open fan.
+      let q = p + vec2f(0.0,1.7);
+      let fan = length(q);
+      return (abs(q.x) < q.y * 1.35 + 0.1 && fan < 3.5 && (fan > 3.2 || (fan > 1.5 && abs(fract(atan2(q.x,q.y) * 3.2) - 0.5) < 0.33))) || fan < 0.4;
+    }
+    case 5u: {
+      // A plum blossom, five round petals.
+      let petal = fract(atan2(p.x,p.y) / 1.2566 + 0.5) - 0.5;
+      let at = r * vec2f(sin(petal * 1.2566), cos(petal * 1.2566)) - vec2f(0.0,1.42);
+      return (length(at) < 0.80 && r > 0.75) || r < 0.42;
+    }
+    default: {
+      // Two fish, nose to tail.
+      let q = p * select(-1.0, 1.0, p.y > 0.0) - vec2f(0.0,1.15);
+      let fish = length(q * vec2f(0.62,1.45)) < 0.98 && length(q - vec2f(0.95,0.12)) > 0.17;
+      return fish || (q.x < -1.35 && q.x > -2.35 && abs(q.y) < (-1.2 - q.x) * 0.75);
+    }
+  }
+}
+
 ${STREET_TRIM}
 fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let mat = -i.glow;
@@ -109,20 +212,7 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let gold = vec3f(1.1,0.61,0.18);
   let uv = i.uv;
   let rim = min(uv.x,1.0 - uv.x);
-  if (mat == 9.0) {
-    let pt = (uv - 0.5) * vec2f(9.0,19.0);
-    let edge = min(4.0 - abs(pt.x),9.0 - abs(pt.y));
-    let tube = select(vec3f(0.025,0.85,1.0),vec3f(1.0,0.044,0.26),pattern < 3u);
-    let hot = 1.25 + night * 3.4;
-    var enamel = vec3f(0.022,0.043,0.086) + hot * tube / (1.0 + edge * edge * 30.0);
-    if (abs(pt.y) < 2.9 && abs(pt.x) < 2.26 && (floor(pt.y / 1.45) + floor(pt.x / 1.5 + 0.5)) % 2.0 == 0.0) {
-      enamel += vec3f(0.94,0.055,0.41) * hot;
-    }
-    let star = vec2f(pt.x, abs(pt.y) - 5.7);
-    let angle = atan2(star.x, star.y);
-    let d = abs(length(star) - (1.85 + 0.59 * cos(5.0 * angle)));
-    return enamel + vec3f(1.0,0.60,0.085) * hot / (1.0 + d * d * 27.0);
-  }
+  if (mat == 9.0) { return neonBlade((uv - 0.5) * vec2f(9.0,19.0), seed, light, night); }
   if (mat >= 6.0) {
     let canvas = array<vec3f,6>(vec3f(0.78,0.032,0.062), vec3f(0.024,0.31,0.25), vec3f(0.75,0.145,0.038),
       vec3f(0.075,0.195,0.46), vec3f(0.54,0.026,0.064), vec3f(0.035,0.30,0.16))[pattern];
@@ -158,20 +248,9 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
     // as the sole source of words and genuine delivery addresses.
     if (i.uvRect.w == 0.0) {
       let p = (uv - 0.5) * vec2f(w,8.0);
-      let r = length(p);
       let dx = abs(p.x);
       let dy = abs(p.y);
-      let rays = abs(fract(atan2(p.y,p.x) * 1.91) - 0.5);
-      var badge = r < 0.84 || (r > 1.1 && r < 2.10 && rays < 0.17) || abs(r-2.42) < 0.105;
-      if (pattern == 2u || pattern == 5u) {
-        // Handle, bowl, saucer and three curls of steam.
-        badge = (abs(length(p - vec2f(1.19,0.0))-0.63) < 0.16)
-          || (r < 1.48 && p.y < 0.41) || (dx < 1.88 && abs(p.y+1.79)<0.13)
-          || (p.y>0.78 && p.y<2.25 && dx < 1.01 && abs(fract(p.x*1.5+0.5+0.14*sin(p.y*3.5))-0.5)<0.14);
-      } else if (pattern == 1u || pattern == 4u) {
-        let star = 1.52 + 0.64 * cos(5.0*atan2(p.x,p.y));
-        badge = r < star || abs(r-2.53)<0.1;
-      }
+      let badge = giltBadge(p, seed);
       let scroll = dx > 3.35 && rim * w > 2.6 &&
         (dy < 0.11 || (abs(dy-0.58) < 0.077 && dx > 5.5 && rim * w > 4.5));
       let diamond = abs(dx - 4.35) + dy < 0.86 || abs(rim * w - 3.3) + dy < 0.72;

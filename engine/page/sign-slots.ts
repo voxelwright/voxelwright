@@ -4,7 +4,7 @@
 // (test/storefront-slots.mjs) and the page can check the signs it has placed (`signConflicts`).
 import type { RawShop } from './places-data.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
-import { CABINET_PAINT, CABINET_REACH, cabinetHeights, cabinetOf, cabinetWidth, inChinatown } from './cabinet-signs.ts'
+import { CABINET_PAINT, CABINET_PAVEMENT, CABINET_REACH, cabinetHeights, cabinetOf, cabinetWidth, hasTrade, inChinatown } from './cabinet-signs.ts'
 
 /** Cells to a metre. */
 const M = 10
@@ -74,12 +74,13 @@ const FASCIA_LEAST = 1.6
  * Gives every shop a slot of its own on its wall, laid out on a plain wall (`plainWall`): where two fascias would
  * come within `FASCIA_GAP` of each other, both are narrowed to share the wall between them (`fw`), and the smaller
  * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). A blade
- * in Chinatown is first asked for tall (`bl` 2, cabinet-signs.ts), and is an ordinary one again before it is left off. Run
+ * in Chinatown, where a pharmacy has one too, is first asked for tall (`bl` 2, cabinet-signs.ts), and is an ordinary one
+ * again before it is left off. Run
  * where the city's places are compiled (sf/places.mjs), so every page draws the same.
  */
 export function settleSlots<T extends RawShop>(shops: T[]): T[] {
   const style = { bg: '', ink: '', accent: '', trim: '', font: 'clean', glow: false } as SignStyle
-  for (const s of shops) if (s.bl && inChinatown(s.x, s.z)) s.bl = 2
+  for (const s of shops) if ((s.bl || hasTrade(s.c)) && inChinatown(s.x, s.z)) s.bl = 2
   for (let pass = 0; pass < 5; pass++) {
     const specs: SignSpec[] = [], owner: number[] = []
     shops.forEach((s, i) => { for (const sp of shopSpecs(s, style, plainWall(s))) { specs.push(sp); owner.push(i) } })
@@ -138,7 +139,7 @@ export interface BladePlace { along: number; y: number; tall?: number }
  * awning, where the wall is too low), never at the fascia's height beside it (#255: the Caffe Trieste Annex's covered "ANNEX").
  */
 export function bladePlace(s: RawShop, m: WallMeasure): BladePlace | null {
-  if (!(s.bl && s.sw >= 1.5 && s.w >= 3.2)) return null
+  if (!(s.bl && s.sw >= (s.bl === 2 ? CABINET_PAVEMENT : 1.5) && s.w >= 3.2)) return null
   const { w, h } = fasciaSize(s)
   const side = hash01(shopSeed(s), 3) < 0.5 ? 1 : -1
   const along = Math.min(s.w * 0.34, w * 0.45 + 0.35) * side
@@ -146,6 +147,7 @@ export function bladePlace(s: RawShop, m: WallMeasure): BladePlace | null {
     const foot = Math.max(m.centerY + h / 2 + BLADE_CLEAR, m.groundM + BLADE_HEADROOM)
     const tall = cabinetHeights(shopSeed(s)).find((t) => foot + t + BLADE_EAVE <= m.groundM + m.bldgH)
     if (tall) return { along, y: foot + tall / 2, tall }
+    if (s.sw < 1.5) return null
   }
   const over = m.centerY + h / 2 + BLADE_CLEAR + BLADE_H / 2
   if (over + BLADE_H / 2 + BLADE_EAVE <= m.groundM + m.bldgH) return { along, y: over }

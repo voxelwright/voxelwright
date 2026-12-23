@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { buildPlaces } from '../sf/places.mjs'
 import { bladePlace, bladeSpec, plainWall, settleSlots, shopSeed } from '../page/sign-slots.ts'
 import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf } from '../page/cabinet-signs.ts'
+import { SHOP_SHADING } from '../page/shop-shading.ts'
 
 const { data } = buildPlaces()
 const style = { bg: '#000', ink: '#fff', accent: '#fff', trim: '#000', font: 'clean', glow: false }
@@ -15,7 +16,7 @@ const tall = placed.filter((p) => p.at.tall)
 
 // ── Where they hang ──
 assert.ok(tall.length > 150, `${tall.length} cabinets in the quarter`)
-for (const [name, x, z, least] of [['Stockton and Clay', 52128.9, 66868.4, 8], ['Grant and Clay', 52269.3, 66845.2, 15], ['Grant and Washington', 52253, 66747.4, 15]]) {
+for (const [name, x, z, least] of [['Clay below Stockton', 52150, 66865, 8], ['Stockton and Clay', 52128.9, 66868.4, 8], ['Grant and Clay', 52269.3, 66845.2, 15], ['Grant and Washington', 52253, 66747.4, 15]]) {
   const near = tall.filter(({ s }) => Math.hypot(s.x - x, s.z - z) < 70)
   assert.ok(near.length >= least, `${near.length} by ${name}`)
   assert.ok(new Set(near.map(({ s }) => shopSeed(s) >>> 9).map((k) => k % CABINET_PAINT.length)).size >= 4, `${name} is not all one colour`)
@@ -77,5 +78,21 @@ for (const [i, p] of CABINET_PAINT.entries()) {
   assert.ok(contrast >= 7, `paint ${i}: letters ${contrast.toFixed(1)} to 1 on their enamel`)
   assert.ok(luma(p.bg) < CABINET_GLOW[0] && luma(p.trim) < CABINET_GLOW[0], `paint ${i}: enamel does not glow`)
   assert.ok(luma(p.ink) > CABINET_GLOW[1] && luma(p.accent) > CABINET_GLOW[1], `paint ${i}: letters and tube do`)
+}
+// ── Shops with no name in the directory ──
+// Their neon blades were all one picture in two colours, and three gilt pictures went round their fascias. The hash and
+// the counts are read from the shader's own text; a building's shopfronts have seeds 11 apart (street_faces.rs).
+const hash = new Function('x', `const fract = (v) => v - Math.floor(v); ${SHOP_SHADING.match(/fn shopHash\(x: f32\) -> f32 \{([^}]*)\}/)[1]}`)
+for (const [what, line, least] of [['neon blades', /pick = u32\(shopHash\(seed \+ ([\d.]+)\) \* ([\d.]+)\)/, 20], ['fascia pictures', /switch \(u32\(shopHash\(seed \+ ([\d.]+)\) \* ([\d.]+)\)\)/, 7]]) {
+  const [, salt, kinds] = SHOP_SHADING.match(line).map(Number), tally = new Map()
+  assert.ok(kinds >= least, `${kinds} ${what}`)
+  let same = 0, pairs = 0
+  for (let base = 0; base < 1000; base++) {
+    const of = (k) => Math.floor(hash(base + 11 * k + salt) * kinds)
+    for (let k = 0; k < 4; k++) { tally.set(of(k), (tally.get(of(k)) ?? 0) + 1); pairs++; if (of(k) === of(k + 1)) same++ }
+  }
+  assert.equal(tally.size, kinds)
+  assert.ok(Math.max(...tally.values()) < (2 * 4000) / kinds, `no one of the ${what} is seen twice as often as its share`)
+  assert.ok(same / pairs < 0.25, `${what}: ${same} of ${pairs} neighbours alike`)
 }
 console.log(`cabinet-signs: ${tall.length} cabinets of ${placed.length} blades, ${parts} sides each, ${CABINET_PAINT.length} paints`)

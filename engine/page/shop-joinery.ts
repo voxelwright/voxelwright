@@ -298,6 +298,13 @@ export function shopJoinery(
         }
         panels.push(wallX(u, 10), y + 48.5, wallZ(u, 10), -9, nx * 4.5, 0, nz * 4.5, 1,
           0, 9.5, 0, 0, rx, 0, rz, 830, width, seed, 0, 0)
+        // The picture is set back in a painted steel tray a hand deep.
+        const tray = (d: number, v: number, hu: readonly [number, number, number], hv: readonly [number, number, number], n: readonly [number, number, number]) =>
+          panels.push(wallX(u, d), y + v, wallZ(u, d), -5, ...hu, 1, ...hv, 0, ...n, 830, width, seed, 0, 0)
+        for (const s of [-1, 1]) {
+          tray(10 + s * 4.5, 48.5, [rx * 1.1, 0, rz * 1.1], [0, 9.5, 0], [s * nx, 0, s * nz])
+          tray(10, 48.5 + s * 9.5, [nx * 4.5, 0, nz * 4.5], [rx * 1.1, 0, rz * 1.1], [0, s, 0])
+        }
       }
     }
     if (canopy && floor <= y + 1) {

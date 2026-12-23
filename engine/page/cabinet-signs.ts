@@ -17,7 +17,7 @@ const M = 10
 const GRANT = 52269, CLAY = 66845, SKEW = 0.163
 export function inChinatown(x: number, z: number): boolean {
   const east = x - GRANT - SKEW * (z - CLAY), south = z - CLAY + SKEW * (x - GRANT)
-  return east > -280 && east < 130 && south > -385 && south < 400
+  return east > -312 && east < 130 && south > -385 && south < 400
 }
 
 /** Enamel, letters, tube and trim, set so the letters read by day from their paint and by night from their light. */
@@ -34,6 +34,7 @@ const TRADE: Readonly<Record<string, string>> = {
   restaurant: '酒家', coffee: '咖啡', ice_cream: '甜品', bakery: '餅家', grocery: '雜貨', corner_store: '雜貨', market: '街市',
   supermarket: '超市', florist: '鮮花', books: '書店', salon: '髮廊', boutique: '商行', bar: '酒吧', pharmacy: '藥房', hardware: '五金',
 }
+export const hasTrade = (category: string) => category in TRADE
 
 /** What makes a sign a cabinet. Lengths in metres. */
 export interface Cabinet {
@@ -48,6 +49,8 @@ export interface Cabinet {
 
 /** The crown's height and the box's depth, metres. The box's outer side is as far out as an ordinary blade's. */
 export const CROWN_H = 0.44, CABINET_D = 0.24, CABINET_REACH = 0.9
+/** The narrowest pavement a cabinet hangs over, metres. It is over a van's height, and may pass the kerb by a hand. */
+export const CABINET_PAVEMENT = 1
 /** Heights a box may be, tallest first. Its face is a quarter as wide as it is high, as its slot of the atlas is. */
 const HEIGHTS = [2.8, 2.4, 2.0] as const
 
