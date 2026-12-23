@@ -88,6 +88,7 @@ import type { weaponPose as weaponPoseType } from '../../../../../engine/page/we
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import { sharedFire } from './combat-shared.ts'
 import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
 export type { V3 }
@@ -446,7 +447,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
-    if (far || isResetInProgress()) return
+    if (isResetInProgress()) return
     const t = folkClock.now()
     for (let i = shocks.length - 1; i >= Math.max(0, shocks.length - 8); i--) {
       const prev = shocks[i]
@@ -521,14 +522,23 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (!combatHitmarkers) return
     getPlayedHud()?.flashHitmarker(headshot)
   }
+  /** In a shared world: what the hands fire is the world's to do, and where others' shots land is drawn (combat-shared.ts). */
+  const shared = far ? sharedFire({
+    far, eye: () => view().eye, combat: () => combat, ears: () => getEars()?.combat,
+    meets: rayHit,
+    spark: (at, count, dir) => debris.spark(at, count, { dir, speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 }),
+    dust: (at, normal, material, weight) => smoke.combatImpactDust(at, normal, material, weight),
+    mark: (at, normal, material, weight) => pillars?.onBulletHit([at[0], at[1], at[2]], [normal[0], normal[1], normal[2]], material, weight),
+  }) : null
   const { hitVehicleBody, probeVehicleTire, probeVehicleGlass } = createCombatVehicleHits({
-    alive, moving, mover, far, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies,
+    alive, moving, mover, far, shared, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies,
     nowMs: () => simClock.nowMs(), markShot, triggerHitmarker,
   })
 
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => {
-    if (far || isResetInProgress() || blockIfShielded()) return
+  const fight = (c: Combat, flown = 0) => {
+    if (isResetInProgress() || blockIfShielded()) return
+    if (shared) return shared.fight(c, flown)
     addWaiting()
     mover.postMessage({ combat: c } satisfies Ask)
     wakeBodies()
@@ -536,7 +546,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || isResetInProgress() || blockIfShielded() || cells.length < 3) return
+    if (isResetInProgress() || blockIfShielded() || cells.length < 3) return
+    if (shared) return shared.cut(cells)
     const runs: number[] = []
     const box: [number, number, number, number, number, number] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
@@ -1084,13 +1095,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       },
       igniteCell: (cell) => {
         const now = simClock.nowMs()
-        if (far || isResetInProgress() || blockIfShielded() || now - litAt < 200) return
+        if (isResetInProgress() || blockIfShielded() || now - litAt < 200) return
         litAt = now
+        if (shared) return shared.lit(cell)
         mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
       },
       ballisticsFire: (caliber, from, dir, hit, shot) => {
-        if (far || isResetInProgress() || blockIfShielded()) return 0
-        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
+        if (isResetInProgress() || blockIfShielded()) return 0
+        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] }, hit?.dist)
         const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
         emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
         if (!hit) return 0
@@ -1098,7 +1110,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           const person = folkSeen.get(hit.npcSeed)
           if (person && applyFolkShot({
             person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
-          }, dir, 'rifle', { caliber })) return 0
+          }, dir, 'rifle', { caliber }) || far) return 0
         } else if (!hitVehicleBody(hit, dir, 'rifle', from, shot)) {
           if (hit.bodyId) triggerHitmarker()
           else {

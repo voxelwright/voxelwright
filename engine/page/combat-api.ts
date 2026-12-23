@@ -230,6 +230,8 @@ export interface CombatTools {
   fireRifle(eye: Vec3, dir: Vec3): void
   /** Adds a world-space bullet tracer streak (e.g. for police/NPC shootouts). */
   addTracer(from: Vec3, to: Vec3, opts?: { speed?: number; ricochet?: boolean }): void
+  /** Someone else's laser, by whose it is: drawn for `ms` from now, or until the next word of it. */
+  addBeam(by: string, from: Vec3, to: Vec3, ms: number): void
   fireRocket(eye: Vec3, dir: Vec3): void
   fireLaser(eye: Vec3, dir: Vec3, dt: number): void
   stopLaser(): void

@@ -5,12 +5,13 @@ import { CHANNELS, KEYS_MOST, NAMED as MOVES } from "../page/moves.ts"
 import { CARRIED, WORN } from "../page/wear.ts"
 import { OWN } from "../page/keys.ts"
 import { RULES_MOST, SOURCE_MOST } from "../rules/run.mjs"
+import { inHand, shotsTold } from "../rules/shots.mjs"
 import { text } from "../text.mjs"
 import { isBulletGlassEvent } from "../page/vehicle-damage.ts"
 import { controlsOf } from "../page/living.ts"
 import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.mjs"
 
-export const LOG = 1, STATE = 2, ECHO = 3, NOW = 4, HERE = 5, SAID = 6, LIVING = 7, OFFERS = 8, SHOWN = 9, PLUGGED = 11, BODIES = 12, BLOW = 13, GROUND = 14
+export const LOG = 1, STATE = 2, ECHO = 3, NOW = 4, HERE = 5, SAID = 6, LIVING = 7, OFFERS = 8, SHOWN = 9, PLUGGED = 11, BODIES = 12, BLOW = 13, GROUND = 14, SHOTS = 16
 export const OPEN_FIELDS = ["parts", "behaviour", "affordances", "controls", "seats", "sounds", "facts"]
 export const FIELD_MOST = 16384
 export const CONTROLS_MOST = 32768
@@ -57,6 +58,7 @@ GET  /world/tops?x0=&z0=&x1=&z1=&y=     the first thing down every column of a r
 POST /world/ask           JSON, one of:
        {"by": name, "blast": [x, y, z], "radius": 1 to ${40}, "spark": false}   break what is there; what it leaves unheld falls
        {"by": name, "ignite": [x, y, z], "radius": 1 to 8}                     set alight what can burn there
+       {"by": name, "shots": [[0, calibre, from x3, way x3, flown, after], ...]}   what a weapon fired since you last said, up to 24 a time (every kind: engine/rules/shots.mjs): it breaks what it meets, and everyone sees it
        {"by": name, "ball": {"from": [x, y, z], "speed": [vx, vy, vz], "radius": 1 to 6, "kind": 12}}   throw a ball (cells a second, under 800)
        {"by": name, "edit": [0, x, y, z, radius, kind], "release": [x, y, z]}  fill a ball with a kind (kind = material + 256 * colour; colour 0 is the material's own)
      The reply says only that the ask was taken. Asks are done one after another. A big blast takes up to a second, and a question asked meanwhile waits for it. What is thrown or falls takes a few seconds to come to rest; then it is cells again, and at and look find it.
@@ -308,6 +310,8 @@ export function allowed(body) {
     try { return { by, ...readPillarAsk(body) } } catch (e) { return e.message }
   }
   if (body.blast) return place(body.blast) && whole(body.radius) && body.radius >= 1 && body.radius <= RADIUS_MOST ? { by, blast: body.blast, radius: body.radius, spark: !!body.spark } : `a blast is at a place and at most ${RADIUS_MOST} cells in radius`
+  // What a weapon fired since its page last said (rules/shots.mjs).
+  if (body.shots !== undefined) { const shots = shotsTold(body.shots); return !by ? 'shots are someone\'s: "by" who' : typeof shots === 'string' ? shots : { by, shots } }
   // A thing picked up, or what is held put down (rules/holding.mjs): the world's process makes the ask whole.
   if (body.throw !== undefined) return by && Array.isArray(body.to) && body.to.length === 3 && body.to.every((v) => Number.isFinite(v) && Math.abs(v) <= 1e6) && body.to.some((v) => v !== 0) ? { by, throw: true, to: body.to } : 'what is held is thrown with "throw": true and "to": [dx, dy, dz], the way it goes'
   if (body.hold !== undefined) return typeof body.hold === 'string' && body.hold.length <= 64 && by ? { by, hold: body.hold } : 'what is picked up is "hold": the id of a made thing, and "by" who'
@@ -409,6 +413,10 @@ export function strangerControls(c, body) {
 }
 export function stranger(ask, as, was) {
   if (ask.edit && !ask.thing) return 'a stranger builds with a recorded thing'
+  const near = Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite)
+  if (ask.shots) return near && inHand(ask.shots, as.at) ? null : 'that is beyond your reach'
+  // A rocket's crater, sparks and all, is as far off as a rocket flies: four times as far as a hand reaches.
+  if (ask.blast && ask.spark && ask.radius <= 12 && near && Math.hypot(...ask.blast.map((v, i) => v - as.at[i])) <= as.reach * 4) return null
   const target = ask.blast ?? ask.ignite ?? ask.ball?.from ?? ask.release
   if (target && !(Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite) && Math.hypot(...target.map((v, i) => v - as.at[i])) <= as.reach)) return 'that is beyond your reach'
   // Put down where they say: within reach, as a thing they make is.

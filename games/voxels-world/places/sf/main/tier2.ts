@@ -697,7 +697,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
-  if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, debris: () => gpuSvc.pipelines?.debris ?? debris, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
+  if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
       rewind: { get: () => (active ? combatSpells?.rewind ?? null : null), configurable: true, enumerable: true },

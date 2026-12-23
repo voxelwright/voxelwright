@@ -17,7 +17,7 @@
 // Pages take a GPU turn (kit.mjs): run it through `node heavy.mjs submit gpu --label … -- node test/….mjs`.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -68,7 +68,7 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   const started = (what, args, m, options = {}) => new Promise((ok, no) => {
     const p = spawn(what, args, { cwd: here, stdio: ['ignore', 'pipe', 'pipe'], ...options })
     let said = ''
-    const read = (d) => { said += d; const f = m.exec(said); if (f) ok(f) }
+    const read = (d) => { said += d; const f = m.exec(said); if (f) ok(Object.assign(f, { pid: p.pid })) }
     p.stdout.on('data', read)
     p.stderr.on('data', (d) => { read(d); if (!/ExperimentalWarning|trace-warnings/.test(String(d))) process.stderr.write(`    ${args[0]}: ${d}`) })
     p.on('exit', (code) => no(new Error(`${what} ${args[0]} ended (${code}): ${said.slice(-400)}`)))
@@ -82,7 +82,7 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   // (A shared city has its server's hour and weather, not the address's.)
   const asked = new URLSearchParams(query), steady = ['--hour', '--day-minutes', '--weather'].some((f) => flags.includes(f)) ? [] : ['--hour', asked.get('hour') ?? '14', '--day-minutes', '0', '--weather', Number(asked.get('rain')) > 0 ? 'rain' : 'clear']
   const ice = 20_000 + Math.floor(Math.random() * 1500) * 20
-  const [, , code] = await started('node', ['server.mjs', '--world', join(scratch, 'world.log'), '--release', folder, '--port', String(worldPort), '--master', MASTER, '--name', 'Together', '--ice-ports', `${ice}-${ice + 19}`, ...steady, ...flags], /lobby ([0-9a-z]{12}), code ([0-9a-z]{20})/)
+  const ran = await started('node', ['server.mjs', '--world', join(scratch, 'world.log'), '--release', folder, '--port', String(worldPort), '--master', MASTER, '--name', 'Together', '--ice-ports', `${ice}-${ice + 19}`, ...steady, ...flags], /lobby ([0-9a-z]{12}), code ([0-9a-z]{20})/), code = ran[2]
   const site = await plain(folder, '127.0.0.1', 0)
   stops.push(() => site.stop())
   const browser = await chrome()
@@ -141,8 +141,8 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
 
   /** What everyone sees now, side by side in one picture, by name: their screens, or with `how` 'picture' the drawn city alone, which is never an old frame. */
   const shots = async (what, who = players, how = 'shot') => {
-    const taken = []
-    for (const p of who) taken.push({ name: p.name, png: (await p[how]()).toString('base64'), size: p.page.viewportSize() })
+    // (All at once: what they see is to be of the same moment.)
+    const taken = await Promise.all(who.map(async (p) => ({ name: p.name, png: (await p[how]()).toString('base64'), size: p.page.viewportSize() })))
     const context = await browser.newContext({ deviceScaleFactor: 1, viewport: { width: taken.reduce((w, t) => w + t.size.width + 8, 0), height: Math.max(...taken.map((t) => t.size.height)) + 26 } }), sheet = await context.newPage()
     await sheet.setContent(`<body style="margin:0;background:#111;color:#eee;font:16px sans-serif;display:flex;gap:8px">${taken.map((t) => `<div><div style="height:26px;padding-left:6px">${t.name} sees</div><img src="data:image/png;base64,${t.png}"></div>`).join('')}</body>`)
     const path = join(out, `${what}.png`)
@@ -153,7 +153,9 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   }
   /** Asks the world itself, past the door, as whoever keeps the server may. */
   const world = async (path, body) => { const r = await fetch(`${WORLD}/world/${path}`, body ? { method: 'POST', body: JSON.stringify(body) } : {}); return { status: r.status, text: await r.text() } }
-  return { ...Object.fromEntries(players.map((p) => [p.name.toLowerCase(), p])), players, comes, shots, check, world, browser, failures, done, wait }
+  /** The server's process, and how big its world's file is now, bytes. */
+  const server = { pid: ran.pid, size: () => statSync(join(scratch, 'world.log'), { throwIfNoEntry: false })?.size ?? 0 }
+  return { ...Object.fromEntries(players.map((p) => [p.name.toLowerCase(), p])), players, comes, shots, check, world, server, browser, failures, done, wait }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href && has('clean')) rmSync(BUILD, { recursive: true, force: true })

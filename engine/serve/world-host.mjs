@@ -8,17 +8,18 @@ import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.mjs"
 import { actTold, skinTold } from "../rules/figure.mjs"
 import { radioOf, SEATS } from "../rules/car-seats.mjs"
+import { seenShots } from "../rules/shots.mjs"
 import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
 import { Reader } from "./newest.mjs"
 import { skyKeeper } from "./sky.mjs"
 import {
-  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND,
+  LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND, SHOTS,
   ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
-import { lives, reachesBuilt } from "./blast-reach.mjs"
+import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -156,6 +157,8 @@ function open(of) {
   const show = (kind, payload, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
   const tell = (kind, payload) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
   const json = (v) => Buffer.from(JSON.stringify(v))
+  /** What someone's weapon fired, for whoever reads now: their pages draw it and play it. Never kept. */
+  const relay = (by, shots) => { const seen = seenShots(shots); if (seen.length) tell(SHOTS, json({ by, shots: seen })) }
   /** Where each person was last told to be, and when. */
   const told = new Map()
   /** A rider is told of by their page and again by what they ride, ten times a second each: said just the same, it is said once a second, as a page needs to know they are still here (page/presence.ts). */
@@ -622,8 +625,15 @@ function open(of) {
       if (as) { const why = stranger(ask, as, ask.thing && !ask.edit ? things.get(ask.thing.id)?.record : null); if (why) return send(res, 403, why) }
       if (as && ask.thing?.controls?.fine?.some(part => !staged.has(part.kept) && !existsSync(join(fineDir, `${part.kept}.gz`)))) return send(res, 409, 'upload the fine cells before using them')
       // What others have built is not a visitor's to break; what lives (a car, whoever's) stands in no blast's way (blast-reach.mjs, #2447).
-      if (as && (ask.edit || ask.blast || ask.ignite || ask.ball)) {
-        const standing = [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) }))
+      const standing = as && (ask.shots || ask.edit || ask.blast || ask.ignite || ask.ball) ? [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) })) : null
+      // What a weapon fired: taken at once and done in turn, so that no trigger waits for the ground; and told to everyone, who draw it.
+      if (ask.shots) {
+        if (standing) Object.assign(ask, unharming(ask.shots, ask.by, [...standing, ...coming.values()]))
+        if (ask.shots.length) thread.postMessage({ ask })
+        relay(ask.by, ask.shots)
+        return send(res, 202, '{"asked":true}', MIME_TYPES['.json'])
+      }
+      if (standing) {
         if (reachesBuilt(ask, ask.by, standing)) return send(res, 403, "that could damage someone else's thing")
         if (reachesBuilt(ask, ask.by, coming.values())) return send(res, 403, 'someone is building there')
       }

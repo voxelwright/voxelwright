@@ -754,6 +754,8 @@ export async function createCombatTools(
   let laserHeld = false
   let laserSegs: { a: V3; b: V3 }[] = []
   let laserReflections = 0
+  /** Other people's lasers, by whose, until when (this clock) each is drawn. */
+  const beams = new Map<string, { a: V3; b: V3; until: number }>()
   let lastLaserSpark = -1
   const opticsWakesScratch: CombatHeatWake[] = []
   const opticsWakePool: { a: V3; b: V3; radius: number; strength: number }[] = Array.from({ length: 8 }, () => ({
@@ -1799,8 +1801,10 @@ export async function createCombatTools(
       sprite(sub(r.pos, mul(r.dir, 3.4)), 1.6, [9, 4.5, 1.2], 0, 3, 1.6)
     }
     // Laser: each bounce a red-hot beam with a white core.
-    for (let i = 0; i < laserSegs.length; i++) {
-      const s = laserSegs[i]
+    for (const [by, s] of beams) if (now > s.until) beams.delete(by)
+    const lit = beams.size ? [...laserSegs, ...beams.values()] : laserSegs
+    for (let i = 0; i < lit.length; i++) {
+      const s = lit[i]
       const flicker = 0.85 + 0.15 * Math.sin(now * 90 + i)
       prim(s.a, s.b, 0.55, 0.55, mul([4, 0.5, 0.25], flicker), 0, 0, 2.4, 0.3)
       prim(s.a, s.b, 0.14, 0.14, [8, 1.6, 0.8], 0, 6, 0.8, 0.2)
@@ -2181,6 +2185,7 @@ export async function createCombatTools(
       const flightSec = dist / speed
       tracers.push({ a, b, born: now, speed, life: flightSec + 0.11, wakeLife: flightSec + 0.28, ricochet: !!opts?.ricochet, caliber: 1 })
     },
+    addBeam(by, from, to, ms) { beams.set(by, { a: [from[0], from[1], from[2]], b: [to[0], to[1], to[2]], until: now + ms / 1000 }) },
     fireRocket,
     fireLaser,
     stopLaser,

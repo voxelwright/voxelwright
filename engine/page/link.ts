@@ -12,7 +12,9 @@ import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
 import { radioOf } from '../rules/car-seats.mjs'
-import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
+import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
+import { shotQueue, type Shot, type Shots } from './fired.ts'
+import { shotsTold } from '../rules/shots.mjs'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
 /** What a rule gave someone's figure: a look (wear.ts), and a move by its name or its keys, the `n`th it was given, with what it is aimed at. */
@@ -113,6 +115,10 @@ export interface Link {
     damage: Exclude<PlayerDamage, { kind: 'police' }>
     from: DamageOrigin
   } }) => void) | null
+  /** What someone else's weapon fired, just now (rules/shots.mjs): to be drawn and heard. Checked here again: it began as a stranger's words. */
+  onshots: ((shots: { by: string; shots: Shot[] }) => void) | null
+  /** This page's own weapons, told to the world a few times a second. A refusal is quiet: a trigger held down would say it over and over. */
+  readonly shots: Shots
   /** What people's bodies can do, by whom (their name in the world), and how fast the world goes and who is spared that (#264, rules/bodies.mjs). Said as it changes and to each page as it joins. */
   onbodies: ((bodies: { clock: { rate: number; spare: string[] }; can: Record<string, Partial<Record<'pace' | 'jump' | 'climb' | 'fly' | 'fall', number>> & { down?: [number, number, number]; cling?: boolean }>; /** By person: the look and the move a rule gave their figure (people.ts, moves.ts). */ figure?: Record<string, Limbs>; /** By person: the living thing a rule has seated them on (its record's id). */ seat?: Record<string, string> }) => void) | null
   /** What the world's rules offer people to do, all of it, whenever it changes (and as it stands, when this is set). */
@@ -237,7 +243,8 @@ export function link(base = '/world', via: Via | null = null): Link {
       extractionListener = listener
       if (extractionState) listener?.(extractionState)
     },
-    carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
+    carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onshots: null, onrealm: null,
+    shots: shotQueue((shots) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, shots }) }).then((r) => r.ok, () => false)),
     get base() { return base },
     get streamSignal() { return line.stop.signal },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
@@ -326,6 +333,7 @@ export function link(base = '/world', via: Via | null = null): Link {
     else if (kind === SHOWN) { shown = data as Shown[]; self.onshown?.(shown) }
     else if (kind === OFFERS) { offers = data as Offer[]; self.onoffers?.(offers) }
     else if (kind === BLOW) { const blow = data as Parameters<NonNullable<Link['onblow']>>[0]; if (blow.by === self.me) self.onblow?.(blow) }
+    else if (kind === SHOTS) { const told = data as { by: string; shots: Shot[] }; if (live && told.by !== self.me && typeof shotsTold(told.shots) !== 'string') self.onshots?.(told) }
     else if (kind === BODIES) self.onbodies?.(data as Parameters<NonNullable<Link['onbodies']>>[0])
     else if (kind === PLUGGED) {
       const m = data as Plugged

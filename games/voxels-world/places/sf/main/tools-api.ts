@@ -87,7 +87,8 @@ const FIGHTS: Readonly<Record<string, ToolName>> = {
   Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
-const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser'])
+/** What does nothing yet in a shared world: a rope is a joint of the world's own solver, which takes none from a page. */
+const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['grapple'])
 const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
 
 export interface ToolEntry {
@@ -511,7 +512,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const noteLocalWeapon = (weapon: ToolName | null) => {
     if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
     toldLocalWeapon = true
-    over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
+    over.notice('The rope does not hold in a shared city yet.', 4500)
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => {
@@ -904,6 +905,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       /** What the ground's top is made of at a column, by the land's rule (cells). */
       top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)),
       /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */
+      /** What the hands fired in a shared world, as told to it (fired.ts). */
+      fired: far?.shots.stats ?? null,
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
       folk, folkClock,
       /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.mjs). */
