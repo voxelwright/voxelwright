@@ -76,6 +76,46 @@ fn pack() -> Vec<u8> {
     b
 }
 
+/// What stands ahead of a body (#2498) is read a column at a time, and remembered: it says what asking each cell says, on a
+/// wall nobody has touched, looked at again from a little higher, and once somebody has cut a hole in it.
+#[test]
+fn columns_ahead_say_what_each_cell_says() {
+    use crate::{Edit, bodies::Ground};
+    reset();
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    let mut ground = Ground::new();
+    // From the yard into the house's wall at z 200, and along it.
+    let looks = [([300.5, 170.5], [0.0, 1.0]), ([180.5, 196.5], [0.8, 0.6]), ([190.5, 210.5], [1.0, 0.0])];
+    let mut seen = [0; 2];
+    for cut in [false, true] {
+        if cut {
+            ground.push(Edit::Rows((195..206).flat_map(|z| (180..200).map(move |y| Run { x0: 290, x1: 310, y, z, kind: 0 })).collect()), false, None);
+        }
+        for (from, way) in looks {
+            for y0 in [100, 103, 131, 160, 100] {
+                let mut out = Vec::new();
+                ground.world_columns(from, y0, way, 60, 3, 2.0, &mut out);
+                assert_eq!(out.len(), 60 * 3 * 3);
+                for (n, &word) in out.iter().enumerate() {
+                    let (lane, step, w) = (n / 180, n / 3 % 60, n % 3);
+                    let aside = (lane as f64 - 1.0) * 2.0;
+                    let x = (from[0] + way[0] * step as f64 - way[1] * aside).floor() as i32;
+                    let z = (from[1] + way[1] * step as f64 + way[0] * aside).floor() as i32;
+                    for bit in 0..32 {
+                        let y = y0 + (w * 32) as i32 + bit;
+                        let stands = crate::kinds::material(ground.kind_no_alloc(x, y, z)) != 0;
+                        assert_eq!(word >> bit & 1 != 0, stands, "cut {cut}, {x} {y} {z}");
+                        seen[stands as usize] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen[0] > 10_000 && seen[1] > 10_000, "{seen:?}");
+    reset();
+}
+
 /// A landmark's coarse cells lie over its fine ones (#1867): a coarse column is named by its middle, and adding half a
 /// cell to that again read the next cell, so every landmark stood a coarse cell too far west and north at every level.
 #[test]

@@ -1343,6 +1343,12 @@ impl Ground {
 
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        self.kind_over_bay(x, y, z, || crate::bay::kind_single(x, y, z))
+    }
+
+    /// `kind_unpredicted_no_alloc`, told what the unedited Bay has there by whoever read its column already.
+    #[inline]
+    fn kind_over_bay(&mut self, x: i32, y: i32, z: i32, bay: impl FnOnce() -> Kind) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
@@ -1375,14 +1381,14 @@ impl Ground {
             return self.kind_unpredicted(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {
-            return crate::bay::kind_single(x, y, z);
+            return bay();
         }
         let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
             return self.kind_unpredicted(x, y, z);
         };
         let (start_pos, k) = match base {
             Some((pos, kind)) => (pos + 1, kind),
-            None => (0, crate::bay::kind_single(x, y, z)),
+            None => (0, bay()),
         };
         if saw_blast && k != 0 {
             self.apply_blasts_at(x, y, z, key, start_pos, k)
@@ -1923,25 +1929,75 @@ impl Ground {
             return;
         }
         out.reserve(steps * lanes * 3);
-        let mut last = [i32::MAX; 2];
-        for lane in 0..lanes {
+        let place = |lane: usize, step: usize| {
             let aside = (lane as f64 - (lanes as f64 - 1.0) / 2.0) * gap;
-            for step in 0..steps {
-                let at = [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32];
-                if at == last {
-                    out.extend_from_within(out.len() - 3..);
-                    continue;
-                }
-                last = at;
-                for word in 0..3 {
-                    let mut bits = 0;
-                    for bit in 0..32 {
-                        bits |= (self.eye_stands(at[0], y0 + word * 32 + bit, at[1]) as u32) << bit;
+            [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32]
+        };
+        let mut read = |region: &mut Option<&mut crate::bay::BayRegion<'_>>| {
+            let mut last = [i32::MAX; 2];
+            for lane in 0..lanes {
+                for step in 0..steps {
+                    let at = place(lane, step);
+                    if at == last {
+                        out.extend_from_within(out.len() - 3..);
+                        continue;
                     }
-                    out.push(bits);
+                    last = at;
+                    let words = self.column_words(at[0], y0, at[1], region);
+                    out.extend_from_slice(&words);
                 }
             }
+        };
+        if !crate::bay::on() || steps == 0 || lanes == 0 {
+            return read(&mut None);
         }
+        let ends = [place(0, 0), place(0, steps - 1), place(lanes - 1, 0), place(lanes - 1, steps - 1)];
+        let (lo, hi) = ends.iter().fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        crate::bay::with_region(lo[0], lo[1], hi[0], hi[1], |region| read(&mut Some(region)));
+    }
+
+    /// The three words of one column of `world_columns`. In the Bay the column is built once and read all the way up: a cell
+    /// at a time it cost 150 us beside a facade. One nobody has edited is remembered, for the next look asks most of them again.
+    fn column_words(&mut self, x: i32, y0: i32, z: i32, region: &mut Option<&mut crate::bay::BayRegion<'_>>) -> [u32; 3] {
+        let eye = |k: Kind| { let m = material(k); (m != 0 && m != WATER && m != LEAVES) as u32 };
+        let mut words = [0u32; 3];
+        let Some(region) = region else {
+            for (n, word) in words.iter_mut().enumerate() {
+                for bit in 0..32 {
+                    *word |= (self.eye_stands(x, y0 + (n * 32) as i32 + bit, z) as u32) << bit;
+                }
+            }
+            return words;
+        };
+        // Whole words from a multiple of 32, so that a body going up asks for the same ones.
+        let low = y0 & !31;
+        if !self.unedited_bay_span(x, z, y0, y0 + 95) {
+            let mut bay = [0 as Kind; 96];
+            region.eval_column(x, z, |q| for (n, k) in bay.iter_mut().enumerate() { *k = q.kind(y0 + n as i32) });
+            for (n, &k) in bay.iter().enumerate() {
+                let y = y0 + n as i32;
+                let k = self.kind_over_bay(x, y, z, || k);
+                let k = if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k };
+                words[n / 32] |= eye(k) << (n % 32);
+            }
+            return words;
+        }
+        let key = ColumnKey { x, z, low, packs: crate::bay::pack_gen(), origin: crate::world_source::origin().origin_cells };
+        let slot = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663) ^ (low >> 5).wrapping_mul(83492791)) as usize & (COLUMNS_KEPT - 1);
+        if self.columns.is_empty() {
+            self.columns.resize(COLUMNS_KEPT, (None, [0; 4]));
+        }
+        if self.columns[slot].0 != Some(key) {
+            let mut four = [0u32; 4];
+            region.eval_column(x, z, |q| for n in 0..128 { four[n / 32] |= eye(q.kind(low + n as i32)) << (n % 32) });
+            self.columns[slot] = (Some(key), four);
+        }
+        let four = &self.columns[slot].1;
+        let shift = (y0 - low) as u32;
+        for (n, word) in words.iter_mut().enumerate() {
+            *word = ((four[n] as u64 | (four[n + 1] as u64) << 32) >> shift) as u32;
+        }
+        words
     }
 
     /// Single-call axis-aligned voxel raycast for vehicle acoustics (`engine/page/sound/vehicle-probe.ts`).

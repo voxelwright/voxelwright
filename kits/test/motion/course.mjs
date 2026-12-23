@@ -12,29 +12,56 @@ const wasm = new WebAssembly.Module(file('page/core.wasm'))
 
 /** The floor's top, and where the body starts: it looks along -z. */
 export const FLOOR = 513, START = [700, 4060]
+const PAD = FLOOR
+
+const HZ = 30
+/** A way through points `[t, f, u]`, from its edge. */
+const ruled = (points) => {
+  const seconds = points.at(-1)[0], n = Math.round(seconds * HZ) + 1, out = new Float32Array(n * 3)
+  for (let i = 0; i < n; i++) {
+    const t = i / HZ, k = Math.max(1, points.findIndex((p) => p[0] >= t)), a = points[k - 1], b = points[k], u = Math.min(1, (t - a[0]) / (b[0] - a[0]))
+    out[i * 3] = a[1] + (b[1] - a[1]) * u; out[i * 3 + 1] = a[2] + (b[2] - a[2]) * u
+  }
+  return out
+}
+const take = (points, { plant, land, depth = 3, floor = -9.5, past = false, grips = [] }) => ({ seconds: points.at(-1)[0], hz: HZ, way: ruled(points), plant, land, depth, floor, past, grips })
+const both = (from, to) => [{ right: false, from, to, f: 1.5, r: -2 }, { right: true, from, to, f: 1.5, r: 2 }]
+const over = take([[0, -20, -9.5], [0.35, -5, -6], [0.55, 4, 1], [0.8, 16, -9.5], [1, 28, -9.5]], { plant: 0.35, land: 0.8, past: true, grips: both(0.35, 0.55) })
+const onto = (rise, seconds) => take([[0, -14, -rise], [0.3, -4, -rise + 3], [seconds * 0.7, -2, -2], [seconds, 5, 0]], { plant: 0.3, land: seconds, depth: 20, floor: -rise, grips: both(0.3, seconds * 0.8) })
+const flat = (length, seconds, land) => take([[0, 0, 0], [seconds, length, 0]], { plant: 0.05, land, floor: 0 })
+/** Every move, drawn with a ruler: for what the body does whatever the recordings are. */
+export const RULED = {
+  vaultSpeed: over, vaultKong: over, vaultStep: over, hoodSlide: over, mantleRun: onto(10, 0.8), mantleHigh: onto(17, 1.2), wallClimb: onto(25, 1.6), ledgeClimb: onto(20.5, 1.1),
+  ledgeHang: flat(0, 2, 2), ledgeHop: flat(0, 0.8, 0.8), shimmyL: flat(0, 1, 1), shimmyR: flat(0, 1, 1), wallUp: flat(0, 1, 1), leap: flat(50, 1, 0.9), dropRoll: flat(40, 1, 0.9), landHeavy: flat(4, 1, 0.9), slide: flat(40, 1, 0.9),
+}
 
 /**
  * `blocks`: boxes `[x0, y0, z0, x1, y1, z1]` over the floor (y 0 its top, z how far ahead of the start, both ends of each
  * from low to high), `floor`: how far ahead the floor itself goes, `own`: whether the body is this page's (a shared world).
+ * `world`: a core that holds a place of its own, instead of the blocks, and the body's start in it: `{ core, at: [x, z], yaw }`.
  * Returns `step(keys, stick)`: one frame with those keys held.
  */
-export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true } = {}) {
-  const dt = 1 / fps, core = new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = START, all = []
-  const put = (x0, x1, y0, y1, z0, z1) => all.push(sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, 8)
-  put(-120, 120, -1, 0, -100, floor)
-  for (const [x0, y0, z0, x1, y1, z1] of blocks) put(x0, x1, y0, y1, z0, z1)
-  const edit = boxes(Int32Array.from(all), [sx - 200, FLOOR - 200, sz - 1200, sx + 200, FLOOR + 200, sz + 100])
-  const ptr = core.edits_room(edit.words.length)
-  new Int32Array(core.memory.buffer, ptr, edit.words.length).set(edit.words)
-  core.world_edit(-1)
+export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null } = {}) {
+  const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
+  const FLOOR = world ? core.ground_at(sx, sz) : PAD
+  if (!world) {
+    const all = [], put = (x0, x1, y0, y1, z0, z1) => all.push(sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, 8)
+    put(-120, 120, -1, 0, -100, floor)
+    for (const [x0, y0, z0, x1, y1, z1] of blocks) put(x0, x1, y0, y1, z0, z1)
+    const edit = boxes(Int32Array.from(all), [sx - 200, FLOOR - 200, sz - 1200, sx + 200, FLOOR + 200, sz + 100])
+    const ptr = core.edits_room(edit.words.length)
+    new Int32Array(core.memory.buffer, ptr, edit.words.length).set(edit.words)
+    core.world_edit(-1)
+  }
 
   const from = [], keys = new Set(), stick = [0, 0]
   let pushed = null, asks = [], ticks = []
+  const pose = { x: sx / 10, y: FLOOR / 10 + 1.7, z: sz / 10, yaw, pitch: 0 }
   const me = person({
     send(msg) { if (msg.walk) ticks.push(msg); else asks.push(msg) },
     onFoot() {}, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
     columns: (...q) => { const at = core.world_columns(...q); return at ? new Uint32Array(core.memory.buffer, at, q[5] * q[6] * 3) : null },
-    pose: { x: sx / 10, y: FLOOR / 10 + 1.7, z: sz / 10, yaw: 0, pitch: 0 },
+    pose,
     input: { push: (l) => { pushed = l; return () => {} }, turn: () => [0, 0], held: (code) => keys.has(code), stick, thumb: null },
   })
   // (`true`: what the figure has clips for. Else those it is given, whether it has a clip or not.)
@@ -55,7 +82,7 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
   }
   me.heard({ figure: id, spawned: id, bodies: 1 }, advance(dt))
   const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true))
-  let t = 0
+  let t = 0, p = null
   const step = (held = [], push = [0, 0]) => {
     for (const k of held) if (!keys.has(k)) { keys.add(k); pushed?.key?.(k) }
     for (const k of [...keys]) if (!held.includes(k)) keys.delete(k)
@@ -71,9 +98,11 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     ticks = []
     me.heard({ step: true, steps: core.bodies_last_steps(), bodies: 1 }, told)
     t += dt
-    const p = from[0](null, t)[0], anchor = [sx, FLOOR, sz]
+    // (Nobody is drawn while the eye is too near: the last one stands.)
+    const seen = from[0](null, t)[0], anchor = [sx, FLOOR, sz]
+    p = seen ?? p
     const pose = stepCharacterAnim(inst, p, anchor, t)
-    return { t, p, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
+    return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }
-  return { me, step, core, asset, inst }
+  return { me, step, core, asset, inst, pose }
 }

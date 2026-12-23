@@ -1,33 +1,13 @@
 // Going over, up and across things on foot (#2498), on the built core: what move the body picks for what stands ahead, where
 // it takes it, and that it neither goes through anything nor is left hanging in the air. The moves here are drawn with a
-// ruler, so that this holds whatever the recordings are; kits/test/climb-clips.mjs holds the recordings themselves.
+// ruler (`RULED`), so that this holds whatever the recordings are; kits/test/climb-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
-import { course } from '../../kits/test/motion/course.mjs'
-
-const HZ = 30
-/** A way through points `[t, f, u]`, from its edge. */
-const way = (points) => {
-  const seconds = points.at(-1)[0], n = Math.round(seconds * HZ) + 1, out = new Float32Array(n * 3)
-  for (let i = 0; i < n; i++) {
-    const t = i / HZ, k = Math.max(1, points.findIndex((p) => p[0] >= t)), a = points[k - 1], b = points[k], u = Math.min(1, (t - a[0]) / (b[0] - a[0]))
-    out[i * 3] = a[1] + (b[1] - a[1]) * u; out[i * 3 + 1] = a[2] + (b[2] - a[2]) * u
-  }
-  return out
-}
-const take = (points, { plant, land, depth = 3, floor = -9.5, past = false, grips = [] }) => ({ seconds: points.at(-1)[0], hz: HZ, way: way(points), plant, land, depth, floor, past, grips })
-const both = (from, to) => [{ right: false, from, to, f: 1.5, r: -2 }, { right: true, from, to, f: 1.5, r: 2 }]
-const over = take([[0, -20, -9.5], [0.35, -5, -6], [0.55, 4, 1], [0.8, 16, -9.5], [1, 28, -9.5]], { plant: 0.35, land: 0.8, past: true, grips: both(0.35, 0.55) })
-const onto = (rise, seconds) => take([[0, -14, -rise], [0.3, -4, -rise + 3], [seconds * 0.7, -2, -2], [seconds, 5, 0]], { plant: 0.3, land: seconds, depth: 20, floor: -rise, grips: both(0.3, seconds * 0.8) })
-const flat = (length, seconds, land) => take([[0, 0, 0], [seconds, length, 0]], { plant: 0.05, land, floor: 0 })
-const TAKES = {
-  vaultSpeed: over, vaultKong: over, vaultStep: over, hoodSlide: over, mantleRun: onto(10, 0.8), mantleHigh: onto(17, 1.2), wallClimb: onto(25, 1.6), ledgeClimb: onto(20.5, 1.1),
-  ledgeHang: flat(0, 2, 2), ledgeHop: flat(0, 0.8, 0.8), shimmyL: flat(0, 1, 1), shimmyR: flat(0, 1, 1), wallUp: flat(0, 1, 1), leap: flat(50, 1, 0.9), dropRoll: flat(40, 1, 0.9), landHeavy: flat(4, 1, 0.9), slide: flat(40, 1, 0.9),
-}
+import { RULED, course } from '../../kits/test/motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
 function run({ seconds = 4, keys, ...o }) {
-  const c = course({ takes: TAKES, ...o }), rows = []
+  const c = course({ takes: RULED, ...o }), rows = []
   let last = { t: 0, at: [0, 0, 0], take: null }
   for (let i = 0; i < seconds * 60; i++) rows.push(last = c.step(keys(last)))
   const did = rows.map((r) => r.take).filter((t, i, all) => t && t !== all[i - 1]), busy = rows.filter((r) => r.take).length / 60

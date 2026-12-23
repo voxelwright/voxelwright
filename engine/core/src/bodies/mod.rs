@@ -538,7 +538,21 @@ pub struct Ground {
     pub(crate) charged: bool,
     /// The boxes of the edits made since the water last asked (water.rs): what flows goes by what stands.
     pub(crate) latest: std::collections::VecDeque<([i32; 3], [i32; 3])>,
+    /// Unedited Bay columns `world_columns` read lately. Empty until the first look.
+    columns: Vec<(Option<ColumnKey>, [u32; 4])>,
 }
+
+/// Which column of the unedited Bay it is, and of which loaded packs: 128 cells up from `low`.
+#[derive(Clone, Copy, PartialEq)]
+struct ColumnKey {
+    x: i32,
+    z: i32,
+    low: i32,
+    packs: u32,
+    origin: [i32; 3],
+}
+/// How many columns `Ground::columns` keeps: some four looks of 72 steps and three lanes. A power of two.
+const COLUMNS_KEPT: usize = 1024;
 
 /// The box an edit can change (high corner exclusive). A blast reaches as far as the weakest material gives: under three radii.
 /// Whatever numbers the edit holds, the box is worked out without running over: it stops at the ends of the numbers.
