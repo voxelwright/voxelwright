@@ -40,7 +40,6 @@ import {
   scopeZoomFactor,
   scopeZoomFovDeg,
   weaponHasScope,
-  type HudModeId,
   type ShooterTelemetry,
   type ZoomStage,
 } from '../../../../../engine/page/hud-shell.ts'
@@ -88,6 +87,7 @@ import type { weaponPose as weaponPoseType } from '../../../../../engine/page/we
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import { EMPTY_SHOOTER, type ShooterApi } from './shooter-api.ts'
 import { sharedFire } from './combat-shared.ts'
 import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
@@ -100,51 +100,6 @@ export interface LimpEntry {
   ko: boolean
   token: number
   at: [number, number, number]
-}
-
-export const EMPTY_SHOOTER: ShooterTelemetry = {
-  weaponName: '',
-  active: false,
-  spreadRad: 0.002,
-  moveSpeed: 0,
-  accurateThreshold: 15.5,
-  accurate: true,
-  recoilPitchDeg: 0,
-  recoilYawDeg: 0,
-  mag: null,
-  magSize: null,
-  reserve: null,
-  reloading: false,
-  hasScope: false,
-  zoomStage: 0,
-  zoomFactor: 1,
-  ads: false,
-  fovDeg: 70,
-}
-
-export interface ShooterApi {
-  readonly active: boolean
-  readonly hudMode: HudModeId
-  readonly telemetry: ShooterTelemetry
-  readonly zoomStage: ZoomStage
-  setZoomStage(stage: ZoomStage): void
-  readonly ads: boolean
-  setAds(on: boolean): void
-  readonly viewkickRad: readonly [number, number]
-  readonly hitmarkers: boolean
-  setHitmarkers(on: boolean): void
-  flashHitmarker(headshot?: boolean): void
-  readonly thermalMode: CombatThermalMode
-  setThermalMode(mode: CombatThermalMode): void
-  cycleThermalMode(): CombatThermalMode
-  readonly reducedFlash: boolean
-  setReducedFlash(on: boolean | null): void
-  readonly adsBokeh: number | null
-  setAdsBokeh(strength: number | null): void
-  readonly ambientRim: number
-  setAmbientRim(strength: number): void
-  triggerHitPulse(angleRad: number, strength?: number): void
-  setSuppression(strength: number): void
 }
 
 export interface CombatSpellsDeps {
