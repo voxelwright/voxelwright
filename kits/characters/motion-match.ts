@@ -249,6 +249,8 @@ export interface Matcher {
   readonly now: Matched
   /** A frame of `dt` seconds of the body's own time. `from`: the pose it has now, when it comes from anything but this. */
   step(dt: number, body: Bound, from?: { pose: PoseNow; yaw: number }): Matched
+  /** What it stands on has carried it round by `turn` (radians) to where the body now is: all it does goes with it. */
+  carried(turn: number, body: Pick<Bound, 'x' | 'z' | 'yaw'>): void
   /** The cost of what plays and of the best there was at the last search, for looking at. */
   readonly cost: { stay: number; best: number; name: string }
 }
@@ -310,6 +312,14 @@ export function createMatcher(index: MotionIndex): Matcher {
 
   return {
     index, now, cost,
+    carried(turn, b) {
+      x = b.x; z = b.z
+      if (!turn) return
+      const c = Math.cos(turn), s = Math.sin(turn), { offX, offZ } = now
+      now.offX = c * offX - s * offZ; now.offZ = s * offX + c * offZ
+      now.yaw = wrap(now.yaw + turn); aim = wrap(aim + turn); goalYaw = wrap(goalYaw + turn)
+      const gx = goalX; goalX = c * gx - s * goalZ; goalZ = s * gx + c * goalZ
+    },
     step(dt, b, from) {
       if (from || !on) {
         now.yaw = aim = from?.yaw ?? b.yaw; goalYaw = b.yaw; left = wrap(b.yaw - aim); now.offX = now.offZ = 0

@@ -1274,6 +1274,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // own process moves them, and this page says only what a rider asks.
   const streaks = shots(smoke, debris)
 
+  /** How near a car's side is to somebody on foot for the solver to be told of it (cells): they fall onto it within a step or two. */
+  const UNDERFOOT = 20
   /** The street's cars as the solver was last told of them, and which solver that was. */
   let carsTold: { readonly age: number; readonly words: Float32Array } = { age: 0, words: NO_WORDS }
 
@@ -1291,9 +1293,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    // Where the street's cars are round whoever was thrown. (With nobody thrown the solver forgets them by itself.)
-    const thrown = far || !timeRuns || getTicking() ? [] : getThrown()
-    const cars = thrown.length ? getStreetLife()?.drawnCars(thrown) : undefined
+    // Where the street's cars are round whoever was thrown, and those the player's feet may come down on (#2498). (With
+    // nobody near one the solver forgets them by itself.)
+    const tells = !far && timeRuns && !getTicking(), thrown = tells ? getThrown() : [], afoot = tells ? getMe().feet?.at : undefined
+    const cars = thrown.length ? getStreetLife()?.drawnCars(afoot ? [...thrown, afoot] : thrown) : afoot ? getStreetLife()?.drawnCars([afoot], UNDERFOOT) : undefined
     // Somebody asleep on one of them is no body on the move. Without a step for it they hung in the air as it drove off.
     const carsMoved = cars !== undefined && !(carsTold.age === moverAge && sameWords(cars, carsTold.words))
     if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {

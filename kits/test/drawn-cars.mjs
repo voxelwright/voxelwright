@@ -14,7 +14,7 @@ import { rotate, turnOf } from '../open-world/street/models-render.ts'
 let checks = 0
 const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const page = (path) => readFileSync(new URL('../../engine/page/' + path, import.meta.url))
-const HEAD = 11
+const HEAD = 12
 const fleet = ['furia', 'hoshi_wrt', 'toro_furia_60', 'paymo', 'bus', 'streetcar', 'scooter'].map((id) => {
   const spec = JSON.parse(page(`valet/${id}.json`))
   return { ...spec, id, front: spec.motor.front, long: spec.size[0], wide: spec.size[2] }
@@ -23,20 +23,22 @@ const [sport] = fleet
 const driving = (model, x, z, more = {}) => ({ model, x, y: 2400, z, heading: 0, pitch: 0, roll: 0, v: 0, lifecycle: { kind: 'driving' }, ...more })
 
 /** The street's telling of these cars, with a grid that leaves the choice of the near ones to it. */
-function street(records, enabled = true) {
+function street(records, enabled = true, clock = { t: 0 }) {
   const tc = {
+    simTimeNow: () => clock.t,
     hooks: { isEnabled: () => enabled }, ensureAllVehicleGrid() {}, vehSlotScratch: new Uint32Array(256), vehicles: { records },
     allVehicleGrid: { queryAabb: (_x0, _z0, _x1, _z1, out) => { records.forEach((_, k) => { out[k] = k }); return records.length } },
   }
-  return createDrawnCars(tc)
+  const { drawnCars, decks } = createDrawnCars(tc)
+  return Object.assign(drawnCars, { decks })
 }
 
 /** The words, read as drawn.rs reads them. */
 function cars(words) {
   const out = []
   for (let at = 0; at < words.length;) {
-    const n = words[at + 10], w = [...words.subarray(at, at + HEAD)]
-    out.push({ at: w.slice(0, 3), rot: w.slice(3, 7), vel: w.slice(7, 10), rows: Array.from({ length: n }, (_, y) => [...words.subarray(at + HEAD + y * 4, at + HEAD + y * 4 + 4)]) })
+    const n = words[at + 11], w = [...words.subarray(at, at + HEAD)]
+    out.push({ at: w.slice(0, 3), rot: w.slice(3, 7), vel: w.slice(7, 10), turning: w[10], rows: Array.from({ length: n }, (_, y) => [...words.subarray(at + HEAD + y * 4, at + HEAD + y * 4 + 4)]) })
     at += HEAD + n * 4
   }
   return out
@@ -85,6 +87,20 @@ for (const heading of [0, 1.1, Math.PI / 2, -2.4]) for (const pitch of [0, 0.15,
   assert.ok(Math.abs(back.vel[0] + 14 * Math.cos(0.4)) < 1e-4 && Math.abs(back.vel[2] + 14 * Math.sin(0.4)) < 1e-4, `backing up it goes backwards (${back.vel})`)
   const about = one({ lifecycle: { kind: 'uturn', uturn: { fromX: 480, fromZ: 390, fromHeading: 0, toX: 498, toZ: 426, toHeading: Math.PI, t: 0.9, dur: 1.8 } } })
   assert.ok(Math.abs(about.vel[0] - 15) < 1e-4 && Math.abs(about.vel[2] - 30) < 1e-4, `turning about it goes across the road (${about.vel})`)
+}
+{
+  // Asked again a frame later it goes as it has gone, across its lane and round a bend as well.
+  const clock = { t: 5 }, car = driving(sport, 500, 400, { heading: 0.2, v: 60 }), tell = street([car], true, clock), near = [[500, 2405, 400]]
+  tell(near)
+  clock.t += 1 / 60; car.x += 1; car.z += 0.5; car.heading += 0.01
+  const [on] = cars(tell(near)), [same] = cars(tell(near))
+  assert.ok(Math.abs(on.vel[0] - 60) < 1e-3 && Math.abs(on.vel[2] - 30) < 1e-3 && Math.abs(on.turning - 0.6) < 1e-3, `it goes ${on.vel}, turning ${on.turning}`)
+  assert.deepEqual(same, on, 'asked twice in a frame it says the same')
+  clock.t += 1 / 60; car.x += 300
+  assert.ok(Math.abs(cars(tell(near.map(([x, y, z]) => [x + 300, y, z])))[0].vel[0] - 60 * Math.cos(car.heading)) < 1e-3, 'put elsewhere it has not driven there')
+  const out = []
+  assert.equal(tell.decks(800, 400, 20, out), 1)
+  assert.ok(out[0].of === car && out[0].at[0] === car.x && out[0].rows === outlineOf(sport), 'and is told as a deck to whoever is on foot by it')
 }
 ok('on the flat, uphill, downhill, askew, unseen, backing up and turning about they are told where they are, going as they go')
 

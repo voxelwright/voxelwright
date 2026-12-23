@@ -1698,6 +1698,8 @@ const RAGDOLL_RETIRE: f32 = 30.0;
 /// How far round a ragdoll's box (cells) a vehicle is one its bones may meet, and how fast (cells a second) a car under
 /// one at rest may move before it wakes (#704).
 const RAGDOLL_CAR_REACH: f32 = 4.0;
+/// How far under a figure's body what its feet may stand on is looked for (cells).
+const FIGURE_REACH: f32 = 7.0;
 const RAGDOLL_CAR_STIRS: f32 = 2.0;
 
 pub struct ActiveRagdoll {
@@ -1840,8 +1842,11 @@ pub struct Bodies {
     owed: f32,
     /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
     ragdoll_owed: f32,
-    /// The cars the page draws near a ragdoll, solid to its bones though nothing here steps them (drawn.rs, #1405).
+    /// The cars the page draws near a ragdoll, solid to its bones and under its feet though nothing here steps them (drawn.rs, #1405).
     drawn: drawn::DrawnCars,
+    /// Which of those are not in the solver as well (`step_drawn`), and what heavy things a figure is beside: kept to use again.
+    drawn_alone: Vec<usize>,
+    deck_things: Vec<usize>,
     /// Fixed 60 Hz accumulator for per-step queue budgets (`far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
     queue_owed: f32,
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
@@ -2280,6 +2285,8 @@ impl Bodies {
             owed: 0.0,
             ragdoll_owed: 0.0,
             drawn: drawn::DrawnCars::default(),
+            drawn_alone: Vec::new(),
+            deck_things: Vec::new(),
             queue_owed: 0.0,
             support_owed: 0.0,
             support_waited: 0,

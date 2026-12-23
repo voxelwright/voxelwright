@@ -28,6 +28,7 @@ import {
   type WeaponMount,
 } from './weapon-mesh.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import type { Carried } from './decks.ts'
 import type { Hold, TakeName } from './traverse.ts'
 import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
@@ -369,6 +370,8 @@ export interface Person {
   gettingUp?: { readonly t: number; readonly duration: number; readonly on?: 'prone' | 'supine'; readonly lie?: readonly [number, number, number, number] }
   /** Active physical car-entry clip playback (`car-entry.ts`, #1279). */
   carEntry?: PersonCarEntryAnim
+  /** How far what it stands on has carried it so far, a car's roof say (decks.ts, #2498): its own going is what is left. */
+  carried?: Readonly<Carried>
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */

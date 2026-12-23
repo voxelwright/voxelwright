@@ -1,4 +1,5 @@
 import type { FootSound } from './sound/environment.ts'
+import { carryOn, createDecks, speedOf, topOf, uncarried, type Deck, type DecksNear } from './decks.ts'
 import { createMoveSounds } from './move-sounds.ts'
 // A person's own body (#264, the bodies lane): someone at a page walks the world on their feet.
 //
@@ -159,6 +160,8 @@ const WINDS_UP = 0.9, WINDS_DOWN = 0.35
 const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 /** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
 const CLIMBS = { back: 24, over: -9 } as const
+/** How near a car's side is to a body for it to be climbed, landed on or run up to in a moment (cells): as far as traverse.ts looks. */
+const DECKS = 74
 /** Moves that are over before the eye has got anywhere, or keep to the ground: it stays where it was. In a slide it goes down with the body. */
 const PASSING: ReadonlySet<string> = new Set(['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'dropRoll', 'landHeavy', 'slide', 'hoodSlide']), SLIDES = { back: -3, over: -6 } as const
 /** Moves that never leave the ground: there is no coming down out of them. */
@@ -292,6 +295,8 @@ export interface Me {
   phoneReading: boolean
   /** Optional zero-alloc horizontal pushout query (e.g. unwoken street vehicles) returning outward [sx, sy, sz]. */
   footPushOut?: ((x: number, y: number, z: number, radius: number, out: [number, number, number]) => [number, number, number] | null) | null
+  /** The cars near a place (decks.ts, #2498): to climb, stand on and ride. Null where there are none. */
+  decks: DecksNear | null
 }
 
 export function person(o: {
@@ -403,7 +408,12 @@ export function person(o: {
   let treads = () => NaN, trod = NaN, voice: 'man' | null = null
   let takes: () => Takes = () => NO_TAKES, posed: Posed | null = null
   const moveSounds = o.onFoot ? createMoveSounds((event) => o.onFoot!(event), () => takes()) : null
-  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
+  // The cars round it, and how fast the one it stands on goes there (#2498): all its legs do is over that, and not over the road.
+  const decks = createDecks(), rode: [number, number, number] = [0, 0, 0], carriedBy = uncarried()
+  /** The top of a car under a shoe, for one who stands on it (`Person.footGround`). */
+  const topUnder = (x: number, z: number, y = 0): number => { const on = decks.under(x, y, z, 4, 4); return on ? on.at[1] + topOf(on, x, z) : y }
+  let decksNear: Me['decks'] = null
+  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */
@@ -622,6 +632,11 @@ export function person(o: {
     for (let c = Math.ceil(box) - 1; c + 1 >= box - LEG - down; c--) for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (stands(p[0] + i - 1.5, c, p[2] + j - 1.5)) return c + 1
     return null
   }
+  /** The same of a car's top. */
+  const deckUnder = (p: readonly number[], down: number): number | null => {
+    const feet = p[1] - com[1] - LEG, on = decks.some ? decks.under(p[0], feet, p[2], LEG, down) : null
+    return on && on.at[1] + topOf(on, p[0], p[2])
+  }
   /** Whether there is land under `p` at all: none is known where no tile has come yet. One column of it, for a fall may be from a tower. */
   const landUnder = (p: readonly number[]): boolean => {
     const top = Math.floor(p[1] - com[1])
@@ -635,7 +650,7 @@ export function person(o: {
     if (carried.grounded) {
       // (Forward and aside at once is no faster than either, as the core has it.)
       const c = Math.cos(way.heading), s = Math.sin(way.heading), top = can.pace / Math.max(1, Math.hypot(way.go, way.side))
-      const dx = (c * way.go - s * way.side) * top - vel[0], dz = (s * way.go + c * way.side) * top - vel[2]
+      const dx = (c * way.go - s * way.side) * top + rode[0] - vel[0], dz = (s * way.go + c * way.side) * top + rode[2] - vel[2]
       const k = carried.reel > 0 ? 0 : Math.min(1, FOOTING * dt / (Math.hypot(dx, dz) || 1))
       vel[0] += dx * k; vel[2] += dz * k
       if (way.jump) { vel[1] = jumpSpeedOf(can); carried.grounded = false }
@@ -651,7 +666,8 @@ export function person(o: {
     if (push) for (const a of [0, 2] as const) at[a] += until(at, a, Math.max(-can.pace * dt, Math.min(can.pace * dt, push[a])))
     const foot = () => at![1] - com[1] - LEG
     // (A step down of less than a kerb's is walked down. With nothing known under it, it is not let fall out of the world.)
-    const floor = floorUnder(at, carried.grounded ? 3 : Math.max(0, -vel[1] * dt))
+    const down = carried.grounded ? 3 : Math.max(0, -vel[1] * dt), land = floorUnder(at, down), top = deckUnder(at, down)
+    const floor = land === null || top === null ? land ?? top : Math.max(land, top)
     if (floor !== null && vel[1] <= 0 && (carried.grounded || foot() - floor <= -vel[1] * dt)) {
       carried.grounded = true; vel[1] = 0
       const by = floor - foot()
@@ -814,6 +830,20 @@ export function person(o: {
     return onBy
   }
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
+  /** Looks for the cars round it, where they will be in this frame, and says which of them it stands on. */
+  const standsOn = (dt: number): Deck | null => {
+    const f = shownFeet ?? feet()?.at
+    if (!f || !id) { decks.look(null, eyeAt, 0, 0); rode.fill(0); return null }
+    decks.look(decksNear, f, DECKS, dt)
+    const x = f[0] + rode[0] * dt, y = f[1] + rode[1] * dt, z = f[2] + rode[2] * dt, wasX = rode[0], wasZ = rode[2]
+    const move = posed ? climbs?.rides : null
+    const on = !decks.some ? null : move ? decks.again(move.of) : off || posed || canopy || flying() || tilted() ? null : decks.under(x, y, z, 3, 3.5)
+    if (on) speedOf(on, x, z, rode); else rode.fill(0)
+    carryOn(carriedBy, f, rode, on?.turning ?? 0, dt)
+    shown.carried = carriedBy; shown.footGround = on && !posed ? topUnder : undefined
+    legs[0] += wasX - rode[0]; legs[1] += wasZ - rode[2]
+    return on
+  }
   /** Lets go of whatever it climbs: struck, put down, or something else has the body. It falls from there. */
   /** What was on its way to the core and what it was drawn between are for a body that walks. */
   const sayNothing = () => { emote(null); drew = null; drawnAt = null; flung = null; sent = unsaid(); inStep = unsaid(); settling.fill(0) }
@@ -1090,6 +1120,8 @@ export function person(o: {
     set phoneReading(on) { phoneReading = on },
     get footPushOut() { return footPushOut },
     set footPushOut(fn) { footPushOut = fn ?? null },
+    get decks() { return decksNear },
+    set decks(fn) { decksNear = fn },
     edit(words) { if (o.own) o.send({ edit: words }) },
     heard(answer, told) {
       if (!o.own || answer.step || answer.failed) waiting = false
@@ -1136,7 +1168,7 @@ export function person(o: {
               footMotion.timeScale - shortfall / Math.max(0.4, pendingFootTime)))
             pendingFootTime = 0
           }
-          const distance = Math.hypot(at[0] - previousX, at[2] - previousZ)
+          const distance = Math.hypot(at[0] - previousX - rode[0] * dt, at[2] - previousZ - rode[2] * dt)
           footMotion.measured = distance < 20 ? groundSpeed(footMotion.measured, distance / dt, dt) : 0
         }
       }
@@ -1232,6 +1264,7 @@ export function person(o: {
       }
       ownTime += dt * scale
       pendingFootTime += dt
+      const deck = standsOn(dt * scale)
       // Behind it, the body turns to face the way it goes; in its head it faces where the eye looks and steps aside.
       const looks = o.pose.yaw - Math.PI / 2
       let ask: NonNullable<Ask['walk']> | null = null
@@ -1273,7 +1306,9 @@ export function person(o: {
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
         const way = wayRound && at && long > 0.01 ? wayRound(at, ways) : ways, wants = Math.atan2(way[1], way[0])
         // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
-        const fast = Math.hypot(feltAt[0], feltAt[2])
+        const fast = Math.hypot(feltAt[0] - rode[0], feltAt[2] - rode[2])
+        // (Carried round a bend it turns with what carries it.)
+        if (deck && long <= 0.01) heading += deck.turning * dt * scale
         let bend = Number.isNaN(course) ? 0 : wants - course
         bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2
         const most = CORNERS / Math.max(1, fast) * dt * scale
@@ -1281,10 +1316,10 @@ export function person(o: {
         course = long > 0.01 ? (bends ? course + Math.sign(bend) * most : wants) : NaN
         const goes = long > 0.01 ? course : wants
         lean += ((bends ? Math.sign(bend) * Math.min(1, fast / 70) : 0) - lean) * (1 - Math.exp(-dt * 7))
-        if (!legged()) { heading = looks; course = NaN; footMotion.quick = FOOTING; legs[0] = feltAt[0]; legs[1] = feltAt[2]; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        if (!legged()) { heading = looks; course = NaN; footMotion.quick = FOOTING; legs[0] = feltAt[0] - rode[0]; legs[1] = feltAt[2] - rode[2]; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else {
           if (long > 0.01) heading = goes
-          const c = Math.cos(heading), s = Math.sin(heading), felt = carried ? carried.vel : feltAt, asks = Math.min(1, long) * can.pace, by = dt * scale
+          const c = Math.cos(heading), s = Math.sin(heading), told = carried ? carried.vel : feltAt, felt = [told[0] - rode[0], told[1] - rode[1], told[2] - rode[2]], asks = Math.min(1, long) * can.pace, by = dt * scale
           // (In the air, held by a move or thrown, it goes as it goes; stopped by a wall, it does not go on pushing for a second.)
           if (posed || off || canopy || can.fly > 0) { legs[0] = felt[0]; legs[1] = felt[2] }
           const out = Math.hypot(legs[0] - felt[0], legs[1] - felt[2])
@@ -1409,7 +1444,7 @@ export function person(o: {
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock, ...(decks.some ? { cars: decks.words() } : {}) }); jump = false } owed = 0 }
         if (moving) since = 0
       } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; askedFor(ask); o.send({ walk: ask }); if (ask.jump) sent.jump = true; if (moving) o.wake(); since = 0; jump = false }
       if (at) {
@@ -1417,7 +1452,7 @@ export function person(o: {
         for (let a = 0; a < 3; a++) f.at[a] += by[a]
         shownFeet = f.at
         // How far along its own floor: a fall is not a walk, whichever way down is for it.
-        const mine = turned(frame, [0, 1, 0]), d = [f.at[0] - was[0], f.at[1] - was[1], f.at[2] - was[2]], rise = d[0] * mine[0] + d[1] * mine[1] + d[2] * mine[2]
+        const lasts = dt * scale, mine = turned(frame, [0, 1, 0]), d = [f.at[0] - was[0] - rode[0] * lasts, f.at[1] - was[1] - rode[1] * lasts, f.at[2] - was[2] - rode[2] * lasts], rise = d[0] * mine[0] + d[1] * mine[1] + d[2] * mine[2]
         const step = Math.hypot(d[0] - mine[0] * rise, d[1] - mine[1] * rise, d[2] - mine[2] * rise)
         const stepMost = jet.on ? JET_STEP_MOST : STEP_MOST
         if (step < stepMost) {

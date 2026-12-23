@@ -11,6 +11,7 @@
 //!   speed-dependent rain/hydroplaning, and foot ray casts.
 use super::*;
 
+pub(in crate::bodies) mod decks;
 pub mod flyer;
 pub mod surface;
 pub mod vehicle;
@@ -108,6 +109,8 @@ pub struct Foot {
     pub(super) surf_gen: u64,
     pub(super) surf_base: f32,
     pub(super) surf_class: SurfaceClass,
+    /// What is under a figure's foot that is no ground (decks.rs): found anew for each step. After it, what it stands on.
+    pub(super) deck: Option<decks::Deck>,
 }
 
 /// Explicit typed archetype of a living body (#1497): separates vehicle, walker, flyer, and wall-clinger state.
@@ -490,6 +493,7 @@ impl Live {
                 surf_gen: u64::MAX,
                 surf_base: 1.0,
                 surf_class: SurfaceClass::Asphalt,
+                deck: None,
             })
             .collect();
         let (sport, heavy) = if rem == 2 {
@@ -615,6 +619,13 @@ impl Live {
                 (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, reach)
             })
             .collect()
+    }
+
+    /// Whether a foot of its stands on the ground, and which bodies its feet stand on in its place (decks.rs). A car that is
+    /// only drawn is neither: whoever stands on one does not sleep, for it may drive off or be told of no more.
+    pub(in crate::bodies) fn stands_on(&self) -> (bool, impl Iterator<Item = u32> + '_) {
+        let decks = self.feet.iter().filter_map(|f| f.deck);
+        (self.on as usize > decks.clone().count(), decks.map(|d| d.id).filter(|&id| id != 0))
     }
 
     /// Whether it needs nothing under it: it flies and is in the air, or it feels none of the world's pull (`fall`).
@@ -894,7 +905,13 @@ impl Bodies {
                 ([at[0], at[2]], [b.vel[0], b.vel[2]])
             });
         }
+        if live.figure && !live.ghost {
+            self.find_decks(i, &mut live);
+        }
         live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
+        if live.figure && !live.ghost && live.upright > 0.0 && !self.drawn.is_empty() {
+            self.keep_out(i, &live);
+        }
         live.was = self.list[i].vel;
         self.list[i].live = Some(live);
     }

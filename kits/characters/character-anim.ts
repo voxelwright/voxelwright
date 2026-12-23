@@ -41,6 +41,7 @@ import {
 } from './character-graph.ts'
 import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
 import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
+import type { Carried } from '../../engine/page/decks.ts'
 import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { climbOver } from './character-climb.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
@@ -270,6 +271,8 @@ export interface CharacterAnimInstance {
   hasLastAt: boolean
   velX: number
   velZ: number
+  /** How far what it stands on had carried it as last seen (`Person.carried`), or null: not seen yet. */
+  carried: Carried | null
   /** Slower velocity sample for the change in momentum through starts, corners and stops. */
   trailingX: number
   trailingZ: number
@@ -363,7 +366,11 @@ export interface CharacterAnimInstance {
 }
 
 /** A shoe that carries the body: where its toe stands in the world, and how far that is from where the recording has it now. */
-interface HeldShoe { on: boolean; x: number; z: number; byX: number; byZ: number }
+interface HeldShoe {
+  on: boolean; x: number; z: number; byX: number; byZ: number
+  /** Put back under the body by a short step (`SHUFFLES`): how far into it (0 to 1, 0 for none), and how far off it was. */
+  step: number; fromX: number; fromZ: number
+}
 
 /**
  * Where a looping, free-running clip starts for this person (seconds): the player's from 0, everyone else's at their own
@@ -466,6 +473,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     hasLastAt: false,
     velX: 0,
     velZ: 0,
+    carried: null,
     trailingX: 0,
     trailingZ: 0,
     lookAhead: 0,
@@ -514,7 +522,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0 }],
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
     lastSidearmCarry: false,
@@ -1958,6 +1966,8 @@ const MATCH_BLEND = 0.24, MATCH_ENTERS = 0.3
 /** How soon a body that is no longer matched is back over the page's own (a second), and how far a shoe on the ground is held
  * from where the recording has it (world cells). */
 const COMES_BACK = 8, HELD_MOST = 2.2
+/** Standing, a shoe further than this from where the body has it (cells: what it stood on went off under it) is picked up and put back, one after the other. */
+const SHUFFLES = { off: 0.7, seconds: 0.3, lift: 0.5 } as const
 const POSE_NOW = new Float32Array(POSE_SIZE), TOE_AT = new Float64Array(3)
 const BOUND = { x: 0, z: 0, vx: 0, vz: 0, goalX: 0, goalZ: 0, yaw: 0, quick: 150 }
 
@@ -2035,22 +2045,34 @@ function keepToes(inst: CharacterAnimInstance, anchor: readonly number[], dt: nu
  * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. */
 function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number): void {
   const rig = limbRigFor(inst.asset), wm = inst.worldMats, scale = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+  const stands = (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
   let moved = false
   for (const k of [0, 1] as const) {
     const leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, shoe = inst.shoes[k]
     if (!leg || toe < 0) continue
     drawnAtNode(inst, toe, anchor, TOE_AT)
-    if (contacts & (k ? Contact.rightHeel | Contact.rightBall : Contact.leftHeel | Contact.leftBall)) {
+    let lift = 0
+    const carries = !!(contacts & (k ? Contact.rightHeel | Contact.rightBall : Contact.leftHeel | Contact.leftBall))
+    if (carries && shoe.on && !shoe.step && stands && !inst.shoes[1 - k].step && Math.hypot(shoe.byX, shoe.byZ) > SHUFFLES.off) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    if (shoe.step && carries && stands) {
+      shoe.step = Math.min(1, shoe.step + dt / SHUFFLES.seconds)
+      const left = 1 - smoothstep01(shoe.step)
+      shoe.byX = shoe.fromX * left; shoe.byZ = shoe.fromZ * left
+      lift = SHUFFLES.lift * Math.sin(Math.PI * shoe.step)
+      shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ
+      if (shoe.step === 1) shoe.step = 0
+    } else if (carries) {
+      shoe.step = 0
       if (!shoe.on) { shoe.on = true; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
       shoe.byX = shoe.x - TOE_AT[0]; shoe.byZ = shoe.z - TOE_AT[2]
       const far = Math.hypot(shoe.byX, shoe.byZ)
       if (far > HELD_MOST) { shoe.byX *= HELD_MOST / far; shoe.byZ *= HELD_MOST / far; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
-    } else { shoe.on = false; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
-    if (Math.hypot(shoe.byX, shoe.byZ) < 0.02) continue
+    } else { shoe.on = false; shoe.step = 0; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
+    if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
     const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
     const toX = wm[f] - wm[h] + x, toZ = wm[f+2] - wm[h+2] + z, reach = reachOf(wm, leg, toX, toZ)
     quatFromMat(wm, leg[2] * 16, FOOT_Q, 0)
-    fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1], wm[h+2] + toZ * reach, 1, FOOT_Q)
+    fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1] + lift, wm[h+2] + toZ * reach, 1, FOOT_Q)
     moved = true
   }
   if (moved) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
@@ -2843,6 +2865,46 @@ function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
   return out
 }
 
+/** What it stands on has gone on since it was last drawn (a car's roof): every place in the world that this body keeps, its
+ * shoes', its last placement, goes with it, so that what is left between two frames is the body's own doing. */
+function goAlong(inst: CharacterAnimInstance, p: Person): void {
+  const to = p.carried, was = inst.carried
+  if (!to || !was) { inst.carried = to ? { ...to } : null; return }
+  const turn = to.turn - was.turn, dy = to.y - was.y, c = Math.cos(turn), s = Math.sin(turn)
+  // (Stepped onto something that goes, it goes by so much less over it. While that gathers speed it takes the body along.)
+  const steps = !was.vx && !was.vz || !to.vx && !to.vz, dvx = steps ? was.vx - to.vx : 0, dvz = steps ? was.vz - to.vz : 0
+  inst.velX += dvx; inst.velZ += dvz; inst.trailingX += dvx; inst.trailingZ += dvz
+  if (turn || dy || to.x !== was.x || to.z !== was.z) {
+    const x = (px: number, pz: number) => c * (px - was.x) - s * (pz - was.z) + to.x, z = (px: number, pz: number) => s * (px - was.x) + c * (pz - was.z) + to.z
+    const placed = (m: Float32Array, from: [number, number, number]) => {
+      const px = m[12] + from[0], pz = m[14] + from[2]
+      m[12] = x(px, pz) - from[0]; m[13] += dy; m[14] = z(px, pz) - from[2]
+      if (turn) for (let k = 0; k < 12; k += 4) { const a = m[k], b = m[k + 2]; m[k] = c * a - s * b; m[k + 2] = s * a + c * b }
+    }
+    placed(inst.outModel, inst.outAnchor); placed(inst.snapModel, inst.snapAnchor)
+    const { lastAt, toesAt, toesGo, outGoes, snapGoes } = inst, lx = lastAt[0]
+    lastAt[0] = x(lx, lastAt[2]); lastAt[1] += dy; lastAt[2] = z(lx, lastAt[2])
+    const tx = inst.turnX; inst.turnX = x(tx, inst.turnZ); inst.turnZ = z(tx, inst.turnZ)
+    for (const shoe of [...inst.turnShoes, ...inst.shoes]) { const sx = shoe.x; shoe.x = x(sx, shoe.z); shoe.z = z(sx, shoe.z) }
+    for (const k of [0, 3]) { const sx = toesAt[k]; toesAt[k] = x(sx, toesAt[k + 2]); toesAt[k + 1] += dy; toesAt[k + 2] = z(sx, toesAt[k + 2]) }
+    inst.lastGroundY += dy
+    if (turn) {
+      const round = (v: Float64Array | [number, number, number], k: number) => { const a = v[k], b = v[k + 2]; v[k] = c * a - s * b; v[k + 2] = s * a + c * b }
+      round(toesGo, 0); round(toesGo, 3); round(outGoes, 0); round(snapGoes, 0)
+      for (const shoe of inst.shoes) { const a = shoe.byX; shoe.byX = c * a - s * shoe.byZ; shoe.byZ = s * a + c * shoe.byZ }
+      const { velX, trailingX, offX, tiltX } = inst
+      inst.velX = c * velX - s * inst.velZ; inst.velZ = s * velX + c * inst.velZ
+      inst.trailingX = c * trailingX - s * inst.trailingZ; inst.trailingZ = s * trailingX + c * inst.trailingZ
+      inst.offX = c * offX - s * inst.offZ; inst.offZ = s * offX + c * inst.offZ
+      inst.tiltX = c * tiltX - s * inst.tiltZ; inst.tiltZ = s * tiltX + c * inst.tiltZ
+      inst.facing = wrapAngle(inst.facing + turn)
+      inst.setOff += turn
+    }
+    inst.matcher?.carried(turn, { x: lastAt[0], z: lastAt[2], yaw: p.yaw })
+  }
+  Object.assign(was, to)
+}
+
 /**
  * Shared per-frame root motion and slope-grade integration used by both `stepCharacterAnim` and `stepCharacterRootOnly`
  * so skipped LOD frames never drop voxel step rises before overwriting `inst.lastAt`.
@@ -3286,6 +3348,7 @@ export function stepCharacterRootOnly(
   }
 
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
+  goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
   advanceIdleFidget(inst, p, dt, teleported, null)
 
@@ -3351,6 +3414,7 @@ export function stepCharacterAnim(
   // Out of a car they turn from the way they were last drawn in it.
   if (inst.framed && !p.frame && inst.hasOut) inst.facing = Math.atan2(-inst.outModel[8], inst.outModel[10])
   inst.framed = !!p.frame
+  goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
 
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).

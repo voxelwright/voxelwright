@@ -1,7 +1,9 @@
 // A body run by the keys over a course of blocks (#2498): the page's own mover on the built core, with the clips it is drawn by.
 import { file, player } from './cast.mjs'
+import { outlineOf } from '../../open-world/street/drawn-cars.ts'
 import { boxes } from '../../../engine/page/edits.ts'
 import { numbers } from '../../../engine/page/living.ts'
+import { bandOf, outOfBand, wordsOf } from '../../../engine/page/decks.ts'
 import { BODY, ON_FOOT, person } from '../../../engine/page/person.ts'
 import { read } from '../../../engine/page/told.ts'
 import { createAnimInstance, crowdVariety, drawnJointsOf, stepCharacterAnim } from '../../characters/character-anim.ts'
@@ -35,15 +37,25 @@ export const RULED = {
   ledgeHang: flat(0, 2, 2), ledgeHop: flat(0, 0.8, 0.8), shimmyL: flat(0, 1, 1), shimmyR: flat(0, 1, 1), wallUp: flat(0, 1, 1), leap: flat(50, 1, 0.9), dropRoll: flat(40, 1, 0.9), landHeavy: flat(4, 1, 0.9), slide: { ...flat(60, 1.9, 1.7), low: [0.7, 1.35] },
 }
 
+/** What one of the fleet is round, as a street tells it (decks.ts). */
+export const outline = (id) => { const spec = JSON.parse(new TextDecoder().decode(file(`page/valet/${id}.json`))); return outlineOf({ ...spec, id, front: spec.motor.front }) }
+/** A place of the course's from the middle of a car's road, in the car's own axes: ahead, up, to its right. */
+export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
+  const dx = at[0] - x, dz = at[2] - z
+  return [dx * Math.sin(h) + dz * Math.cos(h), at[1] - y, dx * Math.cos(h) - dz * Math.sin(h)]
+}
+
 /**
  * `blocks`: boxes `[x0, y0, z0, x1, y1, z1]` over the floor (y 0 its top, z how far ahead of the start, both ends of each
  * from low to high), `floor`: how far ahead the floor itself goes, `own`: whether the body is this page's (a shared world).
  * `world`: a core that holds a place of its own, instead of the blocks, and the body's start in it: `{ core, at: [x, z], yaw }`.
+ * `cars`: what drives there at a time, `(t) => [{ rows, at, heading, vel, turning }]` (decks.ts): `at` as a block's corner is told, the
+ * middle of it on its road, `heading` clockwise from the way the body starts out, `vel` along z, `turning` radians a second.
  * `late`: frames drawn after the core has said which body is its own and before it has said where that is, as in a page
  * whose world is in a worker, with the keys held.
  * Returns `step(keys, stick)`: one frame with those keys held.
  */
-export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null, late = 0 } = {}) {
+export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
   const FLOOR = world ? core.ground_at(sx, sz) : PAD
   if (!world) {
@@ -68,6 +80,25 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     pose,
     input: { push: (l) => { pushed = l; return () => {} }, turn: () => [0, 0], held: (code) => keys.has(code), stick, thumb: null },
   })
+  // The cars as a street has them: where they are drawn, as things to stand on, and pushing out who stands in them.
+  const decksNow = () => cars(t).map((c, i) => {
+    // (The body looks along -z, and a model's nose is its own x.)
+    const yaw = Math.PI / 2 - (c.heading ?? 0), way = c.heading ?? 0
+    return { of: kept[i] ??= {}, rows: c.rows, at: [sx + c.at[0], FLOOR + c.at[1], sz - c.at[2]], rot: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], vel: [Math.sin(way) * c.vel, 0, -Math.cos(way) * c.vel], turning: c.turning ?? 0, lives: false }
+  }), kept = []
+  if (cars) {
+    me.decks = (x, z, reach, out) => { const all = decksNow(); all.forEach((d, i) => { out[i] = d }); return all.length }
+    const band = [0, 0, 0, 0], by = [0, 0]
+    me.footPushOut = (x, y, z, radius) => {
+      let px = 0, pz = 0
+      for (const d of decksNow()) {
+        const a = -2 * Math.atan2(d.rot[1], d.rot[3]), c = Math.cos(a), s = Math.sin(a), dx = x - d.at[0], dz = z - d.at[2]
+        if (!bandOf(d.rows, y - d.at[1] + 4, y - d.at[1] + 17, band) || !outOfBand(band, c * dx + s * dz, c * dz - s * dx, radius, by)) continue
+        px += c * by[0] - s * by[1]; pz += s * by[0] + c * by[1]
+      }
+      return px || pz ? [px, 0, pz] : null
+    }
+  }
   // (`true`: what the figure has clips for. Else those it is given, whether it has a clip or not.)
   if (takes) me.takes = takes === true ? () => takesOf(asset) : () => takes
   me.walk(true)
@@ -96,14 +127,20 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
   let p = null
   // (As in a page: a step is told by the drawn shoe.)
   me.treads = () => inst.matched ? inst.treads : NaN
+  const drawn = (words) => { if (words.length) new Float32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words); core.bodies_drawn_cars(words.length) }
   const step = (held = [], push = [0, 0]) => {
     for (const k of held) if (!keys.has(k)) { keys.add(k); pushed?.key?.(k) }
     for (const k of [...keys]) if (!held.includes(k)) keys.delete(k)
     stick[0] = push[0]; stick[1] = push[1]
     me.frame(dt)
+    // (The page says when it asks its core for a step: till then the body is the page's own after a move.)
+    if (!own) me.asked(0)
     tell()
     let told = null
-    for (const { walk, tick } of ticks) {
+    // (In a world of one's own the page tells the core of its cars; else the body does, with its walk.)
+    if (cars && !own) drawn(decksNow().flatMap((d) => [...wordsOf(d), ...d.rows]))
+    for (const { walk, tick, cars: words } of ticks) {
+      if (words) drawn(words)
       if (walk && walk.id === id) core.living_walk(id, walk.heading, walk.go, walk.side, walk.rise, walk.jump ? 1 : 0)
       told = advance(own ? tick ?? dt : dt)
     }

@@ -4,7 +4,7 @@
 //   node kits/test/character-moves.mjs          (needs the built core)
 import assert from 'node:assert/strict'
 import { file, player } from './motion/cast.mjs'
-import { START, FLOOR, course } from './motion/course.mjs'
+import { START, FLOOR, course, onCar } from './motion/course.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
 import { takesOf } from '../characters/character-takes.ts'
 import { wearMotion } from '../characters/motion-match.ts'
@@ -81,4 +81,43 @@ ok('a vault is a push, a palm and a landing', overs.length > 20 && heard(vaulted
 ok('a slide scrapes for as long as it lasts, and is no landing', heard(held, 'slide').length > heard(slid, 'slide').length && heard(slid, 'slide').length >= 3 && !heard(slid, 'land').length, `${heard(slid, 'slide').length} scrapes, held ${heard(held, 'slide').length}`)
 const wall = run({ seconds: 7, blocks: [[-60, 0, 60, 60, 95, 200]], keys: () => [...RUN, 'Space'] }), palms = heard(wall, 'grab'), between = palms.slice(1).map((t, i) => t - palms[i])
 ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >= 0.23 && heard(wall, 'scuff').length >= 9, `${palms.length} palms at least ${Math.min(...between).toFixed(2)} s apart, ${heard(wall, 'scuff').length} shoes`)
+// On a car that goes, all of the figure goes with it: a shoe that carries it stays where it is on the roof, as on a road.
+{
+  const bed = new Float32Array(Array.from({ length: 10 }, () => [-140, 140, -13, 13]).flat())
+  /** It sets off after three seconds as a tram does, up to `most` cells a second, round to the right by `bend` radians a cell. */
+  const goes = (most, bend) => {
+    const all = [{ rows: bed, at: [0, 0, 190], heading: 0, vel: 0, turning: 0 }]
+    for (let i = 1; i < 660; i++) {
+      const was = all[i - 1], vel = Math.min(most, Math.max(0, i / 60 - 3) * 30), turning = vel * bend, heading = was.heading + turning / 60, way = was.heading + turning / 120
+      all.push({ rows: bed, at: [was.at[0] + Math.sin(way) * vel / 60, 0, was.at[2] + Math.cos(way) * vel / 60], heading, vel, turning })
+    }
+    return (t) => [all[Math.round(t * 60)]]
+  }
+  /** The most a shoe moves over what it stands on in one contact (cells), and how fast the figure thinks it goes, from second 7 on. */
+  const skates = (cars, keys) => {
+    const c = course({ asset, cars }), held = [null, null]
+    let most = 0, goes = 0, s = { at: [0, 0, 0], take: null }, clips = new Set()
+    for (let i = 0; i < 600; i++) {
+      s = c.step(keys(s, i / 60))
+      if (i < 420) continue
+      const car = cars?.(s.t)[0] ?? { at: [0, 0, 0] }
+      goes = Math.max(goes, Math.hypot(s.inst.velX, s.inst.velZ)); clips.add(s.pose.activeClipName)
+      for (const k of [0, 1]) {
+        const on = s.inst.matched && s.inst.matcher.now.contacts & (k ? 12 : 3), [x, y, z] = s.inst.toesAt.subarray(k * 3, k * 3 + 3), p = onCar([x - START[0], y - FLOOR, START[1] - z], car)
+        if (!on) held[k] = null
+        else if (!held[k]) held[k] = p
+        else most = Math.max(most, Math.hypot(p[0] - held[k][0], p[2] - held[k][2]))
+      }
+    }
+    return { most, goes, up: s.at[1], clips: [...clips].join(', ') }
+  }
+  const board = (then) => (s, t) => t < 2.2 ? s.at[2] > 25 ? [...RUN, 'Space'] : RUN : t < 6.5 ? [] : then
+  for (const [what, then, pace] of [['standing', [], 3], ['at a jog', ['KeyW'], 45]]) {
+    const road = skates(null, (s, t) => t < 6.5 ? [] : then)
+    for (const [how, cars] of [['straight on at 40 km/h', goes(111, 0)], ['round a bend', goes(40, then.length ? 0.0004 : 0.0075)]]) {
+      const r = skates(cars, board(then))
+      ok(`${what} on a car, ${how}`, r.up > 9 && r.goes < pace && r.most < road.most + 0.35, `shoes slip ${(r.most * 10).toFixed(1)} cm (on the road ${(road.most * 10).toFixed(1)}), legs at ${r.goes.toFixed(1)} cells/s: ${r.clips}`)
+    }
+  }
+}
 console.log(`character-moves: ${checks} checks passed`)

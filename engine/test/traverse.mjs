@@ -2,7 +2,7 @@
 // it takes it, and that it neither goes through anything nor is left hanging in the air. The moves here are drawn with a
 // ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
-import { RULED, course } from '../../kits/test/motion/course.mjs'
+import { RULED, course, onCar, outline } from '../../kits/test/motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
@@ -112,5 +112,33 @@ for (const own of [false, true]) {
     const r = go({ seconds: 8, blocks: [[-60, 0, 90, 60, 90, 200]], keys: (s) => (s.t < 4.5 ? ['KeyW', 'Space'] : ['KeyC']) })
     say('let go of half way up', r)
     assert.ok(r.high > 15 && r.end.at[1] < 1.5, 'falls to the floor')
+  }
+  {
+    // Cars, as the city drives and parks them: no cells of the world. One across the way, nose to the right, then one that goes.
+    const rows = outline('hoshi_wrt'), [bonnet, roof] = [9, 14], parked = (aside) => () => [{ rows, at: [aside, 0, 130], heading: Math.PI / 2, vel: 0 }]
+    const inside = (r, cars) => r.rows.filter((s) => { const [a, u, w] = onCar(s.at, cars(s.t)[0]), i = Math.floor(u + 4.5) * 4; return u + 4.5 < rows.length / 4 && a > rows[i] && a < rows[i + 1] && w > rows[i + 2] && w < rows[i + 3] }).length
+    const over = go({ cars: parked(-16), keys: space(100, 125) })
+    say('over the bonnet of a parked car at a sprint', over)
+    assert.deepEqual(over.did, ['hoodSlide'])
+    assert.ok(over.end.at[2] > 190 && Math.abs(over.end.at[1]) < 1.5 && !inside(over, parked(-16)), 'across it and on, and never through it')
+    assert.ok(over.high > bonnet - 1.5 && smooth(over.rows) < 2.4, 'on its bonnet')
+    const stopped = go({ cars: parked(-16), keys: () => FAST })
+    say('into its side, Space not touched', stopped)
+    assert.ok(!stopped.did.length && stopped.high < 1 && stopped.end.at[2] < 130 - 10.5, 'is stopped by it, and climbs nothing unasked')
+    for (const [how, held] of [['at a jog', ['KeyW']], ['at a sprint', FAST]]) {
+      const up = go({ seconds: 5, cars: parked(5), keys: (s) => s.at[1] > 12 && !s.take ? [] : [...held, ...(s.at[2] > 104 ? ['Space'] : [])] })
+      say(`up onto its roof ${how}`, up)
+      assert.ok(up.did.length === 1 && up.did[0].startsWith('mantle') && Math.abs(up.end.at[1] - roof) < 1.6, 'in one move, and stands there')
+    }
+    // From behind onto one that drives away at 9 km/h, and round a bend with it.
+    const [vel, turning, from] = [25, 0.4, 5], drives = (t) => { const u = Math.max(0, t - from), r = vel / turning, a = turning * u; return [{ rows, at: [r * (1 - Math.cos(a)), 0, 130 + vel * Math.min(t, from) + r * Math.sin(a)], heading: a, vel, turning: u ? turning : 0 }] }
+    let boarded = false
+    const rode = go({ seconds: 9.5, cars: drives, keys: (s) => { boarded ||= s.at[1] > 10 && !s.take; return boarded ? [] : [...FAST, ...(drives(s.t)[0].at[2] - s.at[2] < 45 ? ['Space'] : [])] } })
+    say('onto one that drives off, and round a bend', rode)
+    const on = rode.rows.filter((s) => s.t > 5).map((s) => onCar(s.at, drives(s.t)[0])), first = on[0]
+    assert.ok(rode.did.length === 1 && rode.did[0].startsWith('mantle'), 'one climb')
+    assert.ok(on.every((p) => Math.hypot(p[0] - first[0], p[2] - first[2]) < 1.5 && Math.abs(p[1] - roof) < 1.6), `and rides on its roof, where they stood on it (${on.at(-1).map((v) => v.toFixed(1))} from ${first.map((v) => v.toFixed(1))})`)
+    assert.ok(Math.abs(rode.end.yaw - rode.rows[0].yaw - turning * 4.5) < 0.1, 'turned with it')
+    assert.ok(smooth(rode.rows) < 2.4, 'and is not thrown there')
   }
 }
