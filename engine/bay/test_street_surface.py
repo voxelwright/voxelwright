@@ -77,6 +77,29 @@ class Surfaces(unittest.TestCase):
         got = city(kerbs=(kerb,), lots=(), roads=(STREET, side)).raster(0, 500, 200)
         self.assertEqual(got[(1060 - 500) // 5][565 // 5], WALK)
 
+    def test_a_street_runs_straight_past_the_mouth_of_one_nobody_built(self):
+        """Taylor at Vallejo: the kerbs turn off into a hillside, the road followed them, and left an apron between."""
+        turn = lambda z, way: [(570 + 50 * (1 - np.cos(t)), z - way * 50 * np.sin(t)) for t in np.linspace(0, np.pi / 2, 9)]
+        north = ("CURBS", [(570, -3000), *[(x, z) for x, z in turn(890, -1)], (3000, 940)])
+        south = ("CURBS", [(570, 3000), *[(x, z) for x, z in turn(1110, 1)], (3000, 1060)])
+        got = city(kerbs=(("CURBS", WEST), north, south), lots=()).raster(0, 500, 200)
+        for z in range(800, 1200, 10):
+            edge = np.flatnonzero(got[(z - 500) // 5] == ROAD).max() * 5
+            self.assertTrue(550 <= edge <= 575, (z, edge))
+        # Built, its corners belong to the road.
+        side = ([(500, 1000), (3000, 1000)], 45, 115)
+        got = city(kerbs=(("CURBS", WEST), north, south), lots=(), roads=(STREET, side)).raster(0, 500, 200)
+        self.assertEqual(got[(940 - 500) // 5][580 // 5], ROAD)
+
+    def test_the_middle_of_a_wide_junction_is_road_unless_the_survey_has_an_island(self):
+        a, b, c = (840, 893), (1160, 893), (1000, 1213)
+        roads = [(list(line), 45, 115) for line in ((a, b), (b, c), (c, a))]
+        kerb = ("CURBS", [(740, 833), (1260, 833)])
+        middle = lambda kerbs: city(kerbs=kerbs, lots=(), roads=roads).raster(0, 0, 500)[200, 200]
+        self.assertNotEqual(middle(()), ROAD)
+        self.assertEqual(middle((kerb,)), ROAD)
+        self.assertEqual(middle((kerb, ("ISLANDS", ring(980, 980, 1020, 1020)))), ISLAND)
+
     def test_a_lot_drawn_over_a_road_yields_its_lanes_and_no_more(self):
         """A frontage 6 m from the centreline was paved as road, because the street might have had parking."""
         road = ([(500, -3000), (500, 3000)], 82, 132)
