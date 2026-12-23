@@ -22,7 +22,7 @@ flowchart LR
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
     StudioW["voxelwright-studio-paths<br/>/studio hub, podium, audio and hardware"]
     RedirectW["voxelwright-redirects<br/>legacy host redirects"]
-    SiteW["zahynailo<br/>static site and blog"]
+    SiteW["zahynailo<br/>front page and blog"]
   end
   subgraph Host["Someone's machine"]
     Server["engine/server.mjs<br/>dedicated server and door"]

@@ -1,6 +1,6 @@
 // Builds the whole site into one directory.
 import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildKit } from "./kit.mjs";
@@ -8,11 +8,12 @@ import { loadPosts } from "./posts.mjs";
 import { renderPost, ContentError } from "./markdown.mjs";
 import { homePage } from "./landing.mjs";
 import { personalHomeOn, litePage } from "./front.mjs";
-import { homePage as frontPage } from "./home.mjs";
-import { layout, blogPage, sectionPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
-import { aboutPage, fittingsPage, notesJson, sections } from "./rack.mjs";
-import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
-import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, frontTwin } from "../lib/paths.mjs";
+import { layout, notFoundPage } from "./pages.mjs";
+import { composePages, listFiles } from "./compose.mjs";
+import { shellContent, SHELL_FILE } from "./store.mjs";
+import { robotsTxt } from "./feeds.mjs";
+import { buildPublishRenderer } from "./publish-renderer.mjs";
+import { markdownTwin, postPath, normalizeBase, isMounted, sitePath, mountHeaders, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -26,21 +27,24 @@ const ROOT = path.resolve(import.meta.dirname, "..");
  * @param {object} [options.site]      Defaults to site.config.mjs. Its `base` mounts the site below
  *   its origin (lib/paths.mjs); the output then mirrors the origin: <outDir><base>…, plus robots.txt,
  *   404.html and _headers at <outDir>.
+ * @param {boolean} [options.shell]     The build a deploy takes: no posts and none of the blog's pages, which the Worker
+ *   makes from the post store (store.mjs), and what it needs for that. Only for a mounted site with no features on.
  * @param {string} [options.featuresDir]  Defaults to ./features. Only features whose flag is on are read.
  * @returns {Promise<{ posts: object[], pages: object[] }>}
  * @throws {ContentError} listing every content problem found.
  */
-export async function build({ outDir, drafts = false, dev = false, personalHome = personalHomeOn(), postsDir = path.join(ROOT, "posts"), featuresDir = path.join(ROOT, "features"), site }) {
+export async function build({ outDir, drafts = false, dev = false, personalHome = personalHomeOn(), postsDir = path.join(ROOT, "posts"), featuresDir = path.join(ROOT, "features"), site, shell = false }) {
   site ??= (await import(path.join(ROOT, "site.config.mjs"))).default;
-  site = { ...site, origin: site.origin.replace(/\/+$/, ""), base: normalizeBase(site.base) };
+  site = { ...site, origin: site.origin.replace(/\/+$/, ""), base: normalizeBase(site.base), rackPictures: rackPictures() };
   const { base } = site;
   const mounted = isMounted(base);
   const front = mounted && Boolean(personalHome);
 
-  const { posts, errors } = loadPosts(postsDir, { includeDrafts: drafts });
+  const { posts, errors } = shell ? { posts: [], errors: [] } : loadPosts(postsDir, { includeDrafts: drafts });
   const loaded = await loadFeatures(site, { featuresDir, dev });
   const features = loaded.features;
   errors.push(...loaded.errors);
+  if (shell && (!mounted || features.length)) errors.push("a deploy's build needs the blog mounted below its origin, and no feature flag on: the Worker makes its pages (store.mjs)");
 
   const rendered = new Map();
   for (const post of posts) {
@@ -58,38 +62,18 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
   // Mounted, posts and the site's own folders (static/) share one folder: a post named like one would
   // merge its files into it, or replace them.
+  const own = new Set(fs.readdirSync(path.join(ROOT, "static")));
+  // folders the build makes itself: the kit, and the blog's own pages
+  for (const made of ["vendor", "topics", "tags", "fittings", "about"]) own.add(made);
   if (mounted) {
-    const own = new Set(fs.readdirSync(path.join(ROOT, "static")));
     if (!front) own.delete("front");
-    // folders the build makes itself: the kit, and the blog's own pages
-    for (const made of ["vendor", "topics", "tags", "fittings", "about"]) own.add(made);
     for (const post of posts) if (own.has(post.slug)) errors.push(`${post.file}: a post cannot be called "${post.slug}"; ${sitePath(base, `/${post.slug}/`)} holds the site's own files. Rename its folder.`);
   }
   if (errors.length) throw new ContentError(`Build failed:\n  ${errors.join("\n  ")}`);
 
-  const tags = new Map();
-  for (const post of posts) {
-    for (const name of post.tags) {
-      const key = slugify(name);
-      if (!tags.has(key)) tags.set(key, { name, posts: [] });
-      tags.get(key).posts.push(post);
-    }
-  }
-
-  // what the rail on every page counts
-  const all = { posts, sections: sections(site, posts) };
-  const pages = [
-    // mounted below its origin, the site has no home page: "/" belongs to the app mounted there
-    ...(mounted ? [] : [homePage(site, posts, !!eggOverlay)]),
-    blogPage(site, posts),
-    ...all.sections.map((s) => sectionPage(site, s)),
-    fittingsPage(site),
-    aboutPage(site),
-    tagsPage(site, tags),
-    ...[...tags.values()].map((t) => tagPage(site, t)),
-    // the list is newest first
-    ...posts.map((p, i) => postPage(site, p, rendered.get(p.slug), { newer: posts[i - 1], older: posts[i + 1] })),
-  ];
+  const { pages, all } = composePages(site, posts, rendered);
+  // mounted below its origin, the site has no home page: "/" belongs to the app mounted there
+  if (!mounted) pages.unshift(homePage(site, posts, !!eggOverlay));
   // Pages and files added by features that are on. A feature may add, never replace.
   const problems = [];
   for (const f of features) {
@@ -132,7 +116,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
     write(outDir, "_headers", rules.split("\n").map((line) => (line === "/*" ? line : mountHeaders(line, base))).join("\n"));
   }
 
-  for (const page of pages) {
+  for (const page of shell ? [] : pages) {
     write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss, all }), page, site, features));
     write(outDir, markdownTwin(page.path, base), page.markdown);
   }
@@ -150,16 +134,18 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   // Optional personal front page at "/" while the blog stays mounted under its base. The sitemap and llms.txt
   // list it first: it is the origin's own page, though it lives outside the base.
   // "/" is San Francisco with the page's links on its signs (home.mjs), and /lite/ the same links as a plain page (#708).
-  const homes = front ? [frontPage(site, { dev }), litePage(site, { dev })] : [];
+  // (Asked for only here: it names the city's sources from the engine's own list, which a copy of this folder alone lacks.)
+  const homes = front ? [(await import("./home.mjs")).homePage(site, { dev }), litePage(site, { dev })] : [];
   for (const page of homes) {
     write(outDir, path.join(page.path, "index.html"), page.html);
     write(outDir, frontTwin(page.path), page.markdown);
   }
 
-  write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, homes));
-  write(outDir, sitePath(base, "/notes.json"), notesJson(site, posts));
-  write(outDir, sitePath(base, "/feed.xml"), atomFeed(site, posts, rendered));
-  write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, homes));
+  if (shell) {
+    const cards = fs.readdirSync(path.join(ROOT, "static/og/blog")).map((name) => path.parse(name).name);
+    const renderer = await buildPublishRenderer(path.join(siteDir, "vendor/publish"));
+    write(outDir, sitePath(base, SHELL_FILE), JSON.stringify(shellContent({ build: randomUUID(), renderer, reserved: [...own], site, kitCss, siteCss, cards, homes })));
+  } else for (const [at, text] of Object.entries(listFiles(site, posts, pages, rendered, homes))) write(outDir, at, text());
   // crawlers read robots.txt only at the origin's root, wherever the site is mounted
   write(outDir, "robots.txt", robotsTxt(site));
 
@@ -178,6 +164,9 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 
   return { posts, pages, site };
 }
+
+/** Which of the hero's pictures there are (rack.mjs `hero`). */
+export const rackPictures = () => ["hero.webp", "hero-phone.webp"].filter((name) => fs.existsSync(path.join(ROOT, "static/rack", name)));
 
 /** Every file under dir, as paths relative to it. */
 function walk(dir, rel = "") {

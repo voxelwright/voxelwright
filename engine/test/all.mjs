@@ -137,6 +137,8 @@ let checks = [
   ['stored', 'node', ['test/stored.mjs'], false, here],
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
+  // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
+  ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
@@ -247,6 +249,7 @@ let checks = [
   ['hardware-light', 'node', ['test/hardware-light.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
   ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
+  ['wheel-glass', 'node', ['test/wheel-glass.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
@@ -474,6 +477,7 @@ let checks = [
   ['newest-pose', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/newest-pose.mjs'], false],
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
   ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
+  ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).

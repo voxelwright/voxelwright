@@ -53,7 +53,7 @@ fn keyLevel(amb: vec3f) -> f32 {
 
 /** The key light on a surface of normal n, from the upper left. */
 fn keyLight(n: vec3f, amb: vec3f) -> f32 {
-  return (0.35 + 0.65 * max(dot(n, KEY_N), 0.0)) * keyLevel(amb);
+  return (0.35 + 0.65 * max(dot(n, keyN()), 0.0)) * keyLevel(amb);
 }
 
 /**
@@ -61,13 +61,13 @@ fn keyLight(n: vec3f, amb: vec3f) -> f32 {
  * A flat face sits outside the lobe; a bevel or shoulder turned toward the key catches a crisp line of it.
  */
 fn keySpec(n: vec3f, rough: f32, f0: vec3f) -> vec3f {
-  let ndh = dot(n, KEY_H);
+  let ndh = dot(n, keyHalf());
   if (ndh <= 0.0) { return vec3f(0.0); }
   let a = max(rough * rough, 0.004);
   let sh = clamp(2.0 / (a * a) - 2.0, 4.0, 512.0);
   if ((1.0 - ndh) * sh > 14.0) { return vec3f(0.0); }
   let d = min((sh + 2.0) * 0.15915494 * pow(ndh, sh), 40.0);
-  return schlick(f0, KEY_H.z) * d;
+  return schlick(f0, keyHalf().z) * d;
 }
 
 /** Opaque lacquer, plastic or ceramic: diffuse plus a dielectric Fresnel reflection of the probes and the key. */

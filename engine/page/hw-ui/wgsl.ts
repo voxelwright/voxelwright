@@ -56,8 +56,10 @@ fn displayColor(x: vec3f) -> vec3f {
 }
 `
 
-/** vec4s in the `Frame` uniform. */
-export const FRAME_VEC4S = 7
+/** vec4s in the `Frame` uniform; the last two are the cover's (retained.ts), the two from `KEY_WORD` on the light's. */
+export const FRAME_VEC4S = 9
+/** Where in it the key light is written (key-light.ts `writeKey`). */
+export const KEY_WORD = 20
 /** vec4s in the `Down` uniform. */
 export const DOWN_VEC4S = 2
 
@@ -134,7 +136,6 @@ export function uiWgsl(display: string = DEFAULT_DISPLAY_WGSL, output: 'rgba8uno
     LIGHTING_WGSL,
     GLASS_WGSL,
     SURFACES_WGSL,
-    WHEEL_WGSL,
     PANEL_WGSL,
     CAVITY_WGSL,
     GUIDES_WGSL,
@@ -142,6 +143,7 @@ export function uiWgsl(display: string = DEFAULT_DISPLAY_WGSL, output: 'rgba8uno
     LED_WGSL,
     CONTROLS_WGSL,
     FRAGMENTS_WGSL,
+    WHEEL_WGSL,
     materialEntries(),
     COVER_WGSL,
     resolveWgsl(output),

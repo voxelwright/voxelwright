@@ -2,6 +2,8 @@
 // headless test builds the same list, and `packPrimitives` writes it into the instance buffer the WGSL reads
 // (wgsl.ts `PrimIn`). Positions are pixels of the target the pass draws into, top-left origin.
 
+import { WHEEL_BAYS, type WheelState } from './wheel-shape.ts'
+
 /** Kind ids as the shader sees them (`kind` in `PrimIn.meta.x`). Order is part of the ABI: append only. */
 export const HW_KIND = Object.freeze({
   panel: 0,
@@ -17,6 +19,8 @@ export const HW_KIND = Object.freeze({
   aperture: 10,
   sceneWindow: 11,
   touchGlass: 12,
+  /** The eight-bay weapon wheel (wheel-shape.ts), drawn by its own pass over the rest (gpu.ts `setWheel`). */
+  wheel: 13,
 })
 export type HwKind = keyof typeof HW_KIND
 
@@ -42,8 +46,6 @@ export const HW_FLAG = Object.freeze({
   emitter: 256,
   /** The light guide runs along Y, perpendicular to a horizontal slot. */
   upright: 512,
-  /** Octagonal eight-bay selector, value 0 or the selected number / 8. */
-  wheel: 1024,
   /** One-piece cover without contrasting trim. */
   flush: 2048,
   /** Winged enclosure around a central readout and two switch banks. */
@@ -128,8 +130,16 @@ const nonNeg = (v: number | undefined, fallback = 0) => {
 /** Default depth (px at 1x) of each kind when the caller gives none: a keycap's rise, a cavity's well. */
 export const DEFAULT_DEPTH: Readonly<Record<HwKind, number>> = Object.freeze({
   panel: 10, cavity: 6, keycap: 4, grooveLed: 2, pinholeLed: 2, knob: 6, metalToggle: 5,
-  fader: 4, roller: 4, paintChip: 2, aperture: 4, sceneWindow: 2, touchGlass: 3,
+  fader: 4, roller: 4, paintChip: 2, aperture: 4, sceneWindow: 2, touchGlass: 3, wheel: 10,
 })
+
+/** Where a wheel's flags hold its empty bays, one bit each: the top byte. */
+export const WHEEL_EMPTY_SHIFT = 24
+
+/** The wheel's primitive: its box in target pixels, its state, and the linear colour its LEDs light in. */
+export function wheelPrimitive(x: number, y: number, size: number, state: WheelState, color: readonly [number, number, number]): HwPrimitive {
+  return { kind: 'wheel', x, y, w: size, h: size, value: (state.lit + 1) / WHEEL_BAYS, emitterY: (state.held + 1) / WHEEL_BAYS, color, flags: (state.empty << WHEEL_EMPTY_SHIFT) >>> 0 }
+}
 
 /**
  * Writes `list` into `f32`/`u32` (two views of one buffer) and returns how many were written. Primitives with no

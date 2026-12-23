@@ -1501,9 +1501,9 @@
       "scripts",
       "engines"
     ],
-    "services/site/generator/build.mjs": "lines:write\\(outDir|mounted \\? \\[\\]|personalHome = personalHomeOn",
+    "services/site/generator/build.mjs": "lines:write\\(outDir|if \\(!mounted\\) pages|personalHome = personalHomeOn",
     "services/site/lib/paths.mjs": "lines:^export function markdownTwin|^export const PAGE_ROUTE_PATTERNS|^export const postPath",
-    "services/site/generator/markdown.mjs": "lines:^\"(engine-scene|model-compare|model-note|ai-session)\": \\{|^export const PAGE_CODE",
+    "services/site/generator/render.mjs": "lines:^\"(engine-scene|model-compare|model-note|ai-session)\": \\{|^export const PAGE_CODE",
     "services/site/generator/feeds.mjs": "lines:slice\\(0, 30\\)|^const AI_CRAWLERS",
     "services/site/lib/flags.mjs": "lines:^export function flagsOn|SITE_FLAGS",
     "services/site/lib/session/format.mjs": "lines:^export const (FORMAT|TURN_TYPES|EVENTS)",
@@ -1675,7 +1675,7 @@
     "services/site/scripts/landing/encode-eggs.mjs": "lines:^const out =|parseArgs\\(\\{|^(rick|apple):",
     "services/site/static/landing/eggs.js": "lines:^\\[(code|\"wake up\"|\"rickroll\")|>= 540|time - t < 4000",
     "services/site/static/landing/beacons.js": "lines:^const (TALL|MOST|REACH) =",
-    "services/site/generator/build.mjs": "lines:mounted \\? \\[\\]"
+    "services/site/generator/build.mjs": "lines:if \\(!mounted\\) pages"
   },
   "tools/animation-colab/README.md": {
     "tools/animation-colab/generate_motion.mjs": "options",

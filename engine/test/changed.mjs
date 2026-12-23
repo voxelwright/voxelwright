@@ -15,6 +15,7 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
+  [/^engine\/sf\/(?:release-files|build-aside)\.mjs$/, "how the realm's build places the city's files and shares its work (#2423)", ['types', 'sf-release-files', 'landing-folder']],
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
@@ -39,6 +40,7 @@ export const RULES = [
   [/^games\/voxels-world\/places\/sf\/(?:features\/)?(?:heist|heist-ui|showroom)\.ts$/, 'the Marconi heist (#2359): the job, its showroom, the page feature and the thread', ['types', 'city', 'heist', 'auto-stores', 'garages']],
   [/^games\/voxels-world\/places\/sf\/features\/saved-seat\.ts$/, 'the Saved Seat on Tank Hill (#2378)', ['types', 'saved-seat', 'emotes', 'sf-saved-seat']],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages', 'heist']],
+  [/^games\/voxels-world\/places\/sf\/main\/physics-bridge\.ts$/, 'loose bodies and cars as the page draws them', ['types', 'timed-cars', 'frame-worker-fixes', 'main-structure', 'host-env', 'build-server-regressions', 'city', 'place-boot', 'lazy-passes', 'overlay-pass', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\/(?:places|src)\//, 'game composition', ['types', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'lazy-passes', 'overlay-pass', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],
   [/^tools\/sculpted-cars\/.*understructure.*\.json$/, 'sculpted-car mechanical under-structure manifest (#2188)', ['vehicle-damage-understructure']],
@@ -112,7 +114,7 @@ export const RULES = [
   [/^games\/sandbox\//, 'standalone Sandbox canary game (#1509)', ['types']],
   [/^engine\/page\/(app-shell|key-gate|studio-modes)\.ts$/, 'the Game ↔ Studio app shell (#1367), live Studio modes and key gate', ['types', 'app-shell', 'runtime-hsm-clock', 'settings-craft']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio']],
-  [/^engine\/(page\/(person-track|presence)\.ts|rules\/sampled\.mjs)$/, 'where everyone else in a shared world is drawn, and when they were there (#2387)', ['types', 'timed-people', 'emotes', 'people', 'shared', 'wire-compat']],
+  [/^engine\/(page\/(person-track|body-track|lateness|presence)\.ts|rules\/sampled\.mjs)$/, 'where everyone else and the cars of a shared world are drawn, and when they were there (#2387)', ['types', 'timed-people', 'timed-cars', 'emotes', 'people', 'shared', 'wire-compat']],
   [/^engine\/rules\//, 'world rules and NPC simulation logic', ['timed-people', 'world-pillars', 'whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'host-timing', 'blows-swap', 'able', 'mind', 'keys', 'sculpt-cars', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city', 'sf-residents', 'social-ui', 'server-security', 'shared']],
   [/^engine\/bay\/recon\//, 'building reconstruction: offline tools with their own tests beside them, see their README', []],
   [/^engine\/make\//, 'maker pipeline, cells, rules guide, and models', ['make', 'maker-qa', 'place', 'placed', 'director', 'words', 'models', 'rulewrite', 'drawn', 'drivable', 'fine', 'helper', 'kept', 'kept-car', 'plugins', 'ai-statetree', 'living-city-hybrid', 'world-living-city']],
@@ -157,6 +159,7 @@ export const RULES = [
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
   [/^engine\/page\/(emotes|moves|play-hud\/emote-wheel)\.ts$/, "the moves there are, the player's emotes and their wheel (#1968)", ['types', 'emotes', 'moves', 'character-motion', 'keys', 'ui-gates', ...REALM]],
   [/^engine\/page\/(mover|step-budget|step-stats)\.ts$/, 'the worker that moves what is loose, how much time a step of it takes and what it says it was slow at (#1924)', ['types', 'mover-pace', 'foot-late', 'city-demolition', 'step-stats', 'frame-worker-fixes', 'mover-memory-soak', 'worker-resilience', ...REALM]],
+  [/^engine\/(page\/(radial|hw-ui\/(wheel-shape|wgsl\/wheel))\.ts|test\/wheel-glass\.mjs)$/, "the radial wheel: its shape, its own SVG, and its glass on the hardware pass (#2414)", ['types', 'wheel-glass', 'weapon-wheel', 'onfoot-radial-craft', 'hw-ui-gpu', 'hw-ui-budget', 'emotes', 'ui-gates']],
   [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'emotes', 'person-pace', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],

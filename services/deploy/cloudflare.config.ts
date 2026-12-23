@@ -1,18 +1,17 @@
-// Default mode builds zahynailo.dev as an assets-only Worker (personal page + blog; no Worker code runs),
-// unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
-// `Accept: text/markdown` on page routes.
+// Default mode builds zahynailo.dev (personal page + blog): static files, with zahynailo-worker.mjs answering the
+// blog's pages, its posts' files and the owner's editor. site/site.config.mjs negotiateMarkdown: true adds every page route, for
+// `Accept: text/markdown`.
 // World mode builds voxels.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
 // World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
 // Studio and studio-dev serve the hub, podium, finishes and audio under /studio on the world hosts.
 // Redirects mode serves the legacy game, studio and audio domains without assets.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.mjs";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 import { feedbackDbFor } from "./feedback-db.mjs";
-import { BLOG_EDITOR_ROUTES } from "./zahynailo-worker.mjs";
-
+import { BLOG_DB, BLOG_MEDIA } from "./blog-db.mjs";
 
 function buildWorldWorker({ dev, feedbackR2 }) {
   // An unset repository variable reaches the deploy as an empty string.
@@ -37,7 +36,8 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         : ["voxels.world", "www.voxels.world", ...LEGACY_WORLD_HOSTS],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        notFoundHandling: "404-page",
+        // A miss runs the Worker, whose 404 no browser keeps (not-found.mjs, #2432).
+        notFoundHandling: "none",
         // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
         // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
         // Their stored `.br` copies are static assets (free, #1113): engine/page/stored.ts decodes them where the browser can.
@@ -94,7 +94,11 @@ export default defineConfig(({ mode }) => {
     return buildWorldWorker({ dev: mode === "world-dev", feedbackR2 });
   }
   const negotiate = site.negotiateMarkdown;
-  const runWorkerFirst = [...BLOG_EDITOR_ROUTES, ...(negotiate ? PAGE_ROUTE_PATTERNS : [])];
+  // Named so the owner's pages can never be a file's. The rest of the blog needs no rule: the build holds no post and no
+  // page of it, so those addresses are misses, which run the Worker. A rule over /blog/ would take the site's own files
+  // too, and one that leaves out their folders would keep a gone file's 404 from the Worker (#2432).
+  const editor = ["/blog/drafts", "/blog/drafts/*", "/blog/edit", "/blog/edit/*", "/blog/api/*"];
+  const runWorkerFirst = [...editor, ...(negotiate ? PAGE_ROUTE_PATTERNS : [])];
   return {
     worker: {
       name: "zahynailo",
@@ -105,13 +109,17 @@ export default defineConfig(({ mode }) => {
       domains: ["zahynailo.dev", "www.zahynailo.dev"],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        notFoundHandling: "404-page",
-        // Public blog and front-page traffic stays 100% free static assets; only owner-only editor/draft routes
-        // (and page routes if negotiateMarkdown is enabled) invoke zahynailo-worker.mjs.
+        // A miss runs the Worker: the blog's pages and its posts' files, from the store (zahynailo-worker.mjs), or a 404
+        // no browser keeps (not-found.mjs, #2432).
+        notFoundHandling: "none",
+        // The front page and the site's own files stay free static assets.
         runWorkerFirst,
       },
-      entrypoint: "./zahynailo-worker.mjs",
-      env: { ASSETS: bindings.assets() },
+      entrypoint: "./zahynailo-entry.mjs",
+      // The post store (blog-store.mjs). publish.sh stops before a deploy while its database has no id (blog-db.mjs).
+      env: { ASSETS: bindings.assets(), BLOG_DB: bindings.d1(BLOG_DB.id ? BLOG_DB : { name: BLOG_DB.name }), BLOG_MEDIA: bindings.r2(BLOG_MEDIA) },
+      // Copies of published posts that GitHub missed (blog-backup.mjs).
+      triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
     },
   };
 });

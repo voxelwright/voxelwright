@@ -22,6 +22,7 @@ recordings under MIT; `NOTICE` lists all three.
 | `voxelmorphism.css` | Generated from `css/` by `tools/css.mjs`. Never edit it by hand |
 | `voxelmorphism/hardware-css` | `tools/css.mjs` as an export: `HARDWARE_CSS_FILES` and `hardwareCss()`, for a build that wants the hardware sheets alone (Studio, the blog) |
 | `voxelmorphism/trim-css` | `tools/trim-css.mjs` as an export: `trimHardwareCss()`, those sheets cut down to one page's markup, for a page that carries its CSS itself (the front page's controls, `/lite/`, the eggs' `engine/page/eggs-look.ts`) |
+| `voxelmorphism/hardware-theme` | `src/core/hardware-theme.js` as an export: the hardware finishes and options, for a build or Worker that draws them without a page |
 | `fonts/` | IBM Plex, the Vox faces, and the faces the type study compared |
 | `tools/` | The local server and the checks |
 | `browser.mjs` | `copyModules(out)`, for static hosts and `npm pack` |

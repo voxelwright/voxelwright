@@ -5,7 +5,7 @@
 // while direct generator/build.mjs calls in tests keep it off by default (SITE_PERSONAL_HOME=1 enables it).
 import fs from "node:fs";
 import path from "node:path";
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { CARD, CLEAR_REALM_KEY } from "./pages.mjs";
 import { BUILD_ATTRS, key } from "./rack.mjs";
 import { trimmedHardwareCss } from "./trim-css.mjs";

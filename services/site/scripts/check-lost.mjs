@@ -1,5 +1,5 @@
 // Browser check for the 404 page ("lost in the fog") on the production build in dist/.
-//   npm run build && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-lost.mjs
+//   npm run build -- --posts && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-lost.mjs
 // Serves dist/ on a loopback port (or uses BASE), checks status, links, no-script, reduced
 // motion, night and 390 px, and writes screenshots to OUT (default .shots/lost).
 import assert from "node:assert/strict";

@@ -58,3 +58,12 @@ export function markHeard(p, now, seq, mono = now) {
  * just got out of what carried them, or they would be told as carried until their own page next says where they are.
  */
 export const placed = (p, stepped, now) => (!p.riding && (p.seat || p.sampled?.riding) ? mark(p, stepped) : p.sampled ?? mark(p, now))
+
+/** The solver's own step, seconds (the core's `STEP`). */
+export const SOLVED = 1 / 120
+/**
+ * What the solver was given and has not stepped yet, seconds: it had `owed`, was given `took` more and made `steps` whole
+ * steps. The places it tells are that much older than now. Told as of now, a car at one speed was told as going by 8 ms
+ * more in most tellings and by 8 less in one of twenty, and was seen to hitch there (#2387).
+ */
+export const leftOver = (owed, took, steps) => (took > 0 ? Math.min(SOLVED, Math.max(0, owed + took - steps * SOLVED)) : 0)

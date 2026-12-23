@@ -22,18 +22,7 @@ import {
   renderDraftsPage,
   renderEditorPage,
 } from "./ui.mjs";
-
-const ASSET_TYPES = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".gif": "image/gif",
-  ".mp4": "video/mp4",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-};
+import { ASSET_TYPES } from "./files.mjs";
 
 const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 

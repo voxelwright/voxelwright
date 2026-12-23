@@ -18,8 +18,8 @@ import { SHOWROOM_FRONT } from './auto-stores.ts'
 import { DELIVERY_GARAGE, GARAGES } from './garages.ts'
 import type { Respray } from '../../../../engine/page/paint.ts'
 
-/** Who calls. The owner has not named the boss yet (2026-12-21): this is the one place to do it. */
-export const BOSS = { name: 'The Boss', firm: 'Marconi', role: 'CEO of Marconi' } as const
+/** Who calls (the owner's name for them, 2026-12-22). */
+export const BOSS = { name: 'Xelon Muxx', firm: 'Marconi', role: 'CEO of Marconi' } as const
 /** The car: a Marconi 3 in brushed gold on bronze wheels. */
 export const GOLD = { name: 'gold Marconi', model: 'saloon', paint: { colour: '#d4a637', finish: 3 } satisfies Respray } as const
 /** Where it goes: Mack's garage, 1.8 km down Van Ness. */
@@ -53,7 +53,7 @@ const dollars = (n: number) => `$${n.toLocaleString('en-US')}`
 /** What the boss says. Plain words, to be rewritten freely: nothing reads them but the player. */
 export const SAYS = {
   offer: [
-    `Hi. I run ${BOSS.firm}. Yes, that ${BOSS.firm}.`,
+    `Hi. ${BOSS.name}. I run ${BOSS.firm}. Yes, that ${BOSS.firm}.`,
     'The gold car in the window on Van Ness is mine. The board says it stays on display, so I’m not allowed to drive it.',
     `Steal it for me. Go straight out through the glass and take it to Mack at ${DROP.name}. ${dollars(PAY.whole)}, less whatever you dent.`,
   ],

@@ -4,17 +4,10 @@
 // strip of finishes and the search key; then the page. On a phone the rail is a row of chips under
 // the header, and a note gets a bar of octagonal keys. Everything here is links and words first:
 // what only a script can do (lamps, finishes, search) is shown once a script has said it is there
-// (html[data-js]).
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { escapeHtml as e } from "./markdown.mjs";
+// (html[data-js]). The Worker composes these pages too (live.mjs), so nothing here reads a file.
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.mjs";
-
-const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
-const { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } =
-  // a checkout has the kit's sources, an installed package its prepared modules
-  await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/hardware-theme.js")).find((file) => fs.existsSync(file))));
 
 export const WORLD_URL = "https://voxels.world";
 const REPO_URL = "https://github.com/voxelwright/voxelwright";
@@ -219,12 +212,13 @@ ${p.summary ? `<p class="note-summary">${e(p.summary)}</p>` : ""}
 
 // The hero's picture is the owner's to give: static/rack/hero.webp (about 3.3 to 1), with
 // hero-phone.webp (3 to 2) beside it for a narrow screen. Until there is one the window shows a
-// contour map drawn in CSS (static/site.css), and nothing stands in for the picture.
-const PICTURES = path.resolve(import.meta.dirname, "../static/rack");
+// contour map drawn in CSS (static/site.css), and nothing stands in for the picture. The build says
+// which of the two files there are (`site.rackPictures`).
 function heroPicture(site) {
-  if (!fs.existsSync(path.join(PICTURES, "hero.webp"))) return "";
+  const there = site.rackPictures ?? [];
+  if (!there.includes("hero.webp")) return "";
   const at = (p) => sitePath(site.base, "/rack/" + p);
-  const phone = fs.existsSync(path.join(PICTURES, "hero-phone.webp")) ? `<source media="(max-width: 45rem)" srcset="${at("hero-phone.webp")}">` : "";
+  const phone = there.includes("hero-phone.webp") ? `<source media="(max-width: 45rem)" srcset="${at("hero-phone.webp")}">` : "";
   return `<picture>${phone}<img src="${at("hero.webp")}" alt="${e(site.heroAlt ?? "Voxel San Francisco")}" fetchpriority="high"></picture>\n`;
 }
 

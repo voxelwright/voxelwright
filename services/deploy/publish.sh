@@ -45,8 +45,12 @@ publish() (
     fi
   }
   trap finish EXIT
-  # zahynailo.dev's "/" is the realm's first view: everything it asks for must be in the folder before it goes (#2288).
-  if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'landing-live' "$folder/index.html"; then
+  # The blog's posts are in a store of their own: without it every post would be gone from the site (blog-db.mjs).
+  if [[ -z "$mode" ]]; then
+    node blog-db.mjs
+  fi
+  # zahynailo.dev's "/" brings in the live city: everything it asks for must be in the folder before it goes (#2288).
+  if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'data-view=' "$folder/index.html"; then
     node landing-check.mjs "$folder"
   fi
   # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
@@ -126,8 +130,20 @@ publish() (
     echo "$origin/blog/api/posts ${status:-000} (unauthenticated; want 302, 401 or 403)"
     [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
     # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
-    if grep -q 'landing-live' "$folder/index.html"; then
-      node landing-check.mjs "$origin"
+    if grep -q 'data-view=' "$folder/index.html"; then
+      node landing-check.mjs "$origin" "$folder"
+    fi
+    # An empty store answers 503 above; one that lost its published posts still answers, so look for one. After the
+    # landing's check, which waits for the version just deployed. Into a file: `curl | grep -q` fails on a long answer.
+    local attempt listed=
+    for attempt in 1 2 3 4 5; do
+      if curl -sS --max-time 30 -o "notes.$worker.json" "$origin/blog/notes.json" && grep -q '"url"' "notes.$worker.json"; then listed=1; break; fi
+      sleep 3
+    done
+    rm -f "notes.$worker.json"
+    if [[ -z "$listed" ]]; then
+      echo "- $origin/blog/ lists no published post." >> "$GITHUB_STEP_SUMMARY"
+      exit 1
     fi
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"

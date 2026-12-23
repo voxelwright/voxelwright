@@ -43,6 +43,8 @@ export function resolveEggMedia({ publicOnly, env = process.env, defaultDir = DE
 
 export function buildPlan(opts, sha) {
   const steps = []
+  // before anything is built: zahynailo.dev has no posts without it
+  if (opts.site) steps.push({ label: 'check that the post store is there', cmd: process.execPath, args: ['blog-db.mjs'], cwd: here })
   if (!opts.skipBuild) {
     steps.push({ label: 'build core wasm', cmd: 'npm', args: ['--prefix', 'engine', 'run', 'core', '--', '--release'], cwd: repo })
     steps.push({ label: 'build SF realm', cmd: process.execPath, args: ['engine/sf/build.mjs'], cwd: repo })

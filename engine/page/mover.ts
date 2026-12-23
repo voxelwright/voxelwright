@@ -74,6 +74,8 @@ function ploughedBy(words: Uint32Array): [number, number][] | undefined {
 
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
 export interface Answer extends DisplayOutcome {
+  /** In a shared world: the server's time of the step these places are of, the low 32 bits of its clock in ms. A server from before it says none. */
+  stepAt?: number
   /** Where this ask's time went (`MoverTiming`). */
   timing?: MoverTiming
   /** The cells each body cut through (`[id, cells]`), when any did: a contact the strikes do not tell (#1924). */

@@ -138,8 +138,13 @@ helpers.
 through them, and the pins. The wheel opens on the finished arsenal, in places that never move (`engine/page/weapon-roster.ts`).
 Experimental things are a second page, only with their setting on. Never hide a finished weapon behind another. By touch a flick
 from the tool key picks by direction, so aim new bays at the up-left arc first, where a right thumb goes. 3 and 9 o'clock
-are the narrow bays: give them short things. The wheel in game is the page's own SVG (`radial.ts`), because the hardware pass
-stands aside while it is open; a change to the pass's wheel shader shows only in Studio. `test/weapon-wheel.mjs` holds it.
+are the narrow bays: give them short things. `test/weapon-wheel.mjs` holds it.
+
+**Direction (owner, December 22, #2414):** every graphics tier but Min gets the GPU-drawn HUD, the wheel included; Min keeps the
+CSS. A wheel too heavy for Med is made simpler there, never sent back to CSS. So the wheel is drawn twice, by the hardware pass
+(`hw-ui/wgsl/wheel.ts`) and by the page (`radial.ts`): a wall that moves goes in `hw-ui/wheel-shape.ts`, which both read, and a
+change to the look needs both looked at. An emulated phone detects as Min: add `?quality=med` to see the glass on one.
+`test/wheel-glass.mjs` holds the glass.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a

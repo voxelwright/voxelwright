@@ -13,7 +13,7 @@ import { SOURCES } from "../../../engine/page/credits.ts";
 import { stillOf, skyOf } from "../static/home/sky.js";
 import { BIO, DEV_RELOAD, frontSocials, frontTwinText, shareMetaFront, WORLD_URL } from "./front.mjs";
 import { homeControls, homeControlsCss } from "./home-controls.mjs";
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { CLEAR_REALM_KEY } from "./pages.mjs";
 import { blogPath, frontTwin, HOME, sitePath } from "../lib/paths.mjs";
 

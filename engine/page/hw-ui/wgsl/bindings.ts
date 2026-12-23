@@ -1,5 +1,6 @@
 import { HW_FLAG, HW_KIND as K } from '../primitives.ts'
 import { CENTER_THICKNESS, LED_GAIN, WALL_THICKNESS } from '../theme.ts'
+import { CHASSIS, WHEEL_MARGIN } from '../wheel-shape.ts'
 import { floatLiteral } from './float.ts'
 
 // Shared uniforms, textures and instanced quad vertex stage.
@@ -21,10 +22,6 @@ const SLOT = ${HW_FLAG.slot}u;
 const CENTER_T = ${floatLiteral(CENTER_THICKNESS)};
 const WALL_T = ${floatLiteral(WALL_THICKNESS)};
 const VIEW_IN = vec3f(0.0, 0.0, -1.0);
-const KEY_DIR = vec3f(-0.36, -0.58, 0.73);
-const KEY_N = normalize(KEY_DIR);
-const KEY_H = normalize(KEY_N - VIEW_IN);
-const KEY_N_XY = normalize(KEY_DIR.xy);
 const EMERALD = vec3f(0.02, 0.48, 0.21);
 // The most scene light a smoked aperture passes, in scene units (about 3% of the display's white at exposure 1).
 const APERTURE_CAP = 0.03;
@@ -53,6 +50,8 @@ struct Frame {
   caseTop: f32,
   caseHeight: f32,
   live: vec4f,       // x: exposure, y: reciprocal exposure, independent of the static layer
+  key: vec4f,        // toward the one light (key-light.ts), w: one over how far it leans from straight above
+  keyHalf: vec4f,    // the half vector between it and the viewer
   coverLeft: vec4f,  // inclusive first tile, exclusive end tile
   coverRight: vec4f,
 };
@@ -80,6 +79,11 @@ struct Theme {
 @group(0) @binding(4) var lin: sampler;
 @group(0) @binding(5) var boardMap: texture_2d<f32>;
 @group(0) @binding(6) var incident: texture_2d<f32>;
+
+// The light the hardware is lit by. It turns with the sun, so it is the frame's (key-light.ts).
+fn keyN() -> vec3f { return F.key.xyz; }
+fn keyHalf() -> vec3f { return F.keyHalf.xyz; }
+fn keyXy() -> vec2f { return F.key.xy * F.key.w; }
 
 struct PrimIn {
   @location(0) rect: vec4f,   // x, y, w, h (px)
@@ -115,6 +119,7 @@ fn quadMargin(kind: u32, rect: vec4f, depth: f32, scale: f32) -> f32 {
     case ${K.keycap}u: { m = 4.0 * scale; }
     case ${K.grooveLed}u, ${K.pinholeLed}u: { m = 9.0 * scale; }
     case ${K.metalToggle}u: { m = 8.0 * scale; }
+    case ${K.wheel}u: { m = short * ${floatLiteral(WHEEL_MARGIN / CHASSIS)}; }
     case ${K.fader}u: { m = max(short * 0.5, 10.0 * scale) + depth * 1.5; }
     default: { m = 1.0; }
   }

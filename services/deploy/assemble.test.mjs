@@ -11,7 +11,7 @@ import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './pub
 import { securityHeaders } from './worker.mjs'
 import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
 
 test('save transfer copies a versioned save to an empty browser store only', () => {
   const values = new Map()
@@ -60,9 +60,13 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('realm/bay/map.bin', 'uncompressed map')
   put('realm/bay/map.bin.br', 'compressed map')
   put('realm/bay/plain-only.bin', 'plain only')
-  put('site/index.html', '<html><body>Personal</body></html>')
+  put('realm/landing/view-0a.json', '{}')
+  put('realm/landing/assets/view-0badf00d.js', 'console.log("landing")')
+  const homeHtml = '<!doctype html>\n<html lang="en">\n<body class="home">Personal</body>\n</html>\n'
+  put('site/index.html', homeHtml)
+  put('site/lite/index.html', '<html><body>Lite</body></html>')
   put('site/index.md', '# Personal\n')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('site/blog/favicon.svg', '<svg/>')
   put('site/404.html', '<html><body>Not found</body></html>')
   put('site/robots.txt', 'personal robots')
@@ -73,17 +77,18 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
   assert.match(read('dist-world/robots.txt'), /Disallow: \/studio\/audio\/auth\//)
 
-  // deploy/dist: site alone, no realm files, no alpha notice
-  assert.equal(read('dist/index.html'), '<html><body>Personal</body></html>')
+  // deploy/dist: site plus landing, no realm sf/ files, no alpha notice
+  assert.equal(read('dist/index.html'), homeHtml.replace('<html', '<html data-view="/view-0a.json"'))
+  assert.equal(read('dist/lite/index.html'), '<html><body>Lite</body></html>')
   assert.equal(read('dist/index.md'), '# Personal\n')
-  assert.equal(read('dist/blog/index.html'), '<html><body>Blog</body></html>')
+  assert.equal(read('dist/blog/vendor/shell.json'), '{}')
   assert.equal(read('dist/404.html'), '<html><body>Not found</body></html>')
   assert.equal(read('dist/robots.txt'), 'personal robots')
-  assert.equal(read('dist/_headers'), '/blog/*\n  Example: personal\n')
+  assert.match(read('dist/_headers'), /^\/blog\/\*\n {2}Example: personal$/m)
   for (const absent of ['dist/alpha.js', 'dist/alpha-sign.webp', 'dist/eggs', 'dist/releases']) {
     assert.equal(existsSync(join(root, absent)), false, `${absent} must not be in dist`)
   }
-  for (const html of ['dist/index.html', 'dist/blog/index.html', 'dist/404.html']) {
+  for (const html of ['dist/index.html', 'dist/404.html']) {
     assert.doesNotMatch(read(html), /alpha\.js/, `${html} must not get the realm alpha notice`)
   }
 
@@ -228,15 +233,21 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
     writeFileSync(join(root, path), text)
   }
   put('realm/sf/index.html', '<html><body>Realm</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   assert.throws(
     () => execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
     /holds no personal page at \//,
   )
+  put('site/index.html', '<html></html>')
+  put('site/blog/index.html', '<html></html>')
+  assert.throws(
+    () => execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
+    /built with posts in it/,
+  )
 })
 
-test('cloudflare.config.ts deploys zahynailo with editor-only Worker routes and voxelwright with the realm Worker', async () => {
+test('cloudflare.config.ts deploys zahynailo with Worker routes for the blog and voxelwright with the realm Worker', async () => {
   const prevFeedbackStorage = process.env.FEEDBACK_STORAGE
   const prevFeedbackR2 = process.env.FEEDBACK_R2
   try {
@@ -245,10 +256,12 @@ test('cloudflare.config.ts deploys zahynailo with editor-only Worker routes and 
     const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
     const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
     assert.equal(personal.name, 'zahynailo')
-    assert.equal(personal.entrypoint, './zahynailo-worker.mjs')
+    assert.equal(personal.entrypoint, './zahynailo-entry.mjs')
     assert.equal(personal.env.ASSETS.type, 'assets')
     assert.deepEqual(personal.assets.runWorkerFirst, ['/blog/drafts', '/blog/drafts/*', '/blog/edit', '/blog/edit/*', '/blog/api/*'])
-    assert.equal(personal.assets.notFoundHandling, '404-page')
+    assert.deepEqual([personal.env.BLOG_DB.name, personal.env.BLOG_MEDIA.name], ['zahynailo-blog', 'zahynailo-blog-media'])
+    assert.equal(personal.triggers.length, 1)
+    assert.equal(personal.assets.notFoundHandling, 'none')
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')
@@ -324,6 +337,9 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
     assert.match(wranglerSrc, /mode === "world-dev" \? "dist-world-dev"/)
 
     const workflowSrc = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+    // A recording the pinned bank lacks must stop the dev deploy, before it can stop a production one (#2359).
+    assert.match(workflowSrc, /fetch private game recordings\n\s+if: inputs\.target != 'site' &&/)
+    for (const out of ['dist-world', 'dist-world-dev']) assert.ok(workflowSrc.includes(`game-bank.mjs ${out}/page/sound/ai`), `${out} is checked for its recordings`)
     assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
     assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) != 'dev' && 'production' \|\| 'staging' \}\}/)
     assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+\(inputs\.target \|\| 'production'\) == 'production'/)
@@ -402,7 +418,7 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   put('realm/sf/races/courses.json', '{}')
   put('realm/sf/current.json', JSON.stringify({ release: 'p', offline: { objects: [{ path: 'races/courses.json' }, { path: 'bay/map.bin' }] } }))
   put('site/index.html', '<html><body>Personal</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('site/blog/favicon.svg', '<svg/>')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'])
@@ -505,7 +521,7 @@ test('assemble puts the live city behind zahynailo.dev\'s front page, and voxels
   const home = '<!doctype html>\n<html lang="en" data-play="https://voxels.world/">\n<head><title>Personal</title></head>\n<body class="home" data-page="home">\n<h1>Personal</h1>\n<script type="module" src="/home/home.js"></script>\n</body>\n</html>\n'
   put('site/index.html', home)
   put('site/lite/index.html', '<html><body>Lite</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('site/blog/favicon.svg', '<svg/>')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
@@ -554,7 +570,7 @@ test('assemble carries the earlier builds\' /assets/ chunks forward so an open p
   }
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html><body>Personal</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   const build = (commit, chunk, from) => {
     rmSync(join(root, 'realm'), { recursive: true, force: true })
     put('realm/sf/index.html', `<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"${commit}"}</script><script type="module" src="../assets/main-${commit}.js"></script></body></html>`)
@@ -676,7 +692,7 @@ test('a redeploy of the same commit with other chunks still carries the earlier 
   const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html></html>')
-  put('site/blog/index.html', '<html></html>')
+  put('site/blog/vendor/shell.json', '{}')
   const build = (main, chunk, from) => {
     rmSync(join(root, 'realm'), { recursive: true, force: true })
     put('realm/sf/index.html', `<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"commit":"aaaaaaaaaaaa"}</script><script type="module" src="../assets/${main}"></script></body></html>`)
@@ -754,7 +770,7 @@ test('build.json names the realm page\'s entry script as main, not the first mai
   }
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html><body>Personal</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"eeeeeeeeeeee","proto":7}</script><script type="module" src="../assets/main-zz999999.js"></script></body></html>')
   put('realm/assets/main-aa111111.js', 'console.log("an unused second main bundle")')
   put('realm/assets/main-zz999999.js', 'console.log("entry")')
@@ -776,7 +792,7 @@ test('assemble carries the previous live release\'s releases/<A>/tiles/* forward
   }
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html><body>Personal</body></html>')
-  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/vendor/shell.json', '{}')
   const relA = 'a'.repeat(64)
   const relB = 'b'.repeat(64)
   const build = (commit, release, tileBodies, from) => {
@@ -1097,7 +1113,7 @@ test('assemble removes its temporary --carry-from directory even when assembly f
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   put('site/index.html', '<html></html>')
   put('site/lite/index.html', '<html></html>')
-  put('site/blog/index.html', '<html></html>')
+  put('site/blog/vendor/shell.json', '{}')
   put('site/dup.txt', 'from-site')
   put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"commit":"aaaaaaaaaaaa"}</script><script type="module" src="../assets/main-aaaaaaaaaaaa.js"></script></body></html>')
   put('realm/assets/main-aaaaaaaaaaaa.js', 'console.log(1)')

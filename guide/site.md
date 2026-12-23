@@ -3,12 +3,12 @@ title: The site
 description: The custom static generator behind zahynailo.dev, which writes every page as HTML for people and Markdown for agents.
 ---
 
-[site/](https://github.com/voxelwright/voxelwright/tree/main/services/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small static generator in plain Node, with no framework. Posts are Markdown folders, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
+[site/](https://github.com/voxelwright/voxelwright/tree/main/services/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small generator in plain Node, with no framework. A post is Markdown with files beside it, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
 
 ```mermaid
 flowchart LR
   P["a post: index.md"] --> L[posts.mjs: front matter]
-  L --> M[markdown.mjs: markdown-it, Shiki, embeds]
+  L --> M[render.mjs: markdown-it, Shiki, embeds]
   M --> G[pages.mjs: HTML on the kit]
   M --> T[Markdown twin]
   G --> D[dist/]
@@ -18,6 +18,8 @@ flowchart LR
 ```
 
 [generator/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/build.mjs) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
+
+On zahynailo.dev the posts come from [the post store](/deploy#the-blog-drafts-and-publishing-without-a-deploy), and the deployed Worker draws their pages with these same modules. The deploy build therefore holds everything except posts. A folder of posts is still built whole for local work and the checks.
 
 ## Commands
 
@@ -29,7 +31,9 @@ npm ci
 npm run new "Title"     # posts/<slug>/index.md with front matter and draft: true
 npm run dev             # drafts included, watched, served on port 4321 with live reload
 npm run edit            # Node dev server + local WYSIWYG drafts editor at /blog/drafts/
-npm run build           # the production build into dist/, drafts left out
+npm run build           # what a deploy needs, into dist/: the front page, styles, scripts and the blog's shell, no posts
+npm run build -- --posts  # the whole blog from posts/, drafts left out
+npm run blog -- list    # drafts and posts on zahynailo.dev; also new, pull, push and export (below)
 npm test                # the unit tests in test/
 npm run check           # builds production and a drafts-included copy, checks both, runs the tests
 npm run check-editor    # the drafts editor's quote, agent quote and ramble buttons in a browser, on a post of its own
@@ -61,7 +65,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/feed.xml` | An Atom feed of the newest 30 posts, full content. |
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
 | `/robots.txt` | Allows everyone, names the AI crawlers it welcomes, and points at the sitemap. |
-| `/404.html` | "Lost in the fog", the host's not-found page. It has no Markdown twin. |
+| `/404.html` | "Lost in the fog", the not-found page, which the Worker sends for a missing file ([deploy](/deploy#missing-files)). It has no Markdown twin. |
 | `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>
@@ -72,7 +76,18 @@ With `base: "/"` the site owns its whole origin instead. Then `/` is the standal
 
 ## Posts and embeds
 
-A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts never appear in the public static build; edit them locally at `http://localhost:4321/blog/drafts/` (`npm --prefix services/site run edit`) or live at `https://zahynailo.dev/blog/drafts/` behind Cloudflare Zero Trust Access, then click **Post** to flip `draft: false` and deploy `zahynailo.dev`.
+A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. The posts themselves live in [the post store](/deploy#the-blog-drafts-and-publishing-without-a-deploy), not in git. The owner writes at `https://zahynailo.dev/blog/drafts/`, behind Cloudflare Access. **Post** publishes within seconds, without a deploy, and changes saved to a published post stay private until **Publish changes**.
+
+Agents write drafts from the command line, with an Access service token in `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`. They cannot publish:
+
+```sh
+npm --prefix services/site run blog -- new "Title"      # starts a draft and brings it into posts/<slug>/
+npm --prefix services/site run blog -- pull <slug>      # brings a post and its files into posts/<slug>/
+npm --prefix services/site run blog -- push <slug>      # saves posts/<slug>/ as the draft; readers see nothing
+npm --prefix services/site run blog -- export <folder>  # every post, drafts too
+```
+
+`posts/` is a working folder, ignored by git because the repository is public. `npm --prefix services/site run edit` opens the same editor on it at `http://localhost:4321/blog/drafts/`.
 
 A link to a post shows a picture on X, LinkedIn, iMessage, Slack and Discord. If the post opens with a picture of its own (a PNG or JPEG alone in the first block, wider than tall, at least 600 pixels wide), it is that one, and nothing has to be painted. X cuts it to about 1.91:1, so keep words off the top and bottom edges. Any other published post needs a card from `npm --prefix services/site run cards`.
 
@@ -90,7 +105,7 @@ The drafts editor's **Quote**, **Agent quote** and **Ramble** buttons turn the s
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.
 
-Historical media for posts (before/after comparisons, gameplay clips, trailers, and UI snapshots) lives in the `dev-blog/` folder of the owner's private backup and is queried or scaffolded into `services/site/posts/<slug>/index.md` (`draft: true`) via [scripts/devblog-media.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-media.mjs) and the `dev-blog` agent skill. New captures from worktrees and caches are backed up into the `dev-blog` inbox every night by [scripts/devblog-harvest.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-harvest.mjs), so worktrees and caches can be deleted without losing them.
+Historical media for posts (before/after comparisons, gameplay clips, trailers, and UI snapshots) lives in the `dev-blog/` folder of the owner's private backup and is queried or scaffolded into the working folder `services/site/posts/<slug>/` (`draft: true`, then `npm --prefix services/site run blog -- push <slug>`) via [scripts/devblog-media.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-media.mjs) and the `dev-blog` agent skill. New captures from worktrees and caches are backed up into the `dev-blog` inbox every night by [scripts/devblog-harvest.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-harvest.mjs), so worktrees and caches can be deleted without losing them.
 
 ## AI sessions
 
@@ -162,7 +177,7 @@ It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that 
 
 ## Markdown by Accept header
 
-`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev is static assets with no Worker code (see [deploy](/deploy)). The `.md` addresses and alternate links work either way.
+`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev has a Worker of its own, for the drafts editor and posts published since the last deploy (see [deploy](/deploy)); it does not negotiate. The `.md` addresses and alternate links work either way.
 
 ## Security headers
 

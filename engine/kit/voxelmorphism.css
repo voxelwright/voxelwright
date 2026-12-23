@@ -3796,6 +3796,9 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
      --vx-lens    an emitter behind its lens. Dark, it is still a lens, in its own colour
      --vx-glow    what the emitter throws around it: nothing at 0
 
+   This light stands still. The pass's leans to the sun's side in the game (hw-ui/key-light.ts, #2414) and rests here
+   otherwise; it turns only the edges, so flat faces of the two match whichever way it stands.
+
    engine/test/hardware-light.mjs fails a part that paints its own. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   :scope {

@@ -1,5 +1,5 @@
 // llms.txt, Atom feed, sitemap and robots.txt.
-import { escapeHtml as x } from "./markdown.mjs";
+import { escapeHtml as x } from "../lib/html.mjs";
 import { frontTwin, markdownTwin, postPath, sitePath } from "../lib/paths.mjs";
 
 /**

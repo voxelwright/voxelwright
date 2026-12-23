@@ -55,7 +55,10 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
 if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
-if (!worldOnly && !existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
+if (!worldOnly && !existsSync(join(site, 'blog', 'vendor', 'shell.json'))) fail(`${relative(repo, site)} holds no blog for the Worker to fill (blog/vendor/shell.json): cd services/site && npm run build`)
+// A page in the build would be sent instead of the store's, and never change.
+if (!worldOnly && existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} was built with posts in it, which belong to the store: cd services/site && npm run build, without --posts`)
+if (!worldOnly && !(existsSync(join(realm, 'landing')) && viewOf(readdirSync(join(realm, 'landing'))))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.mjs`)
 
 const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith('bay/')
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
@@ -196,20 +199,19 @@ for (const file of files(site)) {
   siteFiles.set(path, file)
 }
 // zahynailo.dev's "/" opens the live city behind its still (#708, #2288, landing.mjs): the landing's files beside the
-// site's, the view's record named on the page, and their caching. Without a landing "/" is the still alone.
+// site's, the view's record named on the page, and their caching. A missing landing fails above, so a site deploy can
+// never silently leave the page its still alone (#2423).
 const landingAt = join(realm, 'landing')
-const landing = existsSync(landingAt) ? landingFiles(landingAt) : []
-if (viewOf(landing.map(([path]) => path))) {
-  for (const [path, from] of landing) {
-    if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
-    siteFiles.set(path, from)
-  }
-  if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
-  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), landing.map(([path]) => path)) })
-  siteHeaders = `${siteHeaders.trimEnd()}
+const landing = landingFiles(landingAt)
+for (const [path, from] of landing) {
+  if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
+  siteFiles.set(path, from)
+}
+if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
+siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), landing.map(([path]) => path)) })
+siteHeaders = `${siteHeaders.trimEnd()}
 
 ${LANDING_HEADERS}`
-} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is its still alone (node engine/sf/build.mjs)`)
 }
 
 const personal = 'https://zahynailo.dev'

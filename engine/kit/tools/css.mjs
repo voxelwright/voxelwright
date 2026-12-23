@@ -18,6 +18,53 @@ export const HARDWARE_CSS_FILES = [
 /** Those sheets as one text, for a page that carries them itself and for the checks that read them. */
 export const hardwareCss = (dir = new URL('../css/', import.meta.url)) => HARDWARE_CSS_FILES.map((name) => readFileSync(new URL(name, dir), 'utf8')).join('\n');
 
+/** `text` cut at every top-level `at`: not inside brackets, braces or quotes. */
+const cut = (text, at) => {
+  const parts = [];
+  let depth = 0, quote = '', from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) { depth--; if (at === '}' && c === '}' && !depth) { parts.push(text.slice(from, i + 1)); from = i + 1; } }
+    else if (c === at && !depth) { parts.push(text.slice(from, i)); from = i + 1; }
+  }
+  parts.push(text.slice(from));
+  return parts.map((part) => part.trim()).filter(Boolean);
+};
+
+/**
+ * The hardware sheets with only what `parts` (class names) wear, for a page that shows a few of them before the kit's
+ * stylesheet can come (the realm's loader). Rules for other parts go, and so do the tokens that neither they nor `own`,
+ * the page's own sheet, read.
+ */
+export function hardwareCssFor(parts, own = '', dir) {
+  const worn = new Set(parts);
+  const wears = (selector) => {
+    const names = selector.match(/\.vx-[\w-]+/g);
+    return names ? names.every((name) => worn.has(name.slice(1))) : selector.startsWith(':scope') || selector.startsWith('[class*=');
+  };
+  const keep = (css) => cut(css, '}').map((rule) => {
+    const open = rule.indexOf('{'), head = rule.slice(0, open).trim(), body = rule.slice(open + 1, -1).trim();
+    if (/^@(media|scope|supports)\b/.test(head)) { const inner = keep(body); return inner && `${head}{${inner}}`; }
+    // `:is(.a, .b)` with only .a worn is still a rule for .a
+    const selectors = cut(head.replace(/(?<!:not\([^)]*):is\(([^()]*)\)/g, (all, list) => {
+      const left = cut(list, ',').filter((s) => !/\.vx-/.test(s) || wears(s));
+      return left.length ? `:is(${left.join(', ')})` : all;
+    }), ',').filter(wears);
+    return selectors.length ? `${selectors.join(',')}{${cut(body, ';').join(';')}}` : '';
+  }).join('');
+  let css = keep(hardwareCss(dir).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' '));
+  for (let before = ''; before !== css;) {
+    before = css;
+    const read = new Set([...(css + own).matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]));
+    css = css.replace(/\{([^{}]*)\}/g, (_, body) => `{${cut(body, ';').filter((d) => !d.startsWith('--') || read.has(d.slice(0, d.indexOf(':')).trim())).join(';')}}`)
+      .replace(/[^{}]+\{\}/g, '');
+  }
+  return css;
+}
+
 /**
  * Subset of `kit/css/` used by the 3D game & Car Podium (`dist-sf` / `dist-podium`): core tokens,
  * fonts, hardware-v2/craft/gpu surfaces, and the interactive primitives referenced by `engine/page/`.

@@ -2,7 +2,7 @@
 // under them (WCAG AA, on the pixels). Then, at 1440 and 390 px, that the page you are on is in sight in the rail,
 // that Fittings names each chip on one line, and that the page's words for machines keep their keys in one row.
 // Exits 1 if anything is wrong.
-//   npm run build && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-legends.mjs [/blog/about/ ...]
+//   npm run build -- --posts && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-legends.mjs [/blog/about/ ...]
 // Serves dist/ on a loopback port, or uses BASE. FINISH=a,b keeps to those finishes.
 import { createRequire } from "node:module";
 import { resolve } from "node:path";

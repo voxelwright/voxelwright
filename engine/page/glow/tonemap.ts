@@ -24,6 +24,7 @@ struct U {
   extra: vec2f,     // x = rcasEffSharp, y = exposure (byte offset 60, copied by meter)
   rain: vec4f,      // x = aspect (srcW/srcH), y = time, z = rainStrength, w = under cover
   srcStep: vec4f,   // xy = active depth size when scoped, zw = 1/allocW, 1/allocH (for RCAS cardinal taps)
+  veil: vec4f,      // xy = blur radius in picture uv, z = light kept, w = 1 behind an open wheel (last)
 }
 @group(0) @binding(3) var<uniform> u: U;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
@@ -229,9 +230,26 @@ fn rcasPercInv(p: vec3f) -> vec3f {
 fn rcasYcocgLuma(c: vec3f) -> f32 {
   return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b;
 }
+// Behind an open weapon wheel (#2414) the picture is softened and dimmed here, where the wheel's CSS backdrop blur did it
+// over the finished frame: nine taps in place of the sharpening's five, no pass and no target of its own.
+fn sampleVeiled(c: vec3f, picUv: vec2f, srcLo: vec2f, srcHi: vec2f) -> vec3f {
+  let r = u.veil.xy;
+  let k = r * 0.5;
+  var sum = c * 4.0;
+  sum += 2.0 * textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(k.x, k.y), srcLo, srcHi), 0.0).rgb;
+  sum += 2.0 * textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(-k.x, k.y), srcLo, srcHi), 0.0).rgb;
+  sum += 2.0 * textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(k.x, -k.y), srcLo, srcHi), 0.0).rgb;
+  sum += 2.0 * textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(-k.x, -k.y), srcLo, srcHi), 0.0).rgb;
+  sum += textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(r.x, 0.0), srcLo, srcHi), 0.0).rgb;
+  sum += textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(-r.x, 0.0), srcLo, srcHi), 0.0).rgb;
+  sum += textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(0.0, r.y), srcLo, srcHi), 0.0).rgb;
+  sum += textureSampleLevel(picture, smooth_, clamp(picUv + vec2f(0.0, -r.y), srcLo, srcHi), 0.0).rgb;
+  return max(sum, vec3f(0.0)) * (u.veil.z / 16.0);
+}
 // Single-tap scene fetch when RCAS == false, or 5-tap perceptual-space AMD FidelityFX RCAS when RCAS == true (#1182).
 fn sampleScene(picUv: vec2f, srcLo: vec2f, srcHi: vec2f) -> vec3f {
   let cLin = max(textureSampleLevel(picture, smooth_, picUv, 0.0).rgb, vec3f(0.0));
+  if (u.veil.w > 0.5) { return sampleVeiled(cLin, picUv, srcLo, srcHi); }
   if (!RCAS) { return cLin; }
   let effSharp = clamp(u.extra.x, 0.0, 1.0);
   if (effSharp <= 1e-4) { return cLin; }

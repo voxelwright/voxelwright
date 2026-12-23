@@ -3,10 +3,11 @@
 // ask for, #974) each fail.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkLanding, folderHost } from './landing-check.mjs'
+import { checkLanding, folderHost, originHost } from './landing-check.mjs'
 
 const REL = 'releases/p'
 function landing(t, { css = true, stored = '.br', still = true, extras = true } = {}) {
@@ -66,4 +67,41 @@ test('a page without the landing fails', async (t) => {
   writeFileSync(join(root, 'index.html'), '<!doctype html><html><body>front</body></html>')
   const { ok } = await checkLanding(folderHost(root))
   assert.equal(ok, false)
+})
+
+// Node 25.9.0 held an unread body's socket, and the process, ~100 s past the last check. A local server does not
+// hold them that long, so this asks each response itself: `bodyUsed` is true once a body is read or cancelled.
+test('a live origin\'s every body is read or cancelled, a retried answer\'s too (#2423)', async (t) => {
+  const host = folderHost(landing(t)), big = Buffer.alloc(1 << 20)
+  let failed = false
+  const server = createServer(async (req, res) => {
+    const a = await host.get(req.url)
+    if (req.url.endsWith('.css') && !failed) { failed = true; return res.writeHead(503, { 'content-type': 'text/plain' }).end(big) }
+    res.writeHead(a.status, { 'content-type': a.type })
+    res.end(/\.(wasm|css|br)$/.test(req.url) || a.status !== 200 ? big : await a.text())
+  })
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const responses = [], real = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (...args) => { const r = await real(...args); responses.push(r); return r })
+
+  const { ok, lines } = await checkLanding(originHost(`http://127.0.0.1:${server.address().port}`, { wait: 10 }))
+  assert.ok(ok, lines.join('\n'))
+  assert.ok(failed && responses.some((r) => r.status === 503), 'a retry was made')
+  assert.deepEqual(responses.filter((r) => r.body && !r.bodyUsed).map((r) => `${r.status} ${new URL(r.url).pathname}`), [])
+})
+
+// Run 51208339441 (2026-12-22) rolled back a good deploy: the edge still gave the page before it, whose assets were gone.
+test('a live check waits for the page just deployed, and says so when it never comes', async (t) => {
+  const folder = folderHost(landing(t))
+  const old = '<html data-view="/view-01d01d00.json"></html>'
+  const edge = (stale) => { let asked = 0; return { name: 'edge', get: async (path, read) => path === '/' && asked++ < stale ? { status: 200, type: 'text/html', text: async () => old } : folder.get(path, read) } }
+
+  const soon = await checkLanding(edge(3), { deployed: folder, wait: 1 })
+  assert.ok(soon.ok, soon.lines.join('\n'))
+  assert.match(soon.lines.join('\n'), /ok +\/ is the page just deployed/)
+
+  const never = await checkLanding(edge(Infinity), { deployed: folder, tries: 3, wait: 1 })
+  assert.equal(never.ok, false)
+  assert.match(never.lines.join('\n'), /MISS \/ is the page just deployed: it still names \/view-01d01d00\.json, not \/view-0badf00d0bad\.json/)
 })

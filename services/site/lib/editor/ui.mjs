@@ -1,6 +1,6 @@
 // Shared HTML, CSS, and client scripts for the owner-only Blog Drafts dashboard
 // (`/blog/drafts/`) and WYSIWYG Editor (`/blog/edit/<slug>/`).
-// Works identically in local dev (direct disk writes) and production (Cloudflare Worker + GitHub).
+// Works alike in local dev (direct disk writes) and production (the post store, services/deploy/blog-store.mjs).
 import { BRIEF, MAKER_IDS, modelNoteHtml } from "../model-note.mjs";
 import { rambleHtml } from "../ramble.mjs";
 import { countWords, escapeHtml, parseFrontMatter, renderEditorBody } from "./markdown.mjs";
@@ -303,6 +303,19 @@ dialog {
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 dialog h3 { margin: 0 0 1rem; font: 600 1.35rem/1.2 var(--serif); }
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 1rem 0 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-2);
+  font-size: 0.9375rem;
+}
 .field { display: grid; gap: 0.35rem; margin-bottom: 0.9rem; }
 .field label { font: 600 0.8125rem/1.3 var(--sans); color: var(--muted); }
 .field input {
@@ -324,7 +337,7 @@ dialog h3 { margin: 0 0 1rem; font: 600 1.35rem/1.2 var(--serif); }
 }
 `;
 
-export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], error = null } = {}) {
+export function renderDraftsPage({ mode = "store", posts = [], copies = null, error = null } = {}) {
   const drafts = posts.filter((p) => p.draft);
   const published = posts.filter((p) => !p.draft);
   const renderRow = (p) => `
@@ -332,7 +345,8 @@ export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], 
       <a class="post-link" href="/blog/edit/${encodeURIComponent(p.slug)}/">
         <span class="post-row-title">${escapeHtml(p.title || p.slug)}</span>
         <span class="post-row-meta">
-          <span class="badge ${p.draft ? "draft" : "published"}">${p.draft ? "Draft" : "Published"}</span>
+          <span class="badge ${p.draft ? "draft" : "published"}">${p.draft ? "Draft" : "Published"}</span>${p.edited ? `
+          <span class="badge draft">Unpublished changes</span>` : ""}
           <span class="badge local" data-local-badge hidden>Unsaved local edits</span>
           <span>${escapeHtml(p.date || "")}</span>
           <span>${p.words ? `${p.words.toLocaleString()} words` : ""}</span>
@@ -344,7 +358,8 @@ export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], 
   const modeLine =
     mode === "local"
       ? `Local dev mode · editing <code>services/site/posts/</code> directly on disk`
-      : `Connected to <code>${escapeHtml(repoLabel || "GitHub")}</code> · drafts stay private behind Cloudflare Access`;
+      : "Drafts are private. Only published posts can be read, or are copied to GitHub.";
+  const stale = posts.filter((p) => p.stale);
 
   return `<!doctype html>
 <html lang="en">
@@ -369,6 +384,11 @@ export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], 
   </header>
   <p class="subline"><span>${modeLine}</span><span>${drafts.length} draft${drafts.length === 1 ? "" : "s"} · ${published.length} published</span></p>
   ${error ? `<div class="error-banner" role="alert">${escapeHtml(error)}</div>` : ""}
+  ${stale.length ? `<div class="notice" id="stale" data-posts="${escapeHtml(JSON.stringify(stale.map(({ slug, live }) => ({ slug, live }))))}">
+    <span id="stale-text">${stale.length === 1 ? "One published post was" : `${stale.length} published posts were`} made by an older version of the site. The words are the same; the layout may not be.</span>
+    <button type="button" id="stale-refresh">Refresh ${stale.length === 1 ? "it" : "them"}</button>
+  </div>` : ""}
+  ${copies?.error ? `<div class="notice"><span>${copies.waiting === 1 ? "One published post has" : `${copies.waiting} published posts have`} no up-to-date copy on GitHub yet. Your posts are safe here, and it is tried again every hour. (${escapeHtml(copies.error)})</span></div>` : ""}
   <section class="section" aria-labelledby="h-drafts">
     <div class="section-head"><h2 id="h-drafts">Drafts</h2><span>${drafts.length}</span></div>
     ${drafts.length ? `<ul class="post-list">${drafts.map(renderRow).join("")}</ul>` : `<p class="empty">No unpublished drafts right now. Click “+ New draft” or create one with an agent in T3.</p>`}
@@ -406,6 +426,18 @@ export function renderDraftsPage({ mode = "github", repoLabel = "", posts = [], 
 </html>`;
 }
 
+const ROWS_CSS = `
+dialog.wide { width: min(46rem, calc(100vw - 2rem)); }
+.dialog-note { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.9375rem; }
+.rows { list-style: none; margin: 0 0 1rem; padding: 0; max-height: 45vh; overflow: auto; border-block: 1px solid var(--border); }
+.rows li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; padding: 0.55rem 0.25rem; border-bottom: 1px solid var(--border); font-size: 0.9375rem; }
+.rows li:last-child { border-bottom: 0; }
+.rows .row-name { flex: 1 1 14rem; overflow-wrap: anywhere; }
+.rows button { min-height: 2.1rem; padding: 0.25rem 0.6rem; font-size: 0.8125rem; }
+#history-source { width: 100%; height: 30vh; font: 0.8125rem/1.5 var(--mono); }
+.file-add { display: grid; gap: 0.35rem; font: 600 0.875rem/1.3 var(--sans); }
+`;
+
 export const DRAFTS_CLIENT_JS = `
 const slugify = (s) =>
   String(s || "")
@@ -429,6 +461,41 @@ for (const row of document.querySelectorAll(".post-row[data-slug]")) {
     }
   } catch {}
 }
+
+// Published posts made by an older version of the site: rendered again here, from the words they were published with.
+const stale = document.getElementById("stale");
+document.getElementById("stale-refresh")?.addEventListener("click", async (e) => {
+  const button = e.target, text = document.getElementById("stale-text");
+  button.disabled = true;
+  try {
+    const { renderForPublish, RENDERER_PATH } = await import("/blog/vendor/publish/render.js");
+    const { renderer } = await (await fetch(RENDERER_PATH, { cache: "no-store" })).json();
+    const failed = [];
+    for (const { slug, live } of JSON.parse(stale.dataset.posts)) {
+      text.textContent = "Refreshing " + slug + "…";
+      const post = "/blog/api/post/" + slug;
+      const got = await fetch(post + "/revision/" + live);
+      if (!got.ok) { failed.push(slug); continue; }
+      const { source, files } = await got.json();
+      const page = await renderForPublish(source, {
+        slug,
+        files: Object.keys(files),
+        read: async (file) => new Uint8Array(await (await fetch("/blog/api/asset/" + slug + "/" + file.split("/").map(encodeURIComponent).join("/") + "?revision=" + live)).arrayBuffer()),
+      });
+      const sent = page.errors.length ? null : await fetch(post + "/rendered", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "If-Match": live, "X-VW-Blog-Editor": "1" },
+        body: JSON.stringify({ rendered: page.rendered, hero: page.hero, renderer }),
+      });
+      if (!sent?.ok) failed.push(slug + (page.errors.length ? " (" + page.errors.join("; ") + ")" : ""));
+    }
+    text.textContent = failed.length ? "Could not refresh " + failed.join(", ") + ". Open it and publish it again." : "Refreshed.";
+    button.hidden = !failed.length;
+  } catch (err) {
+    text.textContent = "Could not refresh: " + err.message;
+  }
+  button.disabled = false;
+});
 
 const dialog = document.getElementById("new-draft-dialog");
 const openBtn = document.getElementById("new-draft-btn");
@@ -507,6 +574,7 @@ form?.addEventListener("submit", async (e) => {
 
 const EDITOR_CSS = `
 ${SHARED_CSS}
+${ROWS_CSS}
 html, body { height: 100dvh; overflow: hidden; }
 .shell {
   height: 100dvh;
@@ -908,16 +976,18 @@ dialog h3 { margin: 0 0 0.75rem; font: 600 1.4rem/1.2 var(--serif); }
 `;
 
 export function renderEditorPage({
-  mode = "github",
+  mode = "store",
   slug,
   source,
   sha = "",
   assetBase = `/blog/api/asset/${encodeURIComponent(slug)}/`,
   publishedUrl = `https://zahynailo.dev/blog/${encodeURIComponent(slug)}/`,
+  edited = false, // these are saved changes to a published post, not what is live
+  draft = null, // whether readers see no version of it; the front matter says so for a post on disk
 }) {
   const parsed = parseFrontMatter(source);
   const data = parsed.data || { title: slug, date: new Date().toISOString().slice(0, 10), summary: "", tags: [], draft: true };
-  const isDraft = data.draft !== false;
+  const isDraft = draft ?? data.draft !== false;
   const { html: articleHtml, scripts } = renderEditorBody(parsed.body, { assetBase });
   const words = countWords(parsed.body);
   const minutes = Math.max(1, Math.round(words / 220));
@@ -929,6 +999,7 @@ export function renderEditorPage({
     assetBase,
     publishedUrl,
     draft: isDraft,
+    edited,
     scripts,
   };
 
@@ -955,7 +1026,10 @@ export function renderEditorPage({
       <button type="button" data-view="markdown" aria-pressed="false">Markdown</button>
     </div>
     <div class="topbar-right">
-      <button type="button" id="save-btn">${mode === "local" ? "Save" : "Save draft"}</button>
+      ${mode === "local" ? "" : `<button type="button" id="files-btn">Files</button>
+      <button type="button" id="history-btn">History</button>
+      `}<button type="button" id="save-btn">${mode === "local" ? "Save" : "Save draft"}</button>
+      <button type="button" id="discard-btn" hidden>Discard changes</button>
       <button type="button" class="primary" id="post-btn">${isDraft ? "Post" : "Publish changes"}</button>
     </div>
   </header>
@@ -976,7 +1050,7 @@ export function renderEditorPage({
     <button type="button" data-cmd="quote" aria-pressed="false" title="Quote a person: the selected paragraphs, or the one you are in">Quote</button>
     <button type="button" data-cmd="note" aria-pressed="false" title="Quote a model, under its maker's logo">Agent quote</button>
     <button type="button" data-cmd="ramble" aria-pressed="false" title="Go off track: an aside the reader can fold away">Ramble</button>
-    <span class="toolbar-hint">Enter for a new paragraph · ${mode === "local" ? "Autosaves to index.md" : "Cmd/Ctrl+S saves to GitHub"}</span>
+    <span class="toolbar-hint">Enter for a new paragraph · ${mode === "local" ? "Autosaves to index.md" : "Cmd/Ctrl+S saves a draft"}</span>
   </section>
 
   <div class="banner" id="recovery-banner" hidden role="status">
@@ -1022,7 +1096,7 @@ export function renderEditorPage({
   <footer class="footbar">
     <span id="word-count">${words.toLocaleString()} words</span>
     <span class="foot-slug">/blog/${escapeHtml(slug)}/</span>
-    <span id="status" role="status">${mode === "local" ? "Autosave on · index.md" : "Synced with GitHub"}</span>
+    <span id="status" role="status">${mode === "local" ? "Autosave on · index.md" : edited ? "Your saved changes, not published yet" : "Saved"}</span>
     <button type="button" id="retry-btn" hidden>Retry</button>
   </footer>
 </div>
@@ -1032,7 +1106,7 @@ export function renderEditorPage({
   <p id="pub-desc" style="margin:0;color:var(--muted);font-size:0.9375rem">
     ${mode === "local"
       ? "This sets draft: false in services/site/posts/" + escapeHtml(slug) + "/index.md on disk."
-      : "This commits draft: false to main and deploys zahynailo.dev (~2 minutes to go live)."}
+      : "Readers see it on zahynailo.dev within a few seconds."}
   </p>
   <div class="pub-summary">
     <strong id="pub-preview-title"></strong>
@@ -1047,7 +1121,25 @@ export function renderEditorPage({
   </div>
 </dialog>
 
-<dialog id="agent-dialog" aria-labelledby="agent-title">
+${mode === "local" ? "" : `<dialog id="history-dialog" class="wide" aria-labelledby="history-title">
+  <h3 id="history-title">History</h3>
+  <p class="dialog-note">Every save is kept. Restoring one changes only your draft; readers see nothing until you publish.</p>
+  <ul class="rows" id="history-list"></ul>
+  <textarea id="history-source" readonly hidden aria-label="Markdown of the chosen version"></textarea>
+  <p class="dialog-error" id="history-error" role="alert" hidden></p>
+  <div class="dialog-actions"><button type="button" id="history-close">Close</button></div>
+</dialog>
+
+<dialog id="files-dialog" class="wide" aria-labelledby="files-title">
+  <h3 id="files-title">Files</h3>
+  <p class="dialog-note">Pictures, clips and models of this post. Readers can open one only after you publish.</p>
+  <ul class="rows" id="files-list"></ul>
+  <label class="file-add">Add files <input type="file" id="files-input" multiple accept=".jpg,.jpeg,.png,.webp,.avif,.gif,.mp4,.webm,.svg,.glb,.js,.json"></label>
+  <p class="dialog-error" id="files-error" role="alert" hidden></p>
+  <div class="dialog-actions"><button type="button" id="files-close">Close</button></div>
+</dialog>
+
+`}<dialog id="agent-dialog" aria-labelledby="agent-title">
   <h3 id="agent-title">Who is speaking?</h3>
   <div id="agent-list"></div>
   <form id="agent-form">
@@ -1104,6 +1196,7 @@ const statusEl = $("#status");
 const retryBtn = $("#retry-btn");
 const saveBtn = $("#save-btn");
 const postBtn = $("#post-btn");
+const discardBtn = $("#discard-btn");
 const draftBadge = $("#draft-badge");
 const recoveryBanner = $("#recovery-banner");
 const deployBanner = $("#deploy-banner");
@@ -1114,6 +1207,7 @@ const STORAGE_KEY = "vw-blog-draft:" + boot.slug;
 let currentView = "edit";
 let activeEdit = null;
 let revision = boot.sha || "";
+let edited = Boolean(boot.edited);
 let isDraft = Boolean(boot.draft);
 let writing = false;
 let conflict = false;
@@ -1274,8 +1368,9 @@ function setStatus(label, kind = "") {
 }
 
 function updateDraftUI() {
-  draftBadge.textContent = isDraft ? "Draft" : "Published";
-  draftBadge.className = "badge " + (isDraft ? "draft" : "published");
+  draftBadge.textContent = isDraft ? "Draft" : edited ? "Published · unpublished changes" : "Published";
+  draftBadge.className = "badge " + (isDraft || edited ? "draft" : "published");
+  discardBtn.hidden = !edited;
   postBtn.textContent = isDraft ? "Post" : "Publish changes";
   $("#pub-title").textContent = isDraft ? "Post to zahynailo.dev?" : "Update live post?";
   $("#pub-confirm").textContent = isDraft ? "Post now" : "Publish changes";
@@ -1651,14 +1746,14 @@ function checkLocalRecovery() {
     const when = saved.updatedAt ? new Date(saved.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "earlier";
     const diverged = Boolean(saved.baseSha && revision && saved.baseSha !== revision);
     $("#recovery-text").textContent = diverged
-      ? "Unsaved local edits from " + when + " were based on an older revision — newer changes exist in the repo. Restore into Markdown to merge safely, or discard."
+      ? "Unsaved local edits from " + when + " were based on an older revision — the post was saved somewhere else since. Restore into Markdown to merge safely, or discard."
       : "Unsaved local edits from " + when + " found in this browser.";
     $("#recovery-apply").textContent = diverged ? "Open in Markdown" : "Restore";
     recoveryBanner.hidden = false;
     $("#recovery-apply").onclick = () => {
       recoveryBanner.hidden = true;
       if (diverged) {
-        // Keep the older baseSha so saving cannot silently clobber newer repo commits.
+        // Keep the older baseSha so saving cannot silently clobber a newer save.
         revision = saved.baseSha;
         setView("markdown");
         mdArea.value = saved.text;
@@ -1689,7 +1784,7 @@ async function applyMarkdownToEditor(markdownText) {
     deckEl.textContent = data.summary || "";
     dateEl.value = data.date || "";
     tagsEl.value = (data.tags || []).join(", ");
-    isDraft = data.draft !== false;
+    if (boot.mode === "local") isDraft = data.draft !== false;
     story.innerHTML = data.html || "";
     forgetBlockSteps();
     mdDirty = false;
@@ -1706,7 +1801,7 @@ function onEdit() {
   const dirty = text !== lastSavedText;
   writeLocalBackup(text, dirty);
   if (!dirty) {
-    setStatus(boot.mode === "local" ? "Saved to index.md" : "Synced with GitHub", "saved");
+    setStatus(boot.mode === "local" ? "Saved to index.md" : "Saved", "saved");
     return;
   }
   if (boot.mode === "local") {
@@ -1723,7 +1818,7 @@ async function saveDraft() {
   if (writing || conflict) return false;
   const text = serializeMarkdown();
   if (text === lastSavedText) {
-    setStatus(boot.mode === "local" ? "Saved to index.md" : "Synced with GitHub", "saved");
+    setStatus(boot.mode === "local" ? "Saved to index.md" : "Saved", "saved");
     return true;
   }
   if (!titleEl.textContent.trim() && currentView !== "markdown") {
@@ -1732,7 +1827,7 @@ async function saveDraft() {
   }
   writing = true;
   saveBtn.disabled = true;
-  setStatus(boot.mode === "local" ? "Saving…" : "Saving to GitHub…");
+  setStatus("Saving…");
   try {
     const res = await fetch("/blog/api/post/" + encodeURIComponent(boot.slug), {
       method: "PUT",
@@ -1748,7 +1843,7 @@ async function saveDraft() {
     if (!res.ok) {
       if (res.status === 409) {
         conflict = true;
-        setStatus("Conflict: post changed on disk/GitHub since you opened it. Copy Markdown before reloading.", "error");
+        setStatus("Conflict: the post was saved somewhere else since you opened it. Copy Markdown before reloading.", "error");
         showDeployBanner("Conflict detected — an agent or another tab updated this post. Copy your Markdown before reloading.", "error", [
           { label: "Copy my Markdown", onClick: () => { setView("markdown"); $("#md-copy").click(); } },
           { label: "Reload latest", onClick: () => location.reload() },
@@ -1759,10 +1854,12 @@ async function saveDraft() {
       return false;
     }
     revision = data.sha || revision;
+    edited = Boolean(data.edited);
+    updateDraftUI();
     lastSavedText = text;
     mdDirty = false;
     writeLocalBackup(text, false);
-    setStatus(boot.mode === "local" ? "Saved to index.md" : "Saved to GitHub", "saved");
+    setStatus(boot.mode === "local" ? "Saved to index.md" : edited ? "Saved. The live post is unchanged until you publish." : "Saved", "saved");
     // what was typed while this was on its way
     if (serializeMarkdown() !== text) onEdit();
     return true;
@@ -1805,37 +1902,24 @@ function showDeployBanner(text, kind = "", actions = []) {
   deployBanner.hidden = false;
 }
 
-async function pollDeployStatus(commitSha, targetDraft) {
-  if (boot.mode === "local" || !commitSha) return;
-  const started = Date.now();
-  const liveLink = { label: "Open live post ↗", href: boot.publishedUrl };
-  const check = async () => {
-    try {
-      const res = await fetch("/blog/api/deploy-status?sha=" + encodeURIComponent(commitSha));
-      const data = await res.json().catch(() => ({}));
-      const actions = [];
-      if (data.htmlUrl) actions.push({ label: "Build log ↗", href: data.htmlUrl });
-      if (data.status === "completed") {
-        if (data.conclusion === "success") {
-          showDeployBanner(
-            targetDraft ? "Unpublished. zahynailo.dev has been updated." : "Published! Your post is live on zahynailo.dev.",
-            "success",
-            targetDraft ? actions : [liveLink, ...actions]
-          );
-        } else {
-          showDeployBanner("Site deploy finished with status: " + (data.conclusion || "failed") + ".", "error", actions);
-        }
-        return;
-      }
-      const elapsed = Math.round((Date.now() - started) / 1000);
-      const phase = data.status === "in_progress" ? "Deploying zahynailo.dev…" : "Building site…";
-      showDeployBanner(phase + " (" + elapsed + "s)", "", actions);
-      if (elapsed < 300) setTimeout(check, 5000);
-    } catch {
-      if (Date.now() - started < 300000) setTimeout(check, 6000);
-    }
-  };
-  setTimeout(check, 4000);
+// The post as the site will show it, made here with the build's own renderer (publish-render.mjs):
+// a mistake in it is found before readers can see it, and it needs no build to go live.
+async function renderPost(source) {
+  const [{ renderForPublish, RENDERER_PATH }, listed] = await Promise.all([
+    import("/blog/vendor/publish/render.js"),
+    fetch("/blog/api/post/" + encodeURIComponent(boot.slug) + "/files").then((res) => { if (!res.ok) throw new Error("files " + res.status); return res.json(); }),
+  ]);
+  const { renderer } = await (await fetch(RENDERER_PATH, { cache: "no-store" })).json();
+  const page = await renderForPublish(source, {
+    slug: boot.slug,
+    files: listed.files,
+    read: async (file) => {
+      const res = await fetch(boot.assetBase + file.split("/").map(encodeURIComponent).join("/"));
+      if (!res.ok) throw new Error(file + " " + res.status);
+      return new Uint8Array(await res.arrayBuffer());
+    },
+  });
+  return { ...page, renderer };
 }
 
 async function submitPublish(targetDraft) {
@@ -1844,7 +1928,19 @@ async function submitPublish(targetDraft) {
   unpublishBtn.disabled = true;
   const endpoint = targetDraft ? "unpublish" : "publish";
   const source = serializeMarkdown(targetDraft);
+  let page = {};
   try {
+    if (boot.mode !== "local" && !targetDraft) {
+      setStatus("Rendering the post…");
+      page = await renderPost(source);
+      if (page.errors.length) {
+        setStatus("Not published", "error");
+        pubErrors.textContent = page.errors.join(" · ");
+        pubErrors.hidden = false;
+        return;
+      }
+      setStatus("Publishing…");
+    }
     const res = await fetch("/blog/api/post/" + encodeURIComponent(boot.slug) + "/" + endpoint, {
       method: "POST",
       headers: {
@@ -1852,7 +1948,7 @@ async function submitPublish(targetDraft) {
         "If-Match": revision,
         "X-VW-Blog-Editor": "1",
       },
-      body: JSON.stringify({ source, sha: revision }),
+      body: JSON.stringify({ source, sha: revision, rendered: page.rendered, hero: page.hero, renderer: page.renderer }),
       signal: AbortSignal.timeout(25000),
     });
     const data = await res.json().catch(() => ({}));
@@ -1863,6 +1959,7 @@ async function submitPublish(targetDraft) {
     }
     revision = data.sha || revision;
     isDraft = Boolean(targetDraft);
+    edited = false;
     lastSavedText = data.source || source;
     mdDirty = false;
     writeLocalBackup("", false);
@@ -1878,19 +1975,16 @@ async function submitPublish(targetDraft) {
         [{ label: "Preview built post ↗", href: "/blog/" + encodeURIComponent(boot.slug) + "/" }]
       );
     } else {
-      setStatus(isDraft ? "Unpublished · deploying…" : "Published · deploying…", "saved");
-      const actions = data.workflowUrl ? [{ label: "Build log ↗", href: data.workflowUrl }] : [];
+      setStatus(isDraft ? "Unpublished" : "Published", "saved");
       showDeployBanner(
-        data.deployTriggered
-          ? (isDraft ? "Unpublished in GitHub. Deploying zahynailo.dev…" : "Committed to main! Deploying zahynailo.dev (~2 min)…")
-          : "Committed to main (deploy workflow could not be dispatched automatically).",
-        data.deployTriggered ? "" : "error",
-        actions
+        isDraft ? "Unpublished. The post leaves zahynailo.dev within a few seconds." : "Published. Readers see it within a few seconds.",
+        "success",
+        isDraft ? [] : [{ label: "Open live post ↗", href: boot.publishedUrl }]
       );
-      if (data.deployTriggered) pollDeployStatus(data.commitSha, isDraft);
     }
-  } catch {
-    pubErrors.textContent = "Network error while publishing. Your edits are still safe locally.";
+  } catch (err) {
+    setStatus("Not confirmed", "error");
+    pubErrors.textContent = "Could not finish publishing (" + (err?.message || "network error") + "). Your edits are still safe in this browser.";
     pubErrors.hidden = false;
   } finally {
     pubConfirm.disabled = false;
@@ -2027,6 +2121,26 @@ $("#md-download").addEventListener("click", () => {
 });
 
 saveBtn.addEventListener("click", () => saveDraft());
+let discardArmed = 0;
+discardBtn.addEventListener("click", async () => {
+  // a second press within four seconds confirms
+  if (Date.now() - discardArmed > 4000) {
+    discardArmed = Date.now();
+    discardBtn.textContent = "Press again to discard";
+    setTimeout(() => { discardBtn.textContent = "Discard changes"; }, 4000);
+    return;
+  }
+  try {
+    const res = await fetch("/blog/api/post/" + encodeURIComponent(boot.slug) + "/discard", { method: "POST", headers: { "Content-Type": "application/json", "If-Match": revision, "X-VW-Blog-Editor": "1" }, body: "{}" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setStatus(data.error || "Could not discard", "error");
+    writeLocalBackup("", false);
+    lastSavedText = serializeMarkdown();
+    location.reload();
+  } catch {
+    setStatus("Could not discard. Check the connection and try again.", "error");
+  }
+});
 retryBtn.addEventListener("click", () => saveDraft());
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -2044,6 +2158,116 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = true;
   }
 });
+
+// ---- History and files (the post store; a post on disk has neither) ----
+
+const api = "/blog/api/post/" + encodeURIComponent(boot.slug);
+const ACTIONS = { save: "Saved", publish: "Published", unpublish: "Moved back to drafts", restore: "Restored an older version", rollback: "Made an older version live", import: "Brought over from GitHub" };
+function row(list, name, buttons) {
+  const li = document.createElement("li"), text = document.createElement("span");
+  text.className = "row-name";
+  text.textContent = name;
+  li.append(text);
+  for (const [label, onClick, title = ""] of buttons) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.title = title;
+    b.onclick = () => onClick(b);
+    li.append(b);
+  }
+  list.append(li);
+}
+/** Runs what a dialog's button asks, and says there when it did not work. */
+const within = (error, work) => async (...args) => {
+  error.hidden = true;
+  try {
+    await work(...args);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+};
+async function ask(path, init) {
+  const res = await fetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "It did not work (" + res.status + "). Try again.");
+  return data;
+}
+if (boot.mode !== "local") {
+  const historyDialog = $("#history-dialog"), historySource = $("#history-source"), historyError = $("#history-error");
+  const go = (action, id) => within(historyError, async () => {
+    if (serializeMarkdown() !== lastSavedText) throw new Error("You have unsaved changes. Save them first, so they stay in the history.");
+    await ask(api + "/" + action, { method: "POST", headers: { "Content-Type": "application/json", "If-Match": revision, "X-VW-Blog-Editor": "1" }, body: JSON.stringify({ revision: id }) });
+    writeLocalBackup("", false);
+    location.reload();
+  });
+  $("#history-btn").addEventListener("click", () => {
+    const list = $("#history-list");
+    list.replaceChildren();
+    historySource.hidden = true;
+    historyDialog.showModal();
+    within(historyError, async () => {
+      for (const v of (await ask(api + "/history")).revisions) {
+        const now = [v.live && "live", v.head && "open here"].filter(Boolean).join(", ");
+        const name = new Date(v.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + " · " + (ACTIONS[v.action] || v.action) + (v.author === "agent" ? " by an agent" : "") + (now ? " (" + now + ")" : "");
+        row(list, name, [
+          ["View", within(historyError, async () => {
+            historySource.value = (await ask(api + "/revision/" + v.id)).source;
+            historySource.hidden = false;
+          })],
+          ...(v.head ? [] : [["Restore as draft", go("restore", v.id)]]),
+          ...(v.published && !v.live ? [["Make live again", (b) => {
+            // a second press confirms: readers see this one at once
+            if (b.dataset.armed) return go("rollback", v.id)();
+            b.dataset.armed = "1";
+            b.textContent = "Press again: readers see it at once";
+          }]] : []),
+        ]);
+      }
+    })();
+  });
+  $("#history-close").addEventListener("click", () => historyDialog.close());
+
+  const filesDialog = $("#files-dialog"), filesError = $("#files-error"), filesInput = $("#files-input");
+  const assetUrl = (name) => boot.assetBase + name.split("/").map(encodeURIComponent).join("/");
+  const listFiles = async () => {
+    const { files } = await ask(api + "/files"), list = $("#files-list");
+    list.replaceChildren();
+    for (const name of files.sort()) {
+      const picture = /\\.(jpe?g|png|webp|avif|gif|svg)$/i.test(name);
+      row(list, name, [
+        ["Open", () => window.open(assetUrl(name), "_blank", "noopener")],
+        ...(picture ? [["Copy Markdown", async (b) => {
+          await navigator.clipboard.writeText("![Describe the picture](" + encodeURI(name) + ")");
+          b.textContent = "Copied";
+        }, "Paste it on a line of its own in the Markdown view"]] : []),
+        ["Remove", within(filesError, async (b) => {
+          if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Press again to remove"; return; }
+          await ask(assetUrl(name), { method: "DELETE", headers: { "X-VW-Blog-Editor": "1" } });
+          await listFiles();
+        })],
+      ]);
+    }
+    if (!files.length) row(list, "No files yet.", []);
+  };
+  $("#files-btn").addEventListener("click", () => { filesDialog.showModal(); within(filesError, listFiles)(); });
+  $("#files-close").addEventListener("click", () => filesDialog.close());
+  filesInput.addEventListener("change", within(filesError, async () => {
+    filesInput.disabled = true;
+    try {
+      for (const file of filesInput.files) {
+        const bytes = await file.arrayBuffer();
+        const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+        await ask(assetUrl(file.name), { method: "PUT", headers: { "X-VW-Blog-Editor": "1", "X-Content-SHA256": sha }, body: bytes });
+      }
+    } finally {
+      filesInput.disabled = false;
+      filesInput.value = "";
+      await listFiles();
+    }
+  }));
+}
 
 // ---- Mount post-local interactive scripts (compare.js) ----
 async function mountPostScripts(scripts) {

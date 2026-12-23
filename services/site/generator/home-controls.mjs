@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { BUILD_ATTRS } from "./rack.mjs";
 import { KIT_ROOT, trimmedHardwareCss } from "./trim-css.mjs";
 import { sitePath } from "../lib/paths.mjs";

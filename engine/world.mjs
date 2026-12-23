@@ -42,7 +42,7 @@ import {
 } from './page/vehicle-damage.ts'
 import { things as livingThings } from './rules/things.mjs'
 import { sight } from './rules/sight.mjs'
-import { mark, markHeard, placed } from './rules/sampled.mjs'
+import { mark, markHeard, placed, leftOver } from './rules/sampled.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
 import { learnEmotes } from './page/emotes.ts'
@@ -287,6 +287,8 @@ function boxRound(runs) {
 }
 /** When the bodies were last stepped, ms on this machine's clock: whatever the world moves is where it is as of then. */
 let steppedAt = Date.now()
+/** Seconds the solver was given and has not stepped yet, less than one step of it (rules/sampled.mjs `leftOver`). */
+let owed = 0
 /** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
 function told(n, released, how = 'loose', also = []) {
   const at = core.bodies_words()
@@ -2635,7 +2637,10 @@ const tickTimer = setInterval(() => {
   nudged = false
   // Ghosts are carried on as their people were going (rules/blows.mjs), and all moves by the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
   blow.track()
-  told(core.bodies_advance(askDt), false)
+  const n = core.bodies_advance(askDt)
+  // The solver goes on in whole steps of its own: where things are now is as of the end of the last whole one.
+  if (core.bodies_last_steps && core.bodies_last_pose_dt) { owed = leftOver(owed, core.bodies_last_pose_dt(), core.bodies_last_steps()); steppedAt = Math.round(steppedAt - owed * 1000 / Math.max(0.1, body.rate)) }
+  told(n, false)
   const stepped = core.bodies_last_dt ? core.bodies_last_dt() : Math.min(askDt, core.bodies_count() > 48 ? 0.025 : 0.1)
   worldClockMs += stepped * 1000
 }, 16)
