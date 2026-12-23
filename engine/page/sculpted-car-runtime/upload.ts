@@ -10,6 +10,7 @@ import {
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor, sculptedRearDoor, SCULPTED_BONE } from '../sculpted-car-rig.ts'
 import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
+import { compressedMipChainBytes, getTextureCompressor } from '../tex-compress.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 
 /** The podium, Valet and every street tier must expose the same surfaces to a paint override.
@@ -54,6 +55,65 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     return { rearLeftDoor: of(SCULPTED_BONE.DOOR_RL), rearRightDoor: of(SCULPTED_BONE.DOOR_RR) }
   }
 
+  /**
+   * Uploads decoded RGBA8 mip chains into GPU textures, using hardware-supported ASTC 4x4 (Apple GPU)
+   * or BC7 (desktop) compute compression for 4x VRAM savings whenever dimensions are block-aligned (#2509).
+   */
+  function uploadImages(
+    images: readonly {
+      readonly name: string
+      readonly levels: readonly Uint8Array[]
+      readonly width: number
+      readonly height: number
+      readonly srgb: boolean
+      readonly nearest: boolean
+      readonly clamp: boolean
+    }[],
+    prefix: string,
+  ): { textures: GPUTexture[]; textureBytes: number } {
+    const hasCompressor = Boolean(
+      device.features?.has?.('texture-compression-astc') || device.features?.has?.('texture-compression-bc'),
+    )
+    const compressor = hasCompressor ? getTextureCompressor(device) : null
+    let textureBytes = 0
+    const textures = images.map((im) => {
+      const spec = compressor && !im.nearest ? compressor.choose(im.width, im.height, im.srgb, 'detail') : null
+      const canCompress = Boolean(
+        spec && spec.compressed && spec.width === im.width && spec.height === im.height,
+      )
+      if (canCompress && compressor && spec) {
+        const mipCount = Math.min(im.levels.length, spec.mipLevelCount)
+        const clampedSpec = { ...spec, mipLevelCount: mipCount }
+        const tex = device.createTexture({
+          label: `${prefix}${im.name}`,
+          format: clampedSpec.format,
+          size: [clampedSpec.width, clampedSpec.height],
+          mipLevelCount: mipCount,
+          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        })
+        compressor.encodeRawLevels(im.levels, tex, clampedSpec)
+        textureBytes += compressedMipChainBytes(clampedSpec)
+        return tex
+      }
+      const tex = device.createTexture({
+        label: `${prefix}${im.name}`,
+        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
+        size: [im.width, im.height],
+        mipLevelCount: im.levels.length,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      for (let k = 0; k < im.levels.length; k++) {
+        const level = im.levels[k]
+        const w = Math.max(1, im.width >> k)
+        const h = Math.max(1, im.height >> k)
+        device.queue.writeTexture({ texture: tex, mipLevel: k }, level as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, h])
+        textureBytes += level.byteLength
+      }
+      return tex
+    })
+    return { textures, textureBytes }
+  }
+
   function uploadTier(
     slot: SculptedModelSlot,
     decoded: SculptedCarDecoded,
@@ -80,7 +140,6 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     const ibo = alloc('index', indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
     const matBuf = alloc('materials', mats.buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
 
-    let textureBytes = 0
     const allImages = [
       ...images,
       {
@@ -94,23 +153,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
         clamp: true,
       },
     ]
-    const textures = allImages.map((im) => {
-      const tex = device.createTexture({
-        label: `${prefix}${im.name}`,
-        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
-        size: [im.width, im.height],
-        mipLevelCount: im.levels.length,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      for (let k = 0; k < im.levels.length; k++) {
-        const level = im.levels[k]
-        const w = Math.max(1, im.width >> k)
-        const h = Math.max(1, im.height >> k)
-        device.queue.writeTexture({ texture: tex, mipLevel: k }, level as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, h])
-        textureBytes += level.byteLength
-      }
-      return tex
-    })
+    const { textures, textureBytes } = uploadImages(allImages, prefix)
 
     const { fineCellsPerMeter } = sculptedCarFit(slot.manifest)
     const mirrorPair = (p: Vec3): [number, number, number][] => [
@@ -191,7 +234,6 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     }
     const matBuf = alloc('materials', renderMaterials(slot.manifest, decoded).buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
 
-    let textureBytes = 0
     const allImages = [
       ...decoded.images,
       {
@@ -205,23 +247,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
         clamp: true,
       },
     ]
-    const sharedTextures = allImages.map((im) => {
-      const tex = device.createTexture({
-        label: `${prefix}${im.name}`,
-        format: im.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
-        size: [im.width, im.height],
-        mipLevelCount: im.levels.length,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      for (let k = 0; k < im.levels.length; k++) {
-        const level = im.levels[k]
-        const w = Math.max(1, im.width >> k)
-        const h = Math.max(1, im.height >> k)
-        device.queue.writeTexture({ texture: tex, mipLevel: k }, level as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, h])
-        textureBytes += level.byteLength
-      }
-      return tex
-    })
+    const { textures: sharedTextures, textureBytes } = uploadImages(allImages, prefix)
     const views = sharedTextures.map((t) => t.createView())
     const clamp = allImages.map((im) => im.clamp)
 

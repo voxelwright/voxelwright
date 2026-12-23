@@ -75,12 +75,15 @@ try {
     assert.equal(s.full + s.crashed, 0)
     assert.equal(s.cars.cap, preset === 'min' ? 2 : 4)
     assert.ok(s.mover && s.makers.length === 2 && s.makers.every(Boolean) && s.workers.length >= s.makers.length + 2)
-    assert.ok(live.some(d => d.label === 'husk-vertex' && d.size > 1_000_000), 'detailed cars loaded')
+    assert.ok(
+      live.some(d => (d.label === 'husk-vertex' || (d.label?.startsWith('sculpted-') && d.label.endsWith('-vertex'))) && d.size > 100_000),
+      'detailed cars loaded',
+    )
     const ao = live.some(d => d.label === 'gtao-depth-pyramid')
     assert.equal(ao, preset === 'med', 'GTAO follows the selected tier')
     if (preset === 'min') {
-      // A Medium boot retains 48 MiB more in its fixed world pool.
-      assert.ok(s.gpu.totalBytes < 300_000_000 + (boot === 'med' ? 48 * 2 ** 20 : 0), 'phone min GPU budget')
+      // A Medium boot retains 16 MiB more in its fixed world pool (80 MiB vs 64 MiB, #2509).
+      assert.ok(s.gpu.totalBytes < 300_000_000 + (boot === 'med' ? 16 * 2 ** 20 : 0), 'phone min GPU budget')
       assert.ok(s.cars.resident.length <= 2)
       assert.ok(live.filter(d => d.label === 'puffs small').every(d => d.size[0] <= 512), 'no Medium smoke targets')
       assert.ok(wasm < 375_000_000, 'page and all tile workers, including the paged world')

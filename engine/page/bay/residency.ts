@@ -1,9 +1,12 @@
 import { releaseBuffer } from '../wasm.ts'
 import type { CoreCache } from './compile.ts'
-import { LEVELS, type Core, type StreamContext } from './context.ts'
+import { LEVELS, type Core, type Level, type StreamContext } from './context.ts'
 import { isFineBay1 } from './cook.ts'
 import { createIngestQueue } from './ingest.ts'
+import { boxesOverlap, PHONE_MAX_LOADED_LANDMARKS, wantedLandmarkStep } from './landmark-demand.ts'
 import type { ManifestSource } from './manifest.ts'
+import type { StaticPacks } from './packs.ts'
+import { streamLandmarksInto } from './prepare.ts'
 import type { Tally } from './telemetry.ts'
 import type { Tiles } from './tiles.ts'
 import type { WorkerPort } from './worker-port.ts'
@@ -29,6 +32,7 @@ export function createResidency(
   env: StreamContext, { where }: ManifestSource, worker: WorkerPort, { tileBuild }: CoreCache,
   { acquireTile, tileCache: { isBreadcrumbTile } }: Tiles, tally: Tally, opened: Core[],
   bridgesReady: (core: object) => Promise<void>,
+  packs: Pick<StaticPacks, 'landmarkDemandBoxes' | 'getLandmarkPack'>,
 ) {
   const { HOLD } = env
   const { fromPage } = worker
@@ -62,7 +66,101 @@ export function createResidency(
     return !!keys && keysOf(x0, z0, x1, z1, 0, size).every(({ key }) => keys.has(key))
   }
   const held = new WeakMap<object, Map<string, Held>>()
+  const loadedLandmarks = new WeakMap<object, Map<number, { step: number; used: number }>>()
+  const inFlightLandmarks = new WeakMap<object, Map<number, { step: number; promise: Promise<void> }>>()
   let clock = 0
+
+  /**
+   * Ensures every on-demand landmark overlapping `(rx0, rz0)..(rx1, rz1)` is loaded into `core`
+   * at a `minStep` fine enough for `cell` before any tile ingest or sector build touches it, and
+   * evicts far landmarks outside all currently held tiles so Wasm heap is reused across drives (#2509).
+   */
+  async function ensureLandmarksForRegion(
+    core: object, rx0: number, rz0: number, rx1: number, rz1: number, cell: number, stamp: number,
+    mine: Map<string, Held>, levels: readonly Level[],
+  ): Promise<boolean> {
+    const boxes = await packs.landmarkDemandBoxes()
+    if (!boxes || !boxes.length || retired.has(core)) return true
+    const wanted = new Map<number, number>()
+    for (const b of boxes) {
+      if (!boxesOverlap(rx0, rz0, rx1, rz1, b)) continue
+      const step = wantedLandmarkStep(b, cell)
+      const prev = wanted.get(b.id)
+      if (prev === undefined || step < prev) wanted.set(b.id, step)
+    }
+    let loaded = loadedLandmarks.get(core)
+    if (!loaded) loadedLandmarks.set(core, (loaded = new Map()))
+    let inflight = inFlightLandmarks.get(core)
+    if (!inflight) inFlightLandmarks.set(core, (inflight = new Map()))
+
+    const pending: Promise<void>[] = []
+    for (const [id, wantStep] of wanted) {
+      const cur = loaded.get(id)
+      if (cur && cur.step <= wantStep) {
+        cur.used = stamp
+        continue
+      }
+      const fly = inflight.get(id)
+      if (fly && fly.step <= wantStep) {
+        pending.push(fly.promise)
+        continue
+      }
+      const waitPrev = fly?.promise
+      const entry = { step: wantStep, promise: Promise.resolve() }
+      const p = (async () => {
+        if (waitPrev) await waitPrev.catch(() => {})
+        if (retired.has(core)) return
+        const again = loaded!.get(id)
+        if (again && again.step <= wantStep) { again.used = stamp; return }
+        const bytes = await packs.getLandmarkPack(id, wantStep)
+        if (!bytes) return
+        try {
+          if (retired.has(core)) return
+          const latest = loaded!.get(id)
+          if (latest && latest.step <= wantStep) { latest.used = stamp; return }
+          const c = core as Core
+          streamLandmarksInto(c, bytes, wantStep)
+          try { c.bay_room(0); c.bay_trim_lean?.() } catch { /* ignore */ }
+          loaded!.set(id, { step: wantStep, used: stamp })
+        } finally {
+          releaseBuffer(bytes)
+        }
+      })().finally(() => {
+        if (inflight!.get(id) === entry) inflight!.delete(id)
+      })
+      entry.promise = p
+      inflight.set(id, entry)
+      pending.push(p)
+    }
+    if (pending.length) await Promise.all(pending)
+    if (retired.has(core)) return false
+
+    const c = core as Core
+    if (loaded.size > PHONE_MAX_LOADED_LANDMARKS && c.world_landmark_evict) {
+      const activeIds = new Set<number>(wanted.keys())
+      for (const id of inflight.keys()) activeIds.add(id)
+      for (const t of mine.values()) {
+        const lvl = levels[t.level] ?? LEVELS[t.level]
+        const reach = t.level ? 0 : 96
+        const tx0 = t.x0 - reach, tz0 = t.z0 - reach
+        const tx1 = t.x0 + lvl.size + reach, tz1 = t.z0 + lvl.size + reach
+        for (const b of boxes) {
+          if (boxesOverlap(tx0, tz0, tx1, tz1, b)) activeIds.add(b.id)
+        }
+      }
+      const evictable = [...loaded.entries()]
+        .filter(([id]) => !activeIds.has(id))
+        .sort((a, b) => a[1].used - b[1].used)
+      let over = loaded.size - PHONE_MAX_LOADED_LANDMARKS
+      for (const [id] of evictable) {
+        if (over <= 0) break
+        c.world_landmark_evict(id)
+        loaded.delete(id)
+        over--
+      }
+    }
+    return true
+  }
 
   /**
    * Has a core hold the tiles that know the cells from (x0, z0) to (x1, z1), for making or asking in cells `cell`
@@ -96,6 +194,21 @@ export function createResidency(
     const coming: Promise<boolean>[] = [], wanted: Held[] = [], stamp = ++clock
     let why: Unheld | null = null
     const reqKeys = keysOf(x0, z0, x1, z1, level, size)
+    // Expand landmark check to cover all tiles being fetched/held for this request so `bay_load`'s
+    // `landmark_share` and `replacement` always see every overlapping landmark before ingest (#2509).
+    const tileReach = level ? 0 : 96
+    let lmx0 = x0 - tileReach, lmz0 = z0 - tileReach, lmx1 = x1 + tileReach, lmz1 = z1 + tileReach
+    for (const { tx, tz } of reqKeys) {
+      const a0 = tx * size - tileReach, b0 = tz * size - tileReach
+      const a1 = (tx + 1) * size + tileReach, b1 = (tz + 1) * size + tileReach
+      if (a0 < lmx0) lmx0 = a0
+      if (b0 < lmz0) lmz0 = b0
+      if (a1 > lmx1) lmx1 = a1
+      if (b1 > lmz1) lmz1 = b1
+    }
+    const landmarksReady = ensureLandmarksForRegion(core, lmx0, lmz0, lmx1, lmz1, cell, stamp, mine, levels)
+      .catch(() => false)
+    coming.push(landmarksReady)
     // Pre-evict oldest unwanted tiles of this level BEFORE loading incoming packs so Wasm linear memory
     // reuses freed Pack memory instead of growing to hold old + new packs simultaneously (#255).
     if (Number.isFinite(keep[level])) {
@@ -154,6 +267,11 @@ export function createResidency(
                   if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
                   return false
                 }
+              }
+              await landmarksReady
+              if (mine!.get(key) !== entry) {
+                if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+                return false
               }
               const pace = env.owns && mine!.size > 4
               const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry, mode)
@@ -318,6 +436,8 @@ export function createResidency(
     // Invalidate every queued ingest before the shared fetch can settle.
     // A late manifest must not create a fresh map for this instance.
     retired.add(core)
+    loadedLandmarks.delete(core)
+    inFlightLandmarks.delete(core)
     const mine = held.get(core)
     if (mine) {
       // The module and all of its packs retire together. Calling bay_drop

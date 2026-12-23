@@ -93,6 +93,8 @@ export function streetCast(ids: readonly string[], size: number, nowMs: number, 
 export interface HuskResidencyHost {
   loadModel(name: string, urls: string | readonly string[]): Promise<unknown>
   demoteToLod2(name: string): boolean
+  /** Evicts GPU resources for a far model (preferred over `demoteToLod2` for sculpted cars, #2509). */
+  evictModel?(name: string): boolean
   /** Resolves once the pack's levels are on the GPU. They are written a slice per frame, shared by every pack in hand. */
   whenModelReady(name: string): Promise<void>
 }
@@ -125,6 +127,7 @@ export function createHuskResidency(opts: {
   const failedUntil = new Map<string, number>()
   const wants = new Map<string, number>(), blocked = new Set<string>()
   let loading: string | null = null
+  const evict = (id: string) => (opts.host.evictModel ? opts.host.evictModel(id) : opts.host.demoteToLod2(id))
   return {
     tick(now) {
       if (loading !== null) return null
@@ -138,7 +141,7 @@ export function createHuskResidency(opts: {
         const distance = (id: string) => wants.get(id) ?? Infinity
         resident.sort((a, b) => distance(a) - distance(b))
         while (resident.length > cap && distance(resident.at(-1)!) > NEED_SUMMONED) {
-          opts.host.demoteToLod2(resident.pop()!)
+          evict(resident.pop()!)
         }
       }
       const plan = planHuskResidency(wants, resident, cap, blocked)
@@ -146,7 +149,7 @@ export function createHuskResidency(opts: {
       // With one slot beside the driven car, passing traffic can otherwise
       // trade ~23 MB every tick. Summons and the driver take priority immediately.
       if (cap < normalCap && plan.evict.length && now < holdUntil && wants.get(plan.load)! > NEED_SUMMONED) return null
-      for (const id of plan.evict) { opts.host.demoteToLod2(id); resident.splice(resident.indexOf(id), 1) }
+      for (const id of plan.evict) { evict(id); resident.splice(resident.indexOf(id), 1) }
       const id = plan.load
       loading = id
       if (cap < normalCap) holdUntil = now + 5000
@@ -158,7 +161,7 @@ export function createHuskResidency(opts: {
             await opts.host.whenModelReady(id)
           } catch (error) {
             // A pack that was fetched but never got to the GPU whole draws nothing: it gives its slot and memory back.
-            opts.host.demoteToLod2(id)
+            evict(id)
             resident.splice(resident.indexOf(id), 1)
             throw error
           }
