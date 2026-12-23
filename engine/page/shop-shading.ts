@@ -183,8 +183,8 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32, trade: u32) -> ve
 
 // A wordless neon blade over a shop with no name in the directory. Each has
 // one of five pictures and five tubes, so neighbours differ (#2504).
-fn neonBlade(p: vec2f, seed: f32, light: vec3f, night: f32) -> vec3f {
-  let pick = u32(shopHash(seed + 3.0) * 25.0);
+// pick: which of five tubes (by fives) and five pictures, from neonPick in shop-joinery.ts; sign-light.ts lights the road by the same.
+fn neonBlade(p: vec2f, pick: u32, light: vec3f, night: f32) -> vec3f {
   let tubes = array<vec3f,5>(vec3f(0.025,0.85,1.0), vec3f(1.0,0.044,0.26), vec3f(1.0,0.42,0.05),
     vec3f(0.10,0.95,0.42), vec3f(0.62,0.16,1.0));
   let tube = tubes[pick / 5u];
@@ -300,7 +300,7 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let gold = vec3f(1.1,0.61,0.18);
   let uv = i.uv;
   let rim = min(uv.x,1.0 - uv.x);
-  if (mat == 9.0) { return neonBlade((uv - 0.5) * vec2f(9.0,19.0), seed, light, night); }
+  if (mat == 9.0) { return neonBlade((uv - 0.5) * vec2f(9.0,19.0), u32(i.uvRect.w), light, night); }
   if (mat >= 6.0) {
     let canvas = array<vec3f,6>(vec3f(0.78,0.032,0.062), vec3f(0.024,0.31,0.25), vec3f(0.75,0.145,0.038),
       vec3f(0.075,0.195,0.46), vec3f(0.54,0.026,0.064), vec3f(0.035,0.30,0.16))[pattern];

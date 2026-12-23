@@ -1,0 +1,141 @@
+// The light the street's lit signs throw (#2504). storefront-signs.ts draws the shop boards and the neon blades after
+// the march, lit of themselves, so nothing in the world knew of them: at night a pink blade burned over a road that
+// stayed the sky's blue. Here each sign is also a light in the sink every lamp uses (lights.ts). What follows is that
+// path's own: the pool on the pavement, the long streak on wet asphalt (`wetLightSheen`), the glow in fog, the light
+// on people and cars.
+//
+// A sign's light is the light of its face. A blade gives its tube's colour (shop-shading.ts `neonBlade`); a tall
+// cabinet gives its letters' and tube's, for its enamel is unlit (cabinet-signs.ts); a board
+// gives the mean of its ground, letters and accent, as bright as that mean, so a cream board lights the pavement and a
+// near-black one hardly does. Nothing here touches exposure, the grade or the sky.
+//
+//   ?signlight=0      no light from the signs (as it was); a number up to 4 scales it
+//
+// Erasable TypeScript without imports of the page, so engine/test/sign-light.mjs runs it in Node as it is.
+import type { LocalLightSink } from './lights.ts'
+import type { SignSpec } from './storefront-signs.ts'
+
+/** What the lights need of a sign (storefront-signs.ts `SignSpec`). */
+export type LitSign = Pick<SignSpec, 'kind' | 'at' | 'hu' | 'hv' | 'normal' | 'style' | 'cabinet'>
+
+/** Numbers a sign's light: where it starts (3, world cells), which way it shines (3), its colour (3). */
+const STRIDE = 9
+/** The panels' own stride and the material of a neon blade (shop-joinery.ts, shop-shading.ts). */
+const PANEL = 20, BLADE = -9
+/** Where a sign's light has halved, and how far it reaches at most (cells). */
+export const SIGN_HALF = 44, SIGN_RANGE = 640
+/** Signs further from the eye than this (cells) throw no light. Of the others the `MOST` that give the picture most do. */
+const SIGN_REACH = 900
+const MOST = { low: 0, medium: 10, high: 24 } as const
+/** The power of a blade, and of a board whose face is white. */
+const BLADE_POWER = 2.6, BOARD_POWER = 2.4
+/** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
+const PRIORITY = 42
+
+/** The blade's light by its tube, its picture mixed in, in the order of `neonBlade`'s tubes: cyan, pink, amber, green, violet. */
+export const BLADE_LIGHTS = [[0.12, 0.78, 1], [1, 0.1, 0.42], [1, 0.45, 0.1], [0.16, 0.92, 0.45], [0.62, 0.2, 1]] as const
+
+const linear = (hex: string, at: number): number => {
+  const v = parseInt(hex.slice(at, at + 2), 16) / 255
+  return Number.isFinite(v) ? v ** 2.2 : 0
+}
+/** The mean light of a board's face, linear, warmed as storefront-signs.ts warms it at night. A cabinet's ground gives none. */
+export function boardLight(style: LitSign['style'], cabinet = false): [number, number, number] {
+  const mean = (at: number) => (cabinet ? 0 : 0.82 * linear(style.bg, at)) + 0.1 * linear(style.ink, at) + (cabinet ? 0.2 : 0.08) * linear(style.accent, at)
+  return [mean(1) * 1.08, mean(3) * 0.88, mean(5) * 0.64]
+}
+
+export interface SignLight {
+  /** Scales every sign's light: 0 is none, 1 as made. */
+  gain: number
+  /** How many signs could throw light now, and how many did in the last frame. */
+  readonly count: number
+  readonly lit: number
+  /** The signs drawn in the street now, and the panels round them (their blades). `owner` takes them down again. */
+  show(owner: object, signs: readonly LitSign[], panels?: { originX: number; originZ: number; data: Float32Array }): void
+  /** The owner's signs are gone. */
+  drop(owner: object): void
+  /** Hands the signs near the eye to the frame's lights. */
+  lights(sink: LocalLightSink): void
+}
+
+export function createSignLight(gain = 1): SignLight {
+  let from: object | null = null
+  let at = new Float64Array(64 * STRIDE), count = 0, lit = 0
+  let worth = new Float64Array(64), sorted = new Float64Array(64)
+
+  const add = (x: number, y: number, z: number, nx: number, nz: number, r: number, g: number, b: number) => {
+    if (count === worth.length) {
+      const was = at
+      at = new Float64Array(was.length * 2); at.set(was)
+      worth = new Float64Array(count * 2); sorted = new Float64Array(count * 2)
+    }
+    const o = count++ * STRIDE
+    at[o] = x; at[o + 1] = y; at[o + 2] = z
+    // Out over the pavement and down to the road: the wall behind it and the rooms in it take none.
+    at[o + 3] = nx * 0.72; at[o + 4] = -0.69; at[o + 5] = nz * 0.72
+    at[o + 6] = r; at[o + 7] = g; at[o + 8] = b
+  }
+
+  return {
+    gain,
+    get count() { return count },
+    get lit() { return lit },
+    show(owner, signs, panels) {
+      from = owner
+      count = 0
+      for (const s of signs) {
+        if (!s.style.glow) continue
+        // A directory blade hangs out from the wall and is read along it, so its `hu` is what points at the road.
+        const wide = Math.hypot(s.hu[0], s.hu[2])
+        const blade = s.kind === 'blade'
+        const nx = blade ? s.hu[0] / (wide || 1) : s.normal[0], nz = blade ? s.hu[2] / (wide || 1) : s.normal[2]
+        const out = blade ? wide + 1 : 6
+        // Light goes with the face's area; an even board of 6 m by 60 cm is 1.
+        const size = Math.min(1.4, Math.sqrt(4 * wide * s.hv[1] / 360)) * BOARD_POWER
+        const [r, g, b] = boardLight(s.style, !!s.cabinet)
+        add(s.at[0] + nx * out, s.at[1] - s.hv[1], s.at[2] + nz * out, nx, nz, r * size, g * size, b * size)
+      }
+      const data = panels?.data
+      if (data) for (let i = 0; i < data.length; i += PANEL) {
+        if (data[i + 3] !== BLADE) continue
+        const wide = Math.hypot(data[i + 4], data[i + 6]) || 1
+        const nx = data[i + 4] / wide, nz = data[i + 6] / wide
+        const [r, g, b] = BLADE_LIGHTS[Math.trunc(data[i + 19] / 5)]
+        add(panels.originX + data[i] + nx * (wide + 1), data[i + 1] - 4, panels.originZ + data[i + 2] + nz * (wide + 1), nx, nz,
+          r * BLADE_POWER, g * BLADE_POWER, b * BLADE_POWER)
+      }
+    },
+    drop(owner) { if (from === owner) { from = null; count = 0 } },
+    lights(sink) {
+      lit = 0
+      const most = MOST[sink.quality]
+      const power = this.gain * Math.min(1, sink.dark * 1.25)
+      if (!count || !most || power <= 0.02) return
+      for (let i = 0; i < count; i++) {
+        const o = i * STRIDE
+        const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
+        // What a sign gives the picture: its brightest channel, less for being far. Past SIGN_REACH, nothing.
+        worth[i] = sorted[i] = Math.max(at[o + 6], at[o + 7], at[o + 8]) / (1 + d / 250) * Math.min(1, Math.max(0, (SIGN_REACH - d) / 300))
+      }
+      // The first sign over the limit sets where the others start to show, so one coming in and one going out pass each other in the dark.
+      const least = count > most ? sorted.subarray(0, count).sort()[count - 1 - most] : 0
+      for (let i = 0; i < count; i++) {
+        if (worth[i] <= least) continue
+        const t = Math.min(1, (worth[i] - least) / (0.25 + 0.3 * least))
+        const p = power * t * t * (3 - 2 * t), o = i * STRIDE
+        // A wet road shows a far sign nearer the eye than the sign: about halfway. There a mirror would show it as bright
+        // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 the blades down a block washed whole house fronts pink.
+        const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
+        lit++
+        sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
+          at[o + 6] * p, at[o + 7] * p, at[o + 8] * p,
+          Math.min(SIGN_RANGE, 200 + 0.75 * d), Math.max(SIGN_HALF, 0.17 * d), -0.1, 0.65, 0, 0, 1, PRIORITY, undefined, true)
+      }
+    },
+  }
+}
+
+const asked = Number(new URLSearchParams(globalThis.location?.search ?? '').get('signlight') ?? 1)
+/** The page's one set of sign lights. */
+export const signLight: SignLight = createSignLight(Number.isFinite(asked) ? Math.max(0, Math.min(4, asked)) : 1)

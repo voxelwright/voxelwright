@@ -35,6 +35,9 @@ const ROOM_OF: Readonly<Record<string, number>> = {
 export const roomOf = (category: string | undefined, seed: number) =>
   category === undefined ? [0, 2, 3, 4, 5][(hashStr(`${seed}`) >>> 7) % 5] : ROOM_OF[category] ?? 0
 
+/** A wordless neon blade's tube (by fives, sign-light.ts `BLADE_LIGHTS`) and its picture. */
+export const neonPick = (seed: number) => (hashStr(`n${seed}`) >>> 7) % 25
+
 export function shopJoinery(
   land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean, tenantTrim = SHOP_WINDOWS,
@@ -310,7 +313,7 @@ export function shopJoinery(
             0, 0.45, 0, 0, rx, 0, rz, 830, width, seed, 0, 0)
         }
         panels.push(wallX(u, 10), y + 48.5, wallZ(u, 10), -9, nx * 4.5, 0, nz * 4.5, 1,
-          0, 9.5, 0, 0, rx, 0, rz, 830, width, seed, 0, 0)
+          0, 9.5, 0, 0, rx, 0, rz, 830, width, seed, 0, neonPick(seed))
         // The picture is set back in a painted steel tray a hand deep.
         const tray = (d: number, v: number, hu: readonly [number, number, number], hv: readonly [number, number, number], n: readonly [number, number, number]) =>
           panels.push(wallX(u, d), y + v, wallZ(u, d), -5, ...hu, 1, ...hv, 0, ...n, 830, width, seed, 0, 0)

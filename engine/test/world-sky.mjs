@@ -113,6 +113,18 @@ try {
 } finally { rmSync(dir, { recursive: true, force: true }) }
 
 // ── On a page ──
+// The sky a page opens under is the one asked for (#2504): a visit at `?rain=0.7` ended up under a storm's grey in six seconds.
+{
+  const march = { rain: 0.7, cloud: 0, fog: 0, front: 1e9 }, own = skies(march, () => 18.4, () => assert.fail('nobody asked for an hour'), () => 0)
+  const run = () => { for (let i = 0; i < 200; i++) own.step(0.1) }
+  assert.equal(own.moving, false)
+  run()
+  assert.deepEqual([march.rain, march.cloud, own.weather], [0.7, 0, 'rain'], 'a light rain stays light')
+  own.set('rain'); run()
+  assert.deepEqual([march.rain, march.cloud], [1, 1], 'rain that is chosen comes whole')
+  own.set('clear'); run()
+  assert.deepEqual([march.rain, march.cloud], [0, 0])
+}
 {
   const page = (late) => {
     const march = { rain: 0, cloud: 0, fog: 0, front: 0 }, followed = []

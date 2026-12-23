@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { buildPlaces } from '../sf/places.mjs'
 import { bladePlace, bladeSpec, plainWall, settleSlots, shopSeed } from '../page/sign-slots.ts'
 import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf } from '../page/cabinet-signs.ts'
+import { neonPick } from '../page/shop-joinery.ts'
 import { SHOP_SHADING } from '../page/shop-shading.ts'
 
 const { data } = buildPlaces()
@@ -99,12 +100,13 @@ for (const [i, p] of CABINET_PAINT.entries()) {
 // Their neon blades were all one picture in two colours, and three gilt pictures went round their fascias. The hash and
 // the counts are read from the shader's own text; a building's shopfronts have seeds 11 apart (street_faces.rs).
 const hash = new Function('x', `const fract = (v) => v - Math.floor(v); ${SHOP_SHADING.match(/fn shopHash\(x: f32\) -> f32 \{([^}]*)\}/)[1]}`)
-for (const [what, line, least] of [['neon blades', /pick = u32\(shopHash\(seed \+ ([\d.]+)\) \* ([\d.]+)\)/, 20], ['fascia pictures', /switch \(u32\(shopHash\(seed \+ ([\d.]+)\) \* ([\d.]+)\)\)/, 7]]) {
-  const [, salt, kinds] = SHOP_SHADING.match(line).map(Number), tally = new Map()
-  assert.ok(kinds >= least, `${kinds} ${what}`)
+const [, salt, gilt] = SHOP_SHADING.match(/switch \(u32\(shopHash\(seed \+ ([\d.]+)\) \* ([\d.]+)\)\)/).map(Number)
+assert.ok(gilt >= 7)
+for (const [what, kinds, pick] of [['neon blades', 25, neonPick], ['fascia pictures', gilt, (seed) => Math.floor(hash(seed + salt) * gilt)]]) {
+  const tally = new Map()
   let same = 0, pairs = 0
   for (let base = 0; base < 1000; base++) {
-    const of = (k) => Math.floor(hash(base + 11 * k + salt) * kinds)
+    const of = (k) => pick(base + 11 * k)
     for (let k = 0; k < 4; k++) { tally.set(of(k), (tally.get(of(k)) ?? 0) + 1); pairs++; if (of(k) === of(k + 1)) same++ }
   }
   assert.equal(tally.size, kinds)
