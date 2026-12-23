@@ -313,6 +313,8 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 Owner vision. Playing on the project's own server with friends came first (#2386, December 22). The rest is not scheduled.
 
 - **The game.** Free, online, nothing to install, and anyone can host their own server with a world that persists. Players get an environment and tools, and tell their own stories. It is made for friends playing together and for streamers. The written story is not the draw.
+- **The shared city is the whole game (December 22, #2447).** Whatever is fun alone works with friends: weapons and explosions with everyone's cars out (cars are never protected from a blast), the valet, seats for passengers with doors that open on both sides and in the back. Players see each other's chosen body, what each is doing, and where each is on the map and the minimap, all under one sky. The body is chosen where the name is typed, and can be changed in Settings.
+- **Hosting is playing.** A player hosts from their own machine while they play: the first one in is the host, the others connect to them, and no dedicated server is needed. Listing those games for everyone comes soon after, not yet.
 - **The director.** Something runs the city like a dungeon master and lets situations unfold. It may or may not be a real AI.
 - **CEO heists.** Entering certain neighborhoods makes the phone ring. A tech boss has an order. Every heist can be finished alone or online with friends in a lobby. First ideas:
   - The boss of Marconi, a parody whose name is not settled, wants a rich friend's one-off car stolen.
@@ -343,6 +345,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-22 (Owner, #2447 — Playing together):** The first shared city left out most of the game. It gets all of it: a shared sky, explosions among friends' cars, the valet, passengers, visible animations and chosen bodies, players on the map. Players choose their body with their name. Anyone hosting from their own machine as they play is the aim. Other people's servers on the public list: "not yet, but soon".
 - **2026-12-22 (Owner, #2436 — Settings menu):** The game is called **Voxels.World**, and the menu and anything a player shares say so. Servers, Depth of field and Back to the view are hidden behind one **Experimental settings** switch until they are ready, and Servers is a menu entry, not a key over play. Changing the finish must not send the player to the Studio: the finish is picked in Settings and applies to the game, the blog and the other UIs.
 - **2026-12-22 (Owner, #2415 — Blog posts):** Drafts and posts are saved, published and updated without a redeploy. The posts live in Cloudflare's database (D1) and file storage (R2), with their history and rollback. GitHub keeps the site's code and copies of published posts. Drafts live only in the database, because the repository is public.
 - **2026-12-22 (Owner, #2437 — driving and on-foot HUD):** The driving and on-foot HUD get the polish the weapon wheel and `Esc` menu had: checked against the designed screens but only for what the game needs, drawn with the wheel's glass, and following the chosen finish.

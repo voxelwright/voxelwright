@@ -134,6 +134,7 @@ export const PREFS = {
   'village.upscaler': 'main.ts',
   'village.realm': 'realms.ts',
   'village.name': 'presence.ts, join-link.ts',
+  'village.skin': 'player-look.ts',
   'village.known': 'join-link.ts',
   'village.sf.lockers': 'eggs-lockers.ts',
   'voxelwright.look.theme': 'looks.ts',
