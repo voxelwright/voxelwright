@@ -231,7 +231,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') continue
       const at = alive.where(thing)
       if (!at?.com || !at.size || Math.hypot(at.at[0] - pose.x * 10, at.at[2] - pose.z * 10) > 1000) continue
-      patioCars.push({ id: thing.id, pos: at.at, rot: at.rot, size: at.size, com: at.com, mass: thing.motor.mass?.mass || 1500 })
+      // (One that sleeps keeps the last speed it was told with.)
+      const along = alive.asleep(thing) ? 0 : thing.state?.speed ?? 0, ground = along && Math.max(Math.abs(along), thing.state?.horizontalSpeed ?? 0)
+      patioCars.push({ id: thing.id, pos: at.at, rot: at.rot, size: at.size, com: at.com, mass: thing.motor.mass?.mass || 1500, front: at.front, along, ground })
     }
     return patioCars
   }
