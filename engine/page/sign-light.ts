@@ -27,7 +27,7 @@ export const SIGN_HALF = 44, SIGN_RANGE = 640
 const SIGN_REACH = 900
 const MOST = { low: 0, medium: 10, high: 24 } as const
 /** The power of a blade, and of a board whose face is white. */
-const BLADE_POWER = 3.2, BOARD_POWER = 2.4
+const BLADE_POWER = 2.6, BOARD_POWER = 2.4
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
@@ -126,12 +126,12 @@ export function createSignLight(gain = 1): SignLight {
         const t = Math.min(1, (worth[i] - least) / (0.25 + 0.3 * least))
         const p = power * t * t * (3 - 2 * t), o = i * STRIDE
         // A wet road shows a far sign nearer the eye than the sign: about halfway. There a mirror would show it as bright
-        // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly.
+        // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 a pink blade 60 m off turned a yellow house orange.
         const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
         lit++
         sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
           at[o + 6] * p, at[o + 7] * p, at[o + 8] * p,
-          Math.min(SIGN_RANGE, 200 + 0.75 * d), Math.max(SIGN_HALF, 0.3 * d), -0.1, 0.45, 0, 0, 1, PRIORITY, undefined, true)
+          Math.min(SIGN_RANGE, 200 + 0.75 * d), Math.max(SIGN_HALF, 0.17 * d), -0.1, 0.65, 0, 0, 1, PRIORITY, undefined, true)
       }
     },
   }
