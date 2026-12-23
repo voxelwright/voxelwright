@@ -9,6 +9,8 @@
 // And what a rule may do with it: throw something from a body or a place (`world.throw`), push someone
 // (`world.push`), put someone on the ground (`world.down`). Pages also receive confirmed damage contacts.
 
+import { shoves } from './shoves.mjs'
+
 /** A ghost's box in cells (wide, tall, deep), feet at its foot; how high a chest is; how far ahead of a body a throw starts. */
 const BOX = [4, 17, 3], CHEST = 12, AHEAD = 6
 const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
@@ -105,7 +107,9 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
 
   /** Where each was last told to be, when, and how fast they were going then (cells a second): a ghost is carried on between tellings. */
   const going = new Map()
-  /** What each who rides sits in: their ghost goes through that car alone, until it is out of it (`living_through`). */
+  /** What each has been given by the blow they are in the middle of: the core tells it anew at every step it lasts. */
+  const shove = shoves()
+  /** What each who rides sits in: their ghost goes through that car alone, for two seconds and until it is out of it (`living_through`). */
   const sat = new Map()
   const put = (ghost, at, yaw) => {
     // Its front the way they face: a figure's yaw is 0 to the north (-z) and a quarter turn to the east.
@@ -152,6 +156,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     ghosts.clear()
     whose.clear()
     going.clear()
+    shove.clear()
     lately.clear()
     for (const t of thrown.values()) if (t.thing && !t.broke) lost(t.thing, t.from)
     thrown.clear()
@@ -165,6 +170,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     for (const ghost of judged.keys()) if (!whose.has(ghost)) judged.delete(ghost)
     for (const [body, t] of thrown) if (sim - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
     for (const [pair, t] of lately) if (sim - t > AGAIN) lately.delete(pair)
+    shove.sweep(sim)
     threw.clear(); blasted.clear(); lit.clear()
   }
   /** Whose doing it is that a body met a player at a place: a name, null for a player nobody can name, false for a rule's. */
@@ -230,7 +236,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       } else if (tag === 13) {
         const p = folk.get(whose.get(words[at]))
         // Someone at a page: their own page moves their body, and is sent the speed the blow gives it.
-        if (p && !p.rule && !p.seat) pushed.push([p, words[at], [f[at + 1], f[at + 2], f[at + 3]].map((v) => Math.round(v * 10) / 10)])
+        if (p && !p.rule && !p.seat) pushed.push([p, words[at], [f[at + 1], f[at + 2], f[at + 3]]])
       }
       i = at + n
     }
@@ -239,7 +245,9 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       // (Nothing said of what pushes them: it is as it was a moment ago, or else whoever is safe is not pushed.)
       const may = reached.get(ghost) ?? (last && now - last.t < PUSHES ? last.may : !harm?.safe(p.by, now))
       judged.set(ghost, { may, t: now })
-      if (may) post({ blow: { by: p.by, push } })
+      // (Every step of a blow says anew how fast they would go: they are told what they do not have of it yet, #2447.)
+      const more = may && shove.more(p.by, push, simTime(now))
+      if (more) post({ blow: { by: p.by, push: more.map((v) => Math.round(v * 10) / 10) } })
     }
     for (const [ghost, may] of reached) judged.set(ghost, { may, t: now })
   }

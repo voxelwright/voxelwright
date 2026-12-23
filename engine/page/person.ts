@@ -29,6 +29,7 @@ import type { Limbs } from './link.ts'
 import { CANOPY_SECONDS, FALLING, HUNG, RISE_SECONDS, VAULT_SECONDS, type Doings } from './figure-told.ts'
 import { createJetpack, JET, lies as jetLies, type JetEvent, type Jetpack } from './jetpack.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
+import { heldPushes } from '../rules/shoves.mjs'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
   const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
@@ -556,6 +557,7 @@ export function person(o: {
     worn = { of: limbs.look, carry: heldCarry, look: heldCarry ? { ...(limbs.look ?? {}), carry: heldCarry } : limbs.look }
     return worn.look
   }
+  const heldPush = o.own ? heldPushes() : null
   /** Pushes the body (cells a second): the core's, or the page's own while it walks it. */
   const shove = (speed: readonly [number, number, number]) => {
     // (One that comes after the body was put back is both's: the core has it after `place`, and it is put no second time for it.)
@@ -979,8 +981,10 @@ export function person(o: {
     set standOff(v) { standOff = stoodOff = Math.max(0, Math.min(1, v)); behindHead.cut() },
     get can() { return can },
     set can(c) { const next = { ...AS_IT_IS, ...c }; if (JSON.stringify(next) === JSON.stringify(can)) return; can = next; tellCan() },
-    push(speed) {
+    push(asked) {
       if (id) {
+        // (Told by a shared world, it sends them no faster than anything there can, however often it is told: #2447.)
+        const speed = heldPush ? heldPush(asked, playClock.now()) : asked
         const mag = Math.hypot(speed[0], speed[1], speed[2])
         // Only strong blows/knockbacks (`>= 24` cells/s) trigger the full hit-reel pose; gentle contact
         // bumps settle cleanly without throwing arms or chaining staggers (#1132).

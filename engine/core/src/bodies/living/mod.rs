@@ -44,6 +44,9 @@ const STOP: f32 = 0.05;
 const GRIPS: usize = 4;
 /// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
 pub(super) const MAX_FEET: usize = 16;
+/// How long a ghost goes through the car its person got out of, apart from it or not: two seconds. Over a line's delay
+/// the world has the car behind where its driver stepped out of it, still coming at them (#2447).
+pub(in crate::bodies) const THROUGH_STEPS: u64 = 240;
 /// Paved-road rolling resistance coefficient (N/N, Chalmers: 0.01 -> ~0.98 cells/s^2 on level ground).
 const ROLL_RESIST: f32 = 0.01;
 /// Quadratic aerodynamic drag factor `0.5 * rho * A * cd / m` (1/cells; ~1.93 cells/s^2 at 100 km/h, Chalmers).
@@ -175,6 +178,8 @@ pub struct Live {
     pub ghost: bool,
     /// The one body this ghost goes through: the car its person has just got out of (`let_through`). 0: none.
     pub(in crate::bodies) through: u32,
+    /// The solver's step until which it goes through that body even where the two are apart (`THROUGH_STEPS`).
+    pub(in crate::bodies) through_until: u64,
     pub(in crate::bodies) quiet: f32,
     pub(in crate::bodies) hurt: bool,
     pub(in crate::bodies) was: V,
@@ -254,6 +259,7 @@ impl Live {
             carved: false,
             ghost: false,
             through: 0,
+            through_until: 0,
             quiet: 0.0,
             hurt: false,
             was: [0.0; 3],
@@ -1871,6 +1877,8 @@ impl Bodies {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         self.broadphase_stale = true;
         if self.list[at].ghostly() {
+            // (Out of the car they left before this: they meet it where they are put now.)
+            self.clear_of(at);
             let b = &mut self.list[at];
             let from = b.aabb();
             (b.pos, b.rot) = (pos, rot.map(|v| v / long));
@@ -1965,24 +1973,27 @@ impl Bodies {
         self.spawned
     }
 
-    /// Lets a ghost through one body, the car its person has just got out of, for as long as the two overlap and no
-    /// longer (#2447): it stood in the car's side and shoved a parked one 40 cm. Everything else meets the ghost all the
-    /// while. False when there is no such ghost or body, or the two are apart already.
+    /// Lets a ghost through one body, the car its person has just got out of (#2447): it stood in the car's side and
+    /// shoved a parked one 40 cm. For `THROUGH_STEPS`, and after that for as long as the two overlap. Everything else
+    /// meets the ghost all the while. False when there is no such ghost or body.
     pub fn let_through(&mut self, ghost: u32, body: u32) -> bool {
+        let until = self.solver_step + THROUGH_STEPS;
         let Some(at) = self.list.iter().position(|b| b.id == ghost && b.ghostly()) else { return false };
         if let Some(live) = &mut self.list[at].live {
-            live.through = body;
+            (live.through, live.through_until) = (body, until);
         }
         !self.clear_of(at)
     }
 
-    /// Whether the ghost at `at` goes through nothing. It meets the body it was let through again once it is out of that body's box.
+    /// Whether the ghost at `at` goes through nothing. It meets the body it was let through again once its time is over
+    /// and it is out of that body's box.
     pub(in crate::bodies) fn clear_of(&mut self, at: usize) -> bool {
-        let id = self.list[at].live.as_ref().map_or(0, |live| live.through);
+        let (id, until) = self.list[at].live.as_ref().map_or((0, 0), |live| (live.through, live.through_until));
         if id == 0 {
             return true;
         }
-        if self.list.iter().any(|b| b.id == id && self.list[at].in_the_box_of(b)) {
+        let early = self.solver_step < until;
+        if self.list.iter().any(|b| b.id == id && (early || self.list[at].in_the_box_of(b))) {
             return false;
         }
         if let Some(live) = &mut self.list[at].live {
