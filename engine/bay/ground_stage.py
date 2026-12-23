@@ -59,7 +59,12 @@ def read_kerbs(path):
             for f in json.loads(Path(path).read_bytes())["features"] if f["geometry"] for line in lines(f["geometry"])]
 
 
-def survey(inputs, graphs, kerbs):
+def sides(road, known):
+    """What the aerial picture says of a road's width on the sides without a kerb. Its lanes answer for the others."""
+    return known and tuple(half_width(road["lanes"]) if v is None else v for v in known)
+
+
+def survey(inputs, graphs, kerbs, widths):
     lots, roads, steps, raised = {}, {}, {}, {}
     for name, graph in graphs.items():
         with zipfile.ZipFile(inputs / (name + ".zip")) as src:
@@ -71,12 +76,12 @@ def survey(inputs, graphs, kerbs):
             key = tuple(sorted(map(tuple, r["line"])))
             (roads if ground_way(r) else raised)[key] = (
                 r["line"], SERVICE if r["highway"] == "service" else half_width(r["lanes"]), furthest(r["lanes"]),
-                r["highway"] in ("service", "busway"))
+                r["highway"] in ("service", "busway"), sides(r, widths.get(r["id"].split("/")[0])))
         for e in graph["pavements"]:
             if e["kind"] == "steps" and ground_way(e):
                 steps[tuple(sorted(map(tuple, e["line"])))] = e["line"]
     return (Survey([(layer, points) for layer, _, points in kerbs], lots.values(), roads.values(), steps.values()),
-            [LineString(line).buffer(far) for line, _, far, _ in raised.values()])
+            [LineString(line).buffer(far) for line, _, far, *_ in raised.values()])
 
 
 def edging(road, raised, inner):
@@ -259,7 +264,7 @@ def start(args, kerbs):
     INPUTS, OUT, PINNED = args.bay / "sf-450-city/inputs", args.release, args.pinned
     graphs = {p.stem: json.loads(p.read_bytes()) for p in (OUT / "graph").glob("*.json")}
     SQUARES = sorted(graphs)
-    CITY, RAISED = survey(INPUTS, graphs, kerbs)
+    CITY, RAISED = survey(INPUTS, graphs, kerbs, json.loads((HERE / "sf-street-widths.json").read_text()))
     RAISED = shapely.STRtree(RAISED)
 
 

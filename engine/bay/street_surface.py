@@ -175,6 +175,13 @@ def heading(line, point):
     return (b - a) / max(np.hypot(*(b - a)), 1e-6)
 
 
+def bed(line, half, sides=None):
+    """A road's own width about its centreline."""
+    left, right = sides or (half, half)
+    middle = shapely.offset_curve(line, (left - right) / 2) if left != right else line
+    return middle.buffer((left + right) / 2)
+
+
 class Layer:
     """Shapes with a spatial index."""
 
@@ -189,12 +196,13 @@ class Layer:
 class Survey:
     """The city's street survey. `kerbs` holds (layer name, points), `roads` (points, half width, furthest reach),
     `lots` polygons and `steps` lines of points. A road's fourth field marks a driveway or a busway, which may cross a
-    block or an island and leave it one."""
+    block or an island and leave it one. Its fifth is its half width on the left and on the right, (-dz, dx) being left,
+    where somebody knows better than its lanes do (street_width.py)."""
 
     def __init__(self, kerbs, lots, roads, steps):
         blocks, islands, open_kerbs, inside = [], [], [], []
-        roads = [(LineString(line), half, reach, *minor) for line, half, reach, *minor in roads]
-        streets = [road for road in roads if not any(road[3:])]
+        roads = [(LineString(line), half, reach, *more) for line, half, reach, *more in roads]
+        streets = [road for road in roads if not any(road[3:4])]
         crossing = STRtree([road[0] for road in streets])
 
         def held(face, name):
@@ -230,6 +238,7 @@ class Survey:
         self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
         self.inside = Layer(inside)
         self.roads = [road[:3] for road in roads]
+        self.beds = [bed(line, half, *more[1:]) for line, half, _, *more in roads]
         self.road_tree = STRtree([r[0].buffer(r[2] + MOUTH) for r in self.roads])
         met = Counter(tuple(end) for line in {r[0].wkb: r[0] for r in roads}.values() for end in (line.coords[0], line.coords[-1]))
         self.forks = STRtree([Point(p) for p, n in met.items() if n > 2])
@@ -244,6 +253,7 @@ class Survey:
         """The surfaces of a window and its margin. Only the window's own part is settled."""
         area = window.buffer(MARGIN, join_style="mitre")
         roads = [self.roads[i] for i in self.road_tree.query(area)]
+        beds = [self.beds[i] for i in self.road_tree.query(area)]
         blocks, lots, islands = (union(layer.near(area)) for layer in (self.blocks, self.lots, self.islands))
         core = union(line.buffer(max(half - PARKING, LANE)) for line, half, _ in roads)
         # A lot may be drawn across a road (a freeway's, a park's). It never takes the lanes themselves,
@@ -254,7 +264,7 @@ class Survey:
         kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
         seen, runs = [], []
         junction = lambda point: len(self.forks.query(Point(point), predicate="dwithin", distance=JUNCTION)) > 0
-        for line, half, far in roads:
+        for (line, _, far), lanes in zip(roads, beds):
             far += MOUTH
             full = line.buffer(far)
             near = [k.intersection(full) for k in self.kerbs.near(full)]
@@ -264,7 +274,7 @@ class Survey:
             others = [o for o, _, reach in roads if o is not line and o.distance(line) < reach]
             edging = [side for k in near + edges for side in facing(k, line, others, junction, far - MOUTH)]
             runs.extend(LineString([a, b]) for a, b, _, _ in edging)
-            full = union([line.buffer(half), *(both(q, full) for q in quads([a, b, fb, fa] for a, b, fa, fb in edging))])
+            full = union([lanes, *(both(q, full) for q in quads([a, b, fb, fa] for a, b, fa, fb in edging))])
             walls = [areas(shapely.clip_by_rect(g, *full.bounds)) for g in (blocks, kerbs, land)]
             bed = cut(full, *walls, union(hidden)) if hidden else cut(full, *walls)
             # Only what this centreline runs through is its road. Asked a road at a time, so that where the window

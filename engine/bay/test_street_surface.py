@@ -121,6 +121,11 @@ class Surfaces(unittest.TestCase):
         got = city(kerbs=(block,), lots=[box(30, 30, 1970, 1970)], roads=[([(1000, -500), (1000, 2500)], 48, 98)]).raster(800, 900, 80)
         self.assertEqual([got[20, (x - 800) // 5] == ROAD for x in (900, 940, 960, 1040, 1055)], [False, False, True, True, False])
 
+    def test_a_road_is_as_wide_as_each_side_was_seen_to_be(self):
+        north = ([(500, 3000), (500, -3000)], 48, 115, False, (90, 60))  # (-dz, dx) of a road north is east
+        got = city(kerbs=(), lots=(), roads=(north,)).raster(300, 0, 80)
+        self.assertEqual([got[20, (x - 300) // 5] == ROAD for x in (435, 445, 585, 595)], [False, True, True, False])
+
     def test_a_wide_corner_fills_to_its_kerb(self):
         """Where three streets met round a wide bend, pockets of paving stood between the lanes and the kerb."""
         a, b, c = (1000, 700), (1300, 1000), (1000, 1300)
