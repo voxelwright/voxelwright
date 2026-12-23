@@ -19,6 +19,7 @@ import type { PersonShadowController } from './person-shadow.ts'
 import type { PlayFeaturesController } from './play-features.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
+import { type HelpUp, helpUp } from './help-up.ts'
 import { type KnockedOut, knockedOut } from './knocked-out.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { GameServices, GpuRebindPayload } from './services.ts'
@@ -173,6 +174,8 @@ export function wireTier2Recovery(deps: {
   readonly recovery: ReturnType<typeof createRecovery> | null
   /** In a shared world: who has nothing left lies there first (knocked-out.ts). */
   readonly knocked: KnockedOut | null
+  /** And there anybody may help up whoever does (help-up.ts). */
+  readonly hand: HelpUp | null
 } {
   const {
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
@@ -186,7 +189,7 @@ export function wireTier2Recovery(deps: {
   const { controls, over } = env
   const { pose, first } = camera
   const { core, getInner } = shell
-  const { me } = personShadow
+  const { me, others } = personShadow
 
   // A loaded page tile does not guarantee that the physics worker still
   // has the road. Hold it through a recovery, retry or courier pickup.
@@ -201,8 +204,15 @@ export function wireTier2Recovery(deps: {
     return release
   }
 
-  let recovery: ReturnType<typeof createRecovery> | null = null, knocked: KnockedOut | null = null
+  let recovery: ReturnType<typeof createRecovery> | null = null, knocked: KnockedOut | null = null, hand: HelpUp | null = null
   if (!stageWorkbench) {
+    /** Nothing lies over the street that has the keys. */
+    const promptAllowed = () => {
+      const gPhase = getPlayFeat()?.garages?.phase ?? 'idle'
+      return !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
+        !localUi.playedHud?.choosing && !localUi.playedHud?.quickMenuOpen && !getPlayFeat()?.phone?.open &&
+        !getPlayFeat()?.autoStores?.open && (gPhase === 'idle' || gPhase === 'leaving')
+    }
     recovery = createRecovery({
       core, inner: getInner, controls, me, alive, pose, hud: over,
       home: { x: began.x * M, z: began.z * M },
@@ -211,12 +221,7 @@ export function wireTier2Recovery(deps: {
         !mapNav.visiting,
       racing: racingNow,
       localRecovery: !far,
-      promptAllowed: () => {
-        const gPhase = getPlayFeat()?.garages?.phase ?? 'idle'
-        return !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
-          !localUi.playedHud?.choosing && !localUi.playedHud?.quickMenuOpen && !getPlayFeat()?.phone?.open &&
-          !getPlayFeat()?.autoStores?.open && (gPhase === 'idle' || gPhase === 'leaving')
-      },
+      promptAllowed,
       outcomePending: policeOutcome,
       occupied(x, y, z, radius, ignore) {
         for (const thing of alive.things) {
@@ -242,11 +247,20 @@ export function wireTier2Recovery(deps: {
       onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery
-    if (far) knocked = knockedOut({
-      me, controls, live: () => far.live, well: () => playerHealth.health > 0,
-      leave: () => { if (alive.riding) alive.mount(null) },
-      hospital: (death) => controller.onDeath(death),
-    })
+    if (far && others) {
+      const named = (by: string) => others.named(by)
+      const down = knocked = knockedOut({
+        me, controls, live: () => far.live, well: () => playerHealth.health > 0, revive: (to) => playerHealth.revive(to), named, clock: () => far.clock(),
+        leave: () => { if (alive.riding) alive.mount(null) },
+        hospital: (death) => controller.onDeath(death),
+      })
+      far.onhelp = (by) => down.help(by)
+      hand = helpUp({
+        me, far, controls, named, fallen: () => others.fallen(), solid: (x, y, z) => core.world_kind(x, y, z) !== 0,
+        looks: () => pose.yaw, health: () => playerHealth.health,
+        free: () => promptAllowed() && !alive.riding && !controller.busy && !mapNav.visiting && !getPodiumActive() && !worldUi.resetInProgress,
+      })
+    }
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
       const fl = gpuSvc.frameLoop!
@@ -254,10 +268,11 @@ export function wireTier2Recovery(deps: {
       controller.frame(dt)
       // (On the world's time, whatever menu is open: everyone else sees them lie.)
       knocked?.frame(Math.min(1, gap / 1000))
+      hand?.frame(Math.min(1, gap / 1000))
       playerHealth.step(dt * combatSpells.worldPace())
     })
   }
-  return { prepareLanding, recovery, knocked }
+  return { prepareLanding, recovery, knocked, hand }
 }
 
 /** Loads all deferred Tier 2 engine modules in a single parallel batch (#840). */

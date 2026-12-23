@@ -463,7 +463,7 @@ export function createTrafficReactive(tc: TrafficShared) {
   const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('choosing')
     if (tc.o.suppressEnter?.()) { dropCue(); return }
-    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = Infinity
+    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = tc.o.nearer?.() ?? Infinity
     if (tc.hooks.isEnabled() && feet && !tc.o.alive.riding && !tc.o.alive.near && !wheelOpen) {
       tc.ensureAllVehicleGrid()
       const nSlots = tc.allVehicleGrid.queryRadius(feet[0], feet[2], 90, tc.vehSlotScratch)

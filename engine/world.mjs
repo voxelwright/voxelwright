@@ -51,6 +51,7 @@ import { sight } from './rules/sight.mjs'
 import { mark, markHeard, placed, leftOver } from './rules/sampled.mjs'
 import { honestPlaces } from './rules/honest-place.mjs'
 import { hits as hitting } from './rules/hits.mjs'
+import { helping, WELL } from './rules/help.mjs'
 import { DOWN, OUT } from './page/act.ts'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
@@ -968,7 +969,7 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); hits.seen(p); const sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...harm.told(p.by), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); hits.seen(p); const sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...harm.told(p.by), ...aid.of(p.by), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. `whose` it is decides whom it reaches (rules/harm.mjs; false: no player's). */
 function shock(at, radius, by = null, whose = by) {
@@ -984,7 +985,7 @@ function shock(at, radius, by = null, whose = by) {
   for (const p of folk.values()) {
     const far = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
     if (far < blastReach(radius) && !hits.out(p.by) && harm.strikes(whose, p.by, now)) {
-      hits.struck(p.by, now)
+      hits.struck(p.by, now); aid.hurt(p.by)
       p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds'
       if (!p.rule && !p.seat) parentPort.postMessage({ blow: {
         by: p.by, down: 3.5,
@@ -1571,11 +1572,12 @@ setInterval(() => {
   driven.watch(now)
   driven.carry(now)
   harm.step(now)
+  aid.step(now)
   for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); leaveHeld({ by, at: a.at }); body.say() }
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
-      harm.left(p.by, now); hits.left(p.by)
+      harm.left(p.by, now); hits.left(p.by); aid.left(p.by)
       // A returning page keeps its belongings (AWAY_KEPT), but the wheel is free now.
       // Tell passengers too: the figure fades on its own, the list of riders needs 'gone'.
       const ridden = driven.seatOf(p.by)
@@ -1919,16 +1921,24 @@ does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-/** Who hit whom (#2447, rules/hits.mjs): a page says it, and this decides it. */
-const hits = hitting({
+/** Who hit whom (#2447, rules/hits.mjs), and who helps whom up after (rules/help.mjs): a page says it, and this decides it. */
+const judges = {
   folk, solid: (x, y, z) => core.world_solid(x, y, z) !== 0, honest: (by) => places.honest(by, performance.now()),
-  may: (a, b, now) => harm.may(a, b, now), strikes: (a, b, now) => harm.strikes(a, b, now), lies: (p) => p.down > simNow() || ((p.act?.f ?? 0) & DOWN) !== 0,
-  woke: (by, now, downed) => harm.woke(by, now, downed),
-  hurt: (whom, cost, by, way) => { const p = folk.get(whom), from = folk.get(by).at, now = Date.now(); parentPort.postMessage({ blow: { by: whom, hit: { damage: { kind: 'weapon', speed: speedFor(cost) }, from: { x: from[0], z: from[2] } } } }); if (!(now - p.struck?.t < 400)) blow.reel(p, [way[0], 0, way[2]], now) },
+  lies: (p) => p.down > simNow() || ((p.act?.f ?? 0) & DOWN) !== 0,
+}
+const hits = hitting({
+  ...judges,
+  may: (a, b, now) => harm.may(a, b, now), strikes: (a, b, now) => harm.strikes(a, b, now),
+  woke: (by, now, downed) => { if (aid.woke(by)) harm.helped(by, now); else harm.woke(by, now, downed) },
+  hurt: (whom, cost, by, way) => { aid.hurt(whom); const p = folk.get(whom), from = folk.get(by).at, now = Date.now(); parentPort.postMessage({ blow: { by: whom, hit: { damage: { kind: 'weapon', speed: speedFor(cost) }, from: { x: from[0], z: from[2] } } } }); if (!(now - p.struck?.t < 400)) blow.reel(p, [way[0], 0, way[2]], now) },
+})
+const aid = helping({
+  ...judges, floored: judges.lies, out: (by) => hits.out(by), seated: (by) => !!driven.seatOf(by), tell,
+  up: (whom) => parentPort.postMessage({ blow: { by: whom, up: WELL } }),
 })
 /** Whose doing it is when a player is hurt, and whether it reaches them (#2447, rules/harm.mjs): passive mode. */
 const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
-const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) hits.struck(m.blow.by, Date.now()); parentPort.postMessage(m) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
+const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) { hits.struck(m.blow.by, Date.now()); if (m.blow.hit || m.blow.down) aid.hurt(m.blow.by) } parentPort.postMessage(m) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
@@ -2319,6 +2329,7 @@ function handle(said) {
     const f = (here.act?.f ?? 0) & (DOWN | OUT)
     p.act = !driven.seatOf(here.by) ? here.act : here.act?.c || f ? { ...(here.act.c ? { c: here.act.c } : {}), ...(f ? { f } : {}) } : undefined
     hits.says(here.by, ((p.act?.f ?? 0) & OUT) !== 0, Date.now())
+    aid.says(p, Date.now())
     // The body they wear, kept until they say another: a page does not say it with every telling.
     if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and

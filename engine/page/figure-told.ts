@@ -7,6 +7,7 @@
 //   n  shots, swings and reloads so far. They only go up, so a telling that was lost loses none and one heard twice is one.
 //      Left out while all are 0
 //   f  flags, `IS`
+//   h  whom they are helping up off the ground (rules/help.mjs), bent down to them
 //   c  a car's door they are on their way through (car-told.ts)
 //
 // Whoever draws someone draws them a little in the past, between two places told (person-track.ts). What they do is kept
@@ -14,14 +15,14 @@
 // shots between two tellings are spread over the time between them: ten a second sound and look like ten a second.
 //
 // Pure: no page, no clock of its own. The clips are the ones the player's own figure plays for the same thing.
-import { type Act, DOWN, OUT } from './act.ts'
+import { type Act, DOWN, OUT, WAITS } from './act.ts'
 import type { Move } from './moves.ts'
 import { createWeaponAnimTracker, type Person } from './people.ts'
 import { WEAPON_MESHES, type WeaponToolName } from './weapon-mesh.ts'
 import { weaponPose, type WeaponAction } from './weapon-pose.ts'
 
-/** `falling` is out to the air, past a jump. `phone`: held up and looked at. `lit`: the saber's blade is out. `out`: knocked out, and down until the hospital (said with `down`, which an older page knows). */
-export const IS = { crouch: 1, aloft: 2, falling: 4, canopy: 8, down: DOWN, rising: 32, vault: 64, phone: 128, lit: 256, out: OUT } as const
+/** `falling` is out to the air, past a jump. `phone`: held up and looked at. `lit`: the saber's blade is out. `out`: knocked out, and down until the hospital (said with `down`, which an older page knows). `waits`: of those, one whom somebody could still help up. */
+export const IS = { crouch: 1, aloft: 2, falling: 4, canopy: 8, down: DOWN, rising: 32, vault: 64, phone: 128, lit: 256, out: OUT, waits: WAITS } as const
 
 /** Hung from a canopy by the hands; and falling free, arms and legs out to the air. */
 export const HUNG: Move = { hold: true, keys: [{ t: 0.3, liftL: 2.7, liftR: 2.7, outL: 0.3, outR: 0.3, bendL: 0.45, bendR: 0.45 }] }
@@ -32,14 +33,15 @@ export const VAULT_SECONDS = 1.15, RISE_SECONDS = 1.65, CANOPY_SECONDS = 0.5
 /** What a weapon is doing, as the page that plays them has it (combat-spells.ts `arms`). */
 export interface Arms { tool: WeaponToolName; raised: boolean; lit: boolean; /** From the chest to what is aimed at: up, and round from north. */ aim: readonly [number, number]; shots: number; swings: number; reloads: number }
 /** What the body itself is doing (person.ts). */
-export interface Doings { readonly crouching: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; /** Knocked out (engine/page/person.ts `out`). */ readonly out?: boolean; readonly rising: boolean; readonly vaulting: boolean; readonly phone: boolean }
+export interface Doings { readonly crouching: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; /** Knocked out (engine/page/person.ts `out`). */ readonly out?: boolean; /** Of those, whether they can be helped up. */ readonly waits?: boolean; /** Whom they are helping up: their hands are empty meanwhile. */ readonly helps?: string; readonly rising: boolean; readonly vaulting: boolean; readonly phone: boolean }
 
 const three = (v: number) => Math.round(v * 1000) / 1000
-export function actOf(body: Doings, arms: Arms | null, car?: Act['c']): Act | undefined {
+export function actOf(body: Doings, held: Arms | null, car?: Act['c']): Act | undefined {
+  const arms = body.helps ? null : held
   const f = (body.crouching ? IS.crouch : 0) | (body.aloft ? IS.aloft : 0) | (body.falling ? IS.falling : 0) | (body.canopy ? IS.canopy : 0) |
-    (body.down || body.out ? IS.down : 0) | (body.out ? IS.out : 0) | (body.rising ? IS.rising : 0) | (body.vaulting ? IS.vault : 0) | (body.phone ? IS.phone : 0) | (arms?.lit ? IS.lit : 0)
-  if (!f && !arms && !car) return undefined
-  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}), ...(car ? { c: car } : {}) }
+    (body.down || body.out ? IS.down : 0) | (body.out ? IS.out : 0) | (body.out && body.waits ? IS.waits : 0) | (body.rising ? IS.rising : 0) | (body.vaulting ? IS.vault : 0) | (body.phone ? IS.phone : 0) | (arms?.lit ? IS.lit : 0)
+  if (!f && !arms && !body.helps && !car) return undefined
+  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}), ...(body.helps ? { h: body.helps } : {}), ...(car ? { c: car } : {}) }
 }
 
 /** Something that happened once: a shot, a swing, a reload. */

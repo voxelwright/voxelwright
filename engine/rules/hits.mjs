@@ -16,6 +16,7 @@
 // nobody after, but what they fired before still flies: two people can down each other.
 //
 // Pure: the world is passed in, and times are ms.
+import { walled as inLine } from './line.mjs'
 import { HIT_OLDEST, hitCost, hitFar, HURTS, LASER_HIT } from './shots.mjs'
 
 /** Ms either way of when a page says it drew someone, and how far on from the last word of whoever fires their hand may be. */
@@ -81,20 +82,7 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     h = Math.max(0, Math.min(TALL, y + way[1] * s))
     return [Math.hypot(x + way[0] * s, y + way[1] * s - h, z + way[2] * s), s, h]
   }
-  /** Whether a cell of the world stands in a line, from its start (always looked at) to a length of it. */
-  const walled = (from, way, b) => {
-    const [x, y, z] = from
-    let s = 0
-    let cx = Math.floor(x), cy = Math.floor(y), cz = Math.floor(z)
-    const sx = Math.sign(way[0]), sy = Math.sign(way[1]), sz = Math.sign(way[2])
-    const dx = sx ? 1 / Math.abs(way[0]) : Infinity, dy = sy ? 1 / Math.abs(way[1]) : Infinity, dz = sz ? 1 / Math.abs(way[2]) : Infinity
-    let tx = sx ? (sx > 0 ? cx + 1 - x : x - cx) * dx : Infinity, ty = sy ? (sy > 0 ? cy + 1 - y : y - cy) * dy : Infinity, tz = sz ? (sz > 0 ? cz + 1 - z : z - cz) * dz : Infinity
-    do {
-      if (solid(cx, cy, cz)) return true
-      if (tx <= ty && tx <= tz) { s = tx; tx += dx; cx += sx } else if (ty <= tz) { s = ty; ty += dy; cy += sy } else { s = tz; tz += dz; cz += sz }
-    } while (s < b)
-    return false
-  }
+  const walled = (from, way, b) => inLine(solid, from, way, b)
   /** Whether a shot's start is in the hand of whoever fires: near where they lately were, and no wall between. */
   const inHand = (by, from, now) => {
     const trail = trails.get(by), at = [0, 0, 0, 0]

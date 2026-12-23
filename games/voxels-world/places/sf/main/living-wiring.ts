@@ -129,6 +129,7 @@ export interface LivingWiringDeps {
   readonly exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   readonly suppressEnter?: () => boolean
+  readonly nearer?: () => number
   /** Live intro state reader used to silence stunt popups during the opening chase. */
   readonly getIntro?: () => { readonly state?: string; readonly scene?: string | null } | null
   /** Optional lazy V4 driving VFX & rooster-tail emitters (#1567). */
@@ -243,7 +244,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     onLeaveSeat: (thing, seat) => walkAfterRide && Boolean(deps.onLeaveSeat?.(thing, seat)),
     exitWaits: (thing, now) => walkAfterRide && (deps.exitWaits?.(thing, now) ?? false),
     exitDropped: () => deps.exitDropped?.(),
-    suppressEnter,
+    suppressEnter, nearer: deps.nearer,
     kind: (x, y, z) => core.world_kind(x, y, z),
     clearWay: (hx, hy, hz, ox, oy, oz) => {
       const fn = core.world_clear_way

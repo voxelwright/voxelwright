@@ -79,6 +79,13 @@ export class PlayerHealth {
     this.hp = Math.min(PLAYER_MAX_HEALTH, this.hp + healingTime * HEALTH_REGEN_RATE)
   }
 
+  /** On their feet again by somebody's help, with a little: the rest comes back as after any hit. */
+  revive(to: number): void {
+    this.restore()
+    this.hp = Math.max(1, Math.min(PLAYER_MAX_HEALTH, to))
+    this.sinceHit = 0
+  }
+
   restore(): void {
     this.hp = PLAYER_MAX_HEALTH
     this.sinceHit = HEALTH_REGEN_DELAY_S

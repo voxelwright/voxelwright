@@ -931,7 +931,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     }
 
     const streetCtrl = createCarEntryController()
-    let feetPos = [400, 40, 120]
+    let feetPos = [400, 40, 120], nearer = Infinity
     let simSec = 0
     const st = street({
       life: new URL('http://local/life/index.json'),
@@ -950,6 +950,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       robotaxis: Promise.resolve([rtDoc]),
       onEnter: (target) => streetCtrl.start(target, feetPos, 0),
       suppressEnter: () => streetCtrl.active,
+      nearer: () => nearer,
     })
 
     const view = { eye: [400, 60, 120], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
@@ -972,6 +973,11 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     // Stand beside the stopped traffic car looking at it and press F (vehicle).
     feetPos = [civSnap.x, civSnap.y, civSnap.z + 16]
     const lookView = { eye: [civSnap.x, civSnap.y + 15, civSnap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    // (Somebody who lies nearer than the car has the key: the car gets it only when it is the nearer, #2447.)
+    nearer = 0.5
+    st.frame(0.05, lookView)
+    assert.ok(!inputHandlers.some((h) => h.name === 'take'), 'no car is offered further than somebody to be helped up')
+    nearer = 60
     st.frame(0.05, lookView)
     const takeHandler = inputHandlers.find((h) => h.name === 'take')
     assert.ok(takeHandler, 'street() offered enter cue beside stopped traffic car')

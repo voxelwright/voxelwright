@@ -55,6 +55,8 @@ export interface LivingOptions {
   exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   suppressEnter?: () => boolean
+  /** Something else is offered on the same key, this near (cells, as hud-enter.ts `enterRank` counts): a vehicle is offered only if it is nearer. */
+  nearer?: () => number
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */
   kind?: (x: number, y: number, z: number) => number
   /** Single-call Wasm camera clearance ray (`core.world_clear_way`), returning `< 0` when unavailable to fall back to `kind`. */

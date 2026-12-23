@@ -26,7 +26,7 @@ const TIER2_ONLY = new Set([
   'combat-optics-feed.ts', 'combat-knockback.ts', 'combat-vehicle-hits.ts', 'person-shadow.ts',
   'physics-bridge-contract.ts', 'physics-sbv-bridge.ts', 'physics-mover-effects.ts',
   'tier2-boot-gate.ts', 'tier2-husk-residency.ts', 'tier2-recovery.ts',
-  'car-turns.ts', 'combat-shared.ts', 'shooter-api.ts',
+  'car-turns.ts', 'combat-shared.ts', 'shooter-api.ts', 'help-up.ts',
 ])
 
 const read = (p) => readFileSync(p, 'utf8')

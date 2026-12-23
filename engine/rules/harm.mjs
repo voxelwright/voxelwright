@@ -15,6 +15,7 @@
 // (`hit`, rules/shooting.mjs), not when they are asked for. A round, a blast's wave and a fire do that later, in the core's
 // own steps: what these cut or break is theirs whose shot was on its way there (`harmed`).
 import { DENT, FIRE, LASER, lineOf, PANE, ROUND, BLADE, TYRE, WAVE } from './shots.mjs'
+import { SAFE } from './help.mjs'
 import { COASTS, passives } from './passive.mjs'
 
 /** How long what somebody broke may still come down, and what they lit burn (ms). */
@@ -126,6 +127,11 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       if (!player(by) || (!downed && now - (fell.get(by) ?? -Infinity) >= FELL)) return
       if (judge.arrived(by, now, true, downed)) up.set(by, now)
       home(by)
+    },
+    /** Someone who was knocked out is up again where they lay, by somebody's help (rules/help.mjs): safe for a little, every time. There was no hospital, so there is none to come back from, nor a way there. */
+    helped(by, now = Date.now()) {
+      fell.delete(by); up.delete(by)
+      judge.arrived(by, now, true, true, SAFE)
     },
     /** How someone is told to every page: 1 passive, 2 while it ends, and nothing for everyone else. */
     told(by) { const s = judge.stands(by, Date.now()); return s.passive ? { passive: s.ends ? 2 : 1 } : {} },

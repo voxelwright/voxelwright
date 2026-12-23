@@ -34,6 +34,7 @@ import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import type { createRecovery } from './recovery.ts'
+import type { HelpUp } from './help-up.ts'
 import type { KnockedOut } from './knocked-out.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import type { RacingBootHandle } from './racing-boot.ts'
@@ -132,7 +133,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   let streetKept: StreetKeptController | null = null
   let playFeat: PlayFeaturesController | null = null
   let recovery: ReturnType<typeof createRecovery> | null = null
-  let knocked: KnockedOut | null = null
+  let knocked: KnockedOut | null = null, hand: HelpUp | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
   let avatarCtrl: ReturnType<typeof createAvatarController> | null = null
@@ -529,7 +530,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onLeaveSeat: (t, seat) => seat !== 'driver' && (carEntry?.leaveSeat(t, seat, () => alive.mount(null, { keepEyePosition: true, keepHeld: true })) ?? false),
     exitWaits: (t, now) => carEntry?.exitWaits(t, now) ?? false,
     exitDropped: () => carEntry?.exitDropped(),
-    suppressEnter: () => Boolean(carEntry?.active),
+    suppressEnter: () => Boolean(carEntry?.active), nearer: () => hand?.nearer ?? Infinity,
   })
   const { alive, stuntHud, shades, wheelVehicles, groundUnder, loose } = livingWiring
 
@@ -657,7 +658,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       if (hurt) combatSpells?.onPlayerDamage(from, 0.72)
       return hurt
     },
-    recoveryBusy,
+    recoveryBusy, helpedUp: (health) => knocked?.up(health),
     setWorldHour: (fn) => { atmos.worldHour = fn }, pose, view: () => camera.view(), first, others,
     debris, smoke, falling, roadTracks, carWheels, moving, asked: moverBridge.asked, shocks, cuts,
     placedLamps: localLights.placedLamps, spoiled, ownLook: atmos.ownLook, realmLook: atmos.realmLook,
@@ -925,7 +926,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     markGrassNeedsRefresh: () => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = true }, put, change, mover,
     onEnterStreet: (target) => carEntry?.startForStreet(target) ?? false,
-    suppressEnter: () => Boolean(carEntry?.active),
+    suppressEnter: () => Boolean(carEntry?.active), nearer: () => hand?.nearer ?? Infinity,
     place: ctx.place,
     compat,
   })
@@ -1053,9 +1054,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   const prepareLanding = recoveryWiring.prepareLanding
   recovery = recoveryWiring.recovery
-  knocked = recoveryWiring.knocked
+  knocked = recoveryWiring.knocked; hand = recoveryWiring.hand
   // What the player has left, for the checks and the console.
-  compat.defineProp('hurt', { get: () => ({ health: playerHealth.health, out: knocked?.out ?? false, left: knocked?.left ?? 0 }), configurable: true, enumerable: true })
+  compat.defineProp('hurt', { get: () => ({ health: playerHealth.health, out: knocked?.out ?? false, left: knocked?.left ?? 0, helper: knocked?.helper ?? '', helping: hand?.helping ?? null }), configurable: true, enumerable: true })
 
   const avatar = avatarCtrl = createAvatarController({
     device,

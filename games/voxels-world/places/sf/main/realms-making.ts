@@ -69,6 +69,8 @@ export type PortalLightsFn = (sink: LocalLightSink) => void
 
 export interface RealmsMakingDeps {
   readonly recoveryBusy: () => boolean
+  /** Somebody has helped this page's person up, with so much health (knocked-out.ts). */
+  readonly helpedUp: (health: number) => void
   readonly damagePlayer: (hit: PlayerDamage, from: DamageOrigin) => void
   readonly query: URLSearchParams
   readonly core: Core
@@ -194,7 +196,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   // What a rule says this person's body can do, and how fast the world goes (rules/bodies.mjs): the world's clock is
   // everyone's but those a rule spares, who move as they always did while all else slows.
   // The world confirms shared contacts. A page applies only the blows addressed to its own body.
-  if (far) far.onblow = takesBlows({ me, live: () => far.live, busy: deps.recoveryBusy, hurt: deps.damagePlayer })
+  if (far) far.onblow = takesBlows({ me, live: () => far.live, busy: deps.recoveryBusy, hurt: deps.damagePlayer, up: deps.helpedUp })
   if (far) far.onbodies = (b) => { tempo.rate = b.clock.rate; me.clock = b.clock.spare.includes(far.me) ? 1 : b.clock.rate; me.can = b.can[far.me] ?? {}; me.limbs = b.figure?.[far.me] ?? {}; const to = b.seat?.[far.me] ?? null; if (to !== seatedOn) { seatedOn = to; const thing = to ? alive.things.find((t) => t.ref === to) : null; if (thing) alive.mount(thing); else if (alive.riding) alive.mount(null) } }
   /** The living thing a rule has seated this page's person on (its record's id), as last told. */
   let seatedOn: string | null = null

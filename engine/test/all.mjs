@@ -569,6 +569,7 @@ let checks = [
   ['player-hits', 'node', ['../games/voxels-world/test/player-hits.mjs'], false],
   ['driver-hits', 'node', ['../games/voxels-world/test/driver-hits.mjs'], false],
   ['knocked-out', 'node', ['../games/voxels-world/test/knocked-out.mjs'], false],
+  ['help-up', 'node', ['../games/voxels-world/test/help-up.mjs'], false],
   ['blast-reach', 'node', ['test/blast-reach.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['server-mends', 'node', ['test/server-mends.mjs'], false],

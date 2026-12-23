@@ -65,8 +65,16 @@ export function passiveAnswer(v: unknown): PassiveAnswer | null {
   const ends = seconds(o.ends), wait = seconds(o.wait)
   return { passive: o.passive, ...(ends ? { ends } : {}), ...(wait ? { wait } : {}) }
 }
+/** Of someone who lies knocked out: that they can be helped up (rules/help.mjs), and if somebody is at it, who, and since when on the world's clock (ms). */
+export interface Help { by?: string; since?: number }
+/** The same as a server sent it: null where it says nothing of the kind. */
+export function helpTold(v: unknown): Help | null {
+  if (!v || typeof v !== 'object') return null
+  const { by, since } = v as Record<string, unknown>
+  return typeof by === 'string' && by.length > 0 && by.length <= 24 && typeof since === 'number' && Number.isFinite(since) ? { by, since } : {}
+}
 /** Someone in the world as the world tells of them: where their feet are, how they face, what they are doing. `seat` is a body the world moves for someone outside a page. */
-export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** Passive (rules/passive.mjs): 1, players cannot hurt them nor they players; 2, the same, and about to end. None: not, or a server that knows nothing of it. */ passive?: number; /** What their figure is doing: a weapon and its aim, counts of shots, swings and reloads, flags (figure-told.ts). None is standing or walking with empty hands. */ act?: Act; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.mjs, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; /** A seat taken while this page was silent. */ lostRide?: string; /** Which of its seats, when it is not the driver's (#2447, rules/car-seats.mjs). */ sits?: string; /** What the radio of the car they drive plays, while someone rides along. */ radio?: CarRadio; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.mjs): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
+export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** Passive (rules/passive.mjs): 1, players cannot hurt them nor they players; 2, the same, and about to end. None: not, or a server that knows nothing of it. */ passive?: number; /** Knocked out, and to be helped up. None: not, or a server that knows nothing of it. */ help?: Help; /** What their figure is doing: a weapon and its aim, counts of shots, swings and reloads, flags (figure-told.ts). None is standing or walking with empty hands. */ act?: Act; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.mjs, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; /** A seat taken while this page was silent. */ lostRide?: string; /** Which of its seats, when it is not the driver's (#2447, rules/car-seats.mjs). */ sits?: string; /** What the radio of the car they drive plays, while someone rides along. */ radio?: CarRadio; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.mjs): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
 /** Something a rule offers people to do (rules/hands.mjs): a word to show, held or tapped, aimed or not, the key it would like, and who it is for (null: everyone). */
 export interface Offer { rule: string; id: string; word: string; hold: boolean; aim: boolean; key: string; to: string[] | null }
 /** Something a rule shows people (rules/hands.mjs): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
@@ -123,8 +131,8 @@ export interface Link {
   onecho: ((echo: Echo, live: boolean) => void) | null
   /** Which body a living thing is now (#245), by its thing's id; body 0 when it lives no more. Said as it changes and to each page as it joins. */
   onliving: ((living: { thing: string; body: number }) => void) | null
-  /** A blow on this page's own person (#264, rules/blows.mjs): the speed it gives them (cells a second), or how long they are put on the ground (seconds). */
-  onblow: ((blow: { by: string; push?: [number, number, number]; down?: number; hit?: {
+  /** A blow on this page's own person (#264, rules/blows.mjs): the speed it gives them (cells a second), or how long they are put on the ground (seconds). `up`: no blow, but somebody has helped them up (rules/help.mjs), with this much health. */
+  onblow: ((blow: { by: string; push?: [number, number, number]; down?: number; up?: number; hit?: {
     damage: Exclude<PlayerDamage, { kind: 'police' }>
     from: DamageOrigin
   } }) => void) | null
@@ -156,6 +164,8 @@ export interface Link {
   onlostride?: (id: string) => void
   /** Whether the world has this page's own person passive, as it tells everyone: `Someone.passive`, 0 for not. */
   onpassive?: (is: number) => void
+  /** Whether this page's own person can be helped up, and who is at it, as the world tells everyone: `Someone.help`. */
+  onhelp?: (help: Help | null) => void
   /** The driver says what the car's radio plays, for whoever rides along. */
   radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
@@ -411,6 +421,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       if (who.by === self.me) {
         if (typeof who.lostRide === 'string') self.onlostride?.(who.lostRide)
         self.onpassive?.(who.passive === 1 || who.passive === 2 ? who.passive : 0)
+        self.onhelp?.(helpTold(who.help))
         return
       }
       if (who.gone) there.delete(who.by); else there.set(who.by, who)

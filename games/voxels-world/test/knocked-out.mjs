@@ -31,7 +31,7 @@ function scene({ afoot = true } = {}) {
   const was = made.length
   let knocked = null
   const health = new PlayerHealth((death) => knocked.begin(death), () => !is.live || is.busy)
-  knocked = knockedOut({ me, controls: { push, press: (on) => { is.pressed = on }, get device() { return is.device } }, live: () => is.live, leave: () => { is.left = true }, hospital: (death) => gone.push(death), well: () => health.health > 0 })
+  knocked = knockedOut({ me, controls: { push, press: (on) => { is.pressed = on }, get device() { return is.device } }, live: () => is.live, leave: () => { is.left = true }, hospital: (death) => gone.push(death), revive: (to) => health.revive(to), named: () => 'Ada', clock: () => 0, well: () => health.health > 0 })
   const [panel, line, touch] = made.slice(was)
   const blow = takesBlows({ me, live: () => is.live, busy: () => is.busy, hurt: (damage, at) => health.damage(damage, at) })
   /** Shot, till there is nothing left. */
@@ -76,7 +76,7 @@ function scene({ afoot = true } = {}) {
   assert.equal(s.me.on, true); assert.equal(s.me.out, true); assert.equal(actOf(s.me.doings, null).f & OUT, OUT)
 }
 { // Somebody's help, and a world started again: up, with no hospital.
-  const s = scene(); s.shot(140); s.goes(5); s.knocked.up(); assert.equal(s.me.out, false); s.goes(OUT_FOR); assert.equal(s.gone.length, 0); assert.equal(s.panel.hidden, true)
+  const s = scene(); s.shot(140); s.goes(5); s.knocked.up(30); assert.equal(s.me.out, false); assert.equal(s.health.health, 30); s.goes(OUT_FOR); assert.equal(s.gone.length, 0); assert.equal(s.panel.hidden, true)
   const t = scene(); t.shot(140); t.health.restore(); t.goes(0.1); assert.equal(t.me.out, false); assert.equal(t.gone.length, 0)
 }
 { // The line drops: what it says is not covered, nor a hospital sought in a world that is not there.

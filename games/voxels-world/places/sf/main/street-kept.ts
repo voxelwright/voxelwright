@@ -161,6 +161,7 @@ export interface StreetKeptDeps {
   readonly mover: { postMessage(ask: Ask): void }
   readonly onEnterStreet?: (target: CarEntryTarget) => boolean
   readonly suppressEnter?: () => boolean
+  readonly nearer?: () => number
   readonly place?: PlaceManifest | null
   readonly compat?: CompatHarness
 }
@@ -434,7 +435,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         },
         onPlayerCollision: deps.onPlayerCollision,
         onEnter: deps.onEnterStreet,
-        suppressEnter: deps.suppressEnter,
+        suppressEnter: deps.suppressEnter, nearer: deps.nearer,
         onCrash: (info) => {
           if (!info.answered) {
             debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })

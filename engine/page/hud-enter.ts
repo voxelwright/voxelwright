@@ -1,6 +1,7 @@
 // Getting into a vehicle (#1277). One rule says when it may be offered, and one place shows the offer:
 // by touch a steering-wheel key in the thumb cluster at the bottom right, there only while it can be used; at a desk or
 // with a pad nothing but F or Triangle, and a small line at the top left until the player has done it once.
+// Whoever lies knocked out beside the player has the same key, held (#2447, `offerHelp`), when no car is nearer.
 // No label floats over the car. living.ts offers the vehicles that are awake, street.ts the parked and stopped ones.
 import { actions } from './actions.ts'
 import { save } from './save.ts'
@@ -38,6 +39,8 @@ export function enterRank(from: readonly number[], lookX: number, lookZ: number,
   return faced >= LOOKING ? gap + (1 - faced) * PAST : null
 }
 
+/** Somebody can be helped up (places/sf/main/help-up.ts, which says so on screen itself): what the thumb on the key does, down and up. */
+export interface HelpOffer { down(): void; up(): void }
 /** What may be got into now: the word for it (`drive`, `fly`, `ride`), its name, and what getting in does. */
 export interface EnterOffer {
   verb: string; name: string; enter(): void
@@ -49,7 +52,7 @@ const HOLD_MS = 320
 
 const KEPT = 'vw.enteredVehicle.v1'
 const offers = new Map<'beside' | 'take', EnterOffer>()
-let interaction: EnterOffer | null = null
+let interaction: EnterOffer | null = null, help: HelpOffer | null = null
 const HAND = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 2-2l3 3"/></svg>'
 
 /** A nearby action shares the thumb slot with the wheel. A vehicle takes priority. */
@@ -89,6 +92,16 @@ export function offerEnter(by: 'beside' | 'take', offer: EnterOffer | null) {
   show()
 }
 
+/** Whether a vehicle has the key now. */
+export const enterOffered = () => offers.size > 0
+
+/** Offers the key to help somebody up with, or takes it back: a vehicle that is offered goes before it. */
+export function offerHelp(offer: HelpOffer | null) {
+  if (help === offer) return
+  help = offer
+  show()
+}
+
 /** Moves the key into the thumb cluster once there is one (play-hud.ts calls this: the cluster is built late). */
 export function placeEnterKey() {
   if (key && !key.hidden) show()
@@ -103,7 +116,16 @@ export function enteredVehicle() {
   show()
 }
 
-const current = () => offers.get('beside') ?? offers.get('take') ?? interaction
+const HELP: EnterOffer = { verb: 'help', name: 'Help', enter() {} }
+const current = () => offers.get('beside') ?? offers.get('take') ?? (help ? HELP : interaction)
+
+/** Down on somebody to be helped up: for as long as the thumb is there, wherever it slides. */
+function holdHand() {
+  const held = help
+  const up = () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', up); held?.up() }
+  addEventListener('pointerup', up); addEventListener('pointercancel', up)
+  held?.down()
+}
 
 /** Down on an offer that has a hold: held long enough it is that, let go before it is the tap. */
 function holdKey() {
@@ -134,7 +156,7 @@ function show() {
   const input = document.documentElement.dataset.input
   const pad = input === 'pad'
   const verb = offer ? offer.verb[0].toUpperCase() + offer.verb.slice(1) : ''
-  const hand = offer === interaction
+  const hand = !!offer && (offer === interaction || offer === HELP)
   const words = offer && hand ? offer.name : offer ? offer.words ?? `${verb} the ${offer.name}` : ''
   if (offer && touch) {
     if (!key) {
@@ -145,7 +167,7 @@ function show() {
       key.dataset.playKey = ''
       key.innerHTML = `${WHEEL}<span class="hud-lbl"></span>`
       // On the press, not the click: a phone makes no click for a second finger while the first is on the stick.
-      key.addEventListener('pointerdown', (e) => { e.preventDefault(); if (current()?.hold) holdKey(); else press() })
+      key.addEventListener('pointerdown', (e) => { e.preventDefault(); if (current() === HELP) holdHand(); else if (current()?.hold) holdKey(); else press() })
       key.addEventListener('click', (e) => { if (e.detail === 0) press() })
     }
     const icon = hand ? 'hand' : 'wheel'
@@ -161,7 +183,7 @@ function show() {
     key.hidden = false
   } else if (key) key.hidden = true
   const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && (!!offer?.words || !hasEntered())
-  if (offer && showHint) {
+  if (offer && offer !== HELP && showHint) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'

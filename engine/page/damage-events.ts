@@ -28,6 +28,8 @@ export interface PlayerHealth {
   readonly hitFlash: number
   damage(hit: PlayerDamage, from: DamageOrigin): boolean
   step(dt: number): void
+  /** On their feet again with this much, by somebody's help (rules/help.mjs). */
+  revive(to: number): void
   restore(): void
 }
 

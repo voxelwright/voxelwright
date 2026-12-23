@@ -118,6 +118,8 @@ export interface GamepadOptions {
   isMounted?(): boolean
   /** Whether the player is near a vehicle (`beside` or `take` mode) so Y enters instead of interacting. */
   isNearVehicle?(): boolean
+  /** Whether Y is held to help somebody up (places/sf/main/help-up.ts): on foot it is a key that is held only then. */
+  isHelping?(): boolean
   /** Whether a text input mode is active (suppresses gamepad actions). */
   isText?(): boolean
   /** A menu button pressed (asked even in a text mode). True if a menu took it: that button then does nothing in play
@@ -544,6 +546,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
           if (btnPressed(pad, 0) && free(0)) heldCodes.add(actions.codeOf('jump'))        // A/Cross: jump / fly up
           if (btnPressed(pad, 1) && free(1)) heldCodes.add(actions.codeOf('crouch'))      // B/Circle: crouch / fly down
           if (btnPressed(pad, 10)) heldCodes.add(actions.codeOf('sprint'))                // L3: sprint
+          if (btnPressed(pad, 3) && options.isHelping?.()) heldCodes.add(actions.codeOf('vehicle')) // Y/Triangle: helping somebody up
         }
         // D-pad left: quick radio tuner when bound, else rewind. #382 #1383
         if (!radioHooks && btnPressed(pad, 14) && free(14)) heldCodes.add(actions.codeOf('rewind'))

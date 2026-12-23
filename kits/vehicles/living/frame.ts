@@ -288,7 +288,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const body = ls.o.body?.() ?? null
         const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw)
         ls.near = null
-        let best = Infinity
+        let best = ls.o.nearer?.() ?? Infinity
         for (const thing of ls.things) {
           const at = ls.where(thing)
           if (!at) continue

@@ -880,6 +880,8 @@ export interface StreetOptions {
   facePool?: SharedLent | null
   onEnter?: (target: CarEntryTarget) => boolean
   suppressEnter?: () => boolean
+  /** Something else is offered on the same key, this near (cells, as hud-enter.ts `enterRank` counts): a vehicle is offered only if it is nearer. */
+  nearer?: () => number
   velocity?: () => readonly [number, number]
   junctions?: (opts: RouterOptions) => Promise<JunctionRouter>
   onlyModel?: string

@@ -243,6 +243,10 @@ export interface Me {
   out: boolean
   /** Struck, the way it pushed them: they reel, and are not moved. */
   flinch(way: readonly [number, number, number]): void
+  /** Of one who is out: whether somebody could still help them up (rules/help.mjs). Over with it. */
+  waits: boolean
+  /** Whom they are helping up, where that one's middle is and which way they lie: this body steps up beside them, bends down to them and goes nowhere else, with nothing in its hands. Null lets go. */
+  tends: Tended | null
   /** True while the player is knocked down or lying on the ground (`down()`). */
   readonly isDown: boolean
   /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
@@ -264,6 +268,18 @@ export interface Me {
   phoneReading: boolean
   /** Optional zero-alloc horizontal pushout query (e.g. unwoken street vehicles) returning outward [sx, sy, sz]. */
   footPushOut?: ((x: number, y: number, z: number, radius: number, out: [number, number, number]) => [number, number, number] | null) | null
+}
+
+/** Somebody on the ground whom this body helps up: the name the world knows them by, where their middle is (cells) and the way they lie (radians round from north). */
+export interface Tended { readonly by: string; readonly at: readonly [number, number, number]; readonly yaw: number }
+/** How far from the middle line of whoever lies there somebody stands who bends down to them (cells): their hands are over the body then. And how near to either end of it. */
+const BESIDE = 6.5, ENDS = 4
+/** The way from a place to theirs beside somebody they help: how they face (a heading), and how fast they go that way, of their pace. Too near they step back. */
+export function stepsTo(from: readonly number[], to: Tended): { heading: number; pace: number } {
+  const wx = Math.sin(to.yaw), wz = -Math.cos(to.yaw), dx = to.at[0] - from[0], dz = to.at[2] - from[2]
+  const along = Math.max(-ENDS, Math.min(ENDS, -(dx * wx + dz * wz))), x = dx + wx * along, z = dz + wz * along, far = Math.hypot(x, z), more = far - BESIDE
+  // (Standing right over them, to whichever side.)
+  return { heading: far < 0.5 ? Math.atan2(wx, -wz) : Math.atan2(z, x), pace: Math.abs(more) < 0.6 ? 0 : Math.max(-0.3, Math.min(0.4, more * 0.12)) }
 }
 
 export function person(o: {
@@ -366,7 +382,7 @@ export function person(o: {
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
-  let downUntil = 0, lying = 0, wasDown = false, out = false
+  let downUntil = 0, lying = 0, wasDown = false, out = false, helpable = false, tends: Tended | null = null
   let gettingUpAt = -1, vaultAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false, hasVaultAnim = false
   const struckWay: [number, number, number] = [0, 0, -1]
   const VAULT_DURATION = VAULT_SECONDS
@@ -513,7 +529,7 @@ export function person(o: {
     const ruleActive = !!doing && doing.move !== REST
     let moveOut: Doing | undefined = air ? part(air, now) : doing ? part(doing, now) : undefined
     let wasOut: Doing | undefined = air ? undefined : before && doing ? part(before, now) : undefined
-    if (!air && !ruleActive && !phoneReading && lying < 0.2) {
+    if (!air && !ruleActive && !phoneReading && !tends && lying < 0.2) {
       if (weapon?.move) {
         moveOut = weapon.move
         wasOut = undefined
@@ -537,10 +553,10 @@ export function person(o: {
     const vaultingOut = vaultAge >= 0 && vaultAge < VAULT_DURATION ? { t: vaultAge, duration: VAULT_DURATION } : undefined
     const getUpAge = gettingUpAt >= 0 ? now - gettingUpAt : -1
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
-    const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
+    const weaponAnimOut = !air && !ruleActive && !phoneReading && !tends && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || tends || emoting ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
@@ -955,7 +971,7 @@ export function person(o: {
       const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
       return {
         crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && !jet.on && sinking > 60 && can.fly === 0, canopy: body && canopy,
-        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
+        out, waits: out && helpable, helps: body && !out ? tends?.by : undefined, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
       }
     },
     set canopy(to) { if (to) open(); else canopy = false },
@@ -1011,11 +1027,15 @@ export function person(o: {
         gettingUpAt = -1
       } else {
         downUntil = 0
-        out = false
+        out = helpable = false
       }
     },
     get out() { return out },
-    set out(to) { out = to },
+    set out(to) { out = to; if (!to) helpable = false },
+    get waits() { return out && helpable },
+    set waits(to) { helpable = to },
+    get tends() { return tends },
+    set tends(to) { if (to && !tends) emote(null); tends = to },
     flinch(way) {
       const now = playClock.now() / 1000, long = Math.hypot(way[0], way[1], way[2])
       // (Held under fire they reel again, and are not shaken at every round.)
@@ -1165,7 +1185,7 @@ export function person(o: {
         gettingUpAt = playClock.now() / 1000
       }
       wasDown = isDown
-      crouching = !flying() && !canopy && !off && !isDown && (actions.held(o.input, 'crouch') || held('ControlLeft'))
+      crouching = !flying() && !canopy && !off && !isDown && (!!tends || actions.held(o.input, 'crouch') || held('ControlLeft'))
       let go = (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0), side = (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0)
       const weaponScale = !flying() && weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
       const pace = (flying() ? 1 : crouching ? CROUCH : (actions.held(o.input, 'sprint') || held('ShiftRight') ? 1 : WALK)) * weaponScale
@@ -1174,6 +1194,8 @@ export function person(o: {
       // On the ground it goes nowhere until it is up.
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false; putOut() }
+      const beside = tends && id && at && !isDown && !off ? stepsTo(feet()!.at, tends) : null
+      if (beside) { go = beside.pace; side = 0; jump = false }
       const jetForward = Math.max(-1, Math.min(1, (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0) - stick[1]))
       const jetSide = Math.max(-1, Math.min(1, (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0) + stick[0]))
       const long = Math.hypot(go, side)
@@ -1228,7 +1250,15 @@ export function person(o: {
         // Round a door left open behind them, whichever way they face.
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
         const way = wayRound && at && long > 0.01 ? wayRound(at, ways) : ways, goes = Math.atan2(way[1], way[0])
-        if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; if (way !== ways) { go = long * Math.cos(goes - looks); side = long * Math.sin(goes - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        if (beside) {
+          let round = beside.heading - heading
+          round -= Math.round(round / (Math.PI * 2)) * Math.PI * 2
+          heading += round * (1 - Math.exp(-dt * scale * 10))
+          ask = { id, heading, go: beside.pace * Math.cos(beside.heading - heading), side: beside.pace * Math.sin(beside.heading - heading), rise, jump }
+        }
+        // (Lying there, their head turns and they do not.)
+        else if (isDown) ask = { id, heading, go: 0, side: 0, rise, jump }
+        else if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; if (way !== ways) { go = long * Math.cos(goes - looks); side = long * Math.sin(goes - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else {
           if (long > 0.01) {
             heading = way === ways ? looks + Math.atan2(side, go) : goes
