@@ -21,7 +21,7 @@ import { numbers, type Motor } from './living.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
-import { runningAt, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
+import { PULLS_UP, runningAt, SETS_OFF, setsOff, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
 import type { CarEntryPose } from './car-entry.ts'
 import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
@@ -397,6 +397,8 @@ export function person(o: {
   const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
+  /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`SETS_OFF`). */
+  const legs: [number, number] = [0, 0]
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
   const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
@@ -806,6 +808,8 @@ export function person(o: {
   /** Lets go of whatever it climbs: struck, put down, or something else has the body. It falls from there. */
   const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
   /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
+  /** Whether its speed comes and goes as legs bring it: behind the eye. In the head, or aiming, it goes at once as it is told. */
+  const legged = () => !(view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading))
   const paceArmed = (): number => (weaponSpeed === null ? can.pace : Math.min(can.pace, weapon?.strafe || scoped ? weaponSpeed : can.pace * weaponSpeed / UNARMED))
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
@@ -1175,14 +1179,14 @@ export function person(o: {
       let go = (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0), side = (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0)
       if (flying() || canopy) { go -= stick[1]; side += stick[0] }
       else {
-        // How fast: a jog by the keys, by a stick as far as it is pushed, and a sprint wound up to (`WINDS_UP`). A pad's sprint
+        // How fast: a jog by the keys, by a stick as far as it is pushed, and a sprint, wound up to (`WINDS_UP`) where the legs have no weight of their own. A pad's sprint
         // goes on until its stick comes back; a thumb pushed right over sprints.
         const keys = Math.hypot(go, side), pushed = Math.min(1, Math.hypot(stick[0], stick[1])), asksSprint = actions.held(o.input, 'sprint') || held('ShiftRight')
         latched = pushed > 0.5 && (latched || (asksSprint && keys === 0))
         const sprints = !crouching && (keys > 0 || pushed > 0.5) && (asksSprint || latched || (o.input.thumb !== null && pushed > 0.97))
         wind = Math.max(0, Math.min(1, wind + (sprints ? dt / WINDS_UP : -dt / WINDS_DOWN)))
         const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : paceOf(pushed), most = Math.min(1, paceArmed() / Math.max(1, can.pace))
-        const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * wind * (2 - wind))
+        const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * (legged() ? +sprints : wind * (2 - wind)))
         go -= stick[1]; side += stick[0]
         const all = Math.hypot(go, side)
         if (all > 1e-3) { go *= pace / all; side *= pace / all } else go = side = 0
@@ -1253,12 +1257,24 @@ export function person(o: {
         course = long > 0.01 ? (bends ? course + Math.sign(bend) * most : wants) : NaN
         const goes = long > 0.01 ? course : wants
         lean += ((bends ? Math.sign(bend) * Math.min(1, fast / 70) : 0) - lean) * (1 - Math.exp(-dt * 7))
-        if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; course = NaN; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        if (!legged()) { heading = looks; course = NaN; footMotion.quick = FOOTING; legs[0] = feltAt[0]; legs[1] = feltAt[2]; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else {
+          if (long > 0.01) heading = goes
+          const c = Math.cos(heading), s = Math.sin(heading), felt = carried ? carried.vel : feltAt, asks = Math.min(1, long) * can.pace, by = dt * scale
+          // (In the air, held by a move or thrown, it goes as it goes; stopped by a wall, it does not go on pushing for a second.)
+          if (posed || off || canopy || can.fly > 0) { legs[0] = felt[0]; legs[1] = felt[2] }
+          const out = Math.hypot(legs[0] - felt[0], legs[1] - felt[2])
+          if (out > 30) for (const a of [0, 1] as const) legs[a] = felt[a * 2] + (legs[a] - felt[a * 2]) * 30 / out
+          let on = legs[0] * c + legs[1] * s, aside = legs[1] * c - legs[0] * s
           if (long > 0.01) {
-            heading = goes
-          }
-          ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
+            on = on < asks ? Math.min(asks, on + (on < 0 ? FOOTING : setsOff(asks - on)) * by) : Math.max(asks, on - PULLS_UP * by)
+            aside -= Math.sign(aside) * Math.min(Math.abs(aside), CORNERS * by)
+          } else { const goesAt = Math.hypot(on, aside), k = goesAt > 0 ? Math.max(0, goesAt - PULLS_UP * by) / goesAt : 0; on *= k; aside *= k }
+          footMotion.quick = long > 0.01 ? on < 0 ? FOOTING : SETS_OFF : PULLS_UP
+          legs[0] = on * c - aside * s; legs[1] = on * s + aside * c
+          // (What a wall holds it up from is what it is told, not what it is on its way to.)
+          footMotion.requested = Math.min(footMotion.requested, Math.hypot(on, aside))
+          ask = canopy || off || can.fly > 0 ? { id, heading, go: Math.min(1, long), side: 0, rise, jump } : { id, heading, go: Math.max(-1, Math.min(1, on / can.pace)), side: Math.max(-1, Math.min(1, aside / can.pace)), rise, jump } }
       }
       // (Where it wants to go, not where its feet have got round to: what it is about to do shows in how it steps.)
       if (long > 0.01) { const to = looks + Math.atan2(side, go), v = Math.min(1, long) * can.pace; footMotion.goal[0] = Math.cos(to) * v; footMotion.goal[1] = Math.sin(to) * v } else footMotion.goal.fill(0)

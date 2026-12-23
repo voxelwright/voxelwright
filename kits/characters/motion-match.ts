@@ -10,6 +10,7 @@
  * Lengths are cells, headings radians. In the set a heading is positive to the left; `yaw` (people.ts) is clockwise.
  */
 import type { CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
+import { setsOff } from '../../engine/page/people.ts'
 import { forwardKinematics, limbRigFor } from './character-ik.ts'
 import { rotationInto, type MotionSet, type MotionTake } from './motion-set.ts'
 
@@ -166,6 +167,11 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
       takeOf[f] = k
       open[f] = !take.loop && i > take.count - 8 ? 0 : 1
     }
+    // (Where a take that is no loop stands still for all of the second to come, an idle stands better: its end was gone back to over and over.)
+    if (!take.loop) for (let i = 0; i < take.count; i++) {
+      rootAt(set, take, i, from); rootAt(set, take, Math.min(take.count - 1, i + AHEAD[AHEAD.length - 1] * set.fps), to)
+      if (Math.hypot(to[0] - from[0], to[1] - from[1]) < STANDS && Math.abs(wrap(to[2] - from[2])) < 0.05) open[take.first + i] = 0
+    }
     for (let i = 0; i < take.count; i++) {
       const f = take.first + i, o = f * SIZE
       // How it moves is between the frames to each side (round again in a loop).
@@ -197,6 +203,8 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
   return { set, features: raw, scale, takeOf, open, goes }
 }
 
+/** A take that gets no further than this in the second to come stands (cells). */
+const STANDS = 0.6
 /** How much of a full run (70 cells a second) a body standing still already counts as going, when ways are told apart. */
 const NEAR = 0.3
 /** How often the set is searched while nothing changes, and the least time between two searches (seconds). */
@@ -252,7 +260,7 @@ export function createMatcher(index: MotionIndex): Matcher {
   const foresee = (b: Bound) => {
     const c = Math.cos(now.yaw), s = Math.sin(now.yaw)
     let vx = b.vx, vz = b.vz, px = 0, pz = 0, yaw = now.yaw, t = 0
-    const h = 1 / 30
+    const h = 1 / 30, gains = Math.hypot(b.goalX, b.goalZ) > Math.hypot(b.vx, b.vz)
     // A cell a second is much to a body standing and nothing to one that runs: how far off a way is goes by how fast it is.
     const near = 1 / (NEAR + Math.max(Math.hypot(b.vx, b.vz), Math.hypot(b.goalX, b.goalZ)) / 70)
     minds[12] = minds[14] = near ** 2
@@ -260,7 +268,7 @@ export function createMatcher(index: MotionIndex): Matcher {
     query[12] = (c * b.vx + s * b.vz) * scale[12]; query[14] = (-s * b.vx + c * b.vz) * scale[14]
     AHEAD.forEach((until, w) => {
       while (t < until - 1e-6) {
-        const dx = b.goalX - vx, dz = b.goalZ - vz, far = Math.hypot(dx, dz), k = far > 0 ? Math.min(1, b.quick * h / far) : 0
+        const dx = b.goalX - vx, dz = b.goalZ - vz, far = Math.hypot(dx, dz), k = far > 0 ? Math.min(1, (gains ? Math.min(b.quick, setsOff(far)) : b.quick) * h / far) : 0
         vx += dx * k; vz += dz * k; px += vx * h; pz += vz * h
         yaw += wrap(b.yaw - yaw) * (1 - Math.exp(-h * 9))
         t += h
