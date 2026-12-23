@@ -465,7 +465,7 @@ export function person(o: {
     return playClock.now() / 1000 - begun.at < long ? m : undefined
   }
   /** Whether the player is asking the body to go, jump or stoop. */
-  const stirring = () => jump || actions.held(o.input, 'moveForward') || actions.held(o.input, 'moveBack') || actions.held(o.input, 'moveLeft') || actions.held(o.input, 'moveRight') || actions.held(o.input, 'crouch') || o.input.held('ControlLeft') || Math.hypot(o.input.stick[0], o.input.stick[1]) > 0.01
+  const stirring = () => jump || pressed > -Infinity || actions.held(o.input, 'moveForward') || actions.held(o.input, 'moveBack') || actions.held(o.input, 'moveLeft') || actions.held(o.input, 'moveRight') || actions.held(o.input, 'crouch') || o.input.held('ControlLeft') || Math.hypot(o.input.stick[0], o.input.stick[1]) > 0.01
   /** Standing on its feet, alive, with nothing else to do with its body: what an emote needs to start and to go on. */
   const free = () => on && !!at && !o.dead?.() && !flying() && !canopy && !(off && playClock.now() / 1000 - airborne > 0.25) && playClock.now() >= downUntil && lying < 0.2 && !posed && !carEntryPose && !carry && !phoneReading && !ruleMove() && !stirring()
   const moved = () => {
