@@ -19,6 +19,7 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { found as pluginsFound, swapChangedRealms } from './plugins.mjs'
 import { foreign, named, tailnet } from './guard.mjs'
 import { text } from './text.mjs'
@@ -32,10 +33,13 @@ import { createStudioHandler } from './serve/studio.mjs'
 import { createWorkbenchHandler } from './serve/workbench.mjs'
 import { createBayAssetsHandler } from './serve/bay-assets.mjs'
 import {
-  ECHO, PLUGGED, TOPS_MOST, GUIDE, FACINGS, ID, RULE_ID,
+  ECHO, PLUGGED, GUIDE, FACINGS, ID, RULE_ID,
   frame, recorded, changed,
 } from './serve/protocol.mjs'
+import { folded } from './serve/fold-thread.mjs'
+import { onDisk, replace } from './serve/world-file.mjs'
 import { createWorldHost } from './serve/world-host.mjs'
+import { createWorldRoutes } from './serve/world-routes.mjs'
 import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -222,7 +226,6 @@ const mendsAfter = Number(arg('mends', ANCHORS ? '0' : String(MENDS_AFTER)))
 if (!(mendsAfter >= 0)) { console.error('--mends is how many minutes after it was made a hole closes, once nobody is near it: 0 for never'); process.exit(1) }
 if (ANCHORS && mendsAfter) { console.error('--mends and --anchor-regen-ttl are two ways to heal a world: say one'); process.exit(1) }
 const anchorsFile = (wf) => `${wf}.anchors.json`
-const replace = (f, bytes) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
 function anchorsFor(wf) {
   let kept = null
   try {
@@ -376,7 +379,8 @@ const { open } = createWorldHost({
   getActiveBuild: () => activeBuild,
   getPlugins: () => plugins,
   pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
-  anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST, valet: VALET,
+  disk: onDisk(fineDir), threads: { world: (workerData) => new Worker(new URL('./world.mjs', import.meta.url), { workerData }), fold: folded },
+  anchorsFor, send, HEADERS, BODY_MOST, valet: VALET,
   guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY, mendsAfter,
 })
 
@@ -490,7 +494,8 @@ function gapsAll() {
   return out.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, GAPS_KEPT)
 }
 
-let topsAsked = 0, topsSince = Date.now()
+/** What is asked of a world under `/world/` (serve/world-routes.mjs), once it is known whose world and that no other site asks. */
+const worldRoute = createWorldRoutes({ send, awake, isLoopbackReq, gapKeep, fineKeep, fineSend })
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://x')
   if (!named(req.headers.host)) return send(res, 403, 'not by that name')
@@ -545,49 +550,7 @@ const server = createServer((req, res) => {
     if (foreign(req)) return send(res, 403, 'not from another site')
     if (id !== undefined && route === '') return req.method === 'DELETE' ? done(remove(realm, res)) : req.method === 'GET' ? send(res, 200, JSON.stringify(listed(realm)), TYPES['.json']) : send(res, 405, 'GET or DELETE')
     if (!route.startsWith('/world/')) return send(res, 404, 'not here')
-    if (req.method === 'POST' && route === '/world/core') return realm.world ? done(realm.world.reportCore(req, res)) : send(res, 409, 'realm asleep')
-    if (req.method === 'POST' && route === '/world/gap') return done(gapKeep(realm, req, res))
-    if (req.method === 'POST' && route === '/world/fine') return done(fineKeep(req, res))
-    const fineAsked = /^\/world\/fine\/([0-9a-f]{64})$/.exec(route)
-    if ((req.method === 'GET' || req.method === 'HEAD') && fineAsked) return fineSend(fineAsked[1], res, req.method === 'HEAD')
-    return void done((async () => {
-      const world = await awake(realm)
-      if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
-      if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
-      if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')
-      if (req.method === 'POST' && route === '/world/ask') return await world.ask(req, res)
-      if (req.method === 'POST' && route === '/world/here') return await world.here(req, res)
-      if (req.method === 'POST' && route === '/world/act') return await world.act(req, res)
-      if (req.method === 'POST' && route === '/world/pick') return await world.pick(req, res)
-      if (req.method === 'POST' && route === '/world/valet') return await world.valet(req, res)
-      if (req.method === 'POST' && route === '/world/drive') return await world.drive(req, res)
-      if (req.method === 'POST' && route === '/world/passive') return await world.passive(req, res)
-      const op = route.slice(7)
-      if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return await world.body(req, 2048).then((b) => world.seat(op, b, res))
-      if (req.method === 'GET' && (op === 'me' || op === 'around')) return await world.seat(op, Object.fromEntries(url.searchParams), res)
-      if (req.method === 'GET' && route === '/world/at') return await world.at(url, res)
-      if (req.method === 'GET' && route === '/world/look') return await world.look(url, res)
-      if (req.method === 'GET' && route === '/world/tops') {
-        const now = Date.now(), columns = Math.max(0, (Number(url.searchParams.get('x1')) - Number(url.searchParams.get('x0'))) * (Number(url.searchParams.get('z1')) - Number(url.searchParams.get('z0')))) || 0
-        if (now - topsSince > 1000) { topsSince = now; topsAsked = 0 }
-        if (columns <= TOPS_MOST && (topsAsked += columns) > TOPS_MOST * 2) return send(res, 429, 'too many columns asked after: wait a second')
-        return await world.tops(url, res)
-      }
-      if (req.method === 'GET' && route === '/world/things') return world.things(url, res)
-      if (req.method === 'GET' && route === '/world/rules') return await world.rules(url, res)
-      if (req.method === 'GET' && route === '/world/realm') return world.realm(res)
-      if (req.method === 'GET' && route === '/world/city') return await world.city(res)
-      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/sky') return await world.sky(req, res)
-      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return await world.anchors(req, res)
-      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/mends') return isLoopbackReq(req) ? await world.mends(req, res) : send(res, 403, 'loopback only')
-      const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
-      if (req.method === 'DELETE' && anchor) return await world.anchors(req, res, anchor[1])
-      if (req.method === 'POST' && route === '/world/social') return await world.social(req, res)
-      if (req.method === 'GET' && route === '/world/minds') return world.minds(url, res)
-      if (req.method === 'POST' && route === '/world/mind') return await world.mind(req, res)
-      if (req.method === 'GET' && route === '/world/') return await world.guide(res)
-      return send(res, 404, 'not here')
-    })())
+    return void done(worldRoute(realm, route, req, res, url))
   }
   if (req.method === 'HEAD' && url.pathname === '/studio/audio/_static/catalog.json') {
     return void done(studioAsset(res, url))

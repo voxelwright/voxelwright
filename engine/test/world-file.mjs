@@ -13,8 +13,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ECHO, LOG, frame, words } from '../serve/protocol.mjs'
-import { framesIn } from '../serve/world-file.mjs'
+import { ECHO, LOG, frame, framesIn, words } from '../serve/protocol.mjs'
 import { here } from './kit.mjs'
 
 const failures = []

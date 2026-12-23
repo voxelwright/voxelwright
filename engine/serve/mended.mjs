@@ -5,12 +5,9 @@
 // before need be done again, and a cell keeps either all that was ever done to it or nothing. What has to stay whole
 // (what someone built, or a blast that reaches past the place) keeps all that was done to the cells it reaches.
 
-import { rmSync } from 'node:fs'
-import { open } from 'node:fs/promises'
 import { boxesOfEdit, contains, grow, meets, none, sectorsOf, wider, within, without } from '../cell-boxes.mjs'
-import { SEEN, OF_BODY, abouts, shorterOf } from './fold.mjs'
+import { SEEN, OF_BODY, abouts } from './fold.mjs'
 import { ECHO, frame } from './protocol.mjs'
-import { takePlace } from './world-file.mjs'
 
 /** Tags of the core's records (bodies/mod.rs): cells, and a lamp that came down. */
 const EDIT = 1, EDIT_BOXES = 15, DISPLAY_CUT = 17, FELLED = 18
@@ -132,19 +129,19 @@ export function* shorter(log, mended, parts = new WeakMap(), own = () => false) 
 }
 
 /**
- * Keeps a world's file short as its places are mended. `log`: its frames; `file`: where they are kept; `own(f)`: whether a
+ * Keeps a world's file short as its places are mended. `log`: its frames; `file`: where they are kept (world-file.mjs `onDisk`); `own(f)`: whether a
  * frame goes whole one day; `renumbered(f, n)`: it as the nth; `became(f, out)`: that one is another now; `relog(next,
  * where, first)`: has the log be other frames, as world-host.mjs says; `turn()`: how often it has been; `rested()`: this
  * is done for now; `folding()`: the file is being folded, and nothing is begun till that is done (`on`). A fold may begin
  * whenever this is not at work itself (`running`), and sees to what waits by then as well (`lend`).
  */
 export function mended({ log, file, own, renumbered, became, relog, turn, rested, folding = () => false, say }) {
-  const parts = new WeakMap(), part = shorterOf(file)
+  const parts = new WeakMap(), part = file.shorter
   let going = null, waits = [], taken = [], timer = null, due = 0, last = -Infinity, ahead = 0, running = false, closed = false, runs = 0, tookMs = 0, longestMs = 0
   const now = () => Date.now() + ahead
   const rest = () => new Promise((r) => setTimeout(r, 4))
   /** What was taken up waits again, as before. */
-  const back = () => { rmSync(part, { force: true }); waits.unshift(...taken); taken = [] }
+  const back = () => { file.drop(part); waits.unshift(...taken); taken = [] }
   function plan() {
     if (closed || running || !waits.length || folding()) return
     // (Asked again, it is not put off: a street where one place after another is mended would never have its turn.)
@@ -170,7 +167,7 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
       if (over()) return false
     }
     // The file is written beside the one that is kept until it is whole, a piece at a time.
-    const frames = step.value, places = new Int32Array(count).fill(-1), next = [], to = await open(part, 'w')
+    const frames = step.value, places = new Int32Array(count).fill(-1), next = [], to = await file.open(part)
     const numbered = (f, n) => { if (f.readUInt32LE(4) === n) return f; const out = renumbered(f, n); if (parts.has(f)) parts.set(out, parts.get(f)); return out }
     let done = count, behind = 0
     try {
@@ -199,7 +196,7 @@ export function mended({ log, file, own, renumbered, became, relog, turn, rested
     if (over()) return false
     // From here at once. (What was done since the last of it was seen onto the disk is next to nothing.)
     const t0 = performance.now(), tail = log.slice(done).map((f, k) => numbered(f, next.length + k))
-    takePlace(part, file, Buffer.concat(tail))
+    file.take(part, Buffer.concat(tail))
     next.push(...tail)
     taken = []
     relog(next, (i) => (i < count ? places[i] : i - count + behind), (n) => n - count + behind)

@@ -6,39 +6,9 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
 import { extname, relative, resolve } from 'node:path'
+import { MIME_TYPES } from './mime-types.mjs'
 
-/** Canonical MIME table shared across engine HTTP servers. */
-export const MIME_TYPES = {
-  '.webp': 'image/webp',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.css': 'text/css; charset=utf-8',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ttf': 'font/ttf',
-  '.html': 'text/html; charset=utf-8',
-  '.ts': 'text/javascript; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.wgsl': 'text/plain; charset=utf-8',
-  '.vxshader': 'text/plain; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.bin': 'application/octet-stream',
-  '.hms': 'application/octet-stream',
-  '.chr': 'application/octet-stream',
-  '.vlod': 'application/octet-stream',
-  '.pack': 'application/octet-stream',
-  '.glb': 'model/gltf-binary',
-  '.json': 'application/json',
-  '.map': 'application/json',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.m4a': 'audio/mp4',
-}
+export { MIME_TYPES }
 
 /**
  * Look up the MIME type for a file path by extension.

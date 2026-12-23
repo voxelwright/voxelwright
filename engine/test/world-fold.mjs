@@ -16,8 +16,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { link, unpacked } from '../page/link.ts'
-import { FOLD_LEAST, fold, foldNext, folded, install, pack, sweep } from '../serve/fold.mjs'
+import { FOLD_LEAST, fold, foldNext } from '../serve/fold.mjs'
+import { folded, pack } from '../serve/fold-thread.mjs'
 import { ECHO, LOG, LOG_MOST, frame, kept, words } from '../serve/protocol.mjs'
+import { onDisk } from '../serve/world-file.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -115,29 +117,29 @@ function history(n) {
   check(await lies(100) && await lies(1 << 20) && await lies(2 ** 32 - 1) && await unpacked(new Uint8Array(2)).then(() => false, () => true), 'one that is longer or shorter than it says, or says more than a frame may be, is refused')
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'engine-fold-')), file = join(dir, 'world.log')
+const dir = mkdtempSync(join(tmpdir(), 'engine-fold-')), file = join(dir, 'world.log'), disk = onDisk().world(file), install = ({ into, size }, tail) => disk.take(into, tail, size)
 // ── The file that takes the place of the world's ──
 {
   const was = Buffer.concat([log(record([[1, 2, 3, 4, EARTH]])), echo({ by: 'ada', thing: { id: 'a' } })]), into = join(dir, 'made'), tail = echo({ by: 'ada', thing: { id: 'b' } }), throws = (f) => { try { f(); return false } catch { return true } }
   writeFileSync(file, was)
   const whole = () => readFileSync(file).equals(was)
-  const never = throws(() => install({ into, size: 40 }, tail, file)) && whole()
+  const never = throws(() => install({ into, size: 40 }, tail)) && whole()
   writeFileSync(into, was.subarray(0, 30))
-  check(never && throws(() => install({ into, size: 40 }, tail, file)) && whole(), 'a folded file that is gone, or not all there, never takes the place of the world\'s')
+  check(never && throws(() => install({ into, size: 40 }, tail)) && whole(), 'a folded file that is gone, or not all there, never takes the place of the world\'s')
   writeFileSync(into, was.subarray(0, 40))
-  install({ into, size: 40 }, tail, file)
+  install({ into, size: 40 }, tail)
   check(readFileSync(file).equals(Buffer.concat([was.subarray(0, 40), tail])), 'one that is whole does, with what was done meanwhile behind it')
   writeFileSync(file, was)
   const works = [1, 2].map(() => folded({ core: bytes, file, bytes: was.length, count: 2, own: [] }))
   const [one, two] = await Promise.all(works.map((w) => w.done))
   rmSync(one.into)
-  install(two, Buffer.alloc(0), file)
+  install(two, Buffer.alloc(0))
   check(one.into !== two.into && statSync(file).size === two.size, 'two folds of one file never write to the same one: what the first clears away is its own')
   check(await folded({ core: bytes, file, bytes: was.length, count: 9, own: [] }).done.then(() => false, () => true), 'a file that is not what the world says it has done is not folded')
   const sizes = Array.from({ length: 200 }, (_, i) => (i * LOG_MOST) / 200)
   check(sizes.every((n) => foldNext(n) >= n + FOLD_LEAST && foldNext(n) <= n + (32 << 20)) && foldNext(8 << 20) === 12 << 20, 'a world is folded again when it has grown by half, and by 32 MB however big it is')
   writeFileSync(`${file}.fold-left`, 'x')
-  sweep(file)
+  disk.sweep()
   check(readdirSync(dir).join() === 'world.log', `what a stopped server left half made is cleared away (${readdirSync(dir).join()})`)
 }
 

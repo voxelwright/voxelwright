@@ -216,6 +216,41 @@ export function kept(kind, payload) {
   for (const r of records) { only.set(r, at); at += r.length }
   return { edit: Int32Array.from(edits), payload: words([0, 0, 0, 0], only) }
 }
+
+/** The frame at a place in a file: {end, kind, is: what `kept` has of it}, or null if there is none that can be read. */
+function frameAt(all, at) {
+  if (at + 12 > all.length) return null
+  const kind = all.readUInt32LE(at), end = at + 12 + all.readUInt32LE(at + 8)
+  if ((kind !== ECHO && kind !== LOG) || end > all.length) return null
+  try { return { end, kind, is: kept(kind, all.subarray(at + 12, end)) } } catch { return null }
+}
+
+/**
+ * Where the next good frame is after a bad one at `at`, or the file's end. The bad one's length is gone by if a good
+ * frame follows there; else its length is bad too, and the next is known by its number, which is how many are before it.
+ */
+function goodAfter(all, at, n) {
+  const end = at + 12 <= all.length ? at + 12 + all.readUInt32LE(at + 8) : Infinity
+  if (end < all.length && frameAt(all, end)) return end
+  for (let p = at + 1; p + 12 <= all.length; p++) {
+    if ((all[p] !== ECHO && all[p] !== LOG) || all[p + 1] || all[p + 2] || all[p + 3]) continue
+    const is = all.readUInt32LE(p + 4)
+    if (is > n && is <= n + (p - at) / 12 + 1 && frameAt(all, p)) return p
+  }
+  return all.length
+}
+
+/** What a world's file holds, in order: {kind, is} for each frame, `is` what `kept` has of it (null: nothing worth keeping), and {bad: [from, to]} for what cannot be read. */
+export function* framesIn(all) {
+  // `n`: the number of the frame before.
+  for (let at = 0, n = -1; at < all.length;) {
+    const f = frameAt(all, at)
+    if (f) { n = all.readUInt32LE(at + 4); at = f.end; yield f; continue }
+    const to = goodAfter(all, at, n)
+    yield { bad: [at, to] }
+    at = to
+  }
+}
 export const whole = (v, most = 2 ** 30) => Number.isInteger(v) && Math.abs(v) <= most
 export const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => whole(v))
 export const FACINGS = ["south", "north", "east", "west"]

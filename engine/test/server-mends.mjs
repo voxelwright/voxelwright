@@ -11,8 +11,9 @@ import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.mjs'
 import { Mends, NEAR, Touched, mending } from '../mends.mjs'
 import { puttingBack } from '../put-back.mjs'
 import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.mjs'
-import { folded } from '../serve/fold.mjs'
+import { folded } from '../serve/fold-thread.mjs'
 import { mended, shorter } from '../serve/mended.mjs'
+import { onDisk } from '../serve/world-file.mjs'
 import { ROUND, WAVE } from '../rules/shots.mjs'
 import { serve } from './kit.mjs'
 
@@ -253,7 +254,7 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   const renumbered = (f, n) => { const out = Buffer.from(f); out.writeUInt32LE(n, 4); return out }
   const relog = (next, _, first) => { turn++; short.renumbered(first); log.splice(0, log.length, ...next) }
   const other = () => { const left = [...log.entries()].filter(([, f]) => !f.includes(`"car${gone}"`)); relog(left.map(([, f], n) => renumbered(f, n)), null, (n) => left.filter(([i]) => i < n).length) }
-  const short = mended({ log, file, own: () => false, relog, turn: () => turn, rested: () => { rested++ }, became: () => {}, say: () => {},
+  const short = mended({ log, file: onDisk().world(file), own: () => false, relog, turn: () => turn, rested: () => { rested++ }, became: () => {}, say: () => {},
     renumbered: (f, n) => { if (!middle++) midway(); return renumbered(f, n) } })
   const car = (n) => say({ by: 'a', edit: [1, 0], thing: { id: `car${n}` } }), hit = { by: 'a', blast: [X, Y, Z], radius: 1 }, box = ballBox(X, Y, Z, 1)
   const mend = () => { const ground = [1, 0]; for (const [, b] of sectorsOf(box)) { const n = c.world_mend_rows(...b); ground.push(...new Int32Array(c.memory.buffer, c.world_mend_words(), n)) } ground[1] = (ground.length - 2) / 5; say({ by: 'the world', edit: ground, box, heal: 'ground' }) }

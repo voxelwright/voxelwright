@@ -84,9 +84,9 @@ assert.deepEqual(readSkyAsk({ hour: 20, day: 0, weather: 'auto', op: 'sky' }), {
 // ── Kept over a restart ──
 const dir = mkdtempSync(join(tmpdir(), 'world-sky-'))
 try {
-  const file = join(dir, 'world.sky.json'), told = [], replace = (f, b) => writeFileSync(f, b)
+  const file = join(dir, 'world.sky.json'), told = [], kept = { read: () => readFileSync(file, 'utf8'), write: (b) => writeFileSync(file, b) }
   let clock = T0
-  const keeper = (ask = null) => skyKeeper({ file, ask, replace, told: (r) => told.push(r), now: () => clock, random: () => 0.5 })
+  const keeper = (ask = null) => skyKeeper({ kept, ask, told: (r) => told.push(r), now: () => clock, random: () => 0.5 })
   const first = keeper()
   clock += 10 * MIN
   assert.equal(first.set({ hour: 'x' }), 'an hour is 0 to 24')

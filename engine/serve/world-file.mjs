@@ -1,9 +1,13 @@
-// A world's file as a file (#2447): how another takes its place, and how it is read when something of it is bad. It is all
-// there is of what people did to a world, so it is never written over: what is to be the file is written beside it,
+// A world's file as a file (#2447): how another takes its place, and what is kept of it when something of it is bad. It is
+// all there is of what people did to a world, so it is never written over: what is to be the file is written beside it,
 // seen onto the disk, and only then takes its name. A server killed at any moment, or out of room, has the old or the new.
+//
+// A world's host (world-host.mjs) touches the disk through `onDisk` alone, which it is given, so that a world can be kept
+// where there is no disk: whoever keeps it there gives it one of the same names, and holds to what each says.
 
-import { closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
-import { ECHO, LOG, kept } from './protocol.mjs'
+import { appendFileSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 
 /** What the file is written to while it is written anew. */
 export const partOf = (file) => `${file}.part`
@@ -28,45 +32,10 @@ export function takePlace(made, file, tail = Buffer.alloc(0), size = undefined) 
   renameSync(made, file)
 }
 
-/** Has the world's file be these bytes. */
+/** Has the world's file be these bytes, all of them on the disk first. */
 export function rewrite(file, bytes) {
   const part = partOf(file)
   try { writeFileSync(part, bytes); takePlace(part, file, undefined, bytes.length) } catch (e) { rmSync(part, { force: true }); throw e }
-}
-
-/** The frame at a place in a file: {end, kind, is: what `kept` has of it}, or null if there is none that can be read. */
-function frameAt(all, at) {
-  if (at + 12 > all.length) return null
-  const kind = all.readUInt32LE(at), end = at + 12 + all.readUInt32LE(at + 8)
-  if ((kind !== ECHO && kind !== LOG) || end > all.length) return null
-  try { return { end, kind, is: kept(kind, all.subarray(at + 12, end)) } } catch { return null }
-}
-
-/**
- * Where the next good frame is after a bad one at `at`, or the file's end. The bad one's length is gone by if a good
- * frame follows there; else its length is bad too, and the next is known by its number, which is how many are before it.
- */
-function goodAfter(all, at, n) {
-  const end = at + 12 <= all.length ? at + 12 + all.readUInt32LE(at + 8) : Infinity
-  if (end < all.length && frameAt(all, end)) return end
-  for (let p = at + 1; p + 12 <= all.length; p++) {
-    if ((all[p] !== ECHO && all[p] !== LOG) || all[p + 1] || all[p + 2] || all[p + 3]) continue
-    const is = all.readUInt32LE(p + 4)
-    if (is > n && is <= n + (p - at) / 12 + 1 && frameAt(all, p)) return p
-  }
-  return all.length
-}
-
-/** What a world's file holds, in order: {kind, is} for each frame, `is` what `kept` has of it (null: nothing worth keeping), and {bad: [from, to]} for what cannot be read. */
-export function* framesIn(all) {
-  // `n`: the number of the frame before.
-  for (let at = 0, n = -1; at < all.length;) {
-    const f = frameAt(all, at)
-    if (f) { n = all.readUInt32LE(at + 4); at = f.end; yield f; continue }
-    const to = goodAfter(all, at, n)
-    yield { bad: [at, to] }
-    at = to
-  }
 }
 
 /**
@@ -79,3 +48,45 @@ export function setAside(file, all, bad) {
   try { writeAll(fd, ends ? all.subarray(bad[0][0]) : all, 0); fsyncSync(fd) } finally { closeSync(fd) }
   return ends ? `ended in ${size} bytes that cannot be read, now in ${to}; all before them is kept` : `had ${size} bytes in ${bad.length} place${bad.length > 1 ? 's' : ''} that cannot be read: they were passed over, all else is kept, and the file as it was is ${to}`
 }
+
+/** What a world's file is written to while it is made shorter by what has been mended (mended.mjs). */
+export const shorterOf = (file) => `${file}.shorter`
+/** The files that were being written to take the place of a world's when its server was stopped: no use to anyone. */
+export function sweep(file) {
+  for (const name of readdirSync(dirname(file))) if (name.startsWith(`${basename(file)}.fold-`)) rmSync(join(dirname(file), name), { force: true })
+  for (const f of [shorterOf(file), partOf(file)]) rmSync(f, { force: true })
+}
+
+/** Has a file be these bytes, all at once: a stop half way leaves the old one. (It is not waited for till they are on the disk.) */
+export const replace = (file, bytes) => { writeFileSync(`${file}.part`, bytes); renameSync(`${file}.part`, file) }
+
+/** A world's file, and the small ones beside it. */
+function worldFile(file) {
+  mkdirSync(dirname(file), { recursive: true })
+  return {
+    /** What it is called, where the server says something of it, and to the thread that folds it. */
+    name: file,
+    /** When it was last written, ms, or null if there is none yet. */
+    written: () => (existsSync(file) ? statSync(file).mtimeMs : null),
+    /** All of it, or null if there is none yet. */
+    read: () => (existsSync(file) ? readFileSync(file) : null),
+    append: (bytes) => appendFileSync(file, bytes),
+    /** Has it be these bytes: seen onto the disk before they take its place (`rewrite`), or at once, for a world that is running (`replace`). */
+    rewrite: (bytes) => rewrite(file, bytes),
+    replace: (bytes) => replace(file, bytes),
+    /** Keeps what of it cannot be read, and answers what is to be said of that. */
+    setAside: (all, bad) => setAside(file, all, bad),
+    /** Clears away what a stopped server left half made. */
+    sweep: () => sweep(file),
+    /** Another that is made beside it to take its place: `shorter` names the one that is written a piece at a time (`open`: {writeFile, sync, close}); a fold names its own. */
+    shorter: shorterOf(file),
+    open: (made) => open(made, 'w'),
+    take: (made, tail, size) => takePlace(made, file, tail, size),
+    drop: (made) => rmSync(made, { force: true }),
+    /** Something small remembered beside it, by its name: `read` throws, or answers null, where there is nothing to be read. */
+    beside: (what) => ({ read: () => readFileSync(`${file}.${what}`, 'utf8'), write: (bytes) => replace(`${file}.${what}`, bytes) }),
+  }
+}
+
+/** The disk as a host of worlds has it: a world's file (`world`), and whether a look's finer cells are kept (`fine`, by their hash). */
+export const onDisk = (fineDir = '') => ({ world: worldFile, fine: (key) => existsSync(join(fineDir, `${key}.gz`)) })
