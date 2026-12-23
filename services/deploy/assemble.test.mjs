@@ -12,7 +12,7 @@ import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './pub
 import { securityHeaders } from './worker.mjs'
 import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
 
 test('save transfer copies a versioned save to an empty browser store only', () => {
   const values = new Map()
@@ -255,7 +255,7 @@ test('cloudflare.config.ts deploys zahynailo with editor-only Worker routes and 
     assert.equal(personal.entrypoint, './zahynailo-worker.mjs')
     assert.equal(personal.env.ASSETS.type, 'assets')
     assert.deepEqual(personal.assets.runWorkerFirst, ['/blog/drafts', '/blog/drafts/*', '/blog/edit', '/blog/edit/*', '/blog/api/*'])
-    assert.equal(personal.assets.notFoundHandling, '404-page')
+    assert.equal(personal.assets.notFoundHandling, 'none')
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')

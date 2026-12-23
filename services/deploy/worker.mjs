@@ -1,6 +1,6 @@
 // The voxelwright Worker's code (voxels.world, through world-worker.mjs; #450). Everything else is a static asset;
 // this runs only for the paths cloudflare.config.ts sends it first (the city's release, the engine's binary files and
-// /weather) and answers each release or bay file with the quality-11 Brotli copy
+// /weather) and for a request no file matches (not-found.mjs), and answers each release or bay file with the quality-11 Brotli copy
 // sf/build.mjs wrote beside it (`<file>.br`), byte for byte. Static assets alone cannot: an asset given
 // `Content-Encoding: br` in _headers is compressed a second time, and `.bay`, `.far` and `.bin` files are sent
 // uncompressed. `encodeBody: "manual"` sends the stored bytes as they are.
@@ -17,6 +17,7 @@
 import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
 import { ingestFeedback, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
 import { takesBrotli } from './encoding.mjs'
+import { orNotFoundPage } from './not-found.mjs'
 
 const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
 const extension = (path) => (path.includes('.') ? path.slice(path.lastIndexOf('.')) : '')
@@ -196,7 +197,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
           }))
         }
       }
-      const answer = secured(plain)
+      const answer = secured(await orNotFoundPage(plain, request, env))
       if (release && plain.status === 200) {
         answer.headers.set('Cache-Control', RELEASE_CACHE)
         answer.headers.set('Vary', 'Accept-Encoding')

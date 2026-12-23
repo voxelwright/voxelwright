@@ -61,7 +61,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/feed.xml` | An Atom feed of the newest 30 posts, full content. |
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
 | `/robots.txt` | Allows everyone, names the AI crawlers it welcomes, and points at the sitemap. |
-| `/404.html` | "Lost in the fog", the host's not-found page. It has no Markdown twin. |
+| `/404.html` | "Lost in the fog", the not-found page, which the Worker sends for a missing file ([deploy](/deploy#missing-files)). It has no Markdown twin. |
 | `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>

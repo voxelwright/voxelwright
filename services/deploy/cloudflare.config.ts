@@ -37,7 +37,8 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         : ["voxels.world", "www.voxels.world", ...LEGACY_WORLD_HOSTS],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        notFoundHandling: "404-page",
+        // A miss runs the Worker, whose 404 no browser keeps (not-found.mjs, #2432).
+        notFoundHandling: "none",
         // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
         // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
         // Their stored `.br` copies are static assets (free, #1113): engine/page/stored.ts decodes them where the browser can.
@@ -105,7 +106,8 @@ export default defineConfig(({ mode }) => {
       domains: ["zahynailo.dev", "www.zahynailo.dev"],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        notFoundHandling: "404-page",
+        // A miss runs the Worker, whose 404 no browser keeps (not-found.mjs, #2432).
+        notFoundHandling: "none",
         // Public blog and front-page traffic stays 100% free static assets; only owner-only editor/draft routes
         // (and page routes if negotiateMarkdown is enabled) invoke zahynailo-worker.mjs.
         runWorkerFirst,
