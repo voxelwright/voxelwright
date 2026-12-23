@@ -1,5 +1,5 @@
 // #2447. Play one outing per run. Use --built after the first and a separate --out directory for each.
-// --drive or --solo, --bail, --close, --doors, --phone, --map, --trees, --crash or --roll.
+// --drive or --solo, --bail, --close, --doors, --phone, --map, --trees, --crash, --roll or --hill.
 // --three adds Cleo for rear seats, a tyre and a rocket. See guide/multiplayer.md.
 // With no flag, try the radio, a late passenger and a second delivery while the first car is occupied.
 import { together } from './lib/together.mjs'
@@ -8,7 +8,9 @@ import { has } from './kit.mjs'
 setTimeout(() => { console.error('Evening exceeded its time budget'); process.kill(process.pid, 'SIGINT') }, 285_000).unref()
 const phone = has('phone'), three = has('three'), trees = has('trees') || phone
 const t = await together(has('solo') ? ['Ada'] : phone ? ['Bram', 'Ada'] : three ? ['Ada', 'Bram', 'Cleo'] : ['Ada', 'Bram'], {
-  size: [800, 450], phone: phone ? ['Bram'] : [], query: '&street=0' + (has('drive') || has('solo') ? '&quality=med' : '&quality=min&scale=0.7') + '&sound=1&radio_providers=fm' + (trees ? '&fire=1' : ''),
+  // (In the middle of a block that rises 28 in 100.)
+  ...(has('hill') ? { spot: [514258, 662053] } : {}),
+  size: has('hill') ? [1280, 720] : [800, 450], phone: phone ? ['Bram'] : [], query: '&street=0' + (has('drive') || has('solo') || has('hill') ? '&quality=med' : '&quality=min&scale=0.7') + '&sound=1&radio_providers=fm' + (trees ? '&fire=1' : ''),
   server: trees ? ['--valet-minute', '20'] : [],
 })
 const { ada, bram, cleo, check, wait } = t
@@ -611,6 +613,27 @@ async function crash(roll) {
     check(righted.every((c) => c && c.up > 0.8) && await seat(bram, id) === 'front', 'back on its wheels with Bram aboard')
   }
 }
+// The valet on a steep block (#2496): the car comes beside whoever asked, along the slope, and stays there.
+async function hill() {
+  const { at: asked } = await ada.feet(), id = await summon(ada)
+  const [{ at, front, up }] = await all((p) => car(p, id))
+  // How the road rises along the car, by the ground under its ends.
+  const rise = await ada.eval((e, at, f) => (e.ground((at[0] + f[0] * 15) / 10, (at[2] + f[2] * 15) / 10) - e.ground((at[0] - f[0] * 15) / 10, (at[2] - f[2] * 15) / 10)) / 3, at, front)
+  const tilt = Math.acos(up) * 180 / Math.PI, road = Math.atan(Math.abs(rise)) * 180 / Math.PI
+  check(distance(at, asked) < 15, `it comes ${distance(at, asked).toFixed(1)} m from Ada`)
+  check(road > 12 && Math.abs(tilt - road) < 3, `it stands along the slope: ${tilt.toFixed(1)} degrees on a road of ${road.toFixed(1)}`)
+  // Ada looks at its side from the road, Bram from below its end.
+  await ada.put(Math.round(at[0] + front[2] * 62), Math.round(at[2] - front[0] * 62), 0, 8000)
+  const down = rise > 0 ? -1 : 1
+  await bram.put(Math.round(at[0] + front[0] * down * 75 - front[2] * 25), Math.round(at[2] + front[2] * down * 75 + front[0] * 25), 0, 8000)
+  await all((p) => face(p, at, -0.1))
+  await wait(1500)
+  await shot('hill')
+  await wait(8000)
+  const later = await all((p) => car(p, id))
+  check(later.every((c) => c && distance(c.at, at) < 0.5 && !c.damage), 'ten seconds later it stands there still, whole, on both pages ' + JSON.stringify(later.map((c) => c && [distance(c.at, at), c.damage ?? null])))
+  await shot('hill-later')
+}
 const part = async (name, run) => {
   try { await run() } catch (error) {
     check(false, name + ' ' + String(error.stack).slice(0, 550))
@@ -640,6 +663,7 @@ try {
     await outing('close', async () => disconnect(await ride()))
   }
   else if (has('doors')) await doors(await summon(ada))
+  else if (has('hill')) await hill()
   else if (has('close')) await evening(await ride())
   else if (trees) await deliveries()
   else if (three) {

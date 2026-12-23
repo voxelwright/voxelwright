@@ -497,6 +497,7 @@ let checks = [
   ['together-blasts', 'node', ['test/together-blasts.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-hurt', 'node', ['test/together-hurt.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['shared-valet', 'node', ['test/shared-valet.mjs'], false],
+  ['valet-hill', 'node', ['test/valet-hill.mjs'], false],
   ['together-valet', 'node', ['test/together-valet.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['honest-place', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/honest-place.mjs'], false],
   ['car-doors', 'node', ['test/car-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and gets into three parked cars by both sides' }],
