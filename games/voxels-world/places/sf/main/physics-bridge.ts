@@ -1389,8 +1389,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     (kind, data) => (getTelemetry() as { event?: (k: string, d?: Record<string, unknown>) => void } | null)?.event?.(kind, data),
   )
 
+  /** This page's own blasts in a shared world, by place: seen and heard as they were fired, their hole is the world's to tell. */
+  const foretold = new Set<string>()
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
+    if (far && seen && foretold.delete(at.join())) seen = false
     put()
     const start = performance.now()
     if (world.paged && !recoveringEdits && !adopted) {
@@ -1464,6 +1467,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
     if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
+    else if (!foretold.has(at.join())) {
+      const key = at.join()
+      foretold.add(key)
+      setTimeout(() => foretold.delete(key), 10_000)
+      presentImpact(at, radius, sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius))
+    }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */

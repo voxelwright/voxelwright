@@ -31,6 +31,7 @@ import {
   MAX_DURABLE_CUTS,
   MAX_DURABLE_IMPACTS,
   MAX_DURABLE_PLANES,
+  isBulletGlassEvent,
   nextBulletGlass,
   packPhysicalDamage,
   panelPartMask,
@@ -41,6 +42,8 @@ import {
   worldHitToVehicleLocal,
 } from './page/vehicle-damage.ts'
 import { things as livingThings } from './rules/things.mjs'
+import { IN_FLIGHT, shooting } from './rules/shooting.mjs'
+import { LASER_FAR, placeOf, ROUND } from './rules/shots.mjs'
 import { sight } from './rules/sight.mjs'
 import { mark, markHeard, placed, leftOver } from './rules/sampled.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
@@ -960,6 +963,33 @@ function shock(at, radius, by = null) {
     tell(p)
   }
 }
+/** Until when the world is stepped for shots on their way, though no body moves (rules/shooting.mjs). */
+let shotsUntil = 0
+/** What people's weapons fired (rules/shooting.mjs), done as a page alone does it: what they break is the world's, and a car's dents and panes are its record's. */
+const shoot = shooting({
+  core: () => core, look, alive,
+  told: (n) => told(n, false),
+  carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
+  dent: (ref, a, hit) => {
+    const d = ensureDamage(a)
+    if (d.impacts.length >= MAX_DURABLE_IMPACTS) return
+    d.impacts.push({ at: worldHitToVehicleLocal(hit.at, a.pose ?? a.born, a.bornLow ?? a.origLow, a.origLow, a.bornCom), speed: round3(hit.speed), push: round3(hit.push) })
+    commitDamage(ref, a)
+  },
+  pane: (ref, a, hit) => {
+    if (hit === 'repair' || !isBulletGlassEvent(hit)) return
+    ensureDamage(a).bulletGlass = nextBulletGlass(a.damage.bulletGlass, hit)
+    commitDamage(ref, a)
+  },
+  // A bang, not a blast: people start at it and nobody is knocked down. One of a burst is enough.
+  heard: (at, radius) => {
+    const now = Date.now(), last = shocks.findLast((s) => s.kind === 'gunshot')
+    if (last && now / 1000 - last.t < 0.35 && Math.hypot(...last.at.map((v, i) => v - at[i])) < 60) return
+    shocks.push({ at, radius, t: now / 1000, kind: 'gunshot' })
+    while (shocks.length > 32) shocks.shift()
+    emitWorldStimulus('gunshot', at, { now })
+  },
+})
 /** The highest place to stand within six metres of where the land's rule puts the ground: on a heap, if one lies there. Or null. */
 function stand(x, z) {
   const ground = core.feet_at(x, z)
@@ -2236,6 +2266,7 @@ function handle(said) {
     catch (e) { return reply({ id, error: e.message }) }
     return reply({ id, done: true })
   }
+  if (ask.shots) { shoot(ask.shots, ask.guard); shotsUntil = performance.now() + IN_FLIGHT; nudged = true; if (id !== undefined) reply({ id, done: true }); return }
   if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
   if (ask.hold !== undefined && grasp.of(ask.by)) {
     const why = lay({ by: ask.by, put: true })
@@ -2392,6 +2423,8 @@ function boxesOf(said) {
   if (asks) { if (asks.op === 'join') round(joinAt(asks), BODY_REACH, 1); else round(folk.get(asks.by)?.at, BODY_REACH) }
   if (ask) {
     for (const v of [ask.blast, ask.ignite, ask.ball?.from, ask.release, ask.at, ask.thing?.at]) round(v, ASK_REACH)
+    // Where each shot meets something, as far as its page saw; a hand's own ground is held already.
+    for (const s of ask.shots ?? []) { const p = placeOf(s); if (p) round(s[0] === ROUND ? [p[0] + s[5] * s[8], 0, p[2] + s[7] * s[8]] : p, s[0] === ROUND ? 100 : LASER_FAR) }
     if (ask.director?.kind === 'spawn-ramp') round([ask.director.x * 10, 0, ask.director.z * 10], ASK_REACH)
     if (ask.box) out.push([ask.box[0] - 96, ask.box[2] - 96, ask.box[3] + 96, ask.box[5] + 96])
     if (rows) round([rows[0], 0, rows[3]], ASK_REACH)
@@ -2634,7 +2667,7 @@ if (zones) {
   }, 1000)
 }
 
-// Its own clock: sixty times a second while anything moves, burns or flows.
+// Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()
 const tickTimer = setInterval(() => {
   const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
@@ -2642,7 +2675,7 @@ const tickTimer = setInterval(() => {
   // Not while the core is being swapped or shutting down: the old one must say nothing more, and the new one is not whole yet.
   if (swapping || stopped) { last = performance.now(); return }
   const askDt = wallDt * body.rate
-  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
+  if (!nudged && now > shotsUntil && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
     if (fireSeen && !core.bodies_burning()) fireSeen = null
     worldClockMs += Math.min(0.1, askDt) * 1000
     return

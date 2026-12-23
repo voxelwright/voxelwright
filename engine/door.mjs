@@ -34,6 +34,7 @@ import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } fr
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
 import { SEATS } from './rules/car-seats.mjs'
+import { shotsCost } from './rules/shots.mjs'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -241,7 +242,7 @@ export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
 export function budgetOf(ask) {
   // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
-  if (ask.blast) return 'shot'
+  if (ask.blast || ask.shots !== undefined) return 'shot'
   if (ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined) return 'changed'
   if (ask.ignite || ask.ball) return 'shot'
   if (ask.edit && ask.thing !== undefined) return 'made'
@@ -250,6 +251,7 @@ export function budgetOf(ask) {
 
 /** How many shots a blast, a fire or a ball counts as: a rocket's blast (12 cells) is one, and the biggest there is (40) twelve, for the work it is to the world. */
 export const shotCost = (ask) => {
+  if (!ask.blast && ask.shots !== undefined) return shotsCost(ask.shots)
   const radius = ask.blast ? Number(ask.radius) : 0
   return Math.max(1, Math.min(12, Math.ceil((radius / 12) ** 2) || 1))
 }
