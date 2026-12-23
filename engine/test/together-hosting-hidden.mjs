@@ -22,7 +22,8 @@ if (host) {
   const w = new Worker(URL.createObjectURL(new Blob([\`
     let ticks = 0, last = performance.now(), worst = 0
     setInterval(() => { const n = performance.now(); worst = Math.max(worst, n - last); last = n; ticks++ }, 16)
-    onmessage = ({ data }) => { if (data.channel) data.channel.onmessage = (e) => { if (data.channel.readyState === 'open') data.channel.send(e.data) }; else { postMessage({ ticks, worst: Math.round(worst) }); ticks = 0; worst = 0 } }\`])))
+    let frames = 0; const frame = () => { frames++; requestAnimationFrame(frame) }; requestAnimationFrame(frame)
+    onmessage = ({ data }) => { if (data.channel) data.channel.onmessage = (e) => { if (data.channel.readyState === 'open') data.channel.send(e.data) }; else { postMessage({ ticks, worst: Math.round(worst), frames }); ticks = 0; worst = 0; frames = 0 } }\`])))
   pc.ondatachannel = ({ channel }) => w.postMessage({ channel }, [channel])
   globalThis.read = () => new Promise((r) => { w.onmessage = (e) => { r({ seen: document.visibilityState, page: { ticks, worst: Math.round(worst) }, worker: e.data }); ticks = 0; worst = 0 }; w.postMessage({}) })
 } else {

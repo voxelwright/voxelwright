@@ -1,6 +1,9 @@
 // @ts-nocheck
 // SPIKE (#2447, hosting): world.mjs in a Worker of the host's page. Its data comes first, then the module is run.
 import { begin } from './node.ts'
+// A Worker has requestAnimationFrame, and it stops with the tab hidden: page/bay/ingest.ts would wait on it before each tile
+// after the fourth. Node has none, and takes a timer there; so does this.
+self.requestAnimationFrame = undefined
 // For the measurements alone: how much the world's core holds, and how late this Worker's clock runs.
 const cores = [], made = WebAssembly.instantiate, began = performance.now(), says = new BroadcastChannel('hosted-world')
 WebAssembly.instantiate = async (...a) => { const r = await made(...a); const x = (r.instance ?? r).exports; if (x.memory) { cores.push(x.memory); says.postMessage({ core: performance.now() - began }) } return r }

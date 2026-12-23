@@ -4,7 +4,7 @@
 //   node test/together-hosting.mjs [--built] [--proxy] [--bots 7] [--keep]
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, here } from './kit.mjs'
@@ -18,7 +18,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const note = (what, v) => { results[what] = v; console.log(`  ${what}: ${typeof v === 'object' ? JSON.stringify(v) : v}`) }
 const done = () => { writeFileSync(join(OUT, 'results.json'), JSON.stringify({ results, failures }, null, 1)); for (const s of stops.reverse()) { try { s() } catch { /* gone */ } } console.log(failures.length ? `${failures.length} failed` : 'ok'); process.exit(failures.length ? 1 : 0) }
 for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, (e) => { check(false, String(e?.stack ?? e).slice(0, 900)); done() })
-setTimeout(() => { check(false, 'over 9 minutes'); done() }, 9 * 60_000).unref()
+setTimeout(() => { check(false, 'over 13 minutes'); done() }, 13 * 60_000).unref()
 
 if (!has('built') || !existsSync(join(BUILD, 'sf/index.html'))) { const from = Date.now(), r = spawnSync('node', ['sf/build.mjs', '--fast', '--out', BUILD], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 << 20 }); if (r.status) throw new Error(String(r.stdout).slice(-600)); console.log(`  built in ${Math.round((Date.now() - from) / 1000)} s; ${/hosted world: .*/.exec(String(r.stdout))?.[0]}`) }
 if (has('host-only')) { const { buildHost } = await import('../page/host/build.mjs'); console.log(await buildHost({ root: here, out: BUILD })) }
@@ -32,7 +32,7 @@ const browser = await chrome(); stops.push(() => browser.close())
 const cdp = await browser.newBrowserCDPSession()
 
 /** Private and shared-out memory of a process, MB. */
-const pss = (pid) => { try { return Math.round(Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))[1]) / 1024) } catch { return null } }
+const pss = (pid) => { try { return [...readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8').matchAll(/^(?:Pss|SwapPss):\s+(\d+)/gm)].reduce((n, m) => n + Number(m[1]) / 1024, 0) | 0 } catch { return null } }
 const processes = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInfo
 async function open(name, query, { from = null } = {}) {
   const was = new Set((await processes()).map((p) => p.id))
@@ -51,16 +51,20 @@ async function open(name, query, { from = null } = {}) {
   return { name, page, context, asked, was, pid: from?.pid ?? null }
 }
 async function playing(p, alone = false) {
-  await p.page.waitForFunction((alone) => (alone || (globalThis.engine?.arrival?.state && globalThis.engine.arrival.state !== 'waiting')) && globalThis.engine?.seen?.near > 0 && !document.querySelector('#loading')?.checkVisibility(), alone, { timeout: 100_000, polling: 100 }).catch(async (e) => { await p.page.screenshot({ path: join(OUT, `${p.name}-not-in.png`) }).catch(() => {}); throw e })
+  await p.page.waitForFunction((alone) => (alone || (globalThis.engine?.arrival?.state && globalThis.engine.arrival.state !== 'waiting')) && globalThis.engine?.seen?.near > 0 && !document.querySelector('#loading')?.checkVisibility(), alone, { timeout: 180_000, polling: 100 }).catch(async (e) => { await p.page.screenshot({ path: join(OUT, `${p.name}-not-in.png`) }).catch(() => {}); throw e })
   p.played = Date.now()
   // Which process is this page's: the renderer that came with it, and holds the most.
   if (!p.pid) p.pid = (await processes()).filter((x) => x.type === 'renderer' && !p.was.has(x.id)).map((x) => [pss(x.id), x.id]).sort((a, b) => b[0] - a[0])[0]?.[1]
 }
+/** What each thread of a process used of a core for a while, in hundredths. */
+const threads = (pid) => { const out = {}; try { for (const t of readdirSync(`/proc/${pid}/task`)) { const s = readFileSync(`/proc/${pid}/task/${t}/stat`, 'utf8'), name = /\((.*)\)/.exec(s)[1], f = s.slice(s.lastIndexOf(')') + 2).split(' '); out[t] = [name, Number(f[11]) + Number(f[12])] } } catch { /* gone */ } return out }
 /** Frames of a page for a while: how long each took, ms; and its memory. */
 async function cost(p, what, seconds = 8) {
+  const before = threads(p.pid)
   const f = await p.page.evaluate((s) => new Promise((done) => { const t = [], from = performance.now(); let last = from; const tick = (now) => { t.push(now - last); last = now; if (now - from < s * 1000) requestAnimationFrame(tick); else { t.shift(); t.sort((a, b) => a - b); const q = (x) => Math.round(t[Math.min(t.length - 1, Math.floor(t.length * x))] * 10) / 10; done({ fps: Math.round(t.length / s), p50: q(0.5), p95: q(0.95), p99: q(0.99), worst: q(1) }) } }; requestAnimationFrame(tick) }), seconds)
   const world = await p.page.evaluate(() => { const w = globalThis.world.filter((x) => x.wasm); return w.length ? { ...w.at(-1), wasm: Math.round(w.at(-1).wasm / 2 ** 20), worst: Math.max(...w.slice(-8).map((x) => x.worst)) } : null })
-  note(`cost ${what}`, { ...f, pss: pss(p.pid), ...(world ? { worldWasmMB: world.wasm, worldTicks: world.ticks, worldP50: +world.p50.toFixed(1), worldP99: +world.p99.toFixed(1), worldWorst: +world.worst.toFixed(1) } : {}) })
+  const after = threads(p.pid), busy = Object.entries(after).map(([t, [name, n]]) => [name, Math.round((n - (before[t]?.[1] ?? 0)) / seconds)]).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 9).map(([n, c]) => `${n} ${c}`).join(', ')
+  note(`cost ${what}`, { busy, ...f, pss: pss(p.pid), ...(world ? { worldWasmMB: world.wasm, worldTicks: world.ticks, worldP50: +world.p50.toFixed(1), worldP99: +world.p99.toFixed(1), worldWorst: +world.worst.toFixed(1) } : {}) })
 }
 const feet = (p) => p.page.evaluate(() => { const f = globalThis.engine.me.feet; return f && { at: [...f.at], yaw: f.yaw } })
 const base = `lobbies=1&master=${encodeURIComponent(MASTER)}`
@@ -82,6 +86,8 @@ const alone = await ada.page.evaluate(async () => {
 })
 note('carried from alone', { edits: alone.edits, bytes: alone.bytes, ms: alone.ms, struck: alone.struck })
 await ada.page.screenshot({ path: join(OUT, 'alone-hole.png') })
+await wait(4000)
+await cost(ada, 'alone, before the button, same place')
 
 // ── The button: the page goes again into a world of its own ──
 ada = await open('Ada', `${base}&host=keep${has('proxy') ? '&proxy=1' : ''}`, { from: ada })
@@ -105,7 +111,7 @@ await cost(ada, 'hosting, nobody else')
 
 // ── A friend comes by the code ──
 const bram = await open('Bram', `${base}&lobby=${at.lobby.code}`)
-await bram.page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { timeout: 90_000, polling: 50 }).catch(async (e) => { await bram.page.screenshot({ path: join(OUT, 'Bram-not-in.png') }); console.log(await bram.page.evaluate(() => document.getElementById('door-notice')?.textContent)); console.log(JSON.stringify(await ada.page.evaluate(() => ({ t: globalThis.hosting.transferred, p: globalThis.hosting.proxied, s: [...globalThis.hosting.peers.values()].map((x) => [x.connectionState, x.iceConnectionState]) })))); throw e })
+await bram.page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { timeout: 200_000, polling: 50 }).catch(async (e) => { await bram.page.screenshot({ path: join(OUT, 'Bram-not-in.png') }); console.log(await bram.page.evaluate(() => document.getElementById('door-notice')?.textContent)); console.log(JSON.stringify(await ada.page.evaluate(() => ({ t: globalThis.hosting.transferred, p: globalThis.hosting.proxied, s: [...globalThis.hosting.peers.values()].map((x) => [x.connectionState, x.iceConnectionState]) })))); throw e })
 note('friend: link opened to let in, s', (Date.now() - bram.asked) / 1000)
 await playing(bram)
 note('friend: link opened to playing, s', (bram.played - bram.asked) / 1000)

@@ -81,15 +81,17 @@ export async function keepFiles(names) {
     if (size) { const b = new Buffer(size); handle.read(b, { at: 0 }); files.set(name, b) }
   }
 }
-export const fsCost = { appends: 0, ms: 0, worst: 0 }
+export const fsCost = { appends: 0, ms: 0, worst: 0, refused: null }
 const timed = (f) => { const t = performance.now(); f(); const ms = performance.now() - t; fsCost.appends++; fsCost.ms += ms; fsCost.worst = Math.max(fsCost.worst, ms) }
-const store = (p, b) => { files.set(p, b); const h = kept.get(p); if (h) timed(() => { h.truncate(0); h.write(b, { at: 0 }); h.flush() }) }
+/** Writes to a kept file; where the browser refuses (a private window, a full disk) the world plays on in memory and `fsCost.refused` says so. */
+const keep = (p, f) => { const h = kept.get(p); if (!h) return; try { timed(() => { f(h); h.flush() }) } catch (e) { fsCost.refused = e.name; kept.delete(p); try { h.close() } catch { /* gone */ } } }
+const store = (p, b) => { files.set(p, b); keep(p, (h) => { h.truncate(0); h.write(b, { at: 0 }) }) }
 const missing = (p) => { throw Object.assign(new Error(`no such file here: ${p}`), { code: 'ENOENT' }) }
 export const existsSync = (p) => files.has(named(p))
 export const readFileSync = (p, as) => { const b = files.get(named(p)) ?? missing(p); return as ? b.toString(as) : b }
 export const writeFileSync = (p, v) => store(named(p), Buffer.from(v))
 // (Nothing reads a kept file back but the next start, so memory does not hold it twice.)
-export const appendFileSync = (p, v) => { const h = kept.get(named(p)); if (h) return timed(() => { h.write(v, { at: h.getSize() }); h.flush() }); store(named(p), Buffer.concat([files.get(named(p)) ?? Buffer.alloc(0), Buffer.from(v)])) }
+export const appendFileSync = (p, v) => { if (kept.has(named(p))) return keep(named(p), (h) => h.write(v, { at: h.getSize() })); store(named(p), Buffer.concat([files.get(named(p)) ?? Buffer.alloc(0), Buffer.from(v)])) }
 export const renameSync = (a, b) => { const v = files.get(named(a)) ?? missing(a); files.delete(named(a)); store(named(b), v) }
 export const unlinkSync = (p) => void files.delete(named(p))
 export const mkdirSync = () => {}
