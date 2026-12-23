@@ -99,6 +99,7 @@ const ROUTES = [
   { m: 'POST', p: '/world/say', who: 'all', by: 'body', rate: 'say', why: 'talking: heard by whoever is near' },
   { m: 'POST', p: '/world/act', who: 'all', by: 'body', rate: 'act', why: 'doing what a rule offers (playing its game)' },
   { m: 'POST', p: '/world/pick', who: 'all', by: 'body', rate: 'act', why: 'picking from what a rule shows' },
+  { m: 'POST', p: '/world/valet', who: 'all', by: 'body', rate: 'valet', most: 1 << 20, why: 'a car of one\'s own brought near, or the one they sit in mended: the world holds each person to one (rules/valet.mjs)' },
   { m: 'POST', p: '/world/drive', who: 'all', by: 'drive', rate: 'drive', why: 'riding a living thing: only the one this connection is on' },
   // Asking about the world: answers, nothing changed
   { m: 'GET', p: '/world/at', who: 'all', q: ['x', 'y', 'z'], rate: 'look', why: 'what a cell is' },
@@ -126,7 +127,7 @@ const ROUTES = [
   { m: 'POST', p: '/core/look', who: 'admin', rate: 'ask', why: 'the core read again from the host\'s disk' },
 ]
 /** A connection's own limits, a second unless said (flags of server.mjs). `backlog` is bytes of replies a page has asked for and not read. */
-const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20,
+const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20, valet: 3,
   // What one person who is not an admin may make (#526), kept by who they are, not by their connection: things made a
   // minute, changes to things' records a minute (each is kept for good), shots a second (blasts, fires and balls, by
   // `shotCost`: ten seconds' worth may go at once), things standing and their cells all told
@@ -556,7 +557,7 @@ export function door(o) {
       }
       if (stopped) { try { pc.close() } catch { /* already */ } pc = null; unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
       c = { pc, ch: {}, n, chunk: CHUNK_LEAST, you: null, name: '', admin: false, address: null, addressKey: null, since: Date.now(), last: Date.now(), streams: new Map(), parts: null, inflight: 0, riding: null, boarding: null, seat: null, closed: false, aborts: new Set(), queued: 0, queue: [], drained: null, newest: null, line: new Line(), placed: 0, again: null,
-        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), drive: pool(limits.drive), look: pool(limits.look) } }
+        pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), valet: pool(limits.valet), drive: pool(limits.drive), look: pool(limits.look) } }
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
       c.gone = Promise.withResolvers()

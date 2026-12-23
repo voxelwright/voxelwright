@@ -386,7 +386,7 @@ export function createLivingSkin(ls: LivingShared) {
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
   const repairByHand = () => {
-    if (!ls.riding || ls.race.keep) return
+    if (!ls.riding || ls.seatName !== 'driver' || ls.race.keep) return
     const pt = powertrainOf(ls.riding)
     if ((ls.riding.controls ?? 'drive') === 'drive' && pt !== 'scooter') {
       ls.o.audio?.event('trunk', 0.72, pt)
@@ -399,6 +399,15 @@ export function createLivingSkin(ls: LivingShared) {
   const chassisOf = (thing: Thing) => (thing === ls.riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
+    // In a shared world the car's driver has it mended there, whole, and every page hears of it (#2447).
+    const world = ls.o.world, ref = thing.ref
+    if (world && ref && thing === ls.riding) {
+      void world.valet({ mend: ref }).then((why) => { if (!thing.alive) return; if (why) repairHere(thing, wear); else repairLook(thing) })
+      return
+    }
+    repairHere(thing, wear)
+  }
+  const repairHere = (thing: Thing, wear?: number) => {
     const glass = ls.dents.get(dentId(thing, 0))
     if (ls.o.world && thing.ref && (thing.durableDamage?.bulletGlass || glass?.shatteredPanes || glass?.bulletGlassHits?.length)) {
       ls.sendBulletGlass(thing, 'repair')

@@ -11,7 +11,7 @@ For the keys a player uses to drive, walk and look, see [gameplay](/gameplay). F
 
 | Body | What it is | Moved by | Source |
 | --- | --- | --- | --- |
-| Living thing | A made thing whose record's `controls` has a motor. Its cells leave the world while it lives. | The core's solver: the world process in a shared world, the page's own solver in a world the page runs alone | `Controls` in `engine/page/living.ts`, `engine/core/src/bodies/living/` |
+| Living thing | A made thing whose record's `controls` has a motor. Its cells leave the world while it lives. A car brought by a shared city's [valet](/multiplayer#cars-by-valet) never has any there. | The core's solver: the world process in a shared world, the page's own solver in a world the page runs alone | `Controls` in `engine/page/living.ts`, `engine/core/src/bodies/living/` |
 | A person's own body | Someone at a page on their feet: a box 1.4 m tall on a springy leg that reaches 0.6 m down | That person's page, in a core of its own that is told every edit the world tells of | `engine/page/person.ts` |
 | Actor | A body the world moves for a rule. Everyone sees it. | The world process, for the rule that owns it | `actor` in `engine/world.mjs`, `engine/about.mjs` (Rust WASM tiled navmesh HPA*, panic flow fields & ORCA/RVO2 crowd avoidance with JS fallback) |
 | Seat | A body for an agent or any program that joins with `POST /world/join` | The world process, a step at a time over the world's cells | `engine/world.mjs` |
@@ -40,6 +40,7 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `bare` | Where riders sit and the eye is when it is drawn as its own cells, cut, if its look is taller than its body (the hand-written car's are 3 cells lower) |
 | `fine` | Its look in finer cells (below) |
 | `hero`, `husk`, `powertrain` | Portable same-origin HMS1 mesh descriptor, HSK1 pack reference, and powertrain class (`combustion`, `electric`, `scooter`) preserved across shared/replayed spawns (`engine/page/vehicle-damage.ts`) |
+| `rims` | `bronze`: the prize wheels, which each page draws as its own |
 | `plate` | Only ever null: a car with its plate mounts bare, as a story car may be. Any other car's plate goes by its body, so no name is written here ([License plates](/engine-page#license-plates)) |
 | `damage` | Written by the world: compact durable vehicle damage revision (`rev`, pose-independent `impacts`, `partMask`, `wheel_health`, `charred`, `glassCrack`, coarse `planes`, structural `cuts`, and physical `wear`/`detached_panels`/`hull_crush`) so snapshot restore and slow/late recovery match live play (#1151) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |

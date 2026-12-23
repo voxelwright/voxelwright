@@ -645,7 +645,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     const phone = phoneOs
     installValet = () => {
       if (phone.apps.some(app => app.id === 'garage')) return
-      phone.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history, carSummon))
+      phone.registerApp(createGarageApp(garageChoice, summonCarNow, () => alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history, carSummon))
     }
     if (!onboarding || checkpoint(save)?.stage === 'handoff') installValet()
     const deliveryCtrl = del.ctrl!

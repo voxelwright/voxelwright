@@ -490,6 +490,8 @@ let checks = [
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   ['figure', 'node', ['test/figure.mjs'], false, here, { noCore: true }],
   ['together-blasts', 'node', ['test/together-blasts.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['shared-valet', 'node', ['test/shared-valet.mjs'], false],
+  ['together-valet', 'node', ['test/together-valet.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together', 'node', ['test/together.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-figures', 'node', ['test/together-figures.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-chooser', 'node', ['test/together-chooser.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with a player' }],

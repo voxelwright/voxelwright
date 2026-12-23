@@ -387,10 +387,10 @@ export function allowed(body) {
 export const MOTOR = { front: [0, 3], grip: [0, 4], power: [0, 2000], top: [0, 1500], steer: [0, 1.2], hover: [0, 200], lift: [0, 600], upright: [0, 60], turns: [0, 12], jump: [0, 300], tough: [10, 2000] }
 export const SIDE_MOST = 256, BODY_SIDE_MOST = 96, OUT = 8
 export const STRANGER_RECORD_MOST = 40960
-export const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain']
+export const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain', 'rims']
 const within = (v, [lo, hi]) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const near3 = (p, size, out) => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
-export function strangerControls(c, body) {
+export function strangerControls(c, body, most = BODY_SIDE_MOST) {
   const wide = Math.max(body[0], body[2]), size = [wide, body[1], wide]
   if (!c || typeof c !== 'object' || Array.isArray(c) || !controlsOf(c)) return 'a living thing has a scheme (drive, fly, hover or ride) and a motor'
   const extra = Object.keys(c).find((k) => !CONTROL_KEYS.includes(k))
@@ -408,7 +408,8 @@ export function strangerControls(c, body) {
   if (c.hero !== undefined && !checked.hero) return 'a living thing\'s hero mesh descriptor is invalid'
   if (c.husk !== undefined && !checked.husk) return 'a living thing\'s HSK1 mesh descriptor is invalid'
   if (c.powertrain !== undefined && checked.powertrain !== c.powertrain) return 'a living thing\'s powertrain is combustion, electric or scooter'
-  if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, BODY_SIDE_MOST])))) return `a living thing's size is at most ${BODY_SIDE_MOST} cells a side`
+  if (c.rims !== undefined && checked.rims !== c.rims) return 'a living thing\'s rims are bronze or its own'
+  if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, most])))) return `a living thing's size is at most ${most} cells a side`
   return null
 }
 export function stranger(ask, as, was) {

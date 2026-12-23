@@ -131,7 +131,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride, from the driver's seat (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), drive only what they ride, from the driver's seat (`drive`), and have a car of their own brought or mended (`valet`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -146,7 +146,7 @@ Each connection has its own pools, under the ones the world server keeps for eve
 | Bytes sent a minute (`--up-mb`) | 24 MB |
 | Columns of `/world/tops` a second (`--columns`) | 65,536 |
 | Replies asked for and not read (`--backlog-mb`) | 32 MB, then the connection is closed |
-| A second, by route | 15 asks, 15 `here`, 10 `act` and `pick`, 3 `say`, 12 `drive`, 20 questions, 20 `ctl` messages (`{got}` apart: 200 in 10 seconds) |
+| A second, by route | 15 asks, 15 `here`, 10 `act` and `pick`, 3 `say`, 12 `drive`, 20 questions, 3 `valet`, 20 `ctl` messages (`{got}` apart: 200 in 10 seconds) |
 | Streams | 1 at a time, 2 opens in 10 s |
 | Fine looks sent | 4 a minute, 16 MB each |
 | Request bodies | 8 MB |
@@ -190,6 +190,23 @@ A shot leaves from within 30 m of where its page says it is, and a rocket's crat
 A driver can claim one live vehicle at a time.
 
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
+
+### Cars by valet
+
+In a shared city G, the phone's Valet and the touch button bring your car as they do alone, in its paint and on its wheels. The page finds up to twelve clear places on the street near the player, nearest first, and sends them with the car to `POST /world/valet` ([serve/valet.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/valet.mjs) checks every field). The world picks the first place that is free there and then: within 75 m of the player, on level ground, clear of walls, people and other cars. So two who ask for the same place both get a car.
+
+[rules/valet.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/valet.mjs) keeps the cars:
+
+- Each player has one car out. The next one takes its place, unless somebody sits in the first. That one becomes a street car, and goes 2 minutes after it is left.
+- A car goes 2 minutes after its player has left the server, and 15 minutes after anyone last touched it if nobody is within 100 m. The server's `--valet-left` and `--valet-idle` change these.
+- A player may have 6 brought in a minute (`--valet-minute`). Past that, the answer is a sentence for their screen, as every refusal is.
+- Anyone may drive any car, and a blast may destroy any car.
+
+A valet car is a body from the start. Its cells are never edits of the world, so a car that goes leaves the street as it was. Its record carries `valet: true` and `by`, whose it is, and its id starts with `valet-`, which nothing else may use. A minute after it goes, what the world's file holds of it is dropped, and a world started again has none of them. The record tells a mesh car's id, paint and rims by name; each page wears its own copy of the mesh, and draws a car it has no mesh of by the body's cells.
+
+Whoever drives a car can have it mended whole (`{by, mend: id}`) and put back on its wheels (`{by, right: id}`).
+
+On the page, `engine.myCar()` answers `{id, at}` for the car this player last had brought or drove, or null: `id` is its record's in a shared world, `at` the middle of it in cells.
 
 ## The wire
 
@@ -413,4 +430,4 @@ await t.done()
 
 The rig's sky stands still and clear at two in the afternoon, so pictures can be compared. `query: '&hour=21'` or `'&rain=1'` sets it, and any of `--hour`, `--day-minutes` and `--weather` in `server` gives the sky back to the server.
 
-`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. `engine.fleetCar(id)` gives the record of a car of the fleet, for `engine.alive.spawn({...record, low})`. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn. `cd engine && node test/together-unlocks.mjs` has a player come in with the golden RPG earned (`unlocks.ts`) beside one who has not.
+`cd engine && node test/together-valet.mjs` has two players summon, drive and swap cars. `cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. `engine.fleetCar(id)` gives the record of a car of the fleet, for `engine.alive.spawn({...record, low})`. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn. `cd engine && node test/together-unlocks.mjs` has a player come in with the golden RPG earned (`unlocks.ts`) beside one who has not.

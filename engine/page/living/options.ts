@@ -61,6 +61,8 @@ export interface LivingOptions {
   /** The page's person gets on a thing (true) or is set down off it (false): a body on foot is taken up and put down. */
   ridden?: (on: boolean, eye?: { readonly x: number; readonly y: number; readonly z: number }, keepHeld?: boolean) => void
   made?: () => Things
+  /** In a shared world: what this page's own fleet knows of a mesh car by its id, which a record does not tell (where its wheels are, and the box its mesh rests in). Null for a car it has not. */
+  fleetOf?: (id: string) => Promise<Pick<Thing, 'ownWheels' | 'coarseMesh'> | null>
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
   /**
