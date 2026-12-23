@@ -4,17 +4,10 @@
 // strip of finishes and the search key; then the page. On a phone the rail is a row of chips under
 // the header, and a note gets a bar of octagonal keys. Everything here is links and words first:
 // what only a script can do (lamps, finishes, search) is shown once a script has said it is there
-// (html[data-js]).
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { escapeHtml as e } from "./markdown.mjs";
+// (html[data-js]). The Worker composes these pages too (live.mjs), so nothing here reads a file.
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.mjs";
-
-const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
-const { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } =
-  // a checkout has the kit's sources, an installed package its prepared modules
-  await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/hardware-theme.js")).find((file) => fs.existsSync(file))));
 
 export const WORLD_URL = "https://voxels.world";
 const REPO_URL = "https://github.com/voxelwright/voxelwright";
@@ -43,16 +36,24 @@ const standard = resolveHardwareBuild();
 export const BUILD_ATTRS = Object.entries(standard).map(([k, v]) => ` data-vx-${kebab(k)}="${e(String(v))}"`).join("")
   + ` data-vx-mat="${matFor[standard.enclosure]}" style="--vx-craft-led:${standard.lightingColor};--vx-craft-brightness:${standard.lightingBrightness}"`;
 
+// What each finish changes in the default build, for one that came on a link from the game (`linkWithFinish`): it is
+// worn from the first paint here, and kept by static/rack.js (`takeFinish`).
+const changes = Object.fromEntries(Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, Object.fromEntries(Object.entries(build).filter(([k, v]) => v !== standard[k]))]));
+
 // Also run again when the page comes back from the back/forward cache, when one prepared ahead is
 // opened, and when a finish is chosen here or in another tab, so no page shows an old finish.
 export const WEAR = `<script>
 {
-  const r = document.documentElement, b = document.body, mats = ${JSON.stringify(matFor)};
+  const r = document.documentElement, b = document.body, mats = ${JSON.stringify(matFor)}, finishes = ${JSON.stringify(changes)};
   r.dataset.js = "";
   if (/Mac|iPhone|iPad/.test(navigator.platform)) r.dataset.mac = "";
   const wear = () => {
     let c = null;
     try { c = JSON.parse(localStorage.getItem(${JSON.stringify(HARDWARE_BUILD_KEY)})); } catch {}
+    const [, id, at] = /^#finish=([a-z-]+)\\.([0-9a-z]+)$/.exec(location.hash) ?? [];
+    if (Object.hasOwn(finishes, id)) try {
+      if (!c || (finishes[id].enclosure ?? ${JSON.stringify(standard.enclosure)}) !== c.enclosure && parseInt(at, 36) > Number(localStorage.getItem(${JSON.stringify(HARDWARE_PICKED_KEY)}))) c = finishes[id];
+    } catch { c = finishes[id]; }
     c = { ...${JSON.stringify(standard)}, ...(c && typeof c === "object" ? c : null) };
     if (!Object.hasOwn(mats, c.enclosure)) c.enclosure = ${JSON.stringify(standard.enclosure)};
     for (const k in c) b.setAttribute("data-vx-" + k.replace(/[^a-z]/gi, "").replace(/[A-Z]/g, (l) => "-" + l.toLowerCase()), c[k]);
@@ -219,12 +220,13 @@ ${p.summary ? `<p class="note-summary">${e(p.summary)}</p>` : ""}
 
 // The hero's picture is the owner's to give: static/rack/hero.webp (about 3.3 to 1), with
 // hero-phone.webp (3 to 2) beside it for a narrow screen. Until there is one the window shows a
-// contour map drawn in CSS (static/site.css), and nothing stands in for the picture.
-const PICTURES = path.resolve(import.meta.dirname, "../static/rack");
+// contour map drawn in CSS (static/site.css), and nothing stands in for the picture. The build says
+// which of the two files there are (`site.rackPictures`).
 function heroPicture(site) {
-  if (!fs.existsSync(path.join(PICTURES, "hero.webp"))) return "";
+  const there = site.rackPictures ?? [];
+  if (!there.includes("hero.webp")) return "";
   const at = (p) => sitePath(site.base, "/rack/" + p);
-  const phone = fs.existsSync(path.join(PICTURES, "hero-phone.webp")) ? `<source media="(max-width: 45rem)" srcset="${at("hero-phone.webp")}">` : "";
+  const phone = there.includes("hero-phone.webp") ? `<source media="(max-width: 45rem)" srcset="${at("hero-phone.webp")}">` : "";
   return `<picture>${phone}<img src="${at("hero.webp")}" alt="${e(site.heroAlt ?? "Voxel San Francisco")}" fetchpriority="high"></picture>\n`;
 }
 

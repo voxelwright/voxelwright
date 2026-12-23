@@ -1,6 +1,6 @@
 // Reads every page of the built blog in every finish and says which words are too faint for what is drawn
 // under them (WCAG AA, on the pixels). Exits 1 if any is.
-//   npm run build && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-legends.mjs [/blog/about/ ...]
+//   npm run build -- --posts && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-legends.mjs [/blog/about/ ...]
 // Serves dist/ on a loopback port, or uses BASE. FINISH=a,b keeps to those finishes.
 import { createRequire } from "node:module";
 import { resolve } from "node:path";

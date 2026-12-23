@@ -157,7 +157,7 @@ try {
   if (publicHost) check(publicRelease, 'the deployed realm uses the public shell')
   if (publicRelease) {
     const cut = await page.evaluate(() => ({
-      servers: !!document.querySelector('#realm .lobbies, #realm .esc-servers'),
+      servers: [...document.querySelectorAll('#realm .esc-servers')].some((el) => el.checkVisibility()),
       tuner: !!globalThis.engine.raceTuner,
       boards: globalThis.engine.boards?.records.length ?? 0,
       alpha: !!document.querySelector('#alpha-notice, script[src="/alpha.js"]'),

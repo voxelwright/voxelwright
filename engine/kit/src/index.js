@@ -87,8 +87,8 @@ export { FONTS, registerFont, makeFont, layout as layoutText, measure as measure
 
 export { plant, pot, STAGES, stageOf } from './core/plant.js';
 export { sound, cue, volume as soundVolume, auditionSwitchSound } from './core/sound.js';
-export { HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS,
-  resolveHardwareBuild, loadHardwareBuild, saveHardwareBuild, applyHardwareBuild } from './core/hardware-theme.js';
+export { HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS,
+  resolveHardwareBuild, loadHardwareBuild, saveHardwareBuild, applyHardwareBuild, linkWithFinish, takeFinish } from './core/hardware-theme.js';
 export { bindHardwareRange, mountStereoVu } from './core/hardware-controls.js';
 
 const hardwareStroke = {

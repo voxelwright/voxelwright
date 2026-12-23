@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, transform } from "esbuild";
 import { copyModules } from "voxelmorphism/browser";
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { CARD, CLEAR_REALM_KEY, SF_NIGHT } from "./pages.mjs";
 import { blogPath, frontTwin, HOME, sitePath } from "../lib/paths.mjs";
 

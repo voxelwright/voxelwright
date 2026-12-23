@@ -28,7 +28,11 @@
   one light and one way of pressing. A part says how high it stands, how far it is pressed and how
   hard its lamp is driven. The light makes the shadow and the glow from that: `hardware-light.css` for
   CSS, `engine/page/hw-ui/wgsl/lighting.ts` for WebGPU. A part never paints a shadow of its own, and
-  `engine/test/hardware-light.mjs` fails one that does.
+  `engine/test/hardware-light.mjs` fails one that does. In the game the WebGPU light leans to the side the
+  sun is on, or the moon at night (#2414): it swings at most 65° from straight up and never comes from
+  below. CSS keeps the rest direction, above and a little to the left, as does WebGPU indoors and in
+  Studio. Only edges tell the two apart, and flat faces keep their level, so a part drawn by either
+  still belongs to the same set.
 - **Physical fittings (#1351, owner, December 11, 2026):** caps descend into fixed sockets and return
   to full height after release (disclosure triggers are the sole exception per `engine/kit/SPEC.md`
   and stay seated while their panel is open). Dark LED grooves and lenses remain visible at rest on
@@ -184,14 +188,25 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
     `kmh`) and hides with `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes
     while Settings is open.
 
+- **One glass family in play (#2437).** The minimap, health, stars, weapon strip, tachometer and mission strips
+  are the same piece of hardware: the kit's `.vx-machined` housing with `data-vx-glass`, a dark pane that bends
+  and tints the live street inside a thin rim of the chosen finish. No piece paints a housing of its own, adds
+  screws, or puts a black box inside the glass; LEDs sit in it, each in its own dark socket. The pane is dark in
+  every finish, so its ink is always light, and all it says stands 4.5:1 off it over a white street
+  (`engine/test/hud-glass.mjs`). A status ring goes round a whole housing, never part of one. Mission strips use
+  the kit's keys, with Vermilion on the one key that accepts.
 - **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
   edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
   phone's `env(safe-area-inset-*)` (`--vx-hud-edge-top`, `-right`, `-bottom` and `-left`).
 
-- **The radial wheel has eight slots** in four arcs (heavy primaries on top, sidearms right, close quarters
-  at the bottom, utility and toys left), numbered `1`–`8` for direct equip. While it is open the world
+- **The radial wheel has eight bays with one weapon in each**, numbered `1`–`8` for direct equip. The first
+  page is the finished arsenal, in places that never move. Anything experimental waits on a second page that
+  only a setting adds. By touch, a flick from the tool key picks by direction. While it is open the world
   behind it blurs and a single-player simulation slows to about 0.15×; every exit path (close, `Esc`,
-  window blur, pause, death) restores 1×, and a shared session never slows.
+  window blur, pause, death) restores 1×, and a shared session never slows. Its glass bends the live
+  street on every graphics tier but the lowest, which keeps the CSS wheel (owner, December 22, 2026, #2414).
+  The display in the middle is smoked but clear enough to make out the street, as in the mocks, and
+  every word on the wheel stands 4.5:1 off whatever is behind it.
 
 - **Unanchored design briefs.** When exploring a new UI direction with a design tool or reviewer, give
   the problem, constraints, and real current-head screenshots — never prescribe the layout upfront.

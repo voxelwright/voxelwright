@@ -23,3 +23,6 @@ __pycache__/
 
 # Local canary build output
 /games/sandbox/dist/
+
+# Working copies of blog posts (npm --prefix services/site run blog): drafts stay out of this public repository.
+/services/site/posts/*

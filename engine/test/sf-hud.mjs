@@ -30,7 +30,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer, IGPU } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
@@ -324,7 +325,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     }
     return box
   }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, .police-hud .ph-wanted, .police-hud .ph-health, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #lobby-tag, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, .police-hud .ph-wanted, .police-hud .ph-health, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -355,6 +356,8 @@ try {
       // (What the device says if it is lost, #255: the card on the page says only that it was.)
       await context.addInitScript(watch, true)
       const openModePage = async (ctx, mode) => {
+        // (Headless Chrome reads an NVIDIA card's canvas as black, so its frames are copied out.)
+        if (!IGPU) await mirrorPage(ctx)
         const page = await ctx.newPage(), errors = [], cErrors = []
         page.on('pageerror', (e) => errors.push(e.message))
         page.on('console', (m) => { if (m.type() === 'error') cErrors.push(m.text().slice(0, 240)) })
@@ -442,7 +445,7 @@ try {
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
         if (phone) check(p.twice === 0, `the touch trigger withdraws while the wheel is open (${p.twice} keys besides it say it)`)
         // No stray dot on the pie (#255): a round mark standing apart from a tool's picture reads as a pip left behind (the
-        // Tennis ball beside slot 13 did). The tool in hand is marked once, and not by a round dot (the one by slot 2).
+        // Tennis ball beside slot 13 did). The tool in hand is marked once.
         const dots = await page.evaluate(() => {
           const meets = (a, b) => a.left <= b.right + 0.5 && a.right >= b.left - 0.5 && a.top <= b.bottom + 0.5 && a.bottom >= b.top - 0.5
           const lone = []
@@ -451,14 +454,11 @@ try {
             const shapes = [...slot.querySelectorAll('svg > *')].map((el) => ({ el, r: el.getBoundingClientRect() }))
             for (const s of shapes) if (/^(circle|ellipse)$/.test(s.el.tagName) && !shapes.some((o) => o !== s && meets(s.r, o.r))) lone.push(slot.getAttribute('aria-label'))
           }
-          const mine = document.querySelector('#realm .wheel.had .slot.mine')
-          const marks = mine ? [mine, ...mine.querySelectorAll('*')].filter((el) => el.checkVisibility()).map((el) => getComputedStyle(el, '::after')).filter((cs) => cs.content !== 'none' && cs.content !== 'normal' && cs.display !== 'none').map((cs) => {
-            const w = parseFloat(cs.width) || 0, h = parseFloat(cs.height) || 0, br = cs.borderTopLeftRadius, rad = br.endsWith('%') ? (parseFloat(br) / 100) * Math.min(w, h) : parseFloat(br) || 0
-            return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10, round: rad >= Math.min(w, h) * 0.4 && Math.max(w, h) < Math.min(w, h) * 1.5 }
-          }) : []
-          return { lone, marks }
+          // (What is in hand is marked by its own LED staying lit, #2407: one slot, the lens of the same bay.)
+          const at = (sel, cls) => [...document.querySelectorAll(`#realm .wheel.had ${sel}`)].flatMap((el, i) => (el.classList.contains(cls) ? [i] : []))
+          return { lone, held: at('.slot', 'mine'), lit: at('.led', 'mine') }
         })
-        check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
+        check(dots.lone.length === 0 && dots.held.length === 1 && JSON.stringify(dots.held) === JSON.stringify(dots.lit), `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, by its bay's LED (${JSON.stringify([dots.held, dots.lit])})`)
         const poly = await page.evaluate(() => {
           const bezel = document.querySelector('#realm .wheel.had svg.disc .chassis')
           const well = document.querySelector('#realm .wheel.had svg.disc .chassis-rim')
@@ -770,8 +770,8 @@ try {
       const phoneKey = () => page.evaluate(() => { const el = document.querySelector('[data-panel="phone-trigger"]'); if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round) })
       const ride = async (scheme) => {
         const keyAfoot = phone ? await phoneKey() : null
-        // (On a desk the servers key has the top left corner where a master is known, as on the live site: one stands in for it here.)
-        if (!phone) await page.evaluate(() => { const r = document.querySelector('div#realm'); if (r && !r.querySelector('.lobbies')) { const b = Object.assign(document.createElement('button'), { className: 'vx-button lobbies stand-in', type: 'button', textContent: 'Servers' }); r.append(b) } })
+        // (On a desk a server's tag has the top left corner while in one: one stands in for it here.)
+        if (!phone) await page.evaluate(() => { if (!document.querySelector('#lobby-tag')) document.body.append(Object.assign(document.createElement('button'), { id: 'lobby-tag', className: 'vx-button stand-in', type: 'button', textContent: 'Fern Hollow' })) })
         const got = await page.evaluate(async (scheme) => {
           const e = globalThis.engine
           // (Off whatever was ridden before, where getting off failed.)
@@ -844,7 +844,7 @@ try {
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') || !!el.querySelector('.hud-lens[data-vx-hw="touch-glass"]')?.checkVisibility() } })
-          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
+          return { servers: seen(document.querySelector('#lobby-tag')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
@@ -977,11 +977,11 @@ try {
         } else {
           if (scheme === 'drive') {
             // (#1332: driving on a desk the top corners are clear, and the tachometer is the car's own read-out.)
-            check(shown.keys.length === 0 && !shown.card && !shown.servers && !shown.gear && !shown.phoneKey, `drive: on a desk the top corners are clear: no card, servers key, gear or phone key, and no keys (${JSON.stringify({ keys: shown.keys.length, card: shown.card, servers: shown.servers, gear: shown.gear, phone: shown.phoneKey })})`)
+            check(shown.keys.length === 0 && !shown.card && !shown.servers && !shown.gear && !shown.phoneKey, `drive: on a desk the top corners are clear: no card, server tag, gear or phone key, and no keys (${JSON.stringify({ keys: shown.keys.length, card: shown.card, servers: shown.servers, gear: shown.gear, phone: shown.phoneKey })})`)
             check(shown.dial, 'drive: on a desk the tachometer is shown')
           } else {
             check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
-            check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+            check(shown.servers, `${scheme}: a server's tag is shown beside the card (measured against it above)`)
           }
           // (#255: no seat view on a desk either: V does nothing, and C goes round the outside views only.)
           await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
@@ -996,7 +996,7 @@ try {
         await page.waitForTimeout(120)
         const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
         check(off && !after.choosing && after.afoot && after.ask === !phone, `${scheme}: ${phone ? 'Get off' : 'F'} sets the body down, the wheel not opened, and the on-foot controls return (${JSON.stringify({ off, ...after })})`)
-        await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
+        await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#lobby-tag.stand-in')?.remove() })
       }
       if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(300) }
       if (rideOnly) {
@@ -1160,7 +1160,7 @@ try {
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of Tab after holding it, a tap (the quick swap), the arrows
-        // and Enter, Q / E through a slot, the mouse, a number, Escape, a click, and a right click's pin.
+        // and Enter, Q / E to the next page, the mouse, a number, Escape and a click.
         if (wheel && !phone) {
           const now = () => page.evaluate(() => ({ tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing }))
           /** Tab held down until the wheel is there (it comes only once it is held; on a slow machine a frame can hold it back). */
@@ -1181,27 +1181,23 @@ try {
           check(!arrowed.choosing && arrowed.tool !== unholstered.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${unholstered.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
-          // Q / E go through a slot's tools in place: Sidearm I, the third slot (6.7 Pistol, Deagle .50, Laser), E once.
-          await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
+          // One bay, one weapon (#2407). Q / E turn the page, which only Experimental adds; the wheel opens on the arsenal.
+          await page.evaluate(() => { globalThis.engine.pickTool(3); globalThis.engine.playHud.setExperimental(true) }); await page.waitForTimeout(100)
           await hold()
-          const pistols = await slot(2); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
+          const arsenal = (await slot(0)).name
           await page.keyboard.press('KeyE'); await page.waitForTimeout(100)
-          const cycled = await slot(2)
-          await page.keyboard.up('Tab'); await page.waitForTimeout(150)
-          check(pistols.name === '6.7 Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
+          const second = (await slot(0)).name
+          await page.keyboard.press('KeyQ'); await page.waitForTimeout(100)
+          const again = (await slot(0)).name
+          await page.keyboard.press('Escape'); await page.keyboard.up('Tab'); await page.waitForTimeout(150)
+          await page.evaluate(() => globalThis.engine.playHud.setExperimental(false))
+          check(arsenal === 'AK47' && second === 'Lightsaber' && again === 'AK47' && (await now()).tool === 'AK47', `with Experimental on, E turns to the second page and Q back (${arsenal}, ${second}, ${again})`)
           // Held, the mouse over a wedge (the pointer free), let go: what it shows, three round from the one held.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
           const aimed = await slot(3 % n); await page.mouse.move(aimed.x, aimed.y, { steps: 4 }); await page.waitForTimeout(250)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           check((await now()).tool === aimed.name && !(await now()).choosing, `holding Tab, pointing at ${aimed.name} and letting go picks it (${(await now()).tool})`)
-          // A right click on a wedge pins it.
-          await hold()
-          const pinned = await slot(1); await page.mouse.move(pinned.x, pinned.y, { steps: 4 }); await page.mouse.click(pinned.x, pinned.y, { button: 'right' }); await page.waitForTimeout(100)
-          const dot = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[1].classList.contains('pinned'))
-          await page.keyboard.press('Escape'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)
-          check(dot, `a right click pins ${pinned.name}`)
-          await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('vw.toolPins.v1') } catch { /* none */ } })
           // A number; Escape leaves it as it was; a click on a wedge.
           await hold(); await page.keyboard.press('Digit2'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)
           const numbered = await now(), two = await slot(1)
@@ -1257,7 +1253,7 @@ try {
           for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: k[0] + ((to.x - k[0]) * i) / 8, y: k[1] + ((to.y - k[1]) * i) / 8 }] }); await page.waitForTimeout(30) }
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await page.waitForTimeout(200)
           // (Fists has no tool to name: it is the hands put away.)
-          const slid = to.name === 'Unarmed' ? await page.evaluate(() => document.documentElement.classList.contains('holstered')) : (await now()).tool === to.name
+          const slid = to.name === 'Fists' ? await page.evaluate(() => document.documentElement.classList.contains('holstered')) : (await now()).tool === to.name
           check(!(await now()).choosing && slid, `a slide onto ${to.name} and let go picks it (${(await now()).tool})`)
           await page.touchscreen.tap(k[0], k[1]); await page.waitForTimeout(200)
           const tapped = (await now()).choosing, six = await slot(5)
@@ -1269,7 +1265,7 @@ try {
           await page.touchscreen.tap(safe.left + 30, vh - safe.bottom - 30); await page.waitForTimeout(200)
           check(away && !(await now()).choosing && (await now()).tool === six.name, `a tap away from the disc puts it away as it was (${(await now()).tool})`)
         }
-        // The wand is in the opt-in Experimental slot: enable Experimental, pick Wand, and verify choosing another tool puts it away.
+        // The wand is on the opt-in Experimental page: enable Experimental, pick Wand, and verify choosing another tool puts it away.
         if (wheel) {
           await page.evaluate(() => globalThis.engine.playHud.choose(false))
           await page.evaluate(() => globalThis.engine.playHud.setExperimental(true))
@@ -1288,8 +1284,8 @@ try {
             }
             await page.waitForTimeout(300)
           }
-          // The wand shares the Fun slot, 8: its number takes the slot, and again goes on to the slot's next tool.
-          for (let k = 0; k < 4 && !(await page.evaluate(() => globalThis.engine.wand.held)); k++) { await page.keyboard.press('Digit8'); await page.waitForTimeout(300) }
+          // The wand is bay 7 of the second page: its number takes the arsenal's weapon there, and pressed again the wand (#2407).
+          for (let k = 0; k < 4 && !(await page.evaluate(() => globalThis.engine.wand.held)); k++) { await page.keyboard.press('Digit7'); await page.waitForTimeout(300) }
           const inHand = await page.evaluate(() => ({ held: globalThis.engine.wand.held, says: document.querySelector(matchMedia('(pointer: coarse)').matches ? '#realm .toolkey' : '#realm .held')?.textContent.trim() }))
           await look('wand', 'the wand in hand')
           const firstShown = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[0].querySelector('.name').textContent.trim())
@@ -1563,8 +1559,10 @@ try {
         const at = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return r.width && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [r.left + r.width / 2, r.top + r.height / 2] : null }, sel)
         const gear = await at('#realm .fold')
         if (gear) { await page.touchscreen.tap(...gear); await page.waitForTimeout(500) }
+        const unasked = await at('#realm .sky .home')
+        await page.evaluate(() => { const i = document.querySelector('#realm input.acc-experimental-settings'); if (!i.checked) i.click() })
         const key = await at('#realm .sky .home')
-        check(!!key, 'by touch the Settings panel has Back to the view')
+        check(!unasked && !!key, 'by touch the Settings panel has Back to the view, once Experimental settings is on (#2436)')
         if (key) {
           await page.touchscreen.tap(...key)
           const backed = await until(page, () => !globalThis.engine.first.engaged && document.documentElement.classList.contains('first') && globalThis.engine.explore.state !== 'leaving', 20_000)

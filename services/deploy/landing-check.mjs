@@ -10,7 +10,11 @@
 //   a worker that never saw the landing's own `.gz` copies: every far tile 404'd until the page gave up, ~75 s);
 // - the eggs' lists, when the page has the eggs' media.
 //
-//   node landing-check.mjs <folder> | <https://origin>
+//   node landing-check.mjs <folder>
+//   node landing-check.mjs <https://origin> [<folder just deployed there>]
+//
+// With the folder, a live check first waits until "/" imports that folder's bundle: for some seconds after a deploy
+// the edge can still give the page before it, whose assets are gone (a good deploy of 2026-12-22 was rolled back so).
 //
 // Node's own modules only (publish.sh runs it from this folder). Exits 1 on any miss, listing them.
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -24,7 +28,8 @@ const STORED = /^(?:releases|bay)\//
 const BINARY = /\.(bay|far|bin|pack)$/
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' }
 
-/** A reader of a folder laid out as the origin's root: `get(path)` answers `{ status, type, text() }`. */
+/** A reader of a folder laid out as the origin's root: `get(path)` answers `{ status, type, text() }`. A caller that
+ * will call `text()` asks with `get(path, true)`: a live origin keeps only those bodies, and only of a 200. */
 export function folderHost(dir) {
   const root = resolve(dir)
   return {
@@ -37,39 +42,74 @@ export function folderHost(dir) {
   }
 }
 
-/** A reader of a live origin, asking a missing file again a few times while a new deploy reaches the edge. */
+/** A reader of a live origin, asking a missing file again a few times while a new deploy reaches the edge. Every
+ * body is read or cancelled here: one left open holds its socket, and Node with it, ~100 s past the last check. */
 export function originHost(origin, { tries = 4, wait = 3000 } = {}) {
   return {
     name: origin,
-    async get(path) {
+    async get(path, read = false) {
       for (let i = 1; ; i++) {
-        const r = await fetch(new URL(path, origin), { headers: { 'Cache-Control': 'no-cache' } }).catch((e) => ({ status: 0, headers: new Headers(), text: async () => String(e) }))
-        if ((r.status === 200 || i >= tries)) return { status: r.status, type: r.headers.get('content-type') ?? '', text: () => r.text() }
+        const r = await fetch(new URL(path, origin), { headers: { 'Cache-Control': 'no-cache' } }).catch(() => ({ status: 0, headers: new Headers() }))
+        const keep = read && r.status === 200
+        const body = keep ? await r.text() : ''
+        if (!keep) await r.body?.cancel().catch(() => {})
+        if (r.status === 200 || i >= tries) return { status: r.status, type: r.headers.get('content-type') ?? '', text: async () => body }
         await new Promise((ok) => setTimeout(ok, wait))
       }
     },
   }
 }
 
-/** Checks `host`; answers `{ ok, lines }`, one line a check. */
-export async function checkLanding(host) {
+/** `fn` over `items`, at most `limit` at once; the answers in the items' order. */
+async function pooled(items, fn, limit = 8) {
+  const out = Array(items.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]) }
+  }))
+  return out
+}
+
+/** The landing bundle a page's gate imports, by its file's name. */
+const entryOf = (page) => /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+async function frontOf(host) {
+  const front = await host.get('/', true)
+  return front.status === 200 ? await front.text() : ''
+}
+
+/** Checks `host`; answers `{ ok, lines }`, one line a check. `deployed`: a reader of the folder just deployed to it,
+ * whose page is waited for (`tries` times, `wait` ms apart) before anything that page asks for is checked. */
+export async function checkLanding(host, { deployed, tries = 30, wait = 3000 } = {}) {
   const lines = [], misses = []
   const note = (ok, what) => { lines.push(`${ok ? 'ok  ' : 'MISS'} ${what}`); if (!ok) misses.push(what) }
   const answers = (a) => a.status === 200 && !/^text\/html/.test(a.type)
 
-  const front = await host.get('/')
-  const page = front.status === 200 ? await front.text() : ''
-  const entry = /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+  const wanted = deployed && entryOf(await frontOf(deployed))
+  let page = await frontOf(host)
+  for (let i = 1; wanted && entryOf(page) !== wanted && i < tries; i++) {
+    await new Promise((ok) => setTimeout(ok, wait))
+    page = await frontOf(host)
+  }
+  const entry = entryOf(page)
   note(!!entry, `/ holds the landing and its gate imports its bundle${entry ? ` (${entry})` : ''}`)
   if (!entry) return { ok: false, lines }
+  if (deployed) note(entry === wanted, `/ is the page just deployed${entry === wanted ? '' : `: it still imports ${entry}, not ${wanted}`}`)
+  if (misses.length) return { ok: false, lines }
 
   // ── The code ──
-  const seen = new Set([entry]), todo = [entry], missing = []
-  while (todo.length) {
-    const file = todo.pop(), a = await host.get(`/assets/${file}`)
-    if (!answers(a)) { missing.push(`${file} (${a.status} ${a.type})`); continue }
-    if (!file.endsWith('.js')) continue
-    for (const [, name] of (await a.text()).matchAll(ASSET)) if (!seen.has(name)) { seen.add(name); todo.push(name) }
+  const seen = new Set([entry]), missing = []
+  // A wave at a time: what a wave's files name is the next one, so the order never depends on who answered first.
+  for (let wave = [entry]; wave.length;) {
+    const got = await pooled(wave, async (file) => {
+      const a = await host.get(`/assets/${file}`, file.endsWith('.js'))
+      if (!answers(a)) return { miss: `${file} (${a.status} ${a.type})` }
+      return { text: file.endsWith('.js') ? await a.text() : '' }
+    })
+    wave = []
+    for (const { miss, text = '' } of got) {
+      if (miss) missing.push(miss)
+      for (const [, name] of text.matchAll(ASSET)) if (!seen.has(name)) { seen.add(name); wave.push(name) }
+    }
   }
   const css = [...seen].filter((f) => f.endsWith('.css')).length
   note(!missing.length, `every asset the landing's code names answers: ${seen.size} files, ${css} stylesheets${missing.length ? `; missing ${missing.length}: ${missing.slice(0, 6).join(', ')}` : ''}`)
@@ -84,7 +124,7 @@ export async function checkLanding(host) {
     const plain = await host.get(`/${path}`)
     return answers(plain) ? 'plain' : `missing (${plain.status} ${plain.type})`
   }
-  const pointerAnswer = await host.get('/current.json')
+  const pointerAnswer = await host.get('/current.json', true)
   const pointer = answers(pointerAnswer) ? JSON.parse(await pointerAnswer.text()) : null
   note(!!pointer?.manifest, `/current.json names the release${pointer?.manifest ? ` (${pointer.manifest})` : ''}`)
   const realm = JSON.parse(/<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(page)?.[1] ?? 'null')
@@ -95,7 +135,7 @@ export async function checkLanding(host) {
     note(how === 'copy' || how === 'plain', `${pointer.manifest}: ${how}`)
     let manifest = null
     if (how === 'plain' || how === 'copy') {
-      const plain = await host.get(`/${pointer.manifest}`)
+      const plain = await host.get(`/${pointer.manifest}`, true)
       if (answers(plain)) manifest = JSON.parse(await plain.text())
     }
     const cut = realm?.packs?.landing ? [`${rel}/${realm.packs.landing}`] : Object.values(manifest?.far?.landing?.tiles ?? {}).map((t) => `${rel}/${t.path}`)
@@ -117,10 +157,10 @@ export async function checkLanding(host) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const where = process.argv[2]
-  if (!where) { console.error('usage: node landing-check.mjs <folder> | <https://origin>'); process.exit(2) }
+  const [where, folder] = process.argv.slice(2)
+  if (!where) { console.error('usage: node landing-check.mjs <folder> | <https://origin> [<folder just deployed there>]'); process.exit(2) }
   const host = /^https?:\/\//.test(where) ? originHost(where) : folderHost(where)
-  const { ok, lines } = await checkLanding(host)
+  const { ok, lines } = await checkLanding(host, { deployed: folder && folderHost(folder) })
   console.log(`landing-check ${host.name}`)
   for (const l of lines) console.log(`  ${l}`)
   if (!ok) { console.log('landing-check: the landing misses files it asks for (#2288)'); process.exit(1) }

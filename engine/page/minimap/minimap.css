@@ -7,21 +7,12 @@
 @media (pointer: fine) { :root { --mm-head-h: 22px; } }
 #minimap {
   position: fixed;
-  left: max(18px, env(safe-area-inset-left));
-  bottom: max(18px, env(safe-area-inset-bottom));
+  left: var(--vx-hud-edge-left, 9px);
+  bottom: var(--vx-hud-edge-bottom, 9px);
   width: var(--mm-w);
   height: var(--mm-h);
   box-sizing: border-box;
   padding: 3px;
-  border-radius: 7px;
-  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
-  box-shadow:
-    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
-    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
-    0 8px 22px rgb(0 0 0 / 0.48),
-    0 1px 4px rgb(0 0 0 / 0.34);
-  backdrop-filter: var(--vx-hw-blur, none);
-  -webkit-backdrop-filter: var(--vx-hw-blur, none);
   z-index: 6;
   cursor: pointer;
   pointer-events: auto;
@@ -43,25 +34,18 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
-/* One continuous housing under the map and its street header. On a
-   desktop the header extends above the map. On touch it sits inside.
-   Only this backing participates in the hardware pass. The cartography,
+/* One housing under the map and its street header (#1376, #2437), and the only thing here that is painted as one: the
+   kit's .vx-machined.sm, as the health, stars and weapon strips wear, drawn by the hardware pass as smoked glass. On a
+   desk it reaches up behind the header (--mm-over); on touch the header sits inside the footprint. The cartography,
    directions and hit target keep their own resolution and behaviour. */
-#minimap .mm-housing { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
-@media (pointer: fine) {
-  html.mm-headed:not(.first):not(.scoped) #minimap .mm-housing { top: calc(-1 * var(--mm-head-h)); }
-}
-#minimap:has(> .mm-housing[data-vx-gpu]),
-#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head {
-  background: transparent !important;
-  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-}
-#minimap:has(> .mm-housing[data-vx-gpu]):not(.police-wanted, .police-searching),
-#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { box-shadow: none !important; }
-#minimap:has(> .mm-housing[data-vx-gpu])::before { content: none !important; }
-html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { color: #2a2824; }
+#minimap { --mm-over: 0px; }
+@media (pointer: fine) { html.mm-headed:not(.first):not(.scoped) #minimap { --mm-over: calc(-1 * var(--mm-head-h)); } }
+#minimap .mm-housing { position: absolute; inset: var(--mm-over) 0 0; pointer-events: none; }
+/* (The page's own shadow: a clipped housing cannot cast one. The pass casts its own.) */
+#minimap::before { content: ""; position: absolute; inset: var(--mm-over) 0 0; border-radius: 4px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.42), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
+#minimap:has(> .mm-housing[data-vx-gpu])::before { content: none; }
 
-/* ── The header bar (#1329): the same smoked, bolted chassis carried up over the map. It says the street in general
+/* ── The header bar (#1329): the street's line in the housing's own glass, over the map. It says the street in general
    and its neighbourhood, or, driving a route with the next turn under 500 ft, the turn, its distance and a mint-teal
    arrow. On touch the header shares the existing map footprint. ── */
 #minimap .mm-head {
@@ -75,28 +59,14 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
   align-items: center;
   gap: 6px;
   padding: 3px 8px 0;
-  border-radius: 7px 7px 0 0;
-  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
-  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -8px 18px rgb(0 0 0 / 0.32);
   color: var(--vx-hw-ink, #ede7dc);
-  font: 700 10.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  font: 700 10.5px/1 var(--vx-font, system-ui, sans-serif);
   letter-spacing: 0.07em;
   text-transform: uppercase;
   white-space: nowrap;
   pointer-events: none;
   z-index: 5;
 }
-#minimap .mm-head::before, #minimap .mm-head::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 50%;
-  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
-}
-#minimap .mm-head::before { left: 2px; }
-#minimap .mm-head::after { right: 2px; }
 #minimap .mm-words { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
 #minimap .mm-dist { flex: none; font: 700 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--vx-nav-teal, #3ee6c4); }
 #minimap .mm-turn { flex: none; display: none; width: 16px; height: 14px; place-items: center; border-radius: 3px; background: var(--vx-nav-teal, #3ee6c4); color: #06211b; box-shadow: 0 0 6px rgb(62 230 196 / 0.45); }
@@ -106,25 +76,11 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
 #minimap .mm-head.turn .mm-turn { display: grid; }
 #minimap .mm-head:not(.turn) .mm-dist { display: none; }
 @media (pointer: fine) {
-  html.mm-headed:not(.first) #minimap { border-top-left-radius: 0; border-top-right-radius: 0; }
   html.mm-headed:not(.first) #minimap .mm-head { display: flex; }
-  /* One housing, header and map (#1376): the street's line is seated inside the top of the frame, and the frame round
-     the map is one even thickness on its sides and foot. The seam between them goes (the map's top highlight and the
-     header's own shadow), and one shadow and one top highlight wrap the whole chassis. The M keycap goes on the desk
-     too: the map's key is said in its name and its tooltip. */
-  html.mm-headed:not(.first) #minimap { box-shadow: 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset; }
-  html.mm-headed:not(.first):not(.scoped) #minimap::before { content: ""; position: absolute; inset: calc(-1 * var(--mm-head-h)) 0 0; border-radius: 7px; box-shadow: 0 8px 22px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
-  html.mm-headed:not(.first) #minimap .mm-head { padding: 2px 9px 0; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset; font: 600 11px/1 var(--vx-font-ui, system-ui, sans-serif); letter-spacing: 0.02em; text-transform: none; }
+  /* (The M keycap goes on the desk too: the map's key is said in its name and its tooltip.) */
+  html.mm-headed:not(.first) #minimap .mm-head { padding: 2px 8px 0; font: 600 11px/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.02em; text-transform: none; }
   html.mm-headed:not(.first) #minimap .mm-head.turn { font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
   html.mm-headed #minimap .mm-key { display: none; }
-  /* (Glazed ceramic's housing is ivory: its header reads in dark ink, with no shadow under the letters. Opaque, for
-     reduced transparency, the housing is the enclosure's dark solid, and the ink is light again.) */
-  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-head { color: #2a2824; }
-  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-words { text-shadow: none; }
-  @media (prefers-reduced-transparency: reduce) {
-    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-head { color: var(--vx-hw-ink, #ede7dc); }
-    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-words { text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
-  }
   /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
      header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
      when the page puts it there, stays.) */
@@ -134,35 +90,10 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
   html.mm-headed:not(.first) #minimap:hover { transform: none; }
 }
 
-#minimap .mm-screw {
-  position: absolute;
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 50%;
-  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
-  box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.72) inset, 0 0.5px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
-  pointer-events: none;
-  z-index: 3;
-}
-#minimap .mm-screw::after {
-  content: "";
-  position: absolute;
-  left: 0.7px;
-  right: 0.7px;
-  top: 1.4px;
-  height: 0.7px;
-  background: rgb(0 0 0 / 0.62);
-  transform: rotate(-32deg);
-}
-#minimap .mm-screw.tl { top: 2px; left: 2px; }
-#minimap .mm-screw.tr { top: 2px; right: 2px; }
-#minimap .mm-screw.bl { bottom: 2px; left: 2px; }
-#minimap .mm-screw.br { bottom: 2px; right: 2px; }
-
 #minimap .mm-clip {
   position: absolute;
   inset: 3px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--vx-hw-well, #101519);
   box-shadow: 0 1.5px 5px rgb(0 0 0 / 0.78) inset;
 }
@@ -170,7 +101,7 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
 #minimap .mm-rim {
   position: absolute;
   inset: 0;
-  border-radius: 4px;
+  border-radius: 2px;
   border: 1px solid rgb(0 0 0 / 0.45);
   box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 -1px 0 rgb(0 0 0 / 0.45) inset;
   pointer-events: none;
@@ -235,12 +166,7 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
   align-items: center;
   padding: 0 18px;
   color: var(--vx-hw-ink, #e2ebf0);
-  background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
-  backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
-  -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
-  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
-  box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
-  font: 700 12.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  font: 700 12.5px/1 var(--vx-font, system-ui, sans-serif);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -248,17 +174,12 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
   opacity: 0;
   transition: opacity 0.6s ease-out;
 }
-#hood-toast::before, #hood-toast::after { content: ""; position: absolute; top: 50%; width: 3.5px; height: 3.5px; margin-top: -1.75px; border-radius: 50%; background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a)); box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.7) inset; }
-#hood-toast::before { left: 6px; }
-#hood-toast::after { right: 6px; }
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
 html:is(.first, .arriving, .map-open, .scoped, .phone-open, .drawer, .auto-store-open) #hood-toast,
 html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), [data-panel="free-roam"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }
-@media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
-html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--dh-enc-solid, rgb(22 27 33)); }
 
 /* Touch layouts: keep bottom-left free for the hollow thumb gimbal and place slim minimap at top-left. */
 @media (pointer: coarse) {
@@ -268,7 +189,7 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
   }
   html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-head {
     display: flex; top: 0; bottom: auto; padding: 0 7px; gap: 3px;
-    font-size: 9px; letter-spacing: 0; text-transform: none; border-radius: 6px 6px 0 0;
+    font-size: 9px; letter-spacing: 0; text-transform: none;
   }
   html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-clip { top: var(--mm-head-h); }
   #minimap .mm-turn { width: 11px; height: 11px; }
@@ -293,15 +214,8 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
     width: 104px;
     height: 64px;
     padding: 2.5px;
-    border-radius: 6px;
   }
-  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
-  #minimap .mm-rim { border-radius: 3.5px; }
-  #minimap .mm-screw { width: 3px; height: 3px; }
-  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
-  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
-  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
-  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
+  #minimap .mm-clip { inset: 2.5px; }
   #minimap .mm-ov {
     inset: -5px !important;
     width: calc(100% + 10px) !important;
@@ -316,15 +230,8 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
     width: 110px;
     height: 66px;
     padding: 2.5px;
-    border-radius: 6px;
   }
-  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
-  #minimap .mm-rim { border-radius: 3.5px; }
-  #minimap .mm-screw { width: 3px; height: 3px; }
-  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
-  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
-  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
-  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
+  #minimap .mm-clip { inset: 2.5px; }
   #minimap .mm-ov {
     inset: -5px !important;
     width: calc(100% + 10px) !important;
@@ -1763,10 +1670,6 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
 
 /* Accessibility: reduced transparency (media query + user toggle html[data-vx-solid="1"]) */
 @media (prefers-reduced-transparency: reduce) {
-  #minimap {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
   #minimap .mm-key { background: #101519; }
   #world-map {
     --wm-surface: #121215;
@@ -1778,16 +1681,6 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
-}
-html[data-vx-solid="1"] #minimap {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-html[data-vx-solid="1"][data-vx-finish="smoke"] #minimap {
-  background: linear-gradient(180deg, #323842 0%, #1a1e24 100%);
-}
-html[data-vx-solid="1"][data-vx-finish="opal"] #minimap {
-  background: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
 }
 html[data-vx-solid="1"] #minimap .mm-key { background: #101519; }
 html[data-vx-solid="1"] #world-map {
@@ -1803,9 +1696,6 @@ html[data-vx-solid="1"] #world-map :is(.wm-search-row, .wm-search-body, .wm-cat-
 
 /* Accessibility: higher contrast */
 @media (prefers-contrast: more) {
-  #minimap {
-    box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.6) inset, 0 8px 20px rgb(0 0 0 / 0.72);
-  }
   #minimap .mm-key {
     border-color: rgb(255 255 255 / 0.55);
     opacity: 1;

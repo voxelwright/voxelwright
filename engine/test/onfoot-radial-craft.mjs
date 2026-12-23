@@ -3,7 +3,7 @@
 //
 //   1. The wheel, built on a stand-in DOM as play-hud.ts builds it: all eight bays carry a milled LED groove at rest,
 //      dark; marking a bay lights only that bay's groove (no LED appears from nowhere); the hub is a dark OLED well that
-//      reads the tool's name, its magazine, its silhouette, and the category over `‹ 1/2 ›` or `SLOT <N>`.
+//      reads the tool's name, its magazine, its silhouette, and what it is over the page's name.
 //   2. The wheel wears all seven Finish & Fittings enclosures, live from `html[data-vx-enclosure]`, each lighting its
 //      preset's accent (Vermilion on Obsidian & Walnut, cyan on Atomic Purple); the hub never takes an enclosure's tint;
 //      reduced transparency makes it opaque. Slow motion while open stays 80–90%.
@@ -12,16 +12,17 @@
 //      enclosure.
 //   4. The minimap's header is the street and its cross street, never a house number; the M keycap is gone on the desk;
 //      the district toast is brief and steps aside for the intro, the open map and the scope.
-//   5. Three overlaps seen on the ROG Ally: the held weapon's bar crossing its `1/2`, the hub's foot crossing the
-//      octagon's walls (worked out from the well's own points and the stylesheet's sizes, with estimated text widths),
-//      and the district toast over a notice or the arrival's title.
+//   5. The district toast over a notice or the arrival's title. (That the wheel's own pictures and words keep apart and
+//      inside their glass is measured in a real page: weapon-wheel.mjs.)
 //
 // How it looks beside the references is a GPU capture (sf-hud.mjs, the PR's checklist), not this.
 //
 //   node test/onfoot-radial-craft.mjs
 import { readPlayHud } from './lib/page-source.mjs'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 let passed = 0
 const failures = []
@@ -107,10 +108,10 @@ globalThis.document = {
 }
 
 const radialSrc = read('page/radial.ts')
-const { radial, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
+const { radial, TOOL_ICONS, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
 const { HARDWARE_OPTIONS, HARDWARE_PRESETS } = await import('../kit/src/core/hardware-theme.js')
-const SLOTS = ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun']
-const wheel = radial(['AK47', 'AWP', '6.7 Pistol', 'Mac-10', 'Unarmed', 'Lightsaber', 'Charge', 'Fireball'], 'Choose a weapon', { tags: SLOTS })
+const { ARSENAL, WEAPON_CLASS } = await import('../page/weapon-roster.ts')
+const wheel = radial(ARSENAL, 'Choose a weapon', { kindOf: (n) => WEAPON_CLASS[n] ?? '', idle: 'Unarmed' })
 const leds = () => wheel.el.querySelectorAll('.led')
 const lit = () => leds().filter((e) => e.classList.contains('on'))
 const hub = (cls) => wheel.el.querySelector(`.middle .${cls}`)
@@ -124,7 +125,7 @@ check('all eight bays have a milled LED groove at rest, a dark channel with its 
   for (const e of leds()) assert.match(e.getAttribute('d'), /^M -?[\d.]+ -?[\d.]+ L -?[\d.]+ -?[\d.]+$/, 'a straight groove along the rim')
   assert.equal(wheel.el.querySelectorAll('.tile').length, 8, 'eight cavities')
   assert.equal(wheel.el.querySelectorAll('.chassis').length, 1, 'one chassis round them')
-  assert.equal(wheel.el.querySelectorAll('.standoff').length, 8, 'a standoff at each seam')
+  assert.equal(wheel.el.querySelectorAll('.standoff').length, 16, 'two screws at each seam')
 })
 check('marking a bay lights only that bay\'s groove, and the old one goes dark', () => {
   wheel.mark(0)
@@ -142,27 +143,33 @@ check('each lit groove sits outside its own bay, along its outer rim (bay 1 at t
   assert.ok(Math.abs(x1) < 0.01 && y1 < -96, `bay 1's groove is above it (${x1}, ${y1})`)
   assert.ok(Math.abs(x5) < 0.01 && y5 > 96, `bay 5's groove is below it (${x5}, ${y5})`)
 })
-check('the hub reads name, magazine, silhouette, the category and `‹ 1/2 ›` for a slot of two tools', () => {
-  wheel.set(0, 'AK47', '1/2')
-  wheel.ammo(0, '28 / ∞')
+check('what is in hand keeps its LED lit while another bay is pointed at (#2407)', () => {
   wheel.held(0)
+  assert.deepEqual(lit(), [leds()[0]], 'with nothing marked it glows itself')
+  wheel.mark(7)
+  assert.deepEqual(lit(), [leds()[7]])
+  assert.deepEqual(leds().filter((e) => e.classList.contains('mine')), [leds()[0]])
+  wheel.mark(-1)
+})
+check('the hub reads name, magazine, silhouette and what it is, and the page only where there is another', () => {
+  wheel.ammo(0, '28 / ∞')
   assert.equal(hub('word').textContent, 'AK47')
   assert.equal(hub('ammo').textContent, '28 / ∞')
   assert.match(hub('hub-ic').innerHTML, /<svg>/, 'the tool\'s silhouette')
-  assert.equal(hub('cat').textContent, 'Longarm I')
-  assert.equal(hub('var').hidden, false)
-  assert.equal(hub('var').textContent, '‹1/2›')
-  assert.equal(hub('slotno').hidden, true)
-})
-check('and the category and `SLOT N` for a slot of one', () => {
-  wheel.mark(2)
-  assert.equal(hub('word').textContent, '6.7 Pistol')
-  assert.equal(hub('cat').textContent, 'Sidearm I')
+  assert.equal(hub('cat').textContent, 'Assault rifle')
   assert.equal(hub('var').hidden, true)
-  assert.equal(hub('slotno').hidden, false)
-  assert.equal(hub('slotno').textContent, 'Slot 3')
+  wheel.page('Arsenal')
+  assert.equal(hub('var').hidden, false)
+  assert.equal(hub('var').textContent, '‹Arsenal›')
+  wheel.page(null)
+  wheel.mark(7)
+  assert.equal(hub('word').textContent, 'Rocket')
   assert.equal(hub('ammo').textContent, '', 'no magazine the game does not know')
   wheel.mark(-1)
+})
+check('the guns are cut from the models the game draws, and are not stale (#2407)', () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('../sf/weapons/silhouettes.mjs', import.meta.url)), '--check'], { stdio: 'pipe' })
+  for (const n of ARSENAL) assert.ok(TOOL_ICONS[n], `${n} has a picture`)
 })
 check('slow motion while open is 80–90% (tunable inside it), never in a shared world', () => {
   assert.ok(WHEEL_TIME_SCALE >= 0.1 && WHEEL_TIME_SCALE <= 0.2)
@@ -197,7 +204,7 @@ check('the chassis, cavities, grooves and lit bounce draw from the enclosure\'s 
   assert.match(wheelCss, /\.radial \.chassis \{[^}]*fill: var\(--rw-chassis\)/)
   assert.match(wheelCss, /\.radial \.wedge \{[^}]*fill: var\(--rw-cavity\)/)
   assert.match(wheelCss, /\.radial \.led\.on \{[^}]*stroke: var\(--rw-led\)/)
-  assert.match(wheelCss, /\.radial \.bounce-stop \{ stop-color: var\(--rw-led\); \}/)
+  assert.match(wheelCss, /\.radial \.bounce-stop \{ stop-color: var\(--rw-glow\); \}/)
   assert.match(wheelCss, /\.radial \.tile\.at \.wedge \{[^}]*color-mix\(in srgb, var\(--rw-led\)/, 'light off the cavity walls')
   const hole = /\.radial \.hole \{([^}]*)\}/.exec(wheelCss)?.[1] ?? ''
   assert.match(hole, /fill: rgb\((\d+) (\d+) (\d+) \/ 0\.9\d\)/, 'a dark well, nearly opaque')
@@ -209,7 +216,7 @@ check('the chassis, cavities, grooves and lit bounce draw from the enclosure\'s 
 })
 check('reduced transparency (the OS or the Comfort switch) makes the chassis and cavities opaque', () => {
   for (const sel of ['@media \\(prefers-reduced-transparency: reduce\\) \\{[\\s\\S]*?', 'html\\[data-vx-solid="1"\\] ']) {
-    assert.match(wheelCss, new RegExp(`${sel}\\.radial \\.chassis \\{ fill: var\\(--rw-chassis-solid\\); \\}`))
+    assert.match(wheelCss, new RegExp(`${sel}\\.radial :is\\(\\.chassis, \\.ring\\) \\{ fill: var\\(--rw-chassis-solid\\); \\}`))
     assert.match(wheelCss, new RegExp(`${sel}\\.radial \\.wedge \\{ fill: var\\(--rw-cavity-solid\\); \\}`))
   }
 })
@@ -221,6 +228,7 @@ check('the wheel opens in 0 ms, and blurs the whole picture behind it', () => {
 
 console.log('\n3. The top corners on foot on a desk')
 const play = readPlayHud()
+const mapSrcOf = () => read('page/minimap/minimap.css') + read('page/minimap/system.ts') + read('../games/voxels-world/src/police-ui.ts')
 const playCss = stripComments(read('page/play-hud/play-hud.css'))
 check('health and the weapon strip are one height, --hud-strip-h', () => {
   assert.match(playCss, /html\[data-hud\] \{[^}]*--hud-strip-h: (\d+)px;/)
@@ -240,14 +248,15 @@ check('the weapon strip is one line, `<mag> / ∞ · NAME` and its silhouette, w
   assert.doesNotMatch(play, /['"`]ACC['"`]/)
   assert.doesNotMatch(play, /held\.append\([^)]*kbd|class="kbd"[^\n]*wp-read/)
 })
-check('the wanted pod is the strip\'s height and tucks directly under the weapon strip', () => {
-  assert.match(playCss, /html\[data-hud\]:not\(\.driving\) \.police-hud \.ph-wanted \{ height: var\(--hud-strip-h\);/)
+check('the wanted pod is the strip\'s height, on foot and driving, and tucks directly under the weapon strip', () => {
+  assert.match(playCss, /html\[data-hud\] \.police-hud \.ph-wanted \{ height: var\(--hud-strip-h\);/)
   assert.match(playCss, /html\[data-hud="wheel"\]:not\(\.driving\):not\(\.holstered\):not\(\.first\) \.police-hud \.ph-wanted \{ top: calc\(var\(--wp-top, var\(--vx-hud-edge-top, 9px\)\) \+ var\(--hud-strip-h\) \+ \d+px\); \}/)
 })
 check('the weapon strip goes while holstered, and stays (dimmed and blurred with the other pods) while the wheel is open', () => {
   assert.match(playCss, /html:not\(\.first\)\[data-hud="wheel"\]\.holstered #realm \.held \{ display: none !important; \}/)
   assert.doesNotMatch(playCss, /\.choosing #realm \.held[^{]*\{[^}]*display: none/)
-  const dim = /html\[data-hud\]\.choosing :is\(([^)]*)\) \{([^}]*)\}/.exec(playCss)
+  // Only while the CSS draws the wheel: with the GPU's, the hardware pass keeps these pods on the canvas (#2414).
+  const dim = /html\[data-hud\]\.choosing:not\(\[data-vx-wheel-gpu\]\) :is\(([^)]*)\) \{([^}]*)\}/.exec(playCss)
   assert.ok(dim, 'a dim and blur rule while the wheel is open')
   for (const sel of ['#minimap', '.police-hud .ph-health', '.police-hud .ph-wanted', '#realm .held', '#hood-toast']) assert.ok(dim[1].includes(sel), `it covers ${sel}`)
   assert.match(dim[2], /filter: blur\([^;]*opacity\(0\.\d+\)/, 'dimmed by a filter')
@@ -255,12 +264,39 @@ check('the weapon strip goes while holstered, and stays (dimmed and blurred with
   for (const m of playCss.matchAll(/\.choosing :is\([^)]*#hood-toast[^)]*\) \{([^}]*)\}/g)) assert.doesNotMatch(m[1], /(^|;)\s*opacity:/, 'it never sets opacity, so what is hidden stays hidden')
 })
 check('on foot every housing wears the chosen enclosure, opaque under reduced transparency', () => {
-  const sel = ':is(#minimap, .police-hud, #realm .held, #hood-toast)'
+  const sel = ':is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])'
   assert.ok(playCss.includes(`html[data-hud][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-glass);`), 'the tint, on foot and driving')
   assert.ok(playCss.includes(`html[data-hud][data-vx-solid="1"][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }`))
   assert.ok(playCss.includes(`@media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-solid);`))
   for (const e of HARDWARE_OPTIONS.enclosure) assert.match(playCss, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-trim: linear-gradient`), `${e}'s standoffs`)
   for (const e of ['jade-poly', 'purple-poly']) assert.match(playCss, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-trim: linear-gradient\\(135deg, #e3c27c`), `${e} has brass standoffs`)
+})
+
+check('every corner piece is one family: the kit\'s housing, smoked glass by the hardware pass, no bolts of its own (#2437)', () => {
+  const police = read('../games/voxels-world/src/police-ui.ts'), map = read('page/minimap/system.ts')
+  assert.match(play, /'vx-machined', 'sm'|vx-machined sm/, 'the weapon strip')
+  for (const pod of ['ph-wanted', 'ph-health']) assert.ok(police.includes(`'${pod} vx-machined sm'`), pod)
+  assert.match(map, /class="mm-housing vx-machined sm"[^>]*data-vx-glass/)
+  assert.match(police, /setAttribute\('data-vx-glass', ''\)/)
+  assert.match(play, /held\.setAttribute\('data-vx-glass', ''\)/)
+  assert.match(read('page/living/readout.ts'), /class="dh-bezel"[^>]*data-vx-ring data-vx-glass/)
+  assert.doesNotMatch(play, /vx-bolt/)
+  for (const m of police.matchAll(/\.ph-(?:health|wanted|stars|health-track) \{([^}]*)\}/g)) assert.doesNotMatch(m[1], /background|border(-radius)?:|clip-path/, 'the housing is the kit\'s, and holds no black box')
+})
+check('the mission strips wear the HUD\'s housing and the kit\'s keys, with no colours of their own (#2437)', () => {
+  const at = '../games/voxels-world/places/sf/'
+  for (const f of ['north-beach-ui.ts', 'free-roam-ui.ts', 'intro/run-ui.ts']) {
+    const src = read(at + f)
+    assert.match(src, /class="vx-event-banner vx-machined" data-vx-glass/, f)
+    assert.match(src, /vxSurface = 'hardware'/, f)
+    for (const [tag] of src.matchAll(/<button[^>]*>/g)) assert.match(tag, /class="vx-hw-key"/, `${f}: ${tag}`)
+  }
+  for (const line of read('page/index.html').split('\n').filter((l) => /^\s*(:is\()?\[data-panel="(bay-run|north-beach|free-roam)"\]/.test(l))) assert.doesNotMatch(line.replace(/var\([^()]*\)/g, ''), /#[0-9a-f]{3,8}\b|rgba?\(|border-radius/i, line.trim().slice(0, 90))
+})
+check('the HUD writes in the kit\'s face: no font token that is defined nowhere (#2437)', () => {
+  // The street's name fell back to the system's face for want of a --vx-font-ui.
+  const css = read('kit/voxelmorphism.css') + read('page/index.html') + readPlayHud() + mapSrcOf()
+  for (const [, name] of css.matchAll(/font[^;{}]*var\((--vx-(?:font|mono)[\w-]*)/g)) assert.ok(new RegExp(`${name}:`).test(css), `${name} is used and never set`)
 })
 
 console.log('\n4. The minimap\'s header and the district toast')
@@ -279,12 +315,13 @@ check('the header is the street and its cross street, never a house number', () 
   assert.match(mapSrc, /gpsHeaderView\(\{ street: line, hood: crossStreet\(line\), driving, turn, unit: headUnit \}\)/, 'the header is given it')
 })
 check('the header sits inside one housing with the map: one shadow, no seam, no M keycap on the desk', () => {
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before \{[^}]*inset: calc\(-1 \* var\(--mm-head-h\)\) 0 0;[^}]*box-shadow: 0 8px 22px/)
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\) #minimap \{ box-shadow: 0 -1px 0 var\(--vx-hw-rim-lo[^;}]*\) inset; \}/, 'no top highlight between header and map')
+  const over = /@media \(pointer: fine\) \{ html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap \{ --mm-over: calc\(-1 \* var\(--mm-head-h\)\); \} \}/
+  assert.match(mapCss, over, 'the housing reaches up behind the header, and not through a scope')
+  for (const part of ['#minimap .mm-housing', '#minimap::before']) assert.match(mapCss, new RegExp(`${part.replace(/[.]/g, '\\.')} \\{[^}]*inset: var\\(--mm-over\\) 0 0;`), `${part} is the whole housing`)
+  const paint = /(^|;|\{)\s*(background|box-shadow|border(-radius)?|backdrop-filter):/
+  for (const m of mapCss.matchAll(/(?:^|\n)[^\n{}]*#minimap(?: \.mm-head)?(?:\.turn)? \{([^}]*)\}/g)) assert.doesNotMatch(m[1], paint, 'only the housing is painted as one')
   assert.match(mapCss, /html\.mm-headed #minimap \.mm-key \{ display: none; \}/)
-  assert.match(mapCss, /html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\]:not\(\[data-vx-solid="1"\]\) #minimap \.mm-head \{ color: #[0-3]/, 'dark ink on ivory ceramic, but not on its dark opaque solid')
-  assert.match(mapCss, /@media \(prefers-reduced-transparency: reduce\) \{\s*html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\] #minimap \.mm-head \{ color: var\(--vx-hw-ink/, 'light again where the OS asks for less transparency')
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before/, 'the chassis shadow goes with the header through a scope')
+  assert.doesNotMatch(mapSrc, /mm-screw|glazed-ceramic/, 'no screws under the corners\' pips, no finish of its own')
 })
 // The :has() list can contain several :not([hidden]) arguments. Stop at the rule boundary.
 const toastHide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^{}]+)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)
@@ -305,80 +342,7 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   assert.doesNotMatch(mapSrc, /toastUntil/)
 })
 
-console.log('\n5. Three overlaps seen on the ROG Ally')
-/** The declarations of the first rule whose selector is exactly `sel`. */
-const decl = (css, sel) => {
-  const at = css.split('\n').find((l) => l.startsWith(`${sel} {`))
-  assert.ok(at, `a rule for ${sel}`)
-  const body = at.slice(at.indexOf('{') + 1, at.indexOf('}'))
-  return Object.fromEntries(body.split(';').filter((d) => d.includes(':')).map((d) => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim()]))
-}
-/** A CSS length in px: `0`, px, cqi, em, or a clamp() of them. */
-const px = (v, { cqi, em }) => {
-  if (v === undefined) return 0
-  const clamp = /^clamp\(([^,]+),([^,]+),([^)]+)\)/.exec(v)
-  if (clamp) { const [lo, mid, hi] = clamp.slice(1).map((x) => px(x.trim(), { cqi, em })); return Math.min(hi, Math.max(lo, mid)) }
-  const m = /^([\d.]+)(px|cqi|em)?/.exec(v)
-  assert.ok(m, `a length: ${v}`)
-  return Number(m[1]) * (m[2] === 'cqi' ? cqi : m[2] === 'em' ? em : 1)
-}
-/** The font size in a `font:` shorthand, px. */
-const fontPx = (font, cqi) => px(/(clamp\([^)]*\)|[\d.]+(?:px|cqi|em))\//.exec(font)[1], { cqi, em: 0 })
-
-check('the bar under the held weapon\'s name is inside the name\'s own box, so it never crosses `1/2` under it', () => {
-  const label = decl(wheelCss, '.radial .slot .label'), bar = decl(wheelCss, '.radial .slot.mine .label::after')
-  assert.equal(bar.top, undefined, 'not hung below the label, where the count is')
-  assert.equal(bar['margin-top'], undefined)
-  assert.equal(bar.bottom, '0', 'on the label\'s own bottom edge')
-  // The label keeps room under its words for the bar, on every slot (the held one does not jump), at the smallest type.
-  const em = 10, room = px(label['padding-block-end'], { cqi: 0, em }), tall = px(bar['block-size'], { cqi: 0, em })
-  assert.ok(tall > 0 && room >= tall + 1.5, `${room} px under the words for a ${tall} px bar`)
-  wheel.set(1, 'AWP', '1/2')
-  const kids = wheel.slots[1].childNodes.map((n) => n.className)
-  assert.deepEqual(kids.slice(-2), ['label', 'of'], 'the count is the line after the label')
-})
-
-check('the hub\'s foot stays inside the octagon of the OLED well at 1280×720 and 1920×1080', () => {
-  const pts = wheel.el.querySelector('.hole').getAttribute('points').split(' ').map(Number)
-  const corners = Array.from({ length: pts.length / 2 }, (_, k) => [pts[2 * k], pts[2 * k + 1]])
-  assert.equal(corners.length, 8)
-  const box = Number(wheel.el.querySelector('.disc')?.getAttribute('viewBox').split(' ')[2] ?? 208)
-  /** How far a point is inside the well, px (negative: outside), for a wheel `d` px across. */
-  const inside = (x, y, d) => Math.min(...corners.map((a, k) => {
-    const b = corners[(k + 1) % corners.length]
-    let nx = b[1] - a[1], ny = a[0] - b[0]
-    const len = Math.hypot(nx, ny); nx /= len; ny /= len
-    if (nx * a[0] + ny * a[1] < 0) { nx = -nx; ny = -ny }
-    return (nx * a[0] + ny * a[1]) * (d / box) - (nx * x + ny * y)
-  }))
-  const middle = decl(wheelCss, '.radial .middle'), ammo = decl(wheelCss, '.radial .middle .ammo'), ic = decl(wheelCss, '.radial .middle .hub-ic')
-  const foot = decl(wheelCss, '.radial .middle .foot'), arrow = decl(wheelCss, '.radial .middle .hub-arrow'), vary = decl(wheelCss, '.radial .middle .var')
-  const stacked = foot.display === 'grid' || foot['flex-direction'] === 'column'
-  const cat = stacked ? decl(wheelCss, '.radial .middle .cat') : {}
-  // The wheel is min(760px, max(290px, 70vmin)) across: 504 px at 720p, 756 px at 1080p.
-  for (const d of [504, 756]) {
-    const cqi = d / 100, f = fontPx(foot.font, cqi), u = { cqi, em: f }
-    const aw = Math.max(px(arrow['inline-size'], u), px(arrow['min-inline-size'], u)), ah = Math.max(px(arrow['block-size'], u), px(arrow['min-block-size'], u))
-    // Advances: ~0.68 em for the sans capitals, 0.6 em for the mono, plus the foot's tracking.
-    const ls = px(foot['letter-spacing'], u), caps = (s) => s.length * (0.68 * f + ls), mono = (s) => s.length * (0.6 * f + ls)
-    const catW = Math.min(caps('LONGARM II'), cat['max-inline-size'] ? px(cat['max-inline-size'], u) : Infinity)
-    const varW = 2 * aw + mono('1/2') + 2 * px(vary.gap, u)
-    const rows = stacked
-      ? [{ w: catW, h: f }, { w: varW, h: Math.max(ah, f) }]
-      : [{ w: catW + varW + caps('·') + 2 * px(foot.gap, u), h: Math.max(ah, f) }]
-    const footH = rows.reduce((s, r) => s + r.h, 0) + (stacked ? px(foot.gap, u) * (rows.length - 1) : 0)
-    // The tallest hub: a name on two lines, the magazine, the silhouette, the foot. It is centred on the wheel.
-    const nameF = fontPx(middle.font, cqi), lh = Number(/\/([\d.]+) /.exec(middle.font)[1])
-    const tall = 2 * nameF * lh + fontPx(ammo.font, cqi) + px(ic['block-size'], u) + footH + 3 * px(middle.gap, u)
-    let bottom = tall / 2
-    for (const r of [...rows].reverse()) {
-      const clear = Math.min(inside(r.w / 2, bottom, d), inside(-r.w / 2, bottom, d))
-      assert.ok(clear >= 6, `at ${d} px a foot row ${r.w.toFixed(0)} px wide ends ${bottom.toFixed(0)} px below the middle: ${clear.toFixed(1)} px inside the well, wants 6`)
-      bottom -= r.h + (stacked ? px(foot.gap, u) : 0)
-    }
-  }
-})
-
+console.log('\n5. The district toast')
 check('the district toast yields to a notice and to the arrival\'s title, which share the top centre', () => {
   const hide = toastHide
   assert.ok(hide, 'a hide rule')

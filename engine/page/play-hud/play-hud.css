@@ -10,7 +10,7 @@
   /* The 16:9 frame (Settings, off by default): on a wider screen the corner pieces come in to the edges of a 16:9 band.
      --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
      crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
-  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
+  html :is(#minimap, #where, #lobby-tag, #card, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
   html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
@@ -36,9 +36,39 @@ html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --hud-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
+/* The light finish (Opal, on a ceramic build) carries dark words for its light plates. What stays smoked glass there keeps
+   light ones (#2436): the key prompts, the thumb's keys, the wheel's panes, and the corner strips, which wear the
+   enclosure's smoked glass, the weapon strip too (#2437). */
+html[data-hud][data-vx-finish="opal"] :is(#minimap, #hood-toast, .police-hud, #realm .cue, #realm .act, #realm .wheel, #realm .held) {
+  --vx-hw-ink: #f4f1ea;
+  --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
+  --vx-hw-cap-ink: #f4f1ea;
+  --vx-hw-accent-ink: #ff7b48;
+  --vx-hw-stunt-ink: #3ee8a0;
+  --vx-ink: var(--vx-hw-ink);
+  --vx-ink-quiet: var(--vx-hw-ink-dim);
+  --lit-legend: var(--vx-hw-cap-ink);
+}
+
+/* The mission and stunt strips are the same smoked glass, but their keys keep the finish's own caps, and the words cut in them. */
+html[data-hud][data-vx-finish="opal"] :is([data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) {
+  --vx-hw-ink: #f4f1ea;
+  --vx-hw-ink-dim: rgb(244 241 234 / 0.72);
+  --vx-hw-accent-ink: #ff7b48;
+  --vx-hw-stunt-ink: #3ee8a0;
+}
+
+/* Drawn by the hardware pass, a strip's keys are the caps of the build, not the slim finish's: their words follow the cap
+   (Bay Mist's are pale under a walnut finish's light ink, #2437). */
+html[data-vx-caps] :is([data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])[data-vx-gpu="1"] .vx-hw-key { --vx-hw-cap-ink: #eef2f5; }
+html[data-vx-caps="light"] :is([data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])[data-vx-gpu="1"] .vx-hw-key { --vx-hw-cap-ink: #171b19; }
+
+/* The Make composer is a display: its words are light in every finish, so its well stays dark. */
+html[data-vx-finish="opal"] #ask.open #ask-row { background: #17191c; }
+
 /* Fine 2px voxel pitch for sleek low-profile in-play keys; 3px for the Settings enclosure. */
 html[data-hud] #realm .fold,
-html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
+html:not(.first)[data-hud] #realm :is(.held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
 html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
@@ -65,7 +95,7 @@ html:not(.first)[data-hud] #first .corner { display: none !important; }
 @media not (pointer: coarse) { [data-panel="emote-trigger"] { display: none !important; } }
 html.first [data-panel="emote-trigger"] { display: none !important; }
 /* While the Settings panel or radial pie wheel is open, hide overlapping corner chrome cleanly. */
-html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
+html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held, #entry-title),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
@@ -77,17 +107,16 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
 @media (pointer: fine) {
   html[data-hud].driving #card,
   html[data-hud].driving #lobby-tag,
-  html[data-hud].driving #realm .lobbies,
   html[data-hud].driving #realm:not(.open) > .fold,
   html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
   /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
      it) stands up by the strip's height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
-  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: var(--mm-w); height: 12px; gap: 4px; padding: 2px 3px 2px 4px; }
-  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; padding: 1.5px; }
+  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: var(--vx-hud-edge-left, 9px); bottom: var(--vx-hud-edge-bottom, 9px); width: var(--mm-w); height: 14px; gap: 5px; padding: 4px 5px; }
+  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; }
   html[data-hud].driving .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 8px; height: 8px; }
   /* (The street's name stands above the minimap and goes up with it. The lift is instant: sliding, the minimap would
      pass over the strip that has just appeared, test/police-hud.mjs.) */
-  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -16px; }
+  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -18px; }
   /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
      Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
   html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }
@@ -111,19 +140,22 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
    district toast, minimap.ts) wears the chosen Finish & Fittings enclosure on foot as it does driving, its standoffs
    and screws the enclosure's metal (brass on Atomic Jade and Purple); their readouts keep their inks. */
 @media (pointer: fine) {
-  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 6px 8px 6px 9px; }
-  html[data-hud]:not(.driving) .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
-  html[data-hud]:not(.driving) .police-hud .ph-stars { padding: 2px 6px; }
-  html[data-hud]:not(.driving) .police-hud .ph-star { width: 16px; height: 16px; }
+  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 7px 9px; }
+  html[data-hud] .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
+  html[data-hud] .police-hud .ph-stars { padding: 2px 6px; }
+  html[data-hud] .police-hud .ph-star { width: 16px; height: 16px; }
   html[data-hud="wheel"]:not(.driving):not(.holstered):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
-  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
-  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
-  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
+  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"]) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
 }
 /* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye.
    (Dimmed by filter, never by opacity: a filter's opacity multiplies the piece's own, so whatever is hidden, as the
-   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.) */
-html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); pointer-events: none; }
+   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.)
+   Where the hardware pass draws the wheel (#2414) they stay as they are: their plates are on the canvas, out of a
+   filter's reach, and in the wheel's mocks they stand sharp beside it. */
+html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { pointer-events: none; }
+html[data-hud].choosing:not([data-vx-wheel-gpu]) :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); }
 @media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); } }
 html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); }
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
@@ -133,7 +165,7 @@ html[data-hud]:has(#realm .egg-line:not([hidden])) :is(#where, #realm .held) { v
 
 /* ── Shared crisp typography & surface polish for slim voxel buttons ── */
 html[data-hud] #realm .fold,
-html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button),
+html:not(.first)[data-hud] #realm :is(.held, .toolkey, .act .vx-button),
 html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
@@ -168,8 +200,7 @@ html[data-hud] #realm .fold {
   html[data-hud] #realm .fold:hover { opacity: 1; }
 }
 
-/* Servers / active lobby badge in play: slim voxel key at top-left. */
-html:not(.first)[data-hud] #realm .lobbies,
+/* A server's own tag in play: slim voxel key at top-left. */
 html:not(.first)[data-hud] #lobby-tag {
   top: max(18px, env(safe-area-inset-top));
   left: max(18px, env(safe-area-inset-left));
@@ -180,7 +211,7 @@ html:not(.first)[data-hud] #lobby-tag {
   min-block-size: 38px;
   padding: 0 14px;
 }
-html:not(.first)[data-hud]:has(#realm .lobbies, #lobby-tag) #card { top: calc(max(18px, env(safe-area-inset-top)) + 50px); }
+html:not(.first)[data-hud]:has(#lobby-tag) #card { top: calc(max(18px, env(safe-area-inset-top)) + 50px); }
 
 /* ── Contextual cues: slim 2-course smoked voxel card with miniature voxel keycap ── */
 #realm .cues { position: absolute; left: 0; top: 0; display: grid; gap: 6px; pointer-events: none !important; }
@@ -320,18 +351,14 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 #realm .held .wp-ammo { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
 #realm .held.ammo .name::before { content: '·'; margin-inline-end: 7px; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held:not(.ammo) .wp-ammo { display: none; }
-#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
+#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink, #f6f8fa); }
 #realm .held .wp-res { font: 600 12px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held.low .wp-mag { color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 8px rgb(255 79 36 / 0.45); }
 #realm .held.reloading .wp-mag { opacity: 0.5; }
 #realm .held .name { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vx-hw-ink, #e2ebf0); }
 #realm .held .ic { display: grid; place-items: center; }
-#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: #eef2f5; opacity: 0.92; }
+#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: var(--vx-hw-ink, #eef2f5); opacity: 0.92; }
 #realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
-#realm .held .vx-bolt.tl { top: 3px; left: 3px; }
-#realm .held .vx-bolt.tr { top: 3px; right: 3px; }
-#realm .held .vx-bolt.bl { bottom: 3px; left: 3px; }
-#realm .held .vx-bolt.br { bottom: 3px; right: 3px; }
 #realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 /* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
 @media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
@@ -389,8 +416,11 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
   display: flex;
 }
-html.shooter-hud [data-panel="radio-toast"] {
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+/* A mouse only: by touch the station notice hangs from `top` (index.html), and a `bottom` here would stretch it. */
+@media (pointer: fine) {
+  html.shooter-hud [data-panel="radio-toast"] {
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+  }
 }
 #realm [data-panel="ammo-vitals"] .av-head {
   display: flex;
@@ -548,8 +578,8 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(14px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 17px + var(--mm-h, 108px)) !important; left: max(9px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 43px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(9px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -687,8 +717,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
   }
 
-  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
-  html:not(.first)[data-hud] #realm .lobbies,
+  /* The server tag on touch: tucked cleanly under the top-left minimap and street name. */
   html:not(.first)[data-hud] #lobby-tag {
     top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
@@ -738,7 +767,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
     top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
@@ -1017,7 +1046,7 @@ html .hud-lens { display: none; }
      driving the stars under that ── */
   html[data-hud]:not(.first):not(.map-open) #minimap { top: var(--m-top); left: var(--m-left); width: var(--m-map-w); height: var(--m-map-h); }
   html[data-hud] .police-hud .ph-health { top: calc(var(--m-top) + var(--m-map-h) + 6px); left: var(--m-left); width: var(--m-map-w); box-sizing: border-box; }
-  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; }
+  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; width: var(--m-map-w); box-sizing: border-box; }
   /* Driving, the street's name is a pod in the minimap's column under the stars (ref 54), cut with an ellipsis: wider,
      it met the camera's name and the hint under the tachometer. */
   html:not(.first)[data-hud].driving #where { max-inline-size: var(--m-map-w) !important; overflow: hidden; }
@@ -1057,6 +1086,8 @@ html .hud-lens { display: none; }
   }
   @media (orientation: landscape) {
     html[data-hud]:not(.driving) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
+    /* On foot with a weapon out, clear the weapon strip (var(--m-top) + 52px) and wanted stars (+ 86px). */
+    html[data-hud="wheel"]:not(.first):not(.driving):not(.holstered) [data-panel="radio-toast"] { top: calc(var(--m-top) + 114px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
     html[data-hud].driving #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
@@ -1202,6 +1233,8 @@ html.quick-menu-open #aim { visibility: hidden !important; }
   color: var(--vx-hw-amber, #ffbe66);
   font-variant-numeric: tabular-nums;
 }
+html[data-vx-finish="opal"] #realm .quick-menu .qm-clock { color: var(--vx-hw-accent-ink); }
+html[data-vx-finish="opal"] #realm .quick-menu .qm-empty { background: rgb(10 14 18 / 0.08); }
 #realm .quick-menu .qm-offers,
 #realm .quick-menu .qm-world-grid {
   display: flex;

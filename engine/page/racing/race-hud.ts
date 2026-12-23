@@ -480,7 +480,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     url.searchParams.set('race', result.course.id)
     const times = deriveFinish(result, last?.showLap)
     const text = `${result.course.name} · ${times.total}${times.showBestLap ? ' · Best lap ' + times.bestLap : ''}`
-    const outcome = await shareGame({ title: 'Voxelwright', text, url: url.href })
+    const outcome = await shareGame({ title: 'Voxels.World', text, url: url.href })
     if (outcome !== 'fallback') return
     try {
       await navigator.clipboard.writeText(text + ' ' + url.href)

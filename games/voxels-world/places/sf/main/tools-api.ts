@@ -30,6 +30,7 @@ import type { Hands, hands as handsFn } from '../../../../../engine/page/hands.t
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../../../../../engine/page/held.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { loadExperimentalTools } from '../../../../../engine/page/hud-shell.ts'
+import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Kept } from '../../../../../engine/page/kept.ts'
 import type { link as linkFn } from '../../../../../engine/page/link.ts'
@@ -73,7 +74,6 @@ import { film } from './film.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
-export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Torch'])
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
   '6.7 Pistol': 'sixSeven',
@@ -504,14 +504,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
 
   // ── Tools ───────────────────────────────────────────────────────────────
-  // Reorganized weapon wheel slots:
-  // 1. Pistols (6.7 Pistol, Deagle .50)
-  // 2. SMGs (Mac-10)
-  // 3. Assault Rifles (AK47, AWP)
-  // 4. Melee (Lightsaber)
-  // 5. Explosives & Heavy (Rocket, Laser, Charge, Big charge)
-  // 6. Spells (Fireball, Cleave)
-  // 7. Experimental (Wand, Torch) — opt-in in Settings
+  // Where each stands on the weapon wheel, and which wait behind the Experimental switch: engine/page/weapon-roster.ts.
   let experimentalTools = loadExperimentalTools()
   let toldLocalWeapon = false
   const noteLocalWeapon = (weapon: ToolName | null) => {
@@ -539,25 +532,18 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     return null
   }
   const tools: ToolEntry[] = [
-    // 1. Pistols
     { name: '6.7 Pistol', use: fire },
     { name: 'Deagle .50', use: fire },
-    // 2. SMGs
     { name: 'Mac-10', use: fire },
-    // 3. Assault Rifles
     { name: 'AK47', use: fire },
     { name: 'AWP', use: fire },
-    // 4. Melee
     { name: 'Lightsaber', use: fire },
-    // 5. Explosives & Heavy
     { name: 'Rocket', use: fire },
     { name: 'Laser', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
-    // 6. Spells
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
-    // 7. Experimental (opt-in)
     { name: 'Torch', use: () => ignite(4) },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
@@ -606,7 +592,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const c = getCombat()
     return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
   })
-  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_TOOLS.has(t.name)) return; pickTool(i) }) })
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.actionKey = (code) => {
     if (actions.matches('ignite', code)) { void ignite(); return true }

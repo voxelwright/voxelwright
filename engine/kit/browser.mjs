@@ -6,6 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 
 const root = import.meta.dirname;
 const browser = path.join(root, 'browser');
+// The tarball carries one file of src/ too (`voxelmorphism/hardware-theme`), so the folder alone does not tell.
+const isCheckout = fs.existsSync(path.join(root, 'src/engine.js'));
 
 /** The engine modules a page with the kit loads, by their path under engine/, with their types stripped. It follows what
  * each imports at run time (type-only imports are gone first), so a new import cannot leave a page with a missing
@@ -28,7 +30,7 @@ export function engineModules() {
 }
 
 export function copyModules(out) {
-  if (!fs.existsSync(path.join(root, 'src'))) {
+  if (!isCheckout) {
     fs.cpSync(browser, out, { recursive: true });
     return;
   }
@@ -42,7 +44,7 @@ export function copyModules(out) {
   }
 }
 
-if (import.meta.main && fs.existsSync(path.join(root, 'src'))) {
+if (import.meta.main && isCheckout) {
   fs.rmSync(browser, { recursive: true, force: true });
   copyModules(browser);
 }

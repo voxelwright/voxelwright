@@ -137,6 +137,8 @@ let checks = [
   ['stored', 'node', ['test/stored.mjs'], false, here],
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
+  // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
+  ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
@@ -247,6 +249,8 @@ let checks = [
   ['hardware-light', 'node', ['test/hardware-light.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
   ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
+  ['wheel-glass', 'node', ['test/wheel-glass.mjs'], true, here, { noCore: true }],
+  ['hud-glass', 'node', ['test/hud-glass.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
@@ -262,6 +266,7 @@ let checks = [
   ['map-card', 'node', ['test/map-card.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['graphics-preset-ui', 'node', ['test/graphics-preset-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['finish-link', 'node', ['test/finish-link.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-tuner', 'node', ['test/radio-tuner.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['doorsmash-ui', 'node', ['../games/voxels-world/test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
@@ -286,6 +291,7 @@ let checks = [
   ['boot-honest-gate', 'node', ['../games/voxels-world/test/boot-honest-gate.mjs'], false, here, { noCore: true }],
   ['tach-fit', 'node', ['test/tach-fit.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['weapon-wheel', 'node', ['test/weapon-wheel.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['mobile-hud-craft', 'node', ['test/mobile-hud-craft.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-phone', 'node', ['test/feedback-phone.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-craft', 'node', ['--test', 'test/feedback-craft.mjs'], false, here, { noCore: true }],
@@ -472,6 +478,7 @@ let checks = [
   ['newest-pose', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/newest-pose.mjs'], false],
   ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
   ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
+  ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).

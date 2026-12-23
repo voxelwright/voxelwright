@@ -1,14 +1,23 @@
 // The zahynailo.dev Worker (`zahynailo`).
-// Public routes (`/`, `/lite/`, `/blog/`, `/blog/<published>/`, `/blog/feed.xml`, static assets)
-// are served directly by Cloudflare Static Assets (zero Worker invocations) unless `negotiateMarkdown`
-// is enabled in site.config.mjs.
+// Static files, `/` and `/lite/` are served directly by Cloudflare Static Assets (zero Worker invocations).
+// The build holds no post and no page of the blog, so every other address under /blog/ comes through here: the public pages and the posts' files from the post
+// store (blog-pages.mjs), and the editor (`/blog/drafts/*`, `/blog/edit/*`, `/blog/api/*`) behind Cloudflare Zero Trust
+// Access (`verifyAccessJwt`, fail-closed).
+// A request no file matches runs here too, for a 404 no browser keeps (not-found.mjs).
 //
-// Owner-only blog editor routes (`/blog/drafts/*`, `/blog/edit/*`, `/blog/api/*`) run here behind
-// Cloudflare Zero Trust Access (`verifyAccessJwt`, fail-closed) and read/write posts directly in
-// GitHub (`services/site/posts/<slug>/index.md`), dispatching `deploy.yml` (`target: site`) on publish.
+// Posts live in D1 and R2 (blog-store.mjs). Saving, publishing and reading need no GitHub and no deploy; GitHub gets a
+// copy of what is published afterwards (blog-backup.mjs).
+//
+// Two may sign in. The owner does everything. An agent, with a service token of Access, reads and writes working copies:
+// it can never change what readers see, or put a script where the owner's editor would run it.
 import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
-import siteWorker from '../site/src/worker.mjs'
+import { createBackup } from './blog-backup.mjs'
+import { createBlogPages } from './blog-pages.mjs'
+import { createBlogStore, fitsRender, renderedPost } from './blog-store.mjs'
+import { orNotFoundPage } from './not-found.mjs'
+import siteWorker, { SECURITY_HEADERS } from '../site/src/worker.mjs'
 import siteConfig from '../site/site.config.mjs'
+import { ASSET_TYPES, extensionOf, FILE_MAX_BYTES, isPostFile } from '../site/lib/editor/files.mjs'
 import {
   countWords,
   isValidSlug,
@@ -26,30 +35,6 @@ import {
   renderDraftsPage,
   renderEditorPage,
 } from '../site/lib/editor/ui.mjs'
-
-export const BLOG_EDITOR_ROUTES = [
-  '/blog/drafts',
-  '/blog/drafts/*',
-  '/blog/edit',
-  '/blog/edit/*',
-  '/blog/api/*',
-]
-
-const ASSET_TYPES = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.gif': 'image/gif',
-  '.mp4': 'video/mp4',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-}
-
-const GITHUB_API = 'https://api.github.com'
-const te = new TextEncoder()
-const td = new TextDecoder()
 
 function isEditorRoute(pathname) {
   return (
@@ -82,225 +67,118 @@ function jsAnswer(body) {
   })
 }
 
-function isSameOriginEditorWrite(request, url) {
+/** A write from the owner's browser must come from the editor's own page. An agent has no browser, so only says it means to write. */
+function mayWrite(request, url, role) {
+  if (request.headers.get('X-VW-Blog-Editor') !== '1') return false
+  if (role === 'agent') return true
   const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase()
   if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false
   const origin = request.headers.get('Origin')
-  if (!origin || origin.toLowerCase() !== url.origin.toLowerCase()) return false
-  if (request.headers.get('X-VW-Blog-Editor') !== '1') return false
-  return true
+  return Boolean(origin) && origin.toLowerCase() === url.origin.toLowerCase()
 }
 
-export function utf8ToBase64(text) {
-  const bytes = te.encode(String(text ?? ''))
-  let bin = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return btoa(bin)
-}
+const publicUrl = (slug) => `${siteConfig.origin.replace(/\/+$/, '')}/blog/${encodeURIComponent(slug)}/`
 
-export function base64ToUtf8(b64) {
-  const clean = String(b64 ?? '').replace(/\s+/g, '')
-  const bin = atob(clean)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return td.decode(bytes)
-}
-
-function githubConfig(env) {
-  const token = String(env?.GITHUB_TOKEN || '').trim()
-  const repo = String(env?.GITHUB_REPO || 'voxelwright/voxelwright').trim()
-  const branch = String(env?.GITHUB_BRANCH || 'main').trim()
-  const prefix = String(env?.GITHUB_POSTS_PREFIX || 'services/site/posts').trim().replace(/^\/+|\/+$/g, '')
-  const workflow = String(env?.GITHUB_DEPLOY_WORKFLOW || 'deploy.yml').trim()
-  return { token, repo, branch, prefix, workflow }
-}
-
-function ghHeaders(token, accept = 'application/vnd.github+json') {
+/** A post as the dashboard and the CLI list it. */
+function listed(row, renderer) {
+  const parsed = parseFrontMatter(row.source), data = parsed.data || {}
   return {
-    Authorization: `Bearer ${token}`,
-    Accept: accept,
-    'User-Agent': 'zahynailo-blog-editor (https://zahynailo.dev)',
-    'X-GitHub-Api-Version': '2022-11-28',
+    slug: row.slug,
+    title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : row.slug,
+    date: typeof data.date === 'string' ? data.date : '',
+    summary: typeof data.summary === 'string' ? data.summary : '',
+    tags: Array.isArray(data.tags) ? data.tags : [],
+    draft: !row.live,
+    edited: Boolean(row.live) && row.live !== row.head,
+    // the site renders posts differently now than when this one was published
+    stale: Boolean(row.live) && Boolean(renderer) && row.renderer !== renderer,
+    live: row.live,
+    sha: row.head,
+    savedAt: row.at,
+    words: countWords(parsed.body),
   }
 }
 
-async function ghJson(fetcher, url, { token, method = 'GET', body } = {}) {
-  const headers = ghHeaders(token)
-  if (body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8'
-  const res = await fetcher(url, {
-    method,
-    headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  })
-  const text = await res.text()
-  let data = null
-  try {
-    data = text ? JSON.parse(text) : null
-  } catch {
-    data = { message: text.slice(0, 200) }
-  }
-  return { ok: res.ok, status: res.status, data }
-}
+const CHANGED = { error: 'This post was saved or published somewhere else since you opened it.' }
 
-async function listGithubPosts(fetcher, cfg) {
-  const dirUrl = `${GITHUB_API}/repos/${cfg.repo}/contents/${cfg.prefix}?ref=${encodeURIComponent(cfg.branch)}`
-  const dirRes = await ghJson(fetcher, dirUrl, { token: cfg.token })
-  if (!dirRes.ok) {
-    throw new Error(`GitHub directory read failed (${dirRes.status}): ${dirRes.data?.message || 'unknown error'}`)
-  }
-  const slugs = (Array.isArray(dirRes.data) ? dirRes.data : [])
-    .filter((entry) => entry?.type === 'dir' && isValidSlug(entry.name))
-    .map((entry) => entry.name)
-
-  const loaded = await Promise.all(
-    slugs.map(async (slug) => {
-      const fileUrl = `${GITHUB_API}/repos/${cfg.repo}/contents/${cfg.prefix}/${slug}/index.md?ref=${encodeURIComponent(cfg.branch)}`
-      const res = await ghJson(fetcher, fileUrl, { token: cfg.token })
-      if (!res.ok || !res.data?.content) return null
-      const source = base64ToUtf8(res.data.content)
-      const parsed = parseFrontMatter(source)
-      const data = parsed.data || {}
-      return {
-        slug,
-        title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : slug,
-        date: typeof data.date === 'string' ? data.date : '',
-        summary: typeof data.summary === 'string' ? data.summary : '',
-        tags: Array.isArray(data.tags) ? data.tags : [],
-        draft: data.draft !== false,
-        sha: String(res.data.sha || ''),
-        words: countWords(parsed.body),
-      }
-    }),
-  )
-  return loaded
-    .filter(Boolean)
-    .sort((a, b) => (a.date === b.date ? a.slug.localeCompare(b.slug) : b.date.localeCompare(a.date)))
-}
-
-async function getGithubPost(fetcher, cfg, slug) {
-  const fileUrl = `${GITHUB_API}/repos/${cfg.repo}/contents/${cfg.prefix}/${slug}/index.md?ref=${encodeURIComponent(cfg.branch)}`
-  const res = await ghJson(fetcher, fileUrl, { token: cfg.token })
-  if (res.status === 404) return null
-  if (!res.ok || !res.data?.content) {
-    throw new Error(`GitHub post read failed (${res.status}): ${res.data?.message || 'unknown error'}`)
-  }
-  return {
-    slug,
-    source: base64ToUtf8(res.data.content),
-    sha: String(res.data.sha || ''),
-  }
-}
-
-async function putGithubPost(fetcher, cfg, slug, source, { sha = '', message }) {
-  const fileUrl = `${GITHUB_API}/repos/${cfg.repo}/contents/${cfg.prefix}/${slug}/index.md`
-  const payload = {
-    message,
-    content: utf8ToBase64(source),
-    branch: cfg.branch,
-    ...(sha ? { sha } : {}),
-  }
-  const res = await ghJson(fetcher, fileUrl, { token: cfg.token, method: 'PUT', body: payload })
-  const ghMsg = String(res.data?.message || '')
-  const isShaConflict =
-    (res.status === 409 && /does not match|sha|conflict|reference/i.test(ghMsg)) ||
-    (res.status === 422 && /does not match|already exists/i.test(ghMsg))
-  if (isShaConflict) {
-    return { ok: false, status: 409, error: 'Post changed in GitHub since you opened it.' }
-  }
-  if (!res.ok) {
-    return { ok: false, status: res.status >= 500 ? 502 : res.status, error: ghMsg || `GitHub write failed (${res.status})` }
-  }
-  return {
-    ok: true,
-    sha: String(res.data?.content?.sha || ''),
-    commitSha: String(res.data?.commit?.sha || ''),
-  }
-}
-
-async function dispatchSiteDeploy(fetcher, cfg) {
-  const url = `${GITHUB_API}/repos/${cfg.repo}/actions/workflows/${encodeURIComponent(cfg.workflow)}/dispatches`
-  const res = await ghJson(fetcher, url, {
-    token: cfg.token,
-    method: 'POST',
-    body: { ref: cfg.branch, inputs: { target: 'site' } },
-  })
-  return { ok: res.ok || res.status === 204, status: res.status, error: res.data?.message || null }
-}
-
-async function queryDeployStatus(fetcher, cfg, commitSha) {
-  const url = `${GITHUB_API}/repos/${cfg.repo}/actions/workflows/${encodeURIComponent(cfg.workflow)}/runs?branch=${encodeURIComponent(cfg.branch)}&event=workflow_dispatch&per_page=10`
-  const res = await ghJson(fetcher, url, { token: cfg.token })
-  if (!res.ok) return { status: 'unknown', conclusion: null, htmlUrl: null }
-  const runs = Array.isArray(res.data?.workflow_runs) ? res.data.workflow_runs : []
-  const match = (commitSha ? runs.find((r) => r.head_sha === commitSha) : null) || runs[0]
-  if (!match) return { status: 'queued', conclusion: null, htmlUrl: null }
-  return {
-    status: match.status || 'queued',
-    conclusion: match.conclusion || null,
-    htmlUrl: match.html_url || null,
-    headSha: match.head_sha || null,
-  }
-}
-
-export function createZahynailoWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000) } = {}) {
+export function createZahynailoWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000), compose = null, shellPath = '/blog/vendor/shell.json', cache } = {}) {
   const fetcher = (...args) => (fetchImpl ?? globalThis.fetch)(...args)
+  const now = () => nowSec() * 1000
+  const pages = createBlogPages({ compose, shellPath, now, ...(cache ? { cache } : {}) })
+  const backup = createBackup({ fetcher })
+  const storeOf = (env) => createBlogStore({ db: env.BLOG_DB, media: env.BLOG_MEDIA, now })
+
+  /** The public site: the build's own files, and the blog from the store. */
+  async function publicSite(request, env, ctx) {
+    const { pathname, search } = new URL(request.url)
+    const inBlog = (request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/blog/')
+    if (inBlog) {
+      try {
+        const store = storeOf(env)
+        const found = await pages.find(request, store, env, ctx)
+        if (found?.redirect) return new Response(null, { status: 307, headers: { ...SECURITY_HEADERS, Location: found.redirect + search } })
+        if (found?.page) {
+          const { body, type, etag } = found.page
+          const headers = { ...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': 'public, max-age=0, must-revalidate', ETag: etag }
+          const known = (request.headers.get('If-None-Match') || '').split(',').map((t) => t.trim().replace(/^W\//, ''))
+          if (known.includes(etag)) return new Response(null, { status: 304, headers })
+          return new Response(request.method === 'HEAD' ? null : body, { headers })
+        }
+        if (found?.file) {
+          // the address can hold another picture tomorrow, so only for a few minutes in a browser
+          const answer = await pages.fileAnswer(request, store, found.file, ctx, { ...SECURITY_HEADERS, 'Cache-Control': 'public, max-age=300' })
+          if (answer) return answer
+          console.error('blog: a published file is not in R2', pathname, found.file.sha)
+        }
+      } catch (err) {
+        console.error('blog', pathname, err)
+        return new Response('The blog cannot be read right now. Try again in a minute.\n', { status: 503, headers: { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30', 'Cache-Control': 'no-store' } })
+      }
+    }
+    if (siteConfig.negotiateMarkdown) return siteWorker.fetch(request, env, ctx)
+    return orNotFoundPage(await env.ASSETS.fetch(request), request, env)
+  }
 
   return {
+    /** The hourly run (cloudflare.config.ts): copies GitHub missed. */
+    async scheduled(_event, env) {
+      await backup.run(storeOf(env), env)
+    },
+
     async fetch(request, env, ctx) {
       const url = new URL(request.url)
       const pathname = url.pathname
-
-      if (!isEditorRoute(pathname)) {
-        if (siteConfig.negotiateMarkdown) return siteWorker.fetch(request, env, ctx)
-        return env.ASSETS.fetch(request)
-      }
-
-      if (hasUnsafePath(pathname)) {
-        return jsonAnswer(400, { error: 'Invalid request path' })
-      }
+      if (!isEditorRoute(pathname)) return publicSite(request, env, ctx)
+      if (hasUnsafePath(pathname)) return jsonAnswer(400, { error: 'Invalid request path' })
 
       // Authenticate EVERY editor page, script, asset, and API request with Cloudflare Access.
-      const token =
-        request.headers.get('Cf-Access-Jwt-Assertion') ||
-        parseCookies(request.headers.get('Cookie')).CF_Authorization ||
-        ''
+      const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
       const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: true })
       if (!verified.ok) {
         const status = verified.reason === 'unauthorized-principal' ? 403 : 401
-        if (pathname.startsWith('/blog/api/')) {
-          return jsonAnswer(status, { error: 'Cloudflare Access authentication required', reason: verified.reason })
-        }
+        if (pathname.startsWith('/blog/api/')) return jsonAnswer(status, { error: 'Cloudflare Access authentication required', reason: verified.reason })
         return htmlAnswer(
           status,
           `<!doctype html><meta charset="utf-8"><title>Owner sign-in required</title><body style="font:16px/1.6 system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem"><h1>Owner sign-in required</h1><p>This blog drafts area is restricted to the site owner via Cloudflare Access (${verified.reason}).</p><p><a href="/blog/">Return to the public blog</a></p></body>`,
         )
       }
+      const role = verified.kind === 'user' ? 'owner' : 'agent'
 
       const method = request.method.toUpperCase()
+      const reads = method === 'GET' || method === 'HEAD'
 
-      // Redirect bare paths to trailing slash
-      if ((method === 'GET' || method === 'HEAD') && (pathname === '/blog/drafts' || pathname === '/blog/edit')) {
-        return new Response(null, { status: 307, headers: { Location: '/blog/drafts/', 'Cache-Control': 'no-store' } })
-      }
-      if ((method === 'GET' || method === 'HEAD') && /^\/blog\/edit\/[a-z0-9-]+$/.test(pathname)) {
-        return new Response(null, { status: 307, headers: { Location: `${pathname}/`, 'Cache-Control': 'no-store' } })
-      }
+      if (reads && (pathname === '/blog/drafts' || pathname === '/blog/edit')) return new Response(null, { status: 307, headers: { Location: '/blog/drafts/', 'Cache-Control': 'no-store' } })
+      if (reads && /^\/blog\/edit\/[a-z0-9-]+$/.test(pathname)) return new Response(null, { status: 307, headers: { Location: `${pathname}/`, 'Cache-Control': 'no-store' } })
 
       // Client JS bundles (served with script-src 'self', zero unsafe-inline)
-      if ((method === 'GET' || method === 'HEAD') && pathname === '/blog/drafts/client.js') {
-        return jsAnswer(DRAFTS_CLIENT_JS)
-      }
-      if ((method === 'GET' || method === 'HEAD') && pathname === '/blog/edit/client.js') {
-        return jsAnswer(EDITOR_CLIENT_JS)
-      }
+      if (reads && pathname === '/blog/drafts/client.js') return jsAnswer(DRAFTS_CLIENT_JS)
+      if (reads && pathname === '/blog/edit/client.js') return jsAnswer(EDITOR_CLIENT_JS)
 
-      // Stateless Markdown -> editor HTML preview conversion (needs no GitHub token)
+      if (!reads && !mayWrite(request, url, role)) return jsonAnswer(403, { error: 'Cross-origin write refused' })
+
+      // Stateless Markdown -> editor HTML preview conversion
       const previewMatch = /^\/blog\/api\/preview-blocks\/([a-z0-9-]+)$/.exec(pathname)
       if (method === 'POST' && previewMatch) {
-        if (!isSameOriginEditorWrite(request, url)) return jsonAnswer(403, { error: 'Cross-origin request refused' })
         const slug = previewMatch[1]
         if (!isValidSlug(slug)) return jsonAnswer(400, { error: 'Invalid slug' })
         const source = await request.text()
@@ -320,186 +198,178 @@ export function createZahynailoWorker({ fetchImpl = null, nowSec = () => Math.fl
         })
       }
 
-      const cfg = githubConfig(env)
-      if (!cfg.token) {
-        const msg = 'GITHUB_TOKEN secret is not configured on the zahynailo Worker yet.'
-        if (pathname.startsWith('/blog/api/')) return jsonAnswer(503, { error: msg })
-        return htmlAnswer(503, renderDraftsPage({ mode: 'github', repoLabel: `${cfg.repo} (${cfg.branch})`, posts: [], error: msg }))
+      if (!env.BLOG_DB || !env.BLOG_MEDIA) {
+        const error = 'The post store is not connected to this Worker (BLOG_DB and BLOG_MEDIA).'
+        return pathname.startsWith('/blog/api/') ? jsonAnswer(503, { error }) : htmlAnswer(503, renderDraftsPage({ mode: 'store', posts: [], error }))
       }
+      const store = storeOf(env)
+      const copyLater = () => { const run = backup.run(store, env); ctx?.waitUntil?.(run) }
+      const json = async () => { try { return await request.json() } catch { return null } }
 
       try {
         // Drafts dashboard
-        if ((method === 'GET' || method === 'HEAD') && pathname === '/blog/drafts/') {
-          const posts = await listGithubPosts(fetcher, cfg)
-          return htmlAnswer(200, renderDraftsPage({ mode: 'github', repoLabel: `${cfg.repo} (${cfg.branch})`, posts }))
+        if (reads && pathname === '/blog/drafts/') {
+          const [rows, shell, copies] = await Promise.all([store.list(), pages.shell(env, url.origin), store.backupState()])
+          return htmlAnswer(200, renderDraftsPage({ mode: 'store', posts: sorted(rows.map((r) => listed(r, shell.renderer))), copies }))
         }
 
         // Editor page: /blog/edit/<slug>/
         const editMatch = /^\/blog\/edit\/([a-z0-9-]+)\/$/.exec(pathname)
-        if ((method === 'GET' || method === 'HEAD') && editMatch) {
+        if (reads && editMatch) {
           const slug = editMatch[1]
-          if (!isValidSlug(slug)) return htmlAnswer(400, 'Invalid slug')
-          const post = await getGithubPost(fetcher, cfg, slug)
+          const post = isValidSlug(slug) && (await store.get(slug))
           if (!post) return htmlAnswer(404, 'Draft not found')
-          return htmlAnswer(
-            200,
-            renderEditorPage({
-              mode: 'github',
-              slug,
-              source: post.source,
-              sha: post.sha,
-              assetBase: `/blog/api/asset/${encodeURIComponent(slug)}/`,
-              publishedUrl: `${siteConfig.origin.replace(/\/+$/, '')}/blog/${encodeURIComponent(slug)}/`,
-            }),
-          )
+          return htmlAnswer(200, renderEditorPage({
+            mode: 'store', slug, source: post.source, sha: post.head,
+            draft: !post.live, edited: Boolean(post.live) && post.live !== post.head,
+            publishedUrl: publicUrl(slug),
+          }))
         }
 
         // API: list or create posts
         if (pathname === '/blog/api/posts') {
-          if (method === 'GET' || method === 'HEAD') {
-            const posts = await listGithubPosts(fetcher, cfg)
-            return jsonAnswer(200, { mode: 'github', repo: cfg.repo, branch: cfg.branch, posts })
-          }
-          if (method === 'POST') {
-            if (!isSameOriginEditorWrite(request, url)) return jsonAnswer(403, { error: 'Cross-origin write refused' })
-            let body
-            try {
-              body = await request.json()
-            } catch {
-              return jsonAnswer(400, { error: 'Body must be JSON' })
-            }
-            const title = String(body?.title ?? '').trim()
-            const slug = slugify(body?.slug || title)
-            const tags = Array.isArray(body?.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : ['voxelwright']
-            if (!title || !isValidSlug(slug)) return jsonAnswer(422, { error: 'Title and valid lowercase slug are required' })
-            const existing = await getGithubPost(fetcher, cfg, slug)
-            if (existing) return jsonAnswer(409, { error: `A post named "${slug}" already exists.` })
-            const today = new Date().toISOString().slice(0, 10)
-            const source = newDraftTemplate({ title, date: today, tags })
-            const put = await putGithubPost(fetcher, cfg, slug, source, {
-              message: `Draft blog post: ${slug} [skip ci]`,
-            })
-            if (!put.ok) return jsonAnswer(put.status, { error: put.error })
-            return jsonAnswer(201, { slug, sha: put.sha, commitSha: put.commitSha })
-          }
-          return jsonAnswer(405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD, POST' })
+          if (reads) return jsonAnswer(200, { role, posts: sorted((await store.list()).map((r) => listed(r))) })
+          if (method !== 'POST') return jsonAnswer(405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD, POST' })
+          const body = await json()
+          if (!body) return jsonAnswer(400, { error: 'Body must be JSON' })
+          const title = String(body.title ?? '').trim()
+          const slug = slugify(body.slug || title)
+          const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : ['voxelwright']
+          if (!title || !isValidSlug(slug) || (await pages.shell(env, url.origin)).reserved.includes(slug)) return jsonAnswer(422, { error: 'Title and valid lowercase slug are required, and the slug must not be a page of the site' })
+          const source = newDraftTemplate({ title, date: new Date(now()).toISOString().slice(0, 10), tags })
+          const sha = await store.create(slug, { source, author: role })
+          if (!sha) return jsonAnswer(409, { error: `A post named "${slug}" already exists.` })
+          return jsonAnswer(201, { slug, sha, source })
         }
 
-        // API: draft assets served privately from GitHub raw contents
+        // API: a working copy's files, or an older revision's with ?revision=
         const assetMatch = /^\/blog\/api\/asset\/([a-z0-9-]+)\/(.+)$/.exec(pathname)
-        if ((method === 'GET' || method === 'HEAD') && assetMatch) {
+        if (assetMatch) {
           const slug = assetMatch[1]
-          let rel
-          try {
-            rel = decodeURIComponent(assetMatch[2])
-          } catch {
-            return jsonAnswer(400, { error: 'Invalid asset path' })
+          let name
+          try { name = decodeURIComponent(assetMatch[2]) } catch { name = '' }
+          if (!isValidSlug(slug) || !isPostFile(name)) return jsonAnswer(400, { error: 'Invalid file name, or a kind of file a post cannot have' })
+          if (reads) {
+            const revision = url.searchParams.get('revision')
+            const held = revision ? await store.revision(slug, revision) : await store.get(slug)
+            const sha = held && Object.hasOwn(held.files, name) ? held.files[name] : null
+            const type = ASSET_TYPES[extensionOf(name)]
+            const answer = sha && (await pages.fileAnswer(request, store, { sha, name }, ctx, { ...editorSecurityHeaders(type), 'Cache-Control': 'private, no-cache' }))
+            return answer || jsonAnswer(404, { error: 'File not found' })
           }
-          if (!isValidSlug(slug) || !rel || rel.includes('..') || rel.includes('\\') || rel.startsWith('/') || rel === 'index.md') {
-            return jsonAnswer(400, { error: 'Invalid asset path' })
-          }
-          const dot = rel.lastIndexOf('.')
-          const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : ''
-          const type = ASSET_TYPES[ext]
-          if (!type) return jsonAnswer(403, { error: 'Unsupported asset type' })
-          const encodedRel = rel.split('/').map(encodeURIComponent).join('/')
-          const rawUrl = `${GITHUB_API}/repos/${cfg.repo}/contents/${cfg.prefix}/${slug}/${encodedRel}?ref=${encodeURIComponent(cfg.branch)}`
-          const res = await fetcher(rawUrl, { headers: ghHeaders(cfg.token, 'application/vnd.github.raw+json') })
-          if (res.status === 404) return jsonAnswer(404, { error: 'Asset not found' })
-          if (!res.ok) return jsonAnswer(502, { error: `GitHub asset read failed (${res.status})` })
-          return new Response(method === 'HEAD' ? null : res.body, {
-            status: 200,
-            headers: {
-              ...editorSecurityHeaders(type),
-              'Cache-Control': 'private, max-age=300',
-            },
-          })
+          if (role === 'agent' && extensionOf(name) === '.js') return jsonAnswer(403, { error: 'A script runs with the owner signed in, so only the owner can add one: ask them to, with Files in the editor.' })
+          if (method === 'DELETE') return (await store.removeFile(slug, name)) ? jsonAnswer(200, { ok: true }) : jsonAnswer(404, { error: 'Post not found' })
+          if (method !== 'PUT') return jsonAnswer(405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD, PUT, DELETE' })
+          const sha = (request.headers.get('X-Content-SHA256') || '').toLowerCase(), size = Number(request.headers.get('Content-Length'))
+          if (!/^[0-9a-f]{64}$/.test(sha)) return jsonAnswer(400, { error: 'X-Content-SHA256 must be the SHA-256 of the file' })
+          if (!(size > 0 && size <= FILE_MAX_BYTES)) return jsonAnswer(413, { error: `A file must hold 1 byte to ${FILE_MAX_BYTES / 1024 / 1024} MB` })
+          if (!(await store.get(slug))) return jsonAnswer(404, { error: 'Post not found' })
+          await store.putFile(slug, name, { sha, body: request.body, type: ASSET_TYPES[extensionOf(name)] })
+          return jsonAnswer(200, { name, sha })
         }
 
-        // API: read or save a post
-        const postMatch = /^\/blog\/api\/post\/([a-z0-9-]+)$/.exec(pathname)
-        if (postMatch) {
-          const slug = postMatch[1]
-          if (!isValidSlug(slug)) return jsonAnswer(400, { error: 'Invalid slug' })
-          if (method === 'GET' || method === 'HEAD') {
-            const post = await getGithubPost(fetcher, cfg, slug)
-            if (!post) return jsonAnswer(404, { error: 'Post not found' })
-            return jsonAnswer(200, post)
+        const match = /^\/blog\/api\/post\/([a-z0-9-]+)(?:\/(publish|unpublish|discard|restore|rollback|rendered|history|files|revision))?(?:\/(rev-[0-9a-f-]{36}))?$/.exec(pathname)
+        if (!match || !isValidSlug(match[1])) return jsonAnswer(404, { error: 'Not found' })
+        const [, slug, action, id] = match
+        const from = String(request.headers.get('If-Match') || '').trim()
+
+        if (reads) {
+          if (action === 'history') return jsonAnswer(200, { revisions: await store.history(slug) })
+          if (action === 'revision' && id) {
+            const revision = await store.revision(slug, id)
+            return revision ? jsonAnswer(200, revision) : jsonAnswer(404, { error: 'Revision not found' })
           }
-          if (method === 'PUT') {
-            if (!isSameOriginEditorWrite(request, url)) return jsonAnswer(403, { error: 'Cross-origin write refused' })
-            const baseSha = String(request.headers.get('If-Match') || '').trim()
-            if (!baseSha) return jsonAnswer(428, { error: 'If-Match SHA header is required' })
-            const next = await request.text()
-            const checked = validatePostSource(next)
-            if (!checked.ok) return jsonAnswer(422, { errors: checked.errors, error: checked.errors.join('; ') })
-            const put = await putGithubPost(fetcher, cfg, slug, next, {
-              sha: baseSha,
-              message: `Edit blog draft: ${slug} [skip ci]`,
-            })
-            if (!put.ok) return jsonAnswer(put.status, { error: put.error })
-            return jsonAnswer(200, { slug, sha: put.sha, commitSha: put.commitSha })
-          }
-          return jsonAnswer(405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD, PUT' })
+          const post = await store.get(slug)
+          if (!post) return jsonAnswer(404, { error: 'Post not found' })
+          if (action === 'files') return jsonAnswer(200, { files: Object.keys(post.files) })
+          if (action) return jsonAnswer(405, { error: 'Method not allowed' })
+          return jsonAnswer(200, { slug, source: post.source, sha: post.head, live: post.live, files: post.files })
         }
 
-        // API: publish or unpublish a post
-        const pubMatch = /^\/blog\/api\/post\/([a-z0-9-]+)\/(publish|unpublish)$/.exec(pathname)
-        if (method === 'POST' && pubMatch) {
-          if (!isSameOriginEditorWrite(request, url)) return jsonAnswer(403, { error: 'Cross-origin write refused' })
-          const [, slug, action] = pubMatch
-          if (!isValidSlug(slug)) return jsonAnswer(400, { error: 'Invalid slug' })
-          let body
-          try {
-            body = await request.json()
-          } catch {
-            return jsonAnswer(400, { error: 'Body must be JSON' })
-          }
-          const baseSha = String(request.headers.get('If-Match') || body?.sha || '').trim()
-          if (!baseSha) return jsonAnswer(428, { error: 'Base SHA is required' })
-          const targetDraft = action === 'unpublish'
-          const updated = setDraftFlag(typeof body?.source === 'string' ? body.source : '', targetDraft)
+        // Everything readers can see, and what is thrown away, is the owner's.
+        if (role !== 'owner' && !(method === 'PUT' && !action)) return jsonAnswer(403, { error: 'An agent writes drafts. Publishing and restoring are the owner\'s.' })
+        if (!from) return jsonAnswer(428, { error: 'If-Match must name the revision you opened' })
+
+        if (method === 'PUT' && !action) {
+          const post = await store.get(slug)
+          if (!post) return jsonAnswer(404, { error: 'Post not found' })
+          // `draft:` says what readers see, which saving never changes
+          const next = setDraftFlag(await request.text(), !post.live)
+          const checked = next.ok ? validatePostSource(next.source) : next
+          if (!checked.ok) return jsonAnswer(422, { errors: checked.errors, error: checked.errors.join('; ') })
+          const sha = await store.save(slug, { from, source: next.source, author: role })
+          return sha ? jsonAnswer(200, { slug, sha, edited: Boolean(post.live) }) : jsonAnswer(409, CHANGED)
+        }
+        if (method !== 'POST' || !action) return jsonAnswer(405, { error: 'Method not allowed' })
+        const body = await json()
+        if (!body) return jsonAnswer(400, { error: 'Body must be JSON' })
+
+        if (action === 'publish' || action === 'unpublish') {
+          const hide = action === 'unpublish'
+          const updated = setDraftFlag(typeof body.source === 'string' ? body.source : '', hide)
           if (!updated.ok) return jsonAnswer(422, { errors: updated.errors, error: updated.errors.join('; ') })
-
-          const commitMsg = targetDraft
-            ? `Unpublish blog post: ${slug} [skip ci]`
-            : `Publish blog post: ${slug} [skip ci]`
-          const put = await putGithubPost(fetcher, cfg, slug, updated.source, {
-            sha: baseSha,
-            message: commitMsg,
-          })
-          if (!put.ok) return jsonAnswer(put.status, { error: put.error })
-
-          const deploy = await dispatchSiteDeploy(fetcher, cfg)
-          return jsonAnswer(200, {
-            ok: true,
-            slug,
-            draft: targetDraft,
-            sha: put.sha,
-            commitSha: put.commitSha,
-            source: updated.source,
-            url: `${siteConfig.origin.replace(/\/+$/, '')}/blog/${encodeURIComponent(slug)}/`,
-            deployTriggered: deploy.ok,
-            deployError: deploy.ok ? null : deploy.error,
-            workflowUrl: `https://github.com/${cfg.repo}/actions/workflows/${cfg.workflow}`,
-          })
+          const { source } = updated
+          let sha
+          if (hide) sha = await store.unpublish(slug, { from, source, author: role })
+          else {
+            const { page, post, error } = readable(updated, body)
+            if (error) return jsonAnswer(422, { error })
+            sha = await store.publish(slug, { from, source, author: role, post, page })
+          }
+          if (!sha) return jsonAnswer(409, CHANGED)
+          pages.changed()
+          copyLater()
+          return jsonAnswer(200, { ok: true, slug, sha, draft: hide, source, live: true, url: publicUrl(slug) })
         }
 
-        // API: poll site deploy workflow status
-        if ((method === 'GET' || method === 'HEAD') && pathname === '/blog/api/deploy-status') {
-          const sha = url.searchParams.get('sha') || ''
-          const status = await queryDeployStatus(fetcher, cfg, sha)
-          return jsonAnswer(200, status)
+        // A live post rendered again after the site's renderer changed; its words are the ones it was published with.
+        if (action === 'rendered') {
+          const revision = await store.revision(slug, from)
+          const { page, post, error } = revision ? readable({ data: parseFrontMatter(revision.source).data, source: revision.source }, body) : { error: 'Revision not found' }
+          if (error) return jsonAnswer(422, { error })
+          if (!(await store.rerender(slug, { revision: from, post, page }))) return jsonAnswer(409, CHANGED)
+          pages.changed()
+          return jsonAnswer(200, { ok: true })
         }
 
+        const post = await store.get(slug)
+        if (!post) return jsonAnswer(404, { error: 'Post not found' })
+        const wanted = action === 'discard' ? post.live : body.revision
+        const revision = wanted && (await store.revision(slug, String(wanted)))
+        if (!revision) return jsonAnswer(404, { error: 'Revision not found' })
+        if (action === 'rollback') {
+          if (!revision.renderer) return jsonAnswer(422, { error: 'This version was never published. Restore it, then publish it.' })
+          const sha = await store.rollback(slug, { from, revision, author: role })
+          if (!sha) return jsonAnswer(409, CHANGED)
+          pages.changed()
+          copyLater()
+          return jsonAnswer(200, { ok: true, sha })
+        }
+        if (action === 'restore' || action === 'discard') {
+          const next = setDraftFlag(revision.source, !post.live)
+          if (!next.ok) return jsonAnswer(422, { error: next.errors.join('; ') })
+          const sha = action === 'discard' ? await store.discard(slug, { from, live: post.live }) : await store.restore(slug, { from, revision, source: next.source, author: role })
+          return sha ? jsonAnswer(200, { ok: true, sha }) : jsonAnswer(409, CHANGED)
+        }
         return jsonAnswer(404, { error: 'Not found' })
       } catch (err) {
+        console.error('blog editor', pathname, err)
         const msg = err instanceof Error ? err.message : 'Unexpected server error'
         if (pathname.startsWith('/blog/api/')) return jsonAnswer(502, { error: msg })
-        return htmlAnswer(502, renderDraftsPage({ mode: 'github', repoLabel: `${cfg.repo} (${cfg.branch})`, posts: [], error: msg }))
+        return htmlAnswer(502, renderDraftsPage({ mode: 'store', posts: [], error: msg }))
       }
     },
   }
 }
 
-export default createZahynailoWorker()
+const sorted = (posts) => posts.sort((a, b) => (a.date === b.date ? a.slug.localeCompare(b.slug) : b.date.localeCompare(a.date)))
+
+/** The front matter and rendered body a publish carries, or what is wrong with it. */
+function readable({ data, source }, body) {
+  const page = renderedPost(body)
+  if (!page) return { error: 'The editor sent no rendered post. Reload the page and try again.' }
+  const { title, date, summary, tags = [] } = data
+  const post = { title, date, summary, tags, hero: page.hero, body: parseFrontMatter(source).body }
+  if (!fitsRender(page, post)) return { error: 'The post is too large: its text and code must stay under 1.8 MB once rendered.' }
+  return { page, post }
+}

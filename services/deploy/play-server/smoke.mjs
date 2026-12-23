@@ -95,7 +95,8 @@ async function opened(name) {
   if (shots) await mirrorPage(page)
   page.on('request', (r) => requests.push(`${r.url()} ${r.postData() ?? ''}`))
   page.on('pageerror', (e) => console.log(`    ${name}'s page: ${e.message.slice(0, 200)}`))
-  page.on('console', (m) => { if (/Content Security Policy|CORS/.test(m.text())) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
+  // Cloudflare puts its own analytics script into pages it serves, and the page's policy keeps it out: not a fault.
+  page.on('console', (m) => { if (/Content Security Policy|CORS/.test(m.text()) && !m.text().includes('https://static.cloudflareinsights.com/')) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
   // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.mjs.)
   return { name, page, shot: async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
 }

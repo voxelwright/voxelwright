@@ -557,9 +557,9 @@ try {
     `opt-in hitmarkers flash distinct color on headshots once enabled (${JSON.stringify(hmOn)})`,
   )
 
-  // 1 to 8 equip a slot straight away (#1330): 1 is Longarm I, which holds the Rifle here.
+  // 1 to 8 equip a bay straight away (#1330): 8 is the Rocket.
   await page.evaluate(() => { window.__hud.setShooter(null); window.__hud.choose(true) })
-  await page.keyboard.press('Digit1') // Longarm I: the Rifle, index 8
+  await page.keyboard.press('Digit8')
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
 
@@ -585,6 +585,8 @@ try {
   await page.click('label:has(input.acc-experimental-tools)')
   await page.click('label:has(input.acc-experimental-driver-cam)')
   await page.evaluate(() => window.__ui.fold(true))
+  // (What is experimental is on the wheel's second page, #2407.)
+  await page.evaluate(() => { window.__hud.choose(true); document.querySelector('#realm .wheel.had .hub-arrow:last-of-type').click() })
   const expEnabled = await page.evaluate(() => ({
     enabled: window.__hud.experimentalEnabled,
     ui: window.__ui.experimentalTools,
@@ -596,6 +598,7 @@ try {
     expEnabled.enabled && expEnabled.ui && expEnabled.driverCamUi && expEnabled.driverCamCb && expEnabled.slots.includes('Torch'),
     `Enabling Experimental toggles in Settings updates tools wheel and driver camera (${JSON.stringify(expEnabled)})`,
   )
+  await page.evaluate(() => window.__hud.choose(false))
 
   // Verify Experimental toggles persist across reload
   await page.waitForTimeout(2100)

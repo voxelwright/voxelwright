@@ -3,6 +3,10 @@
 // after the picture is tone mapped and submitted independently, so a scrolled sheet and its hardware move
 // together. Whenever the pass cannot draw (switched off, reduced transparency, a failed pipeline, a lost device) it
 // takes `data-vx-gpu` off every root and the CSS fallback shows, as it does before WebGPU starts.
+//
+// The weapon wheel (#2414) is drawn over the HUD by the same frame, in glass that reads the picture. The page keeps its
+// silhouettes, names and input; its own disc, veil and backdrop blur go while `WHEEL_GPU_ATTR` is on it. The softening of
+// the world behind is the tone map's (glow.ts `setVeil`), so the frame loop asks `wheelNow` before it draws the picture.
 
 import { FEEDBACK_PANEL_ID, createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter, type HwAdapterStats } from './dom.ts'
 
@@ -13,15 +17,27 @@ import { FEEDBACK_PANEL_ID, createHwUiAdapter, hwGpuDecision, hwUiSwitch, type H
  * Off whenever the pass stops, so the CSS layout comes back with the CSS hardware.
  */
 export const HWUI_PAGE_ATTR = 'data-vx-hwui'
+/** On the open wheel, and on `<html>`, while the pass draws that wheel. */
+export const WHEEL_GPU_ATTR = 'data-vx-wheel-gpu'
 import { createHwUiRenderer, type HwSceneSource, type HwUiRenderer, type HwUiStats } from './gpu.ts'
+import { KEY_REST, easeKey, keyAngle } from './key-light.ts'
+import { wheelPrimitive, type HwPrimitive } from './primitives.ts'
+import { hexToLinear, wheelAccent } from './theme.ts'
+import { readWheelState } from './wheel-shape.ts'
 
 export interface HwUiMount {
-  /** Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. */
-  submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
+  /**
+   * Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. `sun` is where the
+   * scene's light stands in the view: how far right and how far up, of a unit direction. Null where there is none to see
+   * (indoors, a menu's stage): the light goes back to its rest, above and a little to the left.
+   */
+  submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number, sun?: readonly [number, number] | null): void
+  /** Whether the next `submit` draws an open weapon wheel: then the picture behind it is to be softened. */
+  wheelNow(): boolean
   deactivate(): void
   /** Releases screen-sized GPU surfaces while keeping compiled pipelines alive (#2114). */
   releaseScreenTargets?(): void
-  stats(): HwUiStats & { reason: string; adapter: HwAdapterStats }
+  stats(): HwUiStats & { reason: string; adapter: HwAdapterStats; wheel: boolean; key: number }
   destroy(): void
 }
 
@@ -92,8 +108,18 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     if (on) page.setAttribute(HWUI_PAGE_ATTR, '1')
     else page.removeAttribute(HWUI_PAGE_ATTR)
   }
+  let markedWheel: Element | null = null
+  const markWheel = (wheel: Element | null) => {
+    if (wheel === markedWheel) return
+    markedWheel?.removeAttribute(WHEEL_GPU_ATTR)
+    wheel?.setAttribute(WHEEL_GPU_ATTR, '1')
+    if (!wheel !== !markedWheel) { if (wheel) page?.setAttribute(WHEEL_GPU_ATTR, '1'); else page?.removeAttribute(WHEEL_GPU_ATTR) }
+    markedWheel = wheel
+  }
+  /** Every part back to its CSS. */
+  const standAside = () => { adapter.setActive(false); markWheel(null) }
   function deactivate() {
-    adapter.setActive(false)
+    standAside()
     markPage(false)
   }
   void device.lost.then(() => { lost = true; deactivate() })
@@ -109,10 +135,12 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     try { renderer.releaseScreenTargets() } catch { /* device already lost or closing */ }
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
-  // Raised modals (`#realm-sky`, feedback, radial wheel) render via CSS hardware without creating a second
-  // full-screen WebGPU canvas/swapchain (#1613), saving ~30-60 MB of swapchain/backing VRAM on iOS WebKit.
+  // An open modal is the only hardware drawn: the HUD under it stays with the CSS. Settings (`#realm-sky`) is drawn into the
+  // game's own canvas like the HUD's plates (#2436), so it needs no second full-screen canvas and swapchain, which cost
+  // iOS ~30-60 MB (#1613). Feedback's panel keeps its CSS hardware: it dims and blurs the whole
+  // page from its own box, and that would lie over anything drawn on the canvas.
   // Asked every frame, so nothing here queries the page (#1880): the panels have ids, and the wheels are a live
-  // collection the browser keeps itself.
+  // collection the browser keeps itself. An open wheel is no such modal: its glass is drawn over the HUD (#2414).
   const wheels = canvas.ownerDocument.getElementsByClassName?.('radial') ?? null
   const pies = new WeakMap<Element, Element>()
   function openPie() {
@@ -135,49 +163,77 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     if (report && !report.hidden) return report
     const sky = doc.getElementById?.('realm-sky')
     if (sky && !sky.hidden && sky.parentElement?.classList.contains('open')) return sky
-    return openPie()
+    return null
   }
+  const decide = () => hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced || page?.getAttribute?.('data-vx-solid') === '1', forcedColors: forced, lowGpu: options.lowGpu?.() })
+  /** The open wheel the pass draws this frame, or null: none, or its pipelines still compiling. */
+  function wheelToDraw(): Element | null {
+    if (failed || lost || !decide().gpu || activeModal()) return null
+    const pie = openPie()
+    return pie && renderer.wheelReady() ? pie : null
+  }
+  function wheelPart(pie: Element, targetSize: readonly [number, number]): HwPrimitive | null {
+    const r = pie.getBoundingClientRect(), box = canvas.getBoundingClientRect()
+    if (!(r.width > 0 && box.width > 0 && box.height > 0)) return null
+    const sx = targetSize[0] / box.width, sy = targetSize[1] / box.height
+    return wheelPrimitive((r.left - box.left) * sx, (r.top - box.top) * sy, r.width * sx, readWheelState(pie), accent)
+  }
+  let accent: readonly [number, number, number] = [1, 0.08, 0.02]
+  let key = KEY_REST, keyAt = started
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }
   return {
     deactivate,
-    submit(scene, target, targetSize, exposure) {
+    wheelNow: () => {
+      try { return !!wheelToDraw() } catch (e) { fail(e); return false }
+    },
+    submit(scene, target, targetSize, exposure, sun = null) {
       if (failed || lost) return
-      const decision = hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced || page?.getAttribute?.('data-vx-solid') === '1', forcedColors: forced, lowGpu: options.lowGpu?.() })
+      const decision = decide()
       reason = decision.reason
       // Gated on whether the pass can draw, not on what it drew: the rail is only wholly on the canvas once this is set.
       markPage(decision.gpu)
-      if (!decision.gpu) { adapter.setActive(false); return }
+      if (!decision.gpu) { standAside(); return }
       let scopes = 0
       try {
         const modal = activeModal()
-        if (modal) { adapter.setActive(false); return }
-        const list = adapter.sync(null)
-        if (!list.length) { adapter.setActive(false); return }
+        if (modal?.id === FEEDBACK_PANEL_ID) { standAside(); return }
+        const list = adapter.sync(modal)
+        const pie = wheelToDraw()
+        if (!list.length && !pie) { standAside(); return }
         for (const filter of filters) { device.pushErrorScope(filter); scopes++ }
         const encoder = device.createCommandEncoder({ label: 'hardware-ui' })
         const now = performance.now()
-        // A build changes when someone picks one (another tab, the podium's keys): looked at a few times a second.
+        renderer.setPrimitives(list)
+        // A build changes when someone picks one (Settings, another tab, the podium's keys): looked at a few times a second.
+        // The one it replaces stays drawn until the new one's materials have compiled, so no CSS shows between the two.
         if (now - themeAt > 250) {
           themeAt = now
           const build = adapter.build()
-          const key = JSON.stringify(build)
-          if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
+          const worn = JSON.stringify(build)
+          if (worn !== themeKey && (!themeKey || renderer.themeReady(build))) { themeKey = worn; accent = hexToLinear(wheelAccent(renderer.setTheme(build).build.enclosure)) }
         }
-        renderer.setPrimitives(list)
         // Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend
         // (zero second full-screen WebGPU canvas, #1493, #1613).
         const canRetain = renderer.canRetain()
-        const drew = renderer.encode(encoder, scene, target, targetSize, {
+        key = easeKey(key, sun ? keyAngle(sun[0], sun[1]) : KEY_REST, (now - keyAt) / 1000)
+        keyAt = now
+        const frame = {
           time: (now - started) / 1000,
           exposure,
           scale: adapter.scale(),
           clear: false,
           storage: false,
           retained: canRetain,
-        })
-        if (drew) device.queue.submit([encoder.finish()])
+          key,
+        }
+        const drew = renderer.encode(encoder, scene, target, targetSize, frame)
+        // Over the HUD, and only over it: the parts round it stay as they were, baked or not.
+        const wheel = pie && wheelPart(pie, targetSize)
+        const drewWheel = !!wheel && renderer.encodeWheel(encoder, wheel, scene, target, targetSize, frame)
+        if (drew || drewWheel) device.queue.submit([encoder.finish()])
         adapter.setActive(drew)
+        markWheel(drewWheel ? pie!.closest('.radial') : null)
       } catch (e) {
         fail(e)
       } finally {
@@ -188,11 +244,12 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     releaseScreenTargets() {
       if (!lost) renderer.releaseScreenTargets()
     },
-    stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats() }),
+    stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats(), wheel: !!markedWheel, key }),
     destroy() {
       lost = true
       query?.removeEventListener('change', onReduced)
       forcedQuery?.removeEventListener('change', onForced)
+      markWheel(null)
       markPage(false)
       adapter.destroy()
       renderer.destroy()

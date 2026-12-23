@@ -88,12 +88,12 @@ fn shadeToggle(p: Prim, amb: vec3f) -> Shaded {
   let dir = select(vec2f(0.0, -1.0), p.q / rho, rho > 1e-3);
   let steel = carriageMetal();
   let key = keyLevel(amb);
-  let toLight = dot(dir, KEY_N_XY);
+  let toLight = dot(dir, keyXy());
   // The nut: a bright chamfer along each flat, and a face that takes the lamp by the way its flat looks.
   let facet = floor((atan2(dir.y, dir.x) + 0.5235988) / 1.04719755);
   let facetDir = vec2f(cos(facet * 1.04719755), sin(facet * 1.04719755));
   let flat = nutEdge(p.q, R);
-  let facing = dot(facetDir, KEY_N_XY);
+  let facing = dot(facetDir, keyXy());
   let brush = 0.03 * (hash21(floor(p.q)) - 0.5);
   let chamfer = 1.0 - smoothstep(0.05 * R, 0.13 * R, -flat);
   var col = steel * (0.44 + 0.25 * facing + brush + chamfer * (0.15 + 0.21 * facing)) * key;
@@ -130,12 +130,12 @@ fn shadeToggle(p: Prim, amb: vec3f) -> Shaded {
   let across = clamp(dot(toBat, side) / w, -1.0, 1.0);
   let bn = normalize(vec3f(toBat / w, sqrt(max(1.0 - dot(toBat, toBat) / (w * w), 0.05))));
   // A polished rod: a hot line under the lamp, a dark core, and the plate's light in its lower edge.
-  let lit = dot(bn.xy, KEY_N_XY);
+  let lit = dot(bn.xy, keyXy());
   let rod = 0.17 + 0.95 * exp(-pow((lit - 0.42) * 3.2, 2.0)) + 0.24 * smoothstep(0.55, 0.95, -lit);
   var bat = steel * rod * key * mix(1.0, 0.45, smoothstep(0.55, 1.0, toTip));
   // The ball at the free end mirrors the lamp as one small window.
   let tip = (p.q - up * tipAt) / w;
-  let glint = tip - KEY_N_XY * 0.36;
+  let glint = tip - keyXy() * 0.36;
   bat += vec3f((0.95 - 0.6 * T.metal.a) * exp(-(9.0 - 8.0 * T.metal.a) * dot(glint, glint))) * key;
   if (batSd < 0.5) {
     // Limit the reflection by the strip of polished metal exposed above
@@ -362,7 +362,7 @@ fn shadeAperture(p: Prim, amb: vec3f) -> Shaded {
   let white = 1.0 / max(F.exposure, 1e-3);
   let deep = -sd / p.scale;
   let rim = clamp(min(p.b.x, p.b.y) / p.scale * 0.08, 1.0, 2.0);
-  let toLamp = -dot(g, KEY_N_XY);
+  let toLamp = -dot(g, keyXy());
   let bezel = mix(vec3f(0.004, 0.0045, 0.0055), vec3f(0.115, 0.128, 0.147), smoothstep(-0.25, 0.95, toLamp))
     * mix(0.45, 1.0, clamp(deep / rim, 0.0, 1.0));
   // It stays dark over a sunlit street so its legends read anywhere: the glass takes the display's white for its light,

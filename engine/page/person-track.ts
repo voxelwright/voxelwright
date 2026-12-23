@@ -10,11 +10,14 @@
 // MOST, but where the line itself is slower than that. It is changed a few parts in a hundred of the time that passes,
 // so it is not seen as a change of pace. Past the newest place they go on as they were going, a little way, and stand.
 //
-// Someone carried by a car or a board is the other way about: the thing is drawn where the last word of it put it, so
-// they are drawn as of then too, on from their last place, and not a tenth of a second behind their own seat.
+// Someone carried by a car or a board is drawn on their seat, wherever the thing itself is drawn (body-track.ts). Where
+// the thing has no times it is drawn where the last word of it put it, so they are drawn as of then too, on from their
+// last place, and not a tenth of a second behind their own seat.
 //
 // Pure, so that a check runs it over any line: no page, no clock of its own. Nothing is made in `draw`.
+import type { BodyTrack } from './body-track.ts'
 import type { Someone } from './link.ts'
+import { eased, FAR_OUT, lateness } from './lateness.ts'
 
 /** Between two places of someone who moves, ms (presence.ts, and the world's own steps, world.mjs). */
 export const GAP = 100
@@ -34,16 +37,8 @@ const REACH = 1.5, ON_FOOT = 60, FURTHEST = 10
 const TOP = 1200
 /** With nothing newer they stand where they are after that, but as they were going, mid-step, for this long, ms: a hold-up is not a halt. */
 const MID_STEP = 350
-/** Changes of the delay, parts of the time that passes: this much, and by the last where it is far out. */
-const BACK = 0.06, CLOSER = 0.02, FASTEST = 0.1, SOON = 4000
-/** Further out than this it is no matter of the line but of a clock that was set, ms: it is right at once. */
-const FAR_OUT = 400
 /** How late the last ones came is kept of this many, and one in this many may come later than the delay allows for. */
 const HEARD = 40, SPARED = 8
-/** Told within this of each other, they waited in one queue and count once, ms. */
-const TOGETHER = 20
-/** The quickest is looked for over this long, twice, ms. */
-const LATELY = 2000
 /** The way from where they were drawn to where a new place says they were then is made up at this rate, per second. */
 const MEND = 9
 /** Further than this in one gap from standing is no step but another place, cells; so is three times as far as they were going. */
@@ -72,8 +67,8 @@ export interface PersonTrack {
   readonly behind: number
   /** A telling came: `clock` is the server's time now, ms. */
   hear(who: Someone, clock: number): void
-  /** Puts them where they are at the server's time `clock`, ms; `dt` is the seconds since the last frame. */
-  draw(clock: number, dt: number): void
+  /** Puts them where they are at the server's time `clock`, ms; `dt` is the seconds since the last frame. `thing`: what carries them, where it is drawn by the times told of it (body-track.ts), if it is: then they are on their seat in it. */
+  draw(clock: number, dt: number, thing?: BodyTrack): void
 }
 
 const TURN = Math.PI * 2
@@ -85,14 +80,15 @@ export function personTrack(): PersonTrack {
   let count = 0, number = -Infinity, riding: string | undefined, heard = false
   /** How fast the last two places were apart, cells a second, jump or not. */
   let went = 0
-  /** How late they come: the quickest of this while and of the one before; the last HEARD of them, and room to sort those. */
-  let quick = Infinity, before = Infinity, since = 0
-  const lates = new Float64Array(HEARD), sorted = new Float64Array(HEARD)
-  let lateCount = 0, lateNext = 0, lateAt = -Infinity, late = 0
+  /** How late they come. */
+  const line = lateness(HEARD, SPARED)
   /** The clock they are drawn by is this far behind the server's, and as of when. */
   let behind = LEAST, at = 0, drawnAt = 0
   /** Where they are by the places alone, and what is still to be made up to that: x, y, z, yaw. */
   const place = new Float64Array(4), owed = new Float64Array(4), was = new Float64Array(4)
+  /** Where they sit in what carries them and which way they face there, in its own frame, and how well that is known (body-track.ts `seat`). */
+  const seat = new Float64Array(6), other = new Float64Array(6)
+  let sure = 0
   let speed = 0, near = 0, cut = true, gotOut = false
 
   /** Works out `place` at a time. */
@@ -130,23 +126,9 @@ export function personTrack(): PersonTrack {
     aloft.push(up); frames.push(frame)
   }
   const pop = () => { count--; aloft.pop(); frames.pop() }
-  /** What is known of the line is of no use any more: a clock was set. */
-  const forget = () => { quick = before = Infinity; since = -Infinity; lateCount = lateNext = 0; lateAt = -Infinity }
-  /** One came `took` ms after it was so. */
-  const timed = (took: number, clock: number) => {
-    if (clock - since > LATELY || clock < since) { before = quick; quick = Infinity; since = clock }
-    quick = Math.min(quick, took)
-    // Those that waited in one queue are one hold-up, as long as the longest wait in it.
-    if (lateCount && clock - lateAt < TOGETHER) { const i = (lateNext + HEARD - 1) % HEARD; lates[i] = Math.max(lates[i], took) }
-    else { lates[lateNext] = took; lateNext = (lateNext + 1) % HEARD; lateCount = Math.min(HEARD, lateCount + 1); lateAt = clock }
-    sorted.fill(Infinity); sorted.set(lates)
-    if (lateCount < HEARD) sorted.fill(Infinity, lateCount)
-    sorted.sort()
-    late = sorted[lateCount - 1 - Math.floor(lateCount / SPARED)]
-  }
   /** How far behind the server's clock they should be drawn. */
   const wanted = () => {
-    const least = Math.min(quick, before)
+    const least = line.quick, late = line.late
     if (riding !== undefined) return least
     // Nothing comes before it was sent: then it is the clock that is slow (a world with no door has only the stamp on
     // its history to go by, link.ts), and it is put right by as much.
@@ -174,18 +156,18 @@ export function personTrack(): PersonTrack {
       let r = (count - 1) * WIDE
       if (count) yaw -= Math.round((yaw - rows[r + YAW]) / TURN) * TURN
       const n = told ? who.n! : Number.isFinite(number) ? number + 1 : 0
-      const on = told ? who.riding : who.move?.name === 'drive' || who.move?.name === 'sit' ? 'something' : undefined, other = on !== riding
+      const on = told ? who.riding : who.move?.name === 'drive' || who.move?.name === 'sit' ? 'something' : undefined, changed = on !== riding
       if (n <= number) return
-      if (!told && count && !other && t - rows[r] < 1.5 * GAP && x === rows[r + 1] && y === rows[r + 2] && z === rows[r + 3] && Math.abs(yaw - rows[r + YAW]) < 1e-9) return
+      if (!told && count && !changed && t - rows[r] < 1.5 * GAP && x === rows[r + 1] && y === rows[r + 2] && z === rows[r + 3] && Math.abs(yaw - rows[r + YAW]) < 1e-9) return
       const next = n === number + 1
-      let fresh = !heard || other, set = false
+      let fresh = !heard || changed, set = false
       number = n
       if (count) {
         const gap = t - rows[r]
         if (gap <= 0) {
           // The server's clock was set back. What was before is of no use.
           while (count) pop()
-          forget(); went = 0; set = true
+          line.forget(); went = 0; set = true
         } else {
           const far = Math.hypot(x - rows[r + 1], y - rows[r + 2], z - rows[r + 3])
           if (far > JUMP * Math.max(1, gap / GAP) + 3 * went * gap / 1000 || (gotOut && far > BESIDE)) fresh = true
@@ -196,14 +178,15 @@ export function personTrack(): PersonTrack {
         }
       }
       // (Where someone who got out was last carried may be said once more before their own feet are heard of.)
-      gotOut = other && heard && on === undefined
+      gotOut = changed && heard && on === undefined
       riding = on
-      timed(clock - t, clock)
+      line.note(clock - t, clock)
       if (fresh) {
         while (count) pop()
         push(t, x, y, z, yaw, !!who.aloft, who.frame)
         owed.fill(0)
-        if (!heard || other) behind = wanted()
+        if (changed) sure = 0
+        if (!heard || changed) behind = wanted()
         heard = cut = true; at = drawnAt = clock
         self.riding = riding !== undefined
         self.draw(clock, 0)
@@ -215,17 +198,24 @@ export function personTrack(): PersonTrack {
       find(drawnAt); owe()
       if (set) put(wanted())
     },
-    draw(clock: number, dt: number) {
+    draw(clock: number, dt: number, thing?: BodyTrack) {
       if (!count) return
       const passed = Math.max(0, clock - at), out = wanted() - behind
       at = clock
-      if (Math.abs(out) > FAR_OUT) put(behind + out)
-      else {
-        const most = passed * Math.min(FASTEST, Math.max(out > 0 ? BACK : CLOSER, Math.abs(out) / SOON))
-        behind += Math.max(-most, Math.min(most, out))
-      }
+      const aboard = riding !== undefined && thing !== undefined
+      if (aboard) behind = clock - thing.at
+      else if (Math.abs(out) > FAR_OUT) put(behind + out)
+      else behind = eased(behind, behind + out, passed)
       drawnAt = clock - behind
       find(drawnAt)
+      if (aboard) {
+        // Told ten times a second, they would be thrown on where the car, told thirty times, has stopped: where in it they
+        // sit is what is kept. It is looked at each time, for more may be known by now of where the car was then; what is
+        // known is not given up for a guess.
+        const r = (count - 1) * WIDE, known = thing.seat(rows[r], rows[r + 1], rows[r + 2], rows[r + 3], rows[r + YAW], other)
+        if (known && known >= sure) { seat.set(other); sure = known }
+        if (sure) { thing.seated(seat, place); owed.fill(0) }
+      }
       const left = Math.exp(-dt * MEND)
       for (let k = 0; k < 4; k++) owed[k] *= left
       // Too far to be made up on foot: they are there.

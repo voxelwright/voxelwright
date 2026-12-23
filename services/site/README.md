@@ -10,12 +10,14 @@ Node 24 or later. Run `npm ci` once.
 
 | Command | What it does |
 | --- | --- |
+| `npm run blog -- <command>` | Drafts and posts on zahynailo.dev: `list`, `new "Title"`, `pull <slug>`, `push <slug>`, `export <folder>`. Needs an Access service token in `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`, and never publishes. |
 | `npm run new "Title"` | Creates `posts/<slug>/index.md` with front matter and `draft: true`. |
 | `npm run dev` | Builds with drafts into `.dev/`, watches, and serves http://localhost:4321/ with live reload. Uses `cf dev` (the Workers runtime, Markdown negotiation on) and falls back to a Node server that mimics it; `npm run dev -- --node` forces the fallback and mounts the local WYSIWYG editor at `/blog/drafts/`. |
 | `npm run edit` | Starts the local Node dev server with the WYSIWYG blog drafts dashboard at http://localhost:4321/blog/drafts/ and live editor at `/blog/edit/<slug>/`, writing directly to `posts/<slug>/index.md`. |
-| `npm run build` | The production build into `dist/`: the front page at `/` and the blog under `/blog/`, drafts left out. `SITE_PERSONAL_HOME=0` leaves out `/`. |
+| `npm run build` | What a deploy needs, into `dist/`: the front page at `/` and the blog's styles, scripts and shell under `/blog/`, without posts. `-- --posts` builds the whole blog from `posts/`, drafts left out. `SITE_PERSONAL_HOME=0` leaves out `/`. |
 | `npm test` | The unit tests in `test/`. |
 | `npm run check` | Builds production and a drafts-included copy, checks both outputs, then runs the tests. |
+| `npm run check-editor` | Presses the drafts editor's quote, agent quote and ramble buttons in a browser and reads what is saved. Needs `dist/` and Playwright (`PLAYWRIGHT=/path/to/node_modules/playwright`). |
 | `npm run check-home` | Checks the front page at `/` in a browser. |
 | `npm run check-legends` | Reads every page of the built blog in all seven finishes and names the words too faint for what is drawn under them. |
 | `npm run session -- <command>` | Imports and trims an AI session (below). |
@@ -36,7 +38,7 @@ draft: true
 ---
 ```
 
-Drafts appear only in `npm run dev` / `npm run edit` and in the owner-only drafts area at `https://zahynailo.dev/blog/drafts/` (protected by Cloudflare Zero Trust Access). Set `draft: false`—or click **Post** in the WYSIWYG editor—to publish.
+Posts live in a store on Cloudflare, and `posts/` is a working folder that git ignores: the repository is public. The owner writes and publishes at `https://zahynailo.dev/blog/drafts/`, behind Cloudflare Access, with no deploy. Elsewhere, `npm run blog -- pull <slug>` brings a post here, `npm run edit` or any editor changes it, and `npm run blog -- push <slug>` saves it back as the draft. Setting `draft: false` by hand publishes nothing. [How it works](../../guide/deploy.md#the-blog-drafts-and-publishing-without-a-deploy).
 
 Write embeds straight into the Markdown, each as its own block (a blank line before, no indentation). The build fails when a required attribute or file is missing.
 
@@ -48,6 +50,10 @@ Write embeds straight into the Markdown, each as its own block (a blank line bef
 <model-note model="Model name" maker="Maker">
 The model's words, in Markdown.
 </model-note>
+
+<ramble>
+The author off track for a paragraph or two, in Markdown.
+</ramble>
 
 <ai-session src="founding.session.json" open="1">
 ```
@@ -93,9 +99,12 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 ## Layout
 
 ```
-posts/<slug>/index.md   posts and their files
+posts/<slug>/index.md   working copies of posts and their files, ignored by git
 site.config.mjs         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
+generator/render.mjs    Markdown to HTML with no Node in it, so the editor's browser renders a post as the build does
+generator/compose.mjs   every blog page and feed from a list of posts, shared by the build and the deployed Worker
+generator/store.mjs     the whole blog from the build's `shell.json` and the posts in the store, for the deployed Worker
 generator/rack.mjs      the blog's shell as rack hardware: header, rail, finish strip, keys, the search and export links
 lib/paths.mjs           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
 lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store

@@ -6,10 +6,9 @@
 // finish the reader chose, and an article is the kit's prose. static/site.css lays these out and
 // holds no colours of its own; static/rack.js works the keys. The landing (base: "/") keeps the
 // kit's navbar and static/site.js, which starts its voxels.
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { BUILD_ATTRS, WEAR, cardDate, hero, key, minutesOf, moduleHtml, noteCards, sectionPath, shell, tagLinks } from "./rack.mjs";
 import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.mjs";
-import { heroPicture } from "../lib/picture.mjs";
 
 // in the site's own tree; sitePath puts it under the base
 export const KIT = "/vendor/village/kit";
@@ -144,11 +143,12 @@ const HOME_CARD = "/og/home.png";
 const OWN_CARDS = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png" };
 
 /**
- * The page's own card, or null when it shows its hero, or the home card (tags, 404, features, draft posts).
+ * The page's own card, or null when it shows its hero, or the home card (tags, 404, features, draft posts,
+ * and a post published live before its card was painted: `noCard`, live.mjs).
  * A path in the site's own tree (static/og/), the same wherever the site is mounted.
  */
 export function shareCard(page) {
-  if (page.hero) return null;
+  if (page.hero || page.noCard) return null;
   // a draft's Markdown twin says so in its front matter (postPage)
   if (page.kind === "post") return /^draft: true$/m.test(page.markdown) ? null : `/og/blog/${page.path.split("/").at(-2)}.png`;
   return OWN_CARDS[page.kind] ?? null;
@@ -370,10 +370,10 @@ ${rendered.html}
 
   return {
     path: postPath(site.base, post.slug),
-    kind: "post", stylesheets: ["/post.css", "/model-note.css"],
+    kind: "post", stylesheets: ["/post.css", "/model-note.css", "/ramble.css"],
     title: post.title,
     description: post.summary,
-    hero: post.draft ? null : heroPicture(post),
+    hero: post.hero ?? null,
     newer: beside(newer), older: beside(older),
     html,
     markdown: `${front}\n\n# ${post.title}\n\n${rendered.markdown}`,

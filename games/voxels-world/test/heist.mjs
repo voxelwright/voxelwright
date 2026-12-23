@@ -711,7 +711,7 @@ await check('the thread shows what was said, only adds to it, keeps focus on a l
 })
 await check('nothing the boss says names a real person or firm, and each line fits a phone', () => {
   const lines = Object.values(SAYS).flatMap((s) => (typeof s === 'function' ? [s(1200)] : s)).flat()
-  for (const l of lines) { assert.ok(l.length <= 190, `${l.length} characters: ${l}`); assert.doesNotMatch(l, /tesla|musk|elon|tusk/i) }
+  for (const l of lines) { assert.ok(l.length <= 190, `${l.length} characters: ${l}`); assert.doesNotMatch(l, /\b(tesla|musk|elon|tusk)\b/i) }
 })
 
 console.log(failures.length ? `\n${failures.length} FAILED:\n${failures.map((f) => `  ${f}`).join('\n')}` : '\nthe Marconi heist holds')

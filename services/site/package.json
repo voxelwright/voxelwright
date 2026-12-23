@@ -14,9 +14,11 @@
     "dev": "node scripts/dev.mjs",
     "edit": "node scripts/dev.mjs --node",
     "build": "node scripts/build.mjs",
+    "blog": "node scripts/blog.mjs",
     "cards": "node scripts/cards.mjs",
     "flag-proof": "node scripts/flag-proof.mjs",
     "check": "node scripts/check.mjs && node --test \"test/*.test.mjs\"",
+    "check-editor": "node scripts/check-editor.mjs",
     "check-home": "node scripts/check-home.mjs",
     "check-legends": "node scripts/check-legends.mjs",
     "test": "node --test \"test/*.test.mjs\""

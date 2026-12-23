@@ -372,7 +372,7 @@ Say: *"Let's make a post about today's updates — need material"* or *"Prepare 
 Agents with the \`dev-blog\` skill will:
 1. Search \`catalog.json\` (and capture fresh clips/before-afters if needed)
 2. Upload any new material into the right topic folder here and update \`catalog.json\` / \`CATALOG.md\`
-3. Scaffold \`services/site/posts/<slug>/index.md\` (\`draft: true\`) and \`drafts/YYYY-MM-DD_<slug>/\` with images, clips, factual commit bullets, and a short outline — **leaving all prose writing to you**.
+3. Scaffold \`services/site/posts/<slug>/index.md\` (\`draft: true\`) and \`drafts/YYYY-MM-DD_<slug>/\` with images, clips, factual commit bullets, and a short outline — **leaving all prose writing to you**, then save it on the site with \`npm --prefix services/site run blog -- push <slug>\`.
 `;
 }
 

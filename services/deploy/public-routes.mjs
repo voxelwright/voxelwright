@@ -19,8 +19,8 @@ export function phraseRedirects(paths) {
  * The master server each game finds other people's servers through (#2386): an https origin, or null for a game with
  * no servers in it. It is the whole switch: with null the page shows no server list and a friend's link opens the city.
  */
-export const WORLD_MASTER = null
-export const DEV_WORLD_MASTER = null
+export const WORLD_MASTER = 'https://master.voxels.world'
+export const DEV_WORLD_MASTER = WORLD_MASTER
 
 /** A master's address as the page may be given it. Anything but an https origin stops the assembly. */
 export function masterOf(value) {

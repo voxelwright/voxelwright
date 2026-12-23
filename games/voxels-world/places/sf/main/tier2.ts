@@ -44,7 +44,8 @@ import { gettingUp } from './folk-rise.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
-import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
+import { createToolsAndApi } from './tools-api.ts'
+import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
@@ -957,7 +958,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getLastCatenaryShadowActive: () => gpuSvc.sceneRenderer!.lastCatenaryShadowActive,
     getTools: () => toolsApi.tools, getTool: () => toolsApi.tool, pickTool: toolsApi.pickTool,
     getExperimentalTools: () => toolsApi.experimentalTools, setExperimentalTools: (v) => { toolsApi.experimentalTools = v },
-    experimentalNames: EXPERIMENTAL_NAMES,
+    experimentalNames: EXPERIMENTAL_TOOLS,
     getCombatHitmarkers: () => cs.combatHitmarkers, setCombatHitmarkers: (v) => { cs.combatHitmarkers = v },
     mover, getMoverWorker: () => moverBridge.moverWorker, bumpMoverAge: () => { moverBridge.moverAge++ },
     setMoverPatience: (ms) => { moverBridge.moverPatience = ms },

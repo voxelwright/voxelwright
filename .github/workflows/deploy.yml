@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # outside the blog's posts is documentation, so a docs-only merge does not redeploy.
-    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', services/site/posts/**]
+    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.mjs).
+    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', '!services/site/posts/**']
   workflow_dispatch:
     inputs:
       target:
@@ -31,10 +31,12 @@ permissions:
 env:
   # The compiler and optimiser the frame and step measurements are made with (#1924): the deployed core is the measured
   # one, and each flight-recorder report names both (meta.coreBuild). Change them together with the development hosts.
+  NODE: '25'
   RUST: '1.100.1'
   BINARYEN: version_134.a
   BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
 
+# site and production both publish the zahynailo Worker, so they share one queue to avoid overwriting a newer build.
 concurrency:
   group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'dev' }}
   cancel-in-progress: false
@@ -54,11 +56,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 25
+          node-version: ${{ env.NODE }}
           cache: npm
           cache-dependency-path: |
             services/site/package-lock.json
             services/deploy/package-lock.json
+
+      # Site-only deploys only read engine/dist-sf/landing/ (#2423). Exact-match only (never restore-keys): a near match
+      # would ship a stale landing. GITHUB_SHA stays out of the key so unchanged engine commits hit; a reused landing
+      # keeps the realm.commit of the commit that built its exact bytes. dev and production check with lookup-only so
+      # they skip downloading before sf/build.mjs clears engine/dist-sf/, then save when the key is new.
+      - name: restore sf landing
+        id: landing-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/dist-sf/landing
+          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.mjs', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
+          lookup-only: ${{ inputs.target != 'site' }}
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
       - name: cache egg media
@@ -93,8 +107,9 @@ jobs:
         if: vars.EGG_OVERLAY_TAG != ''
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
+      # Dev gets them too, and the same check below: a recording the pinned bank lacks fails there first (#2359).
       - name: fetch private game recordings
-        if: github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && vars.SOUND_OVERLAY_TAG != ''
+        if: inputs.target != 'site' && vars.SOUND_OVERLAY_TAG != ''
         shell: bash
         env:
           SOUND_OVERLAY_TAG: ${{ vars.SOUND_OVERLAY_TAG }}
@@ -120,6 +135,7 @@ jobs:
       # decoder (engine/core/brotli, #1113) is built by the same step and kept with it.
       - name: cache core.wasm
         id: core-wasm
+        if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -127,20 +143,21 @@ jobs:
             engine/page/core.browser.wasm
             engine/page/brotli.wasm
           key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
-      # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
-      - name: cache data bundle
+      # Generated Brotli copies (release packs and bay/ files) not carried by the data bundle; content-hashed so
+      # restore-keys reuses unchanged packs on misses. The data bundle itself is fetched from Releases in parallel below.
+      - name: cache sf brotli
+        if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.village/engine
-          key: sf-data-v2-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/build.mjs') }}
+          path: ~/.village/engine/sf/br
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
           restore-keys: |
-            sf-data-v2-${{ runner.os }}-
-            sf-data-${{ runner.os }}-
+            sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain
-        if: steps.core-wasm.outputs.cache-hit != 'true'
+        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
       - name: install binaryen (wasm-opt)
-        if: steps.core-wasm.outputs.cache-hit != 'true'
+        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.core-wasm.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -157,6 +174,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_HIT: ${{ steps.core-wasm.outputs.cache-hit }}
+          LANDING_ONLY_HIT: ${{ inputs.target == 'site' && steps.landing-cache.outputs.cache-hit == 'true' }}
           VW_REQUIRE_WASM_OPT: '1'
         run: |
           set -uo pipefail
@@ -165,9 +183,11 @@ jobs:
           track() { local name=$1; shift; names+=("$name"); ("$@") >"$logs/$name.log" 2>&1 & pids+=($!); }
           track site bash -c 'cd services/site && npm ci && npm test && npm run build'
           track deploy bash -c 'cd services/deploy && npm ci && npm test'
-          track engine bash -c 'cd engine && npm ci --ignore-scripts'
-          track data node services/deploy/data.mjs fetch
-          if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
+          if [[ "$LANDING_ONLY_HIT" != "true" ]]; then
+            track engine bash -c 'cd engine && npm ci --ignore-scripts'
+            track data node services/deploy/data.mjs fetch
+            if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
+          fi
           rc=0
           for i in "${!pids[@]}"; do
             wait "${pids[$i]}"; code=$?
@@ -176,7 +196,8 @@ jobs:
           done
           exit $rc
       # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
-      - run: node sf/build.mjs --br-only releases/,bay/
+      - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
+        run: node sf/build.mjs --br-only releases/,bay/
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'
@@ -193,6 +214,7 @@ jobs:
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
             node assemble.mjs --dev --carry-from https://dev.voxels.world
+            node ../../engine/sound/packs/game-bank.mjs dist-world-dev/page/sound/ai
           elif [[ "$TARGET" == site ]]; then
             node assemble.mjs --site-only
           else
@@ -212,6 +234,13 @@ jobs:
           FEEDBACK_R2: ${{ vars.FEEDBACK_R2 }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      - name: save sf landing
+        if: steps.landing-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: engine/dist-sf/landing
+          key: ${{ steps.landing-cache.outputs.cache-primary-key }}
 
   # Runs only after a manual production deploy passes live checks, with the only write access in this workflow.
   release:

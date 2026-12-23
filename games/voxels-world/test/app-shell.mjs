@@ -27,8 +27,9 @@ import { createGameBoot } from '../../../engine/page/app-shell-boot.ts'
 import { createKeyGate } from '../../../engine/page/key-gate.ts'
 import {
   appShellAsked, appShellSlow, closeGameOverlays, createPackLoader, gamePageMode, installAppShell, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
-  PACKS, planDelta, routeForPath, SHELL_ROUTES, SHELL_STRIP_CSS, shellTelemetryOn, STRIP_SEGMENTS, stripMarkup, stripView, studioStandInMode,
+  PACKS, planDelta, routeForPath, SHELL_ROUTES, SHELL_STRIP_CSS, shellTelemetryOn, stripMarkup, stripView, studioStandInMode,
 } from '../../../engine/page/app-shell.ts'
+import { STRIP_PARTS, STRIP_SEGMENTS } from '../../../engine/page/load-strip.ts'
 import { createStudioModes, createTransitionVisuals, mapZoomState } from '../../../engine/page/studio-modes.ts'
 import { navigateSettings, setSettingsNavigator, STUDIO_ROUTE, studioReachable } from '../../../engine/page/settings-console.ts'
 
@@ -499,17 +500,17 @@ await check('the strip: route, chevrons, segmented bar, amber percentage, Cancel
   assert.equal(v.toLabel, 'SAN FRANCISCO')
   assert.equal(v.lit, Math.round(STRIP_SEGMENTS * 0.68))
   const html = stripMarkup(v)
-  assert.match(html, /vx-shell-from vx-oled">STUDIO · VWS-01</)
-  assert.match(html, /vx-shell-to vx-oled">SAN FRANCISCO</)
+  assert.match(html, /vx-shell-from vx-load-glass vx-craft-display">STUDIO · VWS-01</)
+  assert.match(html, /vx-shell-to vx-load-glass vx-craft-display">SAN FRANCISCO</)
   assert.equal((html.match(/<i data-on><\/i>/g) ?? []).length, v.lit)
   assert.equal((html.match(/<i><\/i>/g) ?? []).length, STRIP_SEGMENTS - v.lit + 10)
   assert.match(html, /aria-valuenow="68"/)
-  assert.match(html, /vx-shell-pct vx-oled">68%</)
-  assert.match(html, /<button class="vx-hw-key vx-shell-cancel" type="button" aria-keyshortcuts="Escape"><kbd class="vx-shell-legend" aria-hidden="true">ESC<\/kbd><span>Cancel<\/span><\/button>/)
+  assert.match(html, /vx-load-pct vx-load-glass vx-craft-display">68%</)
+  assert.match(html, /<button class="vx-shell-cancel vx-load-key vx-craft-key" type="button" aria-keyshortcuts="Escape"><span class="vx-craft-cap"><span class="vx-shell-legend vx-craft-corner" aria-hidden="true">ESC<\/span><span class="vx-craft-legend">Cancel<\/span><\/span><\/button>/)
   const touch = stripMarkup(stripView(runningStatus(), { telemetry: false, touch: true }))
   assert.doesNotMatch(touch, /ESC/)
-  assert.match(touch, /<span>Cancel<\/span>/)
-  assert.match(stripMarkup(stripView(runningStatus({ cancellable: false }), { telemetry: false, touch: false })), /vx-shell-cancel"[^>]*disabled/)
+  assert.match(touch, /<span class=\"vx-craft-legend\">Cancel<\/span>/)
+  assert.match(stripMarkup(stripView(runningStatus({ cancellable: false }), { telemetry: false, touch: false })), /vx-shell-cancel [^>]*disabled/)
   assert.equal(stripView(runningStatus({ phase: 'idle' }), { telemetry: false, touch: false }).visible, false)
   const back = stripView(runningStatus({ phase: 'rolling-back', cancellable: false }), { telemetry: false, touch: false })
   assert.equal(back.fromLabel, 'SAN FRANCISCO')
@@ -529,11 +530,10 @@ await check('the strip keeps memory telemetry off unless Debug is on', () => {
 
 await check('the strip sheet: bottom-right, the build tokens, no ESC on touch, no chevron motion with reduced motion', () => {
   assert.match(SHELL_STRIP_CSS, /\.vx-shell-strip \{[^}]*position: fixed;[^}]*inset-block-end:[^}]*inset-inline-end:/)
-  assert.match(SHELL_STRIP_CSS, /var\(--vx-craft-case/)
-  assert.match(SHELL_STRIP_CSS, /var\(--vx-craft-cap,/)
-  assert.match(SHELL_STRIP_CSS, /@media \(pointer: coarse\) \{\s*\.vx-shell-legend \{ display: none; \}/)
-  assert.match(SHELL_STRIP_CSS, /\.vx-shell-cancel::before \{ content: ''; position: absolute; inset: -6px; \}/)
-  assert.match(SHELL_STRIP_CSS, /@media \(prefers-reduced-motion: reduce\) \{\s*\.vx-shell-chevrons > i \{ animation: none;/)
+  // the case, the glass, the lamps and the key are the kit's parts: the sheet lays them out and paints no shadow of its own
+  for (const part of STRIP_PARTS.filter((p) => p !== 'vx-craft-corner')) assert.match(stripMarkup(stripView(runningStatus(), { telemetry: false, touch: true })), new RegExp(`\\b${part}\\b`))
+  assert.match(SHELL_STRIP_CSS, /@media \(pointer: coarse\) \{\s*\.vx-shell-legend\.vx-craft-corner \{ display: none; \}/)
+  assert.match(SHELL_STRIP_CSS, /@media \(prefers-reduced-motion: reduce\) \{\s*\.vx-shell-chevrons > i::after \{ animation: none;/)
 })
 
 /** Just enough DOM for the strip: elements with attributes, innerHTML, listeners and a fake querySelector. */

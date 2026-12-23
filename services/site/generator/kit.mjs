@@ -29,7 +29,7 @@ export const PARTS = {
 const SHEETS = ["fittings", "instrument", "instrument-library", "existing", "hardware-page", ...HARDWARE_CSS_FILES.filter((f) => f !== "hardware-gpu.css").map((f) => f.replace(".css", ""))];
 // What the rack's scripts use (static/rack.js, static/fittings.js): the build and its presets, the
 // bench and the switch sound. No stage and no renderer.
-const HARDWARE = `export { applyHardwareBuild, loadHardwareBuild, saveHardwareBuild, resolveHardwareBuild, HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from './kit/src/core/hardware-theme.js';
+const HARDWARE = `export { applyHardwareBuild, loadHardwareBuild, saveHardwareBuild, resolveHardwareBuild, linkWithFinish, takeFinish, HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from './kit/src/core/hardware-theme.js';
 export { benchShortcut, keyIsTaken, mountBench } from './kit/src/core/hardware-bench.js';
 export { sound, cue } from './kit/src/core/sound.js';`;
 

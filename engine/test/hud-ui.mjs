@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { here, serve } from './kit.mjs'
+import { loaderMarkup } from '../sf/loading-page.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -178,23 +179,18 @@ try {
   check(sizes.line >= 300, `and the line keeps the width of the bar for the words (${sizes.line} px of 390)`)
   check(sizes.row.length >= 2 && sizes.given.length === 1 && sizes.choice.length === 2 && all.every((n) => n >= 44), `by touch every key is 44 px or more: bar ${sizes.row.join(' ')}, link × ${sizes.given.join(' ')}, answers ${sizes.choice.join(' ')}`)
   await phone.close()
-  // ── The loader (loading.html, #385): long waits keep Play in place; its fail card keeps still ──
-  const loader = readFileSync(join(here, 'page', 'loading.html'), 'utf8').replaceAll('{{name}}', 'San Francisco')
+  // ── The loader (loading.html, #385): a long wait says so and no more; its fail card keeps still ──
+  const loader = loaderMarkup(readFileSync(join(here, 'page', 'loading.html'), 'utf8')).replaceAll('{{name}}', 'San Francisco')
   const lctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
   const lp = await lctx.newPage()
   lp.on('pageerror', (e) => errors.push(String(e)))
   await lp.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"></head><body>${loader}</body></html>` }))
   await lp.clock.install()
   await lp.goto(`${server.url}/__loader__`)
-  await lp.clock.fastForward(3000)
-  const play = lp.locator('#loading .reaction button')
-  const playBox = await play.boundingBox()
-  await lp.clock.fastForward(21000)
-  check(await lp.locator('#loading .eta').innerText() === 'Waiting' &&
+  await lp.clock.fastForward(24000)
+  check(await lp.locator('#loading .eta').textContent() === 'Waiting' &&
     !/taking longer|reload/i.test(await lp.locator('#loading .card').innerText()),
     'a long wait shows no warning or Reload action')
-  await lp.mouse.click(playBox.x + playBox.width / 2, playBox.y + playBox.height / 2)
-  check(await play.getAttribute('data-light') === 'wait', 'clicking the original Play position still starts a round')
   const anim = await lp.evaluate(() => { const c = document.createElement('dialog'); c.className = 'vw-fail'; document.body.append(c); c.showModal(); return getComputedStyle(c).animationName })
   check(anim === 'none', `with reduced motion the fail card does not slide in (animation ${anim})`)
   await lctx.close()
@@ -490,13 +486,13 @@ try {
   check(backdropTap.room >= 44 && backdropTap.hitsBackdrop && await mpage.evaluate(() => document.getElementById('realm-sky').hidden), `tapping outside backdrop closes Settings on mobile html.first (tap ${backdropTap.x},${backdropTap.y}, room ${backdropTap.room} px, backdrop ${backdropTap.hitsBackdrop})`)
   await mpage.close()
 
-  // On a phone the stalled loader's card keeps its margin on the right too.
+  // On a phone the stalled loader's strip is the bottom edge, whole, and the picture ends where it starts.
   const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()
   await lphone.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${loader}</body></html>` }))
   await lphone.goto(`${server.url}/__loader__?stall=500`)
-  await lphone.locator('#loading .reaction button').waitFor()
-  const right = await lphone.evaluate(() => Math.round(innerWidth - document.querySelector('#loading .card').getBoundingClientRect().right))
-  check(right >= 16, `on a phone the stalled loader's card ends ${right} px from the right edge (16 or more)`)
+  await lphone.waitForFunction(() => document.querySelector('#loading .eta').textContent === 'Waiting')
+  const edge = await lphone.evaluate(() => { const c = document.querySelector('#loading .card').getBoundingClientRect(), r = document.querySelector('#loading .reel').getBoundingClientRect(); return { left: c.left, right: innerWidth - c.right, below: innerHeight - c.bottom, tall: Math.round(c.height), over: r.bottom - c.top } })
+  check(!edge.left && !edge.right && Math.abs(edge.below) < 1 && edge.tall <= 90 && Math.abs(edge.over) < 1, `on a phone the loader's strip is the bottom edge and covers none of the picture (${JSON.stringify(edge)})`)
   await lphone.context().close()
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)

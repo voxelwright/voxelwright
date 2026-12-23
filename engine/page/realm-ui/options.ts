@@ -36,8 +36,8 @@ export function realmLookOptions(selected: LookThemeId) {
 
 export function realmPostFx(options: RealmLookOptions) {
   return [
-    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
-    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
+    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof, experimental: true },
+    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp, experimental: false },
   ].filter((effect) => effect.change)
 }
 
@@ -135,6 +135,8 @@ export interface RealmPage extends RealmLookOptions {
   invite?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
+  /** The blog's address, where the page is not the blog's own site (it opens in a new tab and brings the finish along, #2436). */
+  blog?: string
   /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */
   report?(): boolean | void | Promise<boolean | void>
   /** Opens the touch driving controls sheet (#140, drive-touch.ts): shown by touch only. */
@@ -153,27 +155,6 @@ export interface RealmPage extends RealmLookOptions {
   offline?: OfflineControl
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
-}
-
-export const UI_FINISHES = ['alloy', 'walnut', 'smoke', 'opal'] as const
-export type UiFinish = (typeof UI_FINISHES)[number]
-
-export const FINISH_LABELS: Record<UiFinish, string> = {
-  alloy: 'Alloy',
-  walnut: 'Walnut',
-  smoke: 'Smoke',
-  opal: 'Opal',
-}
-export const UI_FINISH_PREF = 'vw.uiFinish' as const
-export const isUiFinish = (v: unknown): v is UiFinish => typeof v === 'string' && (UI_FINISHES as readonly string[]).includes(v)
-
-export const loadSavedFinish = (): UiFinish => {
-  try {
-    const raw = save.prefs.getItem(UI_FINISH_PREF)
-    return isUiFinish(raw) ? raw : 'alloy'
-  } catch {
-    return 'alloy'
-  }
 }
 
 export const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -236,7 +217,7 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
         </div>`,
     toggles: `<div class="gfx-toggles">
           ${CUSTOM_TOGGLES.map((t) => `<label class="vx-toggle" title="${t.title}">
-            <span class="r-title">${t.label}</span>
+            <span class="r-title">${t.label}<small class="gfx-note" hidden></small></span>
             <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
             ${SLIDE_TOGGLE}
           </label>`).join('')}
@@ -285,8 +266,6 @@ export const VISION_OPTIONS: readonly { id: ColorVisionMode; label: string; shor
 ]
 
 export const HOLD_RESET_MS = 850
-
-
 
 export const syncSliderVisual = (input: HTMLInputElement | null): void => {
   if (!input) return

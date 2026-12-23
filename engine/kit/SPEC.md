@@ -74,6 +74,10 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
   `--vx-hw-glass-blur`) inside a 1 px anodized rim (`--vx-mach-rim`), cut with 6 px chamfers (3 px
   small) by `clip-path`. Machined housings are the one place the kit cuts corners instead of stepping
   them; they never use `border-radius` pills.
+- **Glass in play** (`data-vx-glass` on a housing, #2437): the hardware pass draws it as a smoked pane over the live
+  street in a thin rim of the finish, and glazes a dial's bezel (`data-vx-ring`) the same way. Its inks are light in
+  every finish; an element whose text lies over a glass child, not in it, takes `.vx-on-glass`. These housings carry no
+  bolts. Glass is drawn every frame, so it is for the few pieces up in play, not for a console.
 - **Fittings:** `.vx-bolt` is a hex-socket fastener sunk in a corner (`.tl`, `.tr`, `.bl` or `.br`),
   coloured by the finish's `--vx-hw-trim` (steel, brass on walnut). `.vx-groove` is a milled horizontal
   groove parting the sections of one deck, so there are no nested cards. `.vx-vents` are micro-vents,
@@ -103,7 +107,7 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
 - **Edges:** `--vx-hud-edge` (9 px of HUD layout, ~13 px at 1080p after `--hud-scale`) and
   `--vx-hud-edge-top`, `-right`, `-bottom` and `-left`, which never come inside the safe-area inset.
 - **Accessibility:** `prefers-reduced-transparency: reduce` solidifies every housing (no blur, an opaque
-  glass colour per finish) and still never floods a hollow thumbstick ring; `prefers-contrast: more`
+  glass colour per finish), as does the Comfort switch (`html[data-vx-solid="1"]`), and still never floods a hollow thumbstick ring; `prefers-contrast: more`
   draws a light rim on housings, toggles and faders; `prefers-reduced-motion: reduce` makes pips and
   paddles change in place. No rule uses `transition: all`. `games/voxels-world/test/ui-gates.mjs` holds all of this.
 
@@ -157,6 +161,9 @@ how deep it is cut), `--vx-press` (0 to 1), `--vx-lamp` (its emitter's color) an
 It takes `--vx-raised`, `--vx-seated`, `--vx-sunk` or `--vx-bore` as its shadow, `--vx-face` as the
 border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints no shadow of its own:
 `engine/test/hardware-light.mjs` fails one that does, and fails a glow without a dark lens.
+
+A page that shows a few parts before the kit's stylesheet can load carries only their rules:
+`hardwareCssFor(['vx-craft-key', ...], ownCss)` in `tools/css.mjs`. The SF loader does.
 
 To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
 picture a part and finish, with the CSS on the left and the WebGPU pass on the right. It also measures

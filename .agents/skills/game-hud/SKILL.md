@@ -5,7 +5,7 @@ description: "Controls over 3D play (tools, prompts, auto-hide, touch sticks, ke
 
 # Game HUD
 
-Version 7, 2026-11-27 (#140: touch driving schemes; version 6, 2026-11-26, #75: the Make bar dismissible, no Back or Seat key over play, Settings in sections, the first view slim; version 5 the slim Voxelmorphism v1 in-play HUD; version 3 2026-11-24 the pie wheel; version 2 2026-11-22 for #450, version 1 read 2026-11-21). Scope: the controls over a third-person realm in a
+Version 9, 2026-12-22 (#2437: one glass family in play; version 8, 2026-12-22, #2407: one weapon to a bay; version 7, 2026-11-27, #140: touch driving schemes; version 6, 2026-11-26, #75: the Make bar dismissible, no Back or Seat key over play, Settings in sections, the first view slim; version 5 the slim Voxelmorphism v1 in-play HUD; version 3 2026-11-24 the pie wheel; version 2 2026-11-22 for #450, version 1 read 2026-11-21). Scope: the controls over a third-person realm in a
 browser, on a desk (keyboard and mouse, pointer lock) and on a phone (touch, upright and on its side). It does not
 cover menus (the Sky panel open is one: what it covers is measured and said, not failed), the first view or the
 kit's own look (`engine/kit/SPEC.md`, `DESIGN.md`).
@@ -91,8 +91,8 @@ icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly
 
 **Direction (owner, November 26, #75):** the Make bar opened must always have a way out by touch: a × key before the
 line, a press anywhere on the picture (its click is swallowed, so it does nothing else), or Escape; each gives the keys
-back to the world and brings the keys of play straight back. No Back (`<`) key over play: Back to the view lives in the
-Settings panel (and Backquote). The first view uses the same slim look as play (credits and lockers keys, the gear, the
+back to the world and brings the keys of play straight back. No Back (`<`) or Servers key over play: both live in the
+Settings panel, shown only with **Experimental settings** on (owner, #2436); Backquote always goes back. The first view uses the same slim look as play (credits and lockers keys, the gear, the
 panel, the EXPLORE hint as a smoked plate with the cobalt edge). The Settings panel is in sections that are always all
 shown (tests press its controls by place): Time & weather, Graphics (with the resolution), and the keys that act; two
 columns at a desk in play, one on an upright phone, columns on a phone on its side. `sf-hud.mjs` fails a section
@@ -133,6 +133,27 @@ helpers.
 - **Unified `2:1` minimap & clear driving corners:** Desktop, Mobile Portrait and Mobile Landscape share one uniform-border `2:1` minimap with the general street or cross-street header seated **inside** the top of the frame (never specific building numbers; `< 500 ft` GPS next-turn prompt while driving; zero `M` keycap). Desktop driving keeps top-left and top-right clear at rest (>95% open world); mobile driving docks the compact N₂O-crowned circular tachometer top-center-left beside the minimap so bottom touch pads stay clear.
 - **Opacity tiers & theme propagation:** ~72% smoked polycarbonate for corner telemetry (`minimap`, `health`/`weapon`/`wanted`, `N₂O-crowned tachometer`), ~84% for momentary decks (`8-slot Radial Wheel` with visibly present unlit milled LED grooves on all 8 bays + dark smoked-glass center OLED, and `Quick Radio Head Unit` with static etched `⏻ RADIO` emerald LED keycap), and ~55% frosted smoked glass with zero opaque backing plate for chamfered octagonal mobile touch lenses. All live HUD bezels inherit the active 7-theme `Finish & Fittings` build (#1351 / #1360).
 - **Mobile touch & Quick Radio:** keep `Make`, `Car` and `Fly` permanently removed; keep bottom-left open for the floating hollow stick; show one conditional steering-wheel/hand octagonal lens on the right thumb arc only when in range; wire the top-right live-animated `Radio` waveform (`|||`) octagon to tap-toggle power and press-and-hold to drop the Quick Radio deck (mirroring PC `Q` in-car / `N` on-foot and Gamepad D-pad Left tap / double-tap / hold).
+
+**Direction (owner, December 22, #2407):** one weapon to a bay; this replaces December 1's kin sharing a slot, its Q / E
+through them, and the pins. The wheel opens on the finished arsenal, in places that never move (`engine/page/weapon-roster.ts`).
+Experimental things are a second page, only with their setting on. Never hide a finished weapon behind another. By touch a flick
+from the tool key picks by direction, so aim new bays at the up-left arc first, where a right thumb goes. 3 and 9 o'clock
+are the narrow bays: give them short things. `test/weapon-wheel.mjs` holds it.
+
+**Direction (owner, December 22, #2414):** every graphics tier but Min gets the GPU-drawn HUD, the wheel included; Min keeps the
+CSS. A wheel too heavy for Med is made simpler there, never sent back to CSS. So the wheel is drawn twice, by the hardware pass
+(`hw-ui/wgsl/wheel.ts`) and by the page (`radial.ts`): a wall that moves goes in `hw-ui/wheel-shape.ts`, which both read, and a
+change to the look needs both looked at. An emulated phone detects as Min: add `?quality=med` to see the glass on one.
+`test/wheel-glass.mjs` holds the glass.
+
+**One glass family (December 22, #2437, after the owner's "same polish pass" as the wheel):** every piece up in play is the kit's
+`.vx-machined` housing with `data-vx-glass`; `DESIGN.md` has the rule. Practical traps:
+- A pod's own radius, `clip-path` or border breaks it: the pass reads the chamfer from the kit's `--_c`, and drew square corners without it.
+- Name the piece's own class before `vx-machined sm` (`ph-health vx-machined sm`): the checks and the field recorder name a piece by its first class.
+- Touch keys in a strip take their 44 px from `--strip-key-h`. A `min-height` on the class beats one on `button`.
+- Upright, mission strips, the stunt score and the dial's tags share one column. `test/mobile-hud-craft.mjs` puts them all up
+  together, wanted: a new popup joins it.
+- Over the canvas, judge contrast from the frame, not from CSS: `test/hud-glass.mjs` reads the pixels under each word.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a

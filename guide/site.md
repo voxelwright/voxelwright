@@ -3,12 +3,12 @@ title: The site
 description: The custom static generator behind zahynailo.dev, which writes every page as HTML for people and Markdown for agents.
 ---
 
-[site/](https://github.com/voxelwright/voxelwright/tree/main/services/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small static generator in plain Node, with no framework. Posts are Markdown folders, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
+[site/](https://github.com/voxelwright/voxelwright/tree/main/services/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small generator in plain Node, with no framework. A post is Markdown with files beside it, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
 
 ```mermaid
 flowchart LR
   P["a post: index.md"] --> L[posts.mjs: front matter]
-  L --> M[markdown.mjs: markdown-it, Shiki, embeds]
+  L --> M[render.mjs: markdown-it, Shiki, embeds]
   M --> G[pages.mjs: HTML on the kit]
   M --> T[Markdown twin]
   G --> D[dist/]
@@ -18,6 +18,8 @@ flowchart LR
 ```
 
 [generator/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/build.mjs) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
+
+On zahynailo.dev the posts come from [the post store](/deploy#the-blog-drafts-and-publishing-without-a-deploy), and the deployed Worker draws their pages with these same modules. The deploy build therefore holds everything except posts. A folder of posts is still built whole for local work and the checks.
 
 ## Commands
 
@@ -29,9 +31,12 @@ npm ci
 npm run new "Title"     # posts/<slug>/index.md with front matter and draft: true
 npm run dev             # drafts included, watched, served on port 4321 with live reload
 npm run edit            # Node dev server + local WYSIWYG drafts editor at /blog/drafts/
-npm run build           # the production build into dist/, drafts left out
+npm run build           # what a deploy needs, into dist/: the front page, styles, scripts and the blog's shell, no posts
+npm run build -- --posts  # the whole blog from posts/, drafts left out
+npm run blog -- list    # drafts and posts on zahynailo.dev; also new, pull, push and export (below)
 npm test                # the unit tests in test/
 npm run check           # builds production and a drafts-included copy, checks both, runs the tests
+npm run check-editor    # the drafts editor's quote, agent quote and ramble buttons in a browser, on a post of its own
 npm run check-home      # the front page at / in a browser: links, no-script, reduced motion, focus, 390 px
 npm run check-legends   # every page in every finish: words too faint for the pixels under them, and code under its Copy key
 npm run session -- find "words from the first prompt"   # also import, review and cut (below)
@@ -60,7 +65,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/feed.xml` | An Atom feed of the newest 30 posts, full content. |
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
 | `/robots.txt` | Allows everyone, names the AI crawlers it welcomes, and points at the sitemap. |
-| `/404.html` | "Lost in the fog", the host's not-found page. It has no Markdown twin. |
+| `/404.html` | "Lost in the fog", the not-found page, which the Worker sends for a missing file ([deploy](/deploy#missing-files)). It has no Markdown twin. |
 | `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>
@@ -71,22 +76,36 @@ With `base: "/"` the site owns its whole origin instead. Then `/` is the standal
 
 ## Posts and embeds
 
-A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. Drafts never appear in the public static build; edit them locally at `http://localhost:4321/blog/drafts/` (`npm --prefix services/site run edit`) or live at `https://zahynailo.dev/blog/drafts/` behind Cloudflare Zero Trust Access, then click **Post** to flip `draft: false` and deploy `zahynailo.dev`.
+A post is a folder, `posts/<slug>/index.md`, with its images, clips and models beside it. Front matter takes `title`, `date`, `summary`, `tags` and `draft`, and nothing else. The posts themselves live in [the post store](/deploy#the-blog-drafts-and-publishing-without-a-deploy), not in git. The owner writes at `https://zahynailo.dev/blog/drafts/`, behind Cloudflare Access. **Post** publishes within seconds, without a deploy, and changes saved to a published post stay private until **Publish changes**.
+
+Agents write drafts from the command line, with an Access service token in `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`. They cannot publish:
+
+```sh
+npm --prefix services/site run blog -- new "Title"      # starts a draft and brings it into posts/<slug>/
+npm --prefix services/site run blog -- pull <slug>      # brings a post and its files into posts/<slug>/
+npm --prefix services/site run blog -- push <slug>      # saves posts/<slug>/ as the draft; readers see nothing
+npm --prefix services/site run blog -- export <folder>  # every post, drafts too
+```
+
+`posts/` is a working folder, ignored by git because the repository is public. `npm --prefix services/site run edit` opens the same editor on it at `http://localhost:4321/blog/drafts/`.
 
 A link to a post shows a picture on X, LinkedIn, iMessage, Slack and Discord. If the post opens with a picture of its own (a PNG or JPEG alone in the first block, wider than tall, at least 600 pixels wide), it is that one, and nothing has to be painted. X cuts it to about 1.91:1, so keep words off the top and bottom edges. Any other published post needs a card from `npm --prefix services/site run cards`.
 
-Posts may use four custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
+Posts may use five custom elements, each as its own block. The build fails if a required attribute or a named file is missing.
 
 | Element | Required | Renders as |
 | --- | --- | --- |
 | `engine-scene` | `src`, and `alt` or `poster` | The poster or the alt text with a caption. The twin links the scene data. |
 | `model-compare` | `before`, `after`, and `alt` or `poster` | The same, linking both models. |
-| `model-note` | `model`, `maker`, a body | A quote headed by the model's name, marked "Not the author's words", under the logo and in the colour of its maker (OpenAI's own, Gemini's for Google and Claude's for Anthropic; any other is grey). A long one is open, and its heading folds it; one of a line or two (320 characters) has a small heading and no fold. The drafts editor shows the same quote; its words are changed in the Markdown view. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `model-note` | `model`, `maker`, a body | A quote headed by the model's name, marked "Not the author's words", under the logo and in the colour of its maker (OpenAI's own, Gemini's for Google and Claude's for Anthropic; any other is grey). A long one is open, and its heading folds it; one of a line or two (320 characters) has a small heading and no fold. The twin makes it a quote headed `**Note from <model> (<maker>):**`. |
+| `ramble` | a body | The author off track, for the curious: an aside between "Pasha's ramble starts" and "Ramble ends", joined by a dashed line. It is open, and its first label folds it. The twin makes it a quote headed `**Pasha's ramble:**`. |
 | `ai-session` | `src`, a file name in the post folder | A session block (below). |
+
+The drafts editor's **Quote**, **Agent quote** and **Ramble** buttons turn the selected paragraphs, or the one with the caret, into a `>` quote, a `model-note` or a `ramble`. Agent quote asks which model. Pressing the button again makes plain paragraphs of it (Agent quote asks first), pressing another changes the kind, and Undo takes back the change until something is typed. Enter on an empty last line goes on after the block. Its words are changed in place; one that holds code, a picture or a table only in the Markdown view. A `model-note` or `ramble` nobody changed is saved exactly as it was written, and an empty one is not saved.
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.
 
-Historical media for posts (before/after comparisons, gameplay clips, trailers, and UI snapshots) lives in the `dev-blog/` folder of the owner's private backup and is queried or scaffolded into `services/site/posts/<slug>/index.md` (`draft: true`) via [scripts/devblog-media.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-media.mjs) and the `dev-blog` agent skill. New captures from worktrees and caches are backed up into the `dev-blog` inbox every night by [scripts/devblog-harvest.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-harvest.mjs), so worktrees and caches can be deleted without losing them.
+Historical media for posts (before/after comparisons, gameplay clips, trailers, and UI snapshots) lives in the `dev-blog/` folder of the owner's private backup and is queried or scaffolded into the working folder `services/site/posts/<slug>/` (`draft: true`, then `npm --prefix services/site run blog -- push <slug>`) via [scripts/devblog-media.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-media.mjs) and the `dev-blog` agent skill. New captures from worktrees and caches are backed up into the `dev-blog` inbox every night by [scripts/devblog-harvest.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-harvest.mjs), so worktrees and caches can be deleted without losing them.
 
 ## AI sessions
 
@@ -126,7 +145,7 @@ The design rules live in [DESIGN.md](https://github.com/voxelwright/voxelwright/
 
 Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the kit's `hardware-page.css`). [generator/rack.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/rack.mjs) writes the shell: the header with its lamps and Light knob, the side rail of sections, the finish strip and the search key. On a phone the rail becomes a row of chips, and a post gets a bar of octagonal keys. The parts come from the kit's `hardware-*.css`, the same sheets Studio and the game use.
 
-- **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one.
+- **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one. The blog can wear all seven. The front page's Settings share the blog's storage, so a finish picked there is the blog's at once. The game on voxels.world is another site, and browsers keep each site's storage apart. So the finish goes along on the links between them, in the address's fragment (`#finish=atomic-jade.<when>`, `linkWithFinish` and `takeFinish` in the kit): from the **Blog** key in the game's Settings, and back on **Play now** and every other link to the game. The newest pick wins, and the fragment is taken off the address on arrival. A visitor who types the blog's address sees the finish last worn there (#2436).
 - **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
 - **Shortcuts** are etched on the caps they press (`corner` in `key()`), and the cap goes down when its key is pressed. They are left off phones.
 - **The hero** on the list shows the contour map until a `hero.webp` (about 3.3:1) is put in `services/site/static/rack/`, with an optional `hero-phone.webp` (3:2) beside it. The build picks them up by name.
@@ -158,7 +177,7 @@ It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that 
 
 ## Markdown by Accept header
 
-`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev is static assets with no Worker code (see [deploy](/deploy)). The `.md` addresses and alternate links work either way.
+`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev has a Worker of its own, for the drafts editor and posts published since the last deploy (see [deploy](/deploy)); it does not negotiate. The `.md` addresses and alternate links work either way.
 
 ## Security headers
 
