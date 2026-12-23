@@ -55,7 +55,7 @@ export function valet({ alive, folk, riders, seatOf, pose, solid, raise, take, l
       if (alive.has(ask.id)) return no('That car is here already.')
       const lately = (came.get(ask.by) ?? []).filter((t) => now - t < 60_000)
       if (lately.length >= minute) return no(`Valet needs a break. Try again in ${Math.ceil((60_000 - now + lately[0]) / 1000)} s.`, 429)
-      const mine = [...cars].filter(([, c]) => c.by === ask.by).map(([id]) => id), going = new Set(mine.filter((id) => !riders(id)))
+      const mine = [...cars].filter(([, c]) => !c.loose && c.by === ask.by).map(([id]) => id), going = new Set(mine.filter((id) => !riders(id)))
       const spot = ask.spots.find((s) => Math.hypot(s.x - p.at[0], s.z - p.at[2]) <= REACH && Math.abs(s.y - p.at[1]) <= REACH && free(s, ask, going))
       if (!spot) return no('No space nearby. Try a clearer street.')
       if (!raise(ask, spot)) return no('Couldn’t park here. Try another spot.')

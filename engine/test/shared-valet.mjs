@@ -72,8 +72,11 @@ check([null, 'x', 7, [], {}, { by: 'ada', mend: 7 }].every((v) => typeof valetAs
   seats.set('bram', 'valet-a2')
   v.bring(ask('ada', 'a3', at(300)), now += 1000)
   check(alive.has('valet-a2') && alive.has('valet-a3'), 'one somebody sits in is not taken from under them')
-  seats.delete('bram'); v.sweep(now += 1000); v.sweep(now += 11_000)
-  check(!alive.has('valet-a2') && alive.has('valet-a3'), 'it is a street car then, and goes a while after they get out')
+  seats.delete('bram'); v.sweep(now += 1000)
+  const next = v.bring(ask('ada', 'a4', at(100), at(300)), now)
+  check(alive.has('valet-a2') && next.at?.[0] === 300 && !alive.has('valet-a3'), 'a third call leaves the street car where the friend parked it')
+  v.sweep(now += 11_000)
+  check(!alive.has('valet-a2') && alive.has('valet-a4'), 'it is a street car then, and goes a while after they get out')
   now += 60_000
   for (const id of ['r1', 'r2', 'r3', 'r4']) v.bring(ask('ada', id, at(400)), now += 100)
   const over = v.bring(ask('ada', 'r5', at(400)), now += 100)
