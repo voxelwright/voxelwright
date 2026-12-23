@@ -33,15 +33,23 @@
   #loading .readout .eta:empty { display: none; }
   #loading .digits { display: flex; overflow: hidden; height: 18px; line-height: 18px; white-space: pre; }
   #loading .digits span { align-self: start; }
-  #loading .digits + .elapsed, #loading .skip span.note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #loading .digits + .elapsed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #loading .skip { display: contents; }
   #loading .skip[hidden] { display: none; }
+  /* Skip asks first: a small plate beside the strip, below it in a corner and above it on the bottom edge. */
+  #loading .ask { --vx-depth: 16px; position: absolute; top: calc(100% + 8px); right: 0; width: min(320px, calc(100vw - 32px)); padding: 16px 24px; display: grid; gap: 12px; font: 400 13px/1.4 system-ui, sans-serif; letter-spacing: 0; }
+  #loading .ask[hidden] { display: none; }
+  #loading .ask b { display: block; margin-bottom: 3px; font-size: 14px; }
+  #loading .ask .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #loading .ask .vx-craft-key { min-height: 44px; }
+  #loading .vx-craft-key:focus-visible { outline: 2px solid var(--vx-craft-ink, #f4f6fa); outline-offset: 2px; }
   /* An upright window: the strip is the bottom edge, and the picture stops where it starts. */
   @media (orientation: portrait) {
     #loading { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
     #loading .reel { position: relative; inset: auto; }
     #loading .card { position: relative; right: auto; top: auto; width: auto; animation: none; }
     #loading .vx-load { border-width: 1px 0 0; border-radius: 0; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+    #loading .ask { top: auto; bottom: calc(100% + 8px); right: 16px; }
   }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
   #loading.done { pointer-events: none; }
@@ -76,7 +84,15 @@
       <div class="bar vx-load-bar vx-craft-meter" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><!--segments--></div>
       <div class="readout vx-load-glass vx-craft-display"><span class="eta"></span><b class="percent"></b></div>
     </div>
-    <div class="skip" hidden><button class="vx-load-key vx-craft-key" type="button" aria-describedby="loading-skip-note" title="May stutter briefly while graphics finish warming"><span class="vx-craft-cap"><span class="vx-craft-legend">Skip</span></span></button><span class="note" id="loading-skip-note">May stutter briefly while graphics finish warming</span></div>
+    <div class="skip" hidden><button class="vx-load-key vx-craft-key" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="vx-craft-cap"><span class="vx-craft-legend">Skip</span></span></button>
+      <div class="ask vx-craft-module" role="alertdialog" aria-labelledby="loading-ask" aria-describedby="loading-ask-why" hidden>
+        <div><b id="loading-ask">Skip graphics warmup?</b><span id="loading-ask-why">The game will stutter at first while shaders compile.</span></div>
+        <div class="keys">
+          <button class="skip-yes vx-craft-key" type="button"><span class="vx-craft-cap"><span class="vx-craft-legend">Skip anyway</span></span></button>
+          <button class="skip-no vx-craft-key" data-vx-kind="main" type="button"><span class="vx-craft-cap"><span class="vx-craft-legend">Keep loading</span></span></button>
+        </div>
+      </div>
+    </div>
   </div></div>
 </div>
 <script>
@@ -89,7 +105,7 @@
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
   const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.28], ['fleet', 'Fleet meshes', 0.08], ['shaders', 'Shaders & warmup', 0.22], ['handoff', 'Opening the city', 0.20]]
   const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
-  const root = document.getElementById('loading'), reel = root.querySelector('.reel'), strip = root.querySelector('.card'), card = root.querySelector('p'), meter = root.querySelector('.bar'), leds = [...meter.children], skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
+  const root = document.getElementById('loading'), reel = root.querySelector('.reel'), strip = root.querySelector('.card'), card = root.querySelector('p'), meter = root.querySelector('.bar'), leds = [...meter.children], skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button'), ask = skipRow.querySelector('.ask')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   const asked = new URLSearchParams(location.search)
 
@@ -101,6 +117,8 @@
     const wear = (part, choice, standard) => strip.setAttribute(`data-vx-${part}`, typeof choice === 'string' ? choice : standard)
     wear('enclosure', build?.enclosure, 'graphite-walnut')
     wear('keycap-material', build?.keycapMaterial, 'sculpted-pbt')
+    wear('lighting-mode', build?.lightingMode, 'steady')
+    if (/^#[0-9a-f]{6}$/i.test(build?.lightingColor)) strip.style.setProperty('--vx-craft-led', build.lightingColor)
   }
 
   const started = performance.now()
@@ -109,7 +127,15 @@
   const skipCallbacks = []
   /** The reel's next turn, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and the postcard of the other framing left on top by a window that turned, until one of this framing covers it. */
   let ticking = 0, slides = null, onTop = -1, layer = 0, leaving = null
-  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(skipCallbacks.length && reached === SHADERS_STAGE && share < 0.9 && !finishing && !shadersSkipped && !over && !failed) }
+  /** The question Skip asks. Loading goes on under it, and it goes with the Skip key once there is nothing left to skip. */
+  const asking = (on) => {
+    if (ask.hidden === !on) return
+    ask.hidden = !on
+    skipBtn.setAttribute('aria-expanded', String(on))
+    if (on) ask.querySelector('.skip-no').focus({ preventScroll: true })
+    else (skipRow.hidden ? root : skipBtn).focus({ preventScroll: true })
+  }
+  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(skipCallbacks.length && reached === SHADERS_STAGE && share < 0.9 && !finishing && !shadersSkipped && !over && !failed); if (skipRow.hidden) asking(false) }
   const say = (detail) => {
     card.textContent = detail || STAGES[reached]?.[1] || 'Opening the city'
     syncSkip()
@@ -121,6 +147,7 @@
   const hold = (e) => {
     if (e.target instanceof Element && e.target.closest('#lobbies[open]')) return
     e.stopImmediatePropagation()
+    if (e.key === 'Escape' && !ask.hidden) { e.preventDefault(); asking(false) }
   }
   for (const type of ['keydown', 'wheel']) addEventListener(type, hold, { capture: true })
   // Nor can the keyboard reach what is under it: focus that lands on anything not itself on top at its middle (under the
@@ -406,7 +433,9 @@
     const cbs = skipCallbacks.splice(0)
     for (const cb of cbs) { try { cb() } catch {} }
   }
-  skipBtn.addEventListener('click', triggerSkip)
+  skipBtn.addEventListener('click', () => asking(ask.hidden))
+  ask.querySelector('.skip-yes').addEventListener('click', triggerSkip)
+  ask.querySelector('.skip-no').addEventListener('click', () => asking(false))
   globalThis.villageLoading = {
     step(stage, next) {
       const i = stage === 'streets' ? WORLD_STAGE - 1 : STAGES.findIndex(([s]) => s === stage)

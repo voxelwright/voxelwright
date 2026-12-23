@@ -42,8 +42,8 @@ const runUnitChecks = async () => {
   )
   check(Math.abs(sum - 1.0) < 1e-9, `loading.html stage weights sum to 1.0 (sum=${sum})`)
   check(/aria-valuemax="100"/.test(rawHtml), 'loading.html sets aria-valuemax="100"')
-  check(/class="skip"/.test(rawHtml) && />Skip<\/span><\/span><\/button>/.test(rawHtml) && /May stutter briefly while graphics finish warming/.test(rawHtml),
-    'loading.html includes accessible Skip button and subtle helper note inside #loading')
+  check(/class="skip"/.test(rawHtml) && />Skip<\/span><\/span><\/button>/.test(rawHtml) && /role="alertdialog"/.test(rawHtml) && /stutter at first while shaders compile/.test(rawHtml),
+    'loading.html has a Skip button that asks first and says what skipping costs')
 
   const rendered = loaderPage({ root: here, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
   check(/aria-valuemax="100"/.test(rendered) && /San Francisco/.test(rendered) && />Skip<\/span>/.test(rendered),
@@ -551,13 +551,13 @@ const shadersStage = async (name, view, mobile) => {
         label: document.querySelector('#loading .card p')?.textContent,
         skipHidden: skip?.hidden,
         btnText: btn?.textContent,
-        noteText: skip?.querySelector('.note')?.textContent,
+        noteText: skip?.querySelector('.ask')?.hidden ? skip.querySelector('.ask').textContent : 'open unasked',
         insideRoot: !!(l && btn && l.contains(btn)),
       }
     })
     check(entered.beforeSkipHidden === true && entered.valNow === '58' && entered.label === 'Warming graphics · 0/6' &&
       entered.skipHidden === false &&
-      entered.btnText === 'Skip' && /May stutter briefly while graphics finish warming/.test(entered.noteText ?? '') &&
+      entered.btnText === 'Skip' && /stutter at first while shaders compile/.test(entered.noteText ?? '') &&
       entered.insideRoot,
       `${name}: entering shaders stage shows the manifest count, and accessible Skip inside #loading`)
 
@@ -577,6 +577,21 @@ const shadersStage = async (name, view, mobile) => {
     }))
     check(active.focused && active.skipHidden === false && active.lit === 16, `${name}: Skip button accepts focus inside #loading while shaderProgress updates (${active.lit} LEDs lit at 67%)`)
     check(active.tall <= 90 && active.cut <= 0 && (mobile ? active.over === 0 : active.corner === '16,16'), `${name}: the strip is compact, its words whole, and it ${mobile ? 'covers none of the picture' : 'is in the top-right corner, clear of the cars'} (${active.tall} px tall, ${active.cut} px cut, ${active.over} px over the reel)`)
+    // Skip asks first. Esc and Keep loading put the question away, and only Skip anyway skips.
+    const asked = () => page.evaluate(() => {
+      const ask = document.querySelector('#loading .ask'), r = ask.getBoundingClientRect(), c = document.querySelector('#loading .card').getBoundingClientRect()
+      return { open: !ask.hidden, on: document.activeElement?.className.split(' ')[0], fired: globalThis.__skipFired, whole: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, apart: r.bottom <= c.top || r.top >= c.bottom }
+    })
+    await page.keyboard.press('Enter')
+    const question = await asked()
+    await page.keyboard.press('Escape')
+    const escaped = await asked()
+    await page.keyboard.press('Enter'); await page.keyboard.press('Enter')
+    const kept = await asked()
+    check(question.open && question.on === 'skip-no' && question.whole && question.apart && !question.fired && !escaped.open && !kept.open && !kept.fired,
+      `${name}: Skip asks first, on screen and clear of the strip; Esc and Keep loading go on loading (${JSON.stringify([question, escaped, kept])})`)
+    await page.keyboard.press('Enter')
+    await page.locator('#loading .skip-yes').focus()
     await page.keyboard.press('Enter')
     const afterSkip = await page.evaluate(() => ({
       skipFired: globalThis.__skipFired,
@@ -585,7 +600,7 @@ const shadersStage = async (name, view, mobile) => {
       doneClass: document.getElementById('loading')?.classList.contains('done'),
     }))
     check(afterSkip.skipFired === 1 && afterSkip.keysHeard === 0 && afterSkip.skipHidden === true && afterSkip.doneClass === true,
-      `${name}: pressing Enter on Skip invokes onSkipShaders once, keeps keys held (keysHeard=0), hides Skip, and calls done()`)
+      `${name}: Skip anyway invokes onSkipShaders once, keeps keys held (keysHeard=0), hides Skip, and calls done()`)
 
     // Reload and verify normal shader completion path without clicking Skip.
     await page.goto(`http://127.0.0.1/sf/index.html`)
@@ -614,6 +629,26 @@ const shadersStage = async (name, view, mobile) => {
 
     check(completed.cardOpacity === '1', `${name}: the card and reel fade as one layer without exposing a bright picture`)
 
+    // The question goes with the key once there is nothing left to skip, and the LEDs are the finish's own light.
+    await page.evaluate(() => localStorage.setItem('vw.hwBuild', JSON.stringify({ enclosure: 'purple-poly', lightingColor: '#4BE8FF' })))
+    await page.reload()
+    const late = await page.evaluate(() => {
+      villageLoading.step('skyline'); villageLoading.onSkipShaders(() => {}); villageLoading.shaderProgress(1, 6)
+      document.querySelector('#loading .skip button').click()
+      const open = !document.querySelector('#loading .ask').hidden
+      const probe = document.querySelector('#loading .bar').appendChild(document.createElement('b')), first = document.querySelector('#loading .bar i')
+      probe.style.color = getComputedStyle(first).getPropertyValue('--vx-lamp')
+      const led = getComputedStyle(probe).color
+      probe.style.color = 'color-mix(in oklab, #4BE8FF 100%, red)'
+      const want = getComputedStyle(probe).color
+      probe.remove()
+      villageLoading.stageProgress('shaders', 0.95)
+      localStorage.clear()
+      return { open, closed: document.querySelector('#loading .ask').hidden, led, want }
+    })
+    const near = (a, b) => { const n = (c) => c.match(/-?[\d.]+(?:e-?\d+)?/g).map(Number); return n(a).every((v, i) => Math.abs(v - n(b)[i]) < 0.01) }
+    check(late.open && late.closed, `${name}: the question goes away once the graphics are warm`)
+    check(near(late.led, late.want), `${name}: the bar's LEDs are the finish's light (${late.led}, expected ${late.want})`)
     if (!mobile) {
       await page.reload()
       const cut = await page.evaluate(async () => {

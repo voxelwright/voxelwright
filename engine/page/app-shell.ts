@@ -740,9 +740,9 @@ export const SHELL_STRIP_CSS = `${LOAD_STRIP_CSS}
 .vx-shell-chevrons > i {
   position: relative; inline-size: 7px; block-size: 10px; flex: none;
   clip-path: polygon(0 0, 45% 0, 100% 50%, 45% 100%, 0 100%, 55% 50%);
-  background: #3a1a10;
+  background: color-mix(in srgb, var(--vx-load-led) 24%, #07080a);
 }
-.vx-shell-chevrons > i::after { content: ''; position: absolute; inset: 0; background: #ff5a1f; animation: vx-shell-chevron 1.1s linear infinite; }
+.vx-shell-chevrons > i::after { content: ''; position: absolute; inset: 0; background: var(--vx-load-led); animation: vx-shell-chevron 1.1s linear infinite; }
 .vx-shell-strip[data-returning] .vx-shell-chevrons > i { transform: scaleX(-1); }
 .vx-shell-strip[data-returning] .vx-shell-chevrons { flex-direction: row-reverse; }
 ${Array.from({ length: STRIP_CHEVRONS }, (_, i) => `.vx-shell-chevrons > i:nth-child(${i + 1})::after { animation-delay: ${(i * 0.09).toFixed(2)}s; }`).join('\n')}
