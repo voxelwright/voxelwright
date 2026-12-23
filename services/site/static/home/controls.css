@@ -6,12 +6,11 @@
   src: url(../fonts/inter/inter-latin-wght-normal.woff2) format("woff2");
   font-weight: 100 900; font-style: normal; font-display: swap;
 }
+/* One face for everything, the page loads no second one. What the eggs open over the city is set in the same face (engine/page/eggs-look.css). */
+:root { --vx-font: "Inter Variable", Inter, system-ui, sans-serif; --vx-mono: var(--vx-font); }
 /* Scoped as the kit's own sheets are, so that a rule here is weighed against theirs by order alone. */
 @scope (.home-controls) {
   :scope {
-    --vx-font: "Inter Variable", Inter, system-ui, sans-serif;
-    /* one face for everything: the page loads no second one */
-    --vx-mono: var(--vx-font);
     --_edge: 16px;
     position: fixed; inset: 0; z-index: 4; pointer-events: none;
     color: var(--vx-craft-ink); font: 500 .8125rem/1.4 var(--vx-font); -webkit-text-size-adjust: 100%;

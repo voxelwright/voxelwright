@@ -711,18 +711,13 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
-  html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
-  /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
-  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
+  html:not(.first)[data-hud] #realm .egg-line { top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
   @media (orientation: landscape) {
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
       max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
-      padding: 4px 10px !important;
-      gap: 2px !important;
     }
-    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 44px; padding: 0 10px; font-size: 12px; }
   }
 
   /* Wand key (non-wheel modes) & wand bar. */

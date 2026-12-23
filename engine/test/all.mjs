@@ -250,6 +250,7 @@ let checks = [
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
+  ['eggs-look', 'node', ['test/eggs-look.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['settings-craft', 'node', ['test/settings-craft.mjs'], false, here, { noCore: true }],
   ['app-shell', 'node', ['../games/voxels-world/test/app-shell.mjs'], false, here, { noCore: true }],
   ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],
