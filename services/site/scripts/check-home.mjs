@@ -1,4 +1,5 @@
-// Verification, screenshot capture, and performance benchmark for the personal front page (#578).
+// The personal front page as built (#578, #2288): "/", the still with its links over the signs, before any live city; and
+// /lite/, the same page as words. The live city over the still is engine/test/landing-front.mjs's.
 //
 // Usage:
 //   node scripts/check-home.mjs [--shots <dir>] [--bench]
@@ -7,7 +8,8 @@
 //   - generator/build.mjs defaults to emitting the front page when SITE_PERSONAL_HOME is unset, or leaks front files
 //   - npm run build omits the personal front page when SITE_PERSONAL_HOME is unset
 //   - any required link is missing, out of order, or points at a private repository
-//   - the page has a script of its own, needs one to show its name, line and links, or weighs over 8 KB
+//   - "/" needs a script to show its still and links, or weighs over 16 KB with everything it is drawn with
+//   - /lite/ has a script of its own, needs one to show its name, line and links, or weighs over 8 KB
 //   - keyboard focus is invisible, contrast fails, or 390 px overflows
 //   - any existing /blog/ path disappears or changes when the switch is turned on
 //   - left-behind localStorage key `village.ai` survives loading `/` or `/blog/`
@@ -109,6 +111,9 @@ const EXPECTED_LINKS = [
   ...(baseConfig.links ?? []).map((l) => l.url),
 ];
 
+/** A page's links, in no order. ("/" writes the game's address with its slash.) */
+const sorted = (urls) => urls.map((u) => (u === `${WORLD_URL}/` ? WORLD_URL : u)).sort();
+
 const { shotsDir, bench } = parseArgs(process.argv.slice(2));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "site-home-check-"));
 
@@ -163,11 +168,18 @@ try {
   assert.match(html, /<meta name="description" content="[^"]+">/, "meta description");
   assert.match(html, /<link rel="canonical" href="https:\/\/zahynailo\.dev\/">/, "canonical link");
   assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/index\.md"/, "Markdown alternate link");
-  assert.match(html, /<h1 class="front-name">Pavlo Zahynailo<\/h1>/, "the name as a heading");
-  assert.ok(html.includes(BIO), "bio line present in static HTML");
-  // The page is words and links: no script of its own, at "/" or at /lite/, and small enough to arrive in one breath.
   const lite = fs.readFileSync(path.join(onDir, "lite/index.html"), "utf8");
-  for (const page of [html, lite]) assert.doesNotMatch(page, /<script[^>]*\bsrc=/, "no script file");
+  for (const page of [html, lite]) {
+    assert.match(page, /<h1 class="[^"]+">Pavlo Zahynailo<\/h1>/, "the name as a heading");
+    assert.ok(page.includes(BIO), "bio line present in static HTML");
+  }
+  // "/" is drawn from its own bytes and one still: no stylesheet to wait for, and small enough to arrive in one breath.
+  assert.doesNotMatch(html, /<link[^>]*rel="stylesheet"/, "no stylesheet file");
+  assert.doesNotMatch(html, /<script(?![^>]*type="module")[^>]*\bsrc=/, "no script file that holds the page up");
+  assert.ok(gzipSync(html).length <= 16 * 1024, `/ is ${gzipSync(html).length} bytes gzipped, over 16 KB`);
+  assert.doesNotMatch(html, /<html[^>]*data-view=/, "no live city is named until a deploy lays one over the site");
+  // /lite/ is words and links, with no script of its own.
+  assert.doesNotMatch(lite, /<script[^>]*\bsrc=/, "no script file");
   assert.ok(gzipSync(lite).length <= 8 * 1024, `/lite/ is ${gzipSync(lite).length} bytes gzipped, over 8 KB`);
 
   // Share card / OG / Twitter tags (must use the personal page's own card, not the city's home.png).
@@ -178,15 +190,16 @@ try {
   assert.deepEqual(shareErrs, [], `share meta problems: ${shareErrs.join("; ")}`);
 
   // Exact link order in static HTML (ignoring <head> links).
-  const body = html.slice(html.indexOf("<body"));
-  const bodyHrefs = [...body.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]);
+  const hrefs = (page, link = /<a\b[^>]*\bhref="([^"]+)"/g) => [...page.slice(page.indexOf("<body")).matchAll(link)].map((m) => m[1]);
+  const bodyHrefs = hrefs(lite);
   assert.deepEqual(bodyHrefs, EXPECTED_LINKS, `links in static HTML must match exact required order`);
+  assert.deepEqual(sorted(hrefs(html, /<a class="sign"[^>]*\bhref="([^"]+)"/g)), sorted(EXPECTED_LINKS), `"/" has every link on a sign`);
 
   // No GitHub repository URLs (profile URL only), no external fonts/scripts/analytics/cookies.
   assert.doesNotMatch(html, /github\.com\/[^/"'\s]+\/[^/"'\s]+/i, "must not link any GitHub repository");
   assert.doesNotMatch(md, /github\.com\/[^/"'\s]+\/[^/"'\s]+/i, "Markdown must not link any GitHub repository");
   assert.doesNotMatch(
-    html,
+    html.replace(/<details class="home-credits">[\s\S]*?<\/details>/, ""), // (Where the city's data comes from.)
     /https?:\/\/(?!zahynailo\.dev|voxels\.world|x\.com|www\.linkedin\.com|www\.twitch\.tv|github\.com|www\.w3\.org\/2000\/svg)/i,
     "no external scripts, fonts, or analytics",
   );
@@ -221,7 +234,7 @@ try {
       for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]]) {
         const ctx = await browser.newContext({ viewport, colorScheme: scheme, javaScriptEnabled: false });
         const page = await ctx.newPage();
-        await page.goto(origin + "/", { waitUntil: "load" });
+        await page.goto(origin + "/lite/", { waitUntil: "load" });
         const check = await page.evaluate((expected) => {
           const h1 = document.querySelector("h1.front-name");
           const bio = document.querySelector(".front-bio");
@@ -283,6 +296,28 @@ try {
     }
     console.log("no-JS checks (desktop & phone, light & dark, contrast, 44px targets, no overflow): passed");
 
+    // 3a'. "/" with no script: the night's still over the whole window, every link on its sign, big enough to press.
+    for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["wide", { width: 2560, height: 1080 }]]) {
+      const ctx = await browser.newContext({ viewport, javaScriptEnabled: false });
+      const page = await ctx.newPage();
+      await page.goto(origin + "/", { waitUntil: "load" });
+      const seen = await page.evaluate(() => {
+        const img = document.querySelector("#still img"), r = img.getBoundingClientRect();
+        return {
+          still: img.currentSrc, box: [r.left, r.top, r.right, r.bottom], whole: img.complete && img.naturalWidth > 0 && r.left <= 0 && r.top <= 0 && r.right >= innerWidth - 1 && r.bottom >= innerHeight - 1,
+          links: [...document.querySelectorAll("a.sign")].map((a) => { const b = a.getBoundingClientRect(); return { href: a.getAttribute("href"), on: b.left >= -1 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight, wide: b.width, high: b.height }; }),
+          fog: getComputedStyle(document.getElementById("fog")).display, overflow: document.documentElement.scrollWidth > innerWidth,
+        };
+      });
+      assert.ok(seen.whole && /\/night-/.test(seen.still), `no-JS / ${label}: the night's still fills the window (${JSON.stringify(seen.box)} ${seen.still})`);
+      assert.deepEqual(sorted(seen.links.map((l) => l.href)), sorted(EXPECTED_LINKS), `no-JS / ${label}: links`);
+      for (const l of seen.links) assert.ok(l.on && l.wide > 8 && l.high > 8, `no-JS / ${label}: ${JSON.stringify(l)} is on its sign`);
+      assert.equal(seen.fog, "none", `no-JS / ${label}: no fog that nothing would clear`);
+      assert.equal(seen.overflow, false, `no-JS / ${label}: no horizontal overflow`);
+      await ctx.close();
+    }
+    console.log("the still and its links with no script (desktop, phone, wide): passed");
+
     // 3b. With scripts, at both addresses: no error, no failed or outside request, and every link reached in order by
     // Tab with a ring that shows. The page never asks for WebGPU, so the machine's graphics do not matter.
     for (const route of ["/", "/lite/"]) {
@@ -298,6 +333,8 @@ try {
         assert.deepEqual(wrong, [], `${route} ${label}`);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${route} ${label}: no horizontal overflow`);
         if (shotsDir && route === "/lite/") await page.screenshot({ path: path.join(shotsDir, `lite-${label}.png`), fullPage: true });
+        const wanted = await page.evaluate(() => [...document.querySelectorAll("main a[href]")].filter((a) => a.checkVisibility()).map((a) => a.getAttribute("href")));
+        assert.deepEqual(sorted(wanted), sorted(EXPECTED_LINKS), `${route} ${label}: every link is there`);
         const tabbed = [];
         for (let i = 0; i < EXPECTED_LINKS.length; i++) {
           await page.keyboard.press("Tab");
@@ -308,7 +345,7 @@ try {
           assert.ok(ring, `${route} ${label}: the focus ring shows on ${href}`);
           tabbed.push(href);
         }
-        assert.deepEqual(tabbed, EXPECTED_LINKS, `${route} ${label}: Tab order`);
+        assert.deepEqual(tabbed, wanted, `${route} ${label}: Tab order`);
         await ctx.close();
       }
     }

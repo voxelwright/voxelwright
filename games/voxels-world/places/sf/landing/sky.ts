@@ -29,7 +29,7 @@ export interface SkyOwner extends Sky {
 }
 
 /** The city's own light on the sky over its roofs by night: warm at the horizon, gone by the top of the picture. */
-const GLOW = { nightGlow: 1 } as const
+const GLOW = { cityGlow: 1 } as const
 
 /**
  * The sky the page opens in: the one the visitor chose here, else the city by night, whatever the system's theme or the

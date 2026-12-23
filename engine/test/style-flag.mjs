@@ -70,7 +70,7 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightFillTint: [1, 1, 1],
     nightFillChroma: 0,
     nightFogTint: [0.07, 0.065, 0.075],
-    nightGlow: 0,
+    cityGlow: 0,
     fogBankBreakup: 0,
     fogBankReach: 0,
     fogBankWarm: 0,
@@ -360,10 +360,10 @@ async function captureMarcher(search) {
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createBindGroup: () => ({}),
-      createComputePipeline: () => ({}),
-      createComputePipelineAsync: async () => ({}),
-      createRenderPipeline: () => ({}),
-      createRenderPipelineAsync: async () => ({}),
+      createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createRenderPipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
       createCommandEncoder: () => ({
         beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {}, end() {} }),
         beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
@@ -446,7 +446,7 @@ check('launch and explicit Style C agree on the sky, workers, core and shaders, 
     assert.equal(run.coreStyle, on ? 1 : 0)
     assert.deepEqual(run.sky, on ? styleMod.STYLE_C_SKY_CONTROLS : styleMod.DEFAULT_SKY_CONTROLS)
     for (const code of [run.constants.LIGHT, run.shadeCode]) {
-      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code), on, 'Style C night shading')
+      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code.replace(/\/\/.*/g, '')), on, 'Style C night shading')
     }
   }
   assert.equal(plain.shadeCode, styleCRun.shadeCode)
@@ -466,13 +466,14 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
   const shadeExtraShade = parseWgslStructs(shadeCode)('ShadeExtra')
   const shadeExtraRefl = parseWgslStructs(reflCode)('ShadeExtra')
   assert.equal(shadeExtraShade.size, constants.SHADE_EXTRA_BYTES, 'march-shade ShadeExtra size === SHADE_EXTRA_BYTES')
-  assert.equal(shadeExtraRefl.size, constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra size === SHADE_EXTRA_BYTES')
+  // (The reflections' own copy stops at the last field they read: a front part of the buffer, never past its end.)
+  assert.ok(shadeExtraRefl.size <= constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra fits in SHADE_EXTRA_BYTES')
   assert.equal(shadeExtraShade.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-shade ShadeExtra.skyExposures offset')
   assert.equal(shadeExtraRefl.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-trace ShadeExtra.skyExposures offset')
   assert.equal(shadeExtraShade.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-shade ShadeExtra.skyReflect offset')
   assert.equal(shadeExtraRefl.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-trace ShadeExtra.skyReflect offset')
   assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let whiten = shadeExtra\.skyReflect\.x;[\s\S]*?mix\(phys, vec3f\(max\(phys\.r, max\(phys\.g, phys\.b\)\)\), whiten\)/, 'reflected sky whitening wired into reflSkyBasePhys')
-  assert.deepEqual(shadeExtraRefl.offsets, shadeExtraShade.offsets, 'march-trace and march-shade ShadeExtra layouts must agree field-for-field')
+  for (const [field, at] of Object.entries(shadeExtraRefl.offsets)) assert.equal(at, shadeExtraShade.offsets[field], `march-trace and march-shade agree on where ShadeExtra.${field} is`)
 })
 
 check('omitted sky controls write neutral uniforms in both styles', () => {
@@ -532,9 +533,10 @@ check('generated WGSL wires each decoupled channel and reduces to main exact exp
   assert.match(shadeCode, /var apScatter = ap\.rgb \* shadeExtra\.skyExposures\.w \* shadeExtra\.skyOvercast\.w;/)
   assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBaseRaw\(rd\) \* g\.skyGain\.y;[\s\S]*?let expo = shadeExtra\.skyExposures\.y;/)
 
-  // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
+  // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyGain.z = 0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
   // and verify exact reduction back to pre-#1042 main expressions.
   const simplifyDefaults = (wgsl) => wgsl
+    .replace(/  if \(g\.skyGain\.z > 0\.0\) \{\n[\s\S]*?\n  \}\n/, '') // (A city's glow at the horizon, off unless a place asks.)
     .replace(/fn skyBaseRaw\(rd: vec3f\) -> vec3f \{/, 'fn skyBase(rd: vec3f) -> vec3f {')
     .replace(/\nfn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/, '')
     .replace('skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w)', 'skyBase(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 1.6')

@@ -14,7 +14,8 @@ export const EVERY = '*'
 const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-hq', 'sf-saved-seat', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
-  [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
+  [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder', 'landing-home']],
+  [/^engine\/page\/landing-view\.ts$|^games\/voxels-world\/places\/sf\/landing\/|^services\/site\/static\/home\/(?:sky\.js|stills\/signs\.json)$/, "zahynailo.dev's live view and the still it has to match (#2288)", ['types', 'landing-folder', 'landing-home', 'landing-front']],
   [/^engine\/sf\/(?:release-files|build-aside)\.mjs$/, "how the realm's build places the city's files and shares its work (#2423)", ['types', 'sf-release-files', 'landing-folder']],
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -212,8 +213,8 @@ export const OUTSIDE_RUNNERS = {
   'realm-ui-source.mjs': { kind: 'helper', reason: 'shared realm-ui source reader imported by settings, fov, hud-style-reads, driving-hud, hw-ui-gpu, and runtime-hsm-clock checks' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
-  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
-  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
+  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev at / end to end: the live city against its still at three shapes, its links, requests, a chosen sky, a lost device, the plain fallbacks, the map-first realm (#708, #2288; needs a site build with the landing laid over it)' },
+  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the realm (#708; needs a built folder)' },
   'load-metrics.mjs': { kind: 'sf-closer', reason: 'page and game loading metrics harness: Web Vitals, engine boot stages, wire bytes, duplicates, and warm repeat (needs a built SF folder)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
@@ -227,7 +228,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-knock.mjs': { kind: 'sf-closer', reason: 'a car against street lamps, a stop sign and wooden poles in a built SF realm (#1450): what falls, what stands, the arcs and their light (GPU, needs dist-sf, a few minutes)' },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
-  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 and the landing do (#1043; needs dist-sf, GPU)' },
+  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 does (#1043; needs dist-sf, GPU)' },
   'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
   'sf-device-loss.mjs': { kind: 'sf-closer', reason: 'repeated SF boot stress check for WebGPU device loss (needs dist-sf)' },
   'sf-lost.mjs': { kind: 'sf-closer', reason: 'closer SF GPU device-loss modal dialog check (needs dist-sf)' },

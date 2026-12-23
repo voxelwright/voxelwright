@@ -41,7 +41,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.froxelsOwnFog = Boolean(extra?.froxelFogActive)
     st.skyGain[0] = visibleSkyGain
     st.skyGain[1] = reflectedSkyGain
-    st.skyGain[2] = getSkyControls().nightGlow * nightWeight(st.day)
+    st.skyGain[2] = getSkyControls().cityGlow * nightWeight(st.day)
     st.skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
   }
   const richRain = st.detailedRain && !st.fastShadeOn
