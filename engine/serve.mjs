@@ -54,6 +54,8 @@ const inboxDir = arg('inbox', DEFAULT_INBOX)
  * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
  */
 const OPEN = ['probe', 'page', 'kit', 'runtime', 'render', 'shader']
+/** The one rule module a page reads too: which seats a car has (page/link.ts, kits/vehicles). */
+const PAGE_RULE = join('rules', 'car-seats.mjs')
 const OPEN_REPO = ['kits', 'games']
 const OPEN_REPO_EXTS = new Set(['.ts', '.html', '.json', '.css'])
 const TYPES = MIME_TYPES
@@ -246,7 +248,7 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     !/(?:^|[/\\])(?:build\.mjs|[^/\\]+\.test\.[cm]?[jt]s)$/.test(rel)
   if (
     rel.startsWith('..') ||
-    !(OPEN.includes(top) || isEnginePrefixed || repoFileOk || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) ||
+    !(OPEN.includes(top) || isEnginePrefixed || repoFileOk || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || rel === PAGE_RULE || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) ||
     !(extname(rel) in TYPES)
   ) return send(res, 404, 'not here')
   const fullPath = rel.startsWith('plugins')
