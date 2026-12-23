@@ -838,11 +838,12 @@ export function createHuskStreet(
     exhaustTipsFor: (modelName) => huskExhaustTips(byName.get(modelName)?.loaded?.header.exhaustTips),
     driverDoorFor(name, size, side = 'fl') {
       const model = byName.get(name)?.loaded
-      const door = side === 'fl' ? model?.driverDoor : model?.passengerDoor
+      const door = side === 'fl' ? model?.driverDoor : side === 'fr' ? model?.passengerDoor : side === 'rl' ? model?.rearLeftDoor : model?.rearRightDoor
       if (!door) return undefined
       const [x, y, z] = door.hinge
       return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
     },
+    seatPlacesFor: (modelName, size) => sculpted?.seatPlacesFor(modelName, size),
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     ownsWheel: (wheelId) => Boolean(sculpted?.ownsWheel(wheelId)),
     driverCabinFor: (modelName, size, baseCabin) => sculpted?.driverCabinFor(modelName, size, baseCabin),

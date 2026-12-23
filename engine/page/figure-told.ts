@@ -7,6 +7,7 @@
 //   n  shots, swings and reloads so far. They only go up, so a telling that was lost loses none and one heard twice is one.
 //      Left out while all are 0
 //   f  flags, `IS`
+//   c  a car's door they are on their way through (car-told.ts)
 //
 // Whoever draws someone draws them a little in the past, between two places told (person-track.ts). What they do is kept
 // with the time it was so and played at that same moment, so that a gun goes off where they stood when it did, and the
@@ -34,11 +35,11 @@ export interface Arms { tool: WeaponToolName; raised: boolean; lit: boolean; /**
 export interface Doings { readonly crouching: boolean; readonly aloft: boolean; readonly falling: boolean; readonly canopy: boolean; readonly down: boolean; readonly rising: boolean; readonly vaulting: boolean; readonly phone: boolean }
 
 const three = (v: number) => Math.round(v * 1000) / 1000
-export function actOf(body: Doings, arms: Arms | null): Act | undefined {
+export function actOf(body: Doings, arms: Arms | null, car?: Act['c']): Act | undefined {
   const f = (body.crouching ? IS.crouch : 0) | (body.aloft ? IS.aloft : 0) | (body.falling ? IS.falling : 0) | (body.canopy ? IS.canopy : 0) |
     (body.down ? IS.down : 0) | (body.rising ? IS.rising : 0) | (body.vaulting ? IS.vault : 0) | (body.phone ? IS.phone : 0) | (arms?.lit ? IS.lit : 0)
-  if (!f && !arms) return undefined
-  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}) }
+  if (!f && !arms && !car) return undefined
+  return { ...(arms ? { w: arms.tool, ...(arms.raised ? { a: [three(arms.aim[0]), three(arms.aim[1])] as [number, number] } : {}), ...(arms.shots || arms.swings || arms.reloads ? { n: [arms.shots, arms.swings, arms.reloads] as [number, number, number] } : {}) } : {}), ...(f ? { f } : {}), ...(car ? { c: car } : {}) }
 }
 
 /** Something that happened once: a shot, a swing, a reload. */

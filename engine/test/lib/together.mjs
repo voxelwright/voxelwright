@@ -33,13 +33,18 @@ const BUILD = join(CACHE, createHash('sha256').update(resolve(here)).digest('hex
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const run = (what, args, options) => { const r = spawnSync(what, args, { stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 << 20, ...options }); if (r.status !== 0) throw new Error(`${what} ${args.join(' ')} failed: ${String(r.stdout).slice(-600)}`) }
 
-/** The game as it is in this worktree, and the master: where each is. */
-function built() {
+/** The game as it is in this worktree: the folder a plain host serves it from. */
+export function builtGame() {
   if (!has('built') || !existsSync(join(BUILD, 'sf', 'index.html'))) {
     const from = Date.now()
     run('node', ['sf/build.mjs', '--fast', '--out', BUILD], { cwd: here })
     console.log(`  the game is built (${Math.round((Date.now() - from) / 1000)} s)`)
   }
+  return BUILD
+}
+/** The game, and the master: where each is. */
+function built() {
+  builtGame()
   const target = join(CACHE, 'master')
   run('cargo', ['build', '--release', '--quiet'], { cwd: resolve(here, '..', 'services', 'master'), env: { ...process.env, CARGO_TARGET_DIR: target } })
   return { folder: BUILD, master: join(target, 'release', 'village-master') }

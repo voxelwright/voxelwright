@@ -170,6 +170,7 @@ export interface CoreBrowserExports {
   living_vanish(id: number): number
   living_ways(id: number, fall: number, climb: number): number
   living_ghost(x: number, y: number, z: number, wide: number, tall: number, deep: number): number
+  living_through(ghost: number, body: number): number
   living_kick(id: number, vx: number, vy: number, vz: number): number
   bodies_passing(id: number): number
   // ffi/nav.rs

@@ -1984,17 +1984,20 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
   // A post beside the door now, and clear road where it will stand, is no reason not to stop.
   const anc = computeCarEntryAnchors(rolling.spec), sample = rolling.sample()
   const [px, , pz] = sample.placeLocal(anc.doorStandLocal)
-  const post = createCarEntryController({ solidAt: (x, y, z) => Math.hypot(x - px, z - pz) < 1.5 })
+  // (One on either side: with one, they climb over and get out by the other, #2447.)
+  const [ox, , oz] = sample.placeLocal(computeCarEntryAnchors(rolling.spec, 'driver', 'right').doorStandLocal)
+  const post = createCarEntryController({ solidAt: (x, y, z) => Math.min(Math.hypot(x - px, z - pz), Math.hypot(x - ox, z - oz)) < 1.5 })
   assert.deepEqual([0, 14].map(ahead => post.exitRolls(rolling, () => 40, ahead)), [false, true])
   // Down a 20% hill the stopping place is lower by the hill, not a drop. (The same post beside the door now.)
   for (const pitch of [-Math.atan(0.2), Math.atan(0.2)]) {
     const hill = makeMockTarget({ speed: 80, pitch }), at = hill.sample()
     const [sx, sy, sz] = at.placeLocal(anc.doorStandLocal), nose = rotateQuat(at.rot, anc.frontLocal), flat = Math.hypot(nose[0], nose[2])
     const ground = (x, z) => sy + ((x - sx) * nose[0] + (z - sz) * nose[2]) / flat * (nose[1] / flat)
-    const beside = createCarEntryController({ solidAt: (x, y, z) => Math.hypot(x - sx, z - sz) < 1.5 })
+    const [tx, , tz] = at.placeLocal(computeCarEntryAnchors(rolling.spec, 'driver', 'right').doorStandLocal)
+    const beside = createCarEntryController({ solidAt: (x, y, z) => Math.min(Math.hypot(x - sx, z - sz), Math.hypot(x - tx, z - tz)) < 1.5 })
     assert.ok(Math.abs(nose[1] / flat) > 0.19, 'the hill is a hill')
     assert.deepEqual([0, 25.6].map(ahead => beside.exitRolls(hill, ground, ahead)), [false, true], `on a ${pitch < 0 ? 'down' : 'up'}hill`)
-    assert.equal(beside.exitRolls(hill, (x, z) => ground(x, z) - (Math.hypot(x - sx, z - sz) > 15 ? 12 : 0), 25.6), false, 'a drop there is still a drop')
+    assert.equal(beside.exitRolls(hill, (x, z) => ground(x, z) - (Math.min(Math.hypot(x - sx, z - sz), Math.hypot(x - tx, z - tz)) > 15 ? 12 : 0), 25.6), false, 'a drop there is still a drop')
   }
   ok('#1405 a car to be stopped first is told from one with nowhere to get out, now or where it will stand')
 }
@@ -2025,7 +2028,9 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
   }
   const car = makeMockTarget()
   const [sx, , sz] = car.sample().placeLocal(computeCarEntryAnchors(car.spec).thresholdLocal)
-  const blocked = (x, z) => Math.hypot(x - sx, z - sz) < 0.75
+  // (The sill on the other side too, or they would climb over and use that one, #2447.)
+  const [ox, , oz] = car.sample().placeLocal(computeCarEntryAnchors(car.spec, 'driver', 'right').thresholdLocal)
+  const blocked = (x, z) => Math.min(Math.hypot(x - sx, z - sz), Math.hypot(x - ox, z - oz)) < 0.75
   assert.equal(createCarEntryController({ solidAt: (x, y, z) => blocked(x, z) }).startExit(car, () => 40), false)
   assert.equal(createCarEntryController().startExit(car, (x, z) => blocked(x, z) ? NaN : 40), false)
   ok('#1405 moving, rolled, blocked and unsupported exits leave the ordinary dismount available')

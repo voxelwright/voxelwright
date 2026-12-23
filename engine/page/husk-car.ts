@@ -121,6 +121,9 @@ export interface HuskCarPose {
   readonly doorFL?: number
   /** Passenger door, also positive outwards. */
   readonly doorFR?: number
+  /** The rear doors, positive outwards as well. */
+  readonly doorRL?: number
+  readonly doorRR?: number
   /** Authoritative 6-panel health `[frontBumper, rearBumper, hood, tailgate, doorL, doorR]` in `[0, 1]` (#2184, #2189). */
   readonly panelHealth?: readonly number[]
   /** Authoritative 6-bit detached panel bitmask (`0..0x3f`, #2184, #2189). */
@@ -517,8 +520,10 @@ export interface HuskStreetPass {
   exhaustTipsFor?(name: string): readonly V3[] | null
   /** Appends all currently visible meshed street & player vehicles into `out` for car reflections (zero allocations). */
   collectReflectionBodies?(out: CarReflBody[], playerPos?: readonly [number, number, number] | null): number
-  /** Transform the loaded driver panel to the body's low-corner frame. */
-  driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
+  /** A loaded door panel in the body's low-corner frame: the driver's, or the one asked for. */
+  driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr' | 'rl' | 'rr'): import('./car-entry.ts').DriverDoor | undefined
+  /** The floor under the seats besides the driver's, in local vehicle cells, where a sculpted car gives them (#2447). */
+  seatPlacesFor?(name: string, size: V3): import('./car-entry.ts').CarEntryVehicleSpec['places']
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
   /** True when an active sculpted-car GLB renders this vehicle's wheels itself (#2162). */

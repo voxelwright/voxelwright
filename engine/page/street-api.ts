@@ -595,6 +595,8 @@ export interface Car {
   macro?: MacroCar
   doorFL?: number
   doorFR?: number
+  doorRL?: number
+  doorRR?: number
 }
 
 export interface Junction {

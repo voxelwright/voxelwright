@@ -5,6 +5,7 @@ import type { Thing } from '../../../engine/page/living.ts'
 import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../engine/page/car-entry.ts'
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
 import { enterRank, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { swingDoor, waysIn } from '../../../engine/page/car-doors.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
@@ -337,6 +338,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     const m = car.model
     const front = m.motor?.front ?? m.front
     const hadOccupant = car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || isDriven(car.lifecycle) || car.occupant === 'seated')
+    const measured = cab ? { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } : undefined
     let tookWheel = false
     const ensureAwake = () => {
       const th = vehicleThingOf(car.lifecycle)
@@ -366,7 +368,9 @@ export function createTrafficReactive(tc: TrafficShared) {
         seats: m.seats,
         door: huskStreet()?.driverDoorFor?.(m.id, m.size) ?? (vehicleThingOf(car.lifecycle) && tc.o.alive.driverDoor?.(vehicleThingOf(car.lifecycle)!)) ?? undefined,
         kind: m.kind,
-        ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
+        ...waysIn(m.id, m.size, measured),
+        // (A driver is drawn in the measured cabin, and is taken hold of there.)
+        ...(measured && hadOccupant ? { cabin: measured } : {}),
       },
       powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
       sample() {
@@ -418,10 +422,10 @@ export function createTrafficReactive(tc: TrafficShared) {
           tc.vehicles.setOccupant(car, car.occupant === 'ejected' ? 'ejected' : 'seated')
         }
       },
-      setDoorAngle(rad) {
-        car.doorFL = rad > 0.001 ? rad : 0
+      setDoorAngle(rad, door) {
+        swingDoor(car, door, rad)
         const th = vehicleThingOf(car.lifecycle)
-        if (th) th.doorFL = car.doorFL
+        if (th) swingDoor(th, door, rad)
       },
       ejectOccupant(worldAt, outDir, sample, pull) {
         return ejectDriver(car, worldAt, outDir, sample, pull)

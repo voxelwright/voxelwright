@@ -4,10 +4,11 @@ import {
   SCULPTED_MATERIAL_LAYOUT,
   type SculptedCarDecoded,
   type SculptedDecodedInfo,
+  type SculptedRigBone,
   type SculptedVlodDecoded,
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
-import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
+import { sculptedDriverDoor, sculptedRearDoor, SCULPTED_BONE } from '../sculpted-car-rig.ts'
 import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 
@@ -46,6 +47,11 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     slot.baseGpuBytes = 0
     slot.hiGpuBytes = 0
     slot.baseRig = null
+  }
+
+  const rearDoors = (rig: readonly SculptedRigBone[], geo: ArrayBuffer, manifest: SculptedModelSlot['manifest']): Pick<HuskLoaded, 'rearLeftDoor' | 'rearRightDoor'> => {
+    const of = (i: number) => rig[i]?.present ? sculptedRearDoor(rig[i], i, geo, manifest) : undefined
+    return { rearLeftDoor: of(SCULPTED_BONE.DOOR_RL), rearRightDoor: of(SCULPTED_BONE.DOOR_RR) }
   }
 
   function uploadTier(
@@ -126,6 +132,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
       textures,
       driverDoor: rig[1]?.present ? sculptedDriverDoor(rig[1], slot.manifest) : undefined,
       passengerDoor: rig[2]?.present ? sculptedDriverDoor(rig[2], slot.manifest) : undefined,
+      ...rearDoors(rig, geo, slot.manifest),
       paintRefLum: 1,
       levelRanges: [],
       draws: [],
@@ -244,6 +251,9 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     let primary: SculptedTierMesh | null = null
     const levelSummaries: { level: number; triangles: number; draws: [] }[] = []
 
+    // (Measured once, off the nearest level: the far ones may have lost the panel's edge.)
+    const nearest = decoded.tiers.find((td) => td.level === 1) ?? decoded.tiers[0]
+    const rear = nearest ? rearDoors(decoded.rig, nearest.geo, slot.manifest) : {}
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
       const vbo = alloc(`l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
@@ -259,6 +269,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
         textures: ownsShared ? sharedTextures : [],
         driverDoor: decoded.rig[1]?.present ? sculptedDriverDoor(decoded.rig[1], slot.manifest) : undefined,
         passengerDoor: decoded.rig[2]?.present ? sculptedDriverDoor(decoded.rig[2], slot.manifest) : undefined,
+        ...rear,
         paintRefLum: 1,
         levelRanges: [],
         draws: [],

@@ -121,6 +121,7 @@ export interface SculptedCarRuntime {
     size: Vec3,
     baseCabin: T,
   ): T | undefined
+  seatPlacesFor(modelId: string, size: Vec3): { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } | undefined
   steeringGripLocalFor(
     modelId: string,
     size: Vec3,

@@ -287,6 +287,7 @@ A page tells what its player's figure does in the same `here`, ten times a secon
 | `w` | The weapon in the hand, by its name in `weapon-mesh.ts`. A page draws none it does not know. |
 | `a` | While it is raised: how far up it points, and which way round from north, in radians, from the chest to what is aimed at. |
 | `n` | Shots, swings and reloads so far. They only go up, so a lost telling loses none, and one heard twice plays none twice. Left out while all are 0. |
+| `c` | While they are on their way through a car’s door: the car, the seat (0 driver, 1 front, 2 rear left, 3 rear right), the side (0 left, 1 right), 0 for in or 1 for out, and tenths of a second since it began. |
 | `f` | Flags added together: 1 crouched, 2 in the air, 4 falling, 8 under a canopy, 16 lying down, 32 getting up, 64 vaulting, 128 looking at the phone, 256 the blade is lit. |
 
 `f` bit 16 is what the player's own page says. `down` beside it is the world's own word. A figure lies down for either.
@@ -296,6 +297,16 @@ A page tells what its player's figure does in the same `here`, ten times a secon
 `presence.ts` calls `ondeed` for each shot, swing and reload as it is drawn. In San Francisco `friends-fire.ts` turns a shot into a flash at the barrel, a round along the aim and the sound of the gun; where the round lands (sparks, dust, mark and sound) comes with `SHOTS`, from `combat-shared.ts`. It breaks nothing and hurts nobody. `engine.folkHere()` lists what is drawn of each person: what they hold, whether it is raised, its pitch, what has been played and the state of the body. `node engine/test/figure.mjs` runs bursts of 10 and 15 shots a second over even and uneven lines, and `node engine/test/together-figures.mjs` does it with two pages.
 
 Not told yet: the laser's beam and the glow of a lit blade.
+
+### Getting in and out of a car
+
+Another person’s way through a car door is one small part of what is told of them, `act.c` in the table above, and only while it lasts: which car, seat and side, in or out, and when it began. Nothing else goes over the line. Each page works the rest out against the car as it stands there: the walk to the door, the door itself, the hand on it and the climb over to the wheel. `enterCar` and `leaveCar` in [engine/page/car-seat-actor.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/car-seat-actor.ts) do that, and [car-told.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/car-told.ts) runs them for everyone else in the city. A page told late starts part of the way through. They only draw: who may sit where is the server’s to say.
+
+The world gives a passenger the seat when they reach for the door and frees it as they begin to get out. So when someone’s seat changes, a page keeps them where they were for up to 0.35 s, until their own page has said how they go. A page from before this says nothing, and its player is drawn in the seat after that moment. An older page leaves `c` out of what it is told and draws people in the seat at once, as before. A door they let go of shuts on every page, also when they turn to another car or leave the city. Nobody is drawn getting out of a car unless the world had them in that car within the last 2 s and they are beside it.
+
+Someone who gets out has a body in the world’s physics from the first moment, so a shot or another car can hit them. It passes through the car they got out of and nothing else, until the two no longer overlap (`living_through` in the core, asked by [rules/blows.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/blows.mjs)). Without that, it pushed a parked car 40 cm aside.
+
+A passenger opens the door of the seat they take: the front one on the right, or either rear one. A car without rear doors has only the front seat to ride in. `node engine/test/together-doors.mjs` has two players get in and out by four doors, each on the other’s page.
 
 ### Where cars are drawn
 
@@ -342,19 +353,21 @@ Anyone may sit in the passenger seat of a car that someone else drives (#2447). 
 | Action (`R`), in a passenger seat | Takes the wheel, if it is free. |
 | Camera and look | As for the driver, for this player alone |
 
+A page asks for one seat at a time. Until the world has answered, or for 4 s, no other way into a car begins. If the player is busy with something else when the answer comes, or it comes too late, the page gives the seat back.
+
 The world decides, not the page. `POST /world/drive` with `{id, on: true, seat}` asks for a seat, and its answer names the seat (`{"seat": "front"}`). A server from before this answers without it, and the page gets off again. The rules are in `engine/rules/things.mjs` (`rides`):
 
 - A seat is one person's: the first to ask. Without a `seat` it is the driver's, under the rules it always had.
 - A passenger seat is taken from within 4.5 m of the car's body, while the car goes slower than 3 m/s.
 - Someone already in the car may move to another free seat at any speed, so a passenger can take the wheel when the driver is gone.
 - What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.mjs`).
-- Getting out, leaving the server, and the end of the car each free the seat. If a page falls silent for five seconds, the world frees its seat and tells the other pages. A passenger can then press R to drive. A page that falls silent and is back gets its seat again, unless someone else has sat in it meanwhile: then the returning player stands beside it, though the seat be free again. A page whose line is cut (after fifteen seconds of silence, or a reload) has left its seat for good.
+- Getting out, leaving the server, and the end of the car each free the seat. If a page falls silent for five seconds, the world frees its seat and tells the other pages. A passenger can then press R to drive. A page that falls silent and is back gets its seat again, unless someone else has sat in it meanwhile: then the returning player stands beside it, though the seat be free again. If they were still on their way through the door, they stop there. A page whose line is cut (after fifteen seconds of silence, or a reload) has left its seat for good.
 
 Where someone is (`here`) carries `sits`, the name of the seat, for a passenger. It is absent for a driver. On a page, `engine.alive.seat` is the player's own seat, `alive.driving` whether they have the wheel, `alive.seats(thing)` the seats a car has, `alive.company(thing)` who else is in it, and `alive.board(thing, seat)` asks for one.
 
 Everyone in the car hears one radio (`engine/page/sound/car-radio.ts`). While someone rides along, the driver's page tells the station, the track and when that track began on the server's clock, each time one of them changes. Passengers' pages play it from there, and go back to their own choice outside the car. A streaming account that someone linked is not shared.
 
-`node engine/test/car-seats.mjs` checks the rules, and `node engine/test/together-seats.mjs` a ride of two (`--three` adds one who looks on).
+`node engine/test/car-seats.mjs` checks the rules, `node kits/test/car-boarding.mjs` what a page does with the answer, and `node engine/test/together-seats.mjs` a ride of two (`--three` adds one who looks on).
 
 `node engine/test/together-evening.mjs` tries changing the radio station, meeting a late passenger and calling another car while that passenger stays in the first. Run one outing at a time, or combine `--map --bail --crash --roll --close` in that order. Pass `--out <directory>` for the pictures from all pages and `--built` to reuse the same game build.
 

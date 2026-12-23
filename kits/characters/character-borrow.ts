@@ -22,7 +22,7 @@ import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** Only bake these for playable avatars and NPCs that actually use them. */
 export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
-  'strike', 'kick',
+  'carOpenRight', 'carEnterRight', 'strike', 'kick',
   'pistolAim1h', 'pistolFire1h', 'pistolAim2h', 'pistolFire67', 'pistolFireDeagle',
   'rifleAim', 'rifleFire', 'awpFire', 'rifleHold', 'pistolHold2h',
   'pistolDraw', 'rifleDraw', 'pistolHolster', 'rifleHolster', 'pistolSwap', 'pistolToRifle', 'rifleToPistol',
@@ -35,6 +35,9 @@ export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
   'briskWalk', 'stroll', ...ACTION_CLIPS,
 ]
+
+/** The takes for a car's right-hand doors: the left one's as a mirror shows them, made from the rig's own clip (#2447). */
+export const MIRRORED_CLIPS: Readonly<Partial<Record<CanonicalClipKey, CanonicalClipKey>>> = { carOpenRight: 'carOpen', carEnterRight: 'carEnter' }
 
 const BAKE_FPS = 30
 
@@ -49,6 +52,9 @@ const HAND_SKIN_MAX = 0.5
 function normName(name: string): string {
   return name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
 }
+
+/** The bone on the body's other side: a left one's right one, and the middle ones themselves. */
+export const otherSide = (name: string): string => name.startsWith('left') ? `right${name.slice(4)}` : name.startsWith('right') ? `left${name.slice(5)}` : name
 
 function qmul(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number, out: Float64Array, oo: number): void {
   const ax = a[ao], ay = a[ao + 1], az = a[ao + 2], aw = a[ao + 3]
@@ -149,15 +155,19 @@ export function canBorrow(target: CharacterAsset, key: CanonicalClipKey): boolea
   return !NEEDS_HANDS.has(key) || handsInSkin(target)
 }
 
-/** Bakes `donor.clips[clipIdx]` onto `target`'s rig. Returns `null` when the two share no hips. */
-export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clipIdx: number): CharacterClip | null {
+/**
+ * Bakes `donor.clips[clipIdx]` onto `target`'s rig. Returns `null` when the two share no hips. `mirrored`: as a mirror
+ * shows it, each bone doing what its fellow on the other side did. (The body faces -Z, so the mirror stands at x = 0. A
+ * turn's axis is a pseudovector: its x stays and its y and z change sign. Taken from the binds, no joint is turned inside out.)
+ */
+export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clipIdx: number, mirrored = false): CharacterClip | null {
   const clip = donor.clips[clipIdx]
   const tn = target.nodes.length, dn = donor.nodes.length
   const donorByName = new Map<string, number>()
   donor.nodes.forEach((nd, i) => { const k = normName(nd.name); if (!donorByName.has(k)) donorByName.set(k, i) })
   // Each target bone's donor bone. Only bones that both skeletons name; the rest keep their bind.
   const match = new Int32Array(tn).fill(-1)
-  target.nodes.forEach((nd, i) => { const d = donorByName.get(normName(nd.name)); if (d !== undefined) match[i] = d })
+  target.nodes.forEach((nd, i) => { const name = normName(nd.name), d = donorByName.get(mirrored ? otherSide(name) : name); if (d !== undefined) match[i] = d })
   const tHips = target.bones.hips, dHips = donor.bones.hips
   if (tHips < 0 || dHips < 0 || match[tHips] !== dHips) return null
 
@@ -213,13 +223,14 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
         // want = donorWorld * donorBindWorld^-1 * targetBindWorld
         inv[0] = -dbq[d * 4]; inv[1] = -dbq[d * 4 + 1]; inv[2] = -dbq[d * 4 + 2]; inv[3] = dbq[d * 4 + 3]
         qmul(dwq, d * 4, inv, 0, delta, 0)
+        if (mirrored) { delta[1] = -delta[1]; delta[2] = -delta[2] }
         qmul(delta, 0, tbq, i * 4, want, 0)
         inv[0] = -pq[po]; inv[1] = -pq[po + 1]; inv[2] = -pq[po + 2]; inv[3] = pq[po + 3]
         qmul(inv, 0, want, 0, loc, 0)
         tR[i * 4] = loc[0]; tR[i * 4 + 1] = loc[1]; tR[i * 4 + 2] = loc[2]; tR[i * 4 + 3] = loc[3]
         if (i === tHips) {
           // The donor's hip path in model space, scaled to the target's hip height, into the parent's frame.
-          const mx = dwp[dHips * 3] * hipScale, my = dwp[dHips * 3 + 1] * hipScale, mz = dwp[dHips * 3 + 2] * hipScale
+          const mx = dwp[dHips * 3] * (mirrored ? -hipScale : hipScale), my = dwp[dHips * 3 + 1] * hipScale, mz = dwp[dHips * 3 + 2] * hipScale
           qrot(inv, 0, mx - px, my - py, mz - pz, v)
           tT[i * 3] = v[0] / ps; tT[i * 3 + 1] = v[1] / ps; tT[i * 3 + 2] = v[2] / ps
           hipVals.set([tT[i * 3], tT[i * 3 + 1], tT[i * 3 + 2]], f * 3)
@@ -257,8 +268,10 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   }
   const channels: CharacterChannel[] = driven.map((node, k) => ({ node, path: 'rotation', interpolation: 'LINEAR', times, values: rotVals[k] }))
   channels.push({ node: tHips, path: 'translation', interpolation: 'LINEAR', times, values: hipVals })
-  return { name: `${clip.name} (from ${donor.name})`, duration: clip.duration, channels }
+  return { name: mirrored ? mirroredName(clip.name) : `${clip.name} (from ${donor.name})`, duration: clip.duration, channels }
 }
+
+const mirroredName = (name: string): string => `${name} (mirrored)`
 
 /**
  * Returns `target` with every slot in `keys` it lacks baked from the first donor that has it (the same object when
@@ -276,6 +289,12 @@ export function borrowClips(
   let lent = false
   for (const key of keys) {
     if (aliases[key] !== undefined || !canBorrow(target, key)) continue
+    const of = MIRRORED_CLIPS[key]
+    if (of) {
+      const own = aliases[of], clip = own === undefined ? null : retargetClip(target, { ...target, clips }, own, true)
+      if (clip) { aliases[key] = clips.length; clips.push(clip); lent = true }
+      continue
+    }
     for (const donor of donors) {
       if (donor === target) continue
       const idx = donor.clipAliases[key === 'briskWalk' ? 'walk' : key]
@@ -418,7 +437,7 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
     const onlySit = m.id === SF_PLAYER_SKIN && player === SF_PLAYER_SKIN
     if (m.borrowFor !== donors.length) {
       m.borrowFor = donors.length
-      m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit') &&
+      m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit' || MIRRORED_CLIPS[k] !== undefined) &&
         (m.needsActions || !ACTION_CLIPS.includes(k)))
     }
     if (!m.borrowKeys.length) continue

@@ -14,6 +14,8 @@ export interface NamedSeat { seat: Seat; n: number; at: [number, number, number]
 const HOLD = 0.32
 /** Faster than this nobody steps out without being asked twice (cells a second), and how long the first asking counts (seconds). */
 const STEP_OUT = 30, TWICE = 3
+/** The world has this long to answer who may sit where (ms). */
+const ANSWER = 4000
 /** The words for a seat asked for and not had. */
 const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {
   full: 'Someone has that seat.',
@@ -25,7 +27,9 @@ const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {
 }
 
 export function createLivingSeats(ls: LivingShared) {
-  let asking = false, pressed: { thing: Thing; held: number } | null = null, wheel = false, jump = -Infinity, clock = 0
+  // (One request at a time: until the world has answered it, nothing else is got into, or the answer would sit them down
+  // in the middle of that.)
+  let asking = false, asked = 0, latest: Thing | null = null, pressed: { thing: Thing; held: number } | null = null, wheel = false, jump = -Infinity, clock = 0
 
   const seats = (thing: Thing): NamedSeat[] => {
     // (A shared world names the seats its record has. One with none has a driver and nobody else.)
@@ -64,16 +68,24 @@ export function createLivingSeats(ls: LivingShared) {
     const world = shared(thing) ? ls.o.world! : null, aboard = ls.riding === thing
     if (aboard && ls.seatName === seat) return true
     if (ls.riding && !aboard) return false
+    const giveBack = () => { if (world) void world.ride(thing.ref!, false); return false }
     if (!aboard && seat === 'driver') { ls.enterThing(thing); return true }
     if (world) {
       asking = true
-      const said = await world.ride(thing.ref!, true, seat).finally(() => { asking = false })
-      if (said !== 'ok') { if (said === 'unheard' && !aboard) void world.ride(thing.ref!, false); refuse(said); return false }
-      // They walked off, or the car went, while the world was asked.
-      if (aboard ? ls.riding !== thing : !!ls.riding || !thing.alive) { void world.ride(thing.ref!, false); return false }
+      latest = thing
+      const n = ++asked, answer = world.ride(thing.ref!, true, seat)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const said = await Promise.race([answer, new Promise<Rode>((done) => { timer = setTimeout(() => done('unheard'), ANSWER) })]).finally(() => { clearTimeout(timer); asking = false })
+      // An answer nobody waits for any more is no seat: it is given back, unless they have asked for one in that car since.
+      if (said === 'unheard') void answer.then((late) => { if (late === 'ok' && ls.riding !== thing && (n === asked || latest !== thing)) giveBack() })
+      if (said !== 'ok') { if (said === 'unheard' && !aboard) giveBack(); refuse(said); return false }
+      // They got into something else, or the car went, while the world was asked.
+      if (aboard ? ls.riding !== thing : !!ls.riding || !thing.alive) return giveBack()
     }
     if (aboard) { ls.moveOver(seat); return true }
-    if (ls.o.onEnterSeat?.(thing, seat, sideOf(seat))) return true
+    const way = ls.o.onEnterSeat?.(thing, seat, sideOf(seat))
+    if (way === 'busy') return giveBack()
+    if (way) return true
     ls.mount(thing, { byPlayer: true, seat, granted: true })
     return true
   }
@@ -83,12 +95,15 @@ export function createLivingSeats(ls: LivingShared) {
     if (seat) void board(thing, seat)
     else refuse('full')
   }
+  /** The wheel of a thing, unless the world is being asked for a seat. */
+  const toWheel = (thing: Thing) => { if (!asking) ls.enterThing(thing) }
   /** The enter key goes down beside a thing. Tapped, it is the wheel if that is free; held, or with a driver there, the seat of the nearest door. */
   const press = (thing: Thing) => {
-    if (!shared(thing)) ls.enterThing(thing)
+    if (asking) return
+    if (!shared(thing)) toWheel(thing)
     else if (driver(thing)) asPassenger(thing)
     else if (nearest(thing)) pressed = { thing, held: 0 }
-    else ls.enterThing(thing)
+    else toWheel(thing)
   }
 
   /** On foot, each frame: a key that went down is let go or held long enough. */
@@ -97,8 +112,15 @@ export function createLivingSeats(ls: LivingShared) {
     const { thing } = pressed
     pressed.held += dt
     if (ls.near !== thing || !thing.alive) pressed = null
-    else if (!actions.held(ls.o.input, 'vehicle')) { pressed = null; ls.enterThing(thing) }
+    else if (!actions.held(ls.o.input, 'vehicle')) { pressed = null; toWheel(thing) }
     else if (pressed.held >= HOLD) { pressed = null; asPassenger(thing) }
+  }
+
+  /** The world gave their seat in a thing to somebody else while this page was silent: they are put out of it, or stop on their way to it. */
+  const lost = (ref: string) => {
+    if (ls.riding?.ref === ref) ls.mount(null)
+    else if (!ls.o.onLostSeat?.(ref)) return
+    ls.o.hud.notice('Someone took your seat while you were away.', 4000)
   }
 
   const wheelFree = (thing: Thing) => !driver(thing)
@@ -136,5 +158,5 @@ export function createLivingSeats(ls: LivingShared) {
     const all = seats(thing), a = all[0], b = all.find((s) => s.seat === seat) ?? a
     return [b.at[0] - a.at[0], b.at[1] - a.at[1], b.at[2] - a.at[2]]
   }
-  return { seats, company, words, press, asPassenger, board, onFoot, riding, listen, sat, leave, key, from, wheelFree, side: sideOf as (seat: string) => -1 | 1 }
+  return { get asking() { return asking }, seats, company, words, wheel: toWheel, lost, press, asPassenger, board, onFoot, riding, listen, sat, leave, key, from, wheelFree, side: sideOf as (seat: string) => -1 | 1 }
 }

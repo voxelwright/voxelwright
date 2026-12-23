@@ -37,6 +37,25 @@ check(stood.carried === 0, 'someone standing: the ghost stands where they are')
 const leapt = run((t) => (t < 2 ? [700, 157, 4083] : [1700, 157, 4083]), 4)
 check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres off), the ghost is not thrown past them (${leapt.carried.toFixed(0)} cells at most, the leap itself)`)
 
+// Somebody gets out of a car (#2447). Their ghost is there from the first moment, or getting in and out would be a way not to be
+// hit; it goes through that car alone, and only the core knows until when (bodies/contacts.rs `a_ghost_goes_through_the_car_it_got_out_of_and_nothing_else`).
+{
+  const calls = []
+  const core = { living_ghost: () => { calls.push('made'); return 8 }, living_place: () => {}, living_vanish: () => calls.push('gone'), living_through: (ghost, body) => calls.push(`${ghost} through ${body}`) }
+  const cars = new Map([['coupe', 42]]), p = { by: 'rider', name: 'Rider', at: [700, 157, 4083], yaw: 0, seat: false, riding: 'coupe' }
+  const blow = blows({ core, folk: new Map([[p.by, p]]), tell: () => {}, post: () => {}, told: () => {}, happen: () => {}, hear: () => {}, thing: () => undefined, bodyOf: (id) => cars.get(id) })
+  blow.seen(p, 1000)
+  p.riding = undefined
+  blow.seen(p, 1020)
+  check(calls.join() === 'made,8 through 42', `getting out of a car they have a ghost at once, and it goes through that car (${calls})`)
+  p.at = [700, 157, 4086]; blow.seen(p, 1120); blow.seen(p, 9000)
+  check(calls.length === 2, 'which is asked once: they are not let through it again')
+  p.riding = 'coupe'; blow.seen(p, 9100)
+  cars.clear(); p.riding = undefined; calls.length = 0
+  blow.seen(p, 9200)
+  check(calls.join() === 'made', `thrown out of a car that is no more, they have a ghost like anybody's (${calls})`)
+}
+
 // #410 item 4: `pieces` in blows.heed resets on non-BORN/DUST tags, pieces get landed:true, and later STRUCK/BORN are unaffected.
 {
   const memory = new WebAssembly.Memory({ initial: 2 })

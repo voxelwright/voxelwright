@@ -78,6 +78,8 @@ export type CanonicalClipKey =
   | 'carOpen'
   | 'carPull'
   | 'carEnter'
+  | 'carOpenRight'
+  | 'carEnterRight'
 
 export interface CharacterImage {
   readonly mimeType: string

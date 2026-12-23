@@ -1900,7 +1900,7 @@ does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id },
+const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
@@ -2281,7 +2281,8 @@ function handle(said) {
     else Object.assign(p, { name: here.name, at: here.judged ? [...places.heard(here.by, { from: old?.at, to: told, now: heard, travel: here.travel, rate: body.rate })] : told, yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
     // What their figure is doing is said with every telling for as long as it does it: none is nothing.
-    p.act = driven.seatOf(here.by) ? undefined : here.act
+    // (In a seat, only how they get to it: a passenger has theirs before the door is open.)
+    p.act = !driven.seatOf(here.by) ? here.act : here.act?.c ? { c: here.act.c } : undefined
     // The body they wear, kept until they say another: a page does not say it with every telling.
     if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
