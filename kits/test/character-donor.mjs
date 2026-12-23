@@ -38,7 +38,7 @@ const ALIASES = {
   pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
   pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
   hit: 12, vaultLow: 20, getUpProne: 21, getUpSupine: 50, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
-  wallClimb: 53, mantleHigh: 54,
+  wallClimb: 53, mantleHigh: 54, ledgeClimb: 55, ledgeHop: 56,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -468,6 +468,8 @@ const GRAFTED = [
   { name: 'Jet Cruise', index: 52, seconds: [1.9, 2.1], does: jetCruise, airborne: true },
   { name: 'Wall Climb', index: 53, seconds: [3.5, 3.7], does: travels([4.4, 5], [2.3, 2.6]), airborne: true },
   { name: 'Mantle High', index: 54, seconds: [2.9, 3.1], does: travels([3.6, 4.6], [1.5, 1.8]), airborne: true },
+  { name: 'Ledge Climb Up', index: 55, seconds: [2.5, 2.7], does: travels([0.3, 1.2], [1.7, 2]), airborne: true },
+  { name: 'Ledge Hop Up', index: 56, seconds: [0.9, 1], does: travels([-0.05, 0.05], [0.88, 0.92]), airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */

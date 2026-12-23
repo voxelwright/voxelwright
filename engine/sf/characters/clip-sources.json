@@ -365,6 +365,54 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "f15fe299162bf84cd79642e9daaceef5860ee21f0d60431211140d26590c9451"
+    },
+    {
+      "clip": "Ledge Climb Up",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person climbs up a wall and over the top edge, then stands up.",
+      "seed": 17,
+      "sample": 7,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-2.60 s of the take",
+        "the height of the hips brought to the reference obstacle",
+        "the hips held back from the wall while the legs come up it",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "shoes kept from sinking into the top",
+        "planted shoes held still",
+        "the first 0.2 s eased out of the shared hanging pose"
+      ],
+      "seconds": 2.6,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "b70332c42f4075da36152a50d5f6b7bc9dfb5be7fc70cf872c17520077cd31dd"
+    },
+    {
+      "clip": "Ledge Hop Up",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person hanging from a ledge pushes off with their feet, leaps up and grabs a higher ledge with both hands.",
+      "seed": 17,
+      "sample": 3,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-0.93 s of the take",
+        "the height of the hips brought to the reference obstacle",
+        "the hips held back from the wall while the legs come up it",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still",
+        "the first 0.1 s eased out of the shared hanging pose",
+        "the last 0.3 s eased into the shared hanging pose"
+      ],
+      "seconds": 0.93,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "f27771bcc572f286643f0c448b43057433ea703c1e65c2b766f7d4aa9e22cb2b"
     }
   ]
 }

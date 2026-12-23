@@ -36,6 +36,8 @@ export interface TraversalClip {
   readonly hand: 'left' | 'right' | 'both' | null
   readonly handPlant: number | null
   readonly handRelease: number | null
+  /** A hop between ledges only: how much higher the ledge it catches is. `handRelease` is then off the lower one and `handPlant` on the upper. */
+  readonly rise?: number
   /** The first shoe on the obstacle, and the first frame of two in which its ball is within 9 cm of the top. */
   readonly foot: 'left' | 'right' | null
   readonly footOn: number | null
@@ -47,4 +49,6 @@ export interface TraversalClip {
 export const TRAVERSAL_CLIPS: Readonly<Partial<Record<TraversalKey, TraversalClip>>> = {
   wallClimb: { name: 'Wall Climb', loop: false, seconds: 3.6, entrySpeed: 5.3, exitSpeed: 0.2, height: 2.5, depth: 9, forward: 4.35, hipsUp: 0.85, hand: 'both', handPlant: 1, handRelease: 2.47, foot: 'left', footOn: 2.03, landingFoot: null, landing: null },
   mantleHigh: { name: 'Mantle High', loop: false, seconds: 3, entrySpeed: 4.3, exitSpeed: 0.9, height: 1.7, depth: 9, forward: 3.2, hipsUp: 0.83, hand: 'both', handPlant: 0.82, handRelease: 1.63, foot: 'left', footOn: 1.77, landingFoot: null, landing: null },
+  ledgeHop: { name: 'Ledge Hop Up', loop: false, seconds: 0.933, entrySpeed: 0.1, exitSpeed: 0.5, height: 2.5, depth: 9, forward: 0.4, hipsUp: 1.54, hand: 'both', handPlant: 0.53, handRelease: 0.35, rise: 0.9, foot: null, footOn: null, landingFoot: null, landing: null },
+  ledgeClimb: { name: 'Ledge Climb Up', loop: false, seconds: 2.6, entrySpeed: 0.5, exitSpeed: 0.3, height: 2.5, depth: 9, forward: 0.4, hipsUp: 1.54, hand: 'both', handPlant: 0, handRelease: 0.8, foot: 'right', footOn: 1.2, landingFoot: null, landing: null },
 }
