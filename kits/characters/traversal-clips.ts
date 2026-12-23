@@ -1,0 +1,50 @@
+// The takes that get a body over, onto and off things (#2498), as numbers the game can plan with: one row a clip,
+// measured from the clip packed in `style-c.chr` on the Style C rig, 1.76 m tall. `kits/test/traversal-clips.mjs`
+// measures every one again and fails when a row and its clip part; `--print` there writes the measured numbers out.
+//
+// The hips' own travel, up and along, is in each clip. Lengths are metres, times seconds from the clip's start.
+// "Forward" is the way the body faces, and the obstacle is the one the take was made for: its near top edge is `forward`
+// ahead of where the hips start and `height` over the ground the clip starts from. Where the hips are at any later time
+// is the clip's own path. For another height or distance, move the body so the contacts below meet the real edge.
+import type { CanonicalClipKey } from '../../engine/page/character-format.ts'
+
+export type TraversalKey = Extract<CanonicalClipKey,
+  | 'vaultSpeed' | 'vaultKong' | 'vaultStep' | 'mantleRun' | 'mantleHigh' | 'wallClimb' | 'wallUp' | 'ledgeHang' | 'ledgeClimb' | 'ledgeHop'
+  | 'shimmyL' | 'shimmyR' | 'dropRoll' | 'landHeavy' | 'leap' | 'slide' | 'hoodSlide'>
+
+export interface TraversalClip {
+  /** The clip's name in the pack. */
+  readonly name: string
+  /** Its last frame meets its first (up to the way it has travelled), so it goes round. */
+  readonly loop: boolean
+  readonly seconds: number
+  /** Speed of the hips over the ground, in metres a second: over the first sixth of a second, and over the last. */
+  readonly entrySpeed: number
+  readonly exitSpeed: number
+  /** The obstacle's top over the ground the clip starts from, 0 for none, and how far it goes back. 9 is a roof: no far side. */
+  readonly height: number
+  readonly depth: number
+  /** From the hips at the clip's start to the obstacle's near edge, along the way the body faces. */
+  readonly forward: number
+  /** The hips over the ground at the clip's start. `height - hipsUp` is the edge over the hips. */
+  readonly hipsUp: number
+  /**
+   * Which hand bears the body, and when: from the first to the last frame of the first stretch in which its wrist is no
+   * more than 22 cm before the near edge or 55 cm past it, and between 16 cm under the top and 24 cm over it ("both":
+   * both wrists are). The wrist, not the palm: the game pins the hands.
+   */
+  readonly hand: 'left' | 'right' | 'both' | null
+  readonly handPlant: number | null
+  readonly handRelease: number | null
+  /** The first shoe on the obstacle, and the first frame of two in which its ball is within 9 cm of the top. */
+  readonly foot: 'left' | 'right' | null
+  readonly footOn: number | null
+  /** The first shoe down again, the same way: on the ground past the obstacle, or after both shoes left it. */
+  readonly landingFoot: 'left' | 'right' | null
+  readonly landing: number | null
+}
+
+export const TRAVERSAL_CLIPS: Readonly<Partial<Record<TraversalKey, TraversalClip>>> = {
+  wallClimb: { name: 'Wall Climb', loop: false, seconds: 3.6, entrySpeed: 5.3, exitSpeed: 0.2, height: 2.5, depth: 9, forward: 4.35, hipsUp: 0.85, hand: 'both', handPlant: 1, handRelease: 2.47, foot: 'left', footOn: 2.03, landingFoot: null, landing: null },
+  mantleHigh: { name: 'Mantle High', loop: false, seconds: 3, entrySpeed: 4.3, exitSpeed: 0.9, height: 1.7, depth: 9, forward: 3.2, hipsUp: 0.83, hand: 'both', handPlant: 0.82, handRelease: 1.63, foot: 'left', footOn: 1.77, landingFoot: null, landing: null },
+}

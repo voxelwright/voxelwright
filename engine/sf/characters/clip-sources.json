@@ -317,10 +317,54 @@
       "prompt": "A person stands straight on their tiptoes with their legs pressed together and both arms stretched down and back behind their hips, head tilted back looking up at the sky.",
       "seed": 17,
       "sample": 14,
-      "seconds": 2.0,
+      "seconds": 2,
       "date": "2026-12-22",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "61c839c97b3634d3152862add5177efcff8f8f03bc6a78674fcfa23380733730"
+    },
+    {
+      "clip": "Wall Climb",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person jumps up, grabs a ledge with both hands, and climbs up on top of it.",
+      "seed": 17,
+      "sample": 1,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-3.60 s of the take",
+        "the hips held back from the wall while the legs come up it",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "shoes kept from sinking into the top",
+        "planted shoes held still"
+      ],
+      "seconds": 3.6,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "022a97f5121e9a3e8db1e9d4c05fc99ef8afaab31f5ed2314c3d047b8b3dfeca"
+    },
+    {
+      "clip": "Mantle High",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person climbs up onto a high platform using both hands and one knee, then stands up and walks forward.",
+      "seed": 17,
+      "sample": 2,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-3.00 s of the take",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "shoes kept from sinking into the top",
+        "planted shoes held still"
+      ],
+      "seconds": 3,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "f15fe299162bf84cd79642e9daaceef5860ee21f0d60431211140d26590c9451"
     }
   ]
 }
