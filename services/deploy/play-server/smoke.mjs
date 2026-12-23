@@ -143,6 +143,13 @@ async function arrives(p) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 // (Asked again and again from here: the site's policy lets no page wait by itself on words handed to it.)
 const until = async (p, ask, what, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
+/** Both pages draw at least 20 pictures a second: one that is still building its city is no hand to aim with, and slow to be hit. */
+async function steady() {
+  const paces = () => Promise.all([ada, bram].map((p) => p.page.evaluate(() => new Promise((done) => { let n = 0; const from = performance.now(), step = () => { n++; const been = performance.now() - from; if (been < 1000) requestAnimationFrame(step); else done(Math.round(n / been * 1000)) }; requestAnimationFrame(step) }))))
+  let now = await paces()
+  for (const end = Date.now() + 90_000; Date.now() < end && Math.min(...now) < 20;) now = await paces()
+  check(Math.min(...now) >= 20, `both pages draw at a pace to play at (${now.join(' and ')} pictures a second)`)
+}
 /** One shoots the other till they lie there, goes over to them and helps them up, and they walk. The mouse and the keys a person has. */
 async function hurt() {
   const from = Date.now(), both = (what) => Promise.all([ada, bram].map((p) => p.shot(what, true)))
@@ -179,8 +186,9 @@ async function hurt() {
     await until(ada, () => { const el = document.querySelector('#help-up span'); return el?.checkVisibility() && /Bram/.test(el.textContent) }, `she walks up to him (${(near / 10).toFixed(1)} m), and is offered to help him up`)
     await ada.page.keyboard.down('KeyF')
     await until(bram, () => globalThis.engine.hurt.helper === 'Ada', 'F held, his page has her helping him')
-    await wait(900); await both('6-helps')
+    await wait(500)
     check(/Helping Bram up/.test(await says(ada, 'help-up')) && /Ada is helping you up/.test(await says(bram, 'knocked-out')), 'both read who helps whom')
+    if (shots) await both('6-helps')
     await until(bram, () => { const h = globalThis.engine.hurt; return !h.out && h.health >= 29 && h.health < 60 }, 'he is up again, where he lay')
     await ada.page.keyboard.up('KeyF')
     await wait(2200)
@@ -190,7 +198,10 @@ async function hurt() {
     for (const k of ['KeyS', 'KeyA', 'KeyD']) { if (far > 10) break; await bram.page.keyboard.down(k); await wait(1200); await bram.page.keyboard.up(k); const now = await feet(); far = was && now ? Math.hypot(now[0] - was[0], now[2] - was[2]) : 0 }
     check(far > 10, `and walks (${(far / 10).toFixed(1)} m)`)
     await until(ada, () => globalThis.engine.folkHere().find((o) => o.name === 'Bram')?.doing.down === false, 'on her page he is on his feet')
-  } catch (e) { await both('hurt-failed'); if (!failures.length) check(false, String(e.message).slice(0, 300)) }
+  } catch (e) {
+    console.log(`  told: ${JSON.stringify(await ada.page.evaluate(() => globalThis.engine.fired))}; Bram ${JSON.stringify(await bram.page.evaluate(() => globalThis.engine.hurt))}; from her ${JSON.stringify(await looks(11))}`)
+    await both('hurt-failed'); if (!failures.length) check(false, String(e.message).slice(0, 300))
+  }
   await ada.page.keyboard.up('KeyF'); await ada.page.keyboard.up('KeyW'); await ada.page.mouse.up()
   console.log(`  (hurt and helped up in ${Math.round((Date.now() - from) / 1000)} s)`)
 }
@@ -246,7 +257,7 @@ const again = await Promise.race([isIn(bram.page).then(() => 'in'), bram.page.wa
 check(again === 'in', 'Bram opens the link again and is let straight in')
 await arrives(bram)
 check(!requests.some((r) => r.includes(password) || r.includes(encodeURIComponent(password))), 'the password is in no address and no request: it went to the server alone')
-if (has('hurt')) await hurt()
+if (has('hurt')) { await steady(); await hurt() }
 if (has('ride')) await ride()
 console.log(failures.length ? `\nplay-server: ${failures.length} failed` : '\nplay-server: ok')
 finish(failures.length ? 1 : 0)
