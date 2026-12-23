@@ -9,7 +9,10 @@ const t = await together(['Ada', 'Bram'])
 const { ada, bram } = t, both = [ada, bram]
 /** What a page has of a box of cells, as text to be compared: each cell's kind. */
 const cells = (p, [x, y, z], r) => p.eval((e, at, r) => { const s = []; for (let y = -r; y <= r; y++) for (let z = -r; z <= r; z++) for (let x = -r; x <= r; x++) s.push(e.kind(at[0] + x, at[1] + y, at[2] + z)); return s.join() }, [x, y, z], r)
-const differ = (a, b) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i]), 0) }
+/** How many cells are not as they were. `graded`: a page that saw the place touched answers there with what it draws, the
+ *  street's slope in finer cells and all (core paged/confirmed.rs), where before it answered with the plain ones; so for
+ *  such a page road and pavement that carry the finer cells' mark (kinds.rs FINE, which nobody's edit makes here) pass. */
+const differ = (a, b, graded = false) => { const x = a.split(','), y = b.split(','); return x.reduce((n, k, i) => n + (k !== y[i] && !(graded && y[i] & 64 && [6, 7].includes(y[i] & 15))), 0) }
 /** What the cells that are not the same were and are, and where the first of them is. */
 const which = (a, b, [x, y, z], r) => { const p = a.split(','), q = b.split(','), n = {}, w = 2 * r + 1; let first = null; p.forEach((k, i) => { if (k === q[i]) return; const way = `${k}>${q[i]}`; n[way] = (n[way] ?? 0) + 1; first ??= [x - r + i % w, y - r + Math.floor(i / w / w), z - r + Math.floor(i / w) % w] }); return `${Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => `${k} x${v}`).join(' ')} from ${first}` }
 const until = async (f, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(250)) { const v = await f(); if (v) return v } return null }
@@ -84,8 +87,8 @@ try {
     for (const [i, who] of both.entries()) await who.eval((e, q) => Object.assign(e.pose, { yaw: q.yaw, pitch: q.pitch }), p.pose[i])
     await aims(cleo, p.at)
     await drawn([...both, cleo])
-    const now = await Promise.all([...both, cleo].map((who) => cells(who, p.at, p.r))), off = now.map((c) => differ(p.was, c))
-    if (off[0]) console.log(`       ${which(p.was, now[0], p.at, p.r)}`)
+    const now = await Promise.all([...both, cleo].map((who) => cells(who, p.at, p.r))), off = now.map((c, i) => differ(p.was, c, i < 2))
+    for (const [i, who] of both.entries()) if (differ(p.was, now[i])) console.log(`       ${who.name} saw it and answers with the street's finer cells: ${which(p.was, now[i], p.at, p.r)}`)
     t.check(off.every((n) => n === 0), `the ${name} is gone, cell by cell, for Ada, for Bram and for Cleo who joins only now (${off.join(', ')} of ${p.hurt} cells are not as they were)`)
     await t.shots(`${name}-3-mended`)
   }
