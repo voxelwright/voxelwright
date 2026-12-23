@@ -66,6 +66,9 @@ const rolled = run({ seconds: 3.6, floor: 100, blocks: [[-60, -44, 100, 60, -40,
 grounded('roll', of(rolled, 'dropRoll'), 6)
 const heavy = run({ seconds: 4, floor: 60, blocks: [[-60, -44, 60, 60, -40, 400]], keys: (s) => s.at[2] < 62 ? ['KeyW'] : [] })
 grounded('heavy landing', of(heavy, 'landHeavy'), 6)
+// (What a fall costs goes by how it was taken.)
+const landing = (rows) => rows.heard.filter((h) => h.kind === 'land')
+ok('a landing says whether it goes on in a roll', landing(rolled).some((h) => h.rolls && h.speed > 80) && landing(heavy).some((h) => h.speed > 80) && !landing(heavy).some((h) => h.rolls), JSON.stringify([...landing(rolled), ...landing(heavy)].map((h) => [Math.round(h.speed), !!h.rolls])))
 
 // Into and out of every one the body goes on without a jump: the hips as drawn, a frame apart. (A fall is 1.5 cells a frame, and the legs give under it.)
 for (const [what, rows] of Object.entries({ slide: slid, 'slide held': held, roll: rolled, 'heavy landing': heavy })) {

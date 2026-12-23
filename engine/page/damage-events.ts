@@ -8,7 +8,8 @@ export interface DamageOrigin { readonly x: number; readonly z: number }
 export type ImpactKind = 'collision' | 'weapon' | 'hazard'
 export type PlayerDamage =
   | { kind: 'police'; amount: number }
-  | { kind: 'fall'; speed: number; jumpSpeed?: number }
+  /** `rolls`: it goes on over its shoulder, which takes some of the blow. */
+  | { kind: 'fall'; speed: number; jumpSpeed?: number; rolls?: boolean }
   | { kind: 'collision'; speed: number; inVehicle?: boolean }
   | { kind: 'weapon' | 'hazard'; speed: number }
   /** A blow in a jump out of a moving car: the change of speed (cells a second), and the hardest one already paid for. */

@@ -1196,13 +1196,13 @@ export function person(o: {
         // The suspension ray can regain contact before the body settles. Keep light jumps audible.
         if (tumble) fallSpeed = airSeconds = 0
         if (feetKnown && wasOff && !off && can.fly === 0 && !jet.on && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
-          const landing = feet()
-          if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
+          const landing = feet(), felt = fallSpeed
           if (fallSpeed > 30) dips -= Math.min(120, fallSpeed) * 0.5
           // Down from a height it rolls on, or takes it on its hands.
           // (At once: drawn on its feet for a frame first, the roll began from that and went a third of a metre into the road.)
           const asks = landing && playClock.now() >= downUntil && asksOf(hasMoveInput ? [Math.cos(heading), Math.sin(heading)] : null, false, false)
           if (asks && climbs?.lands(asks, fallSpeed)) { const first = climbs.step(0, asks); if (first && !isEnd(first)) taken(first) }
+          if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: felt, ...(climbs?.doing === 'dropRoll' ? { rolls: true } : {}) })
         }
         feetKnown = true
       }
