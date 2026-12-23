@@ -659,7 +659,8 @@
         "Slide",
         "Hood Slide",
         "Ledge Shimmy Left",
-        "Ledge Shimmy Right"
+        "Ledge Shimmy Right",
+        "Running Leap"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -720,6 +721,7 @@
         "shimmyR": 68,
         "dropRoll": 63,
         "landHeavy": 64,
+        "leap": 69,
         "slide": 65,
         "hoodSlide": 66,
         "getUpSupine": 50,
@@ -730,9 +732,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5790176,
+      "bytes": 5838196,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T18:17:40.584Z"
+      "updatedAt": "2026-12-23T18:22:36.316Z"
     }
   ]
 }

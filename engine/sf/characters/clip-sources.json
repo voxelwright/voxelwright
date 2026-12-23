@@ -508,23 +508,23 @@
       "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
-      "prompt": "A person runs forward, jumps up onto a waist-high platform using one hand and one foot, and keeps running on top of it.",
+      "prompt": "A person runs and quickly climbs up onto a waist-high box, then keeps running forward.",
       "seed": 17,
-      "sample": 11,
+      "sample": 10,
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
-        "cut to 0.35-1.87 s of the take",
-        "played 1.2 times as fast as it was generated, and 1.6 times towards the end",
+        "cut to 0.35-2.10 s of the take",
+        "played 1.2 times as fast as it was generated, and 1.35 times towards the end",
         "its sideways drift taken out",
         "the run brought down onto its floor",
-        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
         "shoes kept from sinking into the top",
         "planted shoes held still"
       ],
-      "seconds": 1.1,
+      "seconds": 1.4,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "b8e6f5589cc424db524717cc80af0bf5fd967efabe1e53c27a1bf179fb4bd0c3"
+      "keyframesSha256": "cc54ce2e1775f06cabc6bc14545844523d1b90fac1259d6f8996ea959ed8c21a"
     },
     {
       "clip": "Vault Kong",
@@ -675,6 +675,27 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "f9c8eae2d6739f9e5805a21c6f19255536a81d99ed770a4b715c89c97be1b1ba"
+    },
+    {
+      "clip": "Running Leap",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person sprints forward, takes off from one foot in a long leap over a gap, lands on the other foot and keeps running.",
+      "seed": 17,
+      "sample": 2,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.20-2.10 s of the take",
+        "played 1.15 times as fast as it was generated",
+        "its sideways drift taken out",
+        "planted shoes held still"
+      ],
+      "seconds": 1.63,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "164954f69f4a0515ebdb55f457587307e09d95e6dad055df6a1cb9c55a0bc564"
     }
   ]
 }
