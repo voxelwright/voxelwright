@@ -265,7 +265,7 @@ try {
   people.set('ada', [700, high(700, 4160), 4160]); people.set('bob', mid(BOB, -6))
   await here()
   check(LEFT.every((f) => !existsSync(f)), 'what was left half done beside the file is swept away')
-  const proxied = await new Promise((r, no) => request(`${server.url}/world/mends`, { headers: { host: 'city.example' } }, (res) => { res.resume(); r(res.statusCode) }).on('error', no).end())
+  const proxied = await new Promise((r, no) => request(`${server.url}/world/mends`, { headers: { host: 'a-box.tail0000.ts.net' } }, (res) => { res.resume(); r(res.statusCode) }).on('error', no).end())
   check(proxied === 403, `nobody asks how mending stands through a proxy (${proxied})`)
   await ask('/world/ask', { by: 'ada', edit: [1, 40, ...Array.from({ length: 40 }, (_, k) => [DUG[0], DUG[3], DUG[1] + Math.floor(k / 10), DUG[2] + k % 10, 0]).flat()], release: [DUG[0], DUG[4] + 2, DUG[2]] })
   await ask('/world/ask', { by: 'ada', rule: { id: 'builder', name: 'Builds a shed', source: `on('start', (world) => world.build('shed', { at: [1308, 4090], parts: [['box', 'wood', 'own', -12, 0, -12, 12, 10, 12]] }))` } })
@@ -279,6 +279,9 @@ try {
   await until('the rule has built', async () => (await lot()) > 1000)
   await ask('/world/ask', { by: 'ada', unrule: 'builder' })
   await until('what it built is taken down', async () => (await lot()) === 0)
+  // Four pillars, laid at once round where the crater comes.
+  const PILLARS = [1284, 1328].flatMap((x) => [4066, 4110].map((z) => [x, high(x, z) + 1, z, x + 4, high(x, z) + 13, z + 4])).map((b) => b.with(1, b[1] - 6)), pillars = PILLARS.flatMap(([x0, y0, z0, x1, y1, z1]) => Array.from({ length: (y1 - y0) * (z1 - z0) }, (_, k) => [x0, x1, y0 + Math.floor(k / 4), z0 + k % 4, 7])).sort((a, b) => a[2] - b[2]).flat()
+  await ask('/world/ask', { by: 'ada', edit: [1, pillars.length / 5, ...pillars], release: [1308, high(1308, 4090) + 8, 4090] })
   await ask('/world/ask', { by: 'ada', blast: [1308, high(1308, 4090) - 2, 4090], radius: 6 })
   await ask('/world/ask', { by: 'ada', blast: [1100, high(1100, 4090) - 4, 4090], radius: 4 })
   const wall = high(620, 4040) + 20
@@ -298,7 +301,7 @@ try {
   const hurt = (await joined()).c, gone = (b, c = hurt) => differ(cells(bare, b), cells(c, b)), names = { WALL, CORNER, CRATER, THEIRS, BOB, CAR, LOT, NEAR_IT }
   const made = Object.fromEntries(Object.entries(names).map(([n, b]) => [n, gone(b)]))
   check(Object.values(made).every((n) => n > 150) && made.CORNER > 5000, `cells that are not as they were made: ${JSON.stringify(made)}`)
-  const before = statSync(file).size, stood = cells(hurt, KIOSK), bench = cells(hurt, BENCH)
+  const before = statSync(file).size, stood = cells(hurt, KIOSK), bench = cells(hurt, BENCH), four = PILLARS.map((b) => cells(hurt, b))
 
   // Its time has come, and someone is 100 m off.
   people.set('ada', [1700, high(1700, 4090), 4090])
@@ -320,7 +323,7 @@ try {
   const others = differ(cells(bare, [...CRATER.slice(0, 3), 740, ...CRATER.slice(4)]), cells(after.c, [...CRATER.slice(0, 3), 740, ...CRATER.slice(4)]))
   check(cells(after.c, DUG).every((k) => !k), 'what somebody dug by hand stays dug')
   check(bench.some((k) => k) && differ(bench, cells(after.c, BENCH)) === 0, 'a thing whose record was taken out keeps its cells when a blast near by is mended')
-  check(left.LOT === 0, `where a rule had built and took it down again, a crater is mended (${left.LOT} of ${made.LOT} cells are not)`)
+  check(left.LOT === 0 && PILLARS.every((b, i) => four[i].some((k) => k === 7) && differ(four[i], cells(after.c, b)) === 0), `where a rule had built and took it down again, a crater between four pillars is mended (${left.LOT} of ${made.LOT} cells are not)`)
   check(left.WALL === 0 && left.CORNER === 0 && others === 0, `with nobody near every cell of the wall, the corner and the crater is what it was, one by one (left: ${JSON.stringify(left)})`)
   check(differ(stood, cells(after.c, KIOSK)) === 0 && stood.every((k) => k), 'what somebody built beside the crater is untouched')
   check(left.THEIRS > 100, 'a hole that reaches what somebody built stays')

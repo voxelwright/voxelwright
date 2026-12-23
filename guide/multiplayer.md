@@ -246,22 +246,25 @@ Not covered yet: debris that a passive player threw up can still push a car some
 
 ### The city mends itself
 
-A hole, a crater or a cut closes 12 minutes after it was made, once nobody has been within 200 m of it for a minute. What people built stays. Nobody sees it happen, and nobody ends up inside a wall because of it. Every shared world does this without being asked. A world played alone doesn't.
+A hole, a crater or a cut closes 12 minutes after it was made, once nobody has been within 200 m of it for a minute. What people built stays, and so does what they dug or carved by hand: only damage closes, from blasts, fire, crashes, shots and what falls. Nobody sees it happen, and nobody ends up inside a wall because of it. Every shared world does this without being asked. A world played alone doesn't.
 
 `--mends 15` (on `server.mjs` or `serve.mjs`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
 
-A place is mended whole or left. Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
+Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
 
 - someone is within 200 m, or their page was lost there in the last while and may come back;
 - a person, or a body or loose piece still moving, is in it;
 - a car is in it or within 1 m, or stands near it under a roof, where it could be shut in;
-- the hole reaches what someone built, or goes into it.
+- anything burns within 1.6 m of it, for what is put back would burn as well;
+- the hole reaches what someone built or dug, or goes into it.
 
-Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. The work goes in steps of about 3 ms, and pages are told of it as of any other change.
+All of that is asked again before every step. So whoever comes, builds or shoots there half way stops it, and the rest is mended later. What someone built is known by its shape, so a crater between four pillars closes. A thing whose record is taken out without its cells stays as well, and a rule's building counts until the rule takes it down.
 
-Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when it is whole. The folding of a long file waits for that and follows straight after; a place mended while a fold is under way goes out of the folded file. After a restart, what the file still holds counts as made when the file was last written.
+Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. Pages are told of it as of any other change, but slowly: 150 KB a second for the whole world, so that a slow line still carries where everyone is. A step takes about 5 ms by the clock. Tiles of the city that nobody is near are loaded one a second, each at least 100 ms away from other mending.
 
-`GET /world/mends` on the server's own machine says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends,fold-mends` checks all of it against a real server, the second with a fold and a mending at once, and `together-mends` with two players in the city.
+Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when all of it is on the disk. The folding of a long file waits for that and follows straight after; a place mended while a fold is under way goes out of the folded file. After a restart, what the file still holds counts as made when the file was last written.
+
+`GET /world/mends`, answered only on the server's own machine, says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends,fold-mends` checks all of it against a real server, the second with a fold and a mending at once, and `together-mends` with two players in the city.
 
 A driver can claim one live vehicle at a time.
 
