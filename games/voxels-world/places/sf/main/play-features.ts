@@ -66,8 +66,6 @@ import type { World } from '../../../../../engine/page/world.ts'
 import { M, headingQuat, type Core } from '../../../../../engine/page/main/types.ts'
 import type { Atmosphere } from '../../../../../engine/page/main/atmosphere.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 const unitV = (a: readonly number[]): [number, number, number] => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1
   return [a[0] / l, a[1] / l, a[2] / l]
@@ -1068,7 +1066,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   if (!LOCAL || deliveryAsked || introAsked) {
     ready = ensurePlayFeatures()
   } else {
-    if (!globalThis.VW_LANDING) void behind('play features', afterDissolve.then(() => ensurePlayFeatures()))
+    void behind('play features', afterDissolve.then(() => ensurePlayFeatures()))
     ready = Promise.resolve()
   }
 

@@ -31,6 +31,8 @@
   .fit-inspector output, .fit-inspector .vx-craft-toggle { color: var(--vx-craft-quiet); font-size: 0.75rem; }
   .swatches { display: grid; grid-template-columns: repeat(var(--across), minmax(0, 1fr)); gap: 10px 8px; }
   .swatches[data-across="3"] { --across: 3; } .swatches[data-across="4"] { --across: 4; } .swatches[data-across="5"] { --across: 5; } .swatches[data-across="6"] { --across: 6; }
+  .swatches[data-across="5"] > .vx-craft-swatch { grid-template-columns: minmax(0, 1fr); }
+  .swatches[data-across="5"] > .vx-craft-swatch > span:last-child { justify-self: center; white-space: nowrap; }
   .fit-lenses { margin-block-start: 13px; }
   .fit-modes { display: grid; grid-template-columns: repeat(3, 1fr); }
   .fit-modes > .vx-craft-seg { min-block-size: 38px; }

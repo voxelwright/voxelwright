@@ -6,6 +6,7 @@ import type { EngineContext } from '../../../../../engine/runtime/create-engine.
 import { behind, STALL_MS } from './behind-loader.ts'
 import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
+import { mySkin } from '../../../../../engine/page/player-look.ts'
 import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
 import { ON as BAY_ON, WORLD } from '../../../../../engine/page/bay.ts'
@@ -50,7 +51,6 @@ import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../
 import { M } from '../../../../../engine/page/main/types.ts'
 
 declare global {
-  var VW_LANDING: boolean | undefined
 }
 
 export interface Gameplay {
@@ -264,7 +264,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     return bootTier2(ctx, gameplay)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
-  if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+  if (!stageWorkbench && query.get('shader_warm') !== '0') {
     pipelines.setTier2OverlaysWarm(Promise.allSettled([
       debris.warm?.(),
       smoke.warm?.(),
@@ -294,7 +294,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // Sculpted street cars (#2161, #2239) stream by need on the shared mesh car pass (husk-street.ts).
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.sculpted)
-  const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
+  const honestBoot = Boolean(LOCAL && !stageWorkbench && !getPodiumActive())
   let arrivalGoalCells: readonly [number, number, number] | null = null
   if (honestBoot && arrivalAsked) {
     // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual
@@ -1012,7 +1012,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
-    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? (!far && LOCAL.playerAvatar && save.get('driver')?.avatar) || LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar && mySkin() : WORLD?.release ? SF_PLAYER_SKIN : undefined,
     getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })

@@ -1,20 +1,18 @@
-// The game draws no rooftop boards and the landing does (#1043, page/boards-gate.ts), read from a real page: the folder
+// The game draws no rooftop boards unless asked (#1043, page/boards-gate.ts), read from a real page: the folder
 // `node sf/build.mjs` writes (this checkout's page code over it, as test/sf-logos.mjs does), in Chrome with WebGPU.
 //
-//   node test/sf-boards-gate.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]] [--landing <the landing's folder>]
+//   node test/sf-boards-gate.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]]
 //
 // A page on the game's own address (no `?boards=`), in the first view and in the arrival that voxels.world opens on:
 //   - draws no rooftop board (`engine.boards.records` is empty) and lays none of their cells (`world.done()` is empty),
 //     while the banner plane still flies, because Easter eggs ride on it (owner, 2026-12-09);
 //   - still lets a visitor in: a key ends the first view, and the arrival's map comes up.
 // The same page with `?boards=1` draws them: records, a FREE ROAM sign whose box is on the picture, a plane, their cells in
-// the world, and the board code asked for. With `--landing <folder>` (a landing bundle, sf/landing.mjs, served as a site would):
-// the landing draws them with nothing asked, which is the one place that does.
+// the world, and the board code asked for. (zahynailo.dev's page, which always draws them, is test/landing-front.mjs's.)
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
@@ -28,7 +26,7 @@ if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was re
 
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const site = has('built') ? await plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 console.log(`${has('built') ? 'the built folder as built' : `page code from ${site.code} (${site.commit})`} over ${dist}`)
 
@@ -70,7 +68,8 @@ console.log('the game: a page with nothing asked in the first view')
 }
 console.log('the game: the arrival (what voxels.world opens on unless ?arrival=0)')
 {
-  const g = await read(site, '/sf/index.html')
+  // (Not the opening mission, which a player who has never been here gets first.)
+  const g = await read(site, '/sf/index.html?intro=0')
   // (Its own edits are not boards': the arrival lays its car and the like.)
   check(g.records === 0 && g.planes > 0, `the arrival draws no rooftop boards and keeps the plane (${g.records} records, ${g.planes} planes)`)
   check(g.entry && g.explore, 'the way in is still made: the arrival\'s entry and its explore flow are there without a board')
@@ -95,19 +94,6 @@ console.log('the game with ?boards=0 and the first view: nothing different')
   await g.context.close()
 }
 site.stop?.()
-
-const landing = arg('landing', '')
-if (landing) {
-  console.log('the landing: nothing asked')
-  const folder = isAbsolute(landing) ? landing : resolve(here, landing), host = await plain(folder, '127.0.0.1')
-  const l = await read(host, '/index.html', { quiet: 8000 })
-  check(l.boards && l.records >= 5 && l.planes >= 1, `the landing draws its boards and plane (${l.records} records, ${l.planes} planes)`)
-  await l.context.close()
-  const off = await read(host, '/index.html?boards=0', { quiet: 3000 })
-  check(!off.boards, 'and `?boards=0` takes them off it')
-  await off.context.close()
-  host.stop()
-}
 
 await browser.close()
 back()

@@ -50,8 +50,6 @@ import {
   rebindSurvivingPieces,
 } from './physics-mover-effects.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 export type { Went } from '../../../../../engine/page/main/types.ts'
 export { makeWent } from './physics-bridge-contract.ts'
 export type { FellStats, MoverBridge, MoverBridgeDeps, MoverFailure, MoverProxy } from './physics-bridge-contract.ts'
@@ -397,8 +395,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
   }
-  // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
-  if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
+  if (!far) moverWorker = hireMover()
   if (FURNITURE_ON && !far) {
     furniture.onUploaded = (tx, tz, ready) => {
       moverWorker?.postMessage({ furnitureReady: { tiles: [[tx, tz, ready ? 1 : 0]] } })
@@ -466,7 +463,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // flying to a place: `ahead` is already where it is going).
   if (STREAM) {
     // Load mover + main-core Bay tiles immediately for playable SF boots (#1611) instead of waiting for afterDissolve.
-    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL || (Boolean(LOCAL) && !globalThis.VW_LANDING)
+    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL || Boolean(LOCAL)
     const tell = () => {
       if (!getDissolved() && !eagerNear) return
       const ahead = getAhead()
@@ -491,7 +488,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     setInterval(tell, 500)
   }
   const waitMoverCollision = (x: number, z: number, vel?: readonly [number, number], timeoutMs = 15_000): Promise<boolean> => {
-    if (!STREAM || far || getPodiumActive() || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (!STREAM || far || getPodiumActive()) return Promise.resolve(true)
     if (!moverWorker) return Promise.resolve(false)
     const id = nextBayReadyId++
     const gx = Math.round(x), gz = Math.round(z)

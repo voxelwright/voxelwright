@@ -1540,7 +1540,7 @@ try {
         await look('say', 'the line to say something on')
         // (#255: where to type shows: a well at least half the card wide, with words in it until something is typed.)
         const typeHere = await page.evaluate(() => {
-          const f = document.querySelector('#realm .egg-line input'), well = f?.closest('.vx-well'), card = f?.closest('.egg-line')
+          const f = document.querySelector('#realm .egg-line input'), well = f?.matches('.vx-craft-well') ? f : null, card = f?.closest('.egg-line')
           if (!f || !card) return null
           const wr = (well ?? f).getBoundingClientRect(), cr = card.getBoundingClientRect(), bg = well && getComputedStyle(well).backgroundColor
           const fits = f.scrollWidth <= f.clientWidth + 1 && (() => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(f); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return c.measureText(f.placeholder).width <= f.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1 })()

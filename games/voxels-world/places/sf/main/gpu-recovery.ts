@@ -104,7 +104,6 @@ export function createGpuRecovery({ ctx, probe, buildGpuRenderStack, mountHwUiIf
       const nextWorld = shell.createWorld(nextGpu.device, env.podiumActive)
       gpuSvc.world = nextWorld
       stagedWorld = nextWorld
-      nextWorld.restsWhenWhole = !!globalThis.VW_LANDING
       nextWorld.onPoolBuffer = () => gpuSvc.pipelines!.march.rebind()
       if (savedEdits.length > 0) nextWorld.swap(savedEdits)
 
@@ -120,7 +119,7 @@ export function createGpuRecovery({ ctx, probe, buildGpuRenderStack, mountHwUiIf
       stagedPipelines.nearPictured()
       gpuSvc.bootGate?.markDismissed()
       stagedPipelines.finishLoading()
-      if (env.stageWorkbench || globalThis.VW_LANDING || env.query.get('shader_warm') === '0') {
+      if (env.stageWorkbench || env.query.get('shader_warm') === '0') {
         setPipelineRegistryMode(nextGpu.device, 'play')
       }
       if (!camera.landing) stagedPipelines.farModel.left()

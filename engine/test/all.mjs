@@ -137,6 +137,8 @@ let checks = [
   ['stored', 'node', ['test/stored.mjs'], false, here],
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
+  // Its still and its live view: one framing, one rule for the sky, and none of the game in its code.
+  ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
@@ -254,6 +256,7 @@ let checks = [
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
+  ['eggs-look', 'node', ['test/eggs-look.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['settings-craft', 'node', ['test/settings-craft.mjs'], false, here, { noCore: true }],
   ['app-shell', 'node', ['../games/voxels-world/test/app-shell.mjs'], false, here, { noCore: true }],
   ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],
@@ -276,6 +279,7 @@ let checks = [
   ['flip-wiring', 'node', ['../kits/test/flip-wiring.mjs'], false],
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
+  ['player-look', 'node', ['test/player-look.mjs'], false, here, { noCore: true }],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['behind-loader', 'node', ['../games/voxels-world/test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
@@ -481,6 +485,9 @@ let checks = [
   ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
+  ['figure', 'node', ['test/figure.mjs'], false, here, { noCore: true }],
+  ['together', 'node', ['test/together.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-figures', 'node', ['test/together-figures.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
@@ -529,6 +536,7 @@ let checks = [
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
   ['ragdoll-live', 'node', ['test/ragdoll-live.mjs', '--wasm'], false],
   ['combat-bone-panic', 'node', ['../kits/test/combat-bone-panic.mjs'], false],
+  ['blast-reach', 'node', ['test/blast-reach.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],
   ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],

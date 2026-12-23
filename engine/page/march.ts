@@ -102,6 +102,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.eagerGi = Boolean(options?.eagerGi)
   st.eagerRestir = Boolean(options?.eagerRestir)
   st.eagerNight = Boolean(options?.eagerNight)
+  st.inlineRefl = options?.inlineRefl ?? !isPhone
+  st.oneForm = Boolean(options?.oneForm && st.hasCompute && !st.behind)
   st.requestedEnvProbeSize = options?.envProbeSize
 
 
@@ -391,7 +393,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
    * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
   st.froxelsOwnFog = false
-  st.skyGain = new Float32Array([1, 1, 1, 1])
+  st.skyGain = new Float32Array([1, 1, 0, 1])
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
   st.air = { haze: 1, clouds: 1 }
   st.beacons = []

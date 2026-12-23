@@ -524,6 +524,8 @@ export interface Boards {
   light(id: string, lit: number): void
   /** Whether a lettering board is shown as its face now, and not as its cells: for the checks. */
   faced(id: string): boolean
+  /** The middle of a board's face and how big it is (finest cells), or null: for whoever frames it. */
+  face(id: string): { middle: readonly [number, number, number]; wide: number; high: number } | null
   /** The box a board's cells lie in (finest cells, low corner and high), or null: for whoever flies an eye round it. */
   box(id: string): readonly number[] | null
   /** Where a board is on the picture now, client px (its middle and its box), or null if it is behind the eye: for the checks and the host. */
@@ -612,6 +614,8 @@ export interface Needs {
   /** A board that does something (`does`) was clicked or tapped, or its button pressed. False where there is nothing
    * left for it to do (EXPLORE with the visitor already in): a click on it is then any click on the picture. */
   does?(board: Board): boolean
+  /** The page has links of its own over the boards and flies to them itself: a click on a board is told to it. */
+  visit?(board: Board): void
   /** The first view's eye as the page opens it, framed for how the phone is held now (main.ts `firstEye`): metres, radians, degrees. Where there is none, where the realm begins. */
   home?(): { at: readonly number[]; yaw: number; pitch: number; fov: number }
   /** The eye's angle from top to bottom, degrees, and setting it. */
@@ -1971,7 +1975,7 @@ export async function boards(o: Needs): Promise<Boards> {
     const s = under(e.clientX, e.clientY)
     if (s && (editor || !s.b.does || o.does?.(s.b))) {
       e.stopImmediatePropagation(); e.preventDefault()
-      if (editor) editor.select(s.b.id); else if (!s.b.does) void visit(s.b.id)
+      if (editor) editor.select(s.b.id); else if (o.visit) o.visit(s.b); else if (!s.b.does) void visit(s.b.id)
       return
     }
     if (editor) return
@@ -2170,6 +2174,7 @@ export async function boards(o: Needs): Promise<Boards> {
     fly, open, where, marks, standing, propose, listed, glow,
     light(id, lit) { const s = stood.get(id); if (s?.b.type === 'neon') { s.lit = lit; const b = bladeOf(said(s)); const hot = glow.hot === s.b.id || lit > 0 ? 1 : 0; const c = chase(performance.now() / 1000, b, hot, still.matches); s.neonLit = { fill: c.fill, arrow: c.arrow, night: dark ? 0 : lights(), hot, key: c.key }; syncNeonLights(true); return } if (!s?.far || (s.lit ?? 0) === lit) return; s.lit = lit; inkFar(s) },
     faced: (id) => stood.get(id)?.faced === true,
+    face(id) { const sh = stood.get(id)?.shape; return sh ? { middle: sh.middle as [number, number, number], wide: sh.wide, high: sh.high } : null },
     box: (id) => stood.get(id)?.shape?.box ?? null,
     letters(id) {
       const sh = stood.get(id)?.shape

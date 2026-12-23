@@ -1,38 +1,15 @@
-// Personal front page at "/".
+// The front page as one unit of hardware, links and words, at "/lite/" (#708): for quick loads and for agents. "/" is
+// home.mjs's, which shares this file's words, share card and Markdown twin.
 // Built when the site is mounted below "/" (site.base !== "/") and personalHome is enabled:
 // scripts/build.mjs, scripts/dev.mjs and scripts/check.mjs enable it by default (SITE_PERSONAL_HOME=0 disables it),
 // while direct generator/build.mjs calls in tests keep it off by default (SITE_PERSONAL_HOME=1 enables it).
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build, transform } from "esbuild";
-import { copyModules } from "voxelmorphism/browser";
 import { escapeHtml as e } from "../lib/html.mjs";
-import { CARD, CLEAR_REALM_KEY, SF_NIGHT } from "./pages.mjs";
-import { blogPath, frontTwin, HOME, sitePath } from "../lib/paths.mjs";
-
-const ROOT = path.resolve(import.meta.dirname, "..");
-const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
-
-// The same Walnut + Ridgeline instrument fitting the rest of zahynailo.dev uses.
-const FITTING = { shell: "walnut", caps: "field", profile: "high", rail: "steady" };
-
-// Sections of engine/kit/css/_kit.css that this front page does not render.
-const UNUSED_KIT_SECTIONS = new Set([
-  "Toggle",
-  "Slider",
-  "Text field",
-  "Note card",
-  "List",
-  "Tabs",
-  "Meter",
-  "Menu",
-  "Dialog",
-  "Toast",
-  "Block",
-  "lit: wells",
-]);
+import { CARD, CLEAR_REALM_KEY } from "./pages.mjs";
+import { BUILD_ATTRS, key } from "./rack.mjs";
+import { trimmedHardwareCss } from "./trim-css.mjs";
+import { blogPath, frontTwin, HOME, LITE, sitePath } from "../lib/paths.mjs";
 
 export const WORLD_URL = "https://voxels.world";
 export const BIO = "Building Voxelwright in San Francisco: worlds people make by talking, with AI agents.";
@@ -49,118 +26,43 @@ export function frontSocials(site) {
   return (site.links ?? []).map((l) => ({ name: l.name, url: l.url }));
 }
 
-/** Keep only the sections of _kit.css needed by the front page (tokens, button, lettering, lit look, groove). */
-function trimKitCss(css) {
-  const parts = css.split(/(?=\/\* ---------- [^-]+? ---------- \*\/)/);
-  return parts
-    .filter((chunk) => {
-      const m = chunk.match(/^\/\* ---------- ([^-]+?) ---------- \*\//);
-      return !m || !UNUSED_KIT_SECTIONS.has(m[1].trim());
-    })
-    .join("\n");
+/** The page itself: one unit of hardware, all of it links and words. */
+function unit(site) {
+  const links = [["Voxelwright World", { href: WORLD_URL, main: true }], ["Blog", { href: blogPath(site.base) }]];
+  return `<main class="vx-rack front-column" data-vx-surface="hardware"${BUILD_ATTRS}>
+<div class="vx-craft-mat front-mat">
+<div class="vx-craft-cheeks front-unit">
+<header class="vx-craft-window front-window">
+<h1 class="front-name">${e(site.title)}</h1>
+<p class="front-bio">${e(BIO)}</p>
+</header>
+<nav aria-label="Primary">
+<ul class="front-links" role="list">
+${links.map(([label, to]) => `<li>${key(label, to)}</li>`).join("\n")}
+</ul>
+</nav>
+<nav aria-label="Elsewhere">
+<ul class="front-socials" role="list">
+${frontSocials(site).map((l) => `<li>${key(e(l.name), { href: l.url, attrs: 'rel="me"' })}</li>`).join("\n")}
+</ul>
+</nav>
+</div>
+</div>
+</main>`;
 }
 
-// Slim runtime bridge built against the installed kit's Stage, instrument look, lettering, button,
-// groove and the engine's WebGPU renderer — leaving unused kit components and the WebGL2 stand-in out.
-const KIT_FRONT_ENTRY = `
-import { Stage } from './kit/src/core/stage.js';
-import { instrument, settings } from './kit/src/looks/instrument.js';
-import { groove } from './kit/src/looks/lit.js';
-import { lettering } from './kit/src/components/lettering.js';
-import { button } from './kit/src/components/button.js';
-import { renderer } from './blocks/renderer.js';
-
-const PARTS = [lettering, button, groove];
-
-export async function mountFront() {
-  if (!globalThis.navigator?.gpu) return null;
-  const r = await renderer().catch(() => null);
-  if (!r || typeof r.draw !== 'function') return null;
-  const root = document.documentElement;
-  const d = root.dataset;
-  if (d.shell) instrument(settings({ shell: d.shell, caps: d.caps, profile: d.profile, rail: d.rail }), root, null);
-  if (document.fonts?.load) {
-    const family = getComputedStyle(root).getPropertyValue('--vx-key-font').trim();
-    if (family) await document.fonts.load('400 20px ' + family).catch(() => {});
-  }
-  let stage;
-  try { stage = new Stage(r); } catch { return null; }
-  stage.onfail = () => {
-    for (const el of stage.boundUnder(document)) stage.remove(el);
-    document.dispatchEvent(new CustomEvent('vx-plain'));
-  };
-  for (const def of PARTS) {
-    for (const el of document.querySelectorAll(def.selector)) stage.add(el, def);
-  }
-  return stage;
-}
-`;
-
-/**
- * Tailors a minimal Voxelmorphism JS bundle and inlined CSS strictly for the front page.
- * Writes only `<outDir><base>front/front.js` and returns the minified CSS string for `<style>`.
- */
-export async function buildFrontAssets(outDir, base) {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "site-front-kit-"));
-  const frontOut = path.join(outDir, base, "front");
-  try {
-    copyModules(work);
-    fs.writeFileSync(path.join(work, "kit-front.js"), KIT_FRONT_ENTRY);
-    fs.copyFileSync(path.join(ROOT, "static/front/front.js"), path.join(work, "front.js"));
-
-    fs.mkdirSync(frontOut, { recursive: true });
-    await build({
-      absWorkingDir: work,
-      entryPoints: { front: "front.js" },
-      outdir: frontOut,
-      bundle: true,
-      format: "esm",
-      target: "es2022",
-      minify: true,
-      legalComments: "none",
-    });
-
-    const sheet = (name) => fs.readFileSync(path.join(KIT_ROOT, "css", name + ".css"), "utf8");
-    const kitFontsPrefix = sitePath(base, "/vendor/village/kit/");
-    // Keep only Latin IBM Plex Sans/Mono (400), Vox Text (400), and the inlined Vox Block & Vox Sign fonts.
-    const kitBase = trimKitCss(sheet("_kit"))
-      .replace(/@font-face\s*\{[^}]+\}/g, (face) =>
-        /ibm-plex-sans-latin-wght|ibm-plex-mono-latin-400|vox-text-400|data:font/.test(face) ? face : "",
-      )
-      .replaceAll('url("fonts/', `url("${kitFontsPrefix}fonts/`);
-    // Fittings tokens (including the Ridgeline print for the plain secondary keycap).
-    const fittings = sheet("fittings").replace(/\s*--vx-lamp-print:[^;]+;/, "");
-    // Instrument plain-key profile, Ridgeline print & shading blocks (so plain CSS matches live voxels).
-    const instrumentKeyRules = (sheet("instrument").match(/^\[data-(?:profile|caps="field"|shell)\][^{]*\.vx-button[^{]*\{[^}]*\}/gm) ?? []).join("\n");
-    const frontCss = fs.readFileSync(path.join(ROOT, "static/front/front.css"), "utf8");
-    const rawCss = [kitBase, fittings, instrumentKeyRules, frontCss].join("\n");
-    const { code } = await transform(rawCss, { loader: "css", minify: true });
-    return code.trim();
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+/** The page's one sheet, to be inlined: front.css and the kit's rules the page uses. */
+export function frontCss(site) {
+  const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/front/front.css"), "utf8");
+  return trimmedHardwareCss(`<html><body class="front-page">${unit(site)}</body></html>`, own.replaceAll("url(../", `url(${sitePath(site.base, "/")}`));
 }
 
-// Before first paint: carry over any Day/Night choice made on /blog/.
-// Reduced motion keeps the voxels visible and still (SPEC.md, "Less motion"), so only forced colours,
-// Save-Data, ?view=2d, or an explicit saved plain preference force data-vx-plain.
-const EARLY_FRONT = `<script>
-{
-  const r = document.documentElement, q = new URLSearchParams(location.search).get("view");
-  let t = null, p = null;
-  try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); p = localStorage.getItem("vx-plain"); } catch {}
-  if (t === "dark" || t === "light") r.dataset.theme = t;
-  const plain = matchMedia("(forced-colors: active)").matches || navigator.connection?.saveData;
-  if (p === "1" || q === "2d" || (q !== "3d" && plain)) r.setAttribute("data-vx-plain", "");
-}
-</script>`;
-
-const DEV_RELOAD = `<script type="module">
+export const DEV_RELOAD = `<script type="module">
 const es = new EventSource("http://localhost:" + (Number(location.port) + 1) + "/events");
 es.onmessage = () => location.reload();
 </script>`;
 
-function shareMetaFront(site, description, at) {
+export function shareMetaFront(site, description, at) {
   const image = site.origin + sitePath(site.base, "/og/front.png");
   const url = site.origin + at;
   const alt = `${site.title} — ${description}`;
@@ -186,72 +88,49 @@ function shareMetaFront(site, description, at) {
     .join("\n");
 }
 
-/**
- * Generates the standalone HTML and Markdown twin for the personal front page at "/", or the same page at `at` (lib/paths.mjs
- * `LITE`, #708): only its address, its canonical and its twin's differ.
- */
-export function frontPage(site, { dev = false, css = "", at: where = HOME } = {}) {
-  const at = (p) => sitePath(site.base, p);
-  const blog = blogPath(site.base);
-  const socials = frontSocials(site);
-  const description = BIO;
-  const fitted = Object.entries(FITTING)
-    .map(([k, v]) => ` data-${k}="${v}"`)
-    .join("");
-
-  const html = `<!doctype html>
-<html lang="${e(site.language)}" data-vx-look="lit"${fitted}>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${e(site.title)}</title>
-<meta name="description" content="${e(description)}">
-<meta name="color-scheme" content="light dark">
-${shareMetaFront(site, description, where)}
-<link rel="canonical" href="${e(site.origin + where)}">
-<link rel="alternate" type="text/markdown" href="${frontTwin(where)}" title="This page as Markdown">
-<link rel="alternate" type="application/atom+xml" href="${at("/feed.xml")}" title="${e(site.title)}">
-<link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
-<style>${css}</style>
-${EARLY_FRONT}
-${CLEAR_REALM_KEY}</head>
-<body class="front-page" data-page="front">
-<main class="front-column">
-<header class="front-head">
-<h1 class="vx-sign front-name" data-vx-board="none" data-vx-press="play">${e(site.title)}</h1>
-<p class="front-bio">${e(BIO)}</p>
-</header>
-<nav aria-label="Primary">
-<ul class="front-links">
-<li><a class="vx-button front-world" data-vx-kind="main" href="${WORLD_URL}">Voxelwright World</a></li>
-<li><a class="vx-button front-blog" href="${blog}">Blog</a></li>
-</ul>
-</nav>
-<div class="vx-groove front-rule" role="separator"></div>
-<nav aria-label="Elsewhere">
-<ul class="front-socials">
-${socials.map((l) => `<li><a href="${e(l.url)}" rel="me">${e(l.name)}</a></li>`).join("\n")}
-</ul>
-</nav>
-</main>
-<script type="module" src="${at("/front/front.js")}"></script>
-${dev ? DEV_RELOAD : ""}</body>
-</html>
-`;
-
-  const markdown = [
+/** The Markdown twin of both front pages: who, what, and every link. */
+export function frontTwinText(site) {
+  return [
     `# ${site.title}`,
     "",
     BIO,
     "",
     `- [Voxelwright World](${WORLD_URL})`,
-    `- [Blog](${site.origin}${blog})`,
+    `- [Blog](${site.origin}${blogPath(site.base)})`,
     "",
     "## Elsewhere",
     "",
-    ...socials.map((l) => `- [${l.name}](${l.url})`),
+    ...frontSocials(site).map((l) => `- [${l.name}](${l.url})`),
     "",
   ].join("\n");
+}
 
-  return { path: where, kind: "front", title: site.title, description, html, markdown };
+/** The page at /lite/ (lib/paths.mjs `LITE`) with its Markdown twin. */
+export function litePage(site, { dev = false } = {}) {
+  const where = LITE;
+  const at = (p) => sitePath(site.base, p);
+  const description = BIO;
+
+  const html = `<!doctype html>
+<html lang="${e(site.language)}" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>${e(site.title)}</title>
+<meta name="description" content="${e(description)}">
+<meta name="color-scheme" content="dark">
+${shareMetaFront(site, description, where)}
+<link rel="canonical" href="${e(site.origin + where)}">
+<link rel="alternate" type="text/markdown" href="${frontTwin(where)}" title="This page as Markdown">
+<link rel="alternate" type="application/atom+xml" href="${at("/feed.xml")}" title="${e(site.title)}">
+<link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
+<style>${frontCss(site)}</style>
+${CLEAR_REALM_KEY}</head>
+<body class="front-page" data-page="front">
+${unit(site)}
+${dev ? DEV_RELOAD : ""}</body>
+</html>
+`;
+
+  return { path: where, kind: "front", title: site.title, description, html, markdown: frontTwinText(site) };
 }

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path"
 import { MIME_TYPES } from "../http-util.mjs"
 import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.mjs"
+import { skinTold } from "../rules/figure.mjs"
 import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
@@ -15,6 +16,7 @@ import {
   ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
+import { lives, reachesBuilt } from "./blast-reach.mjs"
 
 export function createWorldHost(ctx) {
   const {
@@ -376,7 +378,9 @@ function open(of) {
       if (b.seq !== undefined && !(Number.isSafeInteger(b.seq) && b.seq >= 0)) return send(res, 400, 'number each telling: "seq" is a whole number that grows with each one, as Date.now() does')
       // The emote their figure is doing, if any: which one, the number it was started under, and which of a rule's moves the page has played through. The world says whether it is one.
       const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40), ...(Number.isSafeInteger(b.emote.over) ? { over: b.emote.over } : {}) } : null
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      // The body they wear, said now and then (page/presence.ts): what is no such name is as if it were not said.
+      const skin = skinTold(b.skin)
+      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
       send(res, 202, '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */
@@ -586,18 +590,11 @@ function open(of) {
       }
       if (as) { const why = stranger(ask, as, ask.thing && !ask.edit ? things.get(ask.thing.id)?.record : null); if (why) return send(res, 403, why) }
       if (as && ask.thing?.controls?.fine?.some(part => !staged.has(part.kept) && !existsSync(join(fineDir, `${part.kept}.gz`)))) return send(res, 409, 'upload the fine cells before using them')
+      // What others have built is not a visitor's to break; what lives (a car, whoever's) stands in no blast's way (blast-reach.mjs, #2447).
       if (as && (ask.edit || ask.blast || ask.ignite || ask.ball)) {
-        const center = ask.blast
-        const radius = Math.ceil((ask.radius ?? 0) * 44 / 16) + 1
-        const area = ask.box ?? (center && [...center.map(v => v - radius), ...center.map(v => v + radius + 1)])
-        // Fire spreads, and a moving body or projectile can leave its starting box.
-        const protectedThing = (t, box) => {
-          if (t.by === ask.by) return false
-          if (!area || !box || ask.spark || (!ask.edit && t.controls?.motor)) return true
-          return area.slice(0, 3).every((lo, a) => lo < box[a + 3] && box[a] < area[a + 3])
-        }
-        for (const {record, box} of things.values()) if (protectedThing(record, box)) return send(res, 403, "that could damage someone else's thing")
-        for (const t of coming.values()) if (protectedThing(t, t.box)) return send(res, 403, "someone is building there")
+        const standing = [...things.values()].map(({ record, box }) => ({ by: record.by, box, lives: living.has(record.id) || lives(record) }))
+        if (reachesBuilt(ask, ask.by, standing)) return send(res, 403, "that could damage someone else's thing")
+        if (reachesBuilt(ask, ask.by, coming.values())) return send(res, 403, 'someone is building there')
       }
       if (as && ask.thing && ask.edit) {
         let n = 1, cells = cellsIn(ask.edit)
@@ -606,7 +603,7 @@ function open(of) {
         if (n > as.things) return send(res, 403, `you have ${n - 1} things standing here, the most one person may: take one out first`)
         if (cells > as.cells) return send(res, 403, `that would be ${cells} cells of yours standing here, and the most one person may have is ${as.cells}: take something out first`)
       }
-      if (ask.thing && ask.edit) { if (things.has(ask.thing.id) || coming.has(ask.thing.id)) return send(res, 409, 'a thing of that id is already in the world'); coming.set(ask.thing.id, { by: ask.by, box: ask.box, cells: cellsIn(ask.edit) }); if (replaced) going.add(replaced.gone) }
+      if (ask.thing && ask.edit) { if (things.has(ask.thing.id) || coming.has(ask.thing.id)) return send(res, 409, 'a thing of that id is already in the world'); coming.set(ask.thing.id, { by: ask.by, box: ask.box, cells: cellsIn(ask.edit), lives: lives(ask.thing) }); if (replaced) going.add(replaced.gone) }
       else if ((ask.thing && !things.has(ask.thing.id)) || (ask.gone && !things.has(ask.gone))) return send(res, 409, 'no thing of that id is in the world')
       // (Said apart from a thing that is not there: whoever takes a thing out by its id falls back to its cells alone when it has no record, and must not while another ask has it.)
       else if (ask.gone && going.has(ask.gone)) return send(res, 409, 'that thing is on its way out already: ask again in a moment')

@@ -27,8 +27,6 @@ import type { RadioState } from '../../../../../engine/page/sound/radio.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import { M, type Core } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 /** Minimal FeatureRegistry surface needed to start CarPlay alongside the minimap. */
 export interface MapNavFeatures {
   started(id: 'carplay'): boolean
@@ -243,12 +241,10 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
   if (BAY_ON) void nearPicture.then(() => ensureMap())
   if (!LOCAL) void ensureMapSystem().then(() => startCarplay())
   // The arrival opens on the map (#711): defer minimap + map.bin until after `nearPicture` so it overlaps the loader dissolve instead of stalling cold boot (#840).
-  else if (!globalThis.VW_LANDING) {
+  else {
     void nearPicture.then(() => { setTimeout(() => { void (arrivalAsked ? ensureMap() : ensureMapSystem()) }, 0) })
     if (stageWorkbench) startCarplay()
     else void afterDissolve.then(startCarplay)
-  } else if (stageWorkbench) {
-    startCarplay()
   }
 
   watchers.add((gap) => {

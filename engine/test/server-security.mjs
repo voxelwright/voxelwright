@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { named } from '../guard.mjs'
-import { budgetOf, passwordAsked, passwordTries, seatConflict, selectedAddress } from '../door.mjs'
+import { budgetOf, passwordAsked, passwordTries, seatConflict, selectedAddress, shotCost } from '../door.mjs'
 import askPlugin from '../plugins/ask/world.mjs'
 import { rowsOf } from '../plugins/build/world.mjs'
 import { placement } from '../workshop/route.mjs'
@@ -55,10 +55,14 @@ assert.equal(seatConflict(rider, { id: 'bike', on: false }, []), null)
 assert.ok(seatConflict(visitor, { id: 'bike' }, []))
 // Everything the world keeps for good is counted: picking up, putting down and throwing were not, and a loop of them filled its file.
 assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' } }), 'made')
-for (const ask of [{ thing: { id: 'a' } }, { blast: [0, 0, 0] }, { ignite: [0, 0, 0] }, { ball: {} }, { hold: 'a' }, { put: true }, { throw: true, to: [1, 0, 0] }]) assert.equal(budgetOf(ask), 'changed', JSON.stringify(ask))
+for (const ask of [{ thing: { id: 'a' } }, { hold: 'a' }, { put: true }, { throw: true, to: [1, 0, 0] }]) assert.equal(budgetOf(ask), 'changed', JSON.stringify(ask))
+// What a weapon does has a budget of its own: a rocket a second all day, and the biggest blast a few times at once.
+for (const ask of [{ blast: [0, 0, 0] }, { ignite: [0, 0, 0] }, { ball: {} }]) assert.equal(budgetOf(ask), 'shot', JSON.stringify(ask))
+assert.deepEqual([1, 12, 24, 40, NaN, -3, 1e9].map((radius) => shotCost({ blast: [0, 0, 0], radius })), [1, 1, 4, 12, 1, 1, 12])
+assert.equal(shotCost({ ball: {} }), 1)
 assert.equal(budgetOf({ by: 'visitor' }), null)
 // Said to be a new thing as well, it is still done, and counted, as what it names.
-for (const ask of [{ blast: [0, 0, 0] }, { hold: 'a' }, { put: true }, { throw: true }, { ignite: [0, 0, 0] }, { ball: {} }, { edit: 0 }]) assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' }, ...ask }), 'changed', JSON.stringify(ask))
+for (const [ask, budget] of [[{ blast: [0, 0, 0] }, 'shot'], [{ hold: 'a' }, 'changed'], [{ put: true }, 'changed'], [{ throw: true }, 'changed'], [{ ignite: [0, 0, 0] }, 'shot'], [{ ball: {} }, 'shot'], [{ edit: 0 }, 'changed']]) assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' }, ...ask }), budget, JSON.stringify(ask))
 assert.equal(seatConflict(visitor, { id: 'bike', on: true }, []), null)
 for (const w of [{ at: [1, 2], facing: 'south' }, { at: [1, NaN, 3], facing: 'south' }, { at: [1, 2, 3], facing: 'up' }]) assert.equal(placement(w), undefined)
 assert.deepEqual(placement({ at: [1, 2, 3], facing: 'west' }), { at: [1, 2, 3], facing: 'west' })

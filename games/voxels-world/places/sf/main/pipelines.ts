@@ -27,7 +27,6 @@ import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
@@ -82,8 +81,6 @@ import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
 
 export { runPacedSlices, secondarySliceDelayMs, type PacedWarmupOptions } from './pipeline-warmup.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
 
 export interface PipelinesDeps {
   readonly gpu: Gpu
@@ -477,7 +474,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
     restirExpected: restirAlloc && hasCompute,
     podium: getPodiumActive(),
-    warmUnderwater: !stageWorkbench && !getPodiumActive() && !globalThis.VW_LANDING,
+    warmUnderwater: !stageWorkbench && !getPodiumActive(),
     eagerGtao,
     eagerGi,
     eagerRestir,
@@ -575,8 +572,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createVolumetricClouds }) => createVolumetricClouds(device, renderMax))
           .catch((e) => { console.warn('volClouds init failed:', e); return null })
       : Promise.resolve<VolumetricClouds | null>(null),
-    // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
-    eagerFroxelFog && froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING
+    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    eagerFroxelFog && froxelFogAsked && hasCompute && !phone
       ? import('../../../../../engine/page/froxel-fog.ts')
           .then(({ createFroxelFog }) => createFroxelFog(device, openSpec.froxelDims))
           .catch((e) => { console.warn('froxelFog init failed:', e); return null })
@@ -869,7 +866,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       heldForArrival = true
       releaseEarly()
       // (The sound is set up from the release too, behind the held loader, so its set-up does not stall the drops.)
-      if (soundEnabled && !globalThis.VW_LANDING) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
+      if (soundEnabled) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
     },
     get heldForArrival() { return heldForArrival },
     shaders,
@@ -1085,32 +1082,26 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const farFromChanged = world.farFrom !== nearLevels.length
   world.farFrom = nearLevels.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
-  // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
-  const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
-  if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
   if (farFromChanged && !getPodiumActive()) {
     world.setFrustum(null, false)
     applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
   }
-  // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
-  farModel.cutAlone = !!globalThis.VW_LANDING
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
 
   // The batched first-five-minutes prewarm runs beside the chunk and car downloads (pipeline-prewarm.ts).
   prewarm.startBootPrewarm()
 
-  // For non-SF / landing / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
+  // For non-SF / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
   // run `warmActiveShadersBehindLoader({ includeFirst5m: true, deferMarkReady: true })` under BootGate (#1611).
-  if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || getPodiumActive()) {
+  if (!LOCAL || stageWorkbench || getPodiumActive()) {
     void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
   }
   void afterDissolve.then(() => { ctrl.dissolved = true })
-  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
-  // Playable SF realms initialize audio behind the held loader via `releaseBehindLoader` / BootGate (#1611)
+  // (Playable SF realms initialize audio behind the held loader via `releaseBehindLoader` / BootGate (#1611)
   // so `AudioContext` setup never stalls the first frames after camera handoff; non-SF, workbench and podium
   // keep the legacy `afterLoaderGone` startup.)
-  if (soundEnabled && !deps.skipSound && !globalThis.VW_LANDING && (!LOCAL || stageWorkbench || getPodiumActive())) {
+  if (soundEnabled && !deps.skipSound && (!LOCAL || stageWorkbench || getPodiumActive())) {
     void afterLoaderGone.then(() => { if (!destroyed && !deps.getLost()) void startSound() })
   }
 

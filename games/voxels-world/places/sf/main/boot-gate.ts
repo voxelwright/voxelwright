@@ -23,8 +23,6 @@ import { LOCAL } from '../../../../../engine/page/local.ts'
 import { headway, STALL_MS } from './behind-loader.ts'
 import { dismissFailCard, failCard } from './fail-card.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
 
 /**
@@ -121,7 +119,7 @@ export interface BootGateSnapshot {
 }
 
 export interface BootGateDeps {
-  /** Whether the honest boot gate is active (playable SF sessions; false for landing/workbench/city). */
+  /** Whether the honest boot gate is active (playable SF sessions; false for workbench/city). */
   readonly enabled: boolean
   /** Spawn target radius in metres (default 280 m = 2-3 SF street blocks). */
   readonly spawnRadiusM?: number
@@ -473,7 +471,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       deps.onRequiredFailure(snap)
       return
     }
-    if (typeof document === 'undefined' || typeof window === 'undefined' || globalThis.VW_LANDING) return
+    if (typeof document === 'undefined' || typeof window === 'undefined') return
     loading.fail()
     const summary = snap.diagnostics
       .filter((d) => d.severity === 'required' && d.attempt === snap.attempt)

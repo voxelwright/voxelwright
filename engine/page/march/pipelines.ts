@@ -277,7 +277,7 @@ export function shadeConstants(st: MarchState, s: ShadeVariant) {
   return {
     MIRRORS: +s.mirrors,
     SPLIT_REFL: +s.useSplitRefl,
-    INLINE_REFL: st.isPhone ? 0 : 1,
+    INLINE_REFL: +st.inlineRefl,
     SUN_SHADOW_TRACE: +s.traceSun,
     FOGGY: +s.foggy,
     NIGHT: +s.night,
@@ -322,9 +322,9 @@ async function shadingAs(st: MarchState, mod: GPUShaderModule, s: ShadeVariant, 
   return { ...s, key: shadeKeyOf(s), pipeline }
 }
 
-export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean, useGtao: boolean, useSplitRefl: boolean, skipPlain = false) {
+export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean, useGtao: boolean, useSplitRefl: boolean, skipPlain = false, night = false) {
   return Promise.all([
-    defer ? null : shadingAs(st, mod, shadeVariant(st, { mirrors: true, useGtao, useSplitRefl })),
+    defer ? null : shadingAs(st, mod, shadeVariant(st, { mirrors: true, useGtao, useSplitRefl, night })),
     skipPlain ? null : shadingAs(st, mod, shadeVariant(st, { mirrors: false, useGtao })),
   ])
 }
@@ -885,7 +885,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   const __marcher1 = await Promise.all([
     withShader(st.device, 'march-shade', shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails), async (mod) => {
       const [[mirrorsPipe, plainPipe], under] = await Promise.all([
-        shading(st, mod, !st.bootMirrors, initUseGtao, initUseSplitRefl, st.bootMirrorsOnly),
+        shading(st, mod, !st.bootMirrors, initUseGtao, initUseSplitRefl, st.bootMirrorsOnly, st.oneForm && st.eagerNight),
         dive ? shadingAs(st, mod, shadeVariant(st, { mirrors: false, isUnder: true })).catch(diveFailed) : null,
       ])
       return { mod, mirrorsPipe, plainPipe, under }
@@ -896,8 +896,8 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
     st.hasCompute
       ? withShader(st.device, 'march-vis', visCode(st.world, st.traceDeps, st.behind), async (mod) => {
           const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors] = await Promise.all([
-            makeVisPipeline(st, mod, false, false, false),
-            st.bootMirrors ? makeVisPipeline(st, mod, true, false, false) : Promise.resolve(null),
+            st.oneForm ? null : makeVisPipeline(st, mod, false, false, false),
+            st.bootMirrors ? makeVisPipeline(st, mod, true, st.oneForm, false) : Promise.resolve(null),
             dive ? makeVisPipeline(st, mod, false, false, true).catch(diveFailed) : null,
             bootSparseVis ? makeVisCoarsePipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis ? makeVisFlatPipeline(st, mod, false, false, false) : Promise.resolve(null),
@@ -941,7 +941,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   st.initVoxelizer = __marcher1[10]
   installShadePair(st, shadeInit.mirrorsPipe, shadeInit.plainPipe)
   const plainKey = visKeyOf(st, false, false, false)
-  const mirrorsKey = visKeyOf(st, true, false, false)
+  const mirrorsKey = visKeyOf(st, true, st.oneForm, false)
   if (visInit.plain) st.visPipelines.set(plainKey, visInit.plain)
   if (visInit.mirrors) st.visPipelines.set(mirrorsKey, visInit.mirrors)
   if (visInit.coarsePlain && visInit.flatPlain && visInit.edgePlain) {
@@ -952,7 +952,8 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   }
 
   st.reshadeGen = 0
-  st.secondaryWarmStarted = !st.deferNonCritical
+  st.secondaryWarmStarted = !st.deferNonCritical || st.oneForm
+  if (st.oneForm) st.deferMirrors = false
   st.shadeModNow = shadeInit.mod
   st.visModNow = visInit.mod
   st.reflModNow = reflInit.mod

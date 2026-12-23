@@ -244,7 +244,8 @@ test('only a physical press moves the cap, behind the fixed plate lip', () => {
   assert.match(rule('.vx-craft-cap'), /translate: 0 calc\(var\(--vx-press\) \* var\(--vx-craft-rise\)\)/)
   assert.match(rule('.vx-craft-cap'), /clip-path: inset\([^;]*var\(--vx-press\)/)
   for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    if (/--vx-press: 1/.test(match[2])) assert.match(match[1], /\.vx-craft-key:active:not\(:disabled/)
+    // a finger, or the panel it opened: a disclosure trigger stays down while its panel is open (SPEC.md)
+    if (/--vx-press: 1/.test(match[2])) assert.match(match[1].trim(), /\.vx-craft-key:active:not\(:disabled|^\.vx-craft-key\[aria-expanded="true"\], \[open\] > summary\.vx-craft-key$/)
     if (/vx-craft-key.*\[aria-(?:selected|pressed)/.test(match[1])) assert.doesNotMatch(match[2], /transform:|translate:|--vx-press/)
   }
 })

@@ -355,6 +355,8 @@ try {
     globalThis.characterTestResidents = people
   }, { slugs, chef })
   await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 5, null, { timeout: 25_000 })
+  // (The remote player stands there in the default body until their own has come, #2447.)
+  await page.waitForFunction(() => globalThis.engine.folk.characters.avatarFor(globalThis.characterTestResidents[4]) === 'remote-player-test', null, { timeout: 25_000 })
   const assigned = await page.evaluate(() => globalThis.characterTestResidents.map(p => globalThis.engine.folk.characters.avatarFor(p)))
   check([...slugs, chef, 'remote-player-test'].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once, a remote player's own too (${loads.join(', ')})`)
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.

@@ -130,7 +130,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -169,13 +169,20 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 | --- | --- |
 | Things made a minute (`--things-minute`) | 6 |
 | Changes to things a minute (`--changes-minute`) | 30 |
+| Shots a second (`--shots`): blasts, fires and balls | 4, and ten seconds' worth at once |
 | Things standing (`--things`) | 40 |
 | Cells standing, all told (`--cells`) | 4,000,000 |
 | How far from where their page last said they are (`--reach`) | 1,200 cells (120 m) |
 | One thing's side | 256 cells, 96 for a living thing |
 | One thing's record | 40,960 UTF-8 bytes of JSON (controls up to 32,768 UTF-8 bytes, including validated same-origin HMS1/HSK1 descriptors) |
 
-Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Blasts, fire, balls, and picking up, putting down and throwing a thing share the maker's change quota, because the world keeps each for good. Blasts, fire and balls must originate within reach. A blast must clear other makers' recorded cells. Fire, sparks and projectiles can travel, so these asks are refused while another maker has a thing standing. A driver can claim one live vehicle at a time.
+Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Picking up, putting down and throwing a thing count as changes, because the world keeps each for good.
+
+A blast, a fire or a ball counts as a shot, and a big blast as more than one: up to 12 cells in radius it is one, 24 is four, and 40, the most there is, is twelve (`shotCost` in `door.mjs`). They must start within reach.
+
+**Cars stop no blast.** Whatever lives, whoever's it is and wherever it stands, is a body in the street: a blast throws it and hurts it. **What someone else has built is not yours to break.** A blast is refused (403) where it would reach their recorded cells, and so are a fire and a ball. The reach has a margin: sparks and fires are taken to run on 30 cells (3 m) from where they are lit, and a ball is followed along its whole way through the air (`engine/serve/blast-reach.mjs`, checked by `node engine/test/all.mjs --only blast-reach`). The margin is a rule of thumb, not a wall: a fire that finds its way along wood or leaves, or a building brought down beside someone's thing, can still reach it.
+
+A driver can claim one live vehicle at a time.
 
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
 
@@ -222,6 +229,12 @@ The other pages keep the last 16 places of each person and draw them in the past
 A server from before `t` and `n` is still understood: each place then counts from when it was heard, and whoever sits as in a car is taken for carried. Name tags, voices, who may be spoken to, the ground others stand on when a page arrives, and the residents who step round people all go by where a person is drawn. Whether a shot hits is decided by the server, from its own newest place of them (`engine/rules/blows.mjs`), so someone who runs is hit ahead of where they are seen: by 0.7 to 0.95 m at 4.5 m/s. The check holds that to at most 10 cm more than easing to each place as it came would cost. A world with nobody else in it has none of this.
 
 `engine/test/timed-people.mjs` plays a walk, a run, a stop and a corner over seeded lines with delay, jitter and loss, beside the old rule, and holds the pace, the delay and the aim.
+
+### The body someone wears
+
+Everyone is seen in the body they chose ([player-look.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/player-look.ts)). A page says it in `here` as `skin`, the name of the body's file, when it changes and once a second. The server takes only a short lower-case name ([rules/figure.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/figure.mjs)), keeps it, and tells everyone the same way: a telling without `skin` is no word of it, and whoever joins later hears it within a second.
+
+A page draws only a body it has in its own list (`isSkin`), and loads nothing by a name it does not know. Until the body's file has come, and where a page or server from before this says none, the person is in the default body. Bodies are the ones the city's people wear, so each is loaded once however many wear it. On a phone, which keeps eight, the bodies of players near by are kept, and the people of the street go in those already loaded.
 
 ### Where cars are drawn
 
@@ -314,3 +327,17 @@ cd engine && npm run lobby
 ```
 
 It builds the realm once into `dist-sf-lobby`, then runs `test/arrival.mjs`, `test/stream-opening.mjs`, `test/door-silent.mjs`, `test/phrase.mjs`, `test/server-screens.mjs`, `test/door.mjs`, `test/door-make.mjs` and `test/sf-lobbies.mjs` (on a desktop's page and a phone's). It uses `--ports 6500` and the 71 after it, and `--only door,door-make` runs some of them. Run it before a change to the door, the list or a join lands. [engine/test/door-join.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/door-join.mjs) measures what a join sends. The master's own checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md).
+
+### Several players on one machine
+
+[engine/test/lib/together.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/lib/together.mjs) is for work on what people see of each other. It builds the game (30 seconds), starts the real master and a dedicated server on a scratch world, and opens a page for each player you name. Each is driven by keys, and `shots` puts what they see beside each other in one picture:
+
+```js
+const t = await together(['Ada', 'Bram'], { wears: { Ada: 'resident-03-marina-runner' } })
+await t.ada.hold('KeyW', 800)
+await t.shots('walk')
+t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
+await t.done()
+```
+
+`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`.

@@ -1,0 +1,100 @@
+/* The front page's controls (controls.js, generator/home-controls.mjs): where the kit's parts stand over the city.
+   How they look is the kit's (engine/kit/css/hardware-*.css); generator/home-controls.mjs puts the rules they use and
+   this sheet in the page. */
+@font-face {
+  font-family: "Inter Variable";
+  src: url(../fonts/inter/inter-latin-wght-normal.woff2) format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+}
+/* One face for everything, the page loads no second one. What the eggs open over the city is set in the same face (engine/page/eggs-look.css). */
+:root { --vx-font: "Inter Variable", Inter, system-ui, sans-serif; --vx-mono: var(--vx-font); }
+/* Scoped as the kit's own sheets are, so that a rule here is weighed against theirs by order alone. */
+@scope (.home-controls) {
+  :scope {
+    --_edge: 16px;
+    position: fixed; inset: 0; z-index: 4; pointer-events: none;
+    color: var(--vx-craft-ink); font: 500 .8125rem/1.4 var(--vx-font); -webkit-text-size-adjust: 100%;
+  }
+  :scope > * { pointer-events: auto; }
+  [hidden] { display: none !important; }
+  :is(a, summary, button):focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+  .vx-craft-key { min-block-size: 46px; min-inline-size: 46px; }
+  .home-icon { inline-size: 20px; block-size: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* The gear, and the unit it opens: the unit's own close key lands where the gear was. */
+  .home-gear { position: absolute; inset: max(var(--_edge), env(safe-area-inset-top)) max(var(--_edge), env(safe-area-inset-right)) auto auto; }
+  .home-gear .home-icon { inline-size: 24px; block-size: 24px; }
+  .home-gear[aria-expanded="true"] { visibility: hidden; }
+  .home-panel {
+    --vx-craft-cheek: 16px;
+    position: absolute; z-index: 1; inset: max(var(--_edge), env(safe-area-inset-top)) max(var(--_edge), env(safe-area-inset-right)) auto auto;
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px;
+    inline-size: min(22rem, 100vw - 2 * var(--_edge));
+    max-block-size: calc(100dvh - 2 * max(var(--_edge), env(safe-area-inset-top), env(safe-area-inset-bottom)));
+    padding: 10px 28px 14px;
+  }
+  .home-head { display: flex; align-items: center; justify-content: space-between; padding-block-end: 8px; border-block-end: 1px solid var(--vx-craft-line); }
+  .home-head > .vx-craft-title { font-size: .9375rem; }
+  .home-sets { display: grid; gap: 12px 24px; align-content: start; min-block-size: 0; margin: -4px; padding: 4px; overflow-y: auto; scrollbar-width: none; }
+  .home-set { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  .home-set > .vx-craft-label { display: block; margin-block-end: 5px; padding: 0; }
+  .home-bank { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .home-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px; align-items: center; gap: 14px; }
+  .home-clock { display: grid; place-items: center; block-size: 40px; }
+
+  .home-credits { position: relative; }
+  .home-credits > .vx-craft-key { display: grid; inline-size: 92px; margin-inline-start: auto; }
+  .home-credits > ul { max-block-size: 9.5rem; margin: 8px 0 0; padding: 9px 12px; overflow-y: auto; list-style: none; font-size: .75rem; }
+  .home-credits a { display: inline-block; padding-block: 3px; color: inherit; text-underline-offset: .2em; }
+
+  /* The radio and the count of found windows. */
+  .home-dock {
+    --vx-craft-cheek: 12px;
+    position: absolute; inset: auto auto max(var(--_edge), env(safe-area-inset-bottom)) max(var(--_edge), env(safe-area-inset-left));
+    display: flex; align-items: center; gap: 7px; max-inline-size: calc(100vw - 2 * var(--_edge)); padding: 7px 19px;
+  }
+  .home-radio > .vx-craft-cap { grid-auto-flow: column; gap: 7px; padding-inline: 8px; }
+  .home-radio { --vx-craft-led: #2ee578; }
+  .home-radio .home-icon { inline-size: 16px; block-size: 16px; }
+  .home-station { display: grid; align-content: center; box-sizing: border-box; inline-size: 13rem; block-size: 42px; padding-inline: 10px; line-height: 1.3; }
+  .home-station > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-secrets { grid-template-columns: 36px auto; }
+  .home-count { display: grid; place-items: center; margin-inline-start: 3px; padding-inline: 9px; color: #ff9a46; font-variant-numeric: tabular-nums; }
+
+  /* What stands in the dock until the city is there: a meter that fills, its next lamp beating while a long step runs. */
+  .home-wait { display: grid; grid-template-columns: auto 9.5rem; align-items: center; gap: 12px; block-size: 46px; }
+  .home-wait > .vx-craft-label { min-inline-size: 5.6rem; padding: 0; color: var(--vx-craft-ink); }
+  .home-wait > .vx-craft-meter { --vx-lamp: #ff9a46; }
+  .home-wait[data-ready] > .vx-craft-meter { --vx-lamp: #2ee578; }
+  .home-wait i[data-next] { background: var(--vx-lamp); animation: home-next .8s ease-in-out infinite alternate; }
+  @keyframes home-next { from { opacity: .2; } to { opacity: .95; } }
+
+  /* Before a sign: whether to open it. Over the dock and whatever an egg plays in. */
+  .home-leave {
+    --vx-craft-cheek: 12px;
+    position: absolute; inset: auto auto calc(max(var(--_edge), env(safe-area-inset-bottom)) + 76px) 50%; translate: -50% 0;
+    box-sizing: border-box; inline-size: max-content; max-inline-size: calc(100vw - 2 * var(--_edge)); padding: 14px 26px 16px;
+    animation: home-rise .3s cubic-bezier(.2, .8, .2, 1);
+  }
+  .home-leave > p { margin: 0 0 11px; font-size: .9375rem; }
+  .home-leave > div { display: flex; flex-wrap: wrap; gap: 8px; }
+  .home-leave a { color: inherit; text-decoration: none; }
+  .home-leave .vx-craft-cap { grid-auto-flow: column; gap: 7px; padding-inline: 14px; }
+  .home-leave .home-icon { inline-size: 15px; block-size: 15px; }
+  @keyframes home-rise { from { opacity: 0; translate: -50% 10px; } }
+  @media (prefers-reduced-motion: reduce) { .home-leave, .home-wait i[data-next] { animation: none; } }
+
+  @media (max-width: 30rem) {
+    /* the display takes a row of its own, over the keys */
+    .home-dock:has(> .home-station:not([hidden])) { flex-wrap: wrap; inline-size: 17.75rem; }
+    .home-station { order: -1; inline-size: 100%; }
+    .home-secrets { margin-inline-start: auto; }
+  }
+  @media (max-height: 30rem) and (min-width: 34rem) {
+    .home-panel { inline-size: min(40rem, 100vw - 2 * var(--_edge)); }
+    .home-sets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (forced-colors: active) {
+    .home-panel, .home-dock { background: Canvas; }
+  }
+}

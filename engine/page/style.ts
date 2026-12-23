@@ -65,6 +65,11 @@ export interface SkyControls {
   readonly nightFillChroma: number
   /** Linear RGB of the distance fog at full night (#1117 round 4). Default `[0.07, 0.065, 0.075]`. */
   readonly nightFogTint: readonly [number, number, number]
+  /**
+   * How much of a city's own light (`CITY_GLOW`) stands in the night sky over its roofs: full at the horizon, gone some
+   * twenty degrees up, and gone by day (#2288). Default `0`.
+   */
+  readonly cityGlow: number
   /** 0..1: how far a low fog bank splits into separate banks with open water between them (froxel fog). Default `0`. */
   readonly fogBankBreakup: number
   /** Metres the froxel fog reaches under a low fog bank, so banks lie out by the far shore too (0 = the usual 600 m). Default `0`. */
@@ -100,6 +105,7 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   nightFillTint: Object.freeze([1, 1, 1]) as readonly [number, number, number],
   nightFillChroma: 0,
   nightFogTint: Object.freeze([0.07, 0.065, 0.075]) as readonly [number, number, number],
+  cityGlow: 0,
   fogBankBreakup: 0,
   fogBankReach: 0,
   fogBankWarm: 0,
@@ -140,6 +146,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   nightFillChroma: 1,
   // The night fog is indigo, not neutral grey (the rain night's mid-tones read grey: 0.428 neutral against the plates' <= 0.21).
   nightFogTint: Object.freeze([0.04, 0.06, 0.13]) as readonly [number, number, number],
+  cityGlow: 0,
   fogBankBreakup: 1,
   fogBankReach: 2200,
   fogBankWarm: 1,
@@ -167,6 +174,11 @@ export const BAY_DAWN_SKY: SkyControls = Object.freeze({
 export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
   return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
 }
+
+/** The colour a city's lamps and windows give the sky over it at night (linear RGB, at `cityGlow` 1): rose where it meets the indigo. */
+export const CITY_GLOW = [0.34, 0.155, 0.145] as const
+/** How fast a city's glow (`cityGlow`) falls off with height: by e for each 1/this of the look's rise. */
+export const CITY_GLOW_FALL = 12
 
 /** Sun heights (`rawSun.y`) between which Style C's day sky fades in: none at `lo` (golden hour, C-04's sun is 0.106 high), all of it from `hi` (16:00 is 0.45). Live for sweeps through `engine.style.fadeRange`. */
 export const skyFadeRange = { lo: 0.1, hi: 0.35 }
@@ -251,6 +263,7 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.dawnHorizonWhiten = controls.dawnHorizonWhiten
   // Night keys apply only at night (march.ts `colours`), so the day fade leaves them as set.
   for (let i = 0; i < 3; i++) { out.nightZenith[i] = controls.nightZenith[i]; out.nightHorizon[i] = controls.nightHorizon[i]; out.nightOvercast[i] = controls.nightOvercast[i]; out.nightFillTint[i] = controls.nightFillTint[i]; out.nightFogTint[i] = controls.nightFogTint[i] }
+  out.cityGlow = controls.cityGlow
   out.nightFill = controls.nightFill
   out.nightFillChroma = controls.nightFillChroma
   out.fogBankBreakup = controls.fogBankBreakup
@@ -331,6 +344,7 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     nightFillTint: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightFillTint?.[i], activeSkyControls.nightFillTint[i]))) as unknown as readonly [number, number, number],
     nightFillChroma: Math.min(1, finiteNonNeg(patch.nightFillChroma, activeSkyControls.nightFillChroma)),
     nightFogTint: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightFogTint?.[i], activeSkyControls.nightFogTint[i]))) as unknown as readonly [number, number, number],
+    cityGlow: finiteNonNeg(patch.cityGlow, activeSkyControls.cityGlow),
   })
   return activeSkyControls
 }
