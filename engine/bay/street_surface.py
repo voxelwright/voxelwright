@@ -27,6 +27,7 @@ MARGIN = 400  # cells asked for past the window, so a shape does not depend on w
 CLOSE = 20  # a kerb whose own ends are this near is a closed block face
 WALK_WIDTH = 30  # a walk beside a road with no surveyed kerb, where no lot ends it sooner
 STRIP = 25  # half the width under which ground left between a walk and a lot is more of the walk, not a bank
+PARKING, LANE = 30, 15  # cells of a road's half width that are parking, and the least that is lanes
 GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
 KERB = 1  # half the width a kerb that does not close is cut out with
 
@@ -49,15 +50,28 @@ def areas(geometry):
     return geometry if geometry.geom_type == "Polygon" else MultiPolygon(list(parts(geometry)))
 
 
+def overlay(op, a, b):
+    """Cut or join two shapes on the grid. Slivers thinner than the grid can still break GEOS there, so it then puts
+    both on the grid first, and last works off it."""
+    try:
+        return op(a, b, grid_size=GRID)
+    except shapely.GEOSException:
+        a, b = (areas(shapely.make_valid(shapely.set_precision(shapely.make_valid(g), GRID))) for g in (a, b))
+    try:
+        return op(a, b, grid_size=GRID)
+    except shapely.GEOSException:
+        return op(a, b)
+
+
 def cut(a, *others):
     a = areas(a)
     for b in others:
-        a = areas(shapely.difference(a, areas(b), grid_size=GRID))
+        a = areas(overlay(shapely.difference, a, areas(b)))
     return a
 
 
 def both(a, b):
-    return areas(shapely.intersection(areas(a), areas(b), grid_size=GRID))
+    return areas(overlay(shapely.intersection, areas(a), areas(b)))
 
 
 def solid(points):
@@ -146,8 +160,9 @@ class Survey:
         area = window.buffer(MARGIN, join_style="mitre")
         roads = [self.roads[i] for i in self.road_tree.query(area)]
         blocks, lots, islands = (union(layer.near(area)) for layer in (self.blocks, self.lots, self.islands))
-        core = union(line.buffer(half) for line, half, _ in roads)
-        # A lot may be drawn across a road (a freeway's, a park's). It never takes the lanes themselves.
+        core = union(line.buffer(max(half - PARKING, LANE)) for line, half, _ in roads)
+        # A lot may be drawn across a road (a freeway's, a park's). It never takes the lanes themselves,
+        # but the parking beside them is a guess and the lot line is not.
         land = cut(lots, core)
         kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
         seen = []

@@ -60,6 +60,13 @@ class Surfaces(unittest.TestCase):
         row = city((("CURBS", WEST), ("CURBS", line)), lots).raster(0, 0, 200)[100]
         self.assertEqual({row[x // 5] for x in range(555, 595, 5)}, {WALK})
 
+    def test_a_lot_drawn_over_a_road_yields_its_lanes_and_no_more(self):
+        """A frontage 6 m from the centreline was paved as road, because the street might have had parking."""
+        road = ([(500, -3000), (500, 3000)], 82, 132)
+        row = city(kerbs=(), lots=[box(300, -2970, 2970, 2970)], roads=(road,)).raster(0, 0, 200)[100]
+        at = lambda x: row[x // 5]
+        self.assertEqual([at(x) for x in (440, 460, 545, 560, 580)], [NONE, ROAD, ROAD, NONE, NONE])
+
     def test_a_lot_that_crosses_itself(self):
         """Repairing such an outline leaves lines beside its polygons, which stopped seven tiles of the city."""
         from shapely.geometry import Polygon
