@@ -98,6 +98,7 @@
 .egg-hw .egg-idea { flex: 1 1 auto; min-block-size: 44px; font-size: .8125rem; white-space: nowrap; }
 .egg-hw .egg-idea > .vx-craft-cap { padding-inline: 7px; }
 @media (max-width: 480px), (pointer: coarse) { .egg-hw .egg-say, .egg-hw #egg-ideas-label { display: none; } }
+@media (pointer: coarse) and (max-height: 480px) { .egg-hw .egg-idea { font-size: .75rem; } .egg-hw .egg-idea > .vx-craft-cap { padding-inline: 1px; } .egg-hw .egg-ideas { gap: 4px; } }
 @media (max-width: 480px) {
   .egg-hw .egg-ideas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

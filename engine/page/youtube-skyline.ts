@@ -652,6 +652,8 @@ export function mountYouTubeForm(onSubmit: (link: ParsedYouTubeLink) => void): Y
   const showError = (msg: string | null) => {
     errEl.textContent = msg ?? ''
     errEl.hidden = !msg
+    // (On a phone held wide the words come under the grid's fold.)
+    if (msg) errEl.scrollIntoView({ block: 'nearest' })
   }
 
   const refreshRecents = () => {
@@ -684,7 +686,7 @@ export function mountYouTubeForm(onSubmit: (link: ParsedYouTubeLink) => void): Y
     const parsed = parseYouTubeLink(input.value, { allowBareId: true })
     if (!parsed) {
       showError('Paste a valid YouTube link (youtube.com/watch?v=…, youtu.be/…, or Shorts).')
-      input.focus()
+      input.focus({ preventScroll: true })
       return
     }
     showError(null)

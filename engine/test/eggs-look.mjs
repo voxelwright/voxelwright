@@ -18,6 +18,7 @@ check(read('page/eggs-look-css.ts') === module, 'eggs-look-css.ts is what its so
 check(gzipped <= 10 * 1024, `the sheet is ${(gzipped / 1024).toFixed(2)} KB gzipped, 10 at most`)
 for (const file of ['eggs.ts', 'eggs-lockers.ts', 'youtube-skyline.ts']) check(!/kit\/src\/index\.js|class(?:Name)?\s*=\s*['"`]vx-(?:button|card|well|popover|tooltip)\b/.test(read(`page/${file}`)), `${file} asks for nothing of the voxel kit's`)
 
+const RECENTS = JSON.stringify(['Karl the Fog rolls over the Golden Gate, one hour, no music', 'Cable car bells'].map((title, i) => ({ id: `abcdefghij${i}`, kind: 'video', title, url: `https://www.youtube.com/watch?v=abcdefghij${i}` })))
 const LOCKERS = JSON.parse(read('sf/lockers.json'))
 const still = (name) => { const file = arg(name, ''); return file && `data:image/png;base64,${readFileSync(file).toString('base64')}` }
 const stills = { desk: still('desk'), phone: still('phone') }
@@ -59,7 +60,7 @@ const server = await serve(), browser = await chromium.launch({ headless: true }
 async function open(size, o = {}, query = '') {
   const context = await browser.newContext(SIZES[size]), page = await context.newPage()
   page.on('pageerror', (e) => check(false, `${size}: ${e.message}`))
-  await page.addInitScript(([seen, recents]) => { localStorage.setItem('village.sf.lockers', JSON.stringify({ seen, found: [] })); if (recents) localStorage.setItem('vw.yt.recent', recents) }, [o.seen ?? [], o.recents ?? ''])
+  await page.addInitScript(([seen, recents]) => { localStorage.setItem('village.sf.lockers', JSON.stringify({ seen, found: [] })); if (recents) localStorage.setItem('voxelwright.skyline.youtube', recents) }, [o.seen ?? [], o.recents ?? ''])
   await page.route('**/__eggs__/**', (route) => route.request().url().includes('lockers.json')
     ? route.fulfill({ contentType: 'application/json', body: JSON.stringify(LOCKERS.map((l, i) => ({ ...l, at: [(i - 12) * 6, -10 + (i % 5) * 9, 200] }))) })
     : route.fulfill({ contentType: 'text/html; charset=utf-8', body: page_({ picture: stills[size === 'phone' ? 'phone' : 'desk'], ...o }) }))
@@ -78,7 +79,7 @@ const fits = async (page, root, what) => { const w = await wrong(page, root); ch
 try {
   const seen = LOCKERS.filter((l) => !l.find).slice(0, 7).map((l) => l.egg)
   for (const size of Object.keys(SIZES)) for (const dark of [false, true]) {
-    const page = await open(size, { dark, seen: dark ? seen : [] }), name = `${size}-${dark ? 'dark' : 'bright'}`
+    const page = await open(size, { dark, seen: dark ? seen : [], recents: dark ? RECENTS : '' }), name = `${size}-${dark ? 'dark' : 'bright'}`
     const shot = async (what) => { await page.waitForTimeout(220); if (shots) await page.screenshot({ path: `${shots}/${name}-${what}.png` }) }
     // the row, open and hidden
     await page.evaluate(() => { t.player.hidden = false })
@@ -108,8 +109,9 @@ try {
     check(await page.evaluate(() => document.activeElement.matches('.yt-input')), `${name}: the last window opens the link form, the focus in it`)
     await page.fill('.yt-input', 'not a link')
     await page.click('.yt-go')
-    await fits(page, '#yt-form', `${name}: the link form`)
+    check(await page.evaluate(() => { const e = document.querySelector('.yt-err').getBoundingClientRect(), s = document.querySelector('.egg-scroll').getBoundingClientRect(); return e.height > 0 && e.top >= s.top && e.bottom <= s.bottom + 1 }), `${name}: a wrong link is told in sight`)
     await shot('youtube')
+    await fits(page, '#yt-form', `${name}: the link form`)
     await page.click('.egg-close')
     check(await page.evaluate(() => !document.querySelector('#egg-windows').matches(':popover-open')), `${name}: Close closes it`)
     await page.context().close()
@@ -137,6 +139,8 @@ try {
     await game.waitForTimeout(150)
     check(await game.evaluate(() => t.line.dataset.vxEnclosure === 'jade-poly'), `${size}, gone in: the line wears the saved finish`)
     await fits(game, '.egg-line', `${size}, gone in: the line`)
+    const rows = await game.evaluate(() => new Set([...document.querySelectorAll('.egg-idea')].map((b) => b.offsetTop)).size)
+    check(rows === (size === 'phone' ? 2 : 1), `${size}, gone in: the four ideas in ${rows} row${rows > 1 ? 's' : ''}`)
     if (shots) await game.screenshot({ path: `${shots}/game-${size}-line-jade.png` })
     await game.context().close()
   }
