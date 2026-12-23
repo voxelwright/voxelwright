@@ -61,7 +61,11 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('realm/bay/map.bin', 'uncompressed map')
   put('realm/bay/map.bin.br', 'compressed map')
   put('realm/bay/plain-only.bin', 'plain only')
-  put('site/index.html', '<html><body>Personal</body></html>')
+  put('realm/landing/index.html', '<!doctype html>\n<html lang="en" data-play="https://voxels.world/">\n<head>\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<style>canvas{position:fixed}</style>\n</head>\n<body>\n<canvas></canvas>\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>\n</body>\n</html>\n')
+  put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
+  const frontHtml = '<!doctype html>\n<html lang="en">\n<head>\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<style>.front-page{color:red}</style>\n<script>void 0</script>\n</head>\n<body>\n<main class="front-column">Personal</main>\n<script type="module" src="/blog/front/front.js"></script>\n</body>\n</html>\n'
+  put('site/index.html', frontHtml)
+  put('site/lite/index.html', frontHtml)
   put('site/index.md', '# Personal\n')
   put('site/blog/index.html', '<html><body>Blog</body></html>')
   put('site/blog/favicon.svg', '<svg/>')
@@ -74,13 +78,15 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
   assert.match(read('dist-world/robots.txt'), /Disallow: \/studio\/audio\/auth\//)
 
-  // deploy/dist: site alone, no realm files, no alpha notice
-  assert.equal(read('dist/index.html'), '<html><body>Personal</body></html>')
+  // deploy/dist: site plus landing, no realm sf/ files, no alpha notice
+  assert.match(read('dist/index.html'), /Personal/)
+  assert.match(read('dist/index.html'), /landing-live/)
+  assert.equal(read('dist/lite/index.html'), frontHtml)
   assert.equal(read('dist/index.md'), '# Personal\n')
   assert.equal(read('dist/blog/index.html'), '<html><body>Blog</body></html>')
   assert.equal(read('dist/404.html'), '<html><body>Not found</body></html>')
   assert.equal(read('dist/robots.txt'), 'personal robots')
-  assert.equal(read('dist/_headers'), '/blog/*\n  Example: personal\n')
+  assert.match(read('dist/_headers'), /^\/blog\/\*\n {2}Example: personal$/m)
   for (const absent of ['dist/alpha.js', 'dist/alpha-sign.webp', 'dist/eggs', 'dist/releases']) {
     assert.equal(existsSync(join(root, absent)), false, `${absent} must not be in dist`)
   }
