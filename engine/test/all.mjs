@@ -269,6 +269,7 @@ let checks = [
   ['map-card', 'node', ['test/map-card.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['graphics-preset-ui', 'node', ['test/graphics-preset-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['face-settings', 'node', ['test/face-settings.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['finish-link', 'node', ['test/finish-link.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-tuner', 'node', ['test/radio-tuner.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
@@ -280,6 +281,7 @@ let checks = [
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
   ['player-look', 'node', ['test/player-look.mjs'], false, here, { noCore: true }],
+  ['face-chooser', 'node', ['test/face-chooser.mjs'], false, here, { noCore: true }],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['behind-loader', 'node', ['../games/voxels-world/test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
@@ -488,6 +490,7 @@ let checks = [
   ['figure', 'node', ['test/figure.mjs'], false, here, { noCore: true }],
   ['together', 'node', ['test/together.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-figures', 'node', ['test/together-figures.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-chooser', 'node', ['test/together-chooser.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with a player' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],

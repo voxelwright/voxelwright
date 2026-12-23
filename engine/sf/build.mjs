@@ -197,6 +197,7 @@ if (missingPortraits.missingFiles.length) {
   fail(`Missing Valet portrait(s) or role fixture(s): ${missingPortraits.missingFiles.join(', ')}. Generate them with: ${cmds}`)
 }
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
+cpSync(join(root, 'page/faces'), join(out, 'page/faces'), { recursive: true })
 if (existsSync(join(root, 'page/brands'))) cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
 const pageCorePath = join(root, 'page/core.wasm')
 const coreSwapLockDir = join(root, 'page/.core-browser.lock')

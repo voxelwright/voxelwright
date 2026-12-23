@@ -4,6 +4,7 @@
 // a character URL, the SF resident roster, or a `.chr`/`.glb` file drop activates it.
 import type { CharacterClipOverride } from './character-anim.ts'
 import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './characters.ts'
+import { mySkin, onSkin } from '../../engine/page/player-look.ts'
 import { sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
@@ -86,6 +87,26 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   const syncVaultAbility = (info: CharacterModelInfo | null) => {
     me.hasVaultAnim = Boolean(info && info.clipAliases.vaultLow !== undefined)
+  }
+
+  /** Puts on the body the player picked (#2447), one at a time: someone stepping through the chooser gets the one they stop at, not a queue of every one they passed. */
+  let changing = false
+  const wearPicked = async () => {
+    if (changing) return
+    changing = true
+    for (let slug = mySkin(); savedPlayerAvatar?.nameOrUrl !== slug; slug = mySkin()) {
+      const was = savedPlayerAvatar
+      try { await ctrl.use(slug) } catch (e: unknown) {
+        // What was worn stays on where this one did not come; so does whatever else was put on meanwhile.
+        if (savedPlayerAvatar?.nameOrUrl === slug) savedPlayerAvatar = was
+        else if (slug === mySkin()) break
+        if (slug !== mySkin()) continue
+        console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
+        hud.notice('That character did not load. Try again.', 4000)
+        break
+      }
+    }
+    changing = false
   }
 
   const ctrl: AvatarController = {
@@ -294,6 +315,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       console.warn(`avatar "${initialAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
   } else if (deps.defaultPlayerAvatar && !avatarOff) {
+    onSkin(() => void wearPicked())
     // The player's own character (#1059): their voxel figure is hidden while it loads, so it never shows and swaps.
     const slug = deps.defaultPlayerAvatar
     folk.hideOwn = true

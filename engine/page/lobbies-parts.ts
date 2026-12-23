@@ -117,6 +117,21 @@ export const LOBBIES_CSS = /* css */ `
 #lobbies .readout { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; block-size: 48px; margin-block-start: 22px; padding: 0 18px; border-radius: 6px; font: 400 18.5px/1 var(--vx-mono, monospace); white-space: nowrap; }
 #lobbies .fields { display: grid; gap: 20px; margin-block-start: 25px; padding-block-start: 24px; }
 #lobbies .fields label { display: block; margin-block-end: 9px; font-size: 18px; line-height: 1.2; color: var(--vx-craft-quiet, #a9b1be); }
+/* Who one is: the body worn, on the glass, beside the name it goes by; under the name, what steps it. */
+#lobbies .nm-field { display: grid; grid-template: "face label" auto "face name" 50px "face pick" 57px / 128px minmax(0, 1fr); column-gap: 16px; }
+#lobbies .nm-field > label { grid-area: label; }
+#lobbies .nm-field > input { grid-area: name; }
+#lobbies .face { display: contents; }
+#lobbies .face-glass { grid-area: face; position: relative; display: block; min-block-size: 0; padding: 0; border-radius: 7px; overflow: hidden; }
+/* (Lit a little from behind, so that dark hair stands off the glass.) */
+#lobbies .face-glass img { position: absolute; inset: 2px; inline-size: calc(100% - 4px); block-size: calc(100% - 4px); border-radius: 5px; object-fit: cover; object-position: 50% 0; background: radial-gradient(circle at 50% 36%, #46505c, #1b1f25 74%); user-select: none; -webkit-user-select: none; }
+#lobbies .face-glass:focus-visible { outline: 2px solid var(--vx-focus, #f5f0e8); outline-offset: 0; }
+#lobbies .face-glass[aria-disabled="true"] { opacity: 0.55; }
+#lobbies .face-says { grid-area: pick; justify-self: center; align-self: end; display: grid; align-content: center; block-size: 44px; inline-size: calc(100% - 108px); text-align: center; }
+#lobbies .face-says b { font: 600 15.5px/1.15 var(--vx-font); text-wrap: balance; }
+#lobbies .face-says span { font: 400 12.5px/1.3 var(--vx-mono, monospace); color: var(--vx-craft-quiet, #a9b1be); }
+#lobbies .nm-field .vx-craft-key { grid-area: pick; align-self: end; block-size: 44px; inline-size: 50px; font-size: 21px; }
+#lobbies .face-next { justify-self: end; }
 #lobbies .join-line { font-size: 16px; line-height: 1.35; }
 #lobbies .fields .pw-line { margin-block-start: 8px; }
 #lobbies .card-form > .join-line { margin-block-start: 22px; }
@@ -189,7 +204,20 @@ export const LOBBIES_CSS = /* css */ `
 }
 
 /* (Its two fields side by side, where each has room for its words.) */
-@media (max-height: 560px) and (min-width: 641px) { #lobbies .fields:has(.pw:not([hidden])) { grid-template-columns: 1fr 1fr; } }
+@media (max-height: 560px) and (min-width: 641px) {
+  #lobbies .fields:has(.pw:not([hidden])) { grid-template-columns: 1.55fr 1fr; }
+  #lobbies[data-view="card"] .case { inline-size: 660px; }
+}
+
+/* A phone, either way up: the character's name on the foot of the glass, for its keys want the room beside it. */
+@media (max-width: 640px), (max-height: 560px) {
+  #lobbies .nm-field { grid-template: "face label label" auto "face name name" 50px "face prev next" 57px / 118px 1fr 1fr; column-gap: 12px; }
+  #lobbies .nm-field .vx-craft-key { grid-area: prev; justify-self: stretch; inline-size: auto; block-size: 48px; }
+  #lobbies .nm-field .face-next { grid-area: next; }
+  #lobbies .face-says { grid-area: face; z-index: 1; align-self: end; inline-size: calc(100% - 4px); margin: 0 2px 2px; block-size: auto; padding: 18px 4px 5px; border-radius: 0 0 5px 5px; background: linear-gradient(#0d0f1200, #0d0f12e0 44%); pointer-events: none; }
+  #lobbies .face-says b { font-size: 12.5px; color: #f4f3ef; }
+  #lobbies .face-says span { display: none; }
+}
 
 /* A phone held upright. */
 @media (max-width: 640px) {
@@ -230,6 +258,7 @@ export const LOBBIES_CSS = /* css */ `
   #lobbies .fields { margin-block-start: 14px; padding-block-start: 16px; gap: 13px; }
   #lobbies .fields label { font-size: 13px; margin-block-end: 6px; }
   #lobbies .fields input.vx-craft-display { block-size: 48px; font-size: 16px; padding: 0 11px; }
+  #lobbies .nm-field { grid-template-rows: auto 48px 57px; grid-template-columns: 108px 1fr 1fr; column-gap: 11px; }
   #lobbies .join-line { font-size: 14px; }
   #lobbies .foot { gap: 11px; margin-block-start: 17px; }
   #lobbies .foot .vx-craft-key { block-size: 50px; font-size: 14px; font-weight: 600; flex-basis: 94px; }
@@ -249,6 +278,8 @@ export const LOBBIES_CSS = /* css */ `
 
 /* In a server: whose it is and how many are here, always, in the corner; pressed, the way to invite friends. */
 #lobby-tag { position: fixed; z-index: 5; left: max(24px, env(safe-area-inset-left)); top: max(24px, env(safe-area-inset-top)); max-inline-size: min(420px, calc(100vw - 140px)); min-block-size: 44px; }
+/* (Settings has its own words in that corner.) */
+html:has(#realm-sky:not([hidden])) #lobby-tag { visibility: hidden; }
 #lobby-tag .lamp { flex: none; inline-size: 8px; block-size: 8px; background: var(--vx-leaf, #23a84b); box-shadow: 0 0 6px var(--vx-leaf, #23a84b); }
 #lobby-tag .lamp.off { background: var(--vx-brick, #e0331f); box-shadow: none; }
 #lobby-tag .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }

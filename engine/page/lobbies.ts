@@ -24,6 +24,7 @@ import { applyHardwareBuild, HARDWARE_BUILD_EVENT } from '../kit/src/core/hardwa
 import { where } from './bay.ts'
 import { readDirectorCommand, seatRole, type DirectorCommand, type SeatRole } from './connect.ts'
 import { asked, enter, notice, Refused, unless, type Door, type Why } from './door.ts'
+import { bindFace, faceMarkup } from './face-chooser.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { awayFrom, dropTicket, forget, isCode, isPhrase, joinOf, keepName, keptName, knows, leaveTicket, linkText, linkTo, remember } from './join-link.ts'
@@ -164,7 +165,7 @@ function build() {
           <h2 class="to"></h2><p class="about"></p>
           <div class="readout vx-craft-display"><span class="of"></span><span class="ms"></span></div>
           <div class="fields cut">
-            <div class="nm-field"><label for="lobbies-name">Player name</label><input class="vx-craft-display" id="lobbies-name" placeholder="Your name" maxlength="24" autocomplete="nickname" spellcheck="false" autocapitalize="off" enterkeyhint="go"></div>
+            <div class="nm-field">${faceMarkup((words, cls, label) => key(words, cls, { label }))}<label for="lobbies-name">Player name</label><input class="vx-craft-display" id="lobbies-name" placeholder="Your name" maxlength="24" autocomplete="nickname" spellcheck="false" autocapitalize="off" enterkeyhint="go"></div>
             <div class="pw"><label for="lobbies-pw">Password</label><input class="vx-craft-display" id="lobbies-pw" type="password" placeholder="Enter password" maxlength="256" autocomplete="off" ${field} enterkeyhint="go" aria-describedby="lobbies-pw-line"><p class="line join-line pw-line" id="lobbies-pw-line" role="status"></p></div>
           </div>
           <p class="line join-line card-line" role="status"></p>
@@ -198,6 +199,8 @@ function build() {
   const ready = sheet.sheet ? Promise.resolve() : Promise.race([new Promise<void>((done) => { for (const e of ['load', 'error']) sheet.addEventListener(e, () => done(), { once: true }) }), wait(4000)])
   void ready.then(() => { d.dataset.ready = '' })
 
+  const face = bindFace($('.nm-field'))
+
   /** On a desk the console grows with the window from the size it was drawn at; on a phone it stands in what the keyboard leaves. */
   const fit = () => {
     const zoom = coarse() || innerWidth <= 640 ? 1 : Math.min(1.7, Math.max(0.85, Math.min(innerWidth / 1344, innerHeight / 756)))
@@ -217,7 +220,7 @@ function build() {
 
   let view: View = 'list', leave: (() => void) | null = null, modal = false
   const api = {
-    d, $, ready, byPointer: () => byPointer,
+    d, $, ready, face, byPointer: () => byPointer,
     get view() { return view },
     /** What Escape does in the view shown, in place of closing: the card's goes to the list, and where the line has dropped it does nothing, for there is no game to go back to. */
     escape: null as (() => void) | null,
@@ -453,6 +456,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
     $('.readout').hidden = !row && fields.hidden
     pw.hidden = !v.locked
     for (const f of [nameIn, pwIn]) f.disabled = !v.ask
+    p.face.enable(!!v.ask)
     line(pwLine, v.wrong ?? '', true)
     if (v.wrong) pwIn.setAttribute('aria-invalid', 'true'); else pwIn.removeAttribute('aria-invalid')
     line(cardLine, v.line ?? '', !v.quiet)
