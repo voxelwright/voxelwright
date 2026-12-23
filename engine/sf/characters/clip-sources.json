@@ -687,15 +687,15 @@
       "sample": 2,
       "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
       "changes": [
-        "cut to 0.20-2.10 s of the take",
+        "cut to 0.20-1.93 s of the take",
         "played 1.15 times as fast as it was generated",
         "its sideways drift taken out",
         "planted shoes held still"
       ],
-      "seconds": 1.63,
+      "seconds": 1.5,
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
-      "keyframesSha256": "164954f69f4a0515ebdb55f457587307e09d95e6dad055df6a1cb9c55a0bc564"
+      "keyframesSha256": "900be2dfee2471176a7761b5f6c148fbde687dabcf0227dcc468d53a41feb168"
     }
   ]
 }

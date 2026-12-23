@@ -482,7 +482,7 @@ const GRAFTED = [
   { name: 'Hood Slide', index: 66, seconds: [1.4, 1.7], does: travels([5.5, 6.5], [-0.15, 0.15]), airborne: true },
   { name: 'Ledge Shimmy Left', index: 67, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
   { name: 'Ledge Shimmy Right', index: 68, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
-  { name: 'Running Leap', index: 69, seconds: [1.5, 1.8], does: travels([8, 12], [-0.15, 0.15]), airborne: true },
+  { name: 'Running Leap', index: 69, seconds: [1.4, 1.6], does: travels([8, 11], [-0.15, 0.15]), airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */
