@@ -179,7 +179,7 @@ Replies are JSON. A refusal is a 4xx with a sentence saying why. More than ${20}
 
 export const frame = (kind, seq, payload) => { const head = Buffer.alloc(12); head.writeUInt32LE(kind, 0); head.writeUInt32LE(seq, 4); head.writeUInt32LE(payload.length, 8); return Buffer.concat([head, payload]) }
 export const words = (counts, w) => Buffer.concat([Buffer.from(Uint32Array.from(counts).buffer), Buffer.from(w.buffer, w.byteOffset, w.byteLength)])
-/** The edit a kept frame made, in the core's own form (page/edits.ts), or null if it made none; and the frame as it is kept: the edit and no more. */
+/** The edit a kept frame made, in the core's own form (page/edits.ts), or null if it made none; and the frame as it is kept: the edit and no more. Throws if it cannot be read. */
 export function kept(kind, payload) {
   if (kind === ECHO) {
     const ask = JSON.parse(payload.toString('utf8'))
@@ -191,13 +191,21 @@ export function kept(kind, payload) {
     if (ask.rule || ask.unrule || ask.realm) return { edit: null, payload, ask }
     return null
   }
+  if (payload.length < 16 || payload.length % 4) throw new Error('a frame of the core is whole numbers')
   const w = new Uint32Array(payload.buffer.slice(payload.byteOffset + 16, payload.byteOffset + payload.length))
   const edits = [], records = []
   for (let i = 0; i < w.length;) {
-    const size = 2 + w[i + 1]
+    const size = 2 + w[i + 1], of = w[i] === 1 ? 5 : w[i] === 15 || w[i] === 17 ? 7 : 0
+    if (!w[i] || !(i + size <= w.length) || (of && (size < 8 || (size - 8) % of))) throw new Error('a record of the core is as long as it says')
     if (w[i] === 1) {
       records.push(w.subarray(i, i + size))
       edits.push(1, (size - 8) / 5)
+      for (const v of new Int32Array(w.buffer, w.byteOffset + (i + 8) * 4, size - 8)) edits.push(v)
+    }
+    // A house that came down whole is said in boxes, and so is what is cut out of a walk-in's stock (bodies/mod.rs `EDIT_BOXES`, `DISPLAY_CUT`): left out, they stood again after a restart.
+    if (w[i] === 15 || w[i] === 17) {
+      records.push(w.subarray(i, i + size))
+      edits.push(5, (size - 8) / 7)
       for (const v of new Int32Array(w.buffer, w.byteOffset + (i + 8) * 4, size - 8)) edits.push(v)
     }
     i += size

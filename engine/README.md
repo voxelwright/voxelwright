@@ -59,7 +59,8 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--sky` | none | JSON: give the world one hour and weather for everyone (`true`, or any of `hour`, `day`, `weather` to start it at). `server.mjs` always does ([one sky](../guide/multiplayer.md#one-sky-for-everyone)). |
 | `--valet-left`, `--valet-idle`, `--valet-minute` | 120, 900, 6 | How long a player's car stays after they have left and one nobody touches stays (s), and how many a player may have brought in a minute |
 | `--plugins` | `plugins/` | The engine plugins folder |
-| `--anchor-regen-ttl` | none: nothing heals | Turn on [anchor zones](../guide/engine.md#anchor-zones): seconds a change outside every zone is left alone before it is healed. Not with `--release`. |
+| `--mends` | 12 | Minutes after which a hole in a shared world closes, once nobody is near ([how](../guide/multiplayer.md#the-city-mends-itself)). 0 for never, which it is with `--anchor-regen-ttl`. |
+| `--anchor-regen-ttl` | none | Turn on [anchor zones](../guide/engine.md#anchor-zones): seconds a change outside every zone is left alone before it is healed. In place of `--mends`, and not with `--release`. |
 | `--anchor-regen-cells` | 256 | The most cells one healing step, once a second, puts back in a world |
 | `--anchor-compact-interval` | 60 | The fewest seconds between compactions of a healing world's file |
 

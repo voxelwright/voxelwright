@@ -78,8 +78,10 @@ import { inferAffordances } from './make/affordances.mjs'
 import { directorCityBrief } from './make/director.mjs'
 import { text } from './text.mjs'
 import { reading } from './ground.mjs'
+import { mending } from './mends.mjs'
+import { puttingBack } from './put-back.mjs'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.mjs'
-import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, owned, owning, prepare, shares, unpin } from './page/bay.ts'
+import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, levels, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 
 // ── The ground (#526) ──────────────────────────────────────────────────────
 // A world is the generated town, or San Francisco from the release the server was started with (ground.mjs): then
@@ -242,19 +244,21 @@ async function witnesses(bytes) {
 let seen = zones ? await witnesses(startupBytes) : null
 /** Whether what the zones remember has changed since the server was last given it, and when that was. */
 let zonesDirty = false, zonesKept = Date.now()
-/** Does an edit in a core's own form (page/edits.ts), put last. */
-function put(c, words) {
+/** Does an edit in a core's own form (page/edits.ts), put last. `back`: it gives the world cells it was made with (`world_mend_rows`). */
+function put(c, words, back = false) {
   // The room first, then the memory: making room may grow it, and what was read before is then gone.
   const room = c.edits_room(words.length)
   new Int32Array(c.memory.buffer, room, words.length).set(words)
-  c.world_edit(-1)
+  if (back) c.world_give_back(); else c.world_edit(-1)
 }
 /**
  * Tells the zones of an edit the world's core has done. `how`: 'loose', it may be healed back; 'kept', it stays as it
  * is (a made thing's cells, a rule's building: healing them would make two of a thing, or take it down); 'replay', it
- * is the world's history or a heal, and nothing is to be remembered. Answers the rows of the cells a loose one changed.
+ * is the world's history or a heal, and nothing is to be remembered. `asked`: it is an edit someone or a rule asked for,
+ * laid or dug, and no damage: mending (#2447) leaves it. Answers the rows of the cells a loose one changed.
  */
-function witness(words, how) {
+function witness(words, how, asked = false) {
+  if (how !== 'replay') mends?.heard(words, asked ? 'kept' : how)
   if (!zones) return []
   if (how === 'replay') { put(seen.mirror, words); return [] }
   const now = Date.now(), changed = []
@@ -300,6 +304,8 @@ function boxRound(runs) {
 let steppedAt = Date.now()
 /** Seconds the solver was given and has not stepped yet, less than one step of it (rules/sampled.mjs `leftOver`). */
 let owed = 0
+/** What mends the holes made here (#2447, below), or null. */
+let mends = null
 /** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
 function told(n, released, how = 'loose', also = [], of = undefined) {
   const at = core.bodies_words()
@@ -320,6 +326,7 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
   const counts = [core.bodies_count(), core.bodies_burning(), core.bodies_flowing(), released ? 1 : 0]
   if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
+  if (mends) for (const r of log) if (r[0] === 1 || r[0] === 15 || r[0] === 17) mends.record(r, how)
   if (also.length) log.unshift(rowsRecord(also))
   parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt, ...(of ? { of } : {}) })
   if (alive.size) heed(words)
@@ -841,7 +848,7 @@ function heed(words) {
 /** Edits in the core's own form (page/edits.ts), put last. `how` they are to the anchor zones, and the answer: `witness`. */
 function edit(words, how = 'kept') {
   put(core, words)
-  return witness(words, how)
+  return witness(words, how, true)
 }
 
 /** How far a look goes, in cells. */
@@ -2138,7 +2145,7 @@ function tops([x0, z0, x1, z1], from) {
 const LIVING_KIND = 1
 /**
  * Where each living thing is now: its middle (`at`), how far its box reaches from it across the ground (`reach`),
- * its top, and `over(x, z)`: whether a column is under its box as it is turned now, with a cell to spare round it.
+ * half its width (`wide`), its height (`tall`), its top, and `over(x, z)`: whether a column is under its box as it is turned now, with a cell to spare round it.
  */
 function livesNow() {
   return [...alive.values()].filter((a) => (a.pose ?? a.born) && a.size).map(({ pose, born, size }) => {
@@ -2146,13 +2153,14 @@ function livesNow() {
     // The body's own x and z axes, as it is turned now (a quaternion's first and third columns), on the ground.
     const ax = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qz - qw * qy)], az = [2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy)]
     const hx = size[0] / 2 + 1, hz = size[2] / 2 + 1
-    return { at, reach: Math.hypot(hx, hz), top: at[1] + Math.max(...size) / 2, over: (x, z) => { const dx = x - at[0], dz = z - at[2]; return Math.abs(dx * ax[0] + dz * ax[1]) <= hx && Math.abs(dx * az[0] + dz * az[1]) <= hz } }
+    return { at, reach: Math.hypot(hx, hz), wide: Math.round(Math.min(hx, hz)) - 1, tall: size[1], top: at[1] + Math.max(...size) / 2, over: (x, z) => { const dx = x - at[0], dz = z - at[2]; return Math.abs(dx * ax[0] + dz * ax[1]) <= hx && Math.abs(dx * az[0] + dz * az[1]) <= hz } }
   })
 }
 function handle(said) {
-  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors } = said
+  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors, mends: ofMends } = said
   if (city) return parentPort.postMessage({ id, city: citySnapshot(Date.now(), true) })
   if (anchors) return parentPort.postMessage({ id, ...anchored(anchors) })
+  if (ofMends) { const stands = mends.said(ofMends); if (stands) parentPort.postMessage({ id, mends: stands }); return }
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
   if (made) return syncMadeThingToCity(made, { emit: false, now: Date.now() })
   // A thing a world started again finds still held by nobody: put down where it was taken from.
@@ -2333,7 +2341,7 @@ function handle(said) {
   // A question, answered at once: what a cell is made of, and how high the ground's rule puts the land there.
   if (at) return reply({ id, kind: core.world_kind(at[0], at[1], at[2]), ground: core.ground_at(at[0], at[2]) })
   // What was done before this process began: the edits only, with nothing thrown and nothing let fall.
-  if (replay) { if (said.built) builds.replayed(said.built, replay); return void edit(replay, 'replay') }
+  if (replay) { if (said.built) builds.replayed(said.built, replay); if (said.loose && !swapping) mends?.heard(replay, 'before'); return void edit(replay, 'replay') }
   // Commit the merged snapshot only. Replaying the request would count a windscreen hit twice.
   if (ask.thing?.bulletGlass !== undefined) {
     const { id: ref, bulletGlass } = ask.thing
@@ -2767,6 +2775,32 @@ if (zones) {
     if (zonesDirty && now - zonesKept >= zones.ephemeralCells / 100) keepZones()
   }, 1000)
 }
+
+// ── Mending (#2447) ──────────────────────────────────────────────────────
+// Holes close by themselves some minutes after they were made: mends.mjs says when and where, put-back.mjs how.
+const back = !workerData.mends ? null : puttingBack({
+  core: () => core, post: (m) => parentPort.postMessage(m), told: (n, released) => told(n, released), lives: () => livesNow(), feet: () => mendsPeople().map((p) => p.at),
+  // (The solver is woken: half of a lamp may lie a street away, and goes once the lamp stands again.)
+  edit: (words) => { put(core, words, true); nudged = true },
+  // Each by a cell in its middle: a box needs those as well whose edge is near it (page/bay/residency.ts `keysOf`).
+  tiles: ([x0, , z0, x1, , z1]) => {
+    if (!GROUND || holds(core, x0, z0, x1, z1, 1)) return []
+    const { size } = levels()[0], reach = 96, on = (v) => Math.floor(v / size), out = []
+    for (let x = on(x0 - reach); x <= on(x1 - 1 + reach); x++) for (let z = on(z0 - reach); z <= on(z1 - 1 + reach); z++) {
+      const [mx, mz] = [x, z].map((t) => Math.floor((t + 0.5) * size))
+      if (!holds(core, mx, mz, mx + 1, mz + 1, 1)) out.push([mx, mz, mx + 1, mz + 1])
+    }
+    return out.length ? out : [[x0, z0, x1, z1]]
+  },
+  hold: async (t, pins) => { const why = await groundOf(core, ...t, 1, GROUND_WAIT, pins); fresh(); return why },
+  free: unpin,
+})
+// Whoever is silent while their page loads again comes back to where they stood.
+const mendsPeople = () => [...folk.values(), ...[...away.values()].filter((a) => mends.clock() - a.t < AWAY_KEPT * 1000)]
+mends = back && mending({
+  ...workerData.mends, ...back, post: (m) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e) => fail(e),
+  people: mendsPeople,
+})
 
 // Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()

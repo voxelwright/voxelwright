@@ -55,13 +55,13 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, None, false);
+    tell_world_edit(after, None, false, false);
 }
 
 /// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_transient(after: i32, group: i32) {
-    tell_world_edit(after, Some(group.max(0) as u32), false);
+    tell_world_edit(after, Some(group.max(0) as u32), false, false);
 }
 
 /// Keeps the local mover's solver edits until they are retired by the page.
@@ -152,10 +152,11 @@ pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i3
 /// Fitted walk-in geometry, in the same edit order on the page and the mover.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_walk_in(after: i32, group: u32) {
-    tell_world_edit(after, (group != 0).then_some(group), true);
+    tell_world_edit(after, (group != 0).then_some(group), true, false);
 }
 
-fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
+/// `back`: it gives the world cells it was made with, and cuts nothing.
+pub(super) fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool, back: bool) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -183,7 +184,7 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
-                b.was_cut(lo, hi);
+                if back { b.gave_back(vec![(lo, hi)]) } else { b.was_cut(lo, hi) }
                 if walk_in {
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
                 } else if let Some(group) = group {

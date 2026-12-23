@@ -126,3 +126,16 @@ fn a_ghost_let_go_of_is_run_over_like_anyone() {
     let out = run(&mut bodies, 0.4, id, [0.0; 3]);
     assert!(!records(&out, TOOK).is_empty(), "the car pushes them");
 }
+
+#[test]
+fn a_spared_car_keeps_the_hole_it_stands_in_open() {
+    for spared in [false, true] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        bodies.spare(id, if spared { Spared::Yes } else { Spared::No });
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let at = spot(&bodies, id).map(|v| v as i32);
+        assert_eq!(bodies.bodies_in(at.map(|v| v - 4), at.map(|v| v + 4)), 1, "spared {spared}: nothing is put back where it stands");
+    }
+}

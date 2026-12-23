@@ -24,6 +24,7 @@ pub mod carve;
 mod hull;
 mod knock;
 mod living;
+mod mend;
 pub use living::Spared;
 pub use living::{
     LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,

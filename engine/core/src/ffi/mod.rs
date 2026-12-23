@@ -14,6 +14,7 @@ mod bodies;
 mod fine;
 mod fold;
 mod living;
+mod mend;
 mod nav;
 mod pillars;
 mod systemic;
@@ -28,6 +29,7 @@ pub(crate) use self::bodies::rubble_tile_base;
 pub use self::fine::*;
 pub use self::fold::*;
 pub use self::living::*;
+pub use self::mend::*;
 pub use self::nav::*;
 pub use self::pillars::*;
 #[cfg(test)]
@@ -44,6 +46,8 @@ pub(super) struct Instance {
     pub(super) out: [i32; 6],
     /// What `merge_rows` made, as `read_edits` reads it.
     pub(super) merged: Vec<i32>,
+    /// What `world_mend_rows` made.
+    pub(super) mended: Vec<i32>,
     /// What has come loose and moves, in the one instance that is asked to move it.
     pub(super) bodies: Option<Box<crate::bodies::Bodies>>,
     /// For `make_finer`: the finer sector's cells, and which sector of the world's own cells the scratch now holds.
@@ -111,6 +115,7 @@ thread_local! {
         edits: Vec::new(),
         out: [0; 6],
         merged: Vec::new(),
+        mended: Vec::new(),
         bodies: None,
         finer: Vec::new(),
         finer_of: None,

@@ -174,6 +174,13 @@ export interface CoreBrowserExports {
   living_through(ghost: number, body: number): number
   living_kick(id: number, vx: number, vy: number, vz: number): number
   bodies_passing(id: number): number
+  // ffi/mend.rs
+  world_mend_rows(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_mend_words(): number
+  world_give_back(): void
+  world_bodies_in(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_burning_in(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_clear_ruins(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   // ffi/nav.rs
   nav_dirty_count(): number
   nav_rebake_budget(fx: number, fz: number, max_tiles: number): number

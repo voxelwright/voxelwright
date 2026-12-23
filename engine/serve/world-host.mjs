@@ -1,6 +1,6 @@
 // Shared world worker host & HTTP/stream endpoints extracted from engine/serve.mjs (#1500).
 import { randomUUID } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { Worker } from "node:worker_threads"
 import { dirname, join } from "node:path"
 import { MIME_TYPES } from "../http-util.mjs"
@@ -22,13 +22,16 @@ import {
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
 import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.mjs"
+import { framesIn, rewrite, setAside } from "./world-file.mjs"
+import { grow, none, shapeOf } from "../cell-boxes.mjs"
+import { mendable, mended, nearTo, theirs } from "./mended.mjs"
 
 export function createWorldHost(ctx) {
   const {
     HOME = 'home',
     getActiveBuild, getPlugins, pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
     anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
-    guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked = null,
+    guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked = null, mendsAfter = 0,
     valet = {},
   } = ctx
 
@@ -43,7 +46,9 @@ function open(of) {
   let questions = 0
   const anchorZones = anchorsFor(worldFile)
   let announcedBuild = getActiveBuild()
-  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
+  // Mending (#2447, ../mends.mjs): how long after, and when what the file holds was done at the latest.
+  const mends = mendsAfter && !anchorZones ? { minutes: mendsAfter, since: existsSync(worldFile) ? statSync(worldFile).mtimeMs : Date.now() } : null
+  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
   const log = []
@@ -51,6 +56,13 @@ function open(of) {
   let ahead = 0
   /** The made things, by id: each record, and where in the log the edit that is its cells is. */
   const things = new Map()
+  /**
+   * What people did that is no made thing's: someone's edit, laid or dug, a rule's building (by its rule and id, until it
+   * is taken down), the cells of a thing whose record went without them. Each {box, boxes}, the box round it and its
+   * shape: nothing there is mended.
+   */
+  const stays = new Map()
+  const staying = (key, edit) => { const boxes = shapeOf(edit), is = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
   /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.mjs `asPut`). */
   const ridden = new Set()
   /** Ids taken by asks the world has not yet done: two asks may not make the same thing. Each with who asked and how many cells it is, counted against what they may have (`as`). */
@@ -73,12 +85,34 @@ function open(of) {
   /** The world's process is told what the realm is called and is about (#264): its people, asked to think, are told where they live. Said when the world starts and when it changes. */
   // And its hour, if it says one: the world's process has the town's residents out by it, as every page there does.
   const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(sky ? { sky: sky.record } : {}), ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
+  /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
+  const rowsOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
+  /** That edit, or for a thing that lived the one its cells would be. */
+  const editOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.edit ?? [t.record.grain === 4 ? 3 : t.record.grain === 8 ? 4 : 1, was.cells.length / 5, ...was.cells] }
+  /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
+  const emptying = (t) => {
+    const was = editOf(t), per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+    const edit = was.slice()
+    for (let k = 2; k < edit.length; k += 5) {
+      edit[k + 4] = 0
+      const lo = [Math.floor(edit[k] / per), Math.floor(edit[k + 2] / per), Math.floor(edit[k + 3] / per)], hi = [Math.floor((edit[k + 1] - 1) / per) + 1, lo[1] + 1, lo[2] + 1]
+      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) }
+    }
+    return { edit, box }
+  }
   // A car of the valet (#2447, rules/valet.mjs) lasts as long as someone plays with it: what the file holds of it alone
   // (its record with its cells, its coming and going) leaves the file soon after it goes, and a world that starts
   // again starts without them. `of`: which car a frame of the log is of.
   const PRUNE_AFTER = 60_000, frameOf = new WeakMap(), cleared = new Set()
   let pruning = null
   const note = (ask, at) => {
+    if (mends) {
+      const built = ask.built ? `${ask.built.rule}/${ask.built.id}` : ''
+      if (ask.built?.gone) stays.delete(built)
+      else if (theirs(ask)) staying(built, ask.edit)
+      const went = ask.gone && !ask.edit && things.get(ask.gone)
+      if (went && !lives(went.record) && !went.record.held) staying('', editOf(went))
+    }
     if (ask.rule) { rules.set(ask.rule.id, ask.rule); awaited.delete(ask.rule.id); if (ask.rule.id === TALK.id) talks = true }
     else if (ask.unrule) { rules.delete(ask.unrule); if (ask.unrule === TALK.id) { talks = false; given = false } }
     else if (ask.realm) {
@@ -90,38 +124,25 @@ function open(of) {
     }
     // Picked up, a thing's record says who holds it; put down, where it now stands, and its cells are the rows of that ask.
     else if (ask.hold !== undefined) { const t = things.get(ask.hold); if (t) t.record.held = ask.by; going.delete(ask.hold) }
-    else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
+    else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.shape = null; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
     else if (ask.gone) { things.delete(ask.gone); going.delete(ask.gone); if (VALET_ID.test(ask.gone)) { cleared.add(ask.gone); pruning ??= setTimeout(prune, PRUNE_AFTER).unref() } }
     else if (ask.thing && (ask.edit || ask.cells)) { things.set(ask.thing.id, { record: ask.thing, box: ask.box, at }); coming.delete(ask.thing.id) }
     else if (ask.thing && things.has(ask.thing.id)) Object.assign(things.get(ask.thing.id).record, ask.thing)
   }
   sweep(worldFile)
   if (existsSync(worldFile)) {
-    const all = readFileSync(worldFile)
-    for (let at = 0; at + 12 <= all.length;) {
-      const kind = all.readUInt32LE(at), size = all.readUInt32LE(at + 8)
-      if (at + 12 + size > all.length) break
-      let k = kept(kind, all.subarray(at + 12, at + 12 + size))
+    const all = readFileSync(worldFile), bad = []
+    for (const { kind, is, bad: some } of framesIn(all)) {
+      if (some) { bad.push(some); continue }
+      let k = is
       if (k?.ask && VALET_ID.test(k.ask.thing?.id ?? k.ask.gone ?? '')) k = null
-      if (k) { if (k.edit) thread.postMessage({ replay: k.edit, built: k.ask?.built }); if (k.ask) note(k.ask, log.length); log.push(frame(kind, log.length, k.payload)) }
-      at += 12 + size
+      if (k) { if (k.edit) thread.postMessage({ replay: k.edit, built: k.ask?.built, loose: mendable(k.ask) }); if (k.ask) note(k.ask, log.length); log.push(frame(kind, log.length, k.payload)) }
     }
+    // (Before the file is written anew, which leaves it out.)
+    if (bad.length) console.error(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${setAside(worldFile, all, bad)}`)
   }
-  writeFileSync(worldFile, Buffer.concat(log))
+  rewrite(worldFile, Buffer.concat(log))
   let logBytes = log.reduce((n, f) => n + f.length, 0)
-  /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
-  const rowsOf = (t) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
-  /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
-  const emptying = (t) => {
-    const was = JSON.parse(log[t.at].subarray(12).toString('utf8')).edit, per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-    const edit = was.slice()
-    for (let k = 2; k < edit.length; k += 5) {
-      edit[k + 4] = 0
-      const lo = [Math.floor(edit[k] / per), Math.floor(edit[k + 2] / per), Math.floor(edit[k + 3] / per)], hi = [Math.floor((edit[k + 1] - 1) / per) + 1, lo[1] + 1, lo[2] + 1]
-      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) }
-    }
-    return { edit, box }
-  }
   // Things that lived (#245: a record whose controls have a motor) get up again where they last slept: bodies are
   // not kept, and the edit that took their cells out is.
   // A thing that was in someone's hand when the world stopped is in nobody's now: it is put down where it was taken from.
@@ -230,9 +251,10 @@ function open(of) {
     folding.unref()
   }
   async function foldNow() {
-    if (closing || down) return false
+    // (While it is being made shorter by what was mended it is about to be another file. What waits for that goes out of it here.)
+    if (closing || down || shorter?.running) return false
     const began = performance.now(), turn = shortened, count = log.length, bytes = logBytes
-    const work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, count, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])) })
+    const lent = shorter?.lend(), work = folded({ core: announcedBuild.bytes, file: worldFile, bytes, count, mended: lent?.boxes, own: log.flatMap((f, i) => (frameOf.has(f) ? [i] : [])) })
     stopFold = work.stop
     try {
       // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither.)
@@ -243,8 +265,9 @@ function open(of) {
       // What was done meanwhile goes behind it, and it takes the old one's place, all at once.
       const kept = frames.length, tail = log.slice(count).map((f, i) => renumbered(f, kept + i))
       install(made, Buffer.concat(tail), worldFile)
-      relog([...frames, ...tail], (at) => (at < count ? now.get(at) : at - count + kept))
-    } finally { stopFold = null; rmSync(work.into, { force: true }) }
+      lent?.took()
+      relog([...frames, ...tail], (at) => (at < count ? now.get(at) : at - count + kept), (n) => n - count + kept)
+    } finally { stopFold = null; rmSync(work.into, { force: true }); shorter?.on(0) }
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was folded: ${count} frames, ${bytes} bytes, and now ${log.length}, ${logBytes} bytes, in ${(performance.now() - began).toFixed(0)} ms`)
     return true
   }
@@ -254,16 +277,36 @@ function open(of) {
     const next = left.map(([, f], i) => renumbered(f, i))
     replace(worldFile, Buffer.concat(next))
     // (A thing's cells are a frame of its own, which is never cut: it is only somewhere else now.)
-    relog(next, (at) => now.get(at))
+    relog(next, (at) => now.get(at), (n) => { let of = 0; while (of < left.length && left[of][0] < n) of++; return of })
   }
-  /** What was done is these frames now, as the world's file already is; `where`: the place of a frame that was at a place. */
-  function relog(next, where) {
+  /**
+   * What was done is these frames now, as the world's file already is; `where`: the place of a frame that was at a place;
+   * `first`: how many of them the first so many of the old ones are.
+   */
+  function relog(next, where, first) {
     shortened++
+    shorter?.renumbered(first)
     ahead = Math.max(0, next.length - (log.length - ahead))
     for (const t of things.values()) t.at = where(t.at)
     log.length = 0
     for (const f of next) log.push(f)
     logBytes = log.reduce((n, f) => n + f.length, 0)
+  }
+  /** The file made shorter by what has been mended (if it is to be folded as well, that is done in between), and whether the world's process has places it has not yet tried to mend. */
+  const shorter = mends && mended({
+    log, file: worldFile, own: (f) => frameOf.has(f), renumbered, relog, turn: () => shortened, folding: () => !!stopFold,
+    became: (f, out) => { const car = frameOf.get(f); if (car) frameOf.set(out, car) },
+    rested() { if (stopFold) return; clearTimeout(folding); folding = null; foldSoon(0) },
+    say: (what) => console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${what}`),
+  })
+  let mendsWait = false
+  const heardMends = ({ ask, n, mended: boxes, waiting }) => {
+    if (ask) {
+      const stand = [...things.values()].filter((t) => !lives(t.record) && !t.record.held).map((t) => ({ box: t.box ??= emptying(t).box, get boxes() { return t.shape ??= shapeOf(editOf(t)) } }))
+      thread.postMessage({ mends: { n, built: nearTo(ask, [...stand, ...[...stays.values()].flat()]) } })
+    }
+    if (boxes) shorter.done(boxes)
+    if (waiting !== undefined) mendsWait = waiting
   }
   const minds = door({ send, answer: (thought) => thread.postMessage({ thought }), voiced: (voiced) => {
     thread.postMessage({ voiced })
@@ -277,6 +320,7 @@ function open(of) {
     // What the anchor zones remember (#226), written beside the world's file; and the file compacted after heals.
     if (m.anchorsKept !== undefined) { try { replace(anchorsFile(worldFile), m.anchorsKept) } catch (e) { console.error(`the anchor zones were not kept: ${e}`) } return }
     if (m.compact) { try { compact() } catch (e) { console.error(`the world's file was not compacted: ${e.stack ?? e}`) } return }
+    if (m.mends) return heardMends(m.mends)
     // An actor was asked to think (#264): handed to whoever voices this world. This server runs no model.
     if (m.think) return minds.think(m.think)
     if (m.bulletin || m.extraction || m.minigame || m.director) {
@@ -341,8 +385,8 @@ function open(of) {
   const body = async (req, most) => { const parts = []; let size = 0; for await (const chunk of req) { size += chunk.length; if (size > most) return null; parts.push(chunk) } try { return JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return undefined } }
   world = {
     body,
-    /** Whether nobody reads it, nothing waits for its answer and nothing in it moves — or its thread died: it may then be stopped or restarted. */
-    get idle() { return !!down || (readers.size === 0 && waiting.size === 0 && !moving) },
+    /** Whether nobody reads it, nothing waits for its answer, nothing in it moves and (the shared city) nothing waits to be mended — or its thread died: it may then be stopped or restarted. */
+    get idle() { return !!down || (readers.size === 0 && waiting.size === 0 && !moving && !shorter?.busy && !(mendsWait && of.id === HOME)) },
     /** Whether this world's worker thread has died and must be replaced before handling new requests. */
     get dead() { return !!down && !closing },
     get readers() { return readers.size },
@@ -350,7 +394,8 @@ function open(of) {
     async close() {
       const workerAlive = !down
       closing = true
-      await stopFold?.()
+      // (Nothing puts another file in the place of the world's from here on, and nothing is left beside it.)
+      await Promise.all([shorter?.close(), stopFold?.()])
       if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
       if (workerAlive) {
@@ -433,7 +478,7 @@ function open(of) {
       const ready = await new Promise((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: bytes, id: first }) })
       if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
       let edits = 0
-      for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built }); edits++ } }
+      for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built, loose: mendable(k.ask) }); edits++ } }
       for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
       const m = await new Promise((resolve) => { waiting.set(n, resolve); thread.postMessage({ swapped: true, id: n }) })
       if (m.error) return { edits, error: m.error, all: Number((performance.now() - began).toFixed(1)) }
@@ -628,6 +673,17 @@ function open(of) {
       if (m.error) return send(res, m.status || 409, m.error)
       if (m.removed === false) return send(res, 404, 'no anchor zone of that id is in the world')
       send(res, m.added ? 201 : 200, JSON.stringify(m.stats ?? (m.added ? { anchor: m.added, promoted: m.promoted } : { removed: true })), MIME_TYPES['.json'])
+    },
+    /** How mending stands (#2447); asked with `ahead`, its clock and no other is moved on by so many ms first: what waits is mended the sooner. */
+    async mends(req, res) {
+      if (down) return send(res, 503, 'the world has stopped')
+      if (!mends) return send(res, req.method === 'GET' ? 200 : 409, JSON.stringify({ minutes: 0 }), MIME_TYPES['.json'])
+      const on = req.method === 'POST' ? (await body(req, 256))?.ahead : 0
+      if (!Number.isFinite(on) || on < 0 || on > 86_400_000) return send(res, 400, 'ahead is how many ms, a day at most')
+      const id = questions++, m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ mends: { on }, id }) })
+      if (m.error) return send(res, m.status || 503, m.error)
+      if (on) shorter.on(on)
+      send(res, 200, JSON.stringify({ ...m.mends, file: { bytes: logBytes, ...shorter.stats } }), MIME_TYPES['.json'])
     },
     /** What it stands on, and what of that its process holds now (tiles by level), with this server's memory. */
     async ground(res) {
