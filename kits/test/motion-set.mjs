@@ -129,6 +129,7 @@ for (const kind of sided) for (const t of has(kind)) {
   const other = t.tags.map(g => g === 'left' ? 'right' : g === 'right' ? 'left' : g)
   assert.ok(has(...other).length, `${t.name} has its other side`)
 }
+for (const g of ['jog', 'sprint']) for (const kind of ['start', 'turn']) for (const a of ['90', '180']) for (const side of ['left', 'right']) assert.ok(has(g, kind, a, side).length, `${kind} ${g} ${a} ${side}`)
 for (const g of ['walk', 'jog', 'sprint']) {
   // Either shoe is the last to land: a stop on one foot only makes half the stops wait a step.
   const last = new Set(has('stop', g).map(t => { const f = read(t); for (let i = f.length - 1; i > 0; i--) for (const s of [0, 1]) if (f[i].on[s] && !f[i - 1].on[s]) return s }))
