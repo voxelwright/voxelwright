@@ -84,6 +84,8 @@ export class MarchState {
   eagerGi!: boolean
   eagerRestir!: boolean
   eagerNight!: boolean
+  inlineRefl!: boolean
+  oneForm!: boolean
   requestedEnvProbeSize!: EnvProbeSize | undefined
   sunMaps!: SunMaps
   maps!: boolean

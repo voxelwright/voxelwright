@@ -60,7 +60,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const clusterActiveCount = wantsCluster ? Math.max(st.localLights.clusterCount, st.localLights.clustered?.stats().lightCount ?? 0) : 0
   const hasLocal = !extra?.skipLocalLights && (st.localLights.count > 0 || clusterActiveCount > 0)
   const wantNight = !isReadback && (lightsNow(st) > 0 || st.screen.up > 0 || hasLocal)
-  const wantFar = !wantUnder && !podiumFast && st.farMap[3] > 0
+  const wantFar = !wantUnder && !podiumFast && (st.farMap[3] > 0 || st.oneForm)
   const wantFog = !isReadback && !wantUnder && !podiumFast && st.fog > 0 && !extra?.froxelFogActive
   const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && st.localLights.stats.quality === 'high'
   const wantClusterShade = wantNight && !wantUnder && wantsCluster

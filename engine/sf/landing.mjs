@@ -1,12 +1,11 @@
-// The landing's folder (#708, page/landing.ts): what zahynailo.dev's front page needs to draw the realm's first view,
-// and nothing else, laid out as voxels.world lays out the realm (the page at the root, the engine's folders beside
-// it), for deploy/assemble.mjs to put at zahynailo.dev's root under the site.
+// The landing's folder (#708, #2288): what zahynailo.dev's live view (places/sf/landing/view.ts) needs to draw the
+// realm's first view, and nothing else, laid out as at that site's root, where deploy/landing.mjs puts it beside the
+// site's own page. The page is the site's (services/site/generator/home.mjs) and whole without any of this.
 //
-// - The page: the realm's own (sf/index.html as sf/build.mjs writes it) with the landing's bundle in place of the
-//   realm's, `data-play` (where PLAY goes) on <html>, and the realm's record without what
-//   only the game reads (kept things, street life, the packs of names, cars and life).
-// - The code: the landing's bundle and every file it reaches (its chunks, the workers it starts, the core, the sound's
-//   worklet), found by following each `./<name>.js|wasm` a file names.
+// - `view-<hash>.json`: the view's module and the realm's record without what only the game reads (kept things, street
+//   life, cars, the packs of names and life). The page is given its name and asks for it once it has shown itself.
+// - The code: the view's bundle and every file it reaches (its chunks, the workers it starts, the core), found by
+//   following each `./<name>.js|wasm` a file names.
 // - The city: the release's pointer and manifest, the tiles the sectors the view sees (page/landing-view.ts) read and
 //   those the page's core asks round the eye, the far model's landing cut, and the names of the squares the view
 //   sees; the road's marks and kerbs only from the street graphs of those squares (the squares they cover go in the
@@ -36,7 +35,8 @@ export const GRAPH_REACH = 10400
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */
 const BINARY = /\.(bay|far|bin|pack)$/
-const PLAY = 'https://voxels.world/'
+/** What of the realm's record the view reads (local.ts, bay.ts, view.ts): anything new in it stays the game's until it is named here. */
+const VIEW_READS = new Set(['id', 'name', 'world', 'release', 'pinned', 'arrive', 'upright', 'fov', 'roll', 'air', 'far', 'signs', 'bay', 'packs', 'rules', 'commit', 'proto'])
 
 /** A 1 km square's key (`542.7_4173.5`, UTM km) to its box in cells, as bay.ts `squareBox`. */
 const squareBox = (square) => {
@@ -95,11 +95,11 @@ function brotliCopy(body, brCache, quality) {
 }
 
 /**
- * Writes `<out>/landing/` from the realm's build in `out`. `page` is sf/index.html as written, `realm` the record in it,
- * `script` the landing bundle's file name under assets/, `pointer` and `manifest` the release's, `graphs` the city run's
+ * Writes `<out>/landing/` from the realm's build in `out`. `realm` is the record in its page,
+ * `script` the view's file name under assets/, `pointer` and `manifest` the release's, `graphs` the city run's
  * street graphs. Says what it wrote.
  */
-export function writeLanding({ out, page, realm, script, pointer, manifest, graphs, brCache = null, quality = 11 }) {
+export function writeLanding({ out, realm, script, pointer, manifest, graphs, brCache = null, quality = 11 }) {
   const dest = join(out, 'landing')
   rmSync(dest, { recursive: true, force: true })
   const put = (path, body) => putLandingFile(dest, path, body, { brCache, quality })
@@ -112,8 +112,6 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   // ── The code ──
   const assetDir = join(out, 'assets'), code = reached(assetDir, script)
   for (const f of code) copyFileSync(join(assetDir, f), join(mkdirOf(join(dest, 'assets')), f))
-  cpSync(join(out, 'kit'), join(dest, 'kit'), { recursive: true })
-  if (existsSync(join(out, 'page/sound/ai'))) cpSync(join(out, 'page/sound/ai'), join(dest, 'page/sound/ai'), { recursive: true })
 
   // ── The road's marks and kerbs round the arrival ──
   const near = mkdtempSync(join(tmpdir(), 'landing-graphs-'))
@@ -175,24 +173,16 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   if (realm.packs?.landing) copy(join(from, realm.packs.landing), `${rel}/${realm.packs.landing}`)
   else for (const rec of Object.values(manifest.far?.landing?.tiles ?? {})) copy(join(from, rec.path), `${rel}/${rec.path}`)
 
-  // ── Beside the page: the loader's postcards, the credits, the eggs ──
-  for (const f of readdirSync(join(out, 'sf'))) if (/^loader-card-.*\.webp$/.test(f) || f === 'CREDITS.txt') copy(join(out, 'sf', f), f)
+  // ── Beside the page: the credits, the eggs ──
+  copy(join(out, 'sf/CREDITS.txt'), 'CREDITS.txt')
   if (existsSync(join(out, 'sf/eggs'))) cpSync(join(out, 'sf/eggs'), join(dest, 'eggs'), { recursive: true })
 
-  // ── The page ──
-  // Not what only the game reads: its kept things, its street life, and the packs it alone opens (names come square
-  // by square, the few round the eye).
-  const { kept: _kept, street: _street, ...record } = realm
-  const packs = realm.packs ? Object.fromEntries(Object.entries(realm.packs).filter(([k]) => k === 'dir' || k === 'landing')) : undefined
-  const landing = { ...record, ...(packs ? { packs } : {}) }
-  const html = page
-    .replace('<html lang="en">', `<html lang="en" data-play="${PLAY}">`)
-    .replace(/<!--vw-preloads-->[\s\S]*?<!--\/vw-preloads-->/, '')
-    .replace(/<link rel="modulepreload" href="[^"]+">/, `<link rel="modulepreload" href="./assets/${script}">`)
-    .replace(/<script type="application\/json" id="realm">[\s\S]*?<\/script>/, () => `<script type="application/json" id="realm">${JSON.stringify(landing).replace(/</g, '\\u003c')}</script>`)
-    .replace(/<script type="module" src="[^"]+">/, `<script type="module" src="./assets/${script}">`)
-  if (!html.includes(`src="./assets/${script}"`) || !html.includes('data-play')) throw new Error('sf/index.html changed shape: the landing page was not written (sf/landing.mjs)')
-  writeFileSync(join(dest, 'index.html'), html)
+  // ── What the page is told ──
+  const record = Object.fromEntries(Object.entries(realm).filter(([k]) => VIEW_READS.has(k)))
+  if (realm.packs) record.packs = Object.fromEntries(Object.entries(realm.packs).filter(([k]) => k === 'dir' || k === 'landing'))
+  const told = JSON.stringify({ script: `/assets/${script}`, realm: record })
+  const name = `view-${createHash('sha256').update(told).digest('hex').slice(0, 12)}.json`
+  writeFileSync(join(dest, name), told)
 
   let files = 0, bytes = 0
   const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const at = join(d, e.name); if (e.isDirectory()) walk(at); else { files++; bytes += statSync(at).size } } }

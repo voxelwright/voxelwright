@@ -102,6 +102,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.eagerGi = Boolean(options?.eagerGi)
   st.eagerRestir = Boolean(options?.eagerRestir)
   st.eagerNight = Boolean(options?.eagerNight)
+  st.inlineRefl = options?.inlineRefl ?? !isPhone
+  st.oneForm = Boolean(options?.oneForm && st.hasCompute && !st.behind)
   st.requestedEnvProbeSize = options?.envProbeSize
 
 

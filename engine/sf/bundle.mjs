@@ -2,8 +2,8 @@
 // Car Podium (podium/build.mjs): page/main.ts and the modules it starts by address (its workers, the AudioWorklet, the
 // kit's fonts), each `new URL('<relative>', import.meta.url)` rewritten to its bundled file, under `<out>/assets/`.
 // `extra` adds entries of the caller's own (the podium's page, which the realm never ships), split against the same
-// chunks as main. `landing` adds zahynailo.dev's landing (#708, page/landing.ts): the same page bundled apart with
-// `globalThis.VW_LANDING` true, so the game's modules fold out of it; every other bundle has it false.
+// chunks as main. `landing` adds zahynailo.dev's live view (#2288, places/sf/landing/view.ts), bundled apart from the
+// realm's page: nothing of the game is in it.
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -391,15 +391,15 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
 }
 
 /**
- * The landing's bundle (#708, page/landing.ts, sf/landing.mjs): the same page with `globalThis.VW_LANDING` true, so the
- * game's modules fold out of it. Built apart (its own chunks, hashed as the realm's are) into assets/; the workers, the
- * kit and the fonts it names by address are the realm's own files (`entryFiles`). Returns its entry's file name.
+ * The landing's bundle (#2288, sf/landing.mjs): zahynailo.dev's live view (places/sf/landing/view.ts), a module that
+ * imports what the picture needs and nothing of the game. Built apart (its own chunks, hashed as the realm's are) into
+ * assets/; the workers it names by address are the realm's own files (`entryFiles`). Returns its entry's file name.
  */
 async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail }) {
   const assetDir = join(out, 'assets'), apart = join(out, '.landing-build')
   const landingBuilt = await esbuild.build({
     absWorkingDir: root,
-    entryPoints: { landing: '../games/voxels-world/places/sf/landing.ts' },
+    entryPoints: { view: '../games/voxels-world/places/sf/landing/view.ts' },
     outdir: apart,
     bundle: true,
     splitting: true,
@@ -426,7 +426,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
     landingTexts.set(file, text)
   }
   const { renames: landingRenames, contents: landingContents } = rehashChunks(landingTexts)
-  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === '../games/voxels-world/places/sf/landing.ts'))
+  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === '../games/voxels-world/places/sf/landing/view.ts'))
   landingFile = landingRenames.get(landingFile) ?? landingFile
   for (const [newName, text] of landingContents) {
     const to = join(assetDir, newName)
