@@ -7,7 +7,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { ADS } from '../places/sf/ad-boards/ads.ts'
-import { boardEdit, DOWN_AT, faceOut, isDown, mirrored, shapeOf, shareOf, standing, TILES } from '../places/sf/ad-boards/board.ts'
+import { boardEdit, columnGone, DOWN_AT, faceOut, isDown, mirrored, postsOf, shapeOf, standing, TILES } from '../places/sf/ad-boards/board.ts'
 import { adHunt, FORGET_PAST, LAY_WITHIN } from '../places/sf/ad-boards/hunt.ts'
 import { PLACED } from '../places/sf/ad-boards/placed.ts'
 import { AD_BOARDS_KEY, adTally } from '../places/sf/ad-boards/records.ts'
@@ -27,6 +27,8 @@ const memory = (start = {}) => {
   const kept = new Map(Object.entries(start))
   return { kept, getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v) } }
 }
+/** What a rocket carves, at most (combat-spells.ts `shockwaveBlast`). */
+const ROCKET = 12
 const FULL = (kind) => (2 ** (TILES[kind][0] * TILES[kind][1]) - 1) >>> 0
 
 test('every ad is one of a kind, readable, and on a board', () => {
@@ -69,15 +71,18 @@ test('a board is laid inside its own box, and all of its panel is there', () => 
     }
     const cells = new Set()
     for (let i = 2; i < words.length; i += 7) for (let x = words[i]; x < words[i + 1]; x++) for (let y = words[i + 2]; y < words[i + 3]; y++) for (let z = words[i + 4]; z < words[i + 5]; z++) cells.add(`${x},${y},${z}`)
-    assert.equal(standing(b, (x, y, z) => cells.has(`${x},${y},${z}`)), FULL(b.kind), `${b.id} has a hole in it`)
+    const solid = (x, y, z) => cells.has(`${x},${y},${z}`)
+    assert.deepEqual(standing(b, solid), { mask: FULL(b.kind), share: 1 }, `${b.id} has a hole in it`)
+    assert.equal(columnGone(b, solid), false, `${b.id} stands on nothing`)
   }
 })
 
 test('what is left of a panel: shares, and the back read from behind', () => {
-  assert.equal(shareOf(FULL('pole'), 'pole'), 1)
-  assert.equal(isDown(FULL('pole'), 'pole'), false)
-  assert.equal(isDown(0, 'kiosk'), true)
-  assert.ok(isDown(0b111111111111, 'pole'), `half gone (${DOWN_AT}) is down`)
+  for (const kind of ['pole', 'roof', 'kiosk']) {
+    assert.equal(isDown(1, kind), false)
+    assert.equal(isDown(0.93, kind), false, 'one hole is no board down')
+    assert.equal(isDown(DOWN_AT[kind], kind), true)
+  }
   assert.equal(mirrored(1, 'pole'), 1 << 7)
   assert.equal(mirrored(1 << 8, 'pole'), 1 << 15)
   for (const m of [0, 1, 0b1011, FULL('kiosk')]) assert.equal(mirrored(mirrored(m, 'kiosk'), 'kiosk'), m)
@@ -113,6 +118,7 @@ async function field(board, { counted = [] } = {}) {
     editsSince: (from) => edits.slice(from),
     counted: (id) => down.has(id),
     count: (s) => { down.add(s.b.id); log.push('counted') },
+    strike: (at, radius) => hear(core.bodies_blast(...at, radius, -1, 0)),
     colours: () => [3, 4],
   }, (b) => TILES[b.kind])
   /** What the core did, as the page hears it: its edits are the world's, and `heard` sees the rest. */
@@ -125,28 +131,44 @@ async function field(board, { counted = [] } = {}) {
     hear(core.bodies_blast(...at.map(Math.round), radius, -1, 1), heard)
     for (let t = 0; t < seconds; t += 1 / 60) hear(core.bodies_advance(1 / 60), heard)
   }
-  return { core, hunt, s: hunt.all[0], log, down, keep, edits, write, blast, run: (eye, seconds = 1) => { for (let t = 0; t < seconds; t += 0.05) hunt.step(0.05, eye) } }
+  return { core, hunt, s: hunt.all[0], log, down, keep, edits, write, blast, wait: (seconds) => { for (let t = 0; t < seconds; t += 1 / 60) hear(core.bodies_advance(1 / 60)) }, run: (eye, seconds = 1) => { for (let t = 0; t < seconds; t += 0.05) hunt.step(0.05, eye) } }
 }
+/** How much of a board's panel is left, by the cells of the real world. */
+const left = (f) => standing(f.s.b, (...at) => f.core.world_kind(...at) !== 0).share
 const near = (b) => [b.at[0] + 300, b.base, b.at[1] + 300]
 const firstOf = (kind) => PLACED.find((b) => b.kind === kind)
 
-for (const kind of ['pole', 'roof', 'kiosk']) test(`a ${kind} board: a rocket in its face takes it down, and it counts once`, async () => {
-  const b = firstOf(kind), f = await field(b), { mid, frame } = shapeOf(b)
+/** Rockets in the face of a board, at each of `us` along it, until it counts. Returns how many. */
+const rockets = (f, us) => {
+  const { mid, frame: { right, normal } } = shapeOf(f.s.b), out = faceOut(f.s.b.kind)
+  for (const [i, u] of us.entries()) {
+    f.blast([mid[0] + right[0] * u + normal[0] * out, mid[1], mid[2] + right[1] * u + normal[1] * out], ROCKET)
+    f.run(near(f.s.b))
+    if (f.log.includes('counted')) return i + 1
+  }
+  return Infinity
+}
+const byHeight = (kind) => PLACED.filter((b) => b.kind === kind).sort((a, b) => a.base - a.foot - b.base + b.foot)
+for (const [kind, us, most] of [['pole', [40, -40, 10], 2], ['roof', [0, 28, -28], 3], ['kiosk', [0], 1]]) test(`a ${kind} board: at most ${most} rocket(s) in its face take it down, all of it, and it counts once`, async () => {
+ // The lowest there is and the highest.
+ for (const b of [byHeight(kind)[0], byHeight(kind).at(-1)]) {
+  const f = await field(b)
   f.run(near(b))
   assert.deepEqual(f.log, ['laid'], 'laid once as the player comes near')
   assert.equal(f.s.mask, FULL(kind))
-  assert.equal(standing(b, (...at) => f.core.world_kind(...at) !== 0), FULL(kind), 'the real world has all of it')
-  f.blast([mid[0] + frame.normal[0] * faceOut(kind), mid[1], mid[2] + frame.normal[1] * faceOut(kind)], 40)
+  const stands = () => standing(b, (...at) => f.core.world_kind(...at) !== 0).mask
+  assert.equal(stands(), FULL(kind), 'the real world has all of it')
+  assert.ok(rockets(f, us) <= most, `${b.id}: ${Math.round(left(f) * 100)}% of it still stands`)
+  f.wait(4)
   f.run(near(b))
-  assert.deepEqual(f.log, ['laid', 'counted'], `${f.s.mask.toString(2)} of it stands`)
-  const { right } = frame, left = f.s.mask
-  for (const u of [-50, 50]) f.blast([mid[0] + right[0] * u, mid[1], mid[2] + right[1] * u], 40)
+  assert.equal(f.s.mask, stands(), 'its picture still goes with its cells')
+  if (kind !== 'kiosk') assert.ok(left(f) < 0.1, `with its posts gone the rest falls: ${Math.round(left(f) * 100)}% is left`)
+  const { mid } = shapeOf(b)
+  f.blast([mid[0], mid[1], mid[2]], 40)
   f.run(near(b))
-  assert.deepEqual(f.log, ['laid', 'counted'], 'and not twice')
-  assert.equal(f.s.mask, standing(b, (...at) => f.core.world_kind(...at) !== 0), 'and its picture still goes with its cells')
-  if (kind !== 'kiosk') assert.notEqual(f.s.mask, left, 'more of it went')
+  assert.equal(f.log.filter((what) => what === 'counted').length, 1, 'and not twice')
+ }
 })
-
 test('a rocket low on the column brings the whole board down', async () => {
   const b = PLACED.find((b) => b.kind === 'pole' && b.base - b.foot > 100), f = await field(b)
   f.run(near(b))
@@ -207,23 +229,38 @@ test('no board is laid far off, and only a few at a time', () => {
   assert.equal(laid.length, hunt.all.filter((s) => hunt.away(s, eye) < LAY_WITHIN).length)
 })
 
-test('a part that breaks off takes its tiles of the picture, however it lies', () => {
-  const face = { at: [100, 50, 200], hu: [73, 0, 0], hv: [0, 22, 0], mask: FULL('pole') }
-  const whole = { id: 1, pos: [100, 50, 198], rot: [0, 0, 0, 1], low: [-75, -25, -4], size: [150, 50, 8] }
+/** A box of cells as the physics tells of it, its faces along z only (support/mod.rs `faces_of`), without those `gone` says are not there. */
+const block = (size, low, pos, gone = () => false) => {
+  const faces = []
+  for (let y = 0; y < size[1]; y++) for (let x = 0; x < size[0]; x++) if (!gone(x, y)) for (const [z, side] of [[0, 0], [size[2] - 1, 1]]) faces.push(x | (y << 10) | (z << 20), 1 | (2 << 8) | (side << 10) | (9 << 16))
+  return { id: 1, pos, rot: [0, 0, 0, 1], low, size, faces: Uint32Array.from(faces) }
+}
+test('a part that breaks off takes the tiles that are on it, however it lies', () => {
+  const face = { at: [100, 50, 200], hu: [73, 0, 0], hv: [0, 22, 0], mask: FULL('pole') }, half = 0b1111_00001111_00001111
+  const whole = block([146, 44, 6], [-73, -22, -3], [100, 50, 195.9])
   assert.equal(tilesOn(face, TILES.pole, whole), FULL('pole'))
-  const left = { ...whole, pos: [63, 50, 198], low: [-37, -25, -4], size: [73, 50, 8] }
-  assert.equal(tilesOn(face, TILES.pole, left), 0b1111_00001111_00001111, 'its left half: four columns of eight')
+  const left = block([73, 44, 6], [-36, -22, -3], [63, 50, 195.9])
+  assert.equal(tilesOn(face, TILES.pole, left), half, 'its left half: four columns of eight')
   assert.equal(tilesOn({ ...face, mask: 0b11 }, TILES.pole, left), 0b11, 'only what still shows')
   assert.equal(tilesOn(face, TILES.pole, { ...whole, pos: [100, 50, 240] }), 0, 'a part behind it has none')
+  assert.equal(tilesOn({ ...face, at: [100, 50, 191.8], hu: [-73, 0, 0] }, TILES.pole, left), 0b11110000_11110000_11110000, 'and the picture on its back is the other way about')
+  // Its box reaches over tiles it has no cells under: a hole, or panel that still stands.
+  const torn = block([146, 44, 6], [-73, -22, -3], [100, 50, 195.9], (x, y) => x >= 73 && y >= 4)
+  assert.equal(tilesOn(face, TILES.pole, torn), half, 'a strip along the bottom takes no tile of the other half')
   // The whole thing turned a quarter about the way up: the same tiles.
   const q = [0, Math.SQRT1_2, 0, Math.SQRT1_2], about = (v) => { const t = turned(q, [v[0] - 100, v[1] - 50, v[2] - 198]); return [t[0] + 100, t[1] + 50, t[2] + 198] }
-  assert.equal(tilesOn({ at: about(face.at), hu: turned(q, face.hu), hv: turned(q, face.hv), mask: face.mask }, TILES.pole, { ...left, pos: about(left.pos), rot: q }), 0b1111_00001111_00001111)
+  assert.equal(tilesOn({ at: about(face.at), hu: turned(q, face.hu), hv: turned(q, face.hv), mask: face.mask }, TILES.pole, { ...left, pos: about(left.pos), rot: q }), half)
 })
 
+/** The picture on the front of a board. */
+const pictureOf = (b) => {
+  const { mid, wide, high, frame: { right, normal } } = shapeOf(b), out = faceOut(b.kind)
+  return { at: [mid[0] + normal[0] * out, mid[1], mid[2] + normal[1] * out], hu: [(right[0] * wide) / 2, 0, (right[1] * wide) / 2], hv: [0, high / 2, 0], mask: FULL(b.kind) }
+}
+const bits = (mask) => mask.toString(2).replaceAll('0', '').length
 test('the pieces the real core tells of when a column is cut carry the picture down', async () => {
-  const b = PLACED.find((b) => b.kind === 'pole' && b.base - b.foot > 100), f = await field(b), { mid, wide, high, frame: { right, normal } } = shapeOf(b)
+  const b = PLACED.find((b) => b.kind === 'pole' && b.base - b.foot > 100), f = await field(b), face = pictureOf(b)
   f.run(near(b))
-  const out = faceOut('pole'), face = { at: [mid[0] + normal[0] * out, mid[1], mid[2] + normal[1] * out], hu: [(right[0] * wide) / 2, 0, (right[1] * wide) / 2], hv: [0, high / 2, 0], mask: FULL('pole') }
   let taken = 0
   f.blast([b.at[0] + 6, b.foot + 30, b.at[1]], 40, 1, (told) => {
     for (const born of told.born) {
@@ -233,7 +270,30 @@ test('the pieces the real core tells of when a column is cut carry the picture d
       face.mask = (face.mask & ~part) >>> 0
     }
   })
-  assert.ok(shareOf(taken, 'pole') > 0.6, `${Math.round(shareOf(taken, 'pole') * 100)}% of the picture came down with the board`)
+  assert.ok(bits(taken) / 24 > 0.6, `${bits(taken)} of 24 tiles came down with the board`)
+})
+
+test('every tile of a board shot down is on the part that has its cells, and none that still stands', async () => {
+  for (const kind of ['pole', 'roof']) {
+    const b = firstOf(kind), f = await field(b), { mid, frame: { right } } = shapeOf(b), face = pictureOf(b)
+    f.run(near(b))
+    let taken = 0
+    const told = (told) => {
+      for (const born of told.born) {
+        const part = tilesOn(face, TILES[kind], partOf(born, { pos: born.low.map((v, a) => v + born.com[a]), rot: [0, 0, 0, 1] }))
+        assert.equal(part & standing(b, (...at) => f.core.world_kind(...at) !== 0).mask, 0, `${b.id}: a tile that stands was taken`)
+        taken |= part; face.mask = (face.mask & ~part) >>> 0
+      }
+    }
+    f.blast([mid[0] + right[0] * 30, mid[1], mid[2] + right[1] * 30], ROCKET, 1, told)
+    // It loses its posts: what is left goes in one or two parts, and all of its picture with those.
+    const rest = standing(b, (...at) => f.core.world_kind(...at) !== 0).mask
+    assert.ok(bits(rest) >= 8, `${b.id}: the first rocket left ${bits(rest)} tiles`)
+    taken = 0
+    for (const { at, radius } of postsOf(b)) f.blast(at, radius, 0.05, told)
+    f.blast([mid[0], b.foot - 50, mid[2]], 1, 1, told)
+    assert.ok(bits(taken & rest) >= bits(rest) * 0.7, `${b.id}: ${bits(taken & rest)} of the ${bits(rest)} tiles left came down on a part`)
+  }
 })
 
 test('the tally: counts once, keeps what other tabs and older cities counted, and shrugs at a damaged save', () => {

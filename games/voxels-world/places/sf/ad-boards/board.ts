@@ -34,8 +34,16 @@ export const PANEL: Record<BoardKind, { wide: number; high: number; deep: number
 }
 /** How the panel is looked at to say what still stands: tiles across and up (a bit each in a screen's mask, so 32 at most). */
 export const TILES: Record<BoardKind, readonly [number, number]> = { pole: [8, 3], roof: [8, 3], kiosk: [2, 3] }
-/** A board is down when no more than this share of its panel is left: one rocket in the middle of it, or its column cut. */
-export const DOWN_AT = 0.5
+/**
+ * How much of a panel is left, at most, when the board counts as down. A rocket carves 12 cells round where it hits
+ * (combat-spells.ts `shockwaveBlast`): with what that shakes loose, one to three anywhere on a big panel do, and one
+ * does for a kiosk. A big board loses its posts then (`postsOf`), so what is left of it falls.
+ */
+export const DOWN_AT: Record<BoardKind, number> = { pole: 0.85, roof: 0.85, kiosk: 0.5 }
+/** The share of a pole's column that carries the board: with less of it left somewhere, the board is down too. */
+const CARRIES = 0.5
+/** Half the width of a pole's column, and where the legs of a board on a roof are, along it. */
+const COLUMN = 5, LEGS = [-62, -31, 0, 31, 62], BREAKS = 16
 
 // Materials (engine/core/src/kinds.rs) and the greys of what holds a board up.
 const CONCRETE = 7, PLASTER = 9, STEEL = 12, LAMP = 15
@@ -113,24 +121,51 @@ export function boardEdit(b: BoardRecord, colours: readonly [number, number]): E
       block(u - 3, u + 3, side > 0 ? to - 2 : from, side > 0 ? to : from + 2, b.base - 2, b.base, LAMP | PALE)
     }
   }
-  if (b.kind === 'pole') block(-5, 5, -5, 5, b.foot - 8, b.base - 3, CONCRETE | GREY)
-  else for (const u of [-62, -31, 0, 31, 62]) block(u - 2, u + 2, -thick, thick, b.foot - 2, b.base - 3, CONCRETE | GREY)
+  if (b.kind === 'pole') block(-COLUMN, COLUMN, -COLUMN, COLUMN, b.foot - 8, b.base - 3, CONCRETE | GREY)
+  else for (const u of LEGS) block(u - 2, u + 2, -thick, thick, b.foot - 2, b.base - 3, CONCRETE | GREY)
   return boxes(Int32Array.from(words), shapeOf(b).box)
 }
 
-/** Which tiles of a board's panel stand, a bit each, across from the reader's left then up: `solid` looks at one cell. */
-export function standing(b: BoardRecord, solid: (x: number, y: number, z: number) => boolean): number {
+/**
+ * What a board stands on: the blasts that cut each post, so that the rest comes down. A kiosk has none: a rocket leaves
+ * little of it. The core looks for what is left unheld in a box `radius * 8 + 32` cells across round a blast (far.rs
+ * `blast_support_size`), and takes the sides of that for ground: so the last one is in the middle and `BREAKS` big, to
+ * have the whole panel in its box. It is clear of the roof below, or of the ground.
+ */
+export function postsOf(b: BoardRecord): { at: [number, number, number]; radius: number }[] {
+  if (b.kind === 'kiosk') return []
+  const { right } = frameOf(b.bearing), y = Math.min(b.foot + 40, Math.max(b.foot + BREAKS + 2, b.base - 24))
+  const cut = (u: number, y: number, radius: number) => ({ at: [Math.round(b.at[0] + right[0] * u), Math.round(y), Math.round(b.at[1] + right[1] * u)] as [number, number, number], radius })
+  return [...(b.kind === 'roof' ? LEGS.filter((u) => u).map((u) => cut(u, Math.min(b.foot + 11, b.base - 10), 8)) : []), cut(0, y, BREAKS)]
+}
+
+/** What is left of a board: which tiles of its panel stand (a bit each, across from the reader's left then up), and how much of the panel does. */
+export interface Left { mask: number; share: number }
+/** Looks at a board's panel: `solid` looks at one cell. */
+export function standing(b: BoardRecord, solid: (x: number, y: number, z: number) => boolean): Left {
   const { frame: { right }, mid, wide, high } = shapeOf(b), [cols, rws] = TILES[b.kind]
-  let mask = 0
+  let mask = 0, all = 0
   for (let j = 0; j < rws; j++) for (let i = 0; i < cols; i++) {
     let there = 0
-    for (const s of [0.2, 0.5, 0.8]) for (const t of [0.25, 0.75]) {
-      const u = ((i + s) / cols - 0.5) * wide, y = b.base + ((j + t) / rws) * high
+    for (let s = 0; s < 4; s++) for (let t = 0; t < 3; t++) {
+      const u = ((i + (s + 0.5) / 4) / cols - 0.5) * wide, y = b.base + ((j + (t + 0.5) / 3) / rws) * high
       if (solid(Math.floor(mid[0] + right[0] * u), Math.floor(y), Math.floor(mid[2] + right[1] * u))) there++
     }
-    if (there > 3) mask |= 1 << (j * cols + i)
+    all += there
+    if (there > 6) mask |= 1 << (j * cols + i)
   }
-  return mask >>> 0
+  return { mask: mask >>> 0, share: all / (cols * rws * 12) }
+}
+/** Whether a pole's column is cut, or as good as: some slice of it has too little left. */
+export function columnGone(b: BoardRecord, solid: (x: number, y: number, z: number) => boolean): boolean {
+  if (b.kind !== 'pole') return false
+  const { normal, right } = frameOf(b.bearing), at = [-3.5, 0, 3.5]
+  for (let y = b.foot; y < b.base - 3; y += 3) {
+    let there = 0
+    for (const u of at) for (const w of at) if (solid(Math.floor(b.at[0] + right[0] * u + normal[0] * w), y, Math.floor(b.at[1] + right[1] * u + normal[1] * w))) there++
+    if (there < 9 * CARRIES) return true
+  }
+  return false
 }
 /** The tiles as the back's reader sees them: the same rows, right to left. */
 export function mirrored(mask: number, kind: BoardKind): number {
@@ -139,9 +174,5 @@ export function mirrored(mask: number, kind: BoardKind): number {
   for (let j = 0; j < rws; j++) for (let i = 0; i < cols; i++) if ((mask >>> (j * cols + i)) & 1) out |= 1 << (j * cols + cols - 1 - i)
   return out >>> 0
 }
-export function shareOf(mask: number, kind: BoardKind): number {
-  let on = 0
-  for (let m = mask >>> 0; m; m &= m - 1) on++
-  return on / (TILES[kind][0] * TILES[kind][1])
-}
-export const isDown = (mask: number, kind: BoardKind) => shareOf(mask, kind) <= DOWN_AT
+/** Whether a board is down, by what is left of its panel; a column that is gone (`columnGone`) says so too. */
+export const isDown = (share: number, kind: BoardKind) => share <= DOWN_AT[kind]

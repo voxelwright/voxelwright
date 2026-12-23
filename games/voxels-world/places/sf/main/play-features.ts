@@ -171,7 +171,7 @@ export interface PlayFeaturesDeps {
   readonly registerRegion?: (spec: NonNullable<Ask['regionRegister']>) => Promise<number>
   readonly registerBreakaway?: (spec: NonNullable<Ask['breakawayRegister']>) => Promise<number>
   /** The pictures on the city's AI billboards: where they draw, and how the city is seen in the frame. */
-  readonly signs?: Pick<AdBoardsInit, 'passes' | 'small' | 'reach' | 'cell' | 'day' | 'dull' | 'faced' | 'drawn'>
+  readonly signs?: Pick<AdBoardsInit, 'passes' | 'strike' | 'small' | 'reach' | 'cell' | 'day' | 'dull' | 'faced' | 'drawn'>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
   readonly nearPicture: Promise<void>

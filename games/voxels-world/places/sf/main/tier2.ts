@@ -1066,6 +1066,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     // (Read as they are now: a lost GPU's world, march and far model are replaced.)
     signs: {
       passes: pluginDraws, small: phone,
+      strike: (at, radius) => strike(at, radius, false),
       reach: () => gpuSvc.pipelines!.farModel.reach * M,
       cell: (x, y, z) => cellDrawnAt(gpuSvc.world!.levels, camera.eyeFine([x, y, z])) / FINE,
       day: () => gpuSvc.pipelines!.march.day,

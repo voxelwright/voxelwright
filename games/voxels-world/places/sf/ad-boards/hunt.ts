@@ -5,9 +5,9 @@
 // States of a board: not laid -> laid -> down -> not laid, once the player is far off (the city has put it up again by
 // the time they are back; far edits are let go of anyway, world-edits.ts `pruneEditsOp`). `reset` (the world is made
 // whole again) takes every one back to not laid. A board counted before is laid as any other, vacant, and coming down
-// again it counts nothing.
+// again it counts nothing. Going down, what is left of it loses its posts and falls: a board is down or it is not.
 import type { Edit } from '../../../../../engine/page/edits.ts'
-import { boardEdit, isDown, shapeOf, standing, type BoardRecord, type BoardShape } from './board.ts'
+import { boardEdit, columnGone, isDown, postsOf, shapeOf, standing, type BoardRecord, type BoardShape } from './board.ts'
 
 /** Boards are laid this far off (cells): past the 500 m the city is drawn in cells, so none is seen to appear. */
 export const LAY_WITHIN = 7000
@@ -41,6 +41,8 @@ export interface HuntNeeds {
   /** Whether a board is counted already; `count` counts it. */
   counted(id: string): boolean
   count(at: Standing): void
+  /** Blasts the world: what is left of a board that is down loses its posts, and falls. */
+  strike(at: readonly [number, number, number], radius: number): void
   /** The palette bytes of its two faces. */
   colours(at: Standing): readonly [number, number]
 }
@@ -90,10 +92,12 @@ export function adHunt(boards: readonly BoardRecord[], o: HuntNeeds, tiles: (b: 
   const look = () => {
     for (const s of changed) {
       s.stood ||= o.retained(s.seq)
-      s.mask = standing(s.b, solid)
+      const left = standing(s.b, solid)
+      s.mask = left.mask
       // (One that is down is still looked at: more of it may go, and its picture with that.)
-      if (!s.stood || s.down || !isDown(s.mask, s.b.kind)) continue
+      if (!s.stood || s.down || !(isDown(left.share, s.b.kind) || columnGone(s.b, solid))) continue
       s.down = true
+      if (left.share) for (const { at, radius } of postsOf(s.b)) o.strike(at, radius)
       if (!o.counted(s.b.id)) o.count(s)
     }
     changed.clear()
