@@ -411,7 +411,7 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
-  const footMotion = { requested: 0, measured: 0, timeScale: 1 }
+  const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
   const cover = o.kind ? rainCover(o.kind) : null
@@ -1256,6 +1256,8 @@ export function person(o: {
           }
           ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
       }
+      // (Where it wants to go, not where its feet have got round to: what it is about to do shows in how it steps.)
+      if (long > 0.01) { const to = looks + Math.atan2(side, go), v = Math.min(1, long) * can.pace; footMotion.goal[0] = Math.cos(to) * v; footMotion.goal[1] = Math.sin(to) * v } else footMotion.goal.fill(0)
       // Over, up and across what stands in the way (#2498): while a move has the body it goes where that says.
       const isPressed = ownTime - pressed < (climbs?.waits ? 0.7 : JUMP_KEPT)
       const wasHeld = posed !== null

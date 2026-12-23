@@ -284,7 +284,11 @@ export interface Person {
   /** How fast it is going, cells a second: the feet stay where they are put at that pace. Left out, it is taken from `running`, which cannot tell a fast run from a faster one. */
   pace?: number
   /** Speeds in cells per simulation second. The local motor can run at a different rate from the animation clock. */
-  footMotion?: { readonly requested: number; readonly measured: number; readonly timeScale?: number }
+  footMotion?: {
+    readonly requested: number; readonly measured: number; readonly timeScale?: number
+    /** Which way and how fast it is asked to go, along the world's x and z, and how quickly its speed can change (cells a second squared). */
+    readonly goal?: readonly [number, number]; readonly quick?: number
+  }
   /** What it is doing with its limbs (moves.ts): the move, how many seconds into it, and where it is aimed (the world's cells), if it is aimed. Laid over the walk or the standing. */
   move?: Doing
   /** The move it was in before this one, still running: this one takes over from it without a jump. */

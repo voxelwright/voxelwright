@@ -1,0 +1,336 @@
+/**
+ * Which recorded frame a body on its feet plays (#2498): motion matching over the player's motion set (`motion-set.ts`).
+ *
+ * The page moves the body: where it is, how fast it goes and where it is asked to go are not decided here. A few times a
+ * second, and at once when what it is asked for changes, the set is searched for the frame whose pose is nearest to the
+ * one playing and whose own next second goes nearest to where the body is about to go. Between searches the take plays on.
+ * The drawn body turns as the recording turns, and may stand a little away from the page's body for as long as a planted
+ * shoe needs it to; both are let back over a few tenths of a second.
+ *
+ * Lengths are cells, headings radians. In the set a heading is positive to the left; `yaw` (people.ts) is clockwise.
+ */
+import type { CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
+import { forwardKinematics, limbRigFor } from './character-ik.ts'
+import { rotationInto, type MotionSet, type MotionTake } from './motion-set.ts'
+
+/** How far ahead the way is compared (seconds). */
+const AHEAD = [0.2, 0.45, 0.8] as const
+/** What a frame is known by: both toes and how they move, how the hips move, and the way at each of `AHEAD` with the facing there. */
+const POSE = 15, SIZE = POSE + AHEAD.length * 4
+/** How much each counts, once each group is scaled by how much it varies in the set. */
+const WEIGHTS = [
+  ...Array(6).fill(0.75), ...Array(6).fill(0.9), 0.6, 0.35, 1,
+  ...AHEAD.flatMap((_, i) => [1, 1, 1.25, 1.25].map((w) => w * (i === 2 ? 0.8 : 1))),
+] as readonly number[]
+const GROUPS: readonly (readonly [number, number])[] = [[0, 6], [6, 12], [12, 15], ...AHEAD.flatMap((_, i) => [[POSE + i * 4, POSE + i * 4 + 2], [POSE + i * 4 + 2, POSE + i * 4 + 4]] as [number, number][])]
+
+/** The set as a body's search needs it. */
+export interface MotionIndex {
+  readonly set: MotionSet
+  /** `frames * SIZE`, scaled and weighted. */
+  readonly features: Float32Array
+  readonly scale: Float32Array
+  /** The take of each frame, and whether one may be entered there. */
+  readonly takeOf: Uint16Array
+  readonly open: Uint8Array
+  /** How fast the root goes at each frame, along x and z of its own facing (cells a second) and how fast it turns (to the left). */
+  readonly goes: Float32Array
+}
+
+/** What the body is doing and is asked to do, in the world. */
+export interface Bound {
+  /** Where the page has it, and how fast it goes. */
+  readonly x: number; readonly z: number
+  readonly vx: number; readonly vz: number
+  /** How fast it is asked to go, the way it is to face, and how quickly the page changes its speed (cells a second squared). */
+  readonly goalX: number; readonly goalZ: number
+  readonly yaw: number
+  readonly quick: number
+}
+
+/** The pose a body is in when it comes from anything else: toes and hips in its own frame, with how they move. */
+export type PoseNow = Float32Array
+
+const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+/** Where the root of `take` is `ahead` frames on from its frame `i`: round again in a loop, straight on past an end. */
+function rootAt(set: MotionSet, take: MotionTake, i: number, out: Float64Array): void {
+  const { root } = set, last = take.count - 1
+  let k = i, laps = 0
+  if (take.loop && take.wrap) { laps = Math.floor(k / take.count); k -= laps * take.count }
+  const past = Math.max(0, k - last)
+  k = Math.min(k, last)
+  const a = Math.floor(k), u = k - a, o = (take.first + a) * 3
+  let x: number, z: number, h: number
+  if (u > 0) {
+    // (Between the last frame of a loop and its first again is where the loop says it stands then.)
+    const n = a + 1 <= last ? [root[o + 3], root[o + 4], root[o + 5]] : take.wrap!
+    x = root[o] + (n[0] - root[o]) * u; z = root[o + 1] + (n[1] - root[o + 1]) * u; h = root[o + 2] + wrap(n[2] - root[o + 2]) * u
+  } else { x = root[o]; z = root[o + 1]; h = root[o + 2] }
+  if (past > 0 && last > 0) {
+    x += (root[o] - root[o - 3]) * past; z += (root[o + 1] - root[o - 2]) * past
+  }
+  for (let n = 0; n < laps; n++) {
+    const [wx, wz, wh] = take.wrap!, c = Math.cos(wh), s = Math.sin(wh), nx = wx + c * x + s * z
+    z = wz - s * x + c * z; x = nx; h += wh
+  }
+  out[0] = x; out[1] = z; out[2] = h
+}
+/** `to` as seen from `from`: right, back, and the turn to the left between them. */
+function seenFrom(from: Float64Array, to: Float64Array, out: Float64Array): void {
+  const dx = to[0] - from[0], dz = to[1] - from[1], c = Math.cos(from[2]), s = Math.sin(from[2])
+  out[0] = c * dx - s * dz; out[1] = s * dx + c * dz; out[2] = wrap(to[2] - from[2])
+}
+
+/** The set's takes as clips of `asset`, in place: what they stand on is the body's own place. */
+export function clipsOf(asset: CharacterAsset, set: MotionSet): CharacterClip[] {
+  // (A rig's own names begin with whose they are, `mixamorig` or that with a colon: the set's do not.)
+  const bare = (name: string) => name.replace(/^.*?mixamorig\d*:?/, ''), hips = asset.bones.hips
+  const nodeOf = set.joints.map((name) => {
+    const node = asset.jointNodes.find((n) => bare(asset.nodes[n].name) === bare(name))
+    if (node === undefined) throw new Error(`the motion set turns ${name}, and ${asset.name} has no such joint`)
+    return node
+  })
+  // The hips' own parents stand still: what takes a place in the model into theirs.
+  const n = asset.nodes.length, t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
+  asset.nodes.forEach((node, i) => { t.set(node.translation, i * 3); r.set(node.rotation, i * 4); s.set(node.scale, i * 3) })
+  forwardKinematics(asset, t, r, s, wm)
+  const parent = asset.nodes[hips].parent, p = parent < 0 ? asset.rootNorm : wm.subarray(parent * 16, parent * 16 + 16)
+  const into = inverseOf(p)
+  return set.takes.map((take) => {
+    const extra = take.loop ? 1 : 0, count = take.count + extra, times = new Float32Array(count), channels: CharacterChannel[] = []
+    for (let i = 0; i < count; i++) times[i] = i / set.fps
+    const at = new Float32Array(count * 3)
+    for (let i = 0; i < count; i++) {
+      const o = (take.first + i % take.count) * 3, [x, y, z] = [set.hips[o], set.hips[o + 1], set.hips[o + 2]]
+      for (let k = 0; k < 3; k++) at[i * 3 + k] = into[k] * x + into[4 + k] * y + into[8 + k] * z + into[12 + k]
+    }
+    channels.push({ node: hips, path: 'translation', interpolation: 'LINEAR', times, values: at })
+    nodeOf.forEach((node, j) => {
+      const values = new Float32Array(count * 4)
+      for (let i = 0; i < count; i++) {
+        rotationInto(set, take.first + i % take.count, j, values, i * 4)
+        if (i > 0 && values[i * 4] * values[i * 4 - 4] + values[i * 4 + 1] * values[i * 4 - 3] + values[i * 4 + 2] * values[i * 4 - 2] + values[i * 4 + 3] * values[i * 4 - 1] < 0) for (let k = 0; k < 4; k++) values[i * 4 + k] *= -1
+      }
+      channels.push({ node, path: 'rotation', interpolation: 'LINEAR', times, values })
+    })
+    return { name: MOTION_CLIP + take.name, duration: (count - 1) / set.fps, channels }
+  })
+}
+
+function inverseOf(m: ArrayLike<number>): Float64Array {
+  const [a, b, c, d, e, f, g, h, i] = [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]]
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g), k = 1 / det
+  const o = new Float64Array(16)
+  o[0] = (e * i - f * h) * k; o[4] = (c * h - b * i) * k; o[8] = (b * f - c * e) * k
+  o[1] = (f * g - d * i) * k; o[5] = (a * i - c * g) * k; o[9] = (c * d - a * f) * k
+  o[2] = (d * h - e * g) * k; o[6] = (b * g - a * h) * k; o[10] = (a * e - b * d) * k
+  for (let r = 0; r < 3; r++) o[12 + r] = -(o[r] * m[12] + o[4 + r] * m[13] + o[8 + r] * m[14])
+  o[15] = 1
+  return o
+}
+
+/** A figure that wears a motion set: its takes are its clips from `first` on. */
+export interface WornMotion { readonly first: number; readonly index: MotionIndex }
+export type MotionAsset = CharacterAsset & { readonly motion?: WornMotion }
+/** What the names of a set's takes begin with among a figure's clips: no emotes, and nobody else's to borrow. */
+export const MOTION_CLIP = 'motion:'
+export const motionOf = (asset: CharacterAsset): WornMotion | undefined => (asset as MotionAsset).motion
+
+/** `asset` with the takes of `set` among its clips, told apart for a search. */
+export function wearMotion(asset: CharacterAsset, set: MotionSet, pose: Sampler): MotionAsset {
+  const clips = clipsOf(asset, set)
+  return { ...asset, clips: [...asset.clips, ...clips], motion: { first: asset.clips.length, index: indexMotion(asset, set, clips, pose) } } as MotionAsset
+}
+/** Poses a clip at a time into local places, turns and sizes (`sampleClipPose`). */
+export type Sampler = (asset: CharacterAsset, clip: CharacterClip, time: number, t: Float32Array, r: Float32Array, s: Float32Array) => void
+
+/** Reads what every frame is known by. Some 5 ms a minute of motion, once. */
+export function indexMotion(asset: CharacterAsset, set: MotionSet, clips: readonly CharacterClip[], pose: Sampler): MotionIndex {
+  const n = set.frames, nodes = asset.nodes.length, rig = limbRigFor(asset)
+  const t = new Float32Array(nodes * 3), r = new Float32Array(nodes * 4), s = new Float32Array(nodes * 3), wm = new Float32Array(nodes * 16)
+  const toes = new Float32Array(n * 6), raw = new Float32Array(n * SIZE), takeOf = new Uint16Array(n), open = new Uint8Array(n), goes = new Float32Array(n * 3)
+  const from = new Float64Array(3), to = new Float64Array(3), seen = new Float64Array(3)
+  set.takes.forEach((take, k) => {
+    for (let i = 0; i < take.count; i++) {
+      const f = take.first + i
+      pose(asset, clips[k], i / set.fps, t, r, s)
+      forwardKinematics(asset, t, r, s, wm)
+      for (const [a, node] of [[0, rig.toeL], [3, rig.toeR]] as const) for (let c = 0; c < 3; c++) toes[f * 6 + a + c] = wm[node * 16 + 12 + c]
+      takeOf[f] = k
+      open[f] = !take.loop && i > take.count - 8 ? 0 : 1
+    }
+    for (let i = 0; i < take.count; i++) {
+      const f = take.first + i, o = f * SIZE
+      // How it moves is between the frames to each side (round again in a loop).
+      const a = take.loop ? (i - 1 + take.count) % take.count : Math.max(0, i - 1), b = take.loop ? (i + 1) % take.count : Math.min(take.count - 1, i + 1)
+      const by = set.fps / (take.loop ? 2 : Math.max(1, b - a))
+      const back = take.loop ? i - 1 : a, on = take.loop ? i + 1 : b
+      if (back < 0) { rootAt(set, take, i + take.count - 1, from); rootAt(set, take, i + take.count + 1, to) } else { rootAt(set, take, back, from); rootAt(set, take, on, to) }
+      seenFrom(from, to, seen)
+      const vx = seen[0] * by, vz = seen[1] * by, turns = seen[2] * by
+      goes[f * 3] = vx; goes[f * 3 + 1] = vz; goes[f * 3 + 2] = turns
+      for (let c = 0; c < 6; c++) {
+        raw[o + c] = toes[f * 6 + c]
+        // (Over the ground, so that a planted shoe is known by its standing still.)
+        const x = toes[f * 6 + (c < 3 ? 0 : 3)], z = toes[f * 6 + (c < 3 ? 2 : 5)]
+        const carried = c % 3 === 0 ? vx + turns * z : c % 3 === 2 ? vz - turns * x : 0
+        raw[o + 6 + c] = (toes[(take.first + b) * 6 + c] - toes[(take.first + a) * 6 + c]) * by + carried
+      }
+      raw[o + 12] = vx; raw[o + 13] = (set.hips[(take.first + b) * 3 + 1] - set.hips[(take.first + a) * 3 + 1]) * by; raw[o + 14] = vz
+      rootAt(set, take, i, from)
+      AHEAD.forEach((sec, w) => {
+        rootAt(set, take, i + sec * set.fps, to)
+        seenFrom(from, to, seen)
+        raw.set([seen[0], seen[1], -Math.sin(seen[2]), -Math.cos(seen[2])], o + POSE + w * 4)
+      })
+    }
+  })
+  const scale = new Float32Array(SIZE)
+  for (const [a, b] of GROUPS) {
+    let sum = 0
+    for (let d = a; d < b; d++) {
+      let mean = 0, square = 0
+      for (let f = 0; f < n; f++) { const v = raw[f * SIZE + d]; mean += v; square += v * v }
+      sum += square / n - (mean / n) ** 2
+    }
+    const spread = Math.sqrt(sum / (b - a)) || 1
+    for (let d = a; d < b; d++) scale[d] = WEIGHTS[d] / spread
+  }
+  for (let f = 0; f < n; f++) for (let d = 0; d < SIZE; d++) raw[f * SIZE + d] *= scale[d]
+  return { set, features: raw, scale, takeOf, open, goes }
+}
+
+/** How much of a full run (70 cells a second) a body standing still already counts as going, when ways are told apart. */
+const NEAR = 0.3
+/** How often the set is searched while nothing changes, and the least time between two searches (seconds). */
+const SEARCH = 0.1, SEARCH_LEAST = 0.05
+/** What is asked has changed when the speed asked for did by this much (cells a second), or its way by this (radians). */
+const CHANGED = 9
+/** How much nearer another frame has to be than going on is. */
+const STAYS = 0.86, STAYS_BY = 0.35
+/** A frame this near to the one playing is the one playing (frames). */
+const SAME = 9
+/** How far the drawn body may stand from the page's (cells), and how fast it is let back (a second). */
+export const STRAYS = 2.4
+const RETURNS = 3.2, RETURNS_STANDING = 1.6
+/** The drawn facing goes to the one asked for beside the recording's own turning (a second), and is never further from it than this. */
+const TURNS = 4.5, TURNS_MOST = 1.9
+/** A recording is played this much slower or faster to keep up with the body. */
+const SLOWEST = 0.8, FASTEST = 1.25
+
+export interface Matched {
+  /** Index into the set's takes, and the seconds into it. */
+  take: number
+  time: number
+  rate: number
+  /** Counts the times another take, or another place in it, was gone to. */
+  cuts: number
+  /** The way the drawn body faces (as `Person.yaw`), and how far it stands from the page's. */
+  yaw: number
+  offX: number; offZ: number
+  /** Which part of which shoe carries (`Contact`). */
+  contacts: number
+}
+
+export interface Matcher {
+  readonly now: Matched
+  /** A frame of `dt` seconds of the body's own time. `from`: the pose it has now, when it comes from anything but this. */
+  step(dt: number, body: Bound, from?: { pose: PoseNow; yaw: number }): Matched
+  /** The cost of what plays and of the best there was at the last search, for looking at. */
+  readonly cost: { stay: number; best: number; name: string }
+}
+
+/** The seven numbers of `PoseNow` twice over and the hips' three: what `indexMotion` calls a frame's pose. */
+export const POSE_SIZE = POSE
+
+export function createMatcher(index: MotionIndex): Matcher {
+  const { set, features, scale, takeOf, open, goes } = index, D = SIZE
+  const query = new Float32Array(D), minds = new Float32Array(D).fill(1), cost = { stay: 0, best: 0, name: '' }
+  const now: Matched = { take: 0, time: 0, rate: 1, cuts: 0, yaw: 0, offX: 0, offZ: 0, contacts: 0 }
+  let since = Infinity, goalX = 0, goalZ = 0, goalYaw = 0, x = 0, z = 0, on = false
+  const frameNow = () => { const take = set.takes[now.take], f = Math.round(now.time * set.fps); return take.first + (take.loop ? f % take.count : Math.min(take.count - 1, f)) }
+
+  /** Where the body will be and face at each of `AHEAD`, as the drawn body sees it. */
+  const foresee = (b: Bound) => {
+    const c = Math.cos(now.yaw), s = Math.sin(now.yaw)
+    let vx = b.vx, vz = b.vz, px = 0, pz = 0, yaw = now.yaw, t = 0
+    const h = 1 / 30
+    // A cell a second is much to a body standing and nothing to one that runs: how far off a way is goes by how fast it is.
+    const near = 1 / (NEAR + Math.max(Math.hypot(b.vx, b.vz), Math.hypot(b.goalX, b.goalZ)) / 70)
+    minds[12] = minds[14] = near ** 2
+    // (How fast the body goes is the page's, whatever has been playing.)
+    query[12] = (c * b.vx + s * b.vz) * scale[12]; query[14] = (-s * b.vx + c * b.vz) * scale[14]
+    AHEAD.forEach((until, w) => {
+      while (t < until - 1e-6) {
+        const dx = b.goalX - vx, dz = b.goalZ - vz, far = Math.hypot(dx, dz), k = far > 0 ? Math.min(1, b.quick * h / far) : 0
+        vx += dx * k; vz += dz * k; px += vx * h; pz += vz * h
+        yaw += wrap(b.yaw - yaw) * (1 - Math.exp(-h * 9))
+        t += h
+      }
+      // Right and back of the drawn body: `yaw` is clockwise from -z.
+      const o = POSE + w * 4, turn = wrap(yaw - now.yaw)
+      minds[o] = minds[o + 1] = near ** 2
+      query[o] = (c * px + s * pz) * scale[o]; query[o + 1] = (-s * px + c * pz) * scale[o + 1]
+      query[o + 2] = Math.sin(turn) * scale[o + 2]; query[o + 3] = -Math.cos(turn) * scale[o + 3]
+    })
+  }
+  const costOf = (f: number, most: number) => {
+    let sum = 0
+    // The way first: it tells the most apart soonest.
+    for (let d = D - 1, o = f * D; d >= 0; d--) { const v = features[o + d] - query[d]; sum += v * v * minds[d]; if (sum > most) return sum }
+    return sum
+  }
+
+  return {
+    now, cost,
+    step(dt, b, from) {
+      if (from || !on) {
+        now.yaw = from?.yaw ?? b.yaw; now.offX = now.offZ = 0
+        x = b.x; z = b.z; since = Infinity; on = true
+      }
+      const take0 = set.takes[now.take], f0 = frameNow()
+      if (dt > 0 && !from) {
+        // The recording's own going, in the world: what the drawn body does by itself, against what the page's did.
+        const speed = Math.hypot(goes[f0 * 3], goes[f0 * 3 + 1]), body = Math.hypot(b.vx, b.vz)
+        now.rate = speed > 6 && body > 6 ? clamp(body / speed, SLOWEST, FASTEST) : 1
+        const c = Math.cos(now.yaw), s = Math.sin(now.yaw), gx = goes[f0 * 3], gz = goes[f0 * 3 + 1], by = dt * now.rate
+        now.offX += (c * gx - s * gz) * by - (b.x - x)
+        now.offZ += (s * gx + c * gz) * by - (b.z - z)
+        const back = Math.exp(-dt * (body > 4 ? RETURNS : RETURNS_STANDING)), far = Math.hypot(now.offX, now.offZ) * back, k = far > STRAYS ? STRAYS / far : 1
+        now.offX *= back * k; now.offZ *= back * k
+        now.yaw -= goes[f0 * 3 + 2] * by
+        const turn = wrap(b.yaw - now.yaw), eased = turn * (1 - Math.exp(-dt * TURNS))
+        now.yaw = wrap(Math.abs(turn - eased) > TURNS_MOST ? b.yaw - Math.sign(turn) * TURNS_MOST : now.yaw + eased)
+        now.time += by
+        if (take0.loop) now.time %= take0.count / set.fps
+      }
+      x = b.x; z = b.z
+      since += dt
+      const ended = !take0.loop && now.time * set.fps >= take0.count - 2
+      const changed = Math.hypot(b.goalX - goalX, b.goalZ - goalZ) > CHANGED || Math.abs(wrap(b.yaw - goalYaw)) > 0.5
+      if (from || ended || since >= SEARCH || changed && since >= SEARCH_LEAST) {
+        since = 0; goalX = b.goalX; goalZ = b.goalZ; goalYaw = b.yaw
+        const f = frameNow()
+        if (from) for (let d = 0; d < POSE; d++) query[d] = from.pose[d] * scale[d]
+        else for (let d = 0; d < POSE; d++) query[d] = features[f * D + d]
+        foresee(b)
+        const stay = from || ended ? Infinity : costOf(f, Infinity)
+        let best = stay === Infinity ? Infinity : stay * STAYS - STAYS_BY, at = -1
+        for (let g = 0; g < set.frames; g++) {
+          if (!open[g] || Math.abs(g - f) < SAME && takeOf[g] === now.take && !from && !ended) continue
+          const v = costOf(g, best)
+          if (v < best) { best = v; at = g }
+        }
+        cost.stay = stay; cost.best = at < 0 ? stay : best
+        if (at >= 0) {
+          now.take = takeOf[at]; now.time = (at - set.takes[now.take].first) / set.fps; now.cuts++
+        } else if (ended) now.time = (take0.count - 1) / set.fps
+        cost.name = set.takes[now.take].name
+      }
+      now.contacts = set.contacts[frameNow()]
+      return now
+    },
+  }
+}
