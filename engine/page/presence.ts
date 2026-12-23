@@ -112,9 +112,12 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   }
   // Which body this page's person wears is said when it changes and once a second: the world keeps it, and one telling may be lost.
   let skinAt = -Infinity
+  /** Whom this page's person helps up: the panel names them, and their own name would lie over the two of them. */
+  let helped: string | undefined
   onSkin(() => { skinAt = -Infinity })
   setInterval(() => {
     const e = eye(), now = performance.now(), say = BODIES && now - skinAt >= 1000
+    helped = e.act?.h
     if (say) skinAt = now
     far.here(e.at, e.yaw, name, e.frame, e.emote, say ? mySkin() : undefined, e.act)
   }, 100)
@@ -185,7 +188,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       person.avatar = BODIES && o.who.was === undefined ? o.skin : undefined
       person.stride = o.stride; person.walking = o.walking; person.running = runningAt(o.pace); person.pace = o.pace
       person.down = o.down; person.flinch = o.flinch; person.glance = o.glance; person.struck = struck
-      person.time = seconds; person.name = o.who.name; person.colour = plays(by, o) ? colourOf(by) : undefined; person.look = o.who.look
+      person.time = seconds; person.name = by === helped ? undefined : o.who.name; person.colour = plays(by, o) ? colourOf(by) : undefined; person.look = o.who.look
       // Asked to think (#264), it shows that it has heard and is about to speak: dots that come and go, until its words do.
       person.says = o.who.thinking ? DOTS[Math.floor(now / 350) % 3] : now < o.until ? o.says : ''
       person.move = doing; person.moveName = o.who.move?.name; person.was = was

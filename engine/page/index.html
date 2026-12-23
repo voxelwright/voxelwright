@@ -201,13 +201,15 @@
   #recovery-prompt { position: fixed; z-index: 5; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; pointer-events: none; text-align: center; }
   #recovery-prompt span:not(:empty) { display: block; padding: 5px 9px; border-radius: 3px; background: var(--vx-hw-well, #141b24); border: 1px solid var(--vx-hw-rule, #495464); color: var(--vx-hw-ink, #f4f7fb); font: 600 12px/1.3 system-ui, sans-serif; white-space: nowrap; }
   #recovery-prompt button:not([hidden]) { pointer-events: auto; min-height: 44px; }
-  /* Knocked out in a shared world: under the middle of the picture, where the fight was looked at. And there too, for whoever helps them up. */
-  :is(#knocked-out, #help-up):not([hidden]) { position: fixed; z-index: 6; left: 50%; top: 62%; translate: -50% 0; display: grid; gap: 8px; justify-items: center; pointer-events: none; text-align: center; }
-  :is(#knocked-out, #help-up) span { padding: 8px 14px; border-radius: 4px; background: var(--vx-hw-well, #141b24); border: 1px solid var(--vx-hw-rule, #495464); color: var(--vx-hw-ink, #f4f7fb); font: 600 15px/1.3 system-ui, sans-serif; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* Knocked out in a shared world, and helping somebody up: at the foot of the picture, below who lies there and who bends down to them. */
+  :is(#knocked-out, #help-up):not([hidden]) { position: fixed; z-index: 6; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; display: grid; gap: 8px; justify-items: center; pointer-events: none; text-align: center; }
+  :is(#knocked-out, #help-up) span { grid-area: 1 / 1; padding: 8px 14px; border-radius: 4px; background: var(--vx-hw-well, #141b24); border: 1px solid var(--vx-hw-rule, #495464); color: var(--vx-hw-ink, #f4f7fb); font: 600 15px/1.3 system-ui, sans-serif; white-space: nowrap; font-variant-numeric: tabular-nums; }
   #knocked-out button:not([hidden]) { pointer-events: auto; min-height: 44px; }
+  /* (A phone held upright has its keys there: above the figures instead, below what is told at the top.) */
+  @media (pointer: coarse) and (orientation: portrait) { :is(#knocked-out, #help-up):not([hidden]) { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 25%); } }
   /* How far a helping hand is, the same on both pages. */
-  .hand-bar:not([hidden]) { display: block; width: 180px; height: 8px; padding: 1px; border-radius: 4px; background: var(--vx-hw-well, #141b24); border: 1px solid var(--vx-hw-rule, #495464); }
-  .hand-bar b { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--vx-hw-ink, #f4f7fb); transition: width 120ms linear; }
+  .hand-bar:not([hidden]) { grid-area: 1 / 1; place-self: end stretch; display: block; height: 5px; overflow: hidden; border-radius: 0 0 4px 4px; background: var(--vx-hw-rule, #495464); }
+  .hand-bar b { display: block; width: 0; height: 100%; background: var(--vx-hw-ink, #f4f7fb); transition: width 120ms linear; }
   @media (prefers-reduced-motion: reduce) { #recovery-fade { transition: none; } }
   html[data-vx-motion="reduce"] #recovery-fade { transition: none; }
   @media (pointer: fine) {

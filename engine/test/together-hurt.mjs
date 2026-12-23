@@ -2,23 +2,35 @@
 // down, both pages show him lie in the same place, he looks about, gives up and is at the hospital with the world's
 // leave. A wall between them saves him. The laser and the blade hurt him too. Then both hold the trigger on each other,
 // and what that costs the pages and the server is said. With `--cars` instead of all that: shot at the wheel, he is set
-// down beside his car, which rolls on without him.
+// down beside his car, which rolls on without him. With `--help`: Ada knocks him out and helps him up again, and once
+// more, where she first lets go of the key halfway. `--phone` with it: both of them on a phone, by the touch keys.
 //
-//   node test/together-hurt.mjs [--out <dir>] [--built] [--cars]
+//   node test/together-hurt.mjs [--out <dir>] [--built] [--cars | --help [--phone]]
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, has } from './kit.mjs'
 import { together } from './lib/together.mjs'
 
-const t = await together(['Ada', 'Bram'], { out: resolve(arg('out', join(homedir(), '.cache', 'vw-together', 'hurt'))) })
+const out = resolve(arg('out', join(homedir(), '.cache', 'vw-together', 'hurt')))
+const phones = has('phone'), t = await together(['Ada', 'Bram'], { out, ...(phones ? { phone: ['Ada', 'Bram'] } : has('help') ? { size: [1280, 720] } : {}) })
 const { ada, bram } = t, both = [ada, bram]
 const cpu = (pid) => { const f = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' '); return (Number(f[11]) + Number(f[12])) / 100 }
 const until = async (f, ms = 15_000, every = 100) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(every)) { const v = await f(); if (v) return v } return null }
 const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]))
 const hurt = (p) => p.eval((e) => e.hurt)
 const take = async (p, name) => { const i = await p.eval((e, name) => { const i = e.getTools().findIndex((n) => new RegExp(name, 'i').test(n)); if (i >= 0) e.pickTool(i); return i }, name); await t.wait(500); return i }
-const trigger = async (p, down) => { const { width, height } = p.page.viewportSize(); await p.page.mouse.move(width / 2, height / 2); await (down ? p.page.mouse.down() : p.page.mouse.up()) }
+const lines = new Map()
+/** A thumb goes down on one of a phone's keys, or up again. */
+const thumb = async (p, down, of) => {
+  if (!lines.has(p)) lines.set(p, await p.page.context().newCDPSession(p.page))
+  const b = down && await p.page.locator(of).first().boundingBox({ timeout: 5000 })
+  await lines.get(p).send('Input.dispatchTouchEvent', { type: down ? 'touchStart' : 'touchEnd', touchPoints: down ? [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] : [] })
+}
+const trigger = async (p, down) => {
+  if (phones) return thumb(p, down, 'button:visible:has-text("Shoot")')
+  const { width, height } = p.page.viewportSize(); await p.page.mouse.move(width / 2, height / 2); await (down ? p.page.mouse.down() : p.page.mouse.up())
+}
 const fires = async (p, ms) => { await trigger(p, true); await t.wait(ms); await trigger(p, false) }
 const loads = async (p) => { await p.press('KeyR'); await t.wait(2900) }
 /** Where someone's page draws another: their feet, and what it says of them. */
@@ -118,7 +130,7 @@ try {
   for (const p of both) await fires(p, 60)
   await t.wait(6000)
 
-  await (has('cars') ? inCar() : onFoot(at))
+  await (has('cars') ? inCar() : has('help') ? helpsUp() : onFoot(at))
 } catch (e) { t.check(false, String(e?.stack ?? e).slice(0, 900)); await t.shots('failed').catch(() => {}) }
 await t.done()
 
@@ -277,4 +289,88 @@ async function onFoot(at) {
     const h = await hurt(bram)
     t.check(h.health < was - 10 || h.out, `the blade hurts him (${was.toFixed(0)}, then ${h.out ? 'down' : h.health.toFixed(0)})`)
   }
+}
+
+async function helpsUp() {
+  /** What the page says of a hand, and of who lies: the words on the screen, or nothing. */
+  const says = (p, id) => p.eval((e, id) => { const el = document.querySelector(`#${id} span`); return el?.checkVisibility() ? el.innerText.trim() : '' }, id)
+  const bar = (p, id) => p.eval((e, id) => { const b = document.querySelector(`#${id} .hand-bar`); return b?.checkVisibility() ? parseFloat(b.firstElementChild.style.width) : null }, id)
+  const pics = (name) => Promise.all(both.map((p) => p.picture(join(out, `${name}-${p.name.toLowerCase()}.png`))))
+  /** What of the two of them the words lie over, on somebody's screen: the head, chest and ends of each, or nothing. */
+  const covered = (p, id) => p.eval((e, id) => {
+    const v = e.view(), f = v.forward, w = innerWidth, h = innerHeight, l = Math.hypot(...f), F = f.map((c) => c / l), flat = Math.hypot(F[0], F[2]), R = [-F[2] / flat, 0, F[0] / flat]
+    const U = [R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    const on = (at) => { const d = at.map((c, i) => c - v.eye[i]), k = h / 2 / v.tanHalf / dot(d, F); return [w / 2 + dot(d, R) * k, h / 2 - dot(d, U) * k] }
+    const other = e.folkHere()[0], me = e.me.feet, boxes = [...document.querySelectorAll(`#${id} > :not([hidden])`)].map((b) => b.getBoundingClientRect()), hit = []
+    for (const [who, o, lies] of [['me', me, e.hurt.out], ['the other', other, other.doing.down]]) {
+      const points = lies ? [-6, 0, 6].map((k) => [o.at[0] + Math.sin(o.yaw) * k, o.at[1] + 2, o.at[2] - Math.cos(o.yaw) * k]) : [1, 6, 11].map((k) => [o.at[0], o.at[1] + k, o.at[2]])
+      points.forEach((q, i) => { const [x, y] = on(q); if (boxes.some((b) => x > b.left && x < b.right && y > b.top && y < b.bottom)) hit.push(`${who} ${['low', 'middle', 'high'][i]} at ${Math.round(x)},${Math.round(y)}`) })
+    }
+    return hit
+  }, id)
+  /** The key that helps, down or up: F, or by touch the one beside the others. */
+  const key = (down) => (phones ? thumb(ada, down, '.vw-enter-key') : ada.page.keyboard[down ? 'down' : 'up']('KeyF'))
+  const offer = phones ? /^Hold Help to help Bram up$/ : /^Hold F to help Bram up$/
+  /** Shot till he is down, and she goes over to him. */
+  const fells = async () => {
+    await take(ada, 'rifle|ak'); await loads(ada)
+    t.check(await downs(ada, 'Bram', bram), 'shot at, Bram goes down')
+    await t.wait(1800)
+    const near = await walksTo(ada, 'Bram', 14)
+    t.check(near < 18, `Ada walks up to him (${near.toFixed(0)} cells)`)
+    return (await bram.feet()).at
+  }
+  const helps = async () => { await key(true); return until(async () => (await hurt(bram)).helper === 'Ada' && await ada.eval((e) => e.hurt.helping), 3000, 30) }
+
+  const lay = await fells()
+  // (She went there by a key. A thumb on the picture, and the words are a phone's.)
+  if (phones) { await thumb(ada, true, 'canvas'); await thumb(ada, false); await t.wait(200) }
+  const offered = await says(ada, 'help-up')
+  t.check(offer.test(offered), `she is offered it: "${offered}"`)
+  await pics('h1-offer')
+  const had = (await hurt(bram)).left, asked = Date.now()
+  t.check(await helps() === bram.by, `the key held, the world has it on both pages (${Date.now() - asked} ms)`)
+  await t.wait(1100)
+  const [words, wordsHis, far1, far2, mid, over1, over2] = await Promise.all([says(ada, 'help-up'), says(bram, 'knocked-out'), bar(ada, 'help-up'), bar(bram, 'knocked-out'), hurt(bram), covered(ada, 'help-up'), covered(bram, 'knocked-out')])
+  await pics('h2-helping')
+  t.check(words === 'Helping Bram up' && /^Ada is helping you up/.test(wordsHis), `both read who helps whom ("${words}", "${wordsHis}")`)
+  t.check(far1 > 15 && far1 < 90 && Math.abs(far1 - far2) < 15, `and how far it is, the same (${far1} and ${far2} of 100)`)
+  t.check(!over1.length && !over2.length, `the words lie over neither of them (${[...over1.map((s) => `for Ada ${s}`), ...over2.map((s) => `for Bram ${s}`)].join('; ') || 'clear'})`)
+  t.check(mid.out && Math.abs(mid.left - had) < 1.5, `his seconds to the hospital stand still (${had.toFixed(1)}, then ${mid.left.toFixed(1)})`)
+  const bent = await bram.eval((e) => { const o = e.folkHere().find((o) => o.name === 'Ada'); return o && { at: [...o.at], crouch: o.doing.crouch } })
+  t.check(bent?.crouch && far(bent.at, lay) < 12, `on his page she is bent down beside him (${bent && far(bent.at, lay).toFixed(0)} cells from his middle)`)
+  const up = await until(async () => { const h = await hurt(bram); return !h.out && h }, 5000, 20), took = Date.now() - asked
+  t.check(!!up && Math.round(up.health) === 30 && took > 2900, `after ${took} ms he is up, with ${up?.health.toFixed(0)} of 100`)
+  await key(false)
+  await t.wait(500); await pics('h3-gets-up')
+  await aims(ada, 'Bram', 11, 2); await fires(ada, 500)
+  const safe = await hurt(bram), since = Date.now() - asked - took
+  t.check(!safe.out && Math.round(safe.health) === 30 && since < 2900, `shot at ${since} ms later, nothing hurts him (${safe.health.toFixed(0)})`)
+  await t.wait(1500)
+  const stood = (await bram.feet()).at, seen = await drawn(ada, 'Bram')
+  t.check(far(stood, lay) < 15 && !seen.down && far(seen.at, stood) < 5, `he stands where he lay, on her page too (${(far(stood, lay) / 10).toFixed(1)} m from it)`)
+  await bram.hold('KeyS', 1500); await t.wait(600)
+  const walked = (await bram.feet()).at, seen2 = await drawn(ada, 'Bram')
+  t.check(far(walked, stood) > 12 && far(seen2.at, walked) < 6, `and walks (${(far(walked, stood) / 10).toFixed(1)} m), for her too`)
+  await pics('h4-walks')
+
+  // ── She lets go halfway ──
+  await t.wait(2500)
+  await fells()
+  t.check(await helps() === bram.by, 'she helps him again')
+  await t.wait(1400); await key(false)
+  t.check(!!await until(async () => !(await hurt(bram)).helper && !await ada.eval((e) => e.hurt.helping), 3000, 30), 'let go halfway, nobody helps him, on both pages')
+  const left = (await hurt(bram)).left
+  await t.wait(2500)
+  const lies = await hurt(bram)
+  t.check(lies.out && lies.left < left - 1.5, `he lies there still, and his seconds run again (${left.toFixed(1)}, then ${lies.left.toFixed(1)})`)
+  t.check(offer.test(await says(ada, 'help-up')), 'and she is offered it again')
+  await pics('h5-let-go')
+  const again = Date.now()
+  t.check(await helps() === bram.by, 'the key held once more')
+  await t.wait(2000 - (Date.now() - again))
+  t.check((await hurt(bram)).out, 'it begins from nothing: after 2 s he lies there yet')
+  const up2 = await until(async () => { const h = await hurt(bram); return !h.out && h }, 5000, 20)
+  t.check(!!up2 && Date.now() - again > 2900, `and he is up after ${Date.now() - again} ms`)
+  await key(false)
 }

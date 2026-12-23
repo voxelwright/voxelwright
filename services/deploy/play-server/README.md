@@ -52,7 +52,7 @@ It is all or nothing. If the new server does not come up, if the master can't be
 
 The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-routes.mjs).
 
-`smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
+`smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. With `--hurt` one shoots the other until they lie there, and then helps them up. Its first lines say how to run it.
 
 ## Look after it
 

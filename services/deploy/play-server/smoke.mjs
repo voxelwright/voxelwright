@@ -11,7 +11,8 @@
 // stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in,
 // one from the link and one from that list; each page gets past its loading screen and sees the other; who comes back is
 // not asked again; and the password is in no address and no request. --shots <dir> keeps pictures. With --ride they also
-// play a little: one has a car brought, both get in, they drive, and the other takes the wheel (a minute more).
+// play a little: one has a car brought, both get in, they drive, and the other takes the wheel (a minute more). With --hurt
+// one shoots the other till they lie there, and helps them up again (under a minute).
 import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
@@ -139,11 +140,62 @@ async function arrives(p) {
   const inside = await p.page.waitForFunction(() => { const l = document.querySelector('#loading'); return !l?.checkVisibility() && globalThis.engine?.seen?.near > 0 }, null, { timeout: 240_000, polling: 250 }).then(() => true, () => false)
   check(inside, `${p.name} is in the city, the loading screen gone, ${Math.round((Date.now() - from) / 1000)} s after the password`)
 }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+// (Asked again and again from here: the site's policy lets no page wait by itself on words handed to it.)
+const until = async (p, ask, what, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
+/** One shoots the other till they lie there, goes over to them and helps them up, and they walk. The mouse and the keys a person has. */
+async function hurt() {
+  const from = Date.now(), both = (what) => Promise.all([ada, bram].map((p) => p.shot(what, true)))
+  /** Ada looks at Bram as her page draws him, `up` cells above his feet: how far he is and whether she sees him, or null. */
+  const looks = (up) => ada.page.evaluate((up) => {
+    const e = globalThis.engine, o = e.folkHere().find((o) => o.name === 'Bram'), f = e.me.feet?.at
+    if (!o || !f) return null
+    const v = e.view(), d = [o.at[0] - v.eye[0], o.at[1] + up - v.eye[1], o.at[2] - v.eye[2]], l = Math.hypot(...d)
+    // (Where the eye looks is the pose and the gun's kick: pulled down by as much as it climbs.)
+    const kick = Math.asin(Math.max(-1, Math.min(1, v.forward[1] / Math.hypot(...v.forward)))) - e.pose.pitch
+    Object.assign(e.pose, { yaw: Math.atan2(d[0], -d[2]), pitch: Math.atan2(d[1], Math.hypot(d[0], d[2])) - Math.max(0, Math.min(0.4, kick)) })
+    let seen = true
+    for (let s = 45; s < l - 12 && seen; s++) if (e.kind(...v.eye.map((c, i) => Math.floor(c + d[i] * s / l)))) seen = false
+    return { far: Math.hypot(o.at[0] - f[0], o.at[2] - f[2]), seen, down: o.doing.down }
+  }, up)
+  /** On her way to him till `near` cells off, and with a line to him where that is asked. */
+  const goes = async (near, line) => {
+    let there = await looks(10)
+    await ada.page.keyboard.down('KeyW')
+    for (const end = Date.now() + 25_000; Date.now() < end && there && !(there.far < near && (!line || there.seen)); there = await looks(10)) await wait(40)
+    await ada.page.keyboard.up('KeyW'); await wait(300)
+    return there?.far ?? Infinity
+  }
+  const says = (p, id) => p.page.evaluate((id) => { const el = document.querySelector(`#${id} span`); return el?.checkVisibility() ? el.textContent : '' }, id)
+  const out = () => bram.page.evaluate(() => globalThis.engine.hurt.out)
+  try {
+    await goes(120, true)
+    await ada.page.mouse.move(640, 360)
+    // (Whoever has just come, or was hurt a moment ago, cannot be hurt for some seconds: she shoots on.)
+    for (const end = Date.now() + 25_000; Date.now() < end && !await out();) { await looks(11); await ada.page.mouse.down(); await wait(140); await looks(11); await ada.page.mouse.up(); await wait(60) }
+    await until(bram, () => globalThis.engine.hurt.out, 'Ada shoots Bram, and he goes down')
+    await until(ada, () => globalThis.engine.folkHere().find((o) => o.name === 'Bram')?.doing.down, 'her page sees him lie there too')
+    const near = await goes(12, false)
+    await until(ada, () => { const el = document.querySelector('#help-up span'); return el?.checkVisibility() && /Bram/.test(el.textContent) }, `she walks up to him (${(near / 10).toFixed(1)} m), and is offered to help him up`)
+    await ada.page.keyboard.down('KeyF')
+    await until(bram, () => globalThis.engine.hurt.helper === 'Ada', 'F held, his page has her helping him')
+    await wait(900); await both('6-helps')
+    check(/Helping Bram up/.test(await says(ada, 'help-up')) && /Ada is helping you up/.test(await says(bram, 'knocked-out')), 'both read who helps whom')
+    await until(bram, () => { const h = globalThis.engine.hurt; return !h.out && h.health >= 29 && h.health < 60 }, 'he is up again, where he lay')
+    await ada.page.keyboard.up('KeyF')
+    await wait(2200)
+    const feet = () => bram.page.evaluate(() => globalThis.engine.me.feet && [...globalThis.engine.me.feet.at]), was = await feet()
+    // (Whichever way is free.)
+    let far = 0
+    for (const k of ['KeyS', 'KeyA', 'KeyD']) { if (far > 10) break; await bram.page.keyboard.down(k); await wait(1200); await bram.page.keyboard.up(k); const now = await feet(); far = was && now ? Math.hypot(now[0] - was[0], now[2] - was[2]) : 0 }
+    check(far > 10, `and walks (${(far / 10).toFixed(1)} m)`)
+    await until(ada, () => globalThis.engine.folkHere().find((o) => o.name === 'Bram')?.doing.down === false, 'on her page he is on his feet')
+  } catch (e) { await both('hurt-failed'); if (!failures.length) check(false, String(e.message).slice(0, 300)) }
+  await ada.page.keyboard.up('KeyF'); await ada.page.keyboard.up('KeyW'); await ada.page.mouse.up()
+  console.log(`  (hurt and helped up in ${Math.round((Date.now() - from) / 1000)} s)`)
+}
 /** What two friends do first: a car, both in it, a street of driving, and the wheel handed over. Keys only. */
 async function ride() {
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-  // (Asked again and again from here: the site's policy lets no page wait by itself on words handed to it.)
-  const until = async (p, ask, what, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
   const both = async (what) => { for (const p of [ada, bram]) await p.shot(what) }
   const carAt = (p, id) => p.page.evaluate((id) => { const e = globalThis.engine, c = e.alive.things.find((t) => t.ref === id); return c && [...e.alive.where(c).at] }, id)
   const walks = async (p, id) => {
@@ -194,6 +246,7 @@ const again = await Promise.race([isIn(bram.page).then(() => 'in'), bram.page.wa
 check(again === 'in', 'Bram opens the link again and is let straight in')
 await arrives(bram)
 check(!requests.some((r) => r.includes(password) || r.includes(encodeURIComponent(password))), 'the password is in no address and no request: it went to the server alone')
+if (has('hurt')) await hurt()
 if (has('ride')) await ride()
 console.log(failures.length ? `\nplay-server: ${failures.length} failed` : '\nplay-server: ok')
 finish(failures.length ? 1 : 0)
