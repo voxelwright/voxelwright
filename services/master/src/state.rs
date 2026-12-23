@@ -2,14 +2,14 @@
 //! per-address counts. One mutex; nothing is held across an await.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::Config;
+use crate::config::{Config, GAMES_PER_48, WRONG_PER_48};
 use crate::phrase::Phrases;
 use crate::text;
 
@@ -32,8 +32,8 @@ pub struct Inner {
     pub codes: HashMap<String, String>,
     /// Ids by phrase.
     pub phrases: HashMap<String, String>,
-    /// Host sockets open, with or without a hello.
-    pub slots: usize,
+    /// Host sockets open, with or without a hello, by `Host`.
+    pub slots: [usize; 2],
     pub conns: usize,
     pub addrs: HashMap<IpAddr, Addr>,
     /// Lobby slots and connections held from each IPv6 /48, which may hold 256 /56s.
@@ -46,8 +46,17 @@ pub struct Inner {
 
 #[derive(Default)]
 pub struct Group {
-    pub slots: u32,
+    pub slots: [u32; 2],
     pub conns: u32,
+}
+
+/// Who holds a host's socket. The two are counted apart, so players' pages can never take a server's place.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Host {
+    /// A dedicated server, at GET /host.
+    Server,
+    /// A player's page that hosts its own game, at GET /host/page (--page-origin).
+    Page,
 }
 
 fn group_of(key: IpAddr) -> Option<[u16; 3]> {
@@ -58,6 +67,11 @@ fn group_of(key: IpAddr) -> Option<[u16; 3]> {
         }
         IpAddr::V4(_) => None,
     }
+}
+
+/// The IPv6 /48 around an address's key, as a key of its own: the key of a single address ends with its /64.
+fn block_key(key: IpAddr) -> Option<IpAddr> {
+    group_of(key).map(|[a, b, c]| IpAddr::V6(Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 1)))
 }
 
 /// What the master tells a host. Taking a lobby off drops its sender, which
@@ -96,7 +110,9 @@ pub struct Record {
 }
 
 pub struct Lobby {
+    pub host: Host,
     pub rec: Record,
+    /// A page's game has one too, which finds nothing and is told to nobody.
     pub code: String,
     pub key: Option<[u8; 32]>,
     pub listed: bool,
@@ -126,7 +142,7 @@ impl Lobby {
 
 /// One address's counts. Windows are fixed minutes.
 pub struct Addr {
-    pub slots: u32,
+    pub slots: [u32; 2],
     pub conns: u32,
     window: Instant,
     pub registrations: u32,
@@ -134,6 +150,34 @@ pub struct Addr {
     admin_fails: u32,
     admin_locked_until: Option<Instant>,
     pub lookups: u32,
+    /// Phrases asked for that nobody has.
+    wrong_words: u32,
+}
+
+impl Addr {
+    /// Starts the counts again once their minute is over.
+    fn roll(&mut self, now: Instant) {
+        if now.duration_since(self.window) >= MINUTE {
+            self.window = now;
+            self.registrations = 0;
+            self.joins = 0;
+            self.lookups = 0;
+            self.admin_fails = 0;
+            self.wrong_words = 0;
+        }
+    }
+
+    /// Whether nothing open or locked needs this entry; its counts may still.
+    fn idle(&self, now: Instant) -> bool {
+        self.slots == [0; 2]
+            && self.conns == 0
+            && self.admin_locked_until.is_none_or(|until| until <= now)
+    }
+
+    /// Whether there is nothing left to remember.
+    fn over(&self, now: Instant) -> bool {
+        self.idle(now) && now.duration_since(self.window) >= MINUTE
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -192,13 +236,7 @@ impl State {
         let a = g
             .addr(addr, cfg.max_tracked_addrs, now)
             .ok_or(Refused::Busy)?;
-        if now.duration_since(a.window) >= MINUTE {
-            a.window = now;
-            a.registrations = 0;
-            a.joins = 0;
-            a.lookups = 0;
-            a.admin_fails = 0;
-        }
+        a.roll(now);
         let (n, most, what) = match kind {
             Kind::Registration => (
                 &mut a.registrations,
@@ -220,32 +258,34 @@ impl State {
     }
 
     /// Take a host slot for `addr`: counted until the guard drops.
-    pub fn slot(self: &Arc<Self>, addr: IpAddr) -> Result<SlotGuard, Refused> {
+    pub fn slot(self: &Arc<Self>, addr: IpAddr, host: Host) -> Result<SlotGuard, Refused> {
         let mut g = self.lock();
-        if g.slots >= self.cfg.max_lobbies {
+        let most = self.cfg.sockets(host);
+        let i = host as usize;
+        if g.slots[i] >= most.in_all {
             return Err(Refused::Busy);
         }
-        let most = self.cfg.max_lobbies_per_addr;
         let a = g
             .addr(addr, self.cfg.max_tracked_addrs, Instant::now())
             .ok_or(Refused::Busy)?;
-        if a.slots >= most {
+        if a.slots[i] >= most.per_addr {
             return Err(Refused::Limit("lobbies from one address"));
         }
-        a.slots += 1;
+        a.slots[i] += 1;
         let group = group_of(addr);
         if let Some(k) = group {
             let gr = g.groups.entry(k).or_default();
-            if gr.slots >= self.cfg.max_lobbies_per_48 {
-                g.release_slot(addr);
+            if gr.slots[i] >= most.per_48 {
+                g.release_slot(addr, host);
                 return Err(Refused::Limit("lobbies from one IPv6 /48"));
             }
-            gr.slots += 1;
+            gr.slots[i] += 1;
         }
-        g.slots += 1;
+        g.slots[i] += 1;
         Ok(SlotGuard {
             state: self.clone(),
             addr,
+            host,
         })
     }
 
@@ -286,12 +326,7 @@ impl State {
     pub fn sweep(&self) {
         let mut g = self.lock();
         let now = Instant::now();
-        g.addrs.retain(|_, a| {
-            a.slots > 0
-                || a.conns > 0
-                || now.duration_since(a.window) < MINUTE
-                || a.admin_locked_until.is_some_and(|until| until > now)
-        });
+        g.addrs.retain(|_, a| !a.over(now));
         g.bans.retain(|_, until| *until > now);
         g.sweep_stun(now);
     }
@@ -345,28 +380,19 @@ impl Inner {
                 return None;
             }
             self.last_addr_sweep = Some(now);
-            self.addrs.retain(|_, a| {
-                a.slots != 0
-                    || a.conns != 0
-                    || now.duration_since(a.window) < MINUTE
-                    || a.admin_locked_until.is_some_and(|until| until > now)
-            });
+            self.addrs.retain(|_, a| !a.over(now));
             if self.addrs.len() >= most {
                 let oldest = *self
                     .addrs
                     .iter()
-                    .filter(|(_, a)| {
-                        a.slots == 0
-                            && a.conns == 0
-                            && a.admin_locked_until.is_none_or(|until| until <= now)
-                    })
+                    .filter(|(_, a)| a.idle(now))
                     .min_by_key(|(_, a)| a.window)?
                     .0;
                 self.addrs.remove(&oldest);
             }
         }
         Some(self.addrs.entry(key).or_insert(Addr {
-            slots: 0,
+            slots: [0; 2],
             conns: 0,
             window: now,
             registrations: 0,
@@ -374,12 +400,13 @@ impl Inner {
             lookups: 0,
             admin_fails: 0,
             admin_locked_until: None,
+            wrong_words: 0,
         }))
     }
 
-    fn release_slot(&mut self, addr: IpAddr) {
+    fn release_slot(&mut self, addr: IpAddr, host: Host) {
         if let Some(a) = self.addrs.get_mut(&addr) {
-            a.slots -= 1;
+            a.slots[host as usize] -= 1;
         }
     }
 
@@ -387,7 +414,7 @@ impl Inner {
         if self
             .groups
             .get(&k)
-            .is_some_and(|g| g.slots == 0 && g.conns == 0)
+            .is_some_and(|g| g.slots == [0; 2] && g.conns == 0)
         {
             self.groups.remove(&k);
         }
@@ -417,6 +444,65 @@ impl Inner {
             .map(|l| l.rec.id.as_str())
     }
 
+    /// What `find` finds for a caller at `addr`. Where pages host, a phrase nobody has costs the caller one of
+    /// its few wrong ones, and with those gone it is told nothing about any phrase until its minute is over: the
+    /// answer to a right one would still be an answer.
+    pub fn seek(
+        &mut self,
+        cfg: &Config,
+        addr: IpAddr,
+        key: &str,
+    ) -> Result<Option<String>, Refused> {
+        let found = self.find(key).map(str::to_owned);
+        if !cfg.pages_host() || !key.contains('-') {
+            return Ok(found);
+        }
+        let now = Instant::now();
+        let each = cfg.wrong_words_per_minute;
+        let block = block_key(addr).map(|k| (k, each.saturating_mul(WRONG_PER_48)));
+        let counted = || [Some((addr, each)), block].into_iter().flatten();
+        for (who, most) in counted() {
+            if let Some(a) = self.addrs.get_mut(&who) {
+                a.roll(now);
+                if a.wrong_words >= most {
+                    return Err(Refused::Limit("wrong words a minute"));
+                }
+            }
+        }
+        if found.is_none() {
+            for (who, _) in counted() {
+                self.addr(who, cfg.max_tracked_addrs, now)
+                    .ok_or(Refused::Busy)?
+                    .wrong_words += 1;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether a page at `addr` may host one more game. The game that has its key already is not counted: a host
+    /// that comes back takes that one's place.
+    pub fn page_room(&self, cfg: &Config, addr: IpAddr, key: &[u8; 32]) -> Result<(), Refused> {
+        let (mut all, mut here, mut near) = (0, 0, 0);
+        let block = group_of(addr);
+        for l in self.lobbies.values() {
+            if l.host == Host::Page && l.key.as_ref() != Some(key) {
+                all += 1;
+                here += u32::from(l.addr == addr);
+                near += u32::from(block.is_some() && group_of(l.addr) == block);
+            }
+        }
+        let each = cfg.max_page_games_per_addr;
+        if all >= cfg.max_page_games {
+            Err(Refused::Busy)
+        } else if here >= each {
+            Err(Refused::Limit("games hosted from one address"))
+        } else if near >= each.saturating_mul(GAMES_PER_48) {
+            Err(Refused::Limit("games hosted from one IPv6 /48"))
+        } else {
+            Ok(())
+        }
+    }
+
     /// A lobby by id, code or phrase, listed or not (the operator's view).
     pub fn find_any(&self, key: &str) -> Option<String> {
         if key.contains('-') {
@@ -440,9 +526,12 @@ impl Inner {
 
     /// The phrase of `key`, taking it from the lobby that already has that key: a server whose
     /// line dropped comes back before its old socket is found silent.
-    pub fn claim(&mut self, phrases: &Phrases, key: &[u8; 32]) -> Option<String> {
+    pub fn claim(&mut self, phrases: &Phrases, key: &[u8; 32], host: Host) -> Option<String> {
         for turn in 0..=u8::MAX {
-            let phrase = phrases.of(key, turn);
+            let phrase = match host {
+                Host::Server => phrases.of(key, turn),
+                Host::Page => phrases.of_page(key, turn),
+            };
             let Some(id) = self.phrases.get(&phrase).cloned() else {
                 return Some(phrase);
             };
@@ -475,16 +564,18 @@ impl Inner {
 pub struct SlotGuard {
     state: Shared,
     pub addr: IpAddr,
+    pub host: Host,
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         let mut g = self.state.lock();
-        g.slots -= 1;
-        g.release_slot(self.addr);
+        let i = self.host as usize;
+        g.slots[i] -= 1;
+        g.release_slot(self.addr, self.host);
         if let Some(k) = group_of(self.addr) {
             if let Some(gr) = g.groups.get_mut(&k) {
-                gr.slots -= 1;
+                gr.slots[i] -= 1;
             }
             g.forget_group(k);
         }
@@ -518,4 +609,40 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Addresses are held for the counts of one minute and for what is open, and no longer.
+    #[test]
+    fn an_address_is_forgotten_once_its_minute_is_over() {
+        let cfg = Config {
+            page_origin: vec!["https://game.example".into()],
+            wrong_words_per_minute: 1,
+            ..Config::default()
+        };
+        let st = State::new(cfg, None, None);
+        let ip: IpAddr = "2001:db8:1:2::".parse().unwrap();
+        let wrong = "able-badger-comet-able-badger";
+        let line = st.slot(ip, Host::Page).ok().unwrap();
+        assert!(matches!(st.lock().seek(&st.cfg, ip, wrong), Ok(None)));
+        let spent =
+            |st: &Shared| matches!(st.lock().seek(&st.cfg, ip, wrong), Err(Refused::Limit(_)));
+        assert!(spent(&st));
+        let later = |st: &Shared| {
+            for a in st.lock().addrs.values_mut() {
+                a.window = a.window.checked_sub(MINUTE).unwrap();
+            }
+            st.sweep();
+        };
+        // The next minute has its own few. Only what is open is still known: the /48's count is gone.
+        later(&st);
+        assert_eq!(st.lock().addrs.len(), 1);
+        assert!(!spent(&st) && spent(&st));
+        drop(line);
+        later(&st);
+        assert!(st.lock().addrs.is_empty() && st.lock().groups.is_empty());
+    }
 }

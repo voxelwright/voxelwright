@@ -3,6 +3,9 @@
 //! The phrase is an HMAC of the server's key under a secret only this master holds (--phrase-key-file). So a server
 //! that comes back with its key has its phrase again and the master stores nothing; and nobody can search at home for
 //! a key that lands on someone else's phrase, only ask this master one registration at a time.
+//!
+//! A game that a player's page hosts has five words. A server has a password to keep strangers out and is mostly on the
+//! list anyway; words are all that such a game has, and whoever has them also learns its host's address.
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -89,17 +92,44 @@ impl Phrases {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("any key length");
         mac.update(key);
         mac.update(&[turn]);
+        self.said::<3>(mac)
+    }
+
+    /// The same for a game a page hosts: 40 bits, and never the start of what a server with that key would get.
+    pub fn of_page(&self, key: &[u8; 32], turn: u8) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("any key length");
+        mac.update(b"page");
+        mac.update(key);
+        mac.update(&[turn]);
+        self.said::<PAGE_WORDS>(mac)
+    }
+
+    /// The first `N` bytes as words, a list after the other and round again.
+    fn said<const N: usize>(&self, mac: Hmac<Sha256>) -> String {
         let out = mac.finalize().into_bytes();
-        let word = |i: usize| self.words[i][out[i] as usize];
-        format!("{}-{}-{}", word(0), word(1), word(2))
+        let words: [&str; N] =
+            std::array::from_fn(|i| self.words[i % self.words.len()][out[i] as usize]);
+        words.join("-")
     }
 }
 
+/// Words for a game a page hosts.
+pub const PAGE_WORDS: usize = 5;
+
 /// Whether something typed has a phrase's shape, in lower case. Which words it holds is for the lobbies to say.
 pub fn shape(s: &str) -> Option<String> {
+    words(s, 3)
+}
+
+/// The same for a page's game.
+pub fn page_shape(s: &str) -> Option<String> {
+    words(s, PAGE_WORDS)
+}
+
+fn words(s: &str, count: usize) -> Option<String> {
     let s = s.to_ascii_lowercase();
     let ok = |w: &str| (2..=11).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase());
-    (s.split('-').count() == 3 && s.split('-').all(ok)).then_some(s)
+    (s.split('-').count() == count && s.split('-').all(ok)).then_some(s)
 }
 
 /// A server's key as it sends it: 64 hex characters.
@@ -139,6 +169,22 @@ mod tests {
         assert_ne!(a.of(&[7; 32], 0), a.of(&[8; 32], 0));
         assert_ne!(a.of(&[7; 32], 0), a.of(&[7; 32], 1));
         assert_ne!(a.of(&[7; 32], 0), b.of(&[7; 32], 0));
+    }
+
+    #[test]
+    fn a_pages_five_words_are_its_own() {
+        let p = Phrases::new([1; 32]);
+        let said = p.of_page(&[7; 32], 0);
+        assert_eq!(said, Phrases::new([1; 32]).of_page(&[7; 32], 0));
+        assert_eq!(page_shape(&said.to_uppercase()).unwrap(), said);
+        assert!(shape(&said).is_none() && page_shape(&p.of(&[7; 32], 0)).is_none());
+        assert!(!said.starts_with(&p.of(&[7; 32], 0)));
+        assert_ne!(said, p.of_page(&[7; 32], 1));
+        assert_ne!(said, p.of_page(&[8; 32], 0));
+        assert_ne!(said, Phrases::new([2; 32]).of_page(&[7; 32], 0));
+        // The front passes a join's address of at most 64 characters (services/deploy/play-server/front.caddy).
+        let longest = p.words.iter().flatten().map(|w| w.len()).max().unwrap();
+        assert!(PAGE_WORDS * (longest + 1) - 1 <= 64);
     }
 
     #[test]

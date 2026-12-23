@@ -17,7 +17,7 @@ http://__MASTER_HOST__ {
 	redir https://__MASTER_HOST__{uri} permanent
 }
 
-# What a player's page asks, and nothing else: the list, one server, a join. Registering a server (/host) and the
+# What a player's page asks, and nothing else: the list, one server, a join (by five words at the longest). Registering a server (/host) and the
 # operator's routes are not here, and the master itself answers /host on another port only (--hosts-listen).
 https://__MASTER_HOST__ {
 	bind __ADDRESS__
@@ -27,7 +27,7 @@ https://__MASTER_HOST__ {
 	}
 	@join {
 		method POST OPTIONS
-		path_regexp ^/lobbies/[A-Za-z0-9-]{1,48}/join$
+		path_regexp ^/lobbies/[A-Za-z0-9-]{1,64}/join$
 	}
 	handle @join {
 		request_body {
@@ -38,6 +38,17 @@ https://__MASTER_HOST__ {
 	handle @ask {
 		import voxelwright_master
 	}
+#__PAGES_BEGIN__
+	# Only with install.sh --page-origins: the line of a player's page that hosts its own game, which the master takes from
+	# those sites' pages alone, lists nowhere and holds to its limits. A server's (/host) is closed all the same.
+	@page {
+		method GET
+		path /host/page
+	}
+	handle @page {
+		import voxelwright_master
+	}
+#__PAGES_END__
 	handle {
 		respond 404
 	}

@@ -38,12 +38,36 @@ The master closes a server's socket with a code and a short reason:
 | 4403 | Taken off by the operator, or the address is banned |
 | 4408 | No hello in time, or silent too long |
 | 4409 | Another socket said hello with the same `key`, and has the lobby's place now |
+| 4429 | To a page only: its address hosts as many games as it may |
+| 4503 | To a page only: the master holds as many pages' games as it may |
 
 **Phrases.** A server may send a `key` of its own: 64 hex characters it keeps secret and always sends to this master. The master answers with a phrase of three words, such as `foggy-pelican-trolley`, that finds the lobby like a code does, listed or not. The same key has the same phrase every time, so a link with a phrase in it stays good through restarts of either end. The phrase is an HMAC-SHA-256 of the key under the secret in `--phrase-key-file` ([master/src/phrase.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/phrase.rs)). The master therefore stores no names, and nobody can work out at home which key would give them someone else's phrase. Without the flag the secret is made at start, and phrases change when the master restarts. When a server says hello again before its old socket is found dead, the new socket takes the lobby's place.
 
 **Pings.** `ping` is `{"port", "ip"?}`: a UDP port, 1024 or over, where the server answers STUN Binding requests. It is in the lobby's record as `"ping": "<ip>:<port>"`, so a page can time a round trip and show how far the server is. Pages send datagrams there, so it has to be the server's own address: `ip` must be the address the server calls from, which is also what is used without it. Only a server on the master's own machine (its caller address is loopback) may name another, and only a public one. The record then shows the server's address to anyone who reads the list, so sending `ping` is the host's choice.
 
 The hello must arrive within the first 16 messages, including Ping and Pong. Ordinary HTTP responses close the connection. Before the upgrade, `GET /host` can answer **429** (over the sockets opened a minute, or the lobbies an address or IPv6 /48 may hold), **403** (the address is banned), **503** (the master is full) or **400** (behind a proxy, no caller address).
+
+### A page that hosts
+
+A player's page can host a game of its own, where the master's operator lets it. That is off by default: `GET /host/page` is then a 404 like any address that is not there. `--page-origin https://game.example` (repeatable) opens it to pages of that origin. No page of the game uses it yet.
+
+A page opens its WebSocket at `GET /host/page` on `--listen` and speaks as a server does above, with these differences:
+
+| Rule | How |
+| --- | --- |
+| Only the pages the operator names | One `Origin` header, exactly one of the `--page-origin` values. Anything else is **403** before the upgrade, and costs that visitor nothing. |
+| Never listed | `listed` is ignored, in the hello and later. No list and no count shows the game. |
+| Found by its words alone | The welcome is `{"id", "phrase"}`: five words such as `foggy-pelican-trolley-brisk-otter`, and no code. The id finds nothing. |
+| A key | The hello must have a `key`. The same key has the same words again, also after a break. A page makes a random one for each game and keeps it to itself. |
+| At most 8 players | A `most` or `players` over `--page-most` closes the socket with 4400. The master holds the page to what it says; it cannot count who plays. |
+| No `ping` | A page cannot answer one. |
+| A few games | 2 from one address, 8 from one IPv6 /48, 200 in all, counted apart from servers, so pages never take a server's place. |
+
+The game is gone when a server's would be: at once when its socket closes, or after 60 s of silence. A host whose line died without closing may come back while the master still holds the old one. It takes its own place, also when that is the last one: a page may have twice as many sockets as games for this.
+
+An origin proves nothing about a program, which can send any. It keeps other sites' pages from using their visitors to host. The limits are what holds against everyone else.
+
+Of a page's game the master logs nothing, and nothing is left when it closes. An address is held in memory while it has something open and for its limits, at most a minute and a half after its last request.
 
 ### A page's requests
 
@@ -53,7 +77,7 @@ The hello must arrive within the first 16 messages, including Ping and Pong. Ord
 | --- | --- |
 | `GET /` | `{"name": "village-master", "version", "proto": 1, "about", "lobbies"}`, where `lobbies` counts the listed ones |
 | `GET /lobbies` | `{"lobbies": [{"id", "name", "about", "pin", "players", "most", "locked", "since", "phrase"?, "ping"?}], "next", "hosting"}`: one page of listed lobbies in id order. `since` is Unix seconds. `next` is null on the last page, otherwise pass it as `?after=`. `?limit=` asks for 1 to 200 rows, `?pin=` only one release's lobbies. `hosting` is false on a master with `--hosts-listen`, and the game then offers no way to host. |
-| `GET /lobbies/<id, code or phrase>` | That lobby's record, or 404. An id finds a listed lobby only. A code or a phrase finds its own lobby, listed or not. All are read case-insensitively. |
+| `GET /lobbies/<id, code or phrase>` | That lobby's record, or 404 (or 429 after too many [wrong words](#limits)). An id finds a listed lobby only. A code or a phrase finds its own lobby, listed or not. All are read case-insensitively. |
 | `POST /lobbies/<id, code or phrase>/join` with `{"sdp"}` | `{"sdp"}`, the server's whole answer. **404** no such lobby. **409** `{"why"}` the server refused. **504** no answer in 10 s. **503** 8 joins already waiting on that server, or it has been passed 4 a second. **413** an SDP over 16,384 bytes. **400** not that JSON, or not an SDP. |
 | `GET /ice` | `{"iceServers": [{"urls": [...]}]}` for `RTCPeerConnection` on both ends, or an empty list when no `--stun` was given |
 
@@ -84,10 +108,13 @@ Each limit has a flag (below). These are the defaults.
 | Lookups (`GET /lobbies`, `GET /lobbies/<x>`, a wrong operator token) | 120 a minute |
 | Lobbies at once | 4 |
 | TCP connections at once | 8 |
+| Games hosted by pages at once (with `--page-origin`) | 2 |
+| Phrases asked for that nobody has (with `--page-origin`) | 10 a minute |
 
 | In all | Limit |
 | --- | --- |
-| Lobbies | 5,000 |
+| Lobbies | 2,000 |
+| Games hosted by pages | 200 |
 | Joins waiting on one server | 8 |
 | TCP connections | 4,096 |
 | Addresses tracked for limits | 100,000 |
@@ -100,6 +127,12 @@ Minutes are fixed windows. A client has 10 s to send a request's headers, a requ
 **Guessing a code.** A code is 20 characters of a 32-letter alphabet (100 bits) from the operating system's randomness. One address gets at most 150 guesses a minute (lookups and joins together). With 5,000 lobbies live, one guess hits with odds of 5,000 in 2^100, about 3.9 × 10^-27. Ids (60 bits) find only listed lobbies, so guessing them gains nothing.
 
 A phrase is short because people say it aloud: 24 bits, one of 16.7 million. At 120 lookups a minute, one address needs 97 days to try them all. What a guess finds is a server's name and its password prompt, so a private server that must stay unknown to a patient stranger wants a password too. Two servers whose words come out the same (with 1,000 up, about one chance in 34) are told apart by order: the second one up gets its next three words, and its own back when it says hello while the other is away.
+
+**Guessing a page's words.** A page's game has no password and is open to whoever has its words, who then also learns the host's address. So it has five of them, 40 bits, and with `--page-origin` wrong ones have a budget of their own beside the lookups: 10 a minute for one address, whether it looks up or joins, of three words or of five. With those gone, every phrase that address asks for answers 429 until its minute is over, right or wrong, since any other answer would tell. Everyone else, and that address's other requests, go on as before. People behind one IPv4 address share its budget. An IPv6 /48 has 64 addresses' worth, so that a rented one is not 65,536 guessers and one guesser on a phone network does not stop the rest.
+
+With 1,000 games open, finding any one of them takes about 1.1 billion guesses: 209 years from one address, 3 years from a whole /48, 76 days from 1,000 addresses at once. (Three words at 120 a minute would take over two hours.)
+
+**Memory.** An idle game that a page hosts takes about 12 KB in the master, measured with 1,000 of them on Linux, and no thread or timer of its own beyond its socket's. Twice 200 sockets are under 5 MB.
 
 Forwarded addresses are accepted only from a trusted TCP peer. With `--behind-proxy`, the default trusted networks are `127.0.0.0/8` and `::1/128`. Repeat `--trusted-proxy IP-OR-CIDR` to replace those defaults. Other peers use their socket address and the normal connection limits. A trusted peer must supply the configured header or the request gets 400.
 
@@ -128,6 +161,11 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | `--stun-ip` | `--listen`'s address | Address the STUN port is bound on |
 | `--stun-per-minute` | 300 | STUN requests answered a minute for one address |
 | `--phrase-key-file` | none | A secret of 32 bytes or more that phrases are made with. Keep it: with another one, every server has another phrase. |
+| `--page-origin` | none | An origin whose pages may [host a game](#a-page-that-hosts), as a browser sends it. Repeatable. Without it none may. |
+| `--max-page-games` | 200 | Games hosted by pages at once, in all |
+| `--max-page-games-per-addr` | 2 | Games hosted by pages at once from one address (four times as many from one IPv6 /48) |
+| `--page-most` | 8 | Most players a game hosted by a page may say it takes |
+| `--wrong-words-per-minute` | 10 | Phrases nobody has that one address may ask for a minute (64 times as many from one IPv6 /48). Counted only with `--page-origin`. |
 | `--admin-token-file` | none | The operator's token. Turns on `DELETE /lobbies/<x>` and `POST /bans`. |
 | `--max-lobbies` | 2000 | Lobbies at once, in all (sockets waiting for their hello count) |
 | `--max-lobbies-per-addr` | 4 | Lobbies at once from one address |
@@ -156,7 +194,7 @@ Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwrig
 | `--write-stall` | 10 | Seconds a write to any client may make no progress |
 | `--request` | 15 | Seconds a request may take in all, a join's wait included |
 
-Each server socket holds a file descriptor apart from the TCP connection count, so the open-file limit (`ulimit -n`) must be above `--max-lobbies` plus `--max-connections`: 9,096 with the defaults.
+Each server socket holds a file descriptor apart from the TCP connection count, so the open-file limit (`ulimit -n`) must be above `--max-lobbies` plus `--max-connections`: 6,096 with the defaults, and twice `--max-page-games` more with `--page-origin`.
 
 ## Running it
 
@@ -166,9 +204,9 @@ cargo build --release
 ./target/release/village-master --listen 127.0.0.1:8790
 ```
 
-It prints `village-master 0.1.0 on http://127.0.0.1:8790`, then a line for each lobby that comes and goes. Its logs never name an address. `docker build -t village-master master` makes an image holding only the static binary, which listens on `0.0.0.0:8790`; pass more flags after the image name. [Host a server](/hosting) covers the prebuilt archive.
+It prints `village-master 0.1.0 on http://127.0.0.1:8790`, then a line for each server that comes and goes. Its logs never name an address. `docker build -t village-master master` makes an image holding only the static binary, which listens on `0.0.0.0:8790`; pass more flags after the image name. [Host a server](/hosting) covers the prebuilt archive.
 
-The master speaks plain HTTP. Pages are served over HTTPS, so for anyone on another machine to use it, it needs an `https://` address from a proxy that ends TLS. Whether a master is reachable from the internet is its operator's decision, and so is who may list a server on it: with `--hosts-listen` on a private address, only the operator's own.
+The master speaks plain HTTP. Pages are served over HTTPS, so for anyone on another machine to use it, it needs an `https://` address from a proxy that ends TLS. Whether a master is reachable from the internet is its operator's decision, and so is who may list a server on it: with `--hosts-listen` on a private address, only the operator's own. `--page-origin` is a third decision, apart from both: it lets players' pages host, and lists nothing.
 
 Neither recipe below has been set up or run. Both come from the master's README and match what the code expects of a proxy.
 

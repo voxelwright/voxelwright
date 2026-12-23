@@ -50,7 +50,7 @@ async function local(bundle, page) {
   run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--hosts-listen', '127.0.0.1:6704', '--behind-proxy', 'x-real-ip', '--phrase-key-file', secret('phrase-key', 'a rehearsal has a key of its own, forty characters long')])
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(home, 'key.pem'), '-out', join(home, 'cert.pem')], { stdio: 'ignore' })
   const front = createSecure({ key: readFileSync(join(home, 'key.pem')), cert: readFileSync(join(home, 'cert.pem')) }, (req, res) => {
-    const { pathname } = new URL(req.url, 'http://x'), get = ['GET', 'OPTIONS'].includes(req.method) && /^\/(ice|lobbies(\/.*)?)$/.test(pathname), joins = ['POST', 'OPTIONS'].includes(req.method) && /^\/lobbies\/[A-Za-z0-9-]{1,48}\/join$/.test(pathname)
+    const { pathname } = new URL(req.url, 'http://x'), get = ['GET', 'OPTIONS'].includes(req.method) && /^\/(ice|lobbies(\/.*)?)$/.test(pathname), joins = ['POST', 'OPTIONS'].includes(req.method) && /^\/lobbies\/[A-Za-z0-9-]{1,64}\/join$/.test(pathname)
     if (!get && !joins) return void res.writeHead(404).end()
     req.pipe(request({ port: 6700, method: req.method, path: req.url, headers: { ...req.headers, 'x-real-ip': '127.0.0.1' } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) }))
   })
@@ -85,7 +85,7 @@ if (!listed) { check(false, 'the master lists the server'); finish(1) }
 wanted = listed.phrase
 check(listed.locked === true && !!listed.ping, `the master lists "${listed.name}" as ${wanted}, locked, with a way to ask how far it is`)
 for (const [method, path] of [['GET', '/host'], ['GET', '/bans'], ['GET', '/'], ['DELETE', `/lobbies/${wanted}`]]) check((await fetch(`${target.master}${path}`, { method })).status === 404, `${method} ${path.replace(wanted, '<phrase>')} is closed to a stranger`)
-check(await new Promise((done) => { const ws = new WebSocket(`${target.master.replace(/^http/, 'ws')}/host`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) }), 'a stranger cannot register a server of their own beside this one')
+for (const line of ['/host', '/host/page']) check(await new Promise((done) => { const ws = new WebSocket(`${target.master.replace(/^http/, 'ws')}${line}`); ws.onopen = () => { ws.close(); done(false) }; ws.onerror = () => done(true) }), `a stranger cannot register a server of their own beside this one (${line})`)
 
 const browser = await chrome()
 stops.push(() => browser.close())

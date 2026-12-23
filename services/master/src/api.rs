@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::config::secs;
+use crate::phrase;
 use crate::state::{Kind, Record, Refused, Reply, Shared, ToHost, unix_now};
 use crate::text::{self, SdpError};
 
@@ -223,6 +224,18 @@ pub async fn lobbies(
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
+/// What a request's path names, as it is looked up. Five words name something only where pages may host.
+fn asked(st: &Shared, said: &str) -> Result<String, ApiError> {
+    text::key(said)
+        .or_else(|| {
+            st.cfg
+                .pages_host()
+                .then(|| phrase::page_shape(said))
+                .flatten()
+        })
+        .ok_or_else(ApiError::gone)
+}
+
 pub async fn lobby(
     State(st): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -231,10 +244,10 @@ pub async fn lobby(
 ) -> Result<Json<Value>, ApiError> {
     let addr = caller(&st, &headers, peer)?;
     st.charge(addr, Kind::Lookup)?;
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
-    let g = st.lock();
-    let id = g.find(&key).ok_or_else(ApiError::gone)?;
-    Ok(Json(json!(g.lobbies[id].rec)))
+    let key = asked(&st, &key)?;
+    let mut g = st.lock();
+    let id = g.seek(&st.cfg, addr, &key)?.ok_or_else(ApiError::gone)?;
+    Ok(Json(json!(g.lobbies[&id].rec)))
 }
 
 #[derive(Deserialize)]
@@ -280,10 +293,10 @@ pub async fn join(
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "that is not an SDP"));
         }
     }
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
+    let key = asked(&st, &key)?;
     let (rx, waiting) = {
         let mut g = st.lock();
-        let id = g.find(&key).ok_or_else(ApiError::gone)?.to_string();
+        let id = g.seek(&st.cfg, addr, &key)?.ok_or_else(ApiError::gone)?;
         let l = g.lobbies.get_mut(&id).ok_or_else(ApiError::gone)?;
         if l.pending.len() >= st.cfg.max_pending_joins || !l.take_offer(&st.cfg, Instant::now()) {
             return Err(ApiError::new(
@@ -350,7 +363,7 @@ pub async fn take_off(
     Path(key): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     operator(&st, &headers, peer)?;
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
+    let key = asked(&st, &key)?;
     let mut g = st.lock();
     let id = g.find_any(&key).ok_or_else(ApiError::gone)?;
     g.remove(&id);
@@ -377,7 +390,7 @@ pub async fn ban(
     let mut g = st.lock();
     let target = match (&ban.lobby, ban.addr) {
         (Some(k), None) => {
-            let key = text::key(k).ok_or_else(ApiError::gone)?;
+            let key = asked(&st, k)?;
             let id = g.find_any(&key).ok_or_else(ApiError::gone)?;
             g.lobbies[&id].addr
         }

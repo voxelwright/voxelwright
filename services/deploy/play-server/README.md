@@ -16,6 +16,7 @@ One San Francisco that the owner and friends share, always on, behind a password
 - **The list is public.** The server's name, player count, phrase and ping address are shown to anyone who asks the master. The world is not: it needs the password.
 - **The password** goes from the game's page to the server over the encrypted WebRTC connection, never through the master or Caddy. The server keeps only a scrypt hash. Wrong tries are slowed and limited.
 - **Nobody else can list a server.** `GET /host`, where a server registers, answers only on the private port. A stranger's server beside this one could take its name and be handed the password by whoever mistook it. To let others list theirs is a decision to make, not a flag to flip.
+- **Players' own games are shut out.** The master can let a page of the game [host a game itself](../../../guide/master.md#a-page-that-hosts), found by its words alone. That is ready here and closed: Caddy answers 404 at `/host/page`, and the master is given no origin. The owner opens it (below).
 - **Caddy passes on** the list, one server's record, `/ice` and a join. Everything else is a 404, and the caller's address is written by Caddy, so the master's limits can't be dodged.
 - **The answer to a join** names the VPS's public address only (`--ice-address`), not its private ones. Players connect to it directly over UDP, without STUN or a relay. A network that blocks UDP altogether can't join.
 - **What a flood can take** is set in the units: half a core and 128 MB for the master, two cores and 3 GB for the world.
@@ -66,4 +67,5 @@ sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update
 - **Hold a version**: `sudo systemctl stop voxelwright-update.timer`. Pages can join until the site moves to another city release.
 - **Keep `/etc/voxelwright-play/phrase-key`**: the links friends have are made from it and from the server's own file.
 - **Kick, ban, or stop others building**: join, open the server's panel, choose **Admin**, and give the admin password.
+- **Let players host from their own page**, the owner's decision: `sudo ./install.sh --page-origins "https://voxels.world"` in the bundle's folder. It opens Caddy's route and the master's switch together, and later runs keep it. `--page-origins ""` closes both. At most 200 such games, 2 from one address, of 8 players each, and none takes the server's place. Two homes also need a STUN server to find each other, and this master names none yet.
 - **Limits**: the world's file takes changes up to 256 MB.

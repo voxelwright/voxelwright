@@ -2,7 +2,8 @@
 # Installs or updates the shared server and its master on the VPS from the bundle this file is in (bundle.mjs). Run as root:
 #
 #   ./install.sh --master-host master.example.org --address 203.0.113.9 [--name "..."] [--about "..."] [--most 8] \
-#     [--ports 50000-50031] [--ping-port 50032] [--host play.example.org] [--front /etc/caddy/Caddyfile] [--front-service caddy]
+#     [--ports 50000-50031] [--ping-port 50032] [--host play.example.org] [--front /etc/caddy/Caddyfile] [--front-service caddy] \
+#     [--page-origins "https://game.example"]
 #
 # The first run needs --master-host (the name pages ask the master at) and --address (the machine's own public IPv4);
 # later runs keep what is there. --host is an older address of the server: it goes to the server's link from now on.
@@ -11,6 +12,8 @@
 # 0600) first, and point the master's name here. The world in /var/lib/voxelwright-play is never touched. It is all or
 # nothing: if the server does not come up, the master is not to be had at its public address, or a site that Caddy
 # already had does not answer as it did, everything is put back and started as it was.
+# --page-origins opens the master to the pages of those sites, with spaces between them, to host games of their own; ''
+# closes it again, and it is closed until somebody opens it.
 # From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.mjs).
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -22,6 +25,7 @@ version=$(<"$here/VERSION")
 
 PLAY_MASTER_HOST='' PLAY_HOST='' PLAY_ADDRESS='' PLAY_NAME='Voxelwright' PLAY_ABOUT='San Francisco, together' PLAY_MOST=8
 PLAY_PORTS=50000-50031 PLAY_PING_PORT=50032 PLAY_FRONT=/etc/caddy/Caddyfile PLAY_FRONT_SERVICE=caddy
+PLAY_PAGE_ORIGINS=''
 install -d -m 0755 "$etc"
 # shellcheck source=/dev/null
 [[ -f $etc/env ]] && source "$etc/env"
@@ -30,13 +34,15 @@ while (($#)); do
   case $1 in
     --master-host) PLAY_MASTER_HOST=$2 ;; --host) PLAY_HOST=$2 ;; --address) PLAY_ADDRESS=$2 ;; --name) PLAY_NAME=$2 ;;
     --about) PLAY_ABOUT=$2 ;; --most) PLAY_MOST=$2 ;; --ports) PLAY_PORTS=$2 ;; --ping-port) PLAY_PING_PORT=$2 ;;
-    --front) PLAY_FRONT=$2 ;; --front-service) PLAY_FRONT_SERVICE=$2 ;; *) echo "no such option: $1" >&2; exit 2 ;;
+    --front) PLAY_FRONT=$2 ;; --front-service) PLAY_FRONT_SERVICE=$2 ;;
+    --page-origins) PLAY_PAGE_ORIGINS=$2 ;; *) echo "no such option: $1" >&2; exit 2 ;;
   esac
   shift 2
 done
 [[ $PLAY_MASTER_HOST =~ ^[a-z0-9.-]+$ ]] || { echo "--master-host is the master's name, as in master.example.org" >&2; exit 2; }
 [[ $PLAY_HOST =~ ^[a-z0-9.-]*$ ]] || { echo "--host is a name, as in play.example.org" >&2; exit 2; }
 [[ $PLAY_ADDRESS =~ ^[0-9.]+$ ]] || { echo "--address is this machine's public IPv4" >&2; exit 2; }
+[[ $PLAY_PAGE_ORIGINS =~ ^(https://[a-z0-9.-]+( https://[a-z0-9.-]+)*)?$ ]] || { echo "--page-origins are sites as a browser names them, as in https://game.example" >&2; exit 2; }
 [[ $PLAY_MOST =~ ^[0-9]+$ && $PLAY_PORTS =~ ^[0-9]+-[0-9]+$ && $PLAY_PING_PORT =~ ^[0-9]+$ ]] || { echo "--most and --ping-port are numbers and --ports a range" >&2; exit 2; }
 ((PLAY_PING_PORT < ${PLAY_PORTS%-*} || PLAY_PING_PORT > ${PLAY_PORTS#*-})) || { echo "--ping-port is one the players' connections do not use (--ports)" >&2; exit 2; }
 for v in "$PLAY_NAME" "$PLAY_ABOUT"; do [[ $v != *[\"\\\$\`]* && $v != *$'\n'* ]] || { echo 'a name or about holds no quotes, $, ` or \' >&2; exit 2; }; done
@@ -108,7 +114,9 @@ trap undo EXIT
 systemctl stop voxelwright-update.timer voxelwright-update.service 2>/dev/null || true
 live=$(readlink "$servers/live" 2>/dev/null || true)
 
-for v in PLAY_MASTER_HOST PLAY_HOST PLAY_ADDRESS PLAY_NAME PLAY_ABOUT PLAY_MOST PLAY_PORTS PLAY_PING_PORT PLAY_FRONT PLAY_FRONT_SERVICE; do printf '%s="%s"\n' "$v" "${!v}"; done > "$etc/env"
+for v in PLAY_MASTER_HOST PLAY_HOST PLAY_ADDRESS PLAY_NAME PLAY_ABOUT PLAY_MOST PLAY_PORTS PLAY_PING_PORT PLAY_FRONT PLAY_FRONT_SERVICE PLAY_PAGE_ORIGINS; do printf '%s="%s"\n' "$v" "${!v}"; done > "$etc/env"
+# (The master's own flags for them: none, and no page can host.)
+printf 'PLAY_PAGES="%s"\n' "${PLAY_PAGE_ORIGINS:+--page-origin ${PLAY_PAGE_ORIGINS// / --page-origin }}" >> "$etc/env"
 install -d -m 0755 "$opt" "$opt/master" "$opt/ops"
 install -d -m 0755 -o vwupdate -g vwupdate "$servers"
 # The game server's folder beside those already there, then the link to it in one step.
@@ -156,6 +164,7 @@ answering() { local scheme host port code; while read -r scheme host port _; do 
 route=$etc/front.caddy
 sed "s/__MASTER_HOST__/$PLAY_MASTER_HOST/g; s/__OLD_HOST__/$PLAY_HOST/g; s/__ADDRESS__/$PLAY_ADDRESS/g; s/__PHRASE__/$phrase/g" "$here/front.caddy" > "$kept/route"
 if [[ -z $PLAY_HOST ]]; then sed -i '/^#__OLD_HOST_BEGIN__/,/^#__OLD_HOST_END__/d' "$kept/route"; else sed -i '/^#__OLD_HOST_/d' "$kept/route"; fi
+if [[ -z $PLAY_PAGE_ORIGINS ]]; then sed -i '/^#__PAGES_BEGIN__/,/^#__PAGES_END__/d' "$kept/route"; else sed -i '/^#__PAGES_/d' "$kept/route"; fi
 grep -vxF "import $route" "$PLAY_FRONT" > "$alone" || true
 adapted "$alone" > "$kept/others" || { tail -n 20 "$kept/caddy.said" >&2; echo "$PLAY_FRONT is not a Caddyfile that Caddy reads" >&2; exit 1; }
 rm -f "${alone:?}"
@@ -182,7 +191,9 @@ fi
 asked() { curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$PLAY_MASTER_HOST:443:$PLAY_ADDRESS" "https://$PLAY_MASTER_HOST$1" || true; }
 for _ in $(seq 90); do list=$(asked /lobbies); if [[ $list == 200 ]]; then break; fi; sleep 2; done
 if [[ $list == 000 ]]; then echo "https://$PLAY_MASTER_HOST does not answer: does the name lead to $PLAY_ADDRESS, for $PLAY_FRONT_SERVICE to get its certificate?" >&2; exit 1; fi
-for want in "/lobbies 200" "/host 404" "/bans 404" "/ 404"; do
+# (A page's line, where it is open, is refused to whoever is no page of those sites.)
+if [[ -z $PLAY_PAGE_ORIGINS ]]; then page=404; else page=403; fi
+for want in "/lobbies 200" "/host 404" "/host/page $page" "/bans 404" "/ 404"; do
   code=$(asked "${want% *}")
   if [[ $code != "${want#* }" ]]; then echo "https://$PLAY_MASTER_HOST${want% *} answers a stranger $code, not ${want#* }" >&2; exit 1; fi
 done
