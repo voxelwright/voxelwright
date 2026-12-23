@@ -16,7 +16,7 @@ Coordinates are the engine's cells (10 cm, x east, z south). The answer for a pl
 tile asks, because every question is put to the one survey.
 """
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 
 import numpy as np
 import shapely
@@ -38,6 +38,7 @@ GAP = 300  # the widest mouth of an unbuilt street that a kerb line is carried a
 PARKING, LANE = 30, 15  # cells of a road's half width that are parking, and the least that is lanes
 GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
 KERB = 1  # half the width a kerb that does not close is cut out with
+LONE = 400  # cells. A longer piece of a street may be moved between its kerbs on its own
 SEAM = 10  # cells one piece of a street reaches over the next, so no notch is left where it bends
 
 
@@ -285,7 +286,7 @@ class Survey:
             self.gone.extend(parts(kerb.intersection(lanes), "LineString"))
         self.blocks, self.islands, self.kerbs = Layer(blocks), Layer(islands), Layer(open_kerbs)
         self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
-        moved = []
+        found = {}
         for k, (line, half, reach, *more) in enumerate(roads):
             if not any(more[:1]):
                 around = line.buffer(2 * reach)
@@ -293,12 +294,29 @@ class Survey:
                 lots = self.lots.near(around)
                 private = shapely.union_all([*self.blocks.near(around), *(g for g in lots if not g.intersects(line))])
                 kerbs = shapely.union_all([*(g.boundary for g in self.blocks.near(around)), *self.kerbs.near(around)])
-                line, street = between(line, half, kerbs, private)
-                if street is not None and any(g.intersects(line) for g in lots):
-                    inside.append(street)
-            moved.append((line, half, reach, *more))
-        self.moved = [(a[0], b[0]) for a, b in zip(roads, moved) if a[0] is not b[0]]
-        roads, self.inside = moved, Layer(inside)
+                middle, street = between(line, half, kerbs, private)
+                if street is not None:
+                    found[k] = middle, street, any(g.intersects(line) for g in lots)
+        # A street moves as a whole. A lane that winds up a hill between the kerbs of a straight street nobody built
+        # has pieces that lie on one, and those stay with the rest of it.
+        ends = defaultdict(list)
+        for k, (line, *_) in enumerate(roads):
+            now = found[k][0] if k in found else line
+            for was, end in zip((line.coords[0], line.coords[-1]), (now.coords[0], now.coords[-1])):
+                ends[was].append((k, end))
+        self.moved = []
+        for k, (middle, street, lotted) in found.items():
+            line = roads[k][0]
+            if middle is not line and line.length < LONE and not any(
+                    j != k and math.dist(end, new) < 2 * LANE for was, new in
+                    zip((line.coords[0], line.coords[-1]), (middle.coords[0], middle.coords[-1])) for j, end in ends[was]):
+                continue
+            if lotted:
+                inside.append(street)
+            if middle is not line:
+                self.moved.append((line, middle))
+                roads[k] = (middle, *roads[k][1:])
+        self.inside = Layer(inside)
         self.roads = [road[:3] for road in roads]
         self.beds = [bed(line, half, *more[1:]) for line, half, _, *more in roads]
         self.road_tree = STRtree([r[0].buffer(r[2] + MOUTH) for r in self.roads])

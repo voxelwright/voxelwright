@@ -181,6 +181,13 @@ class Surfaces(unittest.TestCase):
             got = city(kerbs=(west, east), lots=lots, roads=(([(x, -3000), (x, 3000)], 60, 110),)).raster(0, 0, 200)
             self.assertEqual([got[100, at // 5] == ROAD for at in (480, 510, 560, 610, 640)], [False, True, True, True, False])
 
+    def test_a_lane_winding_between_the_kerbs_of_an_unbuilt_street_stays(self):
+        """A lane up the hill at Potrero crosses the straight kerbs drawn for the street planned there."""
+        kerbs = (("CURBS", [(440, -3000), (440, 3000)]), ("CURBS", [(560, -3000), (560, 3000)]))
+        bends = [(500, -650), (380, -350), (436, -150), (436, 150), (380, 350), (500, 650)]
+        roads = [([a, b], 47.5, 115) for a, b in zip(bends, bends[1:])]
+        self.assertEqual(city(kerbs=kerbs, lots=(), roads=roads).moved, [])
+
     def test_a_lot_that_crosses_itself(self):
         """Repairing such an outline leaves lines beside its polygons, which stopped seven tiles of the city."""
         from shapely.geometry import Polygon

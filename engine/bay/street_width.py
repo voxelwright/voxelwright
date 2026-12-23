@@ -227,8 +227,9 @@ def main():
     for sides in squares.values():
         bare = [s for s in sides if np.mean(s[5] < KERBED) < 0.7]
         for s, width in zip(bare, read(model, bare, kinds) if bare else ()):
-            # A path along most of the side counts: one that only crosses it, or ends, does not.
-            path = int(np.median(s[6][s[6] > 0])) if np.mean(s[6] > 0) > 0.5 else 0
+            # A path along most of the side counts: one that only crosses it, or ends, does not. What stands on
+            # the road looks like a kerb too soon, never too late, so the far side of the middle is nearer the truth.
+            path = int(np.percentile(s[6][s[6] > 0], 75)) if np.mean(s[6] > 0) > 0.5 else 0
             widened += path > width
             ways[s[0]][s[1] < 0].append((max(width, path), len(s[4])))
     table = {way: [round(np.average([g for g, _ in a], weights=[n for _, n in a])) if a else None for a in pair]

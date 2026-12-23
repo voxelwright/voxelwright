@@ -203,6 +203,8 @@ for (const key of [...keys].sort()) {
       offRoad++
       const bin = Math.min(30, Math.ceil(out / 10))
       excess.set(bin, (excess.get(bin) ?? 0) + 1)
+      // Past the tile's edge the next tile answers, once it is loaded. Unloaded ground reads as a 23 m drop (#2418).
+      if (![[20, 0], [-20, 0], [0, 20], [0, -20]].every(([dx, dz]) => tile(x + dx, z + dz))) continue
       const rise = Math.max(Math.abs(api.surface4_at(x + 20, z) - api.surface4_at(x - 20, z)), Math.abs(api.surface4_at(x, z + 20) - api.surface4_at(x, z - 20))) / 4 / 40
       if (rise <= STEEP) continue
       steep++
