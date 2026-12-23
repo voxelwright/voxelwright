@@ -56,7 +56,8 @@ try {
   /**
    * How many pixels about the middle of the picture, where the look goes, blink as the strobe does: 4 to 8 times in 5 s
    * (it flashes twice every 1.6 s) and dark most of the time. A car going by lights a pixel once or twice, and an edge
-   * that flickers does it dozens of times: neither is counted, and `other` says how many of them there were.
+   * that flickers does it dozens of times: neither is counted, and `other` says how many of them there were. The strobe
+   * lights about 70; without it 0 to 2 blink so by chance.
    */
   const blinking = (name) => page.evaluate(() => new Promise((done) => {
     const c = document.querySelector('body > canvas[data-hw-overlay="mirror"]'), w = Math.round(c.width * 0.16), h = Math.round(c.height * 0.16), from = performance.now(), frames = []
@@ -82,7 +83,7 @@ try {
   })).then((seen) => { if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from(seen.picture, 'base64')); return seen })
   await page.waitForTimeout(1500)
   const seen = await blinking('strobe')
-  check(seen.pixels >= 4, `its strobe is seen from there (${seen.pixels} pixels blink as it does, ${seen.other} otherwise, ${seen.frames} frames)`)
+  check(seen.pixels >= 20, `its strobe is seen from there (${seen.pixels} pixels blink as it does, ${seen.other} otherwise, ${seen.frames} frames)`)
   await shot('from-the-sidewalk-far')
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
@@ -173,11 +174,11 @@ try {
   await page.waitForTimeout(600)
   check(again_ && !(await state()).says, 'and the case stands empty')
   await shot('empty-case')
-  // From where the strobe was seen, nothing blinks like it now: it is the strobe that was counted.
+  // From where the strobe was seen, next to nothing blinks like it now: it is the strobe that was counted.
   await stand(far, from(far))
   await page.waitForTimeout(1500)
   const dark = await blinking('strobe-gone')
-  check(dark.pixels === 0, `and its strobe is out (${dark.pixels} pixels blink as it did, ${dark.other} otherwise, ${dark.frames} frames)`)
+  check(dark.pixels < 5, `and its strobe is out (${dark.pixels} pixels blink as it did, ${dark.other} otherwise, ${dark.frames} frames)`)
   check(!errors.length, `the page threw nothing (${errors.slice(0, 3)})`)
 } finally {
   await browser.close().catch(() => {})
