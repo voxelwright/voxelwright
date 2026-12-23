@@ -185,15 +185,16 @@ try {
   }
 
   // ── voxels.world's page opens on the map ──
+  // (Without the arrival, which has checks of its own, and without a new player's opening mission.)
   if (realmDir) {
     const world = await serve(realmDir, (html) => html.replace('<html lang="en"', '<html lang="en" data-opens="map"'))
-    for (const [query, wanted] of [['', 'picking'], ['?boards=1&first=1', 'idle']]) {
+    for (const [query, wanted] of [['?arrival=0', 'picking'], ['?boards=1&first=1', 'idle']]) {
       const context = await browser.newContext(DESK), page = await context.newPage()
       await page.goto(`${world.url}/sf/index.html${query}`)
       await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && !!globalThis.engine?.explore, null, { timeout: 180_000 })
       await page.waitForTimeout(2000)
       const at = await page.evaluate(() => globalThis.engine.explore.state)
-      check(at === wanted, `voxels.world${query || ' (as published)'}: ${wanted === 'picking' ? 'opens on the map' : 'keeps the first view'} (${at})`)
+      check(at === wanted, `voxels.world${query}: ${wanted === 'picking' ? 'opens on the map' : 'keeps the first view'} (${at})`)
       await context.close()
     }
     world.close()

@@ -12,8 +12,7 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
@@ -27,7 +26,7 @@ if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was re
 
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const site = has('built') ? await plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 console.log(`${has('built') ? 'the built folder as built' : `page code from ${site.code} (${site.commit})`} over ${dist}`)
 
@@ -69,7 +68,8 @@ console.log('the game: a page with nothing asked in the first view')
 }
 console.log('the game: the arrival (what voxels.world opens on unless ?arrival=0)')
 {
-  const g = await read(site, '/sf/index.html')
+  // (Not the opening mission, which a player who has never been here gets first.)
+  const g = await read(site, '/sf/index.html?intro=0')
   // (Its own edits are not boards': the arrival lays its car and the like.)
   check(g.records === 0 && g.planes > 0, `the arrival draws no rooftop boards and keeps the plane (${g.records} records, ${g.planes} planes)`)
   check(g.entry && g.explore, 'the way in is still made: the arrival\'s entry and its explore flow are there without a board')
