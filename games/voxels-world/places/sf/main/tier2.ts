@@ -48,8 +48,9 @@ import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wire
 import { createToolsAndApi } from './tools-api.ts'
 import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
-import { M } from '../../../../../engine/page/main/types.ts'
+import { FINE, M } from '../../../../../engine/page/main/types.ts'
 import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
+import { cellDrawnAt } from '../../../../../engine/page/world.ts'
 
 declare global {
 }
@@ -452,14 +453,16 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onSbvUpdate: (descs, count, posF64) => {
       playFeat?.pursuitBreakers?.observeSbvs(descs, count, posF64)
     },
-    onLoosePiecesStep: (born, movingPieces, goneIds) => {
-      playFeat?.pursuitBreakers?.observePieces(born, movingPieces, goneIds)
+    onLoosePiecesStep: (born, movingPieces, goneIds, bySbv) => {
+      if (!bySbv) playFeat?.pursuitBreakers?.observePieces(born, movingPieces, goneIds)
+      playFeat?.adBoards?.observePieces(born, movingPieces)
     },
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => {
     localUi?.moverLost()
     playFeat?.pursuitBreakers?.reset()
+    playFeat?.adBoards?.observePieces([], new Map())
     // A transfer interrupted during backoff cannot save the old car.
     // The replacement has now discarded the old bodies and their ids.
     localUi?.remembering.hold('pickup', false)
@@ -579,7 +582,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     playLayer: (ctx2d, map) => playFeat?.mapLayer(ctx2d, map),
-    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
+    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null, getAdBoardsFeat: () => playFeat?.adBoards ?? null,
     getPaused: () => frameLoop.renderPaused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => worldUi.resetInProgress,
@@ -1060,6 +1063,16 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     resetting: localUi.resetting, cuts,
     registerRegion: moverBridge.registerRegion,
     registerBreakaway: moverBridge.registerBreakaway,
+    // (Read as they are now: a lost GPU's world, march and far model are replaced.)
+    signs: {
+      passes: pluginDraws, small: phone,
+      reach: () => gpuSvc.pipelines!.farModel.reach * M,
+      cell: (x, y, z) => cellDrawnAt(gpuSvc.world!.levels, camera.eyeFine([x, y, z])) / FINE,
+      day: () => gpuSvc.pipelines!.march.day,
+      dull: () => { const { rain, cloud, fog } = gpuSvc.pipelines!.march; return Math.max(rain, cloud, 0.2 * fog) },
+      faced: () => gpuSvc.pipelines!.farModel.depth,
+      drawn: (id) => gpuSvc.pipelines!.march.dynamicSbv?.poseOf(id) ?? null,
+    },
     afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
     place: ctx.place,

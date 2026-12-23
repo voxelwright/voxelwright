@@ -807,13 +807,13 @@ export function createWorldMap(s: MapShared) {
       if (pickedMarker) {
         const idx = s.getSearchIndex()
         const matched = idx.pois.find((poi) => poi.name === pickedMarker!.name && Math.hypot(poi.x - pickedMarker!.x, poi.z - pickedMarker!.z) < 40)
-        const store = pickedMarker.kind === 'store'
+        const store = pickedMarker.kind === 'store', board = pickedMarker.kind === 'board'
         setDestination(pickedMarker.x, pickedMarker.z, pickedMarker.name, {
-          categoryId: store ? matched?.categoryId : 'garages',
-          categoryLabel: store ? 'Auto Store' : 'Body Shop & Respray',
+          categoryId: store ? matched?.categoryId : board ? undefined : 'garages',
+          categoryLabel: store ? 'Auto Store' : board ? 'AI billboard' : 'Body Shop & Respray',
           address: matched?.address ?? '',
           neighborhood: matched?.neighborhood ?? idx.nearestNeighborhood(pickedMarker.x, pickedMarker.z),
-          isGarage: !store,
+          isGarage: !store && !board,
         })
         return
       }

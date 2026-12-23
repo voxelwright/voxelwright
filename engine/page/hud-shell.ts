@@ -3,6 +3,7 @@
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, resolveHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { save, type StorageLike } from './save.ts'
+import { GOLDEN_RPG } from './weapon-roster.ts'
 
 /** The 5 mutually non-overlapping HUD regions over the live picture. */
 export type HudSlot = 'nav' | 'telemetry' | 'event' | 'world' | 'input'
@@ -681,6 +682,7 @@ export const SHOOTER_WEAPON_NAMES: ReadonlySet<string> = new Set([
   'AK47',
   'AWP',
   'Rocket',
+  GOLDEN_RPG,
   'Laser',
   'rifle',
   'six-seven',

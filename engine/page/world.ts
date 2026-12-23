@@ -132,6 +132,15 @@ export {
 
 export const SIDE = 64
 
+/** How big the cells drawn round a point are, in the finest cells: `levels` are a world's, the finest first. Infinity past them all. */
+export function cellDrawnAt(levels: readonly { readonly index: number; readonly origin: readonly number[]; readonly grid: readonly number[] }[], at: readonly number[]): number {
+  for (const l of levels) {
+    const size = SIDE << l.index
+    if (at.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return 1 << l.index
+  }
+  return Infinity
+}
+
 /** A paged world event worth a report (#1658/#1924). */
 export interface PagedEvent {
   kind: 'stalled' | 'reopened' | 'halted'

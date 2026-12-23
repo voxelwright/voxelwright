@@ -6,6 +6,7 @@ import type { CarPlayFeature } from '../../../../../engine/page/features/carplay
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { EntryController } from '../../../../../engine/page/entry.ts'
 import type { First } from '../../../../../engine/page/first.ts'
+import type { AdBoardsFeature } from '../features/ad-boards.ts'
 import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
@@ -63,6 +64,7 @@ export interface MapNavDeps {
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'mapLayer'> | null
   readonly getGaragesFeat: () => Pick<GaragesFeature, 'markers'> | null
   readonly getStoresFeat: () => Pick<AutoStoresFeature, 'markers'> | null
+  readonly getAdBoardsFeat: () => Pick<AdBoardsFeature, 'markers'> | null
   readonly getPaused: () => boolean
   readonly getCleave: () => Pick<Cleave, 'clear'> | null
   readonly getResetTeardown: () => Promise<void> | null
@@ -96,7 +98,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     device, gpu, controls, over, march, alive, me, pose, core,
     getInner, mover, getShadow, nearMain, jumpEye, first, seen,
     arrivalAsked, stageWorkbench, nearPicture, afterDissolve, watchers, features,
-    getRacing, getPoliceFeat, getGaragesFeat, getStoresFeat, getPaused, getCleave,
+    getRacing, getPoliceFeat, getGaragesFeat, getStoresFeat, getAdBoardsFeat, getPaused, getCleave,
     getResetTeardown, getResetGen, getResetInProgress, getTelemetry,
     getLoaderDismissed, getEars, getHour,
     getPillars, getFlags, setFlags, onMapSys,
@@ -142,7 +144,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
         garages: GARAGE_SITES,
         device, format: gpu.format, input: controls, hud: over,
         layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map); deps.playLayer(ctx, map) },
-        markers: () => [...(getGaragesFeat()?.markers() ?? []), ...(getStoresFeat()?.markers() ?? [])],
+        markers: () => [...(getGaragesFeat()?.markers() ?? []), ...(getStoresFeat()?.markers() ?? []), ...(getAdBoardsFeat()?.markers() ?? [])],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,
         paused: () => getPaused(),

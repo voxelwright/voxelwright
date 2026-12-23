@@ -47,7 +47,7 @@ import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { withCurb } from '../../../../../engine/page/living/motor.ts'
-import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { cellDrawnAt, type World } from '../../../../../engine/page/world.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { FaceAnswer } from './smoother.ts'
@@ -536,7 +536,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       kept: (box) => farModel.keep(box),
       lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
       reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
-      cell: (x, y, z) => { const p = eyeFine([x, y, z]); for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return (1 << l.index) / FINE } return Infinity },
+      cell: (x, y, z) => cellDrawnAt(world.levels, eyeFine([x, y, z])) / FINE,
       done: () => world.editCount,
       edits: () => world.done(),
       editsSince: (from) => world.editsSince(from),

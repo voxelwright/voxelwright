@@ -82,7 +82,8 @@ import type { Flowing, ShallowWaterWakes } from '../../../../../engine/page/wate
 import type { GpuParticles } from '../../../../../engine/page/gpu-particles.ts'
 import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
-import type { WEAPON_MESHES as WeaponMeshes, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
+import { GOLDEN_RPG } from '../../../../../engine/page/weapon-roster.ts'
+import type { GOLDEN_ROCKET_MESH, WEAPON_MESHES as WeaponMeshes, WeaponMesh, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
 import type { weaponPose as weaponPoseType } from '../../../../../engine/page/weapon-pose.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
@@ -912,6 +913,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let firstPersonWeapon: WeaponMount | null = null
   let weaponPoseFn: typeof weaponPoseType | null = null
   let weaponMeshes: typeof WeaponMeshes | null = null
+  /** The golden launcher's mesh, and whether the launcher last in hand is the golden one (it stays so while it is put away). */
+  let goldenMesh: typeof GOLDEN_ROCKET_MESH | null = null
+  let golden = false
+  /** A weapon's model as it is held: the launcher in gold where that is the one. */
+  const finished = (mesh: WeaponMesh | undefined) => (golden && goldenMesh && mesh?.id === 'rocket' ? goldenMesh : mesh)
   const weaponAnimTracker = createWeaponAnimTracker()
   const drawViewWeapon = () => me.on && me.view === 'head' && !(me.back > 0) && !me.carEntryPose && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
 
@@ -941,6 +947,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const syncWeapon = (dt: number, v: View, rate: number) => {
     firstPersonWeapon = null
     const act = combat?.action(dt * rate) ?? null
+    if (act?.tool === 'rocket') golden = getTools()[getTool()]?.name === GOLDEN_RPG
     const f = me.feet
     // Getting in or out, the hands are the door's, and tumbling or getting up they hold nothing. Run unseen, the draw was
     // over when the body stood clear, and the gun was in the hand from one frame to the next (#1405).
@@ -981,7 +988,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       weaponHeldFor = 0
       if (tracked.anim) {
         const model = tracked.holsterCarryTool ? weaponMeshes?.[tracked.holsterCarryTool as ToolName] : undefined
-        me.weapon = { model, anim: tracked.anim }
+        me.weapon = { model: finished(model), anim: tracked.anim }
       } else {
         me.weapon = null
       }
@@ -1002,7 +1009,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1047,9 +1054,10 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         made.light(s.sun, s.day)
       }))
 
-  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }]) => {
+  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES, GOLDEN_ROCKET_MESH }]) => {
     weaponPoseFn = weaponPose
     weaponMeshes = WEAPON_MESHES
+    goldenMesh = GOLDEN_ROCKET_MESH
     return createCombatTools(device, gpu.sceneFormat, {
       holder: weaponHolder,
       viewWeaponMesh: () => firstPersonWeapon !== null,
@@ -1122,6 +1130,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         return 1
       },
       onRocketHit: (hit, dir) => {
+        // (The golden one's goes off in a shower of it.)
+        if (golden) debris?.burst([hit.pos[0] + hit.normal[0] * 6, hit.pos[1] + hit.normal[1] * 6, hit.pos[2] + hit.normal[2] * 6], 9, 60, [1, 0.72, 0.16], 0.5, 3.4, 1.1, true)
         hitVehicleBody(hit, dir, 'rocket')
         if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
           pillars?.onRocketHit(hit.pos, hit.normal, 12)
