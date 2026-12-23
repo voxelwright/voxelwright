@@ -567,6 +567,8 @@ const shadersStage = async (name, view, mobile) => {
       globalThis.villageLoading.shaderProgress(3, 6)
       document.querySelector('#loading .skip button')?.focus()
     })
+    // (Where the strip rests, not where its entrance has got to.)
+    await page.evaluate(() => { for (const a of document.querySelector('#loading .card').getAnimations()) a.finish() })
     const active = await page.evaluate(() => ({
       focused: document.activeElement === document.querySelector('#loading .skip button'),
       skipHidden: document.querySelector('#loading .skip')?.hidden,
