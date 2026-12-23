@@ -78,10 +78,12 @@ try {
   const road = await sight(ada, [2, 6, 7], [-0.12, -0.16, -0.2]), street = road && await aims(ada, road.at)
   t.check(!!street, `Ada aims at the street (${road && (road.k / 10).toFixed(0)} m)`)
   await aims(bram, street)
-  const before = (await cells(ada, street, 24)).split('1').length - 1
+  const before = await cells(ada, street, 24)
   await fires(ada, 120); await t.wait(200); await t.shots('rocket')
-  const crater = await until(async () => { const s = await same(street, 24); return s.off === 0 && s.solid < before - 200 && s })
-  t.check(!!crater, `the same crater on both pages (${JSON.stringify(crater ?? await same(street, 24))}, ${before} solid before)`)
+  // What was there and is not. (The rubble comes down in the hole, so how much is left there says little.)
+  const dug = async () => { const [a, b] = await Promise.all(both.map((p) => cells(p, street, 24))); let gone = 0, off = 0; for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) off++; if (before[i] === '1' && a[i] === '0') gone++ } return { off, gone } }
+  const crater = await until(async () => { const s = await dug(); return s.off === 0 && s.gone > 200 && s })
+  t.check(!!crater, `the same crater on both pages (${JSON.stringify(crater ?? await dug())})`)
   await drawn(); await t.shots('rocket-after')
 
   // ── Bram's car ──
