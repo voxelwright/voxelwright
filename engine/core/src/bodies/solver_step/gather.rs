@@ -570,20 +570,10 @@ impl Bodies {
                     continue;
                 }
             }
-            // (After that: the car they are getting out of is not one that they are in the middle of.)
             let (a, b) = (&self.list[i], &self.list[j]);
             if a.passes(b) || b.passes(a) {
-                let (one, two) = (a.aabb(), b.aabb());
-                if (0..3).all(|k| one.min[k] <= two.max[k] && one.max[k] >= two.min[k]) {
-                    for k in [i, j] {
-                        if let Some(live) = &mut self.list[k].live {
-                            live.amid = true;
-                        }
-                    }
-                }
                 continue;
             }
-            let (a, b) = (&self.list[i], &self.list[j]);
             let apart = sub(b.pos, a.pos);
             let v_rel = sub(a.vel, b.vel);
             let sweep_ext = dot(v_rel, v_rel).sqrt() * h + 0.15;
@@ -784,15 +774,7 @@ impl Bodies {
         }
         }
         self.pairs = pairs;
-        for b in &mut self.list {
-            let asleep = b.asleep;
-            if let Some(live) = &mut b.live {
-                if live.spared == living::Spared::Leaving && !live.amid && (!asleep || live.ghost) {
-                    live.spared = living::Spared::No;
-                }
-                live.amid = false;
-            }
-        }
+        self.come_clear();
         timer.mark(1);
     }
 }

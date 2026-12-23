@@ -61,6 +61,35 @@ fn let_go_of_inside_another_car_it_comes_clear_before_it_meets_it() {
     assert_eq!(bodies.living(one).unwrap().live.as_ref().unwrap().spared, Spared::No, "clear of it, it is a car as any other");
 }
 
+/// What it stands in is all it is let through by, and only by moving: whatever hurts a car hurts it from that moment, and
+/// asleep it is as well (#2447: one could not be cut into for as long as it slept).
+#[test]
+fn let_go_of_it_is_hurt_at_once_and_met_by_all_but_what_it_stands_in() {
+    for beside in [false, true] {
+        let mut bodies = Bodies::new();
+        let [x, y, z] = level(&mut bodies);
+        let one = car(&mut bodies, [x + 90, y, z]);
+        let two = beside.then(|| car(&mut bodies, [x + 100, y, z]));
+        bodies.spare(one, Spared::Yes);
+        for _ in 0..240 { bodies.advance(1.0 / 60.0); }
+        assert!(beside || bodies.living(one).unwrap().asleep, "parked, it sleeps");
+        bodies.spare(one, Spared::Leaving);
+        assert_eq!(bodies.living(one).unwrap().live.as_ref().unwrap().spared, if beside { Spared::Leaving } else { Spared::No });
+        if two.is_some() {
+            // A third that drives at it from behind meets it, though it is still in the other.
+            let third = car(&mut bodies, [x, y, z]);
+            bodies.living(third).unwrap().vel = [220.0, 0.0, 0.0];
+            let out = run(&mut bodies, 0.7, third, [0.0; 3]);
+            assert!(records(&out, STRUCK).iter().any(|r| r[0] == third && r[1] == one || r[0] == one && r[1] == third), "a third car runs into it");
+        }
+        let at = spot(&bodies, one);
+        bodies.shove([at[0] as i32, at[1] as i32, at[2] as i32 - 12], 12);
+        assert!(bodies.living(one).unwrap().live.as_ref().unwrap().hurt, "hurt by a blast at once");
+        let cut = bodies.carve_capsule(one, [at[0] - 30.0, at[1], at[2]], [at[0] + 30.0, at[1], at[2]], 1.5);
+        assert!(cut > 0, "cut into at once ({cut} cells, another in it: {beside})");
+    }
+}
+
 /// Whoever is spared on foot is driven through; what falls and flies still meets them, and the rules say whose it was.
 #[test]
 fn a_spared_ghost_is_driven_through_and_still_struck_by_what_falls() {

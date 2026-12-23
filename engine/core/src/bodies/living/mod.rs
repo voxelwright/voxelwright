@@ -138,7 +138,8 @@ pub enum Spared {
     No,
     /// No other body meets it, and no shot, blast, blade or fire reaches it. (A ghost: only what rolls passes through it.)
     Yes,
-    /// As `Yes` until it stands in nothing: two cars let go of while one is inside the other would be thrown apart.
+    /// Hurt like anything, and met by all but what it stands in (`Live::within`): two cars let go of while one is inside
+    /// the other would be thrown apart. Clear of the last of those, it is `No`.
     Leaving,
 }
 
@@ -191,7 +192,8 @@ pub struct Live {
     pub keep: bool,
     /// Whether other bodies, shots and blasts pass it by (`spare`), and whether it stood in one of them this step.
     pub(in crate::bodies) spared: Spared,
-    pub(in crate::bodies) amid: bool,
+    /// The bodies it stood in when it was let go of, for as long as it stands in them (`Spared::Leaving`).
+    pub(in crate::bodies) within: Vec<u32>,
     pub wrecked: bool,
     /// What it was last told of its mass. It outlives what kind of thing its motor makes of it, as its weight does.
     told: Option<Told>,
@@ -264,7 +266,7 @@ impl Live {
             given: [0.0; 3],
             keep: false,
             spared: Spared::No,
-            amid: false,
+            within: Vec::new(),
             wrecked: false,
             told: None,
             archetype: Archetype::Walker(WalkerState::default()),
@@ -1537,12 +1539,33 @@ impl Bodies {
 
     /// Lets other bodies, shots and blasts pass a living thing by, or not any more (`Spared`).
     pub fn spare(&mut self, id: u32, how: Spared) -> bool {
-        let Some(live) = self.list.iter_mut().find(|b| b.id == id).and_then(|b| b.live.as_mut()) else { return false };
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         // (One that nothing passes has nothing to come clear of.)
-        if how != Spared::Leaving || live.spared != Spared::No {
-            live.spared = how;
+        let was = self.list[at].spares();
+        if how == Spared::Leaving && was != Spared::Yes {
+            return true;
         }
+        let within = if how == Spared::Leaving { self.list.iter().filter(|b| b.id != id && self.list[at].passes(b) && self.list[at].amid(b)).map(|b| b.id).collect() } else { Vec::new() };
+        let live = self.list[at].live.as_mut().unwrap();
+        live.spared = if how == Spared::Leaving && within.is_empty() { Spared::No } else { how };
+        live.within = within;
         true
+    }
+
+    /// Whoever was let go of inside another body (`Spared::Leaving`) meets it again once it is clear of it, asleep or awake.
+    pub(in crate::bodies) fn come_clear(&mut self) {
+        for at in 0..self.list.len() {
+            if self.list[at].spares() != Spared::Leaving {
+                continue;
+            }
+            let mut within = std::mem::take(&mut self.list[at].live.as_mut().unwrap().within);
+            within.retain(|&id| self.list.iter().any(|b| b.id == id && self.list[at].amid(b)));
+            let live = self.list[at].live.as_mut().unwrap();
+            if within.is_empty() {
+                live.spared = Spared::No;
+            }
+            live.within = within;
+        }
     }
 
     /// Punctures wheel `wheel_idx` (`0..4`, foot index) on rolling vehicle `id`, waking the body so pressure bleeds out (#2168).

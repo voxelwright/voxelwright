@@ -987,7 +987,7 @@ function shock(at, radius, by = null, whose = by) {
 let shotsUntil = 0
 /** What people's weapons fired (rules/shooting.mjs), done as a page alone does it: what they break is the world's, and a car's dents and panes are its record's. */
 const shoot = shooting({
-  core: () => core, look, alive, may: (by, shot) => harm.reaches(by, shot),
+  core: () => core, look, alive, may: (by, shot) => harm.reaches(by, shot), hit: (by, id) => harm.hit(by, id),
   told: (n) => told(n, false),
   carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
   dent: (ref, a, hit) => {
@@ -997,9 +997,10 @@ const shoot = shooting({
     commitDamage(ref, a)
   },
   pane: (ref, a, hit) => {
-    if (hit === 'repair' || !isBulletGlassEvent(hit)) return
+    if (hit === 'repair' || !isBulletGlassEvent(hit)) return false
     ensureDamage(a).bulletGlass = nextBulletGlass(a.damage.bulletGlass, hit)
     commitDamage(ref, a)
+    return true
   },
   // A bang, not a blast: people start at it and nobody is knocked down. One of a burst is enough.
   heard: (at, radius) => {
@@ -1562,7 +1563,7 @@ setInterval(() => {
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
-      harm.left(p.by)
+      harm.left(p.by, now)
       // A returning page keeps its belongings (AWAY_KEPT), but the wheel is free now.
       // Tell passengers too: the figure fades on its own, the list of riders needs 'gone'.
       const ridden = driven.seatOf(p.by)
@@ -1681,7 +1682,7 @@ function takeOut(id) {
   nudged = true
 }
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
-const driven = livingThings({ alive, folk, sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+const driven = livingThings({ alive, folk, reseated: () => harm.cover(), sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
   // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
   bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
@@ -2211,8 +2212,9 @@ function handle(said) {
     let lit = 0
     if (was?.fire && !was.error) for (let f = 0; f + 2 < was.fire.length && lit < 256; f += 3, lit++) core.bodies_ignite(Math.floor(was.fire[f]), Math.floor(was.fire[f + 1]), Math.floor(was.fire[f + 2]), 1)
     nudged = true
-    blow.recored()
     harm.recored()
+    blow.recored()
+    harm.cover()
     plug.recored()
     parentPort.postMessage({ id, swapped: { instantiate: Number((was?.ms ?? 0).toFixed(1)), ms: Number((performance.now() - (was?.began ?? performance.now())).toFixed(1)), held: was?.held.length ?? 0, relit: lit, error: was?.error ?? '' } })
     // What was said meanwhile is done now, in the order it came, before anything said since (`step`).

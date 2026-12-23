@@ -247,7 +247,7 @@ test('whoever the world moves starts from where they stood, and is told once mor
 })
 
 test('the world marks whom it carries as it steps, and no sooner', () => {
-  const p = { by: 'ada', at: [0, 0, 0], yaw: 0, name: 'Ada' }, folk = new Map([['ada', p]])
+  const p = { by: 'ada', at: [80, 0, 100], yaw: 0, name: 'Ada' }, folk = new Map([['ada', p]])
   const a = { pose: { at: [100, 5, 100], rot: [0, 0, 0, 1] }, controls: { motor: {}, scheme: 'drive' } }, alive = new Map([['car', a]])
   let step = START
   const driven = livingThings({ alive, folk, tell() {}, happen() {}, changed() {}, drive() {}, stand: () => 0, sampled: (p, thing) => mark(p, step, thing) })

@@ -4,7 +4,7 @@
 // who is passive and draws them like a ghost.
 //
 //   - Nobody goes passive within FIGHT of hurting a player or being hurt by one, whether or not they left meanwhile.
-//   - Left, it ends ENDS later. Until then all of it holds, both ways.
+//   - Left, it ends ENDS later. Until then all of it holds, both ways. To fall silent is to leave it, no sooner.
 //   - Whoever arrives, or is back from the hospital, cannot be hurt for FRESH, or until they hurt someone themselves.
 // Nobody's kills are counted, here or anywhere.
 
@@ -51,8 +51,8 @@ export function passives() {
       if (now - (fresh.get(by)?.at ?? -Infinity) < FRESH_AGAIN || (!back && waits(by, now) > 0)) return
       fresh.set(by, { at: now, holds: true })
     },
-    /** They have gone: what they were goes with them, and when they last fought does not. */
-    left(by) { on.delete(by) },
+    /** They have gone, or fallen silent: it ends as if they had left it, and is so still if they are back before that. When they last fought is kept. */
+    left(by, now) { if (on.get(by) === Infinity) on.set(by, now + ENDS) },
     /** Forgets what no longer matters. Answers who is passive no more. */
     sweep(now) {
       const over = []
