@@ -14,10 +14,13 @@
 // says the last one is still right (nothing in engine/page, games or kits changed: a change to the server or the
 // rules alone needs no build). Remove that folder when the work is done: `node test/lib/together.mjs --clean`.
 //
+// `--world FILE` starts from a copy of a world much was done to (a server's `world.log`): how a page joins that one is
+// not how it joins an empty one.
+//
 // Pages take a GPU turn (kit.mjs): run it through `node heavy.mjs submit gpu --label … -- node test/….mjs`.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -55,6 +58,7 @@ export async function together(names = ['Ada', 'Bram'], { spot = arg('spot', nul
   const failures = [], check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what); return !!ok }
   const { folder, master: binary } = built()
   const scratch = mkdtempSync(join(tmpdir(), 'engine-together-')), stops = [() => rmSync(scratch, { recursive: true, force: true })]
+  if (arg('world', null)) copyFileSync(resolve(arg('world', null)), join(scratch, 'world.log'))
   const done = (code = failures.length ? 1 : 0) => {
     for (const s of stops.reverse()) { try { s() } catch { /* gone */ } }
     console.log(failures.length ? `\ntogether: ${failures.length} failed` : '\ntogether: ok')

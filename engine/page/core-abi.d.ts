@@ -137,6 +137,10 @@ export interface CoreBrowserExports {
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
+  // ffi/fold.rs
+  fold_put(words: number): void
+  fold_take(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  fold_words(): number
   // ffi/living.rs
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number

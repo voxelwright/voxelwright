@@ -82,7 +82,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 **What it keeps.** Everything lives beside the world's file and is named after it:
 
-- the world itself (`world.log`), which stops taking changes at 256 MB;
+- the world itself (`world.log`), which the server keeps short as it grows, and which stops taking changes at 256 MB;
 - the door's secret, bans, password hash and the settings an admin changed (`world.log.door.json`, readable only by you);
 - who has been here (`world.log.people.json`);
 - the hour and the weather (in a `.sky.json` file named after it), so the day goes on where it was;
