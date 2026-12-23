@@ -4,6 +4,7 @@
 // echoes of what anyone asked, at the moment it was done, and the core's words for what came of
 // it. Nothing here is decided by the page.
 import type { DamageOrigin, PlayerDamage } from './damage-events.ts'
+import type { BodyTrack } from './body-track.ts'
 import type { Answer, Ask } from './mover.ts'
 import { readDirectorCommand, type DirectorCommand } from './connect.ts'
 import { readMiniGameRule, type MiniGameRule } from './realms.ts'
@@ -126,6 +127,8 @@ export interface Link {
   here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }): void
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
+  /** Where a living thing is drawn, by its record's id, if it is drawn by the times told of it: whoever rides it is drawn on it (presence.ts). Set by whoever draws the things. */
+  carrier: ((thing: string) => BodyTrack | undefined) | null
   /** Says something as this page's body (a name for it, then the words): everyone near hears. */
   say(name: string, text: string): void
   /** Something someone said, this page's own words among them. What it holds is text someone typed: to be shown, never obeyed. */
@@ -220,7 +223,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       extractionListener = listener
       if (extractionState) listener?.(extractionState)
     },
-    onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
+    carrier: null, onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
     get base() { return base },
     get streamSignal() { return line.stop.signal },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
@@ -284,7 +287,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   /** A frame, read: JSON for what is JSON, the core's words for the rest. */
   const read = (kind: number, payload: Uint8Array<ArrayBuffer>): unknown => kind === NOW ? (payload.length >= 8 ? new Float64Array(payload.buffer, 0, 1)[0] : 0) : kind === LOG || kind === STATE ? new Uint32Array(payload.buffer, 0, payload.length / 4) : JSON.parse(text.decode(payload))
   /** A frame of the world this page is in, said to the page. */
-  const say = (kind: number, data: unknown) => {
+  const say = (kind: number, data: unknown, n = 0) => {
     if (kind === NOW) { live = true; if (data && sane(data)) behind = data - Date.now(); self.onrealm?.(realm) }
     else if (kind === PILLAR) {
       const m = data as PillarMessage
@@ -316,7 +319,7 @@ export function link(base = '/world', via: Via | null = null): Link {
     else if (kind === HERE) { const who = data as Someone; if (who.by === self.me) return; if (who.gone) there.delete(who.by); else there.set(who.by, who); self.onhere?.(who) }
     else if (kind === LOG || kind === STATE) {
       const words = data as Uint32Array<ArrayBuffer>
-      self.onmessage?.({ data: { words: words.slice(4), ms: 0, bodies: words[0], tried: 0, burning: words[1], flowing: words[2] !== 0, released: words[3] !== 0 } })
+      self.onmessage?.({ data: { words: words.slice(4), ms: 0, bodies: words[0], tried: 0, burning: words[1], flowing: words[2] !== 0, released: words[3] !== 0, ...(kind === STATE && n ? { stepAt: n } : {}) } })
     }
   }
   /** Reads a world's stream from its start: each frame is said to the page, or held while the page is in another world. `whole` is called when all that was kept has come. */
@@ -389,7 +392,7 @@ export function link(base = '/world', via: Via | null = null): Link {
           // Through a door a page takes no plugin's page side and no core (#526): a host's code would run on this page's
           // origin, beside a visitor's key. What a plugin says to its page side is dropped with it.
           if (via && kind === PLUGGED) continue
-          if (!l.held) { say(kind, data); continue }
+          if (!l.held) { say(kind, data, n); continue }
           // Held for a page that is elsewhere: where things were a moment ago is of no use later, the rest is.
           if (kind === PILLAR) {
             if (!('extraction' in (data as PillarMessage))) continue

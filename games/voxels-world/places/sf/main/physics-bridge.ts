@@ -14,6 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import { asOf, bodyLine, type BodyTrack } from '../../../../../engine/page/body-track.ts'
 import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
@@ -594,6 +595,24 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     return near
   }
   if (FURNITURE_ON) furniture.among(cars)
+  // In a shared world the steps are the server's, and each place comes with when it was so (#2387): what moves is drawn
+  // between two of them, and the car driven here on from the last (body-track.ts). Places without a time are drawn as they come.
+  const solid = (x: number, y: number, z: number) => core.world_kind(x, y, z) !== 0, tracks = new WeakMap<Piece, BodyTrack>()
+  let line = bodyLine(solid)
+  if (far) far.carrier = (ref) => {
+    for (const thing of getAlive().things) if (thing.ref === ref) { const piece = moving.get(thing.id); return piece && tracks.get(piece) }
+    return undefined
+  }
+  const drawTold = (world: Link, now: number): void => {
+    line.draw(asOf(world.clock() * 1000, performance.now(), now))
+    const ride = getAlive().riding, mine = ride ? moving.get(ride.id) : undefined
+    for (const piece of moving.values()) {
+      const track = tracks.get(piece), w = went.get(piece)
+      if (!track || !w || !track.draw(piece === mine, piece.born)) continue
+      const { pos, rot } = track
+      writePiecePose(piece, w, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3])
+    }
+  }
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     const elapsed = (now - frameAt) / 1000
@@ -607,6 +626,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
     pagedSbv.drawAhead(now, pace)
+    if (far) { drawTold(far, now); return }
     const rider = drivingStep ? moving.get(drivingStep) : undefined
     for (const piece of moving.values()) {
       const w = went.get(piece)
@@ -1108,10 +1128,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             for (let a = 0; a < 3; a++) { w.fromPos[a] += s[a]; w.toPos[a] += s[a] }
             went.set(piece, w)
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
+            const track = tracks.get(was)
+            if (track) { track.shift(d[0], d[1], d[2]); tracks.set(piece, track); piece.pos = [...track.pos]; piece.rot = [...track.rot] }
           }
           dropMovingPiece(was)
           if (furniture.gone(born.id)) piece.unlit = true
-        } else { fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
+        } else { if (far && !moving.size) line = bodyLine(solid); fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
         moving.set(born.id, piece)
       }
       if (newLooseBorn && answer.spawned === undefined && answer.figure === undefined) {
@@ -1159,6 +1181,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const stepDt = steppedFor(answer)
       // A blast or placement can flush the entire world at the same sample time.
       // Preserve both the history and the drawn pose of every unchanged body.
+      const timed = far !== null && aheadOn && answer.stepAt !== undefined
+      if (timed && told.moves.length) line.told(answer.stepAt!, far.clock() * 1000)
       for (let i = 0; i < told.moves.length; i++) {
         const at = told.moves[i], piece = moving.get(at.id)
         if (!piece) continue
@@ -1168,9 +1192,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             w.toPos[0] === at.pos[0] && w.toPos[1] === at.pos[1] && w.toPos[2] === at.pos[2] &&
             w.toRot[0] === at.rot[0] && w.toRot[1] === at.rot[1] && w.toRot[2] === at.rot[2] && w.toRot[3] === at.rot[3]) continue
         if (!w) { w = makeWent(at.pos, at.rot); went.set(piece, w) }
-        writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
+        if (timed) {
+          let track = tracks.get(piece)
+          if (!track) tracks.set(piece, track = line.track())
+          track.hear(at.pos, at.rot)
+        } else writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
         if (!step) {
           samples.delete(w)
+          if (far && !timed) tracks.delete(piece)
           w.hasFrom = false; w.step = -1
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
