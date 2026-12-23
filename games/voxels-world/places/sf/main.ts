@@ -346,7 +346,7 @@ function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
   else if (query.get('intro') === '1') query.delete('intro')
   const opening = bindOpening(save, playOpening && !highwayTest(query), () => location.replace(afterOpening(location.href)))
 
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'heist', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner', 'savedSeat'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'heist', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner', 'savedSeat', 'jetpack', 'jetpackFind'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(

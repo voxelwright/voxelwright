@@ -397,6 +397,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (on === simPaused) return
       simPaused = on
       if (on) {
+        voice.ai?.jet(null)
         voice.set(SET.engineRpm, 0)
         voice.set(SET.engineLoad, 0)
         voice.set(SET.engineTone, 0)
@@ -428,6 +429,11 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       tellWorldBus()
       voice.flush()
+    },
+    /** The player's jetpack this frame (#2451), or null while it is out. */
+    jet(flight: Parameters<NonNullable<typeof voice.ai>['jet']>[0]) {
+      if (simPaused && flight) return
+      voice.ai?.jet(flight)
     },
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain; car?: string } | null) {

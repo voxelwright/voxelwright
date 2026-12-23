@@ -2816,6 +2816,24 @@ function advanceActiveClipClock(
 }
 
 /**
+ * Where the character's upper back is and which way it faces, for what hangs from it (`Person.chest`): right, up, back.
+ * The rigs all stand along their joints' own axes there (up the spine is +Y, out of the chest +Z), whatever their size.
+ */
+function updateChestAttachment(inst: CharacterAnimInstance, p: Person, anchor: readonly [number, number, number]): void {
+  const out = p.chest, bone = inst.asset.bones.chest
+  if (!out || out.length < 12 || bone < 0) return
+  const wm = inst.worldMats, m = inst.model, o = bone * 16
+  for (let row = 0; row < 3; row++) out[9 + row] = m[row] * wm[o + 12] + m[4 + row] * wm[o + 13] + m[8 + row] * wm[o + 14] + m[12 + row] + anchor[row]
+  for (let axis = 0; axis < 3; axis++) {
+    const sign = axis === 1 ? 1 : -1, x = wm[o + axis * 4], y = wm[o + axis * 4 + 1], z = wm[o + axis * 4 + 2]
+    let long = 0
+    for (let row = 0; row < 3; row++) { const v = m[row] * x + m[4 + row] * y + m[8 + row] * z; out[axis * 3 + row] = v; long += v * v }
+    long = sign / (Math.sqrt(long) || 1)
+    for (let row = 0; row < 3; row++) out[axis * 3 + row] *= long
+  }
+}
+
+/**
  * Rebuilds `p.handR` world-space attachment from the already-computed `inst.worldMats` and current `inst.model`
  * (zero skeleton resampling), shared by full evaluation and LOD root-only frames so held weapons stay locked to hands.
  */
@@ -3081,6 +3099,7 @@ export function stepCharacterRootOnly(
 
   // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
   updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  updateChestAttachment(inst, p, anchor)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',
@@ -3626,6 +3645,7 @@ export function stepCharacterAnim(
   // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
   // and two-hand `handR -> handL` barrel alignment for rifles.
   updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
+  updateChestAttachment(inst, p, anchor)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',

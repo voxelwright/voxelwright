@@ -47,6 +47,9 @@ import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
 import { createToolsAndApi } from './tools-api.ts'
+import { liftOf } from '../jetpack-kept.ts'
+import { jetpackFeature } from '../features/jetpack.ts'
+import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { FINE, M } from '../../../../../engine/page/main/types.ts'
@@ -550,6 +553,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow
+  // (The generated town has no bridge to find a jetpack on: there the eye flies free, as it always has.)
+  me.lift = BAY_ON ? liftOf(query) : 'free'
+  features.registerAndStart(jetpackFeature, {
+    me, setFlightLens: camera.setFlightLens, still: isReducedMotion, ears: () => pipelines.ears,
+    // (Asked for each time: a lost GPU makes them anew.)
+    smoke: { steam: (at, n) => pipelines.smoke?.steam(at, n), dust: (at, r, n, colour) => pipelines.smoke?.dust(at, r, n, colour) },
+    spray: () => { if (!pipelines.roosterParticles && !phone) pipelines.ensureRoosterParticles(); return pipelines.roosterParticles }, day: () => march.day,
+    wakes: () => { if (!pipelines.shallowWaterWakes && !phone) pipelines.ensureShallowWaterWakes(); return pipelines.shallowWaterWakes },
+    ground: (x, z) => { const g = core.ground_at(Math.round(x), Math.round(z)); return BAY_ON && g < -4 ? null : g },
+    // (As a jump from a car hurts: by the blow, and never to death. The fall after it may, and the parachute is for that.)
+    hurt: (speed, at) => { if (playerHealth.damage({ kind: 'bailout', speed, had: 0 }, at)) combatSpells?.onPlayerDamage(at, 0.65) },
+  })
   inTheWayFn = personShadow.inTheWay
   carEntry = createCarEntryRuntime({
     getMe: () => me,
@@ -717,7 +732,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   }
   bindCombatServices(true)
   folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
-  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined }
+  folk.mounts = () => jetpackFeature.mounts()
+  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined }
   gpuSvc.addLifecycleHook({
     destroy() {
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
@@ -729,6 +745,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         retainedFolk.from = [...curFolk.from]
         retainedFolk.footGround = curFolk.footGround ?? null
         retainedFolk.viewWeapon = curFolk.viewWeapon
+        retainedFolk.mounts = curFolk.mounts
       }
       safe(() => combatSpells?.combat?.destroy())
       safe(() => combatSpells?.rubble?.dispose())

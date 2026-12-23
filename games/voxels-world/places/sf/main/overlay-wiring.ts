@@ -1,6 +1,7 @@
 // The overlay renderer (frame-overlays.ts) built from the game's services: each pass it draws over the scene is read
 // live, so a pass that loads later, or is made again on a new device, is picked up.
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
+import { jetpackFeature } from '../features/jetpack.ts'
 import { createOverlayRenderer } from './frame-overlays.ts'
 import type { GameServices } from './services.ts'
 import type { createShaderProbeOwner } from './shader-probe-owner.ts'
@@ -37,6 +38,7 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getAmbientAir: () => gpuSvc.pipelines!.ambientAir,
     getDrivingVfx: () => gpuSvc.pipelines!.drivingVfx,
     ensureDrivingVfx: () => gpuSvc.pipelines!.ensureDrivingVfx(),
+    getJetPlumes: () => jetpackFeature.plumes,
     getRacingRibbon: () => gpuSvc.pipelines!.racingRibbon,
     ensureRacingRibbon: () => gpuSvc.pipelines!.ensureRacingRibbon(),
     getSpanGlow: () => gpuSvc.pipelines!.spanGlow,

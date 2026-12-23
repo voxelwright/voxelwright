@@ -39,6 +39,8 @@ const extra = {
   thunder: { ...WORLD.boom, pitch: 37 },
   alarm: { ...WORLD.bodyBump, pitch: 700 },
   phoneRing: { ...WORLD.bodyBump, pitch: 1400 },
+  jetLight: { ...WORLD.boom, pitch: 60 },
+  jetOff: { ...WORLD.stepLoose, pitch: 90 },
 } satisfies Record<string, import('./patch.ts').Patch>
 tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
 export const ENVIRONMENT_SFX = extra
@@ -86,7 +88,7 @@ function surface(scene: Scene, { at, kind }: FootSound) {
 const unit = (n: number) => Math.min(1, Math.max(0, n))
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
 /** Metres per second. Faster listener motion is treated as a relocation. */
-const TELEPORT_SPEED = 80
+const TELEPORT_SPEED = 110
 const GRUNT_SPEED_CELLS_PER_SECOND = 85
 const LANDING_GAIN_SPEED_CELLS_PER_SECOND = 170
 const THUNDER_OFFSET_CELLS = 1100
@@ -152,6 +154,11 @@ export function environmentSound(voice: Sound, scene: Scene) {
     carSplash(at: readonly [number, number, number], strength: number) {
       const how: Play = { at, force: 0.45 + 0.5 * unit(strength), size: 1.2 + 0.8 * unit(strength), reach: 30, travels: false }
       if (!play(extra.splash, how)) play(IMPACT_PATCHES.water, how)
+    },
+    /** The jetpack is lit, its boost comes in, or it goes out (#2451). Its steady sound is `voice.ai.jet`. */
+    jet(event: 'lit' | 'boost' | 'out') {
+      if (event === 'out') play(extra.jetOff, { force: 0.6 })
+      else play(extra.jetLight, { force: event === 'lit' ? 0.75 : 0.62, size: event === 'lit' ? 1 : 0.8 })
     },
     /** Vehicle position in cells, speed in kilometres per hour, and vehicle class. */
     pass(at: readonly [number, number, number], kmh: number, kind: PassVehicleKind = 'car') {

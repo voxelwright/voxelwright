@@ -30,6 +30,7 @@
 // wanted there is no flight: the picture fades into the first view.
 //
 // Fetched once the park is shown (main.ts), so none of this is in the bytes before it.
+import { actions } from './actions.ts'
 import type { Board, Boards } from './boards.ts'
 import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import type { First } from './first.ts'
@@ -555,10 +556,12 @@ export function explore(o: Needs): Explore {
     const card = document.createElement('aside')
     card.className = 'vx-card help'
     card.setAttribute('aria-label', 'What you can do here')
+    const lifts = o.me.lift === 'jet' ? 'light the jetpack' : 'fly'
     card.innerHTML = touch
-      ? '<p class="flies">Tap <kbd class="vx-kbd">Fly</kbd> to fly.</p>'
-      : '<p class="flies">Press <kbd class="vx-kbd">B</kbd> to fly.</p>'
-    ui.root.append(card)
+      ? `<p class="flies">Tap <kbd class="vx-kbd">${o.me.lift === 'jet' ? 'Jetpack' : 'Fly'}</kbd> to ${lifts}.</p>`
+      : `<p class="flies">Press <kbd class="vx-kbd">${actions.glyph('fly', 'keyboard')}</kbd> to ${lifts}.</p>`
+    // (San Francisco has nothing to fly by until its jetpack is found: it says nothing of it.)
+    if (o.me.lift !== null) ui.root.append(card)
     // A thumb's key for B, over the two that rise and sink (on its feet the body has no use for the one that sinks,
     // and it is put away); the key that rises is the one that jumps and opens the canopy, and says so.
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up'), down = ui.root.querySelector<HTMLButtonElement>('.act .down')
@@ -569,11 +572,11 @@ export function explore(o: Needs): Explore {
       e.preventDefault()
       e.stopPropagation()
       walksSkipClickUntil = performance.now() + 450
-      o.me.walk(!o.me.on)
+      o.me.fly()
     })
     walks.addEventListener('click', (e) => {
       if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
-      o.me.walk(!o.me.on)
+      o.me.fly()
     })
     up?.before(walks)
     // (On its feet that key is Space as a key pressed is, not only held: the body's own mode jumps and opens the canopy by it.)
@@ -592,10 +595,11 @@ export function explore(o: Needs): Explore {
     const since = performance.now()
     let leaving = 0
     const stop = o.watch(() => {
-      const afoot = o.me.on
+      const afoot = o.me.on && !o.me.jet.on
       const chuteReady = o.me.canOpenCanopy
       legend(up, 'up', afoot ? (chuteReady ? 'Chute' : 'Jump') : 'Up')
-      legend(walks, 'walks', afoot ? 'Fly' : 'Walk')
+      legend(walks, 'walks', afoot ? (o.me.lift === 'jet' ? 'Jetpack' : 'Fly') : o.me.on ? 'Cut' : 'Walk')
+      walks.hidden = afoot && o.me.lift === null; walks.classList.toggle('jet', o.me.lift === 'jet')
       if (up && up.classList.contains('chute') !== chuteReady) {
         up.classList.toggle('chute', chuteReady)
         ui.kit?.refresh?.(up)

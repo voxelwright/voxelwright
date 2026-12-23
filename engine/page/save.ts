@@ -137,6 +137,8 @@ export const PREFS = {
   'village.skin': 'player-look.ts',
   'village.known': 'join-link.ts',
   'village.sf.lockers': 'eggs-lockers.ts',
+  'village.sf.jetpack': 'jetpack-kept.ts',
+  'village.sf.jetpack.hunt': 'jetpack-kept.ts',
   'voxelwright.look.theme': 'looks.ts',
   'voxelwright.map.recents.v1': 'map-search.ts',
   'voxelwright.skyline.youtube': 'youtube-skyline.ts',

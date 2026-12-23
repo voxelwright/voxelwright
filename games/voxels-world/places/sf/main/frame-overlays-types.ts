@@ -38,6 +38,7 @@ import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import type { Under } from '../../../../../engine/page/under.ts'
+import type { JetPlumes } from '../features/jetpack.ts'
 import type { WalkInManager } from '../../../../../engine/page/walkin-interiors.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
@@ -156,6 +157,8 @@ export interface OverlayRendererDeps {
   readonly getAmbientAir?: () => AmbientAir | null
   readonly getDrivingVfx?: () => DrivingVfxPass | null
   readonly ensureDrivingVfx?: () => void
+  /** The jetpack's flames and the air off its fins (#2451), or null while it is out. */
+  readonly getJetPlumes?: () => JetPlumes | null
   readonly getRacingRibbon?: () => RacingRibbonPass | null
   readonly ensureRacingRibbon?: () => void
   readonly getSpanGlow?: () => SpanGlow | null

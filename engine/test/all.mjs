@@ -311,6 +311,8 @@ let checks = [
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
+  ['jetpack', 'node', ['test/jetpack.mjs'], false],
+  ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
   ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],

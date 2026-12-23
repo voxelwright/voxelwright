@@ -137,6 +137,26 @@ const q = vfxMod.computePlumeEndOnBlend
 check(q?.(0.72) === 0 && q?.(0.92) === 1 && q?.(-1) === 1 && q?.(0.82) > 0.4 && q?.(0.82) < 0.6, 'the disc fades in from |dot(view, exhaust)| 0.72 to 0.92')
 check(vfxMod.PLUME_HDR_PEAK <= 8, `the plume's HDR ceiling is at most 8 (${vfxMod.PLUME_HDR_PEAK})`)
 
+// ── 4. Vapour behind a wing in a hard turn (#2451) ──
+{
+  // 57 m/s round a circle 40 m wide at a place as far from zero as San Francisco is, the eye behind and as fast.
+  const turning = await vfxMod.createDrivingVfx(device, 'rgba16float'), dt = 1 / 60, wide = 400, far = [461_600, 30, 633_900]
+  let quads = []
+  for (let i = 0; i < 90; i++) {
+    const a = i * dt * 570 / wide, on = (b, out) => [far[0] + Math.cos(b) * out, far[1], far[2] + Math.sin(b) * out]
+    const ahead = [-Math.sin(a), 0, Math.cos(a)], tip = on(a, wide + 6), eye = on(a - 0.21, wide)
+    eye[1] += 23
+    writes.length = 0
+    turning.prepare({ view: { eye, right: [Math.cos(a), 0, Math.sin(a)], up: [0, 1, 0], forward: ahead, tanHalf: 0.4 }, target, dt, worldRate: 1, time: i * dt, day: 1, rain: 0, fog: 0,
+      speedKmh: 205, aeroAnchors: [tip], carForward: ahead, cornerLoad: 1, vapour: { strength: 1, wide: 1.7 } })
+    const data = writes.map((w) => w.data).find((d) => d.length > 0 && d.length % 78 === 0) ?? new Float32Array(0)
+    quads = Array.from({ length: data.length / 78 }, (_, q) => [0, 1, 2, 5].map((v) => Array.from(data.subarray(q * 78 + v * 13, q * 78 + v * 13 + 3))))
+  }
+  const apart = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])
+  const worst = Math.max(...quads.slice(1).map((q, i) => Math.max(apart(quads[i][1], q[0]), apart(quads[i][2], q[3]))))
+  check(quads.length >= 15 && worst < 1e-3, `in a hard turn each piece of a trail begins on the edge the last one ended on (${quads.length} pieces, worst ${worst.toFixed(4)} cells apart)`)
+}
+
 const jets = await puffs(device, 'rgba16float')
 /** How many puffs (12 floats each) one frame packs with these nozzles covered, a boost jet fed at each of `pipes`. */
 const packed = (pipes, covered) => {

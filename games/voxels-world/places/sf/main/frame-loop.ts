@@ -810,7 +810,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const worldEye = eyeFine(getAhead() ?? v.eye)
       if (bayOn && !podiumActive && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
-        streamHint.follow(now, v, mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
+        // (One who flies goes over the roads, not along them: no map, and what is ahead is straight on.)
+        streamHint.follow(now, v, ph?.me.jet.on ? null : mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
       } else streamHint.stop()
       if (!podiumActive) {
         // Keep frustum-first column prioritization active (`only = false` under #1611 honest boot gate and after `seen.near`)

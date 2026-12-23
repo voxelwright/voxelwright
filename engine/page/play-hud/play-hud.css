@@ -664,8 +664,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* Unarmed the arc is lean: no Aim, no Reload (and no weapon strip at the top). */
   html.holstered #realm[data-hud] .act :is(.aim, .reload) { display: none; }
   /* Make, Car and Fly are not thumb keys (#1333). A body already aloft keeps what brings it down: Down, and Walk
-     (.walks while it says Walk, .flying). */
-  #realm[data-hud] .act .walks:not(.flying) { display: none; }
+     (.walks while it says Walk, .flying). Who has the jetpack (.jet, #2451) keeps it there on foot too: it lights it. */
+  #realm[data-hud] .act .walks:not(.flying, .jet) { display: none; }
 
   #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
   #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }

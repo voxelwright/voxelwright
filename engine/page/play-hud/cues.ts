@@ -144,29 +144,32 @@ export function actionCues(
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
     if (o.vehicle?.()) wasOn = true
     else {
+      if (o.me.jet.on && !did.flew) { did.flew = didChanged = true }
       if (!o.me.on && wasOn) { if (!did.flew) didChanged = true; did.flew = true; flyingSince = now }
       if (o.me.on && !wasOn) { did.landed++; didChanged = true }
       wasOn = o.me.on
     }
     if (didChanged) saveDid()
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
-    const off = o.me.on && o.me.aloft && !o.me.canopy
+    const off = o.me.on && o.me.aloft && !o.me.canopy && !o.me.jet.on
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
     // (The parachute is offered only where it would open, on a drop of a storey or more; a leap between two roofs is over first. #2405)
-    const cueChute = off && now - offSince > 250 && did.chute < 3 && o.me.canOpenCanopy
+    // (Who falls with a pack that would light is told of that instead: it is the quicker way out.)
+    const cueJet = falling && !touch && o.me.lift === 'jet' && !(o.me.jet.stalled > 0)
+    const cueChute = off && !cueJet && now - offSince > 250 && did.chute < 3 && o.me.canOpenCanopy
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
     if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !shooterTelemetry?.raised && !shooterTelemetry?.ads && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueFly = cueJet || !shooterTelemetry?.raised && !shooterTelemetry?.ads && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && o.me.lift !== null && !did.flew && afootMs < 12_000
     const cueLand = !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
     const pad = o.input.device === 'pad'
     const dev = pad ? 'pad' : touch ? 'touch' : 'keyboard'
     if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : actions.glyph('jump', 'keyboard'), 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
-    if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
+    if (cueFly) say(fly, actions.glyph('fly', dev), o.me.lift === 'jet' ? 'Jetpack' : 'Fly')
     if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
     return { cueChute, cueFly, cueLand, falling, pad }
   }

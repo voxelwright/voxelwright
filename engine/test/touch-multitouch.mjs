@@ -150,6 +150,8 @@ try {
     walk(v) { log.walking = v },
     aloft: false,
     canopy: false,
+    jet: { on: false, stalled: 0 },
+    lift: 'free',
     feet: { at: [0, 0, 0], yaw: 0, speed: 0 },
     figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true },
   }

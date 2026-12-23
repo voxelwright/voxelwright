@@ -29,6 +29,8 @@ export type CanonicalClipKey =
   | 'sprint'
   | 'jump'
   | 'fall'
+  | 'jetHover'
+  | 'jetCruise'
   | 'land'
   | 'crouch'
   | 'crouchWalk'
@@ -128,6 +130,8 @@ export interface CharacterClip {
 export interface SemanticBones {
   readonly hips: number // node index, -1 if not found
   readonly spine: number
+  /** The uppermost joint of the back, that the arms and the neck hang from. */
+  readonly chest: number
   readonly head: number
   readonly headTop: number
   readonly leftHand: number
@@ -448,6 +452,7 @@ export function detectSemanticBones(nodes: readonly { name: string }[]): Semanti
   return {
     hips: findBone(nodes, ['hips', 'pelvis', 'root'], ['hips', 'pelvis']),
     spine: findBone(nodes, ['spine', 'spine1', 'abdomen', 'chest'], ['spine']),
+    chest: findBone(nodes, ['spine2', 'spine03', 'upperchest', 'chest', 'spine1', 'spine'], ['spine2', 'chest', 'spine']),
     head: findBone(nodes, ['head'], ['head']),
     headTop: findBone(nodes, ['headtopend', 'headend'], ['headtop']),
     leftHand: findBone(nodes, ['lefthand', 'handl', 'lhand'], ['lefthand', 'handl']),
@@ -485,6 +490,8 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['idle', [/^idle$/i, /standing.*idle/i, /breathing.*idle/i, /\bidle\b/i, /stand/i]],
   ['jump', [/^jump$/i, /jumping/i, /\bjump\b/i, /leap/i]],
   ['fall', [/^fall$/i, /falling/i, /airborne/i, /freefall/i, /^fall loop$/i]],
+  ['jetHover', [/^jet hover$/i]],
+  ['jetCruise', [/^jet cruise$/i]],
   ['land', [/^soft landing$/i, /\blanding\b/i, /^land$/i]],
   ['cower', [/^cower$/i, /cower/i, /^duck$/i]],
   ['startle', [/^startle$/i, /startle/i]],
@@ -812,7 +819,8 @@ interface ChrHeader {
   jointNodes: number[]
   rootNorm: number[]
   bindMeshMatrix: number[]
-  bones: SemanticBones
+  /** The chest is found by name when a pack is read: packs written before it stay as they are when one is written again. */
+  bones: Omit<SemanticBones, 'chest'>
   bounds: CharacterBounds
   clips: {
     name: string
@@ -864,6 +872,7 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
   }
   payloadLen = align4(payloadLen)
 
+  const { chest: _chest, ...bones } = asset.bones
   const header: ChrHeader = {
     version: CHR_VERSION,
     name: asset.name,
@@ -877,7 +886,7 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
     jointNodes: Array.from(asset.jointNodes),
     rootNorm: Array.from(asset.rootNorm),
     bindMeshMatrix: Array.from(asset.bindMeshMatrix),
-    bones: asset.bones,
+    bones,
     bounds: asset.bounds,
     clips: clipsMeta,
     sections: sectionsMeta,
@@ -946,6 +955,7 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
   const bones: SemanticBones = {
     hips: header.bones.hips ?? -1,
     spine: header.bones.spine ?? detectSemanticBones(header.nodes).spine,
+    chest: detectSemanticBones(header.nodes).chest,
     head: header.bones.head ?? -1,
     headTop: header.bones.headTop ?? -1,
     leftHand: header.bones.leftHand ?? -1,
