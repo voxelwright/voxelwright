@@ -187,6 +187,17 @@ try {
     const parked = travelled()
     for (let i = 0; i < 7; i++) { await post('drive', { by: 'dee', id: next.id, go: 1 }); await wait(150) }
     check(Math.abs(travelled() - parked) < 2 && (await wheel('dee')).status === 409, 'the old driver cannot move the car')
+    // The other way round, and then the car is left: whoever comes back does not sit in it again.
+    clearInterval(stay)
+    const beside = setInterval(() => void present('dee'), 400)
+    try {
+      check(await until(() => told.get('cai')?.gone, 7000) && (await wheel('dee')).status === 202, 'the friend falls silent too, and the wheel is taken from them')
+      await post('drive', { by: 'dee', id: next.id, on: false })
+      told.delete('cai')
+      await present('cai')
+      check(await until(() => told.get('cai'), 2000) && !told.get('cai').riding, 'back after the car was taken, driven and left, they are on foot')
+      check((await wheel('cai')).status === 202, 'and may take it again')
+    } finally { clearInterval(beside) }
   } finally { clearInterval(stay); await reader.cancel(); await hearing }
   await post('drive', { by: 'cai', id: next.id, on: false })
   check((await post('ask', { by: 'ada', gone: second.id })).status === 409, 'nobody takes the valet\'s cars out of the world by hand')

@@ -346,7 +346,7 @@ The world decides, not the page. `POST /world/drive` with `{id, on: true, seat}`
 - A passenger seat is taken from within 4.5 m of the car's body, while the car goes slower than 3 m/s.
 - Someone already in the car may move to another free seat at any speed, so a passenger can take the wheel when the driver is gone.
 - What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.mjs`).
-- Getting out, leaving the server, and the end of the car each free the seat. If a page falls silent for five seconds, the world frees its seat and tells the other pages. A passenger can then press R to drive. If the same page returns within ten minutes, it gets its seat back if it is still free. If someone took it, the returning player steps out.
+- Getting out, leaving the server, and the end of the car each free the seat. If a page falls silent for five seconds, the world frees its seat and tells the other pages. A passenger can then press R to drive. A page that falls silent and is back gets its seat again, unless someone else has sat in it meanwhile: then the returning player stands beside it, though the seat be free again. A page whose line is cut (after fifteen seconds of silence, or a reload) has left its seat for good.
 
 Where someone is (`here`) carries `sits`, the name of the seat, for a passenger. It is absent for a driver. On a page, `engine.alive.seat` is the player's own seat, `alive.driving` whether they have the wheel, `alive.seats(thing)` the seats a car has, `alive.company(thing)` who else is in it, and `alive.board(thing, seat)` asks for one.
 

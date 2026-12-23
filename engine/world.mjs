@@ -2233,7 +2233,11 @@ function handle(said) {
     // A real exit (including the door closing) cancels the place saved over a brief silence.
     if (!drive.on && away.get(drive.by)?.ridden === drive.id) away.get(drive.by).ridden = null
     const err = driven.rides(drive.by, drive.id, drive.on, Date.now(), drive.seat)
-    if (!err && drive.on) rode(alive.get(drive.id))
+    if (!err && drive.on) {
+      rode(alive.get(drive.id))
+      // Somebody has the seat now: whoever was kept it is told so when they are back, though it be free again by then.
+      for (const a of away.values()) if (a.ridden === drive.id && a.seat === (drive.seat ?? 'driver')) { a.ridden = null; a.lost = drive.id }
+    }
     if (id !== undefined) parentPort.postMessage({ id, error: err })
     return
   }
@@ -2264,11 +2268,11 @@ function handle(said) {
     // Someone back after their page loaded again: how a rule had them look is theirs still (if that rule is still here), and their page is told what their body can do.
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
-    if (back?.ridden) {
+    if (back?.ridden || back?.lost) {
       Object.assign(p, { at: back.at, yaw: here.yaw, name: here.name })
       folk.set(here.by, p)
-      if (driven.resume(here.by, back.ridden, back.seat, Date.now())) mark(p, steppedAt, back.ridden)
-      else p.lostRide = back.ridden
+      if (back.ridden && driven.resume(here.by, back.ridden, back.seat, Date.now())) mark(p, steppedAt, back.ridden)
+      else p.lostRide = back.ridden ?? back.lost
     }
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
     // A stranger's page is taken at its word no further than anybody can go (rules/honest-place.mjs): else they stay where they were.
