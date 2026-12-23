@@ -255,6 +255,8 @@
   [data-panel="drive-hud"] { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: none; flex-direction: column; gap: 4px; min-width: 172px; padding: 7px 10px 8px; border-radius: 6px; background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%)); border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); color: var(--vx-hw-ink, #e2ebf0); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 10px 24px rgba(0, 0, 0, 0.46); }
   html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="drive-hud"] { display: flex; }
   html:has(#ask.open) [data-panel="drive-hud"] { display: none; }
+  /* A passenger (#2447) drives nothing: of the driver's read-out, only the camera's name is for them. */
+  html.passenger [data-panel="drive-hud"] > :not(.dh-cam) { display: none !important; }
   [data-panel="drive-hud"] .dh-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 4px; background: #0a0e12; box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.88) inset, 0 0 0 1px rgb(255 255 255 / 0.06); }
   /* What to do to start (auto gas waiting for a touch) or that tilt waits, drive-touch.ts `note()`. */
   [data-panel="drive-hud"] .dh-note { font: 700 9.5px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; text-transform: uppercase; color: var(--vx-hw-cyan, #6ef7e6); }

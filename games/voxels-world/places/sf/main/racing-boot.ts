@@ -147,7 +147,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
   // finish card takes R, N and F. A key the race does not want goes on to the page as before.
   if (BAY_ON && !far) {
     let menuMode: (() => void) | null = null
-    const drivenCar = (): Thing | null => (alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null)
+    const drivenCar = (): Thing | null => (alive.driving && (alive.driving.controls ?? 'drive') === 'drive' ? alive.driving : null)
     const placeCar = (car: Thing, x: number, y: number, z: number, heading: number) => {
       // (`heading` is clockwise from north, as the courses have it; headingQuat takes the angle of (dx, dz) from +x.)
       alive.place(car, [x, y, z], headingQuat(car.motor.front, heading - Math.PI / 2))

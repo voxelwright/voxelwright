@@ -27,6 +27,8 @@ import {
   type Scheme, type Thing,
 } from "../../../engine/page/living/types.ts"
 import { type Air } from "../../../engine/page/living/cabin.ts"
+import type { Seat } from "../../../engine/page/link.ts"
+import { recordSeats } from "../../../engine/rules/car-seats.mjs"
 import { createTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
@@ -39,6 +41,7 @@ import { createLivingHeard } from "./heard.ts"
 import { createLivingFrame } from "./frame.ts"
 import { createDrivePace } from "./drive-pace.ts"
 import { createLivingFlip } from "./flip.ts"
+import { createLivingSeats } from "./seats.ts"
 
 export function living(o: LivingOptions): Living {
   const M = 10
@@ -90,7 +93,7 @@ export function living(o: LivingOptions): Living {
 
   const ls: LivingShared = {
     o, M, things, waiting, struck,
-    riding: null, left: null, leftStill: 0, leftBrakeIn: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
+    riding: null, seatName: 'driver', schemeNow: null, company: undefined as unknown as LivingShared["company"], moveOver: () => {}, left: null, leftStill: 0, leftBrakeIn: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null, balanceOld: null,
     cam: undefined as unknown as LivingShared["cam"],
@@ -369,6 +372,10 @@ export function living(o: LivingOptions): Living {
     held.rise = 0; held.horn = false; held.flip = false
     document.documentElement.classList.toggle('riding', !!scheme)
     document.documentElement.classList.toggle('driving', scheme?.name === 'drive')
+    const passenger = !!scheme && ls.seatName !== 'driver'
+    // (The speedometer and the pedals are the driver's: index.html hides the one, and the other is not shown below.)
+    document.documentElement.classList.toggle('passenger', passenger)
+    ls.schemeNow = scheme
     if (scheme?.name !== 'drive') touch.show(false)
     if (!scheme) { buttons.replaceChildren(); ls.seat = null; ls.repairBtn = null; ls.flipBtn = null; return }
     if (scheme.name === 'drive') {
@@ -378,8 +385,8 @@ export function living(o: LivingOptions): Living {
       const util = Object.assign(document.createElement('div'), { className: 'drive-util' })
       const hornBtn = button('horn', 'Horn', () => { held.horn = true }, () => { held.horn = false })
       hornBtn.setAttribute('aria-label', 'Honk horn')
-      util.append(hornBtn)
-      if (o.audio?.radio) {
+      if (!passenger) util.append(hornBtn)
+      if (o.audio?.radio && !passenger) {
         ls.disposeRadioBtn?.()
         ls.disposeRadioBtn = null
         if (o.audio.bindRadioButton) {
@@ -404,6 +411,17 @@ export function living(o: LivingOptions): Living {
       const leaveBtn = button('leave', 'Get off', () => { ls.once = 'leave' })
       leaveBtn.setAttribute('aria-label', 'Exit vehicle')
       util.append(leaveBtn)
+      if (passenger) {
+        ls.flipBtn = null; ls.repairBtn = null
+        touch.show(false)
+        if (ls.riding && ls.company.wheelFree(ls.riding)) {
+          const wheelBtn = button('wheel', 'Drive', () => { if (ls.riding) void ls.company.board(ls.riding, 'driver') })
+          wheelBtn.setAttribute('aria-label', 'Take the wheel')
+          util.append(wheelBtn)
+        }
+        buttons.replaceChildren(util)
+        return
+      }
       ls.flipBtn = button('flip', 'Flip back', () => { held.flip = true }, () => { held.flip = false })
       ls.flipBtn.setAttribute('aria-label', 'Hold to flip the car back onto its wheels')
       ls.flipBtn.hidden = !flip.offered
@@ -419,10 +437,10 @@ export function living(o: LivingOptions): Living {
     }
     ls.repairBtn = null; ls.flipBtn = null
     // Non-driving riding schemes (hover, fly, ride): compact column at bottom-right.
-    const rises = scheme.lines.some((l) => l.rise)
+    const rises = !passenger && scheme.lines.some((l) => l.rise)
       ? [button('down', 'Down', () => { held.rise = -1 }, () => { held.rise = 0 }), button('up', 'Up', () => { held.rise = 1 }, () => { held.rise = 0 })]
       : []
-    const onces = scheme.lines.filter((l) => l.once && l.once !== 'leave').map((l) => button(l.once!, l.does[0].toUpperCase() + l.does.slice(1), () => { ls.once = l.once }))
+    const onces = passenger ? [] : scheme.lines.filter((l) => l.once && l.once !== 'leave').map((l) => button(l.once!, l.does[0].toUpperCase() + l.does.slice(1), () => { ls.once = l.once }))
     const leaves = scheme.lines.filter((l) => l.once === 'leave').map((l) => button('leave', 'Get off', () => { ls.once = l.once }))
     ls.seat = button('seat', 'Seat', () => view(!ls.inside))
     ls.seat.setAttribute('aria-label', 'Look from the seat')
@@ -437,12 +455,19 @@ export function living(o: LivingOptions): Living {
     if (o.onEnter?.(thing)) { reach(null); return }
     mount(thing, { byPlayer: true })
   }
+  let reachedWords: string | null = null
   const reach = (thing: Thing | null) => {
-    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding) return false; if (!e?.repeat) enterThing(ls.near); return true } })
+    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding) return false; if (!e?.repeat) ls.company.press(ls.near); return true } })
     else if (!thing && ls.beside) { ls.beside(); ls.beside = null }
-    if (thing === ls.reached) return
+    // With someone at the wheel already the offer is a seat beside them, and says whose car it is.
+    const words = thing && ls.company.words(thing)
+    if (thing === ls.reached && words === reachedWords) return
     ls.reached = thing
-    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => enterThing(thing) })
+    reachedWords = words
+    offerEnter('beside', thing && {
+      verb: words ? 'ride' : SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => (words ? ls.company.asPassenger(thing) : enterThing(thing)),
+      ...(words ? { words } : o.world && thing.ref && ls.company.seats(thing).length > 1 ? { hold: () => ls.company.asPassenger(thing) } : {}),
+    })
   }
   const where: Living['where'] = (thing, source) => {
     const piece = o.piece(thing.id)
@@ -625,7 +650,8 @@ export function living(o: LivingOptions): Living {
   // Offered only when `seatEnabled` is true (Experimental Settings toggle or `?seat=1`), and never on an upright
   // screen, whose tall lens put the dashboard over 60% of the picture. Where it is not offered there is no Seat key,
   // Cam goes round the other views, V does nothing, and an eye in the seat when disabled or turned upright goes back behind.
-  const offered = () => ls.seatEnabled && !upright.matches
+  // (A passenger's has no wheel or dials to be got right, and looking about from it is what a passenger does: it is always theirs.)
+  const offered = () => (ls.seatEnabled || (!!ls.riding && ls.seatName !== 'driver')) && !upright.matches
   upright.addEventListener('change', () => {
     if (ls.seat) ls.seat.hidden = !offered()
     if (!offered() && ls.inside) { view(false, undefined, true); ls.refreshCard?.() }
@@ -807,14 +833,16 @@ export function living(o: LivingOptions): Living {
    * width across its front (#333), at their own height over the road it stands on, whatever the driving camera was
    * doing; on top of it if both sides are walled.
    */
-  const offAt = (thing: Thing, at: { at: readonly number[]; front: readonly number[] }): [number, number, number] => {
-    const across = ((thing.motor.front & 3) < 2 ? thing.size[2] : thing.size[0]) / M / 2 + 1.2
+  const offAt = (thing: Thing, at: { at: readonly number[]; front: readonly number[] }, seat: Seat = 'driver'): [number, number, number] => {
+    // A passenger is set down at their own door: beside their seat, on its side of the car first, and near enough to get in again without a step (ENTER_REACH).
+    const by = seat === 'driver' ? null : ls.company.from(thing, seat), along = by ? (by[0] * FRONTS[thing.motor.front][0] + by[2] * FRONTS[thing.motor.front][2]) / M : 0
+    const across = ((thing.motor.front & 3) < 2 ? thing.size[2] : thing.size[0]) / M / 2 + (by ? 0.7 : 1.2)
     const standing = (x: number, z: number) => {
       const g = o.ground(x, z)
       return g > at.at[1] / M + 3.0 ? at.at[1] / M + 1.0 : Math.max(g + 1.7, at.at[1] / M + 1.0)
     }
-    for (const side of [1, -1]) {
-      const x = at.at[0] / M - at.front[2] * across * side, z = at.at[2] / M + at.front[0] * across * side, y = standing(x, z)
+    for (const side of by && ls.company.side(seat) < 0 ? [-1, 1] : [1, -1]) {
+      const x = at.at[0] / M - at.front[2] * across * side + at.front[0] * along, z = at.at[2] / M + at.front[0] * across * side + at.front[2] * along, y = standing(x, z)
       // Clear from the eye down to the knees (a body is 1.4 m tall, its eye 1.65 m over its feet).
       let clear = true
       for (let dy = 0; dy <= 1.2 && clear; dy += 0.3) clear = !stands(x * M, (y - dy) * M, z * M)
@@ -831,9 +859,9 @@ export function living(o: LivingOptions): Living {
     const leftFrom = ls.riding && (ls.riding.controls ?? 'drive') === 'drive' && !glidesFrom(cam.mode) ? undefined : eyeWas
     if (!suppress && ls.riding && ls.riding !== thing) {
       // Set down beside it, a little above the ground.
-      tell(ls.riding, 0, 0, 0)
+      if (ls.seatName === 'driver') tell(ls.riding, 0, 0, 0)
       const at = where(ls.riding)
-      if (at && !opts?.keepEyePosition) { const off = offAt(ls.riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
+      if (at && !opts?.keepEyePosition) { const off = offAt(ls.riding, at, ls.seatName); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = ls.riding
     if (was && was !== thing) {
@@ -842,8 +870,11 @@ export function living(o: LivingOptions): Living {
     }
     view(false, undefined, true)
     ls.riding = thing?.alive ? thing : null
+    const satWas = ls.seatName
+    ls.seatName = ls.riding ? (was === ls.riding ? opts?.seat ?? satWas : opts?.seat ?? 'driver') : 'driver'
+    if (ls.riding) ls.company.sat(ls.riding)
     if (was !== ls.riding) {
-      ls.left = !ls.riding && !o.world && was && (was.controls ?? 'drive') === 'drive' ? was : null
+      ls.left = !ls.riding && !o.world && satWas === 'driver' && was && (was.controls ?? 'drive') === 'drive' ? was : null
       ls.leftStill = 0
       ls.leftBrakeIn = 0
       ls.roadPulse = 0
@@ -874,16 +905,17 @@ export function living(o: LivingOptions): Living {
       // In a shared world the world says whether there is a seat (#410: two pages rode one kart). Got on at once as ever, and
       // set down again, told why, if the world says no: someone else has it, or it is gone, or the world has stopped.
       // (Alone, with no world to ask, nothing is asked and nothing is undone.)
-      if (ls.riding?.ref && o.world) {
+      if (ls.riding?.ref && o.world && opts?.granted) confirmEntry(ls.riding, was !== ls.riding)
+      else if (ls.riding?.ref && o.world) {
         const asked = ls.riding
-        void Promise.resolve(o.world.ride(ls.riding.ref, true)).then((said) => {
-          const refused = said === 'full' || said === 'gone' || said === 'down'
+        void Promise.resolve(o.world.ride(ls.riding.ref, true, ls.seatName)).then((said) => {
+          const refused = said !== 'ok' && said !== 'unheard'
           // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
           if (said === 'ok' && opts?.byPlayer) confirmEntry(asked, ls.riding === asked && was !== asked)
           if (!refused || ls.riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
-          o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
+          o.hud.notice(said === 'far' || said === 'fast' ? `You could not get into the ${name}. Try again when it stands still.` : said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
       } else if (ls.riding && opts?.byPlayer) confirmEntry(ls.riding, was !== ls.riding)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
@@ -893,8 +925,9 @@ export function living(o: LivingOptions): Living {
         ls.keepHeld = false
         if (!suppress && was && (was.controls ?? 'drive') === 'drive') {
           const pt = powertrainOf(was)
+          o.audio?.sharedRadio?.(null, 0)
           o.audio?.radio?.('exit')
-          if (pt === 'combustion') o.audio?.event('stop', 0.78, pt)
+          if (pt === 'combustion' && satWas === 'driver') o.audio?.event('stop', 0.78, pt)
           o.audio?.event('exit', 0.65, pt)
         }
       } else if (was && (was.controls ?? 'drive') === 'drive' && (ls.riding.controls ?? 'drive') !== 'drive') {
@@ -929,7 +962,7 @@ export function living(o: LivingOptions): Living {
         const pt = powertrainOf(mounted)
         if (pt !== 'scooter') o.audio?.radio?.('enter', { carId: mounted.id, ambient: !!mounted.ambient })
         o.audio?.event('door', 0.72, pt)
-        setTimeout(() => { if (ls.riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
+        if (ls.seatName === 'driver') setTimeout(() => { if (ls.riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
         if (pt !== 'scooter') setTimeout(() => { if (ls.riding === mounted) o.audio?.event('seatbelt', 0.68, pt) }, 340)
       }
     }
@@ -937,6 +970,10 @@ export function living(o: LivingOptions): Living {
     ls.refreshCard = () => {
       const g = (id: ActionId) => actions.glyph(id, 'keyboard')
       const seatRow: readonly (readonly [string, string])[] = offered() ? [[g('cameraView'), ls.inside ? `back to ${DRIVE_CAM_LABELS[ls.outside]}` : 'look from the seat']] : []
+      if (ls.riding && scheme && ls.seatName !== 'driver') {
+        o.hud.card(coarse.matches ? null : { title: ls.riding.name, note: ls.riding.facts, rows: [...(isDrive ? [[g('cameraDrive'), `camera · ${cam.label}`] as const] : []), ...seatRow, [g('lookBack'), 'look back'], ...(ls.company.wheelFree(ls.riding) ? [[g('vehicleAction'), 'take the wheel'] as const] : []), [g('vehicle'), 'get out']] })
+        return
+      }
       const extraRows: readonly (readonly [string, string])[] = isDrive ? [[g('sprint'), 'boost'], [g('cameraDrive'), `camera · ${cam.label}`], ...seatRow, [g('lookBack'), 'look back'], [g('headlights'), 'lights'], [g('horn'), 'horn'], [g('radio'), 'radio'], [g('vehicleAction'), 'repair']] : seatRow
       o.hud.card(ls.riding && scheme && !coarse.matches ? { title: ls.riding.name, note: ls.riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [schemeShown(line), line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [schemeShown(line), line.does] as const)] } : null)
     }
@@ -944,9 +981,27 @@ export function living(o: LivingOptions): Living {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     ls.leave?.()
     reach(null)
-    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, get keepHeld() { return ls.keepHeld }, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; if (e?.repeat && actions.matches('vehicle', code)) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
+    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, get keepHeld() { return ls.keepHeld }, key: (code, e) => { if (ls.seatName !== 'driver' && ls.company.key(code, !!e?.repeat)) return true; if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; if (e?.repeat && actions.matches('vehicle', code)) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
     ls.once = undefined
     showButtons(scheme || null)
+  }
+
+  /** The world has given another seat of the car they sit in: over to it, without getting out. */
+  const moveOver = (seat: Seat) => {
+    const thing = ls.riding
+    if (!thing || ls.seatName === seat) return
+    if (ls.seatName === 'driver') tell(thing, 0, 0, 0)
+    ls.seatName = seat
+    ls.saidGo = NaN; ls.saidTurn = NaN; ls.saidRise = NaN; ls.saidBoost = -1
+    ls.once = undefined
+    pace.forget()
+    if (ls.hornOn) { ls.hornOn = false; o.audio?.horn(false, powertrainOf(thing)) }
+    // (The driver's own eye may not be offered where a passenger's is.)
+    if (!offered() && ls.inside) view(false, undefined, true)
+    if (seat === 'driver' && (thing.controls ?? 'drive') === 'drive') o.audio?.event('seatbelt', 0.68, powertrainOf(thing))
+    ls.company.sat(thing)
+    showButtons(ls.schemeNow)
+    ls.refreshCard?.()
   }
 
   const setSeat = (enabled: boolean) => {
@@ -965,7 +1020,8 @@ export function living(o: LivingOptions): Living {
   ls.follow = follow; ls.fetchKinds = fetchKinds; ls.keep = keep
   ls.offered = offered; ls.eyeOf = eyeOf; ls.view = view; ls.nextView = nextView
   ls.tell = tell; ls.tellPaced = tellPaced; ls.tellWrecked = tellWrecked; ls.rows = rows; ls.offAt = offAt
-  ls.mount = mount; ls.setSeat = setSeat
+  ls.mount = mount; ls.setSeat = setSeat; ls.moveOver = moveOver
+  ls.company = createLivingSeats(ls)
 
   const heardApi = createLivingHeard(ls)
   const frameApi = createLivingFrame(ls)
@@ -981,6 +1037,9 @@ export function living(o: LivingOptions): Living {
       return all
     },
     get riding() { return ls.riding },
+    get seat() { return ls.riding ? ls.seatName : null },
+    get driving() { return ls.riding && ls.seatName === 'driver' ? ls.riding : null },
+    seats: (thing) => ls.company.seats(thing), company: (thing) => ls.company.company(thing), board: (thing, seat) => ls.company.board(thing, seat),
     get left() { return ls.left },
     get inside() { return ls.inside && !!ls.riding },
     tune,
@@ -1076,16 +1135,21 @@ export function living(o: LivingOptions): Living {
       if (!ls.riding || !at) return null
       // On the seat where the body is now (its middle of mass is where the core found it, not the box's middle, #333).
       const hs = huskStreet()
-      const cabin = (ls.riding.modelId && ls.riding.cabin && hs?.driverCabinFor?.(ls.riding.modelId, ls.riding.size, ls.riding.cabin)) || ls.riding.cabin
-      const localSeat: readonly [number, number, number] = cabin
+      // (A shared world's record says which mesh a car is by its look alone: with no cabin of its own yet, it is as roomy as that mesh.)
+      const model = ls.riding.modelId ?? ls.riding.husk?.id, room = ls.riding.cabin ?? (ls.riding.husk && ls.riding.seats?.[0] && getSculptedCarManifest(ls.riding.husk.id)
+        ? { seat: ls.riding.seats[0], enclosed: true, floorY: ls.riding.seats[0][1], ceilY: ls.riding.size[1] - 1, halfW: 3.4 } : undefined)
+      const cabin = (model && room && hs?.driverCabinFor?.(model, ls.riding.size, room)) || ls.riding.cabin
+      const passenger = ls.seatName !== 'driver', by = passenger ? ls.company.from(ls.riding, ls.seatName) : [0, 0, 0]
+      const wheelSeat: readonly [number, number, number] = cabin
         ? cabin.seat
-        : ls.riding.seats?.[0] ?? [ls.riding.size[0] / 2, Math.max(0, ls.riding.size[1] / 2 - 3), ls.riding.size[2] / 2]
+        : ls.company.seats(ls.riding).length > 1 ? ls.company.seats(ls.riding)[0].at : ls.riding.seats?.[0] ?? [ls.riding.size[0] / 2, Math.max(0, ls.riding.size[1] / 2 - 3), ls.riding.size[2] / 2]
+      const localSeat: readonly [number, number, number] = [wheelSeat[0] + by[0], wheelSeat[1] + by[1], wheelSeat[2] + by[2]]
       const placed = placeOf(ls.riding, localSeat)
-      const fallbackOff = placed ? null : turned(at.rot, ls.riding.seat ?? [0, -3, 0])
+      const seat0 = ls.riding.seat ?? [0, -3, 0], fallbackOff = placed ? null : turned(at.rot, [seat0[0] + by[0], seat0[1] + by[1], seat0[2] + by[2]])
       const worldAt: [number, number, number] = placed ?? [at.at[0] + fallbackOff![0], at.at[1] + fallbackOff![1], at.at[2] + fallbackOff![2]]
       let steeringGrip: { readonly left: [number, number, number]; readonly right: [number, number, number] } | undefined
-      if (ls.riding.modelId && hs?.steeringGripLocalFor) {
-        const localGrips = hs.steeringGripLocalFor(ls.riding.modelId, ls.riding.size, ls.wheelDriveNow?.steer ?? 0)
+      if (model && !passenger && hs?.steeringGripLocalFor) {
+        const localGrips = hs.steeringGripLocalFor(model, ls.riding.size, ls.wheelDriveNow?.steer ?? 0)
         if (localGrips) {
           const left = placeOf(ls.riding, localGrips.left)
           const right = placeOf(ls.riding, localGrips.right)
@@ -1099,6 +1163,7 @@ export function living(o: LivingOptions): Living {
         localYaw: Math.atan2(lf[0], -lf[2]),
         frame: [...at.rot] as [number, number, number, number],
         enclosed: cabin?.enclosed ?? false,
+        ...(passenger ? { passenger } : {}),
         ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW } : {}),
         ...(steeringGrip ? { steeringGrip } : {}),
       }
@@ -1143,10 +1208,12 @@ export function living(o: LivingOptions): Living {
             : undefined
           const hero = heroInput ? heroControlsOf(heroInput) ?? undefined : undefined
           const husk = making.husk ? huskControlsOf(making.husk) ?? undefined : undefined
+          // Every seat its model has is in the record, for the world to say who sits where: a rear pair too, behind two front seats, where the model has rear doors.
+          const model = making.modelId ?? making.husk?.id, seated = recordSeats({ scheme: making.controls ?? 'drive', seats: making.seats, size: making.size, motor: making.motor }, !!(model && getSculptedCarManifest(model)?.rig?.doorNodes?.rl))
           const controls: Controls = {
             scheme: making.controls ?? 'drive',
             motor: making.motor,
-            ...(making.seats ? { seats: making.seats, size: making.size } : {}),
+            ...(seated ? { seats: seated, size: making.size } : {}),
             ...(making.eye ? { eye: making.eye } : {}),
             ...(making.bare ? { bare: making.bare } : {}),
             ...(fine.length ? { fine } : {}),

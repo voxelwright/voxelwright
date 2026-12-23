@@ -5,6 +5,7 @@ import type { VehicleHero } from "../hero-vehicle.ts"
 import { withCurb } from "./motor.ts"
 
 import type { Piece } from "../pieces.ts"
+import type { Aboard, Seat } from "../link.ts"
 import type { Struck, Told } from "../told.ts"
 import type { LocalLightSink } from "../lights.ts"
 import type { PanelCrumbHeat } from "../crumbs.ts"
@@ -518,7 +519,15 @@ export interface Living {
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
   /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Keys held at the wheel stay held on foot. */ keepHeld?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Which seat (#2447): the driver's when none is said. */ seat?: Seat; /** The world has given the seat already: it is not asked again. */ granted?: boolean; /** Keys held at the wheel stay held on foot. */ keepHeld?: boolean }): void
+  /** Which seat this page's person is in, or null on foot; and what they drive: `riding`, unless they are a passenger (#2447). */
+  readonly seat: Seat | null
+  readonly driving: Thing | null
+  /** The seats a thing has, by name, and who else sits in it. */
+  seats(thing: Thing): { seat: Seat; n: number; at: [number, number, number] }[]
+  company(thing: Thing): Aboard[]
+  /** Asks the world for a seat of a thing, and sits down in it. Someone who rides it already moves over. */
+  board(thing: Thing, seat: Seat): Promise<boolean>
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
@@ -551,7 +560,7 @@ export interface Living {
   }
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
   /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
-  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number; steeringGrip?: { readonly left: [number, number, number]; readonly right: [number, number, number] } } | null
+  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number; /** A passenger: no wheel in their hands. */ passenger?: boolean; steeringGrip?: { readonly left: [number, number, number]; readonly right: [number, number, number] } } | null
   /** Lets go of every living thing, as the solver does when it forgets the world (mover.ts `forget`): whoever rides is set down, looks are put away, and a spawn still waiting is answered as not made. */
   forget(): void
   /** Tells a thing what to do as its rider would, for a check or a script: held for a second unless said again. */

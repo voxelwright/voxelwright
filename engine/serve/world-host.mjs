@@ -7,6 +7,7 @@ import { MIME_TYPES } from "../http-util.mjs"
 import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.mjs"
 import { skinTold } from "../rules/figure.mjs"
+import { radioOf, SEATS } from "../rules/car-seats.mjs"
 import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
@@ -697,13 +698,21 @@ function open(of) {
       ridden.add(b.id)
       // Getting on or off (`on`), said once; or what the thing is to do.
       if (typeof b.on === 'boolean') {
-        if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on}')
+        if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on, seat}')
+        // Which seat (#2447, rules/car-seats.mjs): the driver's when none is said. The answer names the one that was taken, so a page knows this server has passenger seats.
+        if (b.seat !== undefined && !SEATS.includes(b.seat)) return send(res, 400, `a seat is one of ${SEATS.join(', ')}`)
         const id = questions++
-        const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on }, id }) })
+        const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on, ...(b.on && b.seat ? { seat: b.seat } : {}) }, id }) })
         if (error) return send(res, status || 409, error)
-        return send(res, 202, '{}', MIME_TYPES['.json'])
+        return send(res, 202, b.on ? JSON.stringify({ seat: b.seat ?? SEATS[0] }) : '{}', MIME_TYPES['.json'])
       }
-      else thread.postMessage({ drive: { id: b.id, go: axis(b.go), turn: axis(b.turn), rise: axis(b.rise), roll: b.roll === true, jump: b.jump === true, ...(typeof b.boost === 'boolean' ? { boost: b.boost } : {}), ...(Number.isFinite(b.wetness) ? { wetness: unit(b.wetness) } : {}) } })
+      // What its radio plays, for whoever else is in it (#2447): said when it changes.
+      if (b.radio !== undefined) {
+        const radio = radioOf(b.radio)
+        if (!radio || typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'what a radio plays is {by, id, radio: {station, track, from}}')
+        thread.postMessage({ drive: { id: b.id, by: b.by, radio } })
+      }
+      else thread.postMessage({ drive: { id: b.id, ...(typeof b.by === 'string' && b.by.length <= 64 ? { by: b.by } : {}), go: axis(b.go), turn: axis(b.turn), rise: axis(b.rise), roll: b.roll === true, jump: b.jump === true, ...(typeof b.boost === 'boolean' ? { boost: b.boost } : {}), ...(Number.isFinite(b.wetness) ? { wetness: unit(b.wetness) } : {}) } })
       send(res, 202, '{}', MIME_TYPES['.json'])
     },
   }

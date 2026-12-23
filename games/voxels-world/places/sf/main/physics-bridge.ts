@@ -603,7 +603,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const drawTold = (world: Link, now: number): void => {
     line.draw(asOf(world.clock() * 1000, performance.now(), now))
-    const ride = getAlive().riding, mine = ride ? moving.get(ride.id) : undefined
+    // (A passenger's car is another's: drawn as the world tells it, not ahead of it.)
+    const ride = getAlive().driving, mine = ride ? moving.get(ride.id) : undefined
     for (const piece of moving.values()) {
       const track = tracks.get(piece), w = went.get(piece)
       if (!track || !w || !track.draw(piece === mine, piece.born)) continue
