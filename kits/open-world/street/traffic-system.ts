@@ -28,6 +28,7 @@ import {
   HOLD_SEEN,
   LANE_CELLS,
   TRAFFIC_DRIVEN,
+  FILL_WAIT_MS,
   carName,
   cellKeyOf,
   type BusPiece,
@@ -303,6 +304,7 @@ export function createTrafficSystem(
   const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean) => {
     const eye = view.eye
     tc.probes = tc.filled ? 8 : 48
+    if (tc.filled) tc.fillAsked = -Infinity
     if (tc.lastEye && Math.hypot(eye[0] - tc.lastEye[0], eye[2] - tc.lastEye[2]) > 1500) {
       const kept = traffic.filter((c) => (c.racer !== undefined || c.macro !== undefined) && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
       const keptSet = new Set(kept)
@@ -315,7 +317,11 @@ export function createTrafficSystem(
     tc.lastView = view
     tc.park(eye, o.hour())
     lap('park')
-    if (roads.size && ready.size && (!tc.filled || simDt > 0)) {
+    // The first cars may stand in view, the later ones may not: they wait for the streets about the player, not for the first of them.
+    if (!tc.filled && roads.size && ready.size && tc.fillAsked === -Infinity) tc.fillAsked = performance.now()
+    const known = tc.filled || world.settledAbout(eye[0], eye[2], TRAFFIC_DRIVEN) || performance.now() - tc.fillAsked > FILL_WAIT_MS
+    if (roads.size && ready.size && known && (!tc.filled || simDt > 0)) {
+      if (!tc.filled) tc.probes = 400
       tc.spawn(view, !tc.filled)
       tc.busSpawn(view, !tc.filled, o.clock())
       tc.filled = true

@@ -1,0 +1,165 @@
+// The street ahead of the player has moving traffic on it (#2504). Cars were spread evenly over every street within 260 m, and
+// the first ones, the only ones that may stand in view, came as soon as the first square of the map was in: a player arrived
+// on an empty street, and drove down one with a car or two on it.
+//
+// On a street of plain blocks whose square is the last to arrive, on foot and at 15 m/s, it holds that:
+//   1. there are cars on the player's street when they arrive, though the first square has none of it;
+//   2. it stays so while they drive down it, and most of the cars move;
+//   3. no car comes into being in view: later ones start past where cars are drawn, or behind the player;
+//   4. the count of cars stays what it was, and no body goes into another;
+//   5. there is room to steer between them: a car is put no nearer than 24 m to the next in its lane, one way only on a one-way
+//      street, and the first cars leave the 30 m before the player clear;
+//   6. a one-way street that leads away from the player does not run empty: those who drive it come by them from behind.
+//
+//   node kits/test/traffic-ahead.mjs
+import { boxGap, street } from '../open-world/street/index.ts'
+import { AHEAD_CLEAR, AHEAD_LANE_GAP, CAR_DRAWN } from '../open-world/street/types.ts'
+
+const failures = []
+const check = (ok, what) => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+// Two squares of the map: `life/` names them by their south-west corner in km, 10 000 cells a side.
+const FIRST = '551.7_4182.5', LAST = '551.7_4183.5'
+const X0 = 517000, Z0 = 665000, BLOCK = 1000, COLS = 10
+// The player's street runs east at z = 664000, in the square north of the line z = 665000. The streets south of it are the first in.
+const node = (col, row) => 1000 + row * 100 + col
+const at = (col, row) => [X0 + col * BLOCK, Z0 - 1000 + row * BLOCK]
+function squares(oneWay) {
+  const roads = [[], []], ROWS = 5
+  const flags = (oneway, cls) => cls * 16 + (oneway ? 1 : 0)
+  const wayOf = (horizontal, k) => (horizontal ? 500 + k : 700 + k)
+  const open = (horizontal, k, back) => !(horizontal && k === 0 && oneWay && back)
+  const nexts = (col, row, way, fromCol, fromRow) => {
+    const out = []
+    for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const c = col + dc, r = row + dr
+      if (c < 0 || r < 0 || c > COLS || r >= ROWS || (c === fromCol && r === fromRow)) continue
+      if (!open(dc !== 0, row, dc < 0)) continue
+      out.push(wayOf(dc !== 0, dc !== 0 ? row : col), node(c, r))
+    }
+    return out
+  }
+  const add = (way, a, b, horizontal, k) => {
+    const one = horizontal && k === 0 && oneWay
+    roads[Math.min(a[1], b[1]) === 0 ? 1 : 0].push([way, node(...a), node(...b), one ? 2 : 1, flags(one, 2), nexts(b[0], b[1], way, a[0], a[1]), 0, ...at(...a), ...at(...b)])
+  }
+  for (let row = 0; row < ROWS; row++) for (let col = 0; col < COLS; col++) {
+    add(wayOf(true, row), [col, row], [col + 1, row], true, row)
+    if (open(true, row, true)) add(wayOf(true, row), [col + 1, row], [col, row], true, row)
+  }
+  for (let col = 0; col <= COLS; col++) for (let row = 0; row + 1 < ROWS; row++) {
+    add(wayOf(false, col), [col, row], [col, row + 1], false, col)
+    add(wayOf(false, col), [col, row + 1], [col, row], false, col)
+  }
+  return roads.map((r) => ({ walk: [], roads: r, park: [], rail: [], heads: [], roadTags: {} }))
+}
+
+const runs = (n) => { const b = []; let v = n; do { let c = v & 127; v >>>= 7; if (v) c |= 128; b.push(c) } while (v); b.push(0); return Buffer.from(b).toString('base64') }
+const model = (id, long, wide = 19) => {
+  const size = [long, 15, wide], cells = runs(long * 15 * wide)
+  return { name: id, kind: 'car', size, body: { palette: [0, 12], runs: cells }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size, per: 1, low: [0, 0, 0], palette: [0, 12], runs: cells }], variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' } }
+}
+const MODELS = { saloon: model('saloon', 47), suv: model('suv', 49) }
+const STREET_Z = Z0 - 1000
+
+async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = [1, 0, 0], from = 2 * BLOCK }) {
+  const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
+  let state = seed
+  Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+  const [first, last] = squares(oneWay)
+  const files = {
+    'life/index.json': { life: { [FIRST]: { path: 'first.json' }, [LAST]: { path: 'last.json' } } },
+    'life/first.json': first, 'life/last.json': last,
+    'cars/index.json': { cars: Object.keys(MODELS).map((id) => ({ id, kind: 'car' })) },
+    ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [`cars/${id}.json`, m])),
+  }
+  let letLast; const lastMayCome = new Promise((r) => { letLast = r })
+  globalThis.fetch = async (url) => {
+    const name = Object.keys(files).find((f) => String(url).endsWith(f))
+    if (name === 'life/last.json') await lastMayCome
+    return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
+  }
+  let clock = 1000 + seed * 17
+  const view = { eye: [X0 + from, 60, STREET_Z + 10], forward: look, right: [-look[2], 0, look[0]], up: [0, 1, 0], tanHalf: 0.55 }
+  try {
+    const st = street({
+      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
+      land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
+      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => [], feet: () => null,
+      pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
+      alive: { things: [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
+      hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
+    })
+    const step = (dt) => { clock += dt; st.frame(dt, view) }
+    const cars = () => st.snapshot(view.eye[0], view.eye[2], 3400).filter((c) => c.kind === 'traffic')
+    const wait = async (n) => { for (let i = 0; i < n; i++) { step(0.016); await new Promise((r) => setTimeout(r, 4)) } }
+    // The first square is in and drawn for a while before the one with the player's street is.
+    await wait(40)
+    letLast()
+    await wait(60)
+    const onStreet = (c) => Math.abs(c.z - STREET_Z) < 60 && Math.abs(Math.cos(c.heading)) > 0.9
+    const aheadOf = (c) => (c.x - view.eye[0]) * Math.sign(look[0] || 1)
+    const count = () => cars().filter((c) => onStreet(c) && aheadOf(c) > 0 && aheadOf(c) < CAR_DRAWN)
+    const behind = new Set(), arrived = count(), known = new Set(cars().map((c) => c.id))
+    const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, least: Infinity, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length }
+    for (let tick = 0; tick < seconds * 20; tick++) {
+      view.eye = [view.eye[0] + speed * 0.05, 60, view.eye[2]]
+      step(0.05)
+      const all = cars()
+      for (const c of all) {
+        if (onStreet(c) && aheadOf(c) < -100) behind.add(c.id)
+        else if (onStreet(c) && aheadOf(c) > 100 && behind.delete(c.id)) out.passedBy++
+        if (known.has(c.id)) continue
+        known.add(c.id)
+        const dx = c.x - view.eye[0], dz = c.z - view.eye[2], a = dx * look[0] + dz * look[2], r = Math.abs(dz * look[0] - dx * look[2])
+        if (a > 0 && Math.hypot(dx, dz) < 1500 && r < a * view.tanHalf * 16 / 9) out.popped++
+        if (!onStreet(c) || Math.abs(c.x - view.eye[0]) < 700) continue
+        out.joined++
+        // (A car joins at speed and has driven one step of it.)
+        if (all.some((o) => o !== c && onStreet(o) && Math.abs(o.z - c.z) < 12 && Math.abs(o.x - c.x) < AHEAD_LANE_GAP - 15)) out.closeJoin++
+      }
+      if (tick % 10) continue
+      out.most = Math.max(out.most, all.length)
+      if (oneWay) out.wrongWay += all.filter((c) => onStreet(c) && Math.cos(c.heading) < 0).length
+      for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) {
+        const p = all[i], q = all[k]
+        if (Math.abs(p.x - q.x) > 80 || Math.abs(p.z - q.z) > 80) continue
+        if (boxGap(p.x, p.z, Math.cos(p.heading), Math.sin(p.heading), p.long / 2, p.wide / 2, q.x, q.z, Math.cos(q.heading), Math.sin(q.heading), q.long / 2, q.wide / 2) < -3) out.deep++
+      }
+      const now = count()
+      out.samples++; out.seen += now.length; out.moving += now.filter((c) => c.v > 5).length; out.least = Math.min(out.least, now.length)
+    }
+    out.mean = out.seen / out.samples; out.movingMean = out.moving / out.samples
+    return out
+  } finally {
+    globalThis.fetch = kept.fetch; globalThis.Worker = kept.Worker; globalThis.matchMedia = kept.matchMedia; globalThis.document = kept.document; Math.random = kept.random
+  }
+}
+
+// Eight cars at the most are kept over the 315 m before a driving player (`AHEAD_MOST`): about four of them within the 160 m drawn.
+for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }]]) {
+  console.log(name)
+  for (const seed of [1, 2, 3]) {
+    const o = await ride({ seed, ...opts }), say = `seed ${seed}:`
+    check(o.arrived >= 4, `${say} the player arrives on a street with cars on it (${o.arrived})`)
+    check(o.mean >= (opts.least ?? 4) && o.least >= 1, `${say} it stays so (${o.mean.toFixed(1)} on the mean, ${o.least} at the least)`)
+    check(o.movingMean >= o.mean * 0.5, `${say} most of them move (${o.movingMean.toFixed(1)})`)
+    check(o.popped === 0, `${say} none comes into being in view (${o.popped})`)
+    check(o.most <= 73, `${say} the count of cars stays what it was (${o.most} at the most)`)
+    check(o.deep === 0, `${say} no body goes into another (${o.deep})`)
+    check(o.closeJoin === 0, `${say} there is room to steer between those that join (${o.closeJoin} of ${o.joined} too near)`)
+    check(o.before === 0, `${say} the street right before them is clear on arrival (${o.before})`)
+    if (opts.oneWay && !opts.speed) check(o.passedBy >= 2, `${say} cars come by from behind and drive on (${o.passedBy})`)
+    if (opts.oneWay) check(o.wrongWay === 0, `${say} nobody drives a one-way street the wrong way (${o.wrongWay})`)
+  }
+}
+
+if (failures.length) { console.error(`\ntraffic-ahead: ${failures.length} failed`); process.exit(1) }
+console.log('\ntraffic-ahead: ok')
+process.exit(0)

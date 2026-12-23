@@ -172,7 +172,7 @@ export interface TrafficShared {
   stuckHonksStat: number; lastStuckHorn: number; lastPedHorn: number
   raceWrecksStat: number; raceWreckShoves: number; raceWrecksCleared: number
   crashCountStat: number; nearMissCountStat: number; hornResponsesStat: number; sentAwayStat: number; brokeStat: number
-  filled: boolean; lastEye: number[] | null
+  filled: boolean; fillAsked: number; lastEye: number[] | null
   lastView: View | null
   probes: number
 
@@ -503,7 +503,7 @@ export function createTrafficShared(
     busStops: 0, busLooked: -Infinity, stuckHonksStat: 0, lastStuckHorn: -99, lastPedHorn: -99,
     raceWrecksStat: 0, raceWreckShoves: 0, raceWrecksCleared: 0,
     crashCountStat: 0, nearMissCountStat: 0, hornResponsesStat: 0, sentAwayStat: 0, brokeStat: 0,
-    filled: false, lastEye: null, lastView: null, probes: 0,
+    filled: false, fillAsked: -Infinity, lastEye: null, lastView: null, probes: 0,
     nearMissCb: o.onNearMiss, prevRideId: 0,
     hornWas: false, lastHornPulse: -99, lastTrafficHorn: -99, nearMissAt,
     wakeLag: 0.05, wakeLags, heard: o.shocks.length, cutsHeard: o.cuts?.length ?? 0,

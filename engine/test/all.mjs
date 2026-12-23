@@ -637,6 +637,7 @@ let checks = [
   ['drawn-cars', 'node', ['../kits/test/drawn-cars.mjs'], false],
   ['traffic-dead-end', 'node', ['../kits/test/traffic-dead-end.mjs'], false],
   ['traffic-turning', 'node', ['../kits/test/traffic-turning.mjs'], false],
+  ['traffic-ahead', 'node', ['../kits/test/traffic-ahead.mjs'], false],
   ['traffic-junctions', 'node', ['../kits/test/traffic-junctions.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['racing-ai', 'node', ['test/racing-ai.mjs'], false],

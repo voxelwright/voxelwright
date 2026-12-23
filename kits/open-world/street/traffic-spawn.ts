@@ -16,7 +16,21 @@ import type { RouterOptions } from '../../../engine/page/junction-graph.ts'
 import {
   ASPHALT_TOP,
   PAVEMENT_TOP,
+  AHEAD_APART,
+  AHEAD_CLEAR,
+  AHEAD_FAST,
+  AHEAD_FROM,
+  AHEAD_LANE_GAP,
+  AHEAD_MOST,
+  AHEAD_QUEUE,
+  AHEAD_QUEUE_S,
+  AHEAD_SHARE,
+  AHEAD_SIDE_GAP,
+  AHEAD_TO,
+  BEHIND_FROM,
+  BEHIND_TO,
   BROADWAY_BORE_WAY,
+  CAR_DRAWN,
   FAST,
   GRID,
   LINE_LAYER,
@@ -46,6 +60,7 @@ import {
   alignParkedSlot,
   along,
   offLine,
+  onLine,
   onlyPolice,
   overlapsLiveVehicle,
   pickCivilianPaint,
@@ -759,6 +774,125 @@ export function createTrafficSpawn(tc: TrafficShared) {
     }
   }
 
+  // ── The player's street ──
+  /** The roads of the street the player looks along, by whether they lead the way the player looks (`away`) or back to them, and
+   * how many cars each way is short of. `speed` is the player's own along it, from where they were a look ago. */
+  const mine = { away: new Map<Road, boolean>(), lists: [[], []] as [Road[], Road[]], lens: [0, 0], short: [0, 0], x: 0, z: 0, fx: 0, fz: 0, at: -Infinity, speed: 0 }
+  /** How far on along the way the player looks a place is. */
+  const onward = (x: number, z: number) => (x - mine.x) * mine.fx + (z - mine.z) * mine.fz
+  /**
+   * The stretch each way is kept supplied over. Who drives towards the player comes from past where cars are drawn. Who drives
+   * their way has to come by them from behind, or a street that leads away runs empty; only a player as fast as the traffic
+   * never sees those, and comes up to them from behind instead.
+   */
+  const kept = (away: boolean, on: number) => (away && mine.speed < AHEAD_FAST ? on > -BEHIND_TO && on < CAR_DRAWN : on > 0 && on < AHEAD_TO)
+  const isKept = (c: Car) => {
+    const away = c.road ? mine.away.get(c.road) : undefined
+    return away !== undefined && kept(away, onward(c.x, c.z))
+  }
+  /** Works out `mine`: from the road about the player that runs their way, on over each crossing by the road that bends least,
+   * both ways along it, with the other carriageway of a divided street. Empty where they look along none. */
+  const lookAlong = (view: View) => {
+    const { away, lists } = mine, eye = view.eye, now = tc.o.clock()
+    away.clear(); lists[0].length = lists[1].length = 0; mine.lens[0] = mine.lens[1] = 0
+    const fl = Math.hypot(view.forward[0], view.forward[2])
+    if (fl < 0.2) { mine.at = -Infinity; return }
+    const fx = view.forward[0] / fl, fz = view.forward[2] / fl, since = now - mine.at
+    const v = since > 0 && since < 2 ? ((eye[0] - mine.x) * fx + (eye[2] - mine.z) * fz) / since : 0
+    if (since > 0) mine.speed = since < 2 && Math.abs(v) < 1500 ? mine.speed + (v - mine.speed) * Math.min(1, since * 2) : 0
+    mine.x = eye[0]; mine.z = eye[2]; mine.fx = fx; mine.fz = fz; mine.at = now
+    let first: Road | undefined, way = 1, best = Infinity
+    for (const r of roadsNearPoint(eye[0], eye[2], 200)) {
+      if (r.tunnel || r.layer < 0 || r.blocked) continue
+      const at = onLine(r, eye[0], eye[2]), dot = at.tx * fx + at.tz * fz
+      const score = at.d + (1 - Math.abs(dot)) * 200
+      if (at.d < 150 && Math.abs(dot) > 0.8 && score < best) { best = score; first = r; way = Math.sign(dot) }
+    }
+    if (!first) return
+    const add = (r: Road, leads: boolean) => { if (!away.has(r)) { away.set(r, leads); lists[leads ? 1 : 0].push(r); mine.lens[leads ? 1 : 0] += r.len } }
+    const chain: [Road, boolean][] = [[first, way > 0]]
+    // On ahead, then back behind the player (`side` -1), where only what leads to them matters.
+    for (const side of [1, -1]) {
+      const w0 = way * side
+      let from = w0 > 0 ? first.a : first.b, node = w0 > 0 ? first.b : first.a, gone = 0
+      along(first.p, first.cum, w0 > 0 ? first.len : 0, tc.Q)
+      let dx = tc.Q.tx * w0, dz = tc.Q.tz * w0
+      for (let hop = 0; hop < 80 && gone < (side > 0 ? AHEAD_TO : BEHIND_TO + 500); hop++) {
+        let next: Road | undefined, nextWay = 1, most = 0.75
+        for (const w of [1, -1]) for (const n of (w > 0 ? roadsFrom : roadsTo).get(node) ?? []) {
+          if ((w > 0 ? n.b : n.a) === from || n.tunnel || n.layer < 0 || n.blocked) continue
+          along(n.p, n.cum, w > 0 ? 0 : n.len, tc.Q)
+          const dot = (tc.Q.tx * dx + tc.Q.tz * dz) * w
+          if (dot > most) { most = dot; next = n; nextWay = w }
+        }
+        if (!next) break
+        along(next.p, next.cum, nextWay > 0 ? next.len : 0, tc.Q)
+        dx = tc.Q.tx * nextWay; dz = tc.Q.tz * nextWay
+        chain.push([next, nextWay * side > 0]); gone += next.len
+        from = node; node = nextWay > 0 ? next.b : next.a
+      }
+    }
+    for (const [r, leads] of chain) {
+      add(r, leads)
+      for (const q of roadsNearPoint(r.mx, r.mz, 250)) {
+        if (away.has(q) || q.tunnel || q.layer !== r.layer || q.cls !== r.cls) continue
+        const at = onLine(r, q.mx, q.mz)
+        along(q.p, q.cum, q.len / 2, tc.Q)
+        if (at.d < 200 && tc.Q.tx * at.tx + tc.Q.tz * at.tz < -0.9) add(q, !leads)
+      }
+    }
+  }
+  /** How many cars each way of the player's street is short of. A two-way street gets its cars at the first fill, and then only
+   * those that a driving player comes up to: kept topped up, its crossings locked up between two that turn across each other. */
+  const countShort = (want: number, any: boolean) => {
+    const twoWay = mine.lists[0].length > 0 && mine.lists[1].length > 0
+    const busy = hourly(TRAFFIC, tc.o.hour()) * tc.placeConfig.trafficDensity
+    for (const k of [0, 1]) {
+      mine.short[k] = 0
+      if (twoWay && !any && (k === 0 || mine.speed < AHEAD_FAST)) continue
+      let lanes = 0, standing = 0, here = 0
+      for (const r of mine.lists[k]) if (kept(k === 1, onward(r.mx, r.mz))) lanes += r.len * r.lanes * (AHEAD_SHARE[r.cls] ?? 0.5)
+      for (const c of tc.traffic) {
+        if (!c.road || mine.away.get(c.road) !== (k === 1) || !isKept(c)) continue
+        here++
+        if ((c.stood ?? 0) > AHEAD_QUEUE_S) standing++
+      }
+      mine.short[k] = standing >= AHEAD_QUEUE ? 0 : Math.max(0, Math.min(AHEAD_MOST, want, Math.round(lanes / AHEAD_APART * busy)) - here)
+    }
+  }
+  /** Whether a car may join the player's street here: at the first fill anywhere on it but right before them, later only out of sight. */
+  const mayJoin = (away: boolean, x: number, z: number, d: number, view: View, any: boolean): boolean => {
+    const on = onward(x, z)
+    if (!kept(away, on)) return false
+    if (any) return d > AHEAD_CLEAR
+    return on > 0 ? d > AHEAD_FROM && d < AHEAD_TO : d > BEHIND_FROM && unseen(x, z, view)
+  }
+  /** Whether a car put here leaves the cars already on the street the room to be steered between. */
+  const roomAmong = (r: Road, lane: number, x: number, z: number, tx: number, tz: number): boolean => {
+    for (const c of tc.traffic) {
+      const dx = c.x - x, dz = c.z - z
+      if (Math.abs(dx) > AHEAD_LANE_GAP || Math.abs(dz) > AHEAD_LANE_GAP || !c.road || !mine.away.has(c.road)) continue
+      const by = Math.abs(dx * tx + dz * tz), off = Math.abs(dz * tx - dx * tz)
+      const same = c.road === r ? c.lane === lane : off < 20
+      if (by < (same ? AHEAD_LANE_GAP : Math.cos(c.heading) * tx + Math.sin(c.heading) * tz > 0 ? AHEAD_SIDE_GAP : 0)) return false
+    }
+    return true
+  }
+  /** Takes away the furthest car that nobody can see and the player's street is not kept by, for one that joins it: the count stays what it was. */
+  const giveUpOne = (view: View) => {
+    let worst = -1, far = 0
+    for (let i = 0; i < tc.traffic.length; i++) {
+      const c = tc.traffic[i]
+      if (c.racer !== undefined || c.macro || c.route || c.emergency || c.model.kind === 'robotaxi' || c.lifecycle.kind !== 'driving' || tc.pending.has(c) || isKept(c)) continue
+      const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+      if (d > far && (d > AHEAD_FROM + 100 || (d > 1200 && unseen(c.x, c.z, view)))) { far = d; worst = i }
+    }
+    if (worst < 0) return false
+    const c = tc.traffic[worst]
+    tc.letGo(c); tc.traffic.splice(worst, 1); tc.freeVehicle(c)
+    return true
+  }
+
   // ── Waking, landing, living, sleeping ──
   const spawn = (view: View, any: boolean) => {
     if (tc.placeConfig.trafficDensity <= 0) return
@@ -793,12 +927,27 @@ export function createTrafficSpawn(tc: TrafficShared) {
     const ambShare = 0.42
     const emergencyShare = EMERGENCY_SPAWN_SHARE * (policeShare + ambShare)
 
+    // The player's street is seen to first: spread evenly over every street in reach, it had one or two cars.
+    const { short } = mine
+    short[0] = short[1] = 0
+    if (!tc.racing) { lookAlong(view); countShort(want, any) }
+    const mineTries = short[0] + short[1] > 0 ? (any ? 160 : 12) : 0
+
     tc.ensureAllVehicleGrid()
-    for (let tries = 0; tries < (any ? 300 : 6) && tc.traffic.length < want; tries++) {
-      const pick = tc.random() * total
-      let lo = 0, hi = shares.length - 1
-      while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
-      const r = near[lo]
+    for (let tries = 0; tries < (any ? 300 : 6) + mineTries; tries++) {
+      const joins = tries < mineTries
+      if (joins ? short[0] + short[1] <= 0 : tc.traffic.length >= want) { if (joins) continue; break }
+      let r: Road | undefined
+      const k = joins && tc.random() * (short[0] + short[1]) < short[0] ? 0 : 1
+      if (joins) {
+        let pick = tc.random() * mine.lens[k]
+        for (const q of mine.lists[k]) { r = q; pick -= q.len; if (pick <= 0) break }
+      } else {
+        const pick = tc.random() * total
+        let lo = 0, hi = shares.length - 1
+        while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
+        r = near[lo]
+      }
       if (!r || roadHeld(r.key) || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
       const s = tc.random() * r.len, lane = Math.floor(tc.random() * r.lanes)
       lanePoint(r, lane, s, tc.P)
@@ -807,7 +956,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (sg <= -25 || (by <= -1_000_000 && tc.o.land.feet_at(Math.round(tc.P.x), Math.round(tc.P.z)) - sg > 30)) continue
       const spawnY = by > -1_000_000 ? by : sg + 1
       const d = Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2])
-      if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
+      if (joins) {
+        if (!mayJoin(k === 1, tc.P.x, tc.P.z, d, view, any) || !roomAmong(r, lane, tc.P.x, tc.P.z, tc.P.tx, tc.P.tz)) continue
+      } else if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view))) || (d < AHEAD_CLEAR && mine.away.has(r))) continue
       const nearSlots = tc.allVehicleGrid.queryRadius(tc.P.x, tc.P.z, 150, tc.vehSlotScratch)
       let laneCrowd = false
       for (let k = 0; k < nearSlots; k++) {
@@ -827,6 +978,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       }
       const paint = emergency ? -1 : pickCivilianPaint(m, tc.random, tc.random)
       if (taken(tc.P.x, tc.P.z, tc.P.tx, tc.P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
+      if (joins && tc.traffic.length >= want && !giveUpOne(view)) break
       const seedId = tc.ids + 1
       const prof = driverProfile(seedId, m.kind, emergency)
       const c = tc.vehicles.alloc({
@@ -842,6 +994,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       c.next = choose(r, m.kind)
       pose(c, true)
       tc.traffic.push(c)
+      if (joins) short[k]--
     }
   }
 
