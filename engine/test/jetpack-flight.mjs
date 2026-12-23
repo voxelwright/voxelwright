@@ -8,7 +8,8 @@
 //            stops being whole ahead, a cell of the next coarser one is no more than `CELL_PX` of a 1080-line picture:
 //            that is the coarseness a player sees, whatever the speed (standing still it is 2.2 to 2.6)
 //   blows    nothing is run into: no crash and no scrape over a way that is open
-//   frames   no gap over 150 ms (the recorder's own stall)
+//   frames   no gap over 150 ms (the recorder's own stall). Before each way the page stands still for `STILL` seconds, and
+//            that is printed beside it, not judged: gaps as long in there are the machine's, not the flight's
 // and, where the last way ends over land, it is set down with C and stands.
 //
 //   node engine/test/jetpack-flight.mjs --dist <built SF> [--only bridge,vanness,market] [--profile desktop] [--prefs high]
@@ -36,6 +37,8 @@ const WAYS = [
   { name: 'market', from: [51215, 68893], stand: 16, land: true, line: [[51215, 68893], [53222, 66847]], over: 45, seconds: 24, boost: [12, 16] },
 ].filter((w) => !only.length || only.includes(w.name))
 
+/** Seconds the page stands still before a way, for the machine's own gaps. */
+const STILL = 12
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const share = (list, k) => { const s = [...list].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * k))] : NaN }
@@ -73,6 +76,12 @@ try {
     const stood = await page.evaluate(() => ({ feet: globalThis.engine.me.feet?.at.map((v) => v / 10), aloft: globalThis.engine.me.aloft }))
     const off = stood.feet ? Math.hypot(stood.feet[0] - way.from[0], stood.feet[2] - way.from[1]) : Infinity
     check(off < 5 && !stood.aloft && Math.abs(stood.feet[1] - way.stand) < 2, `it starts standing where the way does (${stood.feet?.map((v) => v.toFixed(1))}, ${off.toFixed(1)} m off)`)
+    const still = await page.evaluate((seconds) => new Promise((ok) => {
+      const gaps = [], from = performance.now(); let last = 0
+      globalThis.engine.watch(() => { const now = performance.now(); if (now - from > seconds * 1000) return; if (last) gaps.push(now - last); last = now })
+      setTimeout(() => ok(gaps), seconds * 1000 + 100)
+    }), STILL)
+    console.log(`  standing still for ${STILL} s: median ${share(still, 0.5)?.toFixed(1)} ms, worst twentieth ${share(still, 0.95)?.toFixed(1)} ms, longest ${Math.max(...still).toFixed(0)} ms, ${still.filter((g) => g > 80).length} over 80 ms (${still.length})`)
     await page.evaluate(({ line, over }) => {
       const e = globalThis.engine, S = (globalThis.__jet = { rows: [], events: [], gaps: [], long: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
       const was = e.me.onJet
@@ -133,9 +142,9 @@ try {
     for (const [i, r] of got.rows.entries()) { let j = i; while (j > 0 && r.t - got.rows[j].t < 1) j--; const a = got.rows[j]; r.over = j < i && r.t - a.t >= 0.9 ? Math.hypot(r.p[0] - a.p[0], r.p[1] - a.p[1], r.p[2] - a.p[2]) / (r.t - a.t) : 0 }
     const cruising = share(fast.filter((r) => r.boost < 0.05 && r.over).map((r) => r.over), 0.5), top = Math.max(...got.rows.map((r) => r.over))
     const l0 = fast.map((r) => r.whole[0]), cell = [0, 1, 2].map((l) => fast.map((r) => 0.2 * 2 ** l / Math.max(1, r.whole[l]) * FOCAL))
-    report.push({ way: way.name, ...got })
+    report.push({ way: way.name, still, ...got })
     console.log(`  whole ahead at speed (m, worst twentieth / median): 10 cm ${share(l0, 0.05)?.toFixed(0)}/${share(l0, 0.5)?.toFixed(0)}, 20 cm ${share(fast.map((r) => r.whole[1]), 0.05)?.toFixed(0)}/${share(fast.map((r) => r.whole[1]), 0.5)?.toFixed(0)}, 40 cm ${share(fast.map((r) => r.whole[2]), 0.05)?.toFixed(0)}/${share(fast.map((r) => r.whole[2]), 0.5)?.toFixed(0)}`)
-    console.log(`  frames: median ${share(got.gaps, 0.5)?.toFixed(1)} ms, worst twentieth ${share(got.gaps, 0.95)?.toFixed(1)} ms, longest ${Math.max(...got.gaps).toFixed(0)} ms (${got.gaps.length})`)
+    console.log(`  frames: median ${share(got.gaps, 0.5)?.toFixed(1)} ms, worst twentieth ${share(got.gaps, 0.95)?.toFixed(1)} ms, longest ${Math.max(...got.gaps).toFixed(0)} ms, ${got.long.length} over 80 ms (${got.gaps.length})`)
     for (const l of got.long) console.log(`  a frame of ${l.ms.toFixed(0)} ms at ${l.t.toFixed(1)} s: GPU ${l.gpu.toFixed(0)} ms, laps ${Object.entries(l.laps).map(([k, v]) => `${k} ${v}`).join(', ') || 'all under 4 ms'}`)
     for (const d of got.stalls) console.log(`  the recorder of ${Math.round(d.gapMs ?? d.gap_ms ?? 0)} ms: ${JSON.stringify(d.culprits ?? d.culprit ?? d.blame ?? d).slice(0, 400)}`)
     check(cruising > JET.cruise / 10 * 0.96, `it cruises at ${cruising.toFixed(0)} m/s (${(cruising * 3.6).toFixed(0)} km/h)`)
