@@ -1,16 +1,17 @@
 // Passive mode in one shared San Francisco (#2447), as two people have it: Bram turns it on in the quick menu and Ada
 // sees a ghost; her rocket at his feet leaves him standing; his car, with him at its wheel, takes none of her rounds; he
 // leaves it, and once the ten seconds are over the same rocket puts him down. The pictures are to be looked at: a ghost
-// at 3 m, at 40 m, walking, in his car, and with `--night` all of it in the dark. `--cost` times a ghost on the screen
-// against the same person as anyone else (submit that one with --exclusive).
+// at 3 m, at 40 m, walking, in his car, all the way round beside the same body whole, against the sky and against a wall in
+// the shade, and with `--night` all of it in the dark. `--cost` times a page with seven people near it of whom none, one
+// and all seven are ghosts (submit that one with --alone).
 //
 //   node test/together-passive.mjs [--out <dir>] [--spot x,z] [--built] [--night | --cost]
 import { tmpdir } from 'node:os'
 import { together } from './lib/together.mjs'
 
 const night = process.argv.includes('--night'), cost = process.argv.includes('--cost')
-const t = await together(['Ada', 'Bram'], { query: `&street=0${night ? '&hour=22' : ''}` })
-const { ada, bram } = t, both = [ada, bram], at = night ? 'night-' : ''
+const t = await together(cost ? ['Ada'] : ['Ada', 'Bram'], { query: `&street=0${night ? '&hour=22' : ''}`, ...(cost ? { size: [1920, 1080] } : {}) })
+const { ada, bram } = t, both = cost ? [ada] : [ada, bram], at = night ? 'night-' : ''
 const until = async (f, ms = 15_000) => { for (const end = Date.now() + ms; Date.now() < end; await t.wait(150)) { const v = await f(); if (v) return v } return null }
 const take = (p, i) => p.eval((e, i) => void e.pickTool(i), i)
 const fires = async (p, ms) => { const { width, height } = p.page.viewportSize(); await p.page.mouse.move(width / 2, height / 2); await p.page.mouse.down(); await t.wait(ms); await p.page.mouse.up() }
@@ -22,6 +23,13 @@ const OUT = process.argv.includes('--out') ? process.argv[process.argv.indexOf('
 const chest = async () => { const o = await sees(ada, 'Bram'); return [o.at[0], o.at[1] + 9, o.at[2]] }
 const isDown = () => bram.eval((e) => !!e.me.isDown)
 const reads = (p, like) => p.page.evaluate((like) => new RegExp(like, 'i').test(document.body.innerText), like)
+/** People no page plays, told to the world past the door, ten times a second: `stands` puts one's feet at a place (cells). */
+const extras = new Map()
+setInterval(() => { for (const e of extras.values()) void t.world('here', e).catch(() => {}) }, 100).unref()
+const stands = (by, [x, y, z], yaw = 0, skin = 'resident-03-marina-runner') => extras.set(by, { by, name: by, at: [x, y + 16.5, z], yaw, skin })
+const goes = (by, on) => t.world('passive', { by, on })
+const floor = (x, z) => ada.eval((e, x, z) => e.ground(x / 10, z / 10) * 10, x, z)
+const amount = (by) => ada.eval((e, by) => e.folkHere().find((f) => f.name === by)?.ghost ?? null, by)
 /** A straight, nearly level piece of street `long` cells long near where someone stands: its end, and its way from +x toward +z. */
 const straight = (p, long) => p.eval((e, long) => {
   const road = (x, z) => (e.top(Math.round(x), Math.round(z)) & 15) === 6, high = (x, z) => e.ground(x / 10, z / 10) * 10, ox = e.pose.x * 10, oz = e.pose.z * 10
@@ -48,11 +56,47 @@ const strip = async (name, pngs, px = 240, high = 300) => {
   console.log(`  picture ${path}`)
 }
 
+/** How much a pixel changes from one picture to the next, on the average and out of 255, in upright bands of the middle (from, to: pixels right of it). */
+const flicker = async (pngs, bands) => ada.page.evaluate(async ([pngs, bands]) => {
+  let was = null
+  const sums = bands.map(() => 0)
+  for (const png of pngs) {
+    const p = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(p.width, p.height), g = c.getContext('2d', { willReadFrequently: true })
+    g.drawImage(p, 0, 0)
+    const now = bands.map(([a, b]) => g.getImageData(p.width / 2 + a, p.height * 0.25, b - a, p.height * 0.5).data)
+    if (was) for (const [k, d] of now.entries()) { let n = 0; for (let i = 0; i < d.length; i += 4) n += (Math.abs(d[i] - was[k][i]) + Math.abs(d[i + 1] - was[k][i + 1]) + Math.abs(d[i + 2] - was[k][i + 2])) / 3; sums[k] += n / (d.length / 4) }
+    was = now
+  }
+  return sums.map((v) => v / (pngs.length - 1))
+}, [pngs.map((b) => b.toString('base64')), bands])
+
 try {
   t.check(await ada.sees('Bram') && await bram.sees('Ada'), 'each has the other in their world')
   const road = await straight(ada, 640), on = (d, side = 0) => [road.x + Math.cos(road.a) * d - Math.sin(road.a) * side, road.z + Math.sin(road.a) * d + Math.cos(road.a) * side]
   t.check(!!road, `a straight street (${JSON.stringify(road)})`)
   const east = road.a + Math.PI / 2
+  if (cost) {
+    // Seven people three to seven metres off, each in another body: none of them a ghost, one, all, and back, three times over.
+    const names = ['Cy', 'Dee', 'Eli', 'Flo', 'Gus', 'Hal', 'Ivy'], bodies = ['01-tech-founder', '02-ai-engineer', '03-marina-runner', '04-fidi-executive', '05-dog-walker', '06-mission-muralist', '07-haight-musician']
+    await ada.put(...on(100), east)
+    for (const [i, by] of names.entries()) { const [x, z] = on(130 + i * 6, [0, -10, 10, -18, 18, -5, 7][i]); stands(by, [x, await floor(x, z), z], east + Math.PI + (i - 3) * 0.5, `resident-${bodies[i]}`) }
+    t.check(await until(async () => (await Promise.all(names.map((n) => sees(ada, n)))).every((o) => o?.wears), 30_000), 'seven people stand before her, each in a body')
+    const [x, z] = on(140); await aims(ada, [x, await floor(x, z) + 9, z]); await t.wait(8000)
+    const are = async (n) => { for (const [i, by] of names.entries()) await goes(by, i < n); t.check(await until(async () => { for (const [i, by] of names.entries()) if (await amount(by) !== (i < n ? 1 : 0)) return false; return true }, 25_000), `${n} of them ghosts`); await t.wait(1500) }
+    const mid = (r) => r.filter(Number.isFinite).sort((a, b) => a - b)[r.length >> 1], rows = { 0: [], 1: [], 7: [] }
+    for (const n of [0, 1, 7, 7, 1, 0, 0, 1, 7]) {
+      await are(n)
+      const r = []
+      for (let i = 0; i < 40; i++) { await t.wait(150); r.push(await ada.eval((e) => [e.totalGpuMs, e.frameMs, e.scale])) }
+      rows[n].push([0, 1, 2].map((k) => mid(r.map((v) => v[k])))); console.log(`  ${n} ghosts: GPU ${rows[n].at(-1)[0]} ms, frame ${rows[n].at(-1)[1]} ms, scale ${rows[n].at(-1)[2]}`)
+      if (rows[n].length === 1 && n !== 1) await strip(`cost-${n}`, [await ada.picture()], 640, 640)
+    }
+    const gpu = (n) => mid(rows[n].map((r) => r[0]))
+    console.log(`  a frame's GPU time at 1920 x 1080: ${gpu(0)} ms with none, ${gpu(1)} with one ghost, ${gpu(7)} with seven`)
+    // (A quarter of a frame at 60 is far more than seven people may cost by being seen through.)
+    t.check(gpu(7) - gpu(0) < 1, `seven ghosts cost ${(gpu(7) - gpu(0)).toFixed(2)} ms more than the same seven whole`)
+    await t.done()
+  }
   await ada.put(...on(100), east); await bram.put(...on(130), east + 0.6)
   for (const p of both) await fires(p, 60)
   await take(bram, 3); await take(ada, 0)
@@ -74,29 +118,13 @@ try {
   await strip(`${at}passage`, passing)
   t.check(await reads(bram, "players can.t hurt you"), 'his page says so')
   await t.shots(`${at}menu-on`, [bram])
-  if (!cost) await bram.press('Escape')
+  await bram.press('Escape')
   t.check(await until(async () => (await sees(ada, 'Bram')).ghost === 1), 'and he is a ghost two seconds later')
   // Nobody makes another passive: written into the ask, Bram's id is Ada's own by the door.
-  if (!night && !cost) {
+  if (!night) {
     await ada.page.evaluate((by) => globalThis.engine.lobby.fetch('/world/passive', { method: 'POST', body: JSON.stringify({ by, on: false }) }).then((r) => r.status), bram.by)
     await t.wait(1500)
     t.check((await sees(ada, 'Bram')).passive, 'Ada cannot take it off him by writing his name in')
-  }
-
-  if (cost) {
-    const timed = async () => { const r = []; for (let i = 0; i < 40; i++) { await t.wait(150); r.push(await ada.eval((e) => [e.totalGpuMs, e.frameMs])) } const mid = (k) => r.map((v) => v[k]).filter(Number.isFinite).sort((a, b) => a - b)[r.length >> 1]; return { gpu: mid(0), frame: mid(1) } }
-    await aims(ada, await chest()); await t.wait(4000)
-    const rows = []
-    for (let i = 0; i < 3; i++) {
-      const ghost = await timed()
-      await row.click()
-      await until(async () => (await sees(ada, 'Bram')).ghost === 0, 20_000); await t.wait(500)
-      const plain = await timed()
-      await row.click()
-      await until(async () => (await sees(ada, 'Bram')).ghost === 1, 20_000); await t.wait(500)
-      rows.push({ ghost, plain }); console.log(`  ${JSON.stringify(rows.at(-1))}`)
-    }
-    await t.done()
   }
 
   // ── What Ada sees ──
@@ -113,6 +141,50 @@ try {
   await aims(ada, await chest()); await t.wait(1200)
   if (!night) { await ada.press('KeyM'); await t.wait(2500); await t.shots('map', [ada]); await ada.press('KeyM'); await t.wait(1200); await aims(ada, await chest()); await t.wait(600) }
   await t.shots(`${at}40m`); await strip(`${at}40m-close`, [await ada.picture(), await (await t.wait(200), ada.picture())], 130, 110)
+
+  // ── All the way round, beside the same body whole: against the street, the sky, and a wall in the shade ──
+  {
+    const [x0, z0] = on(200), y0 = await floor(x0, z0), beside = (d, side) => { const [x, z] = on(200 + d, side); return [x, z] }
+    await ada.put(x0, z0, east)
+    const pair = async (d, up, yaw, way = null) => {
+      for (const [by, side] of [['Cleo', -6], ['Dee', 6]]) {
+        const [x, z] = way ? [way.at[0] + side, way.at[1]] : beside(d, side)
+        stands(by, [x, way ? way.y : up ? y0 + up : await floor(x, z), z], yaw)
+      }
+    }
+    await pair(24, 0, east + Math.PI)
+    t.check(await until(async () => (await sees(ada, 'Cleo'))?.wears && (await sees(ada, 'Dee'))?.wears, 30_000), 'two more come, in one and the same body')
+    await goes('Cleo', true)
+    t.check(await until(async () => await amount('Cleo') === 1, 8000), 'and one of them is a ghost')
+    const mids = async (up = 9) => { const a = (await sees(ada, 'Cleo')).at, b = (await sees(ada, 'Dee')).at; return [(a[0] + b[0]) / 2, a[1] + up, (a[2] + b[2]) / 2] }
+    const round = []
+    for (let i = 0; i < 4; i++) { await pair(24, 0, east + Math.PI + i * Math.PI / 2); await t.wait(1200); await aims(ada, await mids()); await t.wait(500); round.push(await ada.picture()) }
+    await strip(`${at}round`, round, 420, 500)
+    const steady = []
+    for (let i = 0; i < 8; i++) steady.push(await ada.picture())
+    const [ghost, whole] = await flicker(steady, [[-150, 0], [0, 150]])
+    console.log(`  from one frame to the next a pixel of the ghost's half changes by ${ghost.toFixed(2)} of 255, of the whole one's by ${whole.toFixed(2)}`)
+    t.check(ghost < 3, 'the ghost stands as steady as anyone')
+    await pair(34, 38, east + Math.PI); await t.wait(1500); await aims(ada, await mids()); await t.wait(700)
+    await strip(`${at}sky`, [await ada.picture()], 640, 500)
+    // The nearest wall on the street's south side, which has the sun behind it.
+    const wall = await ada.eval((e, x0, z0) => {
+      const y = (x, z) => e.ground(x / 10, z / 10) * 10, solid = (x, z) => [8, 20, 34].every((h) => e.kind(x, y(x, z) + h, z) !== 0), clear = (x, z) => [3, 8, 14, 20].every((h) => e.kind(x, y(x, z) + h, z) === 0)
+      for (let dx = 0; dx < 900; dx += 12) for (const x of [x0 + dx, x0 - dx]) for (let dz = 60; dz < 320; dz += 2) {
+        const z = z0 + dz
+        if (!solid(x, z)) continue
+        if ([-24, 0, 24].every((s) => solid(x + s, z + 3)) && [5, 12, 20, 30, 40, 52].every((d) => [-12, 0, 12].every((s) => clear(x + s, z - d)))) return { x, z, y: y(x, z - 12) }
+        break
+      }
+      return null
+    }, x0, z0)
+    if (wall) {
+      await ada.put(wall.x, wall.z - 46, Math.PI)
+      await pair(0, 0, 0, { at: [wall.x, wall.z - 12], y: wall.y }); await t.wait(1500); await aims(ada, await mids()); await t.wait(700)
+      await strip(`${at}wall`, [await ada.picture()], 640, 500)
+    } else t.check(false, 'a wall in the shade near the street')
+    extras.clear()
+  }
 
   // ── Her rocket at his feet ──
   const rocket = async (d) => {

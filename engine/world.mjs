@@ -699,6 +699,8 @@ function heed(words) {
           if (!bid) continue
           const id = bodies.get(bid), a = id ? alive.get(id) : undefined
           if (!a || a.controls.scheme !== 'drive') continue
+          const other = bid === sa ? sb : sa
+          if (other && !bodies.has(other) && !harm.marks(id, hitAt)) continue
           hardestStruck ??= new Map()
           const prev = hardestStruck.get(id)
           if (!prev || speed > prev.speed) hardestStruck.set(id, { at: hitAt, speed, push })

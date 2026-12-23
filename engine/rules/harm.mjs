@@ -80,6 +80,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
       }
       return best
     },
+    /** Whether a loose piece that hit a living thing at a place leaves a mark on it: not when whoever brought it down cannot hurt the one at its wheel. (To run into rubble is no blow of anyone's, so nobody is in a fight by it.) */
+    marks(thing, at, now = Date.now()) { const d = driver(thing); return !d || self.may(self.whose(at, now), d, now) },
     ownerOf,
     /** Two living things met. What nobody drives is the doing of whoever ran into it. */
     met(one, two, now = Date.now()) {

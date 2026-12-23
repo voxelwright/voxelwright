@@ -107,6 +107,13 @@ for (let seed = 1; seed <= 40; seed++) {
   assert.equal(h.reaches('bram', [ROUND, 1, 200, 8, 0, 1, 0, 0, 300, 0], t), false, 'nor a round of theirs at it')
   assert.equal(h.reaches('bram', [ROUND, 1, 200, 8, 0, 0, 0, 1, 300, 0], t), true, 'which goes where it likes otherwise')
   assert.equal(h.reaches('bram', [WAVE, 400, 8, 0, 40, 8, 24], t), false)
+  // What a passive player brought down marks no car somebody drives; what anyone else did, does; and it starts no fight.
+  h.did('bram', [400, 8, 60], 12, t + 10)
+  assert.equal(h.marks('van', [400, 20, 0], t + 5000), false, 'a piece from a passive player\'s blast leaves no mark on a car in use')
+  seats.delete('van'); assert.equal(h.marks('van', [400, 20, 0], t + 5000), true, 'and one on a car nobody drives')
+  seats.set('van', 'cleo'); h.did('ada', [400, 8, 10], 12, t + 6000)
+  assert.equal(h.marks('van', [400, 20, 0], t + 7000), true, 'nor spares it from what another brought down')
+  assert.equal(h.judge.isPassive('bram', t + 7000), true)
   seats.set('car', 'cleo'); h.step(t)
   assert.equal(spare.get(5), 2, 'a car they are only a passenger of is a car like any other, once clear of what it stands in')
   seats.set('car', 'bram'); h.step(t); assert.equal(spare.get(5), 1)
