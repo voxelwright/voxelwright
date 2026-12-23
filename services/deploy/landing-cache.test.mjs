@@ -166,6 +166,8 @@ const REQUIRED_LANDING_FILES = [
   'engine/core/src/lib.rs',
   'engine/core/brotli/Cargo.toml',
   'engine/core/brotli/Cargo.lock',
+  'engine/core/engine-sound/Cargo.toml',
+  'engine/core/engine-sound/Cargo.lock',
   'engine/core/build.mjs',
   'engine/blocks/renderer.ts',
   'engine/build/page-paths.mjs',

@@ -20,7 +20,8 @@
   },
   ".agents/skills/rust-wasm-core/SKILL.md": {
     "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs.",
-    "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
+    "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
   },
   "README.md": {
     ".check/": "Generated directory under the build, evidence or installation root described on this page.",
@@ -92,7 +93,8 @@
   },
   "guide/engine-core.md": {
     "engine/page/core.wasm": "Build output of npm run core in engine/.",
-    "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
+    "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
   },
   "guide/city-pipeline.md": {
     "sf/current.json": "A staged release's pointer, written under ~/.village by engine/sf/release.py.",
@@ -160,6 +162,7 @@
     "tools/engine-sim/build": "CMake's build folder, made by the commands above it; not in the repository."
   },
   "guide/sound.md": {
+    "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503).",
     "tools/engine-sim/build": "CMake's build folder, made by tools/engine-sim's build commands; not in the repository."
   },
   "guide/engine-page.md": {
@@ -182,6 +185,7 @@
     "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."
   },
   "engine/podium/README.md": {
+    "page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503).",
     "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
     "page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
   },

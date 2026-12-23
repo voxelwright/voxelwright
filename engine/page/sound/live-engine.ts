@@ -1,0 +1,104 @@
+// The driven car's engine, simulated live (#2503). core/engine-sound (Rust, page/engine-sound.wasm) works out the gas
+// in every cylinder and the waves in every pipe in the audio thread (dsp.ts `LiveEngine`, the `village-live-engine`
+// worklet), so revs, lifts, pops and the limiter are the engine's own. This file picks the engine by the car's name,
+// loads the wasm the first time one is wanted, and tells the worklet the revs, the pedal and the level.
+// A car with no engine here plays its rendered loops (sim-engine.ts), and so does this one if the wasm will not run.
+
+import type { SimEngine } from './sim-engine.ts'
+
+/** The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs. `match` is tested against the car's name, lower case. */
+export const LIVE_ENGINES = [
+  { id: 'turbo_six', match: /richter/ },
+] as const
+
+/** Which live engine a car has (its place in `LIVE_ENGINES`), or -1. */
+export const liveEngineFor = (name: string): number => LIVE_ENGINES.findIndex((e) => e.match.test(name.toLowerCase()))
+
+/** The game's rpm (0.15 at idle, 0.99 at the redline) as 0 at idle to 1 at the redline. */
+export const revsOf = (rpm: number): number => Math.min(1, Math.max(0, (rpm - 0.15) / 0.84))
+/** The game's load (0.1 off the pedal, 0.48 just on it, 1 flat out) as the pedal, 0 to 1. */
+export const pedalOf = (load: number): number => Math.min(1, Math.max(0, (load - 0.12) / 0.88))
+/** Brings full throttle to the level of the rendered loops, which the other beds are mixed against. */
+const LEVEL = 0.8
+
+/** Something that happens once: a gear going in, or a pop the player also sees as flame. */
+export type EngineEvent = 'shift' | 'pop'
+
+export interface LiveEngineSound extends SimEngine {
+  /** Passes an event to the engine; false when it is not sounding, and the caller plays its own sound. */
+  event(kind: EngineEvent): boolean
+}
+
+export function createLiveEngine(
+  context: BaseAudioContext,
+  out: AudioNode,
+  /** Told once if the engine cannot run here (no wasm, a failed download, a fault in the audio thread). */
+  failed: (why: unknown) => void,
+  /** The wasm's bytes; the checks pass their own. */
+  bytes: () => Promise<ArrayBuffer> = async () => {
+    const r = await fetch(new URL('../engine-sound.wasm', import.meta.url))
+    if (!r.ok) throw new Error(`engine-sound.wasm: ${r.status}`)
+    return r.arrayBuffer()
+  },
+): LiveEngineSound {
+  let id: string | null = null
+  let live = false
+  let broken = false
+  let node: AudioWorkletNode | null = null
+  let loading: Promise<void> | null = null
+  let last = { rpm: 0, load: 0, level: 0 }
+
+  const fail = (why: unknown) => {
+    if (broken) return
+    broken = true
+    live = false
+    id = null
+    node?.disconnect()
+    node = null
+    failed(why)
+  }
+  const send = () => {
+    if (!node) return
+    const sounding = live && last.rpm > 0.005
+    node.port.postMessage({ want: [revsOf(last.rpm), pedalOf(last.load), sounding ? last.level * LEVEL : 0] })
+  }
+  /** Starts engine `kind` in the worklet, which answers `ready` or `failed`. */
+  const begin = (kind: number) => {
+    loading ??= bytes().then((wasm) => {
+      node = new AudioWorkletNode(context, 'village-live-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
+      node.port.onmessage = (e: MessageEvent<{ ready?: number; failed?: string }>) => {
+        if (e.data.failed !== undefined) return fail(new Error(e.data.failed))
+        // The answer to an engine since swapped for another, or left, is not this one's.
+        if (id === null || LIVE_ENGINES[e.data.ready ?? -1]?.id !== id) return
+        live = true
+        send()
+      }
+      node.connect(out)
+      node.port.postMessage({ wasm }, [wasm])
+    })
+    loading.then(() => { if (id === LIVE_ENGINES[kind].id) node?.port.postMessage({ start: kind }) }).catch(fail)
+  }
+
+  return {
+    get id() { return id },
+    get live() { return live },
+    buffer: null,
+    choose(next) {
+      if (next === id) return
+      const kind = LIVE_ENGINES.findIndex((e) => e.id === next)
+      live = false
+      send()
+      id = kind < 0 || broken ? null : LIVE_ENGINES[kind].id
+      if (id !== null) begin(kind)
+    },
+    update(rpm, load, level) {
+      last = { rpm, load, level }
+      send()
+    },
+    event(kind) {
+      if (!live) return false
+      node?.port.postMessage({ event: kind })
+      return true
+    },
+  }
+}
