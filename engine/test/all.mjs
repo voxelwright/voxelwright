@@ -503,6 +503,7 @@ let checks = [
   ['together-seats', 'node', ['test/together-seats.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with three players' }],
   ['together-unlocks', 'node', ['test/together-unlocks.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-map', 'node', ['test/together-map.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-evening', 'node', ['test/together-evening.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
