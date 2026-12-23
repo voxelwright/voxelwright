@@ -60,8 +60,8 @@ try {
   page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)))
   /** Opens the city standing where a way starts, as a player who loads there, and clicks away what is open over the game. */
   async function stand(way) {
-    const url = new URL(`${served.url}/sf/index.html`), [x, z] = way.from, ahead = way.line.find(([a, b]) => Math.hypot(a - x, b - z) > 5), long = Math.hypot(ahead[0] - x, ahead[1] - z)
-    for (const [k, v] of Object.entries({ intro: '0', first: '0', walk: '1', sound: '0', [eye ? 'noclip' : 'jetpack']: '1', hour: '17.2', weather: 'clear', at: `${x},${way.stand},${z}`, look: `${((ahead[0] - x) / long).toFixed(4)},0,${((ahead[1] - z) / long).toFixed(4)}` })) url.searchParams.set(k, v)
+    const url = new URL(`${served.url}/sf/index.html`), [x, z] = way.from, ahead = way.line.find(([a, b]) => Math.hypot(a - x, b - z) > 5)
+    for (const [k, v] of Object.entries({ intro: '0', first: '0', walk: '1', sound: '0', [eye ? 'noclip' : 'jetpack']: '1', hour: '17.2', weather: 'clear', at: `${x},${way.stand},${z}`, look: `${(Math.atan2(ahead[0] - x, z - ahead[1]) * 180 / Math.PI).toFixed(2)},0` })) url.searchParams.set(k, v)
     for (const [k, v] of new URLSearchParams(arg('query', ''))) url.searchParams.set(k, v)
     const t0 = Date.now()
     await page.goto(url.href)
