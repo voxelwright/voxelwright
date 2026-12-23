@@ -545,7 +545,7 @@ let checks = [
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
   ['ragdoll-live', 'node', ['test/ragdoll-live.mjs', '--wasm'], false],
   ['combat-bone-panic', 'node', ['../kits/test/combat-bone-panic.mjs'], false],
-  ['weapon-shots', 'node', ['test/weapon-shots.mjs'], false],
+  ['weapon-shots', 'node', ['../games/voxels-world/test/weapon-shots.mjs'], false],
   ['blast-reach', 'node', ['test/blast-reach.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],
