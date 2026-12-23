@@ -7,8 +7,8 @@
 //   - generator/build.mjs defaults to emitting the front page when SITE_PERSONAL_HOME is unset, or leaks front files
 //   - npm run build omits the personal front page when SITE_PERSONAL_HOME is unset
 //   - any required link is missing, out of order, or points at a private repository
-//   - the page needs JavaScript or WebGPU to show its name, line, and links
-//   - reduced motion breaks the sign, keyboard focus is invisible, contrast fails, or 390 px overflows
+//   - the page has a script of its own, needs one to show its name, line and links, or weighs over 8 KB
+//   - keyboard focus is invisible, contrast fails, or 390 px overflows
 //   - any existing /blog/ path disappears or changes when the switch is turned on
 //   - left-behind localStorage key `village.ai` survives loading `/` or `/blog/`
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { build } from "../generator/build.mjs";
 import { WORLD_URL, BIO } from "../generator/front.mjs";
 import { shareProblems } from "./check.mjs";
@@ -25,7 +26,7 @@ import { startServer } from "./serve.mjs";
 import baseConfig from "../site.config.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const REPO_ROOT = path.resolve(ROOT, "..");
+const REPO_ROOT = path.resolve(ROOT, "../..");
 const require = createRequire(import.meta.url);
 
 function loadPlaywright() {
@@ -148,10 +149,11 @@ try {
 
   assert.ok(onMap.has("index.html"), "on-switch build must write dist/index.html");
   assert.ok(onMap.has("index.md"), "on-switch build must write dist/index.md");
-  // Every file from the off-switch build must still exist with identical content.
+  // Every file from the off-switch build must still exist with identical content, but for the two that list the front page (#81).
+  const lists = ["blog/llms.txt", "blog/sitemap.xml"];
   for (const [rel, hash] of offMap) {
     assert.ok(onMap.has(rel), `on-switch build lost existing file ${rel}`);
-    assert.equal(onMap.get(rel), hash, `on-switch build altered existing file ${rel}`);
+    if (!lists.includes(rel)) assert.equal(onMap.get(rel), hash, `on-switch build altered existing file ${rel}`);
   }
 
   const html = fs.readFileSync(path.join(onDir, "index.html"), "utf8");
@@ -161,8 +163,12 @@ try {
   assert.match(html, /<meta name="description" content="[^"]+">/, "meta description");
   assert.match(html, /<link rel="canonical" href="https:\/\/zahynailo\.dev\/">/, "canonical link");
   assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/index\.md"/, "Markdown alternate link");
-  assert.match(html, /<h1 class="vx-sign[^"]*"[^>]*data-vx-board="none"[^>]*>Pavlo Zahynailo<\/h1>/, "vx-sign heading");
+  assert.match(html, /<h1 class="front-name">Pavlo Zahynailo<\/h1>/, "the name as a heading");
   assert.ok(html.includes(BIO), "bio line present in static HTML");
+  // The page is words and links: no script of its own, at "/" or at /lite/, and small enough to arrive in one breath.
+  const lite = fs.readFileSync(path.join(onDir, "lite/index.html"), "utf8");
+  for (const page of [html, lite]) assert.doesNotMatch(page, /<script[^>]*\bsrc=/, "no script file");
+  assert.ok(gzipSync(lite).length <= 8 * 1024, `/lite/ is ${gzipSync(lite).length} bytes gzipped, over 8 KB`);
 
   // Share card / OG / Twitter tags (must use the personal page's own card, not the city's home.png).
   assert.match(html, /property="og:image" content="https:\/\/zahynailo\.dev\/blog\/og\/front\.png"/, "personal share card");
@@ -202,9 +208,9 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   let browser;
   try {
-    browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
+    browser = await chromium.launch({ channel: "chrome" });
   } catch {
-    browser = await chromium.launch({ args: ["--enable-unsafe-webgpu"] });
+    browser = await chromium.launch();
   }
 
   try {
@@ -217,7 +223,7 @@ try {
         const page = await ctx.newPage();
         await page.goto(origin + "/", { waitUntil: "load" });
         const check = await page.evaluate((expected) => {
-          const h1 = document.querySelector("h1.vx-sign");
+          const h1 = document.querySelector("h1.front-name");
           const bio = document.querySelector(".front-bio");
           const links = [...document.querySelectorAll("main a[href]")];
           const visible = (el) => {
@@ -226,11 +232,13 @@ try {
             const s = getComputedStyle(el);
             return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0;
           };
-          const bg = getComputedStyle(document.body).backgroundColor;
-          const ink = getComputedStyle(document.body).color;
+          // the words stand on the window's own dark, under its picture
+          const bg = getComputedStyle(document.querySelector(".front-window")).backgroundColor;
+          const ink = getComputedStyle(h1).color;
           const quiet = getComputedStyle(bio).color;
-          const world = document.querySelector(".front-world");
-          const worldBg = getComputedStyle(world).backgroundColor;
+          const world = document.querySelector(".front-links .vx-craft-cap");
+          // the palest of the cap's own colours: the legend has to read on all of it
+          const worldBg = getComputedStyle(world).backgroundImage.match(/rgb\([^)]*\)/)[0];
           const worldFg = getComputedStyle(world).color;
           const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
           return {
@@ -264,8 +272,7 @@ try {
         const wFg = parseRgb(check.worldFg);
         assert.ok(contrastRatio(ink, bg) >= 7, `no-JS ${scheme} ${label}: body contrast ${contrastRatio(ink, bg).toFixed(2)} < 7`);
         assert.ok(contrastRatio(quiet, bg) >= 4.5, `no-JS ${scheme} ${label}: quiet contrast ${contrastRatio(quiet, bg).toFixed(2)} < 4.5`);
-        // Note: 20px keycap legend is WCAG large text (>= 3:1 AA); log ratio so we can track kit token contrast.
-        assert.ok(contrastRatio(wFg, wBg) >= 3, `no-JS ${scheme} ${label}: primary key contrast ${contrastRatio(wFg, wBg).toFixed(2)} < 3`);
+        assert.ok(contrastRatio(wFg, wBg) >= 4.5, `no-JS ${scheme} ${label}: primary key contrast ${contrastRatio(wFg, wBg).toFixed(2)} < 4.5`);
 
         if (shotsDir && scheme === "light" && label === "desktop") {
           await page.evaluate(() => document.fonts.ready);
@@ -276,133 +283,38 @@ try {
     }
     console.log("no-JS checks (desktop & phone, light & dark, contrast, 44px targets, no overflow): passed");
 
-    // 3b. No WebGPU fallback: page stays plain, zero errors.
-    {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
-      await ctx.addInitScript(() => {
-        Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true });
-      });
-      const page = await ctx.newPage();
-      const errs = [];
-      page.on("pageerror", (e) => errs.push(e.message));
-      await page.goto(origin + "/", { waitUntil: "load" });
-      await page.waitForFunction(() => document.documentElement.dataset.vx === "plain", null, { timeout: 5000 });
-      assert.deepEqual(errs, [], "no-WebGPU: zero page errors");
-      assert.equal(await page.locator("h1.vx-sign").getAttribute("data-vx-live"), null, "no-WebGPU: sign stays plain");
-      await ctx.close();
-      console.log("no-WebGPU fallback check: passed");
-    }
-
-    // 3c. WebGPU live mode: light & dark, desktop & phone, break & mend, keyboard focus, reduced motion.
-    for (const scheme of ["light", "dark"]) {
-      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]]) {
-        const ctx = await browser.newContext({ viewport, colorScheme: scheme });
+    // 3b. With scripts, at both addresses: no error, no failed or outside request, and every link reached in order by
+    // Tab with a ring that shows. The page never asks for WebGPU, so the machine's graphics do not matter.
+    for (const route of ["/", "/lite/"]) {
+      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["landscape", { width: 844, height: 390 }]]) {
+        const ctx = await browser.newContext({ viewport });
         const page = await ctx.newPage();
-        const errs = [];
-        page.on("pageerror", (e) => errs.push(e.message));
-        const failedReqs = [];
-        page.on("response", (res) => { if (res.status() >= 400) failedReqs.push(`${res.status()} ${res.url()}`); });
-
-        await page.goto(origin + "/", { waitUntil: "networkidle" });
-        await page.waitForFunction(() => Boolean(document.documentElement.dataset.vx), null, { timeout: 10000 });
+        const wrong = [];
+        page.on("pageerror", (e) => wrong.push(e.message));
+        page.on("request", (req) => { if (!req.url().startsWith(origin) && !req.url().startsWith("data:")) wrong.push(`outside: ${req.url()}`); });
+        page.on("response", (res) => { if (res.status() >= 400) wrong.push(`${res.status()} ${res.url()}`); });
+        await page.goto(origin + route, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        await page.waitForTimeout(150);
-
-        const state = await page.evaluate(() => ({
-          vx: document.documentElement.dataset.vx,
-          signLive: document.querySelector("h1.vx-sign")?.hasAttribute("data-vx-live"),
-          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-          externalReqs: performance
-            .getEntriesByType("resource")
-            .map((r) => r.name)
-            .filter((u) => !u.startsWith(location.origin)),
-        }));
-        assert.deepEqual(errs, [], `live ${scheme} ${label}: page errors`);
-        assert.deepEqual(failedReqs, [], `live ${scheme} ${label}: failed requests`);
-        assert.deepEqual(state.externalReqs, [], `live ${scheme} ${label}: no external requests`);
-        assert.equal(state.overflow, false, `live ${scheme} ${label}: no horizontal overflow`);
-        assert.equal(state.vx, "live", `live ${scheme} ${label}: WebGPU stage went live`);
-        assert.equal(state.signLive, true, `live ${scheme} ${label}: vx-sign is live`);
-
-        if (shotsDir) {
-          await page.screenshot({ path: path.join(shotsDir, `${label}-${scheme}.png`) });
-        }
-
-        // Break & mend check on desktop light (and capture whole / mid-break / mended shots).
-        if (label === "desktop" && scheme === "light") {
-          await page.evaluate(() => {
-            window.__pokes = 0;
-            document.querySelector("h1.vx-sign").addEventListener("vx-poke", () => window.__pokes++);
+        assert.deepEqual(wrong, [], `${route} ${label}`);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${route} ${label}: no horizontal overflow`);
+        if (shotsDir && route === "/lite/") await page.screenshot({ path: path.join(shotsDir, `lite-${label}.png`), fullPage: true });
+        const tabbed = [];
+        for (let i = 0; i < EXPECTED_LINKS.length; i++) {
+          await page.keyboard.press("Tab");
+          const { href, ring } = await page.evaluate(() => {
+            const el = document.activeElement, s = getComputedStyle(el);
+            return { href: el.getAttribute("href"), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1 };
           });
-          const wholeShot = await page.screenshot(shotsDir ? { path: path.join(shotsDir, "sign-whole.png") } : {});
-          const box = await page.locator("h1.vx-sign").boundingBox();
-          assert.ok(box && box.width > 100 && box.height > 20, "sign has real box");
-          // Verify the sign area actually painted pixels (not blank ground).
-          const signClip = { x: Math.max(0, box.x - 16), y: Math.max(0, box.y - 16), width: box.width + 32, height: box.height + 48 };
-          const beforeCrop = await page.screenshot({ clip: signClip });
-          // Brush across part of the name so multiple letters shatter vividly.
-          await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
-          await page.mouse.down();
-          await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.5, { steps: 6 });
-          await page.waitForTimeout(140);
-          const midCrop = await page.screenshot({ clip: signClip });
-          if (shotsDir) {
-            await page.screenshot({ path: path.join(shotsDir, "sign-mid-break.png") });
-          }
-          await page.mouse.up();
-          const pokes = await page.evaluate(() => window.__pokes);
-          assert.ok(pokes >= 1, `expected vx-poke on sign interaction, got ${pokes}`);
-          assert.equal(Buffer.compare(beforeCrop, midCrop) !== 0, true, "sign pixels must visibly shatter mid-break");
-          // Wait for mend spring to settle back home.
-          await page.waitForTimeout(1800);
-          if (shotsDir) {
-            await page.screenshot({ path: path.join(shotsDir, "sign-mended.png") });
-          }
-          assert.ok(wholeShot.length > 0);
-
-          // Keyboard Tab order & focus visibility.
-          const tabbed = [];
-          for (let i = 0; i < EXPECTED_LINKS.length; i++) {
-            await page.keyboard.press("Tab");
-            const focused = await page.evaluate(() => {
-              const el = document.activeElement;
-              const s = el ? getComputedStyle(el) : null;
-              const after = el ? getComputedStyle(el, "::after") : null;
-              const ringVisible =
-                (s && s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1 && s.outlineColor !== "rgba(0, 0, 0, 0)") ||
-                (after && after.outlineStyle !== "none" && parseFloat(after.outlineWidth) >= 1);
-              return { href: el?.getAttribute("href"), ringVisible };
-            });
-            assert.ok(focused.ringVisible, `keyboard focus ring must be visible on ${focused.href}`);
-            tabbed.push(focused.href);
-          }
-          assert.deepEqual(tabbed, EXPECTED_LINKS, "keyboard Tab order matches required link order");
+          assert.ok(ring, `${route} ${label}: the focus ring shows on ${href}`);
+          tabbed.push(href);
         }
-
+        assert.deepEqual(tabbed, EXPECTED_LINKS, `${route} ${label}: Tab order`);
         await ctx.close();
       }
     }
-    console.log("live WebGPU checks (light/dark, desktop/phone, break & mend, keyboard focus): passed");
+    console.log("scripted checks (/ and /lite/, desktop, phone, landscape, keyboard focus): passed");
 
-    // 3d. Reduced motion: voxels stay, sign does NOT break on click.
-    {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
-      const page = await ctx.newPage();
-      await page.goto(origin + "/", { waitUntil: "networkidle" });
-      await page.waitForFunction(() => Boolean(document.documentElement.dataset.vx), null, { timeout: 10000 });
-      await page.evaluate(() => {
-        window.__pokes = 0;
-        document.querySelector("h1.vx-sign").addEventListener("vx-poke", () => window.__pokes++);
-      });
-      const box = await page.locator("h1.vx-sign").boundingBox();
-      await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
-      await page.waitForTimeout(200);
-      assert.equal(await page.evaluate(() => window.__pokes), 0, "reduced motion must not break the sign");
-      await ctx.close();
-      console.log("reduced-motion check: passed");
-    }
-
-    // 3e. Left-behind realm AI key (`village.ai`) is removed from localStorage on `/` and `/blog/`, leaving other keys alone.
+    // 3c. Left-behind realm AI key (`village.ai`) is removed from localStorage on `/` and `/blog/`, leaving other keys alone.
     for (const route of ["/", "/blog/"]) {
       const ctx = await browser.newContext({
         viewport: { width: 1280, height: 800 },
@@ -450,7 +362,6 @@ try {
             requests++;
           });
           await page.goto(origin + route, { waitUntil: "networkidle" });
-          await page.waitForFunction(() => Boolean(document.documentElement.dataset.vx), null, { timeout: 10000 });
           await page.evaluate(() => document.fonts.ready);
           await page.waitForTimeout(100);
           const timing = await page.evaluate(() => {
