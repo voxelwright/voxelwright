@@ -127,7 +127,7 @@ publish() (
     [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
     # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
     if grep -q 'landing-live' "$folder/index.html"; then
-      node landing-check.mjs "$origin"
+      node landing-check.mjs "$origin" "$folder"
     fi
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"

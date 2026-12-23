@@ -77,3 +77,18 @@ test('a live origin\'s every body is read or cancelled, a retried answer\'s too 
   assert.ok(failed && responses.some((r) => r.status === 503), 'a retry was made')
   assert.deepEqual(responses.filter((r) => r.body && !r.bodyUsed).map((r) => `${r.status} ${new URL(r.url).pathname}`), [])
 })
+
+// Run 51208339441 (2026-12-22) rolled back a good deploy: the edge still gave the page before it, whose assets were gone.
+test('a live check waits for the page just deployed, and says so when it never comes', async (t) => {
+  const folder = folderHost(landing(t))
+  const old = '<script>import("./assets/landing-01d01d00.js")</script>'
+  const edge = (stale) => { let asked = 0; return { name: 'edge', get: async (path, read) => path === '/' && asked++ < stale ? { status: 200, type: 'text/html', text: async () => old } : folder.get(path, read) } }
+
+  const soon = await checkLanding(edge(3), { deployed: folder, wait: 1 })
+  assert.ok(soon.ok, soon.lines.join('\n'))
+  assert.match(soon.lines.join('\n'), /ok +\/ is the page just deployed/)
+
+  const never = await checkLanding(edge(Infinity), { deployed: folder, tries: 3, wait: 1 })
+  assert.equal(never.ok, false)
+  assert.match(never.lines.join('\n'), /MISS \/ is the page just deployed: it still imports landing-01d01d00\.js, not landing-0badf00d\.js/)
+})

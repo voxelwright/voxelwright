@@ -10,7 +10,11 @@
 //   a worker that never saw the landing's own `.gz` copies: every far tile 404'd until the page gave up, ~75 s);
 // - the eggs' lists, when the page has the eggs' media.
 //
-//   node landing-check.mjs <folder> | <https://origin>
+//   node landing-check.mjs <folder>
+//   node landing-check.mjs <https://origin> [<folder just deployed there>]
+//
+// With the folder, a live check first waits until "/" imports that folder's bundle: for some seconds after a deploy
+// the edge can still give the page before it, whose assets are gone (a good deploy of 2026-12-22 was rolled back so).
 //
 // Node's own modules only (publish.sh runs it from this folder). Exits 1 on any miss, listing them.
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -66,17 +70,31 @@ async function pooled(items, fn, limit = 8) {
   return out
 }
 
-/** Checks `host`; answers `{ ok, lines }`, one line a check. */
-export async function checkLanding(host) {
+/** The landing bundle a page's gate imports, by its file's name. */
+const entryOf = (page) => /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+async function frontOf(host) {
+  const front = await host.get('/', true)
+  return front.status === 200 ? await front.text() : ''
+}
+
+/** Checks `host`; answers `{ ok, lines }`, one line a check. `deployed`: a reader of the folder just deployed to it,
+ * whose page is waited for (`tries` times, `wait` ms apart) before anything that page asks for is checked. */
+export async function checkLanding(host, { deployed, tries = 30, wait = 3000 } = {}) {
   const lines = [], misses = []
   const note = (ok, what) => { lines.push(`${ok ? 'ok  ' : 'MISS'} ${what}`); if (!ok) misses.push(what) }
   const answers = (a) => a.status === 200 && !/^text\/html/.test(a.type)
 
-  const front = await host.get('/', true)
-  const page = front.status === 200 ? await front.text() : ''
-  const entry = /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+  const wanted = deployed && entryOf(await frontOf(deployed))
+  let page = await frontOf(host)
+  for (let i = 1; wanted && entryOf(page) !== wanted && i < tries; i++) {
+    await new Promise((ok) => setTimeout(ok, wait))
+    page = await frontOf(host)
+  }
+  const entry = entryOf(page)
   note(!!entry, `/ holds the landing and its gate imports its bundle${entry ? ` (${entry})` : ''}`)
   if (!entry) return { ok: false, lines }
+  if (deployed) note(entry === wanted, `/ is the page just deployed${entry === wanted ? '' : `: it still imports ${entry}, not ${wanted}`}`)
+  if (misses.length) return { ok: false, lines }
 
   // ── The code ──
   const seen = new Set([entry]), missing = []
@@ -139,10 +157,10 @@ export async function checkLanding(host) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const where = process.argv[2]
-  if (!where) { console.error('usage: node landing-check.mjs <folder> | <https://origin>'); process.exit(2) }
+  const [where, folder] = process.argv.slice(2)
+  if (!where) { console.error('usage: node landing-check.mjs <folder> | <https://origin> [<folder just deployed there>]'); process.exit(2) }
   const host = /^https?:\/\//.test(where) ? originHost(where) : folderHost(where)
-  const { ok, lines } = await checkLanding(host)
+  const { ok, lines } = await checkLanding(host, { deployed: folder && folderHost(folder) })
   console.log(`landing-check ${host.name}`)
   for (const l of lines) console.log(`  ${l}`)
   if (!ok) { console.log('landing-check: the landing misses files it asks for (#2288)'); process.exit(1) }
