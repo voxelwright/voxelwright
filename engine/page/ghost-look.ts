@@ -7,7 +7,7 @@
 // An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended.
 
 /** How much of the middle of a ghost is drawn, near and at forty metres, and of its outline, seen edge-on. */
-const INSIDE = 0.4, FAR_INSIDE = 0.7, RIM = 0.95
+const INSIDE = 0.45, FAR_INSIDE = 0.7, RIM = 0.9
 /** Seconds from whole to ghost and back. */
 export const GHOST_SECONDS = 2
 
@@ -25,7 +25,7 @@ fn ghostCover(amount: f32, normal: vec3f, seen: vec3f) -> f32 {
   let far = max(length(seen), 0.001);
   let edge = 1.0 - clamp(abs(dot(normalize(normal), seen)) / far, 0.0, 1.0);
   let inside = mix(${INSIDE}, ${FAR_INSIDE}, smoothstep(100.0, 400.0, far));
-  return mix(1.0, mix(inside, ${RIM}, smoothstep(0.35, 0.95, edge)), clamp(amount, 0.0, 1.0));
+  return mix(1.0, mix(inside, ${RIM}, smoothstep(0.1, 0.9, edge)), clamp(amount, 0.0, 1.0));
 }
 fn ghostGone(pix: vec2f, amount: f32, normal: vec3f, seen: vec3f, phase: f32) -> bool {
   if (amount <= 0.0) { return false; }

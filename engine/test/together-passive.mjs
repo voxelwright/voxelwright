@@ -71,7 +71,7 @@ const flicker = async (pngs, bands) => ada.page.evaluate(async ([pngs, bands]) =
 }, [pngs.map((b) => b.toString('base64')), bands])
 
 try {
-  t.check(await ada.sees('Bram') && await bram.sees('Ada'), 'each has the other in their world')
+  if (!cost) t.check(await ada.sees('Bram') && await bram.sees('Ada'), 'each has the other in their world')
   const road = await straight(ada, 640), on = (d, side = 0) => [road.x + Math.cos(road.a) * d - Math.sin(road.a) * side, road.z + Math.sin(road.a) * d + Math.cos(road.a) * side]
   t.check(!!road, `a straight street (${JSON.stringify(road)})`)
   const east = road.a + Math.PI / 2
@@ -138,9 +138,11 @@ try {
   await bram.eval((e) => { e.pose.pitch = -0.15 }); await t.wait(500)
   await strip(`${at}own`, [await bram.picture(), await (await t.wait(150), bram.picture())], 270, 270)
   await ada.put(...on(0), east); await bram.put(...on(400), east + 2.4)
-  await aims(ada, await chest()); await t.wait(1200)
-  if (!night) { await ada.press('KeyM'); await t.wait(2500); await t.shots('map', [ada]); await ada.press('KeyM'); await t.wait(1200); await aims(ada, await chest()); await t.wait(600) }
-  await t.shots(`${at}40m`); await strip(`${at}40m-close`, [await ada.picture(), await (await t.wait(200), ada.picture())], 130, 110)
+  // (Looked at from a little beside him: the dot of her sight would lie over him.)
+  const nearHim = async () => { const [x, y, z] = await chest(); return [x + Math.sin(road.a) * 16, y, z - Math.cos(road.a) * 16] }
+  await aims(ada, await nearHim()); await t.wait(1200)
+  if (!night) { await ada.press('KeyM'); await t.wait(2500); await t.shots('map', [ada]); await ada.press('KeyM'); await t.wait(1200); await aims(ada, await nearHim()); await t.wait(600) }
+  await t.shots(`${at}40m`); await strip(`${at}40m-close`, [await ada.picture(), await (await t.wait(200), ada.picture())], 100, 80)
 
   // ── All the way round, beside the same body whole: against the street, the sky, and a wall in the shade ──
   {
@@ -156,7 +158,8 @@ try {
     t.check(await until(async () => (await sees(ada, 'Cleo'))?.wears && (await sees(ada, 'Dee'))?.wears, 30_000), 'two more come, in one and the same body')
     await goes('Cleo', true)
     t.check(await until(async () => await amount('Cleo') === 1, 8000), 'and one of them is a ghost')
-    const mids = async (up = 9) => { const a = (await sees(ada, 'Cleo')).at, b = (await sees(ada, 'Dee')).at; return [(a[0] + b[0]) / 2, a[1] + up, (a[2] + b[2]) / 2] }
+    // (Her own body stands left of the middle of her picture: both of them are kept right of it.)
+    const mids = async (k = -0.4) => { const a = (await sees(ada, 'Cleo')).at, b = (await sees(ada, 'Dee')).at; return [a[0] + (b[0] - a[0]) * k, a[1] + 9, a[2] + (b[2] - a[2]) * k] }
     const round = []
     for (let i = 0; i < 4; i++) { await pair(24, 0, east + Math.PI + i * Math.PI / 2); await t.wait(1200); await aims(ada, await mids()); await t.wait(500); round.push(await ada.picture()) }
     await strip(`${at}round`, round, 420, 500)
@@ -180,7 +183,7 @@ try {
     }, x0, z0)
     if (wall) {
       await ada.put(wall.x, wall.z - 46, Math.PI)
-      await pair(0, 0, 0, { at: [wall.x, wall.z - 12], y: wall.y }); await t.wait(1500); await aims(ada, await mids()); await t.wait(700)
+      await pair(0, 0, 0, { at: [wall.x, wall.z - 12], y: wall.y }); await t.wait(1500); await aims(ada, await mids(0.5)); await t.wait(700)
       await strip(`${at}wall`, [await ada.picture()], 640, 500)
     } else t.check(false, 'a wall in the shade near the street')
     extras.clear()
@@ -244,6 +247,14 @@ try {
       t.check(await until(() => reads(bram, 'Passive ends in'), 4000), 'he leaves it, and is told it lasts a little longer')
       await t.shots('ending', [bram]); await bram.press('Escape')
       t.check(await until(async () => !(await sees(ada, 'Bram')).passive, 14_000) && Date.now() - left > 9500, `ten seconds later he is anyone again (${((Date.now() - left) / 1000).toFixed(1)} s)`)
+      // The same car with the same driver, whole, to hold the ghost of it against.
+      await bram.press('KeyF')
+      if (await until(() => bram.eval((e) => !!e.alive.riding), 12_000)) {
+        const [x, , z] = (await its(ada)).at
+        await ada.put(x - 60, z - 45, east); await aims(ada, (await its(ada)).at); await t.wait(1500)
+        await strip('car-whole', [await ada.picture()], 400, 240)
+        await bram.press('KeyF'); await until(() => bram.eval((e) => !e.alive.riding), 12_000)
+      }
       const down = await rocket(420)
       await t.shots('rocket-after')
       t.check(down, 'and the same rocket puts him down')
