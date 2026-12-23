@@ -26,7 +26,7 @@ const reads = (p, like) => p.page.evaluate((like) => new RegExp(like, 'i').test(
 /** People no page plays, told to the world past the door, ten times a second: `stands` puts one's feet at a place (cells). */
 const extras = new Map()
 setInterval(() => { for (const e of extras.values()) void t.world('here', e).catch(() => {}) }, 100).unref()
-const stands = (by, [x, y, z], yaw = 0, skin = 'resident-03-marina-runner') => extras.set(by, { by, name: by, at: [x, y + 16.5, z], yaw, skin })
+const stands = (by, [x, y, z], yaw = 0, skin = 'resident-03-marina-runner', aloft = false) => extras.set(by, { by, name: by, at: [x, y + 16.5, z], yaw, skin, ...(aloft && { act: { f: 2 } }) })
 const goes = (by, on) => t.world('passive', { by, on })
 const floor = (x, z) => ada.eval((e, x, z) => e.ground(x / 10, z / 10) * 10, x, z)
 const amount = (by) => ada.eval((e, by) => e.folkHere().find((f) => f.name === by)?.ghost ?? null, by)
@@ -151,7 +151,7 @@ try {
     const pair = async (d, up, yaw, way = null) => {
       for (const [by, side] of [['Cleo', -6], ['Dee', 6]]) {
         const [x, z] = way ? [way.at[0] + side, way.at[1]] : beside(d, side)
-        stands(by, [x, way ? way.y : up ? y0 + up : await floor(x, z), z], yaw)
+        stands(by, [x, way ? way.y : up ? y0 + up : await floor(x, z), z], yaw, undefined, !!up && !way)
       }
     }
     await pair(24, 0, east + Math.PI)

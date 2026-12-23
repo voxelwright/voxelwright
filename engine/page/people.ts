@@ -1845,8 +1845,8 @@ export interface People {
   viewWeapon?: () => WeaponMount | null
   /** What else is drawn as held things are, each on its own frame: asked once the figures are posed, so it can hang from one of them. */
   mounts?: () => readonly WeaponMount[]
-  /** How much of a ghost this page's own person is, their weapon with them: `Person.ghost`. */
-  ownGhost: number
+  /** How much of a ghost this page's own person is, their weapon with them: `Person.ghost`. None given: they are whole. */
+  ownGhost?: () => number
   /** Packs visible figures, shadows and speech boards and uploads buffers before a render pass begins; returns true when at least one person will draw. */
   prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
@@ -2464,7 +2464,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     from: [],
     drawn,
     characters: null,
-    ownGhost: 0,
     footGround: null,
     get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
@@ -2487,7 +2486,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
       const anchor: V3 = ANCHOR_SCRATCH
       const viewWeapon = self.viewWeapon?.()
-      if (viewWeapon) { viewWeapon.ghost = self.ownGhost; prepareWeapon(viewWeapon, anchor) }
+      const ownGhost = self.ownGhost?.() ?? 0
+      if (viewWeapon) { viewWeapon.ghost = ownGhost; prepareWeapon(viewWeapon, anchor) }
       const chars = self.characters ?? null
       chars?.beginFrame(anchor, seconds, view.tanHalf)
       const sun = march.sun.s
@@ -2502,7 +2502,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       let n = 0, count = 0, lies = 0, named = 0
       plates.frame()
       for (const source of self.from) for (const p of source(view, seconds)) {
-        if (p.own) p.ghost = self.ownGhost
+        if (p.own) p.ghost = ownGhost
         const at = p.ragdollPose?.feetPos ?? p.at
         const curYaw = p.ragdollPose?.yaw ?? p.yaw
         const dx = at[0] - ex, dy = at[1] + 9 - ey, dz = at[2] - ez

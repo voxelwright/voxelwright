@@ -32,6 +32,7 @@ export interface RetainedFolkProviders {
   footGround: People['footGround']
   viewWeapon: People['viewWeapon']
   mounts: People['mounts']
+  ownGhost: People['ownGhost']
 }
 
 /** Rebinds Tier 2 GPU-backed subsystems onto the replacement WebGPU device after `device.lost` recovery (#1495). */
@@ -96,6 +97,7 @@ export async function rebindTier2Gpu(
     nextPipelines.folk.footGround = retainedFolk.footGround
     nextPipelines.folk.viewWeapon = retainedFolk.viewWeapon
     nextPipelines.folk.mounts = retainedFolk.mounts
+    nextPipelines.folk.ownGhost = retainedFolk.ownGhost
   }
   // Rebind walk-in shops to the replacement device.
   if (playFeat?.walkIn && nextPipelines.falling) {

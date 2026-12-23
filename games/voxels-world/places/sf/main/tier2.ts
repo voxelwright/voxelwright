@@ -743,8 +743,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   }
   bindCombatServices(true)
   folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
-  folk.mounts = () => jetpackFeature.mounts()
-  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined }
+  folk.mounts = () => jetpackFeature.mounts(folk.ownGhost?.())
+  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined, ownGhost: undefined }
   gpuSvc.addLifecycleHook({
     destroy() {
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
@@ -757,6 +757,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         retainedFolk.footGround = curFolk.footGround ?? null
         retainedFolk.viewWeapon = curFolk.viewWeapon
         retainedFolk.mounts = curFolk.mounts
+        retainedFolk.ownGhost = curFolk.ownGhost
       }
       safe(() => combatSpells?.combat?.destroy())
       safe(() => combatSpells?.rubble?.dispose())

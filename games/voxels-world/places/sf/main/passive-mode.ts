@@ -18,16 +18,18 @@ export function wirePassive(o: {
   const { far, folk, alive } = o
   const mine = passiveSwitch({ ask: (what) => far.passive(what), live: () => far.live, say: o.say, known: () => setPassiveMode(mine), prefs: save.prefs, now: () => performance.now() })
   const cars = new Map<string, number>(), shown = new Set<Thing>()
+  let own = 0
+  folk.ownGhost = () => own
   folk.from.unshift((_view, seconds) => {
     mine.step()
-    folk.ownGhost = towardGhost(folk.ownGhost, mine.passive, seconds)
+    own = towardGhost(own, mine.passive, seconds)
     cars.clear()
     for (const p of o.others.everyone()) if (p.riding !== undefined && p.drives && p.ghost > 0) cars.set(p.riding, p.ghost)
     const ride = alive.driving
     // (A car nobody drives any more is whole again at once: it can be hit.)
     for (const t of shown) if (t !== ride && !cars.has(t.ref ?? '')) { t.ghost = 0; shown.delete(t) }
     if (cars.size) for (const t of alive.things) { const g = t.ref === undefined ? undefined : cars.get(t.ref); if (g !== undefined && t !== ride) { t.ghost = g; shown.add(t) } }
-    if (ride) { ride.ghost = folk.ownGhost; shown.add(ride) }
+    if (ride) { ride.ghost = own; shown.add(ride) }
     return []
   })
 }
