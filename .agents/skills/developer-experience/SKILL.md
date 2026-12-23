@@ -37,7 +37,7 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
   check scripts, about 100 of which open the real page in Chrome. CI skips drawing, `npm run sf` and `npm run lobby`.
   It compiles the core once in `engine-core-build` and runs the core's lib tests across twelve shards (as is and shifted, skipped
   when `engine/core` is untouched on a PR or matches a run that passed). It also checks types, architecture and pipeline rules,
-  the game canaries, `games/voxels-world/test/place-boot.mjs` and `games/voxels-world/test/lazy-passes.mjs`. The runner check catches orphaned scripts under `engine/test`,
+  the game canaries, the page files' line caps (`games/voxels-world/test/main-structure.mjs`), `games/voxels-world/test/place-boot.mjs` and `games/voxels-world/test/lazy-passes.mjs`. The runner check catches orphaned scripts under `engine/test`,
   `kits/test` and `games/voxels-world/test` and missing test paths in the workflow (#783, #801, #1604).
 - **Worktrees: scope the run, share the build, borrow a GPU.** `node scripts/check.mjs --profile=fast|car|render|ai|audio`
   runs one slice (`fast`: the root's static checks, about 3 s; the others hand `engine/test/all.mjs` a fixed `--only`
