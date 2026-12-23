@@ -20,12 +20,13 @@ const FLAME = { idle: 4.5, cruise: 9, boost: 19 }, FLAME_WIDE = 0.72
 const SPRAY_UNDER = 70, SPRAY_FROM = 180, DUST_UNDER = 45
 /**
  * The sheets: one throw to each side every so many cells flown, so they are as thick at any speed and frame rate, of so
- * many drops, thrown from up to `AHEAD` cells before the wearer. The eye is 7 m behind and goes as fast, so what is
- * thrown from under them is past it within a tenth of a second, and thrown from behind them it was never in the picture.
+ * many drops, thrown from up to `AHEAD` cells before the wearer. The eye is 9 m behind them and goes as fast, and 3 m over
+ * the Bay the picture's lower edge meets the water 4 m before them: what stays low, or is thrown from behind them, is
+ * never in it. So the sheets stand up higher than the wearer, and go most of the way along with them.
  */
-const SHEET_EVERY = 9, SHEET_DROPS = 3, SHEET_MOST = 6, AHEAD = 26
-/** Drops of the ring a second; seconds between two throws of dust, and between two rings on the water. */
-const MIST = 90, DUSTS = 0.12, RINGS = 0.28
+const SHEET_EVERY = 9, SHEET_DROPS = 4, SHEET_MOST = 6, AHEAD = 55
+/** Drops of the ring a second, and how far out they are blown off the water (cells); seconds between two throws of dust, and between two rings on the water. */
+const MIST = 420, WASH = [15, 150] as const, DUSTS = 0.12, RINGS = 0.28
 /** Linear colour of spray by day (night has a share of it), and of dust. */
 const SPRAY = [0.74, 0.82, 0.88] as const, DUST = [0.42, 0.39, 0.35] as const
 
@@ -85,10 +86,10 @@ let worn = false, owed = 0, thrown = 0, dusty = 0, ring = 0, boosted = false
 const VAPOUR = { cruise: 0.55, boost: 0.35, turn: 0.35, wide: 1.7, boostWide: 1 }
 const plume = { mouths: [[0, 0, 0], [0, 0, 0]] as readonly [V3, V3], along: [0, -1, 0] as V3, ahead: [0, 0, -1] as V3, tips: [] as V3[], length: 0, wide: FLAME_WIDE, strength: 0, boosting: false, kmh: 0, bank: 0, vapour: { strength: 0, wide: 1 } }
 
-/** One drop (or a wisp of mist), thrown from `x`, `z` on the water. */
-function drop(to: Pick<GpuParticles, 'emitRaw'>, x: number, z: number, vx: number, vy: number, vz: number, size: number, alpha: number, long: number) {
+/** One drop (or a wisp of mist), thrown from `x`, `z` on the water, in the air for `life` seconds and up to four fifths longer. */
+function drop(to: Pick<GpuParticles, 'emitRaw'>, x: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, alpha: number, long: number) {
   const light = 0.16 + 0.84 * init!.day(), k = Math.random()
-  to.emitRaw(x, 0.8 + k * 1.2, z, vx, vy, vz, 0.34 + 0.3 * k, SPRAY[0] * light, SPRAY[1] * light, SPRAY[2] * light, size * (0.75 + 0.5 * k), -long, 2, 2.2, 0, alpha, 0.1, Math.floor(k * 255))
+  to.emitRaw(x, 0.8 + k * 1.2, z, vx, vy, vz, life * (1 + 0.8 * k), SPRAY[0] * light, SPRAY[1] * light, SPRAY[2] * light, size * (0.75 + 0.5 * k), -long, 2, 2.2, 0, alpha, 0.1, Math.floor(k * 255))
 }
 
 /** What the jets throw up from what they blow at. */
@@ -106,17 +107,17 @@ function throwUp(dt: number) {
       thrown -= Math.floor(thrown)
       if (to) for (let i = 0; i < n * SHEET_DROPS * 2; i++) {
         // Off to one side and up, and some of the way along with them.
-        const side = i & 1 ? 1 : -1, on = Math.random() * AHEAD, off = side * (3 + 3 * Math.random() + 3 * (1 - near)), out = side * (45 + 75 * Math.random()) * (0.5 + 0.5 * fast)
-        const along = speed * (0.3 + 0.25 * Math.random()), up = (28 + 62 * Math.random()) * (0.4 + 0.6 * near) * (0.5 + 0.5 * fast)
-        drop(to, x + ax * on - az * off, z + az * on + ax * off, ax * along - az * out, up, az * along + ax * out, 1.6 + 1.5 * fast, (0.1 + 0.2 * near) * (0.6 + 0.4 * fast), 0.9 + 1.7 * fast)
+        const side = i & 1 ? 1 : -1, on = Math.random() * AHEAD, off = side * (3 + 3 * Math.random() + 3 * (1 - near)), out = side * (40 + 110 * Math.random()) * (0.5 + 0.5 * fast)
+        const along = speed * (0.7 + 0.25 * Math.random()), up = (70 + 150 * Math.random()) * (0.5 + 0.5 * near) * (0.5 + 0.5 * fast)
+        drop(to, x + ax * on - az * off, z + az * on + ax * off, ax * along - az * out, up, az * along + ax * out, 0.5, 2 + 2 * fast, (0.3 + 0.4 * near) * (0.6 + 0.4 * fast), 0.9 + 1.7 * fast)
       }
     } else {
       thrown += MIST * near * dt
       const n = Math.min(SHEET_MOST * 2, Math.floor(thrown))
       thrown -= Math.floor(thrown)
       if (to) for (let i = 0; i < n; i++) {
-        const turn = Math.random() * Math.PI * 2, c = Math.cos(turn), q = Math.sin(turn), from = 4 + 5 * Math.random(), out = 55 + 55 * Math.random()
-        drop(to, x + c * from, z + q * from, v[0] * 0.6 + c * out, 10 + 22 * Math.random(), v[2] * 0.6 + q * out, 2.6, 0.08 + 0.14 * near, 0.6)
+        const turn = Math.random() * Math.PI * 2, c = Math.cos(turn), q = Math.sin(turn), from = WASH[0] + (WASH[1] - WASH[0]) * Math.random(), out = 110 + 190 * Math.random()
+        drop(to, x + c * from, z + q * from, v[0] * 0.6 + c * out, 25 + 55 * Math.random(), v[2] * 0.6 + q * out, 1, 6, 0.2 + 0.3 * near, 0.8)
       }
     }
     if (ring <= 0) { ring = RINGS; wakes()?.addBlastRing(x, 0, z, 8 + 18 * near) }

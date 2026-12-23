@@ -145,18 +145,38 @@ find.destroy()
 const { jetpackFeature: pack } = await import('../places/sf/features/jetpack.ts')
 const over = ({ up = 30, speed = 570, dt = 1 / 60, ground = () => null }) => {
   const drops = [], at = [5000, up, 9000], me = { on: true, feet: { at }, chest: null, carEntryPose: null, emoting: null, onJet: null, jet: { on: true, velocity: [0, 0, -speed], speed, cruising: 1, boosting: 0, bank: 0, throttle: 1, stalled: 0, charge: 1 } }
-  pack.init({ me, ears: () => null, smoke: { steam() {}, dust() {} }, spray: () => ({ emitRaw(...d) { drops.push({ right: d[0] - at[0], ahead: at[2] - d[2], out: d[3], up: d[4], alpha: d[13] }); return true } }), day: () => 1, wakes: () => null, ground, hurt() {}, setFlightLens() {}, still: () => false })
+  pack.init({ me, ears: () => null, smoke: { steam() {}, dust() {} }, spray: () => ({ emitRaw(...d) { drops.push({ right: d[0] - at[0], high: d[1], ahead: at[2] - d[2], out: d[3], up: d[4], along: -d[5], life: d[6], buoyancy: d[11], drag: d[12], alpha: d[13] }); return true } }), day: () => 1, wakes: () => null, ground, hurt() {}, setFlightLens() {}, still: () => false })
   for (let t = 0; t < 1 - 1e-6; t += dt) { at[2] -= speed * dt; pack.onTick(dt, emptyFrame()) }
   pack.destroy()
   return drops
 }
+/**
+ * How many of a hundred drops are in the picture for a frame or more: each is flown as gpu-particles.ts flies spray, before
+ * the eye that follows the wearer (`behind` and `over` them in cells, its half height's tangent `half`), as wide as 16 to 9.
+ */
+const seen = (drops, { up = 30, speed, behind, over, half }) => drops.filter((d) => {
+  let { right, high, ahead, out, up: rise, along } = d
+  for (let t = 0; t < d.life * 0.7; t += 1 / 60) {
+    const before = ahead + behind, slow = Math.exp(-d.drag / 60)
+    if (before > 5 && Math.abs(high - up - over) < before * half && Math.abs(right) < before * half * 16 / 9) return true
+    out *= slow; along *= slow; rise = rise * slow + (d.buoyancy - 98 * 0.55) / 60
+    right += out / 60; high += rise / 60; ahead += (along - speed) / 60
+  }
+  return false
+}).length / drops.length * 100
 await check('low over the Bay at speed it throws a sheet to each side, from beside the wearer and before them', () => {
   const drops = over({}), right = drops.filter((d) => d.right > 0)
-  assert.ok(drops.length > 250 && drops.length < 600, `${drops.length} drops in a second`)
+  assert.ok(drops.length > 350 && drops.length < 700, `${drops.length} drops in a second`)
   assert.ok(Math.abs(right.length / drops.length - 0.5) < 0.05, 'as much to the right as to the left')
   // (The eye is behind and as fast: what is thrown from behind them is never in the picture.)
-  assert.ok(drops.every((d) => d.ahead >= 0 && d.ahead <= 30), 'none from behind')
+  assert.ok(drops.every((d) => d.ahead >= 0 && d.ahead <= 60), 'none from behind')
   assert.ok(drops.every((d) => d.right * d.out > 0 && d.up > 0 && d.alpha > 0.08), 'outwards and up, and to be seen')
+})
+// (Three metres up, the picture's lower edge meets the water four metres before the wearer: spray that stayed low was thrown and never seen.)
+await check('and what it throws is in the picture, not under its lower edge', () => {
+  const cruise = seen(over({}), { speed: 570, behind: 85, over: 23, half: 0.4 }), boost = seen(over({ speed: 780 }), { speed: 780, behind: 85, over: 23, half: 0.4 }), still = seen(over({ speed: 0 }), { speed: 0, behind: 46, over: 18, half: 0.222 })
+  assert.ok(cruise > 25 && boost > 20, `${cruise.toFixed(0)}% at cruise, ${boost.toFixed(0)}% boosting`); assert.ok(still > 8, `${still.toFixed(0)}% hovering`)
+  console.log(`       ${cruise.toFixed(0)}% of the drops at cruise, ${boost.toFixed(0)}% boosting, ${still.toFixed(0)}% hovering`)
 })
 await check('as much of it at 30 frames a second as at 144, and more to the second the faster', () => {
   const [a, b, fast] = [over({ dt: 1 / 30 }), over({ dt: 1 / 144 }), over({ speed: 780 })].map((d) => d.length)
