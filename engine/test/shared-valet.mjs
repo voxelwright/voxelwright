@@ -116,10 +116,13 @@ try {
   const second = asked('bram', 'suv', spots), both = await post('valet', second)
   check(both.status === 202 && (await cars()).length === 2 && JSON.stringify(JSON.parse(both.text).at) !== JSON.stringify(JSON.parse(came.text).at), 'Bram asks for the same place and gets the next')
   const next = asked('ada', 'furia', spots)
-  await post('valet', next)
+  const third = JSON.parse((await post('valet', next)).text)
   const now = (await cars()).map((c) => c.id)
   check(now.length === 2 && now.includes(next.id) && !now.includes(first.id), 'Ada\'s next takes the place of her first')
-  check((await post('drive', { by: 'ada', id: next.id, on: true })).status < 300, 'she gets in')
+  // (The wheel is taken from beside the car, as any seat is: from where she joined, 11 m off, the world says no.)
+  check((await post('drive', { by: 'ada', id: next.id, on: true })).status === 409, 'she does not get in from down the street')
+  await post('walk', { by: 'ada', to: [third.at[0] + 14, third.at[2] - 18] })
+  check(await until(async () => (await post('drive', { by: 'ada', id: next.id, on: true })).status < 300), 'she walks over and gets in')
   check((await post('valet', asked('ada', 'suv', spots))).status === 409, 'and is asked to get out before another comes')
   const mended = await post('valet', { by: 'ada', mend: next.id }), notHis = await post('valet', { by: 'bram', mend: next.id })
   check(mended.status === 202 && notHis.status === 409, `who drives it has it mended, and nobody else (${mended.status}, ${notHis.status})`)
@@ -149,7 +152,8 @@ try {
       }
     }
   })()
-  const present = (by) => post('here', { by, name: by, at: [x, y + 18, z - 14], yaw: 0, seq: Date.now() })
+  let car = [x, y, z]
+  const present = (by) => post('here', { by, name: by, at: [car[0], car[1] + 18, car[2] - 14], yaw: 0, seq: Date.now() })
   const wheel = (by) => post('drive', { by, id: next.id, on: true, seat: 'driver' })
   const stay = setInterval(() => void present('cai'), 400)
   try {
@@ -185,6 +189,7 @@ try {
     check(await until(() => told.get('dee')?.lostRide === next.id && !told.get('dee').riding, 2000),
       'after a takeover the returning driver hears that the seat was taken')
     const parked = travelled()
+    car = told.get('cai').at // It rolled on, and whoever wants it goes there.
     for (let i = 0; i < 7; i++) { await post('drive', { by: 'dee', id: next.id, go: 1 }); await wait(150) }
     check(Math.abs(travelled() - parked) < 2 && (await wheel('dee')).status === 409, 'the old driver cannot move the car')
     // The other way round, and then the car is left: whoever comes back does not sit in it again.
