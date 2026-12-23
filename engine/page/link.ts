@@ -23,6 +23,8 @@ export interface Limbs { look?: Look; move?: { n: number; name?: string; keys?: 
 export interface Echo { by: string; blast?: [number, number, number]; radius?: number; spark?: boolean; ignite?: [number, number, number]; edit?: number[]; box?: [number, number, number, number, number, number]; release?: [number, number, number]
   /** A made thing's record (things.ts): whole, with the edit that is its cells, or an id and the fields a lane changed. */
   thing?: Partial<Omit<Thing, 'cells' | 'box'>> & { id: string }
+  /** The cells of a car the valet brought, as rows: they are a body's, and no edit of the world. */
+  cells?: number[]
   /** A made thing that is no more, by its id. */
   gone?: string
   /** What the realm says of itself, or a change to that (#264): only what is given. */
@@ -143,6 +145,8 @@ export interface Link {
   radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
+  /** Asks the valet for a car (serve/valet.mjs `valetAsk`), or to mend or right the one this page's person drives. Null once it is done, else why not, in words for them. */
+  valet(ask: Record<string, unknown>): Promise<string | null>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, the emote its body is doing for as long as it does it, the body it wears, now and then, and what its figure is doing, if anything. */
   here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }, skin?: string, act?: Act): void
   /** Where someone else in the world is, when the world says. */
@@ -277,6 +281,11 @@ export function link(base = '/world', via: Via | null = null): Link {
     radio(id, radio) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, radio }) }).catch(() => {}) },
     drive: (id, go, turn, rise, once, boost, wetness) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).then((r) => r.status, () => 0),
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
+    valet: (ask) => fetch(`${base}/valet`, { method: 'POST', body: JSON.stringify({ by: self.me, ...ask }) }).then(async (r) => {
+      if (r.ok) return null
+      // (A server from before there was a valet answers 404. What a server says is shown to the player as text, and no more than a line of it.)
+      return r.status === 404 ? 'This server has no valet yet.' : (r.status === 409 || r.status === 429) ? (await r.text().catch(() => '')).slice(0, 120) || 'Valet can’t come right now.' : 'Valet can’t come right now. Try again.'
+    }, () => 'Valet can’t come right now. Try again.'),
     here(at, yaw, name, frame, emote, skin, act) {
       // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
       // (And in ms that a clock set meanwhile does not bend: the world goes by how far apart two are, rules/sampled.mjs.)

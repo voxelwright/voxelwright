@@ -510,7 +510,7 @@ Run `node games/voxels-world/test/traffic-impact.mjs` to compare steering alone,
 
 A mesh car's record comes from the release's cars folder; a release built before the car was added answers 404, and the page's own copy, the car's voxel look, is driven instead (`main/fleet-car.ts`).
 
-In solo play, open the in-game phone with ↑ or the phone button, then open **Valet**. Open **Your vehicle** to choose from 13 models, including the Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Toro Furia, Adler V8 GT, PayMo robotaxi, Pious Hybrid, Apex Courier RS and the sports coupe. Tap a paint swatch to preview the selected finish. Choose **Request vehicle** while on foot to park it on a clear street nearby. G and the touch car button repeat your current selection. A new delivery replaces your previous summoned car.
+Alone or in a shared city, open the in-game phone with ↑ or the phone button, then open **Valet**. Open **Your vehicle** to choose from 13 models, including the Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Toro Furia, Adler V8 GT, PayMo robotaxi, Pious Hybrid, Apex Courier RS and the sports coupe. Tap a paint swatch to preview the selected finish. Choose **Request vehicle** while on foot to park it on a clear street nearby. G and the touch car button repeat your current selection. A new delivery replaces your previous summoned car. In a shared city the server parks it and keeps each player to one ([the valet](/multiplayer#cars-by-valet)).
 
 ## Paint finishes
 

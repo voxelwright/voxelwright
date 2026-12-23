@@ -383,12 +383,14 @@ function fineSend(keptHash, res, head = false) {
   res.end(bytes)
 }
 
+/** How long the cars people had brought stay, and how many each may have a minute (--valet-left, --valet-idle: seconds; --valet-minute): rules/valet.mjs has what they are if not said. */
+const VALET = Object.fromEntries(['left', 'idle', 'minute'].map((k) => [k, Number(arg(`valet-${k}`, 'NaN'))]).filter(([, v]) => v > 0))
 const { open } = createWorldHost({
   HOME,
   getActiveBuild: () => activeBuild,
   getPlugins: () => plugins,
   pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
-  anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
+  anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST, valet: VALET,
   guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked: SKY,
 })
 
@@ -571,6 +573,7 @@ const server = createServer((req, res) => {
       if (req.method === 'POST' && route === '/world/here') return await world.here(req, res)
       if (req.method === 'POST' && route === '/world/act') return await world.act(req, res)
       if (req.method === 'POST' && route === '/world/pick') return await world.pick(req, res)
+      if (req.method === 'POST' && route === '/world/valet') return await world.valet(req, res)
       if (req.method === 'POST' && route === '/world/drive') return await world.drive(req, res)
       const op = route.slice(7)
       if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return await world.body(req, 2048).then((b) => world.seat(op, b, res))

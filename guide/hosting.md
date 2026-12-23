@@ -129,6 +129,9 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--things <n>` | 40 | Things one such player may have standing |
 | `--cells <n>` | 4000000 | Cells one such player may have standing, all told |
 | `--reach <n>` | 1200 | How far from where they stand (in 10 cm cells) one such player may make or put a thing |
+| `--valet-left <s>` | 120 | How long a player's car stays after they have left, or a street car after its driver has |
+| `--valet-idle <s>` | 900 | How long a car nobody touches stays with nobody near it |
+| `--valet-minute <n>` | 6 | Cars one player may have the valet bring a minute |
 | `--waiting-per-address <n>` | 2 | Joins from one address that may wait for their hello at once |
 | `--release-cache <folder>` | `world.releases/` | Where the city's pieces are kept |
 | `--reports <file>` | `world.log.reports.jsonl` | Where pages' reports are kept |

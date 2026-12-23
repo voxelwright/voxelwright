@@ -9,7 +9,9 @@ import type { Starter } from './driver.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
-import type { Living, Making, Thing, WheelLook } from './living.ts'
+import type { Living, Making, Thing } from './living.ts'
+import { parked, type Spot } from './living/parked.ts'
+import { BRONZE_WHEELS } from './living/rims.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street-api.ts'
 
@@ -21,6 +23,8 @@ export interface SummonLand {
 }
 
 export interface SummonOptions {
+  /** In a shared world its valet brings the car (#2447, rules/valet.mjs): it is told the clear places near the player, nearest first, and picks one that is free there. */
+  shared?: boolean
   event?(kind: 'summon' | 'summon_result', data?: Record<string, unknown>): void
   introGate?(): boolean
   /** A street release can only draw models active in its sculpted pass. */
@@ -86,12 +90,7 @@ export interface CarChoice { model: CarModel; rims?: 'bronze'; color: keyof type
 export interface Front { x: number; z: number; nx: number; nz: number }
 /** A car brought out to be looked at, and where it stands (cells, facing 0 north). */
 export interface Shown { thing: Thing; at: { x: number; y: number; z: number; yaw: number } }
-// The prize is a cosmetic wheel set. Keep axle positions, tyre radii,
-// suspension and caches untouched, even when two cars share a model.
-export const BRONZE_WHEELS: WheelLook = {
-  spokes: 6, paired: true, swept: 0.16, wide: 0.065, size: 0.71,
-  rim: [0.84, 0.56, 0.28], cap: [0.18, 0.13, 0.1], caliper: [0.13, 0.62, 0.52], rimFinish: [0.76, 0.33],
-}
+export { BRONZE_WHEELS }
 
 export const defaultCar: CarChoice = { model: 'saloon', color: 'Red' }
 
@@ -108,6 +107,7 @@ const failures = {
   staging_failed: 'Couldn’t park here. Try another spot.',
   timeout: 'Valet took too long. Try again.',
   cancelled: 'Request cancelled.',
+  /** A shared world's valet said why itself. */ refused: 'Valet can’t come right now. Try again.',
 }
 type SummonFailure = keyof typeof failures
 
@@ -215,7 +215,12 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** Finds the nearest clear street asphalt spot within ~60 m (600 cells) at true street level. `goes` is a car the new one replaces, which does not block it. */
-  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number, goes: Thing | null = active) => {
+  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number, goes: Thing | null = active) =>
+    (await findStreetSpots(1, ox, oz, size, ahead, goes))[0] ?? null
+  /** The nearest `most` such spots, a car's length and more apart. */
+  const findStreetSpots = async (most: number, ox: number, oz: number, size: readonly [number, number, number], ahead?: number, goes: Thing | null = active) => {
+    const found: Spot[] = [], apart = size[0] + 12
+    const full = (hit: Spot | null) => { if (hit && !found.some((f) => Math.hypot(f.x - hit.x, f.z - hit.z) < apart)) found.push(hit); return found.length >= most }
     const MAX_R = 600 // 60 m in 10 cm cells
     const candidates: { x: number; z: number; heading: number; far: number }[] = []
 
@@ -263,9 +268,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const behind = (c: { x: number; z: number }) => (ahead !== undefined && (c.x - ox) * Math.cos(ahead) + (c.z - oz) * Math.sin(ahead) < 0 ? 60 : 0)
     candidates.sort((a, b) => Math.abs(a.far - 55) + behind(a) - (Math.abs(b.far - 55) + behind(b)))
     for (const c of candidates) {
-      const hit = tryRoadPoint(c.x, c.z, c.heading, size, goes)
-      if (hit) return hit
+      if (found.some((f) => Math.hypot(f.x - c.x, f.z - c.z) < apart / 2)) continue
+      if (full(tryRoadPoint(c.x, c.z, c.heading, size, goes))) return found
     }
+
+    if (found.length) return found
 
     // 3. Universal radial asphalt spiral within 5..60 m (works in /city and anywhere without way metadata).
     const dirs = [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4]
@@ -286,11 +293,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
           }
           if (run > bestRun) { bestRun = run; bestH = h }
         }
-        const hit = tryRoadPoint(px, pz, bestH, size, goes)
-        if (hit) return hit
+        if (full(tryRoadPoint(px, pz, bestH, size, goes))) return found
       }
     }
-    return null
+    return found
   }
 
   /** A clear place along a shop front, broadside to it: nearest its door first, and no further out than 9 m. */
@@ -358,15 +364,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const thing = await opts.alive.spawn({ plate: `own:${data.husk?.id ?? data.modelId ?? data.name}`, ...data, low })
     if (!thing.alive) return null
     if (stopped?.()) { opts.alive.vanish(thing); return null }
-    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
-    const yawQ = own - spot.heading
-    const q: [number, number, number, number] = [0, Math.sin(yawQ / 2), 0, Math.cos(yawQ / 2)]
-    const com = opts.alive.where(thing)?.com ?? bodyCom(data)
-    const feet = thing.motor.feet
-    const ride = feet.length ? Math.max(0, feet.reduce((sum, f) => sum + 0.6 * f.reach - f.at[1], 0) / feet.length) : 0
-    const cosY = Math.cos(yawQ), sinY = Math.sin(yawQ)
-    const dx = com[0] - data.size[0] / 2, dz = com[2] - data.size[2] / 2
-    opts.alive.place(thing, [spot.x + dx * cosY + dz * sinY, spot.y + 1 + com[1] + ride, spot.z - dx * sinY + dz * cosY], q)
+    const stands = parked(data.size, opts.alive.where(thing)?.com ?? bodyCom(data), thing.motor, spot)
+    opts.alive.place(thing, stands.at, stands.rot)
     return thing
   }
 
@@ -458,10 +457,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     },
     async summon(choice = defaultCar) {
       const start = performance.now(), deadline = start + 10_000
+      let said: string | null = null
       opts.event?.('summon')
       const report = (reason: SummonFailure | 'delivered') => {
         opts.event?.('summon_result', { ok: reason === 'delivered', ms: Math.round(performance.now() - start), reason })
-        failure = reason === 'delivered' ? null : failures[reason]
+        failure = reason === 'delivered' ? null : (reason === 'refused' && said) || failures[reason]
         // A reset or a replacement car cancels the old request quietly.
         if (failure && reason !== 'cancelled') opts.hud.notice(failure, 3200)
         return null
@@ -516,6 +516,16 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         }
         phase = 'no_landing_spot'
         const o = opts.origin()
+        if (opts.shared) {
+          const spots = await findStreetSpots(12, o.x, o.z, data.size)
+          const reason = stopped()
+          if (reason) return reason
+          if (!spots.length) return 'no_landing_spot'
+          const thing = await opts.alive.spawn({ ...data, low: [0, 0, 0], spots })
+          if (thing.alive) return thing
+          said = thing.refused ?? null
+          return 'refused'
+        }
         const spot = await findStreetSpot(o.x, o.z, data.size)
         const reason = stopped()
         if (reason) return reason
@@ -537,7 +547,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
           if (result === 'timeout' && phase === 'load_failed') cached = null
           return report(result)
         }
-        const reason = stopped()
+        // (A shared world's car is out once it is out: the one before it has gone already.)
+        const reason = opts.shared ? null : stopped()
         if (reason) {
           opts.alive.vanish(result)
           return report(reason)
