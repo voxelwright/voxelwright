@@ -6,6 +6,7 @@ import { giSpecularBindings, GI_SPECULAR_WGSL } from '../../engine/page/gi.ts'
 import { GLOBALS, SUNLIT, LIGHT } from '../../engine/page/march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../../engine/page/lights.ts'
 import { CHARACTER_LIGHTING } from '../../engine/page/character-lighting.ts'
+import { CHARACTER_MATERIALS } from '../../engine/page/character-materials.ts'
 import { PEOPLE_LAMPLIGHT_WGSL } from '../../engine/page/people.ts'
 
 /** Faces of a body's ambient cube: +x, -x, +y, -y, +z, -z. */
@@ -95,7 +96,30 @@ struct ShadowSel { delta: vec4f }
   @location(4) joints: vec4<u32>,
   @location(5) weights: vec4f,
 ) -> @builtin(position) vec4f {
-  let inst = instances[instIdx];
+  return shadowAt(instances[instIdx], p, joints, weights);
+}
+
+// Hair cards and lace (#2498): a cut-out casts the shape of its strands. The picture's own coverage, read a little
+// coarser than the eye sees it, since a shadow texel is several strands wide.
+struct ShadowMat { baseColor: vec4f, emissive: vec4f, alpha: vec4f }
+@group(2) @binding(0) var<uniform> cut: ShadowMat;
+@group(2) @binding(1) var cutTex: texture_2d<f32>;
+@group(2) @binding(4) var cutSampler: sampler;
+struct CutOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs_shadow_cut(
+  @builtin(instance_index) instIdx: u32,
+  @location(0) p: vec3f,
+  @location(3) uv: vec2f,
+  @location(4) joints: vec4<u32>,
+  @location(5) weights: vec4f,
+) -> CutOut {
+  return CutOut(shadowAt(instances[instIdx], p, joints, weights), uv);
+}
+@fragment fn fs_shadow_cut(in: CutOut) {
+  if (textureSample(cutTex, cutSampler, in.uv).a * cut.baseColor.a < min(cut.alpha.y, 0.35)) { discard; }
+}
+
+fn shadowAt(inst: CharInst, p: vec3f, joints: vec4<u32>, weights: vec4f) -> vec4f {
   let sm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, false);
   let worldP = (inst.model * vec4f((sm * vec4f(p, 1.0)).xyz, 1.0)).xyz;
   let c = dynShadow.cascades[u32(sel.delta.w)];
@@ -223,6 +247,7 @@ ${localLightsEval()}
 
 @group(1) @binding(8) var skinTable: texture_2d<f32>;
 ${CHARACTER_LIGHTING}
+${CHARACTER_MATERIALS}
 
 const NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
 const NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
@@ -302,6 +327,20 @@ fn fadedOut(in: VertOut) -> bool {
   let shown = instances[in.slot].fade * cameraNearDitherFade(max(length(in.worldPos - u.eye), 0.001), ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   return shown < 1.0 && shown <= blueNoiseDither(in.pos.xy);
 }
+/**
+ * Whether a cut-out leaves this pixel empty. Hair of a named surface (#2498) moves its threshold about from frame to
+ * frame, so that with temporal anti-aliasing a strand's edge comes out soft; without it the threshold stands still.
+ */
+fn cutAway(in: VertOut, alpha: f32) -> bool {
+  if (mat.isMask < 0.5) { return false; }
+  var cutoff = mat.alphaCutoff;
+  let id = surfaceOf(in.surface);
+  if (id > 0u && u32(LOOK_B[id].w) == KIND_HAIR && any(u.ndcJitter != vec2f(0.0))) {
+    let turn = dot(u.ndcJitter * u.res, vec2f(5.37, 9.71));
+    cutoff = mix(0.18, 0.72, fract(blueNoiseDither(in.pos.xy) + turn));
+  }
+  return alpha < cutoff;
+}
 fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // Sample all textures in uniform control flow before any discard or per-fragment branch (WGSL uniformity).
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
@@ -312,21 +351,29 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // The screen Y axis points down. Recover the posed triangle plane before any discard.
   let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
   let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
-  if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (cutAway(in, baseSample.a)) { discard; }
   let seen = in.worldPos - u.eye;
   let dist = max(length(seen), 0.001);
   if (fadedOut(in)) { discard; }
   if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, seen, u.ghostPhase)) { discard; }
   var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
-  var albedo = baseSample.rgb * (1.0 - metal * 0.45);
+  // What the pack says this is made of (#2498), 0 for the painted packs and imports, which are shaded as before.
+  let id = surfaceOf(in.surface);
+  let named = id > 0u;
+  let look = LOOK_B[id];
+  let kind = u32(look.w);
+  var albedo = baseSample.rgb * select(1.0 - metal * 0.45, 1.0, named);
 
   let rd = seen / dist;
   let low = u.low > 0.75;
   let lod = characterLod(dist, u.low);
   let rain = characterRain(in);
 
-  var n = normalize(in.worldNrm) * select(-1.0, 1.0, front);
+  // A hair card is seen from both sides, but its normals are those of the head of hair it belongs to.
+  let facing = select(-1.0, 1.0, front || (named && kind == KIND_HAIR));
+  let formN = normalize(in.worldNrm) * facing;
+  var n = formN;
   if (mat.hasNormalMap > 0.5) {
     let tLen = length(in.worldTan.xyz);
     if (tLen > 0.0001) {
@@ -365,14 +412,17 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let nl = dot(n, g.sun);
   let nv = saturate(dot(n, -rd));
   var visibility = 0.0;
-  if (nl > 0.0 || (skin * lod.x > 0.0 && nl > -0.95)) {
+  // The same without the dynamic map's share: whether the sun stands on this body at all.
+  var sunward = 0.0;
+  if (nl > 0.0 || (skin * lod.x > 0.0 && nl > -0.95) || named) {
     visibility = 1.0;
-    let sunny = sunlit(in.worldPos, n, 0u);
+    let sunny = sunlit(in.worldPos, select(n, formN, named), 0u);
     if (sunny >= 0.0) { visibility = sunny; }
+    sunward = visibility;
     // Moving things (cars, other people, this body's own limbs) from the dynamic cascades (#1066). The normal
     // offset uses the interpolated surface normal, not the normal map's, so the bias follows the real surface.
     if (u.dynOn > 0.5 && visibility > 0.0) {
-      let geomN = normalize(in.worldNrm) * select(-1.0, 1.0, front);
+      let geomN = formN;
       // Absolute cells, as dynamic-shadows.ts keeps its cascade origins (f32 spacing is 0.06 cells at SF's far corner,
       // 0.3 of an Ultra texel). If those origins become anchor-relative, pass in.worldPos alone.
       visibility *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
@@ -428,6 +478,10 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       + nn.y * select(giProbes[pb + 3u].rgb, giProbes[pb + 2u].rgb, n.y >= 0.0)
       + nn.z * select(giProbes[pb + 5u].rgb, giProbes[pb + 4u].rgb, n.z >= 0.0);
     giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
+  }
+  if (named) {
+    return namedSurface(in, Made(albedo, rough, n, kind, formN, metal, cross(n, in.worldTan.xyz), 0.0, LOOK_A[id], look),
+      rd, dist, visibility, sunward, open, rain, lod);
   }
   // Fade to diffuse direct + the same ambient cube. Keep the exposure,
   // shadow and GI conventions of the full BRDF on both sides of the blend.
@@ -503,10 +557,67 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     col += sky * sheen * (1.0 - rough + 0.35 * wetEdge) * (1.0 - 0.6 * skin);
   }
 
-  // Behind-glass attenuation (storefront windows, vehicle glass)
+  return vec4f(behindGlass(in, col, dist), 1.0);
+}
+
+// Behind-glass attenuation (storefront windows, vehicle glass)
+fn behindGlass(in: VertOut, col: vec3f, dist: f32) -> vec3f {
   let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
-  col = max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && dist > pane.a);
-  return vec4f(col, 1.0);
+  return max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && dist > pane.a);
+}
+
+/** A named surface (#2498) in all the light there is: the sun and sky, the street's lamps, the night and the lights near by. */
+fn namedSurface(in: VertOut, given: Made, rd: vec3f, dist: f32, seen: f32, sky: f32, open: f32, rain: f32, lod: vec2f) -> vec4f {
+  var s = given;
+  let inst = instances[in.slot];
+  s.strand *= inverseSqrt(max(dot(s.strand, s.strand), 1e-6));
+  if (s.kind == KIND_SKIN) {
+    // Skin is never metal: its map keeps there how thin the flesh is, for light through an ear.
+    s.thin = s.metal;
+    s.metal = 0.0;
+    s.rough = mix(s.rough, s.rough * 0.62, rain);
+  } else if (s.kind == KIND_EYE) {
+    s.metal = 0.0;
+  } else if (s.kind == KIND_HAIR) {
+    s.metal = 0.0;
+    s.albedo *= 1.0 - 0.45 * rain;
+  } else {
+    let worn = character_eval(CharacterIn(s.albedo, s.rough, 1.0 - s.metal, inst.turn, inst.wear, 0.0, in.bindPos.y, rain,
+      0.0, 0.0, 0.0, 0.0, 0.0, 0.0), CharacterParams());
+    s.albedo = max(worn.albedo, vec3f(0.0));
+    s.rough = worn.roughness;
+  }
+  var col = madeDaylight(s, rd, seen, sky, open, lod.x);
+  giOverride = vec4f(0.0);
+  col += mat.emissive * 1.5;
+
+  let v = -rd;
+  let nv = saturate(dot(s.n, v));
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    let field = lampField(in.worldPos, mix(s.n, s.gn, 0.35), inst.feetY);
+    let pool = min(field.w, 1.3);
+    let energy = length(field.xyz);
+    let lamp = made(s, field.xyz / max(energy, 1e-5), v, 1.0, 1.0);
+    let power = g.weather.z * open;
+    // The pool holds what every lamp gives from all round; the nearest one shapes the form.
+    let form = mix(vec3f(1.0), lamp.diffuse * 1.7, min(energy * 1.4, 0.75));
+    col += s.albedo * vec3f(1.0, 0.78, 0.48) * form * (pool * (0.42 + 0.68 * pool) * (1.0 - 0.65 * u.giOn) * power);
+    col += s.albedo * vec3f(0.9, 0.8, 0.7) * (0.06 * g.weather.z);
+    col += vec3f(1.0, 0.70, 0.42) * lamp.spec * (min(energy, 1.0) * 1.9 * (1.0 + 1.2 * rain) * power);
+    // Light reflected up from a wet pavement reaches the undersides of cuffs and the chin.
+    col += vec3f(1.0, 0.62, 0.36) * (s.albedo * 0.48 + vec3f(0.045)) * (rain * pool * power * smoothstep(0.65, 1.5, 1.0 - s.n.y));
+  }
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  if (night > 0.0) {
+    let bright = max(s.albedo.r, max(s.albedo.g, s.albedo.b));
+    let paint = s.albedo / (1.0 + 3.0 * bright);
+    col += paint * NIGHT_FILL * (0.82 * (0.4 + 0.6 * nv) * open * night * (1.0 - u.giOn));
+    col += (NIGHT_EDGE * s.b.z + paint * 0.25) * (pow(1.0 - nv, 2.5) * (0.6 + 0.4 * max(s.n.y, 0.0)) * night * open);
+  }
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(in.worldPos, s.n, rd, s.albedo * (1.0 - s.metal), s.rough, 0.0, 0.0);
+  }
+  return vec4f(behindGlass(in, col, dist), 1.0);
 }
 
 struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
@@ -528,7 +639,7 @@ fn velocityOf(in: VertOut) -> vec2f {
 
 // A ghost (ghost-look.ts): first its depth alone, then its nearest surface once, blended over what stands behind.
 @fragment fn fs_under(in: VertOut) {
-  if (textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a < mat.alphaCutoff && mat.isMask > 0.5) { discard; }
+  if (cutAway(in, textureSample(baseTex, texSampler, in.uv).a * mat.baseColor.a)) { discard; }
   // (As their colour is left out close to the eye and at the edge of what is drawn: or their depth stands there with nothing in it.)
   if (fadedOut(in)) { discard; }
 }
@@ -540,13 +651,15 @@ fn ghostly(colour: vec4f, in: VertOut) -> vec4f { return vec4f(colour.rgb, ghost
 
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
-  if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (cutAway(in, baseSample.a)) { discard; }
   if (fadedOut(in)) { discard; }
   if (ghostGone(in.pos.xy, instances[in.slot].ghost, in.worldNrm, in.worldPos - u.eye, u.ghostPhase)) { discard; }
   // Demodulate against the same low-frequency pigment as the colour pass.
   var base = baseSample.rgb;
-  if (in.surface.w > 0.5) {
-    base = character_eval(CharacterIn(base, 1.0, 1.0 - saturate(in.surface.y), instances[in.slot].turn, instances[in.slot].wear,
+  let id = surfaceOf(in.surface);
+  let cloth = select(1.0 - saturate(in.surface.y), select(0.0, 1.0, u32(LOOK_B[id].w) >= KIND_CLOTH), id > 0u);
+  if (in.surface.w > 0.5 || (id > 0u && cloth > 0.0)) {
+    base = character_eval(CharacterIn(base, 1.0, cloth, instances[in.slot].turn, instances[in.slot].wear,
       0.0, in.bindPos.y, characterRain(in), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), CharacterParams()).albedo;
   }
   return vec4f(clamp(base, vec3f(0.25), vec3f(1.0)), 0.0);

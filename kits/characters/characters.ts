@@ -948,6 +948,8 @@ interface CharGpuState {
   shadowSel: readonly [GPUBuffer, GPUBuffer]
   shadowBgl: GPUBindGroupLayout
   shadowPipeline: GPURenderPipeline
+  /** The same for cut-out materials (hair cards, lace): it reads the picture's coverage, so it casts strands and not cards (#2498). */
+  shadowCutPipeline: GPURenderPipeline
   instanceBuf: GPUBuffer
   currJointsBuf: GPUBuffer
   prevJointsBuf: GPUBuffer
@@ -956,6 +958,11 @@ interface CharGpuState {
   pipelines: Map<string, GPURenderPipeline>
   /** One ambient cube (`GI_PROBE_FACES` x `vec4f`) per instance slot, written by `cs_probe`, read by the colour pass. */
   giProbeBuf: GPUBuffer
+}
+
+/** What a material casts in the sun: its whole form, the shape cut out by its picture (hair cards, lace), or nothing (see-through). */
+export function shadowOf(alphaMode: CharacterMaterial['alphaMode'] | undefined): 'whole' | 'cut' | 'none' {
+  return alphaMode === 'OPAQUE' ? 'whole' : alphaMode === 'MASK' ? 'cut' : 'none'
 }
 
 /** The AO stream's spare bytes: exposed skin, head and painted masks for a painted pack, a surface id for one that has them. */
@@ -1153,14 +1160,20 @@ export function createCharacterRenderer(
       })
       const shadowModule = await shader(device, 'character-shadows', CHAR_SHADOW_WGSL)
       // Depth-only, both faces (open cloth, hair cards), with the same raster bias as the dynamic map's box casters.
-      const shadowPipeline = await createRenderPipelineAsync(device, {
-        label: 'char-shadow-caster',
-        layout: device.createPipelineLayout({ label: 'char-shadow-layout', bindGroupLayouts: [bgl0, shadowBgl] }),
+      const shadowCaster = (cut: boolean) => createRenderPipelineAsync(device, {
+        label: cut ? 'char-shadow-cut' : 'char-shadow-caster',
+        layout: device.createPipelineLayout({ label: `char-shadow-layout${cut ? '-cut' : ''}`, bindGroupLayouts: cut ? [bgl0, shadowBgl, bgl2] : [bgl0, shadowBgl] }),
         vertex: {
           module: shadowModule,
-          entryPoint: 'vs_shadow',
+          entryPoint: cut ? 'vs_shadow_cut' : 'vs_shadow',
           buffers: [
-            { arrayStride: CHR_STATIC_FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+            {
+              arrayStride: CHR_STATIC_FLOATS * 4,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                ...(cut ? [{ shaderLocation: 3, offset: 40, format: 'float32x2' as const }] : []),
+              ],
+            },
             {
               arrayStride: 16,
               attributes: [
@@ -1170,9 +1183,11 @@ export function createCharacterRenderer(
             },
           ],
         },
+        ...(cut ? { fragment: { module: shadowModule, entryPoint: 'fs_shadow_cut', targets: [] } } : {}),
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
       }, { warmPhase: 'first5m' })
+      const [shadowPipeline, shadowCutPipeline] = await Promise.all([shadowCaster(false), shadowCaster(true)])
       const shadowSel = [0, 1].map((c) => device.createBuffer({
         label: `char-shadow-sel-${c}`,
         size: 16,
@@ -1240,7 +1255,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         skinTable: skinLut(device), whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, shadowCutPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: charPipelinesFor(device),
@@ -2511,6 +2526,7 @@ export function createCharacterRenderer(
     recordShadow(pass, cascade) {
       if (!gpu || !shadowCasterCount || !shadowGroupCache) return
       const bit = cascade === 0 ? 1 : 2
+      let cut = false
       pass.setPipeline(gpu.shadowPipeline)
       pass.setBindGroup(0, gpu.group0)
       pass.setBindGroup(1, shadowGroupCache.groups[cascade])
@@ -2529,9 +2545,13 @@ export function createCharacterRenderer(
         }
         for (let pi = 0; pi < mesh.primitives.length; pi++) {
           const prim = mesh.primitives[pi]
-          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
-          // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
-          if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue
+          const casts = shadowOf((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode)
+          if (casts === 'none') continue
+          if (cut !== (casts === 'cut')) {
+            cut = casts === 'cut'
+            pass.setPipeline(cut ? gpu.shadowCutPipeline : gpu.shadowPipeline)
+          }
+          if (cut) pass.setBindGroup(2, (m.materials[prim.materialIndex] ?? m.materials[0]).group)
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
