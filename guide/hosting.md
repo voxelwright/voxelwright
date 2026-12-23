@@ -51,6 +51,8 @@ It prints `village-master 0.1.0 on http://127.0.0.1:8790` and runs until you pre
 
 On `127.0.0.1`, only this machine can reach the master. To serve it to other machines, put a proxy that ends TLS in front of it and pass `--behind-proxy <header>`. Loopback peers are trusted by default. If the proxy connects from another address, specify its IP or network with `--trusted-proxy`. The master guide has two recipes, the protocol and every limit: https://github.com/voxelwright/voxelwright/blob/main/guide/master.md
 
+No player's page can host a game through your master unless you name the site it comes from with `--page-origin`. The game's page has no way to do it yet.
+
 ## 2. Run a dedicated server
 
 Choose a folder for the world and put an admin password in a file there. Passwords are read from files, never from the command line:

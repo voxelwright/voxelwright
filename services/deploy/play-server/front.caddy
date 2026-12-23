@@ -38,6 +38,17 @@ https://__MASTER_HOST__ {
 	handle @ask {
 		import voxelwright_master
 	}
+#__PAGES_BEGIN__
+	# Only with install.sh --page-origins: the line of a player's page that hosts its own game, which the master takes from
+	# those sites' pages alone, lists nowhere and holds to its limits. A server's (/host) is closed all the same.
+	@page {
+		method GET
+		path /host/page
+	}
+	handle @page {
+		import voxelwright_master
+	}
+#__PAGES_END__
 	handle {
 		respond 404
 	}

@@ -65,6 +65,15 @@ async fn main() -> ExitCode {
     if token.is_some() {
         eprintln!("operator routes on: DELETE /lobbies/<id>, POST /bans");
     }
+    if cfg.pages_host() {
+        eprintln!(
+            "pages of {} may host games: {} in all, {} from one address, {} players each, never listed",
+            cfg.page_origin.join(", "),
+            cfg.max_page_games,
+            cfg.max_page_games_per_addr,
+            cfg.page_most
+        );
+    }
     let hosts = match cfg.hosts_listen {
         None => None,
         Some(at) => match tokio::net::TcpListener::bind(at).await {

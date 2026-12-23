@@ -49,6 +49,9 @@ pub fn router(st: Shared, door: Door) -> Router {
     if door == Door::Hosts || st.cfg.hosts_listen.is_none() {
         routes = routes.route("/host", get(host::upgrade));
     }
+    if door == Door::Main && st.cfg.pages_host() {
+        routes = routes.route("/host/page", get(host::upgrade_page));
+    }
     routes
         .route("/", get(api::root))
         .route("/ice", get(api::ice))
