@@ -56,6 +56,7 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
 if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
 if (!worldOnly && !existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} holds no blog at blog/: cd services/site && npm run build`)
+if (!worldOnly && !existsSync(join(realm, 'landing', 'index.html'))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.mjs`)
 
 const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith('bay/')
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
@@ -196,20 +197,18 @@ for (const file of files(site)) {
   siteFiles.set(path, file)
 }
 // zahynailo.dev's "/" is the realm's first view (#708, landing.mjs): the landing's files beside the site's, its page laid
-// over the front page (which /lite/ keeps as it was), and their caching. Without a landing (a realm built before it), "/"
-// is the front page as the site built it.
+// over the front page (which /lite/ keeps as it was), and their caching. A missing landing fails above so a site deploy
+// can never silently take the landing off zahynailo.dev (#2423).
 const landingAt = join(realm, 'landing')
-if (existsSync(join(landingAt, 'index.html'))) {
-  for (const [path, from] of landingFiles(landingAt)) {
-    if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
-    siteFiles.set(path, from)
-  }
-  if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
-  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), readFileSync(join(landingAt, 'index.html'), 'utf8')) })
-  siteHeaders = `${siteHeaders.trimEnd()}
+for (const [path, from] of landingFiles(landingAt)) {
+  if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
+  siteFiles.set(path, from)
+}
+if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
+siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), readFileSync(join(landingAt, 'index.html'), 'utf8')) })
+siteHeaders = `${siteHeaders.trimEnd()}
 
 ${LANDING_HEADERS}`
-} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
 }
 
 const personal = 'https://zahynailo.dev'
