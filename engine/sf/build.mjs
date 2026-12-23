@@ -70,7 +70,7 @@ import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { PROTO } from '../page/wire.ts'
-import { adPictures } from '../../games/voxels-world/places/sf/ad-boards/pictures.mjs'
+import { adPictures } from './ad-pictures.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -723,7 +723,7 @@ const billboards = adPictures(eggOverlay)
 put('sf/eggs/ads.json', JSON.stringify(billboards.index))
 if (billboards.files.length) mkdirSync(join(out, 'sf/eggs/ads'), { recursive: true })
 for (const { id, file } of billboards.files) copyFileSync(file, join(out, 'sf/eggs/ads', `${id}.webp`))
-if (eggOverlay) console.log(`  AI billboards: ${billboards.files.length} real pictures${billboards.without.length ? `; set in type: ${billboards.without.join(', ')}` : ''}`)
+if (eggOverlay) console.log(`  AI billboards: ${billboards.files.length} real pictures`)
 
 // ── Kept living things ──
 for (const k of realm.kept ?? []) {

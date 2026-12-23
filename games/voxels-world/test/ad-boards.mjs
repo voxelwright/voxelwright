@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ADS } from '../places/sf/ad-boards/ads.ts'
 import { boardEdit, columnGone, DOWN_AT, faceOut, isDown, mirrored, panelOf, postsOf, shapeOf, SHORT, standing, TILES } from '../places/sf/ad-boards/board.ts'
-import { adPictures, SHAPES, webpSize } from '../places/sf/ad-boards/pictures.mjs'
+import { hangable, SHAPES } from '../places/sf/ad-boards/pictures.ts'
 import { adHunt, FORGET_PAST, LAY_WITHIN } from '../places/sf/ad-boards/hunt.ts'
 import { PLACED } from '../places/sf/ad-boards/placed.ts'
 import { AD_BOARDS_KEY, adTally } from '../places/sf/ad-boards/records.ts'
@@ -22,6 +22,7 @@ import { createToldScratch, readInto } from '../../../engine/page/told.ts'
 import { save } from '../../../engine/page/save.ts'
 import { joinNames, onUnlock, readNames, unlock, unlocked, UNLOCKS_KEY } from '../../../engine/page/unlocks.ts'
 import { GOLDEN_RPG, offered } from '../../../engine/page/weapon-roster.ts'
+import { adPictures, webpSize } from '../../../engine/sf/ad-pictures.mjs'
 import { makeBayPack } from '../../../engine/test/bay-pack.mjs'
 
 const coreBytes = await readFile(new URL('../../../engine/page/core.wasm', import.meta.url))
@@ -64,25 +65,30 @@ test('both sides of a board have an ad of its shape', () => {
 
 /** The head of a lossy WebP so big, which is all a build reads of one. */
 const webp = (w, h) => { const b = Buffer.alloc(40); b.write('RIFF', 0, 'latin1'); b.write('WEBPVP8 ', 8, 'latin1'); b.writeUInt16LE(w, 26); b.writeUInt16LE(h, 28); return b }
-test('a build takes the real pictures there are, and refuses one its board would stretch', async () => {
+test('a build takes the real pictures there are, and a board refuses one it would stretch', async () => {
   const media = await mkdtemp(join(tmpdir(), 'ads-')), list = [{ id: 'wide-one' }, { id: 'squarer', panel: 'short' }, { id: 'kerb', panel: 'poster' }]
   const put = (index, files) => Promise.all([writeFile(join(media, 'ads/index.json'), JSON.stringify(index)), ...Object.entries(files).map(([id, size]) => writeFile(join(media, `ads/${id}.webp`), webp(...size)))])
+  const hung = () => hangable(JSON.parse(JSON.stringify(adPictures(media).index)), list)
   try {
-    assert.deepEqual(adPictures(null, list), { index: {}, files: [], without: ['wide-one', 'squarer', 'kerb'] })
-    assert.deepEqual(adPictures(media, list).files, [], 'an older media folder has none')
+    assert.deepEqual(adPictures(null), { index: {}, files: [] })
+    assert.deepEqual(adPictures(media).files, [], 'an older media folder has none')
     await mkdir(join(media, 'ads'))
     await put({ 'wide-one': '#102030', squarer: '#ffffff', kerb: '#000000' }, { 'wide-one': [1536, 463], squarer: [1364, 600], kerb: [764, 1200] })
-    const all = adPictures(media, list)
-    assert.deepEqual([all.files.map((f) => f.id), all.without], [['wide-one', 'squarer', 'kerb'], []])
-    await put({ 'wide-one': '#102030' }, {})
-    assert.deepEqual(adPictures(media, list).without, ['squarer', 'kerb'])
-    await put({ squarer: '#ffffff' }, { squarer: [1536, 463] })
-    assert.throws(() => adPictures(media, list), /1536 x 463: its board is 2\.27 times/)
-    await put({ nobody: '#ffffff' }, { nobody: [1536, 463] })
-    assert.throws(() => adPictures(media, list), /no billboard ad "nobody"/)
+    assert.deepEqual(adPictures(media).files.map((f) => f.id), ['wide-one', 'squarer', 'kerb'])
+    assert.deepEqual(hung(), { real: { 'wide-one': '#102030', squarer: '#ffffff', kerb: '#000000' }, refused: [] })
+    await put({ 'wide-one': '#102030', squarer: '#ffffff', nobody: '#ffffff' }, { squarer: [1536, 463], nobody: [1536, 463] })
+    const some = hung()
+    assert.deepEqual(Object.keys(some.real), ['wide-one'], 'the others stay')
+    assert.match(some.refused[0], /^squarer: 1536 x 463, and its board is 2\.27 times/)
+    assert.match(some.refused[1], /^nobody: no such ad/)
+    await put({ 'wide-one': 'red' }, {})
+    assert.throws(() => adPictures(media), /"red" is no colour/)
+    await put({ '../clip': '#102030' }, {})
+    assert.throws(() => adPictures(media), /no ad's id/)
     await put({ 'wide-one': '#102030' }, {}); await rm(join(media, 'ads/wide-one.webp'))
-    assert.throws(() => adPictures(media, list), /missing/)
+    assert.throws(() => adPictures(media), /missing/)
   } finally { await rm(media, { recursive: true, force: true }) }
+  for (const odd of [null, [], { 'wide-one': null }, { 'wide-one': { ground: '#102030' } }, { 'wide-one': { ground: 7, size: [1536, 463] } }]) assert.deepEqual(hangable(odd, list).real, {}, JSON.stringify(odd))
   assert.deepEqual(webpSize(webp(1536, 463)), [1536, 463])
   assert.equal(webpSize(Buffer.from('not a picture, whatever it is called')), null)
   assert.deepEqual(Object.values(SHAPES).map((v) => +v.toFixed(2)), [3.32, 2.27, 0.64])
@@ -363,10 +369,11 @@ async function asked(media, site) {
   } finally { adBoardsFeature.destroy(); Object.assign(globalThis, { Worker: was.Worker, fetch: was.fetch, OffscreenCanvas: was.OffscreenCanvas }); console.warn = was.warn }
 }
 test('a board shows its real picture where the site has it, and its ad set in type where it does not', async () => {
-  const site = async (url) => ({ ok: String(url) === 'https://a.test/eggs/ads.json', status: 404, json: async () => ({ 'canva-nut': '#7e6d95', 'no-such-ad': '#000000' }) })
+  const site = async (url) => ({ ok: String(url) === 'https://a.test/eggs/ads.json', status: 404, json: async () => ({ 'canva-nut': { ground: '#7e6d95', size: [1364, 600] }, 'no-such-ad': { ground: '#000000', size: [1536, 463] } }) })
   const with_ = await asked('https://a.test/eggs/', site)
   assert.equal(with_.own.photo, 'https://a.test/eggs/ads/canva-nut.webp')
-  assert.deepEqual([with_.real, with_.showing, with_.warned.length], [1, true, 0])
+  assert.deepEqual([with_.real, with_.showing, with_.warned.length], [1, true, 1])
+  assert.match(with_.warned[0], /no-such-ad: no such ad/)
   assert.ok(Math.abs(with_.own.w / with_.own.h - SHAPES.short) < 0.02, `${with_.own.w} x ${with_.own.h}: not stretched`)
   assert.ok(with_.jobs.some((j) => !j.photo), 'its neighbours, which have none, are set in type')
   const without = await asked(null, async () => { throw Error('asked for nothing') })

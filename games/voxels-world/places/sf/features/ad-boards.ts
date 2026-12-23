@@ -26,6 +26,7 @@ import { GOLDEN_RPG } from '../../../../../engine/page/weapon-roster.ts'
 import { ADS } from '../ad-boards/ads.ts'
 import { faceOut, mirrored, PANEL, TILES, type BoardRecord } from '../ad-boards/board.ts'
 import { adHunt, type AdHunt, type Standing } from '../ad-boards/hunt.ts'
+import { hangable } from '../ad-boards/pictures.ts'
 import { PLACED } from '../ad-boards/placed.ts'
 import { adTally, type AdTally } from '../ad-boards/records.ts'
 import { vacantFor } from '../ad-boards/vacant.ts'
@@ -292,8 +293,10 @@ async function learnReal(media: string | null) {
   try {
     const r = await fetch(new URL('ads.json', media), { signal: AbortSignal.timeout(LEARN_MOST) })
     if (!r.ok) throw new Error(`${r.status}`)
-    const list: unknown = await r.json()
-    if (o === mine) real = Object.fromEntries(Object.entries(list ?? {}).filter(([id, ground]) => BY_ID.has(id) && /^#[0-9a-f]{6}$/.test(ground)))
+    const list = hangable(await r.json())
+    if (o !== mine) return
+    real = list.real
+    if (list.refused.length) console.warn(`AI billboards set in type, for their pictures do not fit: ${list.refused.join('; ')}`)
   } catch (e) {
     if (o !== mine) return
     real = {}
