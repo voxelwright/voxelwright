@@ -163,6 +163,18 @@ test('a release whose ground was cut again supplies its own kerbs (#2418)', t =>
   assert.equal(cityGraphs(root, 'legacy'), dir)
 })
 
+test('a kerb that names its road side is not voted on (#2418)', () => {
+  // On the Embarcadero the nearest centreline is behind the kerb, and the vote swapped the lanes with the promenade.
+  const line = [[0, 0], [0, 1000]]
+  const roads = [{ id: 'a/1/2', lanes: 2, line: [[-100, 0], [-100, 1000]] }]
+  const [voted] = kerbsOf([{ roads, kerbs: [{ id: 1, line: [...line].reverse() }] }])
+  const [known] = kerbsOf([{ roads, kerbs: [{ id: 1, line: [...line].reverse(), road: 'right' }] }])
+  const [other] = kerbsOf([{ roads, kerbs: [{ id: 1, line, road: 'right' }] }])
+  assert.deepEqual(known.pts, [[0, 4000], [0, 0]])
+  assert.deepEqual(other.pts, [[0, 0], [0, 4000]])
+  assert.ok([known.pts[0][1], other.pts[0][1]].includes(voted.pts[0][1]))
+})
+
 test('cutting a surveyed island keeps its original winding and only the retained faces', () => {
   // The long south face runs west. Its own vote without the loop would keep
   // the survey's reversed winding, placing the road inside the island.

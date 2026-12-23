@@ -1,7 +1,8 @@
+import struct
 import unittest
 
 import numpy as np
-from shapely.geometry import box
+from shapely.geometry import LineString, box
 
 import ground_stage as G
 from street_surface import NONE, OPEN, ROAD, STEPS, WALK
@@ -19,6 +20,28 @@ def street(far=OPEN):
 def classes(kind, ground, bank=CLEAR, steep=CLEAR, leaf=0.0):
     cls = np.broadcast_to(np.uint8(kind), ground.shape).copy()
     return G.resurface(cls, cls * 0, ground, np.full(ground.shape, leaf), ~CLEAR, CLEAR, bank, steep)[0]
+
+
+def blob(x, z, size, gstep, tstep, margin, ground, kind):
+    g, t = size // gstep + 1, (size + 2 * margin) // tstep
+    head = struct.pack("<16i", 0x31594142, x, z, size, gstep, g, x, z, tstep, t, x - margin, z - margin, 0, 0, 0, 0)
+    return head + np.full((g, g), ground, "<i2").tobytes() + bytes(2 * t * t) + np.full((t, t), kind, np.uint8).tobytes() + bytes(t * t)
+
+
+class Far(unittest.TestCase):
+    def test_the_far_view_follows_the_near_one(self):
+        """From half a kilometre off, a street kept its old outline."""
+        far = bytearray(blob(0, 0, 10000, 20, 20, 80, 5, 8 | G.PAVEMENT))
+        G.planes(far)[2][60, 60] = 5  # water, which the near tile never was
+        was, now = blob(2500, 0, 2500, 10, 5, 80, 5, G.PAVEMENT), blob(2500, 0, 2500, 10, 5, 80, 9, G.ASPHALT)
+        _, ground, cls, _ = G.planes(G.follow(far, [(was, now)]))
+        middle = (np.arange(508) * 20 - 80 + 10)
+        inside = (middle >= 2500) & (middle < 5000)
+        down = (middle >= 0) & (middle < 2500)
+        want = np.where(np.outer(down, inside), 8 | G.ASPHALT, 8 | G.PAVEMENT)
+        want[60, 60] = 5
+        self.assertTrue((cls == want).all())
+        self.assertEqual(ground[0, [124, 125, 250, 251]].tolist(), [5, 9, 9, 5])
 
 
 class Heights(unittest.TestCase):
@@ -108,6 +131,13 @@ class Surfaces(unittest.TestCase):
         self.assertAlmostEqual(G.edging(road, [], inner).length, 2200)
         left = G.edging(road, [box(-20, 990, 120, 2000)], inner)
         self.assertAlmostEqual(left.length, 100 + 2 * 990)
+
+    def test_a_kerb_keeps_its_road_on_the_right(self):
+        """The builder guessed the side from centrelines, and swapped the Embarcadero's lanes with its promenade."""
+        road = box(0, 0, 100, 1000)
+        north = [(100, 1000), (100, 0)]  # the walk is east, at (-dz, dx)
+        for way in (north, north[::-1]):
+            self.assertEqual(list(G.faced(LineString(way), road).coords), north)
 
     def test_asphalt_paving_and_yard_do_not_climb_a_bank(self):
         for kind in (1, 2, 6):

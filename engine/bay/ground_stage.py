@@ -20,12 +20,12 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, gaussian_filter, median_filter, uniform_filter
 import shapely
-from shapely.geometry import LineString, box, shape
+from shapely.geometry import LineString, Point, box, shape
 from shapely.ops import linemerge
 
 from coverage import bounds
 from street_detail import furthest, half_width
-from street_graph import PROJECT, clip_motorway_kerbs, ground_way
+from street_graph import PROJECT, ground_way
 from street_surface import ISLAND, NONE, OPEN, ROAD, STEPS, WALK, Survey, mask, parts
 
 HERE = Path(__file__).resolve().parent
@@ -70,12 +70,13 @@ def survey(inputs, graphs, kerbs):
         for r in graph["roads"] + graph["closed"]:
             key = tuple(sorted(map(tuple, r["line"])))
             (roads if ground_way(r) else raised)[key] = (
-                r["line"], SERVICE if r["highway"] == "service" else half_width(r["lanes"]), furthest(r["lanes"]))
+                r["line"], SERVICE if r["highway"] == "service" else half_width(r["lanes"]), furthest(r["lanes"]),
+                r["highway"] in ("service", "busway"))
         for e in graph["pavements"]:
             if e["kind"] == "steps" and ground_way(e):
                 steps[tuple(sorted(map(tuple, e["line"])))] = e["line"]
     return (Survey([(layer, points) for layer, _, points in kerbs], lots.values(), roads.values(), steps.values()),
-            [LineString(line).buffer(far) for line, _, far in raised.values()])
+            [LineString(line).buffer(far) for line, _, far, _ in raised.values()])
 
 
 def edging(road, raised, inner):
@@ -83,6 +84,14 @@ def edging(road, raised, inner):
     draws the edge from half-metre samples, and it wanders."""
     edge = road.boundary.intersection(inner)
     return shapely.difference(edge, shapely.union_all(raised)) if raised else edge
+
+
+def faced(line, road):
+    """The line with the road on its right as the core walks it: x east, z south, and (-dz, dx) towards the walk."""
+    a, b = max(zip(line.coords, line.coords[1:]), key=lambda s: np.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]))
+    (x, z), (u, v) = a, np.subtract(b, a) / np.hypot(*np.subtract(b, a))
+    x, z = (a[0] + b[0]) / 2 - v, (a[1] + b[1]) / 2 + u
+    return line.reverse() if road.contains(Point(x, z)) else line
 
 
 def road_kerbs(name):
@@ -96,10 +105,10 @@ def road_kerbs(name):
     merged = linemerge(edge) if edge else shapely.MultiLineString()
     rows = []
     for i, line in enumerate(parts(merged, "LineString")):
-        points = [[round(x), round(z)] for x, z in shapely.simplify(line, 0.2).coords]
+        points = [[round(x), round(z)] for x, z in faced(shapely.simplify(line, 0.2), faces[ROAD]).coords]
         points = [p for k, p in enumerate(points) if k == 0 or p != points[k - 1]]
         if len(points) > 1 and line.length >= 10:
-            rows.append({"id": f"{name}/{i}", "line": points})
+            rows.append({"id": f"{name}/{i}", "line": points, "road": "right"})
     return name, rows
 
 
@@ -330,6 +339,52 @@ def grades(path):
         return np.frombuffer(f.read(2 * n * n), "<i2").reshape(n, n).copy()
 
 
+def planes(blob):
+    """A tile's header and its ground, class and tint, as views of its bytes."""
+    h = struct.unpack_from("<16i", blob)
+    g, t = h[5], h[9]
+    at = 64 + 2 * g * g + 2 * t * t
+    return (h, np.frombuffer(blob, "<i2", g * g, 64).reshape(g, g), np.frombuffer(blob, np.uint8, t * t, at).reshape(t, t),
+            np.frombuffer(blob, np.uint8, t * t, at + t * t).reshape(t, t))
+
+
+def follow(far, near):
+    """Bring a coarse tile up to date with the near tiles inside it, each a pair of blobs before and after. A coarse
+    sample is the middle one of its block and a coarse height the one at its corner (earth.py `coarsen`), so only the
+    ones whose near sample changed move. What a coarse sample says of a roof or a crown stays."""
+    far = bytearray(far)
+    h, ground, cls, tint = planes(far)
+    mid = h[8] // 2
+    for was, now in near:
+        (n, g0, c0, t0), (_, g1, c1, t1) = planes(was), planes(now)
+        x, z, size = n[1:4]
+        i, j = [np.arange(h[9]) * h[8] + h[o] + mid for o in (10, 11)]
+        col, row = np.flatnonzero((i >= x) & (i < x + size)), np.flatnonzero((j >= z) & (j < z + size))
+        fine = np.ix_((j[row] - n[11]) // n[8], (i[col] - n[10]) // n[8])
+        here = np.ix_(row, col)
+        a, b, old = c0[fine], c1[fine], cls[here]
+        moved = (a & 7 != b & 7) & (old & 7 == a & 7)
+        cls[here] = np.where(moved, old & 24 | b & 7, old)
+        tint[here] = np.where(moved, t1[fine], tint[here])
+        i, j = [np.arange(h[5]) * h[4] + h[o] for o in (6, 7)]
+        col, row = np.flatnonzero((i >= x) & (i <= x + size)), np.flatnonzero((j >= z) & (j <= z + size))
+        fine, here = np.ix_((j[row] - n[7]) // n[4], (i[col] - n[6]) // n[4]), np.ix_(row, col)
+        ground[here] = np.where((g0[fine] != g1[fine]) & (ground[here] == g0[fine]), g1[fine], ground[here])
+    return bytes(far)
+
+
+def farther(job):
+    level, key, keys = job
+    path = OUT / f"tiles/{level}/{key}.bay"
+    before = path.read_bytes()
+    after = follow(before, (((PINNED / "tiles/0" / (k + ".bay")).read_bytes(), (OUT / "tiles/0" / (k + ".bay")).read_bytes())
+                            for k in keys))
+    if after != before:
+        path.unlink()
+        path.write_bytes(after)
+    return after != before
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("out", type=Path)
@@ -373,6 +428,18 @@ def main():
             path.write_bytes(blob)
         for row in tiles.values():
             record(row)
+        jobs = []
+        for level, listing in enumerate(manifest["levels"][1:], 1):
+            for key, row in listing["tiles"].items():
+                h = struct.unpack_from("<16i", (args.release / row["path"]).read_bytes()[:64])
+                x, z, wide = h[10], h[11], h[9] * h[8]
+                inside = [k for k in keys for a, b in [map(int, k.split("_"))]
+                          if x - 2500 < a * 2500 < x + wide and z - 2500 < b * 2500 < z + wide]
+                if inside:
+                    jobs.append((level, key, inside))
+        far = sum(pool.map(farther, jobs))
+        for level, key, _ in jobs:
+            record(manifest["levels"][level]["tiles"][key])
         squares = [n for n in manifest["graph"] if not args.around or near.intersects(box(*[v * 10 for v in bounds(n)]))]
         cut = dict(pool.map(road_kerbs, squares))
         for name, row in manifest["graph"].items():
@@ -381,7 +448,6 @@ def main():
             graph["ground"] = 1  # the build then takes the kerbs from here (sf/kerbs.mjs cityGraphs)
             if name in cut:
                 graph["kerbs"] = cut[name]
-                clip_motorway_kerbs(graph)
             path.unlink()
             path.write_text(json.dumps(graph, separators=(",", ":")))
             record(row)
@@ -392,7 +458,7 @@ def main():
     args.release.rename(args.release.with_name(new))
     (args.out / "current.json").write_text(json.dumps(
         {"version": 1, "release": new, "manifest": f"releases/{new}/manifest.json"}))
-    print(f"release {new}: {len(keys)} tiles, {total / 4:.0f} m2 of ground changed")
+    print(f"release {new}: {len(keys)} tiles, {total / 4:.0f} m2 of ground changed, {far} coarse tiles follow")
 
 
 if __name__ == "__main__":

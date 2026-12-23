@@ -107,6 +107,56 @@ class Surfaces(unittest.TestCase):
         at = lambda x: row[x // 5]
         self.assertEqual([at(x) for x in (440, 460, 545, 560, 580)], [NONE, ROAD, ROAD, NONE, NONE])
 
+    def test_a_gap_between_a_dead_end_and_the_next_street_stays_unpaved(self):
+        """Kerbs were surveyed along a street that was never built, through what is a garden."""
+        dead, through = ([(-1500, 0), (0, 0)], 50, 100), ([(500, -3000), (500, 3000)], 50, 100)
+        kerbs = [("CURBS", [(-1500, z), (440, z), (450, 2 * z), (450, 60 * z)]) for z in (-50, 50)]
+        got = city(kerbs=kerbs, lots=(), roads=(dead, through)).raster(-500, -500, 240)
+        at = lambda x, z: got[(z + 500) // 5, (x + 500) // 5]
+        self.assertEqual([at(-100, 0), at(500, 0)], [ROAD, ROAD])
+        self.assertNotIn(ROAD, [at(x, z) for x in (200, 300) for z in (-30, 0, 30)])
+
+    def test_a_street_through_a_divided_block_is_as_wide_as_any(self):
+        block = ("CURBS", ring(0, 0, 2000, 2000))
+        got = city(kerbs=(block,), lots=[box(30, 30, 1970, 1970)], roads=[([(1000, -500), (1000, 2500)], 48, 98)]).raster(800, 900, 80)
+        self.assertEqual([got[20, (x - 800) // 5] == ROAD for x in (900, 940, 960, 1040, 1055)], [False, False, True, True, False])
+
+    def test_a_wide_corner_fills_to_its_kerb(self):
+        """Where three streets met round a wide bend, pockets of paving stood between the lanes and the kerb."""
+        a, b, c = (1000, 700), (1300, 1000), (1000, 1300)
+        ways = [(a, b), (b, c), (c, a), (a, (1000, -500)), (c, (1000, 2500)), (b, (2500, 1000))]
+        roads = [(list(line), 45, 115) for line in ways]
+        kerb = ("CURBS", [(1100, -500), (1100, 600), (1250, 800), (1400, 900), (2500, 900)])
+        got = city(kerbs=(kerb,), lots=(), roads=roads).raster(900, 500, 120)
+        at = lambda x, z: got[(z - 500) // 5, (x - 900) // 5]
+        self.assertEqual([at(1150, 750), at(1230, 840), at(1000, 700)], [ROAD] * 3)
+
+    def test_a_kerb_up_the_hill_belongs_to_another_street(self):
+        """A waterfront road swelled 15 m up a bank to the kerb of a street nobody built."""
+        shore = ([(500, -3000), (500, 3000)], 48, 115)
+        got = city(kerbs=(("CURBS", [(650, -200), (650, 200)]),), lots=(), roads=(shore,)).raster(300, -500, 200)
+        at = lambda x, z: got[(z + 500) // 5, (x - 300) // 5]
+        self.assertEqual([at(540, 0) == ROAD, at(600, 0) == ROAD, at(640, 0) == ROAD], [True, False, False])
+
+    def test_a_kerb_loop_with_a_street_inside_is_a_kerb_and_not_an_island(self):
+        """The Ferry Plaza's loop takes in the northbound Embarcadero, which was paved from the plaza to the promenade."""
+        loop = ("ISLANDS", ring(100, -2000, 560, 2000))
+        at = lambda got, x: got[20, x // 5]
+        street, track = ([(500, -3000), (500, 3000)], 60, 110), ([(250, -3000), (250, 3000)], 60, 110, True)
+        got = city(kerbs=(loop,), lots=(), roads=(street, track)).raster(0, 0, 300)
+        self.assertEqual([at(got, x) for x in (480, 500, 550)], [ROAD] * 3)
+        self.assertEqual([at(got, x) for x in (200, 250, 450)], [ISLAND] * 3)
+        self.assertEqual(at(got, 580), WALK)
+        # Further on the street comes within 2 m of the loop's edge.
+        bent = ([(500, -3000), (500, 0), (540, 200), (540, 3000)], 60, 110)
+        got = city(kerbs=(loop,), lots=(), roads=(bent,)).raster(0, 1000, 300)
+        self.assertEqual([at(got, x) for x in (450, 520, 550, 580)], [ISLAND, ROAD, ROAD, WALK])
+        # A busway through the plaza, or a centreline along a thin median, leaves it an island.
+        got = city(kerbs=(loop,), lots=(), roads=((*street, True),)).raster(0, 0, 300)
+        self.assertEqual(at(got, 500), ISLAND)
+        got = city(kerbs=(("ISLANDS", ring(480, -2000, 520, 2000)),), lots=(), roads=(street,)).raster(0, 0, 300)
+        self.assertEqual(at(got, 500), ISLAND)
+
     def test_a_lot_that_crosses_itself(self):
         """Repairing such an outline leaves lines beside its polygons, which stopped seven tiles of the city."""
         from shapely.geometry import Polygon

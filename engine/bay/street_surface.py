@@ -16,10 +16,11 @@ Coordinates are the engine's cells (10 cm, x east, z south). The answer for a pl
 tile asks, because every question is put to the one survey.
 """
 import math
+from collections import Counter
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.strtree import STRtree
 
 NONE, ROAD, WALK, ISLAND, STEPS, OPEN = range(6)
@@ -28,8 +29,11 @@ CLOSE = 20  # a kerb whose own ends are this near is a closed block face
 WALK_WIDTH = 30  # a walk beside a road with no surveyed kerb, where no lot ends it sooner
 STRIP = 25  # half the width under which ground left between a walk and a lot is more of the walk, not a bank
 MOUTH = 60  # cells past a road's furthest reach that it still looks for a kerb, for the mouth of a junction
+JUNCTION = 400  # cells from where three roads meet that its kerbs can be
 FLARE = 30  # cells. The curve a road's edge makes into a side street, where no kerb draws it
 HOLE, PLOT = 1000, 25000  # square cells: the smallest gap in a road worth keeping, and where kerbs were surveyed
+DEEP = 30  # cells inside a kerb loop where a street has its lanes there, and is not a line drawn along a median
+POCKET = 80000  # square cells between a junction's lanes and its kerb
 GAP = 300  # the widest mouth of an unbuilt street that a kerb line is carried across
 PARKING, LANE = 30, 15  # cells of a road's half width that are parking, and the least that is lanes
 GRID = 1 / 64  # overlays snap to this. Surveyed rings that share an edge to the last bit otherwise fail in GEOS
@@ -116,22 +120,26 @@ def behind(kerb, line, far):
     return quads([a, b, end(b, fb), end(a, fa)] for a, b, fa, fb in sides(kerb, line))
 
 
-def facing(kerb, line, others=()):
+def facing(kerb, line, others=(), beyond=lambda point: True, reach=math.inf):
     """The pieces of kerb that edge a road, each as (from, to, foot of from, foot of to). A kerb that turns off belongs to the corner of a side
     street, so its turn counts only where one of the `others` (lines) is there and runs another way. Where nobody
-    built the side street, the road's edge goes straight past."""
+    built the side street, the road's edge goes straight past. Past the road's own `reach` a kerb counts only
+    where `beyond` says so of it."""
     def keep(a, b, foot):
         piece = (b - a) / max(np.hypot(*(b - a)), 1e-6)
         way, out = heading(line, foot), (a - foot) / np.hypot(*(a - foot))
         if abs(out @ way) > 0.5:
             return False  # past this road's end, where the next one answers
         turn = abs(across(piece, way))
+        if np.hypot(*(a - foot)) > reach and not beyond(a):
+            return False
         return turn < 0.3 or turn < 0.75 and any(abs(across(heading(o, a), way)) > 0.6 for o in others)
     return [side for side in sides(kerb, line) if keep(side[0], side[1], side[2])]
 
 
 def bridges(runs, lines):
-    """The ground between the centrelines and the gaps in a kerb line: two ends that point at each other."""
+    """The ground between the centrelines and the gaps in a kerb line: two ends that point at each other, with a road
+    beside the whole gap. Without one they are the kerbs of a street that was never built, on both sides of the gap."""
     merged = shapely.line_merge(shapely.union_all(runs, grid_size=GRID))
     ends, ways = [], []
     for run in parts(merged, "LineString"):
@@ -148,9 +156,11 @@ def bridges(runs, lines):
             far = np.maximum(np.hypot(*to.T), 1e-6)
             level = np.minimum(to @ way, -(to * ways[i + 1:]).sum(axis=1)) / far
             for j in np.flatnonzero((far > 1) & (far < GAP) & (level > 0.93)):
-                pair = shapely.points([end, ends[i + 1 + j]])
-                feet = [shapely.get_coordinates(shapely.shortest_line(p, lines))[1] for p in pair]
-                out.append([end, ends[i + 1 + j], feet[1], feet[0]])
+                line = np.linspace(end, ends[i + 1 + j], 5)
+                feet = np.array([shapely.get_coordinates(shapely.shortest_line(p, lines))[1] for p in shapely.points(line)])
+                beside = np.abs((line - feet) @ (to[j] / far[j])) < 0.4 * np.hypot(*(line - feet).T)
+                if beside.all():
+                    out.append([end, ends[i + 1 + j], feet[-1], feet[0]])
     return quads(out)
 
 
@@ -178,15 +188,38 @@ class Layer:
 
 class Survey:
     """The city's street survey. `kerbs` holds (layer name, points), `roads` (points, half width, furthest reach),
-    `lots` polygons and `steps` lines of points."""
+    `lots` polygons and `steps` lines of points. A road's fourth field marks a driveway or a busway, which may cross a
+    block or an island and leave it one."""
 
     def __init__(self, kerbs, lots, roads, steps):
-        blocks, islands, open_kerbs = [], [], []
+        blocks, islands, open_kerbs, inside = [], [], [], []
+        roads = [(LineString(line), half, reach, *minor) for line, half, reach, *minor in roads]
+        streets = [road for road in roads if not any(road[3:])]
+        crossing = STRtree([road[0] for road in streets])
+
+        def held(face, name):
+            """The lanes of the streets inside a kerb loop, if one of them is well inside it."""
+            within = [streets[i] for i in crossing.query(face, predicate="intersects")]
+            inner = face.buffer(-DEEP)
+            if not any(road[0].intersection(inner).length > 2 * DEEP for road in within):
+                return []
+            lanes = lambda half: max(half - PARKING, LANE) if name == "ISLANDS" else half
+            return [line.buffer(lanes(half)) for line, half, *_ in within if line.intersection(face).length > 2 * DEEP]
+
         for name, points in kerbs:
             if len(points) < 2:
                 continue
             face = solid(points) if math.dist(points[0], points[-1]) <= CLOSE else None
-            if name == "ISLANDS":
+            lanes = held(face, name) if face is not None else []
+            if lanes:
+                # The survey drew some loops round a street as well: a plaza with the lanes beside it, a block that has
+                # since been divided. Their line is still a kerb, and a strip between it and the lanes is road.
+                open_kerbs.append(LineString(points))
+                if name != "ISLANDS":
+                    inside.extend(both(lane, face) for lane in lanes)
+                rest = [g for g in parts(cut(face, union(lanes))) if not g.buffer(-STRIP).is_empty]
+                (islands if name == "ISLANDS" else blocks).extend(rest)
+            elif name == "ISLANDS":
                 if face is not None:
                     islands.append(face)
             elif face is not None:
@@ -195,8 +228,11 @@ class Survey:
                 open_kerbs.append(LineString(points))
         self.blocks, self.islands, self.kerbs = Layer(blocks), Layer(islands), Layer(open_kerbs)
         self.lots = Layer(areas(g if g.is_valid else shapely.make_valid(g)) for g in lots)
-        self.roads = [(LineString(line), half, reach) for line, half, reach in roads]
+        self.inside = Layer(inside)
+        self.roads = [road[:3] for road in roads]
         self.road_tree = STRtree([r[0].buffer(r[2] + MOUTH) for r in self.roads])
+        met = Counter(tuple(end) for line in {r[0].wkb: r[0] for r in roads}.values() for end in (line.coords[0], line.coords[-1]))
+        self.forks = STRtree([Point(p) for p, n in met.items() if n > 2])
         self.steps = Layer(LineString(s) for s in steps if len(s) > 1)
 
     def faces(self, x0, z0, x1, z1):
@@ -212,9 +248,12 @@ class Survey:
         core = union(line.buffer(max(half - PARKING, LANE)) for line, half, _ in roads)
         # A lot may be drawn across a road (a freeway's, a park's). It never takes the lanes themselves,
         # but the parking beside them is a guess and the lot line is not.
+        # Where a block was divided the lots are still the old block's.
+        lots = cut(lots, union(self.inside.near(area)))
         land = cut(lots, core)
         kerbs = union(k.buffer(KERB) for k in self.kerbs.near(area))
         seen, runs = [], []
+        junction = lambda point: len(self.forks.query(Point(point), predicate="dwithin", distance=JUNCTION)) > 0
         for line, half, far in roads:
             far += MOUTH
             full = line.buffer(far)
@@ -223,7 +262,7 @@ class Survey:
             # A road is as wide as its lanes, and wider only where a kerb says so.
             edges = [g.boundary.intersection(full) for g in self.blocks.near(full)]
             others = [o for o, _, reach in roads if o is not line and o.distance(line) < reach]
-            edging = [side for k in near + edges for side in facing(k, line, others)]
+            edging = [side for k in near + edges for side in facing(k, line, others, junction, far - MOUTH)]
             runs.extend(LineString([a, b]) for a, b, _, _ in edging)
             full = union([line.buffer(half), *(both(q, full) for q in quads([a, b, fb, fa] for a, b, fa, fb in edging))])
             walls = [areas(shapely.clip_by_rect(g, *full.bounds)) for g in (blocks, kerbs, land)]
@@ -247,7 +286,14 @@ class Survey:
             return hole.area < HOLE or hole.area < PLOT and hole.distance(edges) < 150
         edges = shapely.union_all(runs) if runs else MultiPolygon()
         holes = [Polygon(h) for g in parts(road) for h in g.interiors if gap(h)]
-        road = cut(union([road, *holes]), blocks, islands, land)
+        # A pocket between a junction's lanes and its kerb is road too. Between the two kerbs of an unbuilt street most
+        # of the way round is kerb.
+        closed = union([road, blocks, kerbs])
+        for pocket in (Polygon(h) for g in parts(closed) for h in g.interiors):
+            if pocket.area < POCKET and 0.5 < pocket.exterior.intersection(road.buffer(1)).length / pocket.length < 0.9:
+                holes.append(pocket.buffer(2 * KERB))
+        road = cut(union([road, *holes]), blocks, islands, land, kerbs)
+        road = cut(road.buffer(1.5 * KERB).buffer(-1.5 * KERB), blocks, islands, land)
         public = cut(area, lots, road, islands)
         walk = both(public, union([blocks, road.buffer(WALK_WIDTH)]))
         rest = cut(public, walk)

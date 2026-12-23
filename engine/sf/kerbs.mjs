@@ -332,7 +332,10 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
 
       // Orient so LEFT of (a -> b) is PAVEMENT (+), RIGHT is ROAD (-).
       const area2 = closed ? signedArea2(simp) : 0
-      if (closed && !hasRoadInside(simp)) {
+      if (k.road === 'right') {
+        // Cut from the road's own shape (bay/ground_stage.py), so its side is known and never voted on.
+        emitRun(simp, closed)
+      } else if (closed && !hasRoadInside(simp)) {
         // Closed traffic/median/plaza island with no roads inside: interior is PAVEMENT -> want area2 > 0.
         if (area2 < 0) simp.reverse()
         emitRun(simp, true)
