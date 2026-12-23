@@ -42,7 +42,7 @@ function takeOf(asset: CharacterAsset, clip: number, marks: TakeMarks): Take {
   // Up on something, the legs have it again once the hips are nearly as high as a standing body's, and in over the edge.
   let land = marks.land
   if (Number.isNaN(land)) { let i = Math.min(count - 1, Math.ceil(marks.plant * HZ)); while (i < count - 1 && !(way[i * 3 + 1] > -3 && way[i * 3] > 1.5)) i++; land = i / HZ }
-  return { seconds, hz: HZ, way, plant: marks.plant, land, depth: marks.depth, floor: -edge[1], past: marks.past, grips }
+  return { seconds, hz: HZ, way, plant: marks.plant, land, depth: marks.depth, floor: -edge[1], past: marks.past, grips, down: marks.down, low: marks.low }
 }
 
 const known = new WeakMap<CharacterAsset, { clips: number; takes: Takes; all: boolean }>()

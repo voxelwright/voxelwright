@@ -20,14 +20,20 @@ export interface TakeMarks {
   /** How much of the clip is played, where it is not all of it. */
   readonly to?: number
   readonly loop?: boolean
+  /** A landing: when its feet meet the ground. A slide or a roll: from when to when it is right down. */
+  readonly down?: number
+  readonly low?: readonly [number, number]
 }
+/** When a body that landed or slid is up enough for its legs to have it again (seconds into the clip), where that is before its end. */
+const UP: Partial<Record<CanonicalClipKey, number>> = { dropRoll: 1.62, landHeavy: 1.3, slide: 1.7 }
 
 /** A measured row of the traversal clips, as marks. */
 function marksOf(clip: CanonicalClipKey, c: TraversalClip): TakeMarks {
-  const past = c.landing !== null && c.depth < 9, held = c.handPlant !== null && c.handRelease !== null
+  const past = c.height > 0 && c.landing !== null && c.depth < 9, held = c.handPlant !== null && c.handRelease !== null
   const grips = held ? [false, true].filter((right) => c.hand === 'both' || right === (c.hand === 'right')).map((right) => ({ right, from: c.handPlant!, to: c.handRelease! })) : []
   return {
-    clip, past, grips, loop: c.loop, depth: c.depth * 10, plant: c.handPlant ?? c.footOn ?? 0, land: past ? c.landing! : c.height > 0 ? NaN : c.landing ?? c.seconds,
+    clip, past, grips, loop: c.loop, depth: c.depth * 10, plant: c.handPlant ?? c.footOn ?? 0, land: past ? c.landing! : c.height > 0 ? NaN : UP[clip] ?? c.landing ?? c.seconds,
+    ...(c.height === 0 && c.landing !== null && { down: c.landing }), ...(c.low && { low: c.low }),
     ...(c.height > 0 && { edge: { ahead: c.forward * 10, rise: c.height * 10 } }),
   }
 }

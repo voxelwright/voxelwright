@@ -394,7 +394,7 @@ export function person(o: {
   const struckWay: [number, number, number] = [0, 0, -1]
   // Climbing and going over things (#2498): while `held` the way it goes is traverse.ts's, and the core's body is put after it.
   let takes: () => Takes = () => NO_TAKES, posed: Posed | null = null
-  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can) }) : null
+  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`SETS_OFF`). */

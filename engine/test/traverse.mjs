@@ -92,6 +92,18 @@ for (const own of [false, true]) {
     assert.equal(r.did[0], 'dropRoll')
   }
   {
+    // A slide: how far it goes on the level, down a street of a quarter (steps a cell high, as the city's are), and into a wall.
+    const down = (from, to) => (s) => [...FAST, ...(s.t > from && s.t < to ? ['KeyC'] : [])], hill = Array.from({ length: 150 }, (_, i) => [-60, -2 - i, 100 + i * 4, 60, -1 - i, 104 + i * 4])
+    const long = (r) => { const on = r.rows.filter((s) => s.take === 'slide'); return on.length ? Math.hypot(on.at(-1).at[2] - on[0].at[2], on.at(-1).at[1] - on[0].at[1]) : 0 }
+    const flat = go({ keys: down(1.6, 6) }), steep = go({ seconds: 6, floor: 100, blocks: hill, keys: down(1.75, 6) }), tap = go({ keys: down(1.6, 1.7) }), wall = go({ blocks: [[-60, 0, 150, 60, 40, 170]], keys: down(1.6, 6) })
+    say('a slide on the level', flat); say('a slide down a steep street', steep); say('a slide, C let go', tap); say('a slide at a wall', wall)
+    assert.ok(flat.did[0] === 'slide' && long(flat) > 60 && long(flat) < 110, `on the level it goes some metres (${long(flat).toFixed(0)} cells)`)
+    assert.ok(steep.did[0] === 'slide' && long(steep) > long(flat) * 1.7, `and down a hill far further (${long(steep).toFixed(0)})`)
+    assert.ok(tap.did[0] === 'slide' && tap.busy < 2, 'let go, it comes up out of it')
+    assert.ok(wall.end.at[2] < 150, 'and a wall stops it')
+    assert.ok(!go({ seconds: 3, keys: (s) => ['KeyW', ...(s.t > 1.6 ? ['KeyC'] : [])] }).did.length, 'at a jog, C is a crouch')
+  }
+  {
     const r = go({ seconds: 3, keys: (s) => (s.t > 1 && s.t < 1.1 ? ['KeyW', 'Space'] : ['KeyW']) })
     say('Space with nothing ahead', r)
     assert.ok(!r.did.length && r.high > 6 && r.high < 11, 'is a jump')

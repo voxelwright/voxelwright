@@ -37,6 +37,9 @@ export interface Take {
   /** Whether it comes down past what it goes over, not on top of it. */
   readonly past: boolean
   readonly grips: readonly Grip[]
+  /** A landing: when in it the feet meet the ground. A slide or a roll: from when to when it is right down. */
+  readonly down?: number
+  readonly low?: readonly [number, number]
 }
 export type Takes = Partial<Record<TakeName, Take>>
 
@@ -88,8 +91,12 @@ const HOP = { least: 5, most: 16, leap: 23 } as const
 export const WALL = { up: 13, down: 16, along: 11, grip: 11, rest: 3 } as const
 const PULL = 98
 
-/** How much quicker than recorded a body pulls itself up onto something, and how fast it sets off from there (cells a second). */
-const PULLS = { pushed: 1.45, idle: 1.2, off: 26 }
+/** A slide: how fast one has to be going, what the drop to the ground adds, the most it comes to down a hill, what the ground takes of it
+ * (cells a second, a second), when it is over, and how quickly it is steered (radians a second). */
+const SLIDE = { from: 48, push: 8, most: 125, drag: 33, stops: 26, steers: 1.1 } as const
+/** How much quicker than recorded a body pulls itself up onto something, and how fast it sets off from there (cells a second); `run`: from
+ * up a low thing that it took at a run. */
+const PULLS = { pushed: 1.45, idle: 1.2, off: 26, run: 50 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const smooth = (u: number) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x) }
@@ -278,7 +285,7 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
   return {
     step(dt, asks) {
       // Up to the edge at the pace it came with. Up onto something the recording takes its time: pushed on, it is played quicker.
-      const met = smooth((t - began) / Math.max(0.05, take.plant - began)), pushes = take.past ? 1 : asks.wish ? PULLS.pushed : PULLS.idle
+      const met = smooth((t - began) / Math.max(0.05, take.plant - began)), pushes = take.past || name === 'mantleRun' ? 1 : asks.wish ? PULLS.pushed : PULLS.idle
       t += dt * (haste + (pushes - haste) * met)
       const now = place(t)
       if (dt > 0) speed = now.map((v, a) => (v - was[a]) / dt) as Vec3
@@ -287,7 +294,7 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
         // On at the pace it came with, the way the player now asks for if that is not back over it.
         const way = asks.wish && asks.wish[0] * into[0] + asks.wish[1] * into[1] > 0.2 ? asks.wish : into
         // (Over something it keeps its run. Up on something it has stopped, and sets off from there.)
-        const kept = take.past ? entry * 0.94 : Math.min(entry, PULLS.off)
+        const kept = take.past ? entry * 0.94 : Math.min(entry, name === 'mantleRun' ? PULLS.run : PULLS.off)
         const pace = asks.wish ? clamp(Math.max(kept, Math.hypot(speed[0], speed[2])), 0, asks.top) : Math.min(entry, 12)
         return { speed: [way[0] * pace, falls ? speed[1] : 0, way[1] * pace], grounded: !falls, yaw: yawOf(falls ? into : way), feet: falls ? undefined : [now[0], at[1] + floor, now[2]] }
       }
@@ -335,22 +342,60 @@ export function landing(s: Section, drop: Drop, speed: number, jump: number): { 
   return best
 }
 
+/** The ground under a body that keeps to it: how high it is at a place (NaN where there is none), and whether something is in the way there. */
+interface Ground { floorAt(x: number, y: number, z: number): number; shut(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean }
 /** Along the ground on a recording that keeps to it: a roll, a slide. */
-function along(name: TakeName, take: Take, asks: Asks, floorAt: (x: number, y: number, z: number) => number, out: number): Move {
+function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: number): Move {
   const way: [number, number] = [Math.sin(asks.yaw), -Math.cos(asks.yaw)], entry = Math.hypot(asks.speed[0], asks.speed[2])
-  let t = 0
-  const at: Vec3 = [...asks.feet], base = wayAt(take, 0), own = (wayAt(take, take.seconds)[0] - base[0]) / take.seconds, rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
+  // (It has been falling: it comes in where the recording's own feet meet the ground.)
+  const began = take.down ?? 0
+  let t = began
+  const at: Vec3 = [...asks.feet], own = (wayAt(take, take.land)[0] - wayAt(take, began)[0]) / Math.max(0.1, take.land - began), rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
   return {
     step(dt, asks) {
       const f = wayAt(take, t)[0]
       t += dt
       const go = (wayAt(take, t)[0] - f) * rate
-      const x = at[0] + way[0] * go, z = at[2] + way[1] * go, floor = floorAt(x, at[1] + STEP_UP, z)
+      const x = at[0] + way[0] * go, z = at[2] + way[1] * go, floor = ground.floorAt(x, at[1] + STEP_UP, z)
+      if (go > 0 && ground.shut(at, way, 8)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
       if (Number.isNaN(floor)) return { speed: [way[0] * entry * 0.8, 0, way[1] * entry * 0.8], grounded: false, yaw: asks.yaw }
       at[0] = x; at[2] = z
       at[1] += clamp(floor - at[1], -40 * dt, 30 * dt)
       if (t >= take.land) { const pace = asks.wish ? clamp(out * entry, 0, asks.top) : 10; return { speed: [way[0] * pace, 0, way[1] * pace], grounded: true, yaw: yawOf(way) } }
       return { feet: [...at], yaw: yawOf(way), take: name, t, left: null, right: null, speed: [way[0] * go / Math.max(dt, 1e-4), 0, way[1] * go / Math.max(dt, 1e-4)] }
+    },
+  }
+}
+
+/** Down on a hip at a run, and on for as long as the ground and the run carry it: down a steep street that is a long way. */
+function slides(take: Take, asks: Asks, ground: Ground): Move {
+  const at: Vec3 = [...asks.feet], low = take.low ?? [0.7, 1.35], middle = (low[0] + low[1]) / 2, was: Vec3 = [...asks.speed]
+  let t = 0, held = 0, pace = Math.min(SLIDE.most, Math.hypot(was[0], was[2]) + SLIDE.push), way: [number, number] = [was[0], was[2]], slope = 0
+  const long = Math.hypot(...way) || 1
+  way = [way[0] / long, way[1] / long]
+  return {
+    step(dt, asks) {
+      // (Held down, the recording waits in its middle, moving a little about it.)
+      const holds = asks.crouch && pace > SLIDE.stops && t >= middle
+      held = holds ? held + dt : 0
+      if (!holds) t += dt
+      if (asks.wish) {
+        const side = way[0] * asks.wish[1] - way[1] * asks.wish[0], by = clamp(side, -1, 1) * SLIDE.steers * dt, c = Math.cos(by), s = Math.sin(by)
+        way = [way[0] * c - way[1] * s, way[0] * s + way[1] * c]
+      }
+      pace = clamp(pace - (SLIDE.drag + slope * PULL) * dt, 0, SLIDE.most)
+      const x = at[0] + way[0] * pace * dt, z = at[2] + way[1] * pace * dt, floor = ground.floorAt(x, at[1] + STEP_UP, z)
+      if (ground.shut(at, way, 7)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
+      // Off an edge, or up against something: the legs have it.
+      if (Number.isNaN(floor)) return { speed: [way[0] * pace, 0, way[1] * pace], grounded: false, yaw: yawOf(way) }
+      const rise = clamp(floor - at[1], -60 * dt, 30 * dt)
+      // (How steep it is, over a metre and a half: the ground is in steps of a cell.)
+      const over = ground.floorAt(x + way[0] * 8, at[1] + 9, z + way[1] * 8), under = ground.floorAt(x - way[0] * 8, at[1] + 9, z - way[1] * 8), up = (over - under) / 16
+      if (!Number.isNaN(up)) slope += (clamp(up, -0.6, 0.6) - slope) * Math.min(1, dt * 8)
+      at[0] = x; at[1] += rise; at[2] = z
+      // Up out of it: at once where it is let go, and into whatever is asked for then.
+      if (t >= take.land || (asks.jump && t > low[0])) { const on = asks.wish ? Math.min(asks.top, Math.max(pace, 30)) : Math.min(pace, 20); return { speed: [way[0] * on, 0, way[1] * on], grounded: true, yaw: yawOf(way) } }
+      return { feet: [...at], yaw: yawOf(way), take: 'slide', t: t + 0.07 * Math.sin(held * 4), left: null, right: null, speed: [way[0] * pace, 0, way[1] * pace] }
     },
   }
 }
@@ -469,14 +514,24 @@ export interface Traverse {
   /** Comes down from a height: a roll where it goes on, else down on its hands. False where there is no recording of it. */
   lands(asks: Asks, impact: number): boolean
 }
-export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number }): Traverse {
+/** `push`: how far cars and people put a body at a place aside, or null for not at all. */
+export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number; push?: (at: Readonly<Vec3>) => readonly number[] | null | undefined }): Traverse {
   const section = new Section()
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false
   const floorAt = (x: number, y: number, z: number) => {
     const found = o.columns(x, Math.floor(y) - 64, z, 1, 0, 1, 1, 1)
     if (!found) return NaN
     for (let n = 64; n >= 0; n--) if (found[n >> 5] >>> (n & 31) & 1) return Math.floor(y) - 64 + n + 1
     return NaN
+  }
+  const ground: Ground = {
+    floorAt,
+    shut(at, way, high) {
+      const found = o.columns(at[0], Math.round(at[1]) + STEP_UP + 1, at[2], way[0], way[1], 7, 1, 1), rows = (1 << (high - STEP_UP)) - 1
+      if (found) for (let i = 2; i < 7; i++) if (found[i * 3] & rows) return true
+      const by = o.push?.(at)
+      return !!by && by[0] * way[0] + by[2] * way[1] < -0.3
+    },
   }
   const pick = (names: TakeName[]): [TakeName, Take] | null => { const takes = o.takes(); for (const n of names) { const t = takes[n]; if (t) return [n, t] } return null }
   const begin = (edge: Edge, name: TakeName, asks: Asks): Move | null => { const take = o.takes()[name]; return take ? overEdge(name, take, edge, asks) : null }
@@ -585,6 +640,9 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     step(dt, asks) {
       waits = false
       airFor = asks.off ? airFor + dt : 0
+      const drops = asks.crouch && !crouched, slide = o.takes().slide
+      crouched = asks.crouch
+      if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = slides(slide, asks, ground)
       if (!move) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
       if (!move) { doing = null; return null }
       const out = move.step(dt, asks)
@@ -595,8 +653,11 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     lands(asks, impact) {
       const takes = o.takes(), pace = Math.hypot(asks.speed[0], asks.speed[2])
       const name: TakeName = asks.wish && pace > 18 ? 'dropRoll' : 'landHeavy', take = takes[name]
-      if (move || !take || impact < 68) return false
-      move = along(name, take, asks, floorAt, 0.9); doing = name
+      if (move) return false
+      // Down at a run with the crouch held it goes on in a slide.
+      if (asks.crouch && takes.slide && pace >= SLIDE.from * 0.7) { move = slides(takes.slide, asks, ground); doing = 'slide'; crouched = true; return true }
+      if (!take || impact < 68) return false
+      move = along(name, take, asks, ground, 0.9); doing = name
       return true
     },
   }
