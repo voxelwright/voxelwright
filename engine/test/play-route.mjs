@@ -76,7 +76,7 @@ export function routeMath() {
 /** Runs in the page (its text is sent there): holds the keys until the end of the line, or until `stop()`. */
 function pageDriver({ line, wantKmh, endM }, math) {
   const e = globalThis.engine, total = math.lengthOf(line), LANES = [-3, 0, 3]
-  const st = { arrivedAtS: null, reachedM: 0, distM: 0, maxKmh: 0, speedSum: 0, speedN: 0, reversals: 0, blockedS: 0, offLineM: 0, driverMs: 0, driverWorstMs: 0, leftCar: false, insideCamera: 0, track: [], error: null }
+  const st = { arrivedAtS: null, reachedM: 0, distM: 0, maxKmh: 0, speedSum: 0, speedN: 0, reversals: 0, blockedS: 0, offLineM: 0, driverMs: 0, driverWorstMs: 0, leftCar: false, insideCamera: 0, rain: [e.rain, e.rain], track: [], error: null }
   const began = performance.now()
   let last = began, lane = 0, was = null, stuckS = 0, backUntil = 0, trackAt = -Infinity, carsAt = -Infinity
   const held = {}
@@ -129,7 +129,7 @@ function pageDriver({ line, wantKmh, endM }, math) {
       st.driverMs += took; if (took > st.driverWorstMs) st.driverWorstMs = took
     }
   }, 50)
-  globalThis.__routeDrive = { st, stop() { clearInterval(timer); letGo(); return { ...st, totalM: total } } }
+  globalThis.__routeDrive = { st, stop() { clearInterval(timer); letGo(); st.rain[1] = e.rain; return { ...st, totalM: total } } }
 }
 
 /**
@@ -137,11 +137,14 @@ function pageDriver({ line, wantKmh, endM }, math) {
  * the realm's own, begun from `seed`. The car is the garage's (`carSummon`), the one the night chase has, so the two
  * runs differ by the street and not by the car.
  */
-export async function setupRoute(page, route, { seed = 1, model = 'polygon' } = {}) {
+export async function setupRoute(page, route, { seed = 1, model = 'polygon', hour, rain } = {}) {
   const began = Date.now()
   const math = routeMath(), [x, z] = math.pointAt(route.line, ROUTE_START_M), heading = math.along(route.line, x, z).heading
-  await page.evaluate(({ x, z, heading, seed }) => {
+  await page.evaluate(({ x, z, heading, seed, hour, rain }) => {
     const e = globalThis.engine
+    // (The address asks for them too, but the page's own weather can move the rain after it has read the address.)
+    if (hour !== undefined) e.hour = hour
+    if (rain !== undefined) e.rain = rain
     // (With no arrival and no first view the page opens on its settings, which hold the game still: put away as Resume does.)
     e.realmControls?.fold?.(true)
     if (e.street) e.street.rng = (seed * 2654435761) >>> 0 || 1
@@ -149,7 +152,7 @@ export async function setupRoute(page, route, { seed = 1, model = 'polygon' } = 
     e.me.walk(false)
     Object.assign(e.pose, { x, z, y: e.ground(x, z) + 3, yaw: heading + Math.PI / 2, pitch: -0.05 })
     e.street?.warmAt?.(x * 10, z * 10)
-  }, { x, z, heading, seed })
+  }, { x, z, heading, seed, hour, rain })
   await page.waitForFunction(([x, z]) => {
     const e = globalThis.engine, s = e.world.stats
     return (document.getElementById('loading')?.classList.contains('done') ?? true) && s.ready > 0 && s.wanted === 0 && s.stale === 0 && e.ground(x, z) > -2 && (e.street?.roads?.(x * 10, z * 10, 2600)?.length ?? 0) > 0
@@ -210,12 +213,14 @@ export async function driveRoute(page, route, { seconds, wantKmh = 45 }) {
   } catch (error) { if (error?.name !== 'TimeoutError') throw error /* out of time: said by `routeUnproven` */ }
   const st = await page.evaluate(() => globalThis.__routeDrive.stop()), r1 = (n) => Math.round(n * 10) / 10
   const { speedSum, speedN, ...rest } = st
-  return { ...rest, arrivedAtS: st.arrivedAtS === null ? null : r1(st.arrivedAtS), reachedM: r1(st.reachedM), totalM: r1(st.totalM), distM: r1(st.distM), maxKmh: r1(st.maxKmh), avgKmh: speedN ? r1(speedSum / speedN) : 0, blockedS: r1(st.blockedS), offLineM: r1(st.offLineM), driverMs: r1(st.driverMs), driverWorstMs: r1(st.driverWorstMs), unsticks: 0 }
+  const [from, to] = st.rain, rainMoved = Math.abs(from - to) > 0.05 ? [from, to] : null
+  return { ...rest, rainMoved, arrivedAtS: st.arrivedAtS === null ? null : r1(st.arrivedAtS), reachedM: r1(st.reachedM), totalM: r1(st.totalM), distM: r1(st.distM), maxKmh: r1(st.maxKmh), avgKmh: speedN ? r1(speedSum / speedN) : 0, blockedS: r1(st.blockedS), offLineM: r1(st.offLineM), driverMs: r1(st.driverMs), driverWorstMs: r1(st.driverWorstMs), unsticks: 0 }
 }
 
 /** Why a route run is not a measure of its street, or null. */
 export function routeUnproven(name, drive) {
   if (!drive) return null
+  if (drive.rainMoved) return `the weather changed on the ${name} route (rain ${drive.rainMoved.join(' to ')}): the frames are not of the sky asked for`
   if (drive.error) return `the ${name} route's driver failed: ${drive.error}`
   if (drive.leftCar) return `the car was lost on the ${name} route after ${drive.reachedM} of ${drive.totalM} m: the frames are not a drive of that street`
   if (drive.arrivedAtS === null) return `the car did not finish the ${name} route in the time given (${drive.reachedM} of ${drive.totalM} m, ${drive.blockedS} s held up, ${drive.reversals} reversals): the frames are not a drive of that street`
@@ -243,6 +248,7 @@ function selfCheck() {
   const alone = new Function(`return (${routeMath})()`)()
   check(alone.along([[0, 0], [10, 0]], 4, 1).s === 4, 'the arithmetic runs from its own text, as the page runs it')
   const done = { arrivedAtS: 25, reachedM: 280, totalM: 288.6, blockedS: 0, reversals: 0 }
+  check(/weather changed/.test(routeUnproven('clay', { ...done, rainMoved: [0.4, 1] }) ?? ''), 'nor is one whose weather moved under it')
   check(routeUnproven('clay', done) === null && /did not finish/.test(routeUnproven('clay', { ...done, arrivedAtS: null, reachedM: 90 }) ?? '') && /lost/.test(routeUnproven('clay', { ...done, leftCar: true }) ?? ''), 'an unfinished drive, or a lost car, is not a drive of the street')
   if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
   console.log('play-route: ok')
