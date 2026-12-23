@@ -10,6 +10,7 @@ globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST
 globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 
 const { createTierStorage } = await import('../page/sculpted-car-runtime/upload.ts')
+globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 const { createSlicedUpload } = await import('../page/sliced-upload.ts')
 const { VALOR_DUELIST_MANIFEST } = await import('../page/sculpted-car-manifest.ts')
 
@@ -17,12 +18,23 @@ const MB = 1024 * 1024
 let passed = 0
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ok ${name}`) }
 
-/** A device that keeps what is written, and the bytes written in each frame (task between `nextFrame`s). */
-function fakeDevice() {
+/** A device that keeps what is written, and the bytes written in each frame (task between `nextFrame`s). `features`: what it can compress. */
+function fakeDevice(features = []) {
   const frames = [0]
   const buffers = [], textures = []
   const note = (n) => { frames[frames.length - 1] += n }
+  /** What the texture compressor encoded into which level: its copies out of the block buffer. */
+  const copies = []
   const device = {
+    features: new Set(features),
+    lost: new Promise(() => {}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+    createShaderModule: () => ({}), createComputePipeline: () => ({}),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      copyBufferToTexture: (_from, to, [w, h]) => copies.push({ label: to.texture.label, level: to.mipLevel, y: to.origin[1], w, h }),
+      finish: () => ({}),
+    }),
     createBuffer(d) {
       const b = { label: d.label, size: d.size, usage: d.usage, data: new Uint8Array(d.size), destroy() {} }
       if (d.mappedAtCreation) {
@@ -39,12 +51,18 @@ function fakeDevice() {
       return t
     },
     queue: {
+      submit() {},
       writeBuffer(buf, at, data, dataOffset = 0, size) {
         const src = new Uint8Array(data.buffer, data.byteOffset + dataOffset, size ?? data.byteLength - dataOffset)
         buf.data.set(src, at)
         note(src.byteLength)
       },
       writeTexture(dest, data, layout, [w, rows]) {
+        if (dest.texture.label === 'tex-compress-stage') { // one band, on its way to be encoded
+          assert.ok((layout.offset ?? 0) + rows * layout.bytesPerRow <= data.byteLength, 'the band lies within its level')
+          note(rows * layout.bytesPerRow)
+          return
+        }
         const level = dest.texture.levels[dest.mipLevel]
         const y = dest.origin?.y ?? 0, rowBytes = layout.bytesPerRow, off = layout.offset ?? 0
         const tw = Math.max(1, dest.texture.width >> dest.mipLevel)
@@ -58,7 +76,7 @@ function fakeDevice() {
   }
   // A frame begins when the wait resolves (as an animation frame's callback runs), not when it is asked for.
   const nextFrame = () => new Promise((resolve) => setTimeout(() => { frames.push(0); resolve() }, 0))
-  return { device, frames, buffers, textures, nextFrame }
+  return { device, frames, buffers, textures, copies, nextFrame }
 }
 
 const pattern = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = (i * 31 + seed) & 255; return a }
@@ -101,6 +119,24 @@ await check('a high tier is spread over frames, none over the budget', async () 
     const tex = f.textures.find((t) => t.label.endsWith(im.name))
     im.levels.forEach((lv, k) => assert.deepEqual(tex.levels[k], lv, `${im.name} level ${k}`))
   }
+})
+
+await check('textures the device compresses are spread the same way, every row of every level encoded', async () => {
+  const f = fakeDevice(['texture-compression-bc']), budget = 4 * MB
+  const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
+  const decoded = heavyTier()
+  const tier = await store.uploadTier(slot(), decoded, 0, 0, 'mem://hi', 0)
+  assert.ok(f.frames.reduce((a, b) => a + b, 0) > 30 * MB, 'the page still sends the raw bytes')
+  const worst = Math.max(...f.frames)
+  assert.ok(worst <= budget, `no frame writes over ${budget / MB} MB (worst ${(worst / MB).toFixed(1)} MB in ${f.frames.length} frames)`)
+  const paint = f.copies.filter((c) => c.label.endsWith('paint'))
+  for (let k = 0; k < 12; k++) {
+    const side = Math.max(4, 2048 >> k), bands = paint.filter((c) => c.level === k).sort((a, b) => a.y - b.y)
+    let y = 0
+    for (const b of bands) { assert.equal(b.y, y); assert.equal(b.w, side); y += b.h }
+    assert.equal(y, side, `level ${k} is encoded to its last row`)
+  }
+  assert.ok(tier.timing.textureBytes < 12 * MB, 'and it keeps a quarter of them')
 })
 
 await check('two cars loading at once share one budget a frame', async () => {

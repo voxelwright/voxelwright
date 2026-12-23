@@ -67,9 +67,10 @@ export function createTierStorage(
       const chosen = compressor && !im.nearest ? compressor.choose(im.width, im.height, im.srgb, 'detail') : null
       if (compressor && chosen?.compressed && chosen.width === im.width && chosen.height === im.height) {
         const spec = { ...chosen, mipLevelCount: Math.min(im.levels.length, chosen.mipLevelCount) }
-        const tex = device.createTexture({ label: `${prefix}${im.name}`, format: spec.format, size: [spec.width, spec.height], mipLevelCount: spec.mipLevelCount, usage })
-        compressor.encodeRawLevels(im.levels, tex, spec)
-        textures.push(tex)
+        textures.push(await writer.compressed(
+          { label: `${prefix}${im.name}`, format: spec.format, size: [spec.width, spec.height], mipLevelCount: spec.mipLevelCount, usage },
+          im, compressor, spec,
+        ))
         textureBytes += compressedMipChainBytes(spec)
         continue
       }
@@ -237,6 +238,7 @@ export function createTierStorage(
     let primary: SculptedTierMesh | null = null
     const levelSummaries: { level: number; triangles: number; draws: [] }[] = []
     const built: [number, SculptedTierMesh][] = []
+    let panes: SculptedModelSlot['paneGeometry'] = null
 
     // (Measured once, off the nearest level: the far ones may have lost the panel's edge.)
     const nearest = decoded.tiers.find((td) => td.level === 1) ?? decoded.tiers[0]
@@ -246,7 +248,7 @@ export function createTierStorage(
       const vbo = await writer.buffer(`${prefix}l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
       tagInferredGlassPanes(td)
       // The street boots on the base package alone: bullets hit the L1 panes' own triangles until L0 streams in (#2266).
-      if (td.level === 1) slot.paneGeometry = extractSculptedPaneGeometry(td)
+      if (td.level === 1) panes = extractSculptedPaneGeometry(td)
       const ibo = await writer.buffer(`${prefix}l${td.level}-index`, td.indices, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {
@@ -317,6 +319,7 @@ export function createTierStorage(
     if (!primary) throw new Error(`SculptedCar "${slot.id}": VLOD1 base missing required L1 tier`)
     // Only now, after the last slice: a slot with some tiers and no rig or levels would be drawn half-made.
     for (const [level, mesh] of built) slot.tiers[level] = mesh
+    slot.paneGeometry = panes
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
     slot.baseGpuBytes = totalGeomBytes + textureBytes + matBuf.size

@@ -53,6 +53,21 @@ export interface TextureCompressor {
     maxBandPixels?: number,
     baseMipLevel?: number,
   ): void
+  /**
+   * Encodes one band of rows of one raw RGBA8 level: what `encodeRawLevels` does for each band in turn, for a caller
+   * that spreads them over frames (sliced-upload.ts, #2269). `y0` and `rows` are whole blocks (`rawBandRows`), except
+   * at the level's end.
+   */
+  encodeRawBand(
+    data: Uint8Array,
+    dstTex: GPUTexture,
+    spec: CompressedSpec,
+    level: number,
+    y0: number,
+    rows: number,
+    dstLayer?: number,
+    dstMip?: number,
+  ): void
   /** Convenience helper encoding every mip level of a decoded mip chain. */
   encodeMipChain(
     bitmaps: readonly (ImageBitmap | OffscreenCanvas)[],
@@ -70,6 +85,14 @@ const BYTES_PER_ROW_ALIGN = 256
 const IDLE_TRIM_MS = 2000
 
 const alignUp = (n: number, a: number) => Math.ceil(n / a) * a
+
+/** What each band writes beside its pixels: the encoder's uniforms. */
+export const RAW_BAND_UNIFORM_BYTES = 48
+
+/** Rows of one band of a level `mipW` wide: at most `maxBandPixels`, in whole blocks, one block row at least. */
+export function rawBandRows(spec: CompressedSpec, mipW: number, maxBandPixels = 131_072): number {
+  return Math.max(spec.blockH, Math.floor(maxBandPixels / Math.max(1, mipW) / spec.blockH) * spec.blockH)
+}
 
 /** Computes the exact GPU byte size of a compressed or uncompressed mip chain. */
 export function compressedMipChainBytes(spec: CompressedSpec): number {
@@ -751,7 +774,7 @@ export function getTextureCompressor(device: GPUDevice): TextureCompressor {
     })
     uniformBuf = device.createBuffer({
       label: 'tex-compress-u',
-      size: 48,
+      size: RAW_BAND_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
   }
@@ -911,64 +934,69 @@ export function getTextureCompressor(device: GPUDevice): TextureCompressor {
           )
           continue
         }
-        const rawBand = Math.max(spec.blockH, Math.floor(maxBandPixels / Math.max(1, mipW)))
-        const bandRows = Math.max(spec.blockH, Math.floor(rawBand / spec.blockH) * spec.blockH)
+        const bandRows = rawBandRows(spec, mipW, maxBandPixels)
         for (let y0 = 0; y0 < mipH; y0 += bandRows) {
-          const rows = Math.min(bandRows, mipH - y0)
-          const stage = ensureStage(mipW, rows)
-          device.queue.writeTexture(
-            { texture: stage, origin: [0, 0] },
-            data as Uint8Array<ArrayBuffer>,
-            { offset: y0 * mipW * 4, bytesPerRow: mipW * 4 },
-            [mipW, rows],
-          )
-          const blocksX = Math.ceil(mipW / spec.blockW)
-          const blocksY = Math.ceil(rows / spec.blockH)
-          const bytesPerRow = alignUp(blocksX * spec.bytesPerBlock, BYTES_PER_ROW_ALIGN)
-          const totalBytes = bytesPerRow * blocksY
-          const out = ensureOut(totalBytes)
-          const pipe = pipelineFor(spec.codec)
-
-          uData[0] = mipW
-          uData[1] = mipH
-          uData[2] = y0
-          uData[3] = rows
-          uData[4] = mipW
-          uData[5] = mipH
-          uData[6] = y0
-          uData[7] = rows
-          uData[8] = blocksX
-          uData[9] = blocksY
-          uData[10] = bytesPerRow >> 2
-          uData[11] = 1
-          device.queue.writeBuffer(uniformBuf!, 0, uData)
-
-          const bg = device.createBindGroup({
-            label: 'tex-compress-bg',
-            layout: bgl!,
-            entries: [
-              { binding: 0, resource: { buffer: uniformBuf! } },
-              { binding: 1, resource: stage.createView() },
-              { binding: 2, resource: sampler! },
-              { binding: 3, resource: { buffer: out, offset: 0, size: totalBytes } },
-            ],
-          })
-
-          const enc = device.createCommandEncoder({ label: `tex-compress-${spec.codec}` })
-          const pass = enc.beginComputePass({ label: `tex-compress-${spec.codec}` })
-          pass.setPipeline(pipe)
-          pass.setBindGroup(0, bg)
-          pass.dispatchWorkgroups(Math.ceil(blocksX / 8), Math.ceil(blocksY / 8))
-          pass.end()
-
-          enc.copyBufferToTexture(
-            { buffer: out, offset: 0, bytesPerRow, rowsPerImage: blocksY },
-            { texture: dstTex, mipLevel: dstMip, origin: [0, y0, dstLayer] },
-            [blocksX * spec.blockW, blocksY * spec.blockH, 1],
-          )
-          device.queue.submit([enc.finish()])
+          this.encodeRawBand(data, dstTex, spec, level, y0, Math.min(bandRows, mipH - y0), dstLayer, dstMip)
         }
       }
+      scheduleTrim()
+    },
+    encodeRawBand(data, dstTex, spec, level, y0, rows, dstLayer = 0, dstMip = level) {
+      if (destroyed) return
+      const mipW = Math.max(1, spec.width >> level)
+      const mipH = Math.max(1, spec.height >> level)
+      const stage = ensureStage(mipW, rows)
+      device.queue.writeTexture(
+        { texture: stage, origin: [0, 0] },
+        data as Uint8Array<ArrayBuffer>,
+        { offset: y0 * mipW * 4, bytesPerRow: mipW * 4 },
+        [mipW, rows],
+      )
+      const blocksX = Math.ceil(mipW / spec.blockW)
+      const blocksY = Math.ceil(rows / spec.blockH)
+      const bytesPerRow = alignUp(blocksX * spec.bytesPerBlock, BYTES_PER_ROW_ALIGN)
+      const totalBytes = bytesPerRow * blocksY
+      const out = ensureOut(totalBytes)
+      const pipe = pipelineFor(spec.codec)
+
+      uData[0] = mipW
+      uData[1] = mipH
+      uData[2] = y0
+      uData[3] = rows
+      uData[4] = mipW
+      uData[5] = mipH
+      uData[6] = y0
+      uData[7] = rows
+      uData[8] = blocksX
+      uData[9] = blocksY
+      uData[10] = bytesPerRow >> 2
+      uData[11] = 1
+      device.queue.writeBuffer(uniformBuf!, 0, uData)
+
+      const bg = device.createBindGroup({
+        label: 'tex-compress-bg',
+        layout: bgl!,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf! } },
+          { binding: 1, resource: stage.createView() },
+          { binding: 2, resource: sampler! },
+          { binding: 3, resource: { buffer: out, offset: 0, size: totalBytes } },
+        ],
+      })
+
+      const enc = device.createCommandEncoder({ label: `tex-compress-${spec.codec}` })
+      const pass = enc.beginComputePass({ label: `tex-compress-${spec.codec}` })
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, bg)
+      pass.dispatchWorkgroups(Math.ceil(blocksX / 8), Math.ceil(blocksY / 8))
+      pass.end()
+
+      enc.copyBufferToTexture(
+        { buffer: out, offset: 0, bytesPerRow, rowsPerImage: blocksY },
+        { texture: dstTex, mipLevel: dstMip, origin: [0, y0, dstLayer] },
+        [blocksX * spec.blockW, blocksY * spec.blockH, 1],
+      )
+      device.queue.submit([enc.finish()])
       scheduleTrim()
     },
     encodeMipChain(bitmaps, dstTex, spec, maxBandPixels = 131_072) {

@@ -11,6 +11,7 @@
 // Strictly erasable TypeScript (Node strips the types): the check drives it with a fake device.
 
 import { noteBusy } from './stall-blame.ts'
+import { RAW_BAND_UNIFORM_BYTES, rawBandRows, type CompressedSpec, type TextureCompressor } from './tex-compress.ts'
 
 /** Bytes written in one task before waiting for the next frame: about 2-5 ms of copying on a desktop. */
 export const SLICED_UPLOAD_BUDGET_BYTES = 4 * 1024 * 1024
@@ -160,9 +161,31 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
     return tex
   }
 
+  /**
+   * A block-compressed texture of `image`'s levels (tex-compress.ts): each band is written raw and encoded on the GPU
+   * in the same window, so the budget counts the raw bytes the page sends, not the quarter that is kept.
+   */
+  async function compressed(descriptor: GPUTextureDescriptor, image: SlicedTextureImage, compressor: TextureCompressor, spec: CompressedSpec): Promise<GPUTexture> {
+    const tex = device.createTexture(descriptor)
+    for (let k = 0; k < Math.min(image.levels.length, spec.mipLevelCount); k++) {
+      const w = Math.max(1, spec.width >> k)
+      const h = Math.max(1, spec.height >> k)
+      const bandRows = rawBandRows(spec, w, Math.min(131_072, budget / 4))
+      for (let y = 0; y < h; y += bandRows) {
+        const rows = Math.min(bandRows, h - y)
+        const n = rows * w * 4 + RAW_BAND_UNIFORM_BYTES
+        await room(n)
+        compressor.encodeRawBand(image.levels[k], tex, spec, k, y, rows)
+        spend(n)
+      }
+    }
+    return tex
+  }
+
   return {
     buffer,
     texture,
+    compressed,
     finish: closeSlice,
     /** Tasks the writes were spread over so far, and the bytes written. */
     get slices() { return slices },
