@@ -28,6 +28,7 @@ jobs:
       docs_site: ${{ steps.filter.outputs.docs_site }}
       core: ${{ steps.filter.outputs.core }}
       landmarks: ${{ steps.filter.outputs.landmarks }}
+      together: ${{ steps.filter.outputs.together }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +40,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site docs_site core landmarks; do emit "$k" true; done
+            for k in deploy site docs_site core landmarks together; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -52,6 +53,7 @@ jobs:
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
+          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|page/(link|passive)\.ts$|test/(passive|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -300,6 +302,26 @@ jobs:
       - run: node engine/test/far-own.mjs
       - run: node engine/core/build.mjs --fast && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
 
+  # Who can hurt whom in a shared city, against a real server (#2447): the rule, the wire and an actual blast, car and fight.
+  shared-city:
+    needs: changes
+    if: needs.changes.outputs.together == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: node engine/core/build.mjs --fast
+      - run: node engine/test/passive.mjs
+
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
     runs-on: ubuntu-latest
@@ -334,6 +356,8 @@ jobs:
       - run: node --test test/sf-overlay-modules.mjs
       # Where friends and the player's own car stand on the maps, and where someone may be set down beside a friend (#2447).
       - run: node ../games/voxels-world/test/map-people.mjs
+      # The character shader's structure (no entry point calls another: that broke every drawn person, #2447) and its packs.
+      - run: node ../kits/test/character-skin.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs
       # The Intel shader-statistics reader and gate, on real driver lines; the capture itself needs an Intel GPU (#1880).
