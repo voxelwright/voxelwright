@@ -1092,7 +1092,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   Object.assign(engineObj, {
     captureBuffers: () => { const p = getPillars(); return p ? p.captureBuffers() : Promise.resolve(null) },
   })
-  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival })
+  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival, refused: far?.refused })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
   if (joined) void import('../../../../../engine/page/lobbies.ts').then((l) => l.inside({ master: MASTER!, hud: over, input: controls, door: joined }))
   Object.assign(engineObj, { kept: ghost })

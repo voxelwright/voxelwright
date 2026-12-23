@@ -17,7 +17,7 @@ import { Reader } from "./newest.mjs"
 import { skyKeeper } from "./sky.mjs"
 import {
   LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND, SHOTS,
-  ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
+  ASKS_A_SECOND, LOG_MOST, HERE_WAITS, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
   frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
 import { lives, reachesBuilt, unharming } from "./blast-reach.mjs"
@@ -430,8 +430,13 @@ function open(of) {
       const skin = skinTold(b.skin)
       // What their figure is doing, with every telling for as long as it does it.
       const act = actTold(b.act)
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
-      send(res, 202, '{}', MIME_TYPES['.json'])
+      // A stranger's (the door says which) is held to how fast anybody can go, and answered with where the world has them
+      // (rules/honest-place.mjs): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
+      const judged = b.stranger === true, id = judged ? questions++ : undefined
+      const answered = judged ? new Promise((resolve) => { const timer = setTimeout(() => { waiting.delete(id); resolve(null) }, HERE_WAITS); waiting.set(id, (m) => { clearTimeout(timer); resolve(m) }) }) : null
+      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && b.travel >= 0 ? { travel: b.travel } : {}) } : {}), name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      const has = await answered
+      send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */
     async act(req, res) {

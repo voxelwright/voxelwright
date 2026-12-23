@@ -832,7 +832,7 @@ export function door(o) {
     if (c.inflight >= INFLIGHT_MOST) return reply(c, h.n, 429, 'too many requests under way')
     if (json) {
       if (route.by) json.by = c.you
-      if (route.by === 'here') json.name = c.name
+      if (route.by === 'here') { json.name = c.name; json.stranger = !c.admin }
       if (route.by === 'drive') {
         if (typeof json.id !== 'string' || !ID.test(json.id)) return reply(c, h.n, 400, 'what a thing is told is {id, go, turn, rise}')
         if (json.seat !== undefined && !SEATS.includes(json.seat)) return reply(c, h.n, 400, `a seat is one of ${SEATS.join(', ')}`)
@@ -840,8 +840,6 @@ export function door(o) {
         if (why) return reply(c, h.n, 409, why)
         if (typeof json.on === 'boolean') { c.boarding = json.id; c.boards = json.on ? json.seat ?? 'driver' : undefined }
       }
-      // Where this page's person is, as it last said: a thing it makes is made near there (serve.mjs `stranger`).
-      if (route.by === 'here' && Array.isArray(json.at) && json.at.length === 3 && json.at.every(Number.isFinite)) c.at = json.at.slice()
       // A thing made or changed by someone who is not an admin: counted against what they may (`makers`), and said to be
       // a stranger's to the world's server, which holds it to its own (`as`). Whatever the page wrote there is not read.
       if (route.ask) {
@@ -860,11 +858,18 @@ export function door(o) {
     const path = url.pathname + (q.size ? `?${q}` : '')
     if (route.stream) return stream(c, h.n, path)
     c.inflight++
-    const abort = new AbortController()
+    const abort = new AbortController(), telling = route.by === 'here' ? c.tellings = (c.tellings ?? 0) + 1 : 0
     c.aborts.add(abort)
     try {
       const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
-      const bytes = Buffer.from(await r.arrayBuffer())
+      let bytes = Buffer.from(await r.arrayBuffer())
+      // Where this page's person is: a thing it makes is made near there (serve.mjs `stranger`). It is where the world has
+      // them, not what the page wrote (rules/honest-place.mjs); an admin's word is taken. The page is told only if it is held.
+      if (route.by === 'here' && r.ok) {
+        const has = c.admin ? json : JSON.parse(bytes.toString('utf8'))
+        if (has.at && telling > (c.told ?? 0)) { c.told = telling; c.at = has.at.slice() }
+        if (!has.held) bytes = Buffer.from('{}')
+      }
       if (route.by === 'drive') {
         if (r.ok && json.on === true) { c.riding = json.id; c.sits = json.seat ?? 'driver' }
         // A dismantled vehicle no longer has a seat to leave. (One who sits in it and was refused another of its seats keeps their own.)

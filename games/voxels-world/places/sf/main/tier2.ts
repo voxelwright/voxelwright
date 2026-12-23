@@ -524,6 +524,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
     arms: () => combatSpells?.arms() ?? null,
+    tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
       const [x, y, z] = event.at
