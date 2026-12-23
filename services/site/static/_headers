@@ -32,3 +32,7 @@
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 /support/fonts/*
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+# The front page's stills are asked for by their bytes (generator/home.mjs `?v=`).
+/home/stills/*
+  Cache-Control: public, max-age=31536000, immutable

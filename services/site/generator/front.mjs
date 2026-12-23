@@ -1,11 +1,12 @@
-// Personal front page at "/".
+// The front page as one unit of hardware, links and words, at "/lite/" (#708): for quick loads and for agents. "/" is
+// home.mjs's, which shares this file's words, share card and Markdown twin.
 // Built when the site is mounted below "/" (site.base !== "/") and personalHome is enabled:
 // scripts/build.mjs, scripts/dev.mjs and scripts/check.mjs enable it by default (SITE_PERSONAL_HOME=0 disables it),
 // while direct generator/build.mjs calls in tests keep it off by default (SITE_PERSONAL_HOME=1 enables it).
 import fs from "node:fs";
 import path from "node:path";
 import { escapeHtml as e } from "./markdown.mjs";
-import { CARD, CLEAR_REALM_KEY, SF_NIGHT } from "./pages.mjs";
+import { CARD, CLEAR_REALM_KEY } from "./pages.mjs";
 import { BUILD_ATTRS, key } from "./rack.mjs";
 import { trimmedHardwareCss } from "./trim-css.mjs";
 import { blogPath, frontTwin, HOME, LITE, sitePath } from "../lib/paths.mjs";
@@ -56,28 +57,12 @@ export function frontCss(site) {
   return trimmedHardwareCss(`<html><body class="front-page">${unit(site)}</body></html>`, own.replaceAll("url(../", `url(${sitePath(site.base, "/")}`));
 }
 
-/** The sheet under the name and arguments build.mjs has for it. The page has no script and no file of its own. */
-export const buildFrontAssets = (_outDir, base) => frontCss({ title: "", links: [{ name: "X", url: "#" }], base });
-
-// At "/" only, for the realm's first view laid over it (deploy/landing.mjs). Before first paint: the Day/Night
-// choice, and whether forced colours, Save-Data, ?view=2d or a saved plain preference ask for this page as it is.
-const EARLY_FRONT = `<script>
-{
-  const r = document.documentElement, q = new URLSearchParams(location.search).get("view");
-  let t = null, p = null;
-  try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); p = localStorage.getItem("vx-plain"); } catch {}
-  if (t === "dark" || t === "light") r.dataset.theme = t;
-  const plain = matchMedia("(forced-colors: active)").matches || navigator.connection?.saveData;
-  if (p === "1" || q === "2d" || (q !== "3d" && plain)) r.setAttribute("data-vx-plain", "");
-}
-</script>`;
-
-const DEV_RELOAD = `<script type="module">
+export const DEV_RELOAD = `<script type="module">
 const es = new EventSource("http://localhost:" + (Number(location.port) + 1) + "/events");
 es.onmessage = () => location.reload();
 </script>`;
 
-function shareMetaFront(site, description, at) {
+export function shareMetaFront(site, description, at) {
   const image = site.origin + sitePath(site.base, "/og/front.png");
   const url = site.origin + at;
   const alt = `${site.title} — ${description}`;
@@ -103,14 +88,27 @@ function shareMetaFront(site, description, at) {
     .join("\n");
 }
 
-/**
- * Generates the standalone HTML and Markdown twin for the personal front page at "/", or the same page at `at` (lib/paths.mjs
- * `LITE`, #708): only its address, its canonical and its twin's differ.
- */
-export function frontPage(site, { dev = false, css = "", at: where = HOME } = {}) {
+/** The Markdown twin of both front pages: who, what, and every link. */
+export function frontTwinText(site) {
+  return [
+    `# ${site.title}`,
+    "",
+    BIO,
+    "",
+    `- [Voxelwright World](${WORLD_URL})`,
+    `- [Blog](${site.origin}${blogPath(site.base)})`,
+    "",
+    "## Elsewhere",
+    "",
+    ...frontSocials(site).map((l) => `- [${l.name}](${l.url})`),
+    "",
+  ].join("\n");
+}
+
+/** The page at /lite/ (lib/paths.mjs `LITE`) with its Markdown twin. */
+export function litePage(site, { dev = false } = {}) {
+  const where = LITE;
   const at = (p) => sitePath(site.base, p);
-  const blog = blogPath(site.base);
-  const socials = frontSocials(site);
   const description = BIO;
 
   const html = `<!doctype html>
@@ -126,27 +124,13 @@ ${shareMetaFront(site, description, where)}
 <link rel="alternate" type="text/markdown" href="${frontTwin(where)}" title="This page as Markdown">
 <link rel="alternate" type="application/atom+xml" href="${at("/feed.xml")}" title="${e(site.title)}">
 <link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
-<style>${css}</style>
-${where === LITE ? "" : `${EARLY_FRONT}\n`}${CLEAR_REALM_KEY}</head>
+<style>${frontCss(site)}</style>
+${CLEAR_REALM_KEY}</head>
 <body class="front-page" data-page="front">
 ${unit(site)}
 ${dev ? DEV_RELOAD : ""}</body>
 </html>
 `;
 
-  const markdown = [
-    `# ${site.title}`,
-    "",
-    BIO,
-    "",
-    `- [Voxelwright World](${WORLD_URL})`,
-    `- [Blog](${site.origin}${blog})`,
-    "",
-    "## Elsewhere",
-    "",
-    ...socials.map((l) => `- [${l.name}](${l.url})`),
-    "",
-  ].join("\n");
-
-  return { path: where, kind: "front", title: site.title, description, html, markdown };
+  return { path: where, kind: "front", title: site.title, description, html, markdown: frontTwinText(site) };
 }

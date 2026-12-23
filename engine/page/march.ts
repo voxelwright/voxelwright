@@ -393,7 +393,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
    * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
   st.froxelsOwnFog = false
-  st.skyGain = new Float32Array([1, 1, 1, 1])
+  st.skyGain = new Float32Array([1, 1, 0, 1])
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
   st.air = { haze: 1, clouds: 1 }
   st.beacons = []

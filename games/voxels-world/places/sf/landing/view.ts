@@ -58,7 +58,7 @@ export interface LiveView {
   /** For whoever measures: nothing of the page's own reads it. */
   readonly stats: { first: number; near: number; signs: number; whole: number; readonly frames: number; readonly frameMs: number; readonly scale: number; readonly gpuMs: number }
   readonly inner: ViewInner
-  /** Every sign is lit and nothing is still on its way: what the still is photographed at (services/site/scripts/stills.mjs). */
+  /** Every sign is lit and the light has come round: the picture the still shows, so the page puts one for the other (home.js). */
   settled(): boolean
   destroy(): void
 }
@@ -91,6 +91,13 @@ type LandingCore = Core & CoreSubset<never, 'paged_room' | 'paged_confirm'>
 
 /** Pixels drawn for each pixel shown, each way: the least and the most the frame rate may choose, and what each choice of picture pins. */
 const SCALE = { low: 0.6, least: 0.5, high: 1.5 }
+
+/**
+ * The widest window the city fills: the release's far model is cut for one 2019 by 865 (sf/far/landing.mjs), and past
+ * its sides there is water. A wider window keeps this one's sides and shows less height, as a picture that covers its
+ * box does: the page's wide still is this shape, and so the two always agree (services/site/scripts/stills.mjs).
+ */
+export const WIDEST = 2500 / 1080
 
 export async function open(o: ViewOptions): Promise<LiveView> {
   if (!LOCAL?.arrive || !LOCAL.release) throw new Error('the page holds no record of the place (view.json)')
@@ -136,7 +143,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       eye, eyeFine: eye, forward,
       right: [level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr],
       up: [plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr],
-      tanHalf: Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360),
+      tanHalf: Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360) * Math.min(1, WIDEST / aspect),
     }
     return seen
   }
@@ -329,7 +336,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     hot(id) { if (boards) boards.glow.hot = id },
     get changed() { return page.changed }, set changed(f) { page.changed = f },
     stats, inner,
-    settled: () => stats.whole > 0 && stats.signs > 0 && !sky.moving && boards!.glow.settled,
+    settled: () => stats.signs > 0 && !sky.moving && boards!.glow.settled,
     destroy() {
       over = true
       cancelAnimationFrame(asked)
@@ -347,7 +354,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     // The page's own links lie over the signs (`signs`, above): a sign here is only its picture.
     const records = signs.boards.map(({ to: _to, does: _does, ...b }) => b)
     const needs: BoardNeeds = {
-      file: { ...signs, boards: records }, device, format: gpu.sceneFormat, passes: draws, pieces: made,
+      file: { ...signs, ...(o.planes === false ? { banner: undefined, banners: [] } : {}), boards: records }, device, format: gpu.sceneFormat, passes: draws, pieces: made,
       lay: (edit) => world.edit(edit),
       kept: (box) => farModel.keep(box),
       lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
@@ -360,7 +367,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => Promise.resolve(null), aloft() {}, edit: false,
     }
     boards = await stand(needs)
-    if (o.planes !== false) for (const p of boards.planes) p.begin()
+    for (const p of boards.planes) p.begin()
     stats.signs = performance.now()
     page.changed?.()
   })().catch((e: unknown) => console.warn(`no signs: ${e instanceof Error ? e.message : String(e)}`))

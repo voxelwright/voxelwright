@@ -53,7 +53,7 @@ export const NEON_LIGHTS = 2
 /** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
 export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
 
-/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, skyShGain, hazeGain, #1042). */
+/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, nightGlow, hazeGain, #1042). */
 export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 20
 
 /** Float32 index of `Globals.span`: the roadway of a bridge told by its shapes (span.ts, #2325). */

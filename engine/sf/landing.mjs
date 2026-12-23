@@ -34,10 +34,11 @@ export const CORE_NEAR = [2000, 4000, 8000]
 /** How far round the arrival (cells) the road's marks, kerbs and names are kept, where the view sees: as box 4 of cells. */
 export const GRAPH_REACH = 10400
 /**
- * How near the arrival (cells) a landmark stands whose cells the view may ask for. Past the first streets the skyline is
- * the far model's, landmarks and all: the whole pack was 3.4 MB of the bridges, the bayfront and the park (#2288).
+ * How near the arrival (cells) a landmark stands that is drawn from its own model: any by the first streets, and past them
+ * only one the far model leaves to the place (`far: 'place'`: the tall tower's lit crown). The rest of the skyline is the
+ * far model's, landmarks and all: the bridges', the bayfront's and the piers' models are 2.2 MB and change no pixel here.
  */
-const LANDMARK_REACH = 12000
+const LANDMARK_REACH = { near: 12000, place: 20000 }
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */
@@ -72,7 +73,7 @@ export function reached(assetDir, start) {
 }
 
 /** A bundle of landmarks (core/src/landmarks.rs `LNDB`) with only those whose id is in `ids`. */
-export function landmarksNear(bundle, ids) {
+export function landmarksOf(bundle, ids) {
   if (bundle.readUInt32LE(0) !== 0x42444e4c) throw new Error('landmarks.bin is not a bundle of landmarks')
   const kept = []
   let at = 16
@@ -158,7 +159,8 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   }
   for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
   const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
-  put('bay/landmarks.bin', landmarksNear(readFileSync(join(out, 'bay/landmarks.bin')), new Set(heroes.filter((h) => { const p = place(...h.at); return Math.hypot(p.x - ax, p.z - az) < LANDMARK_REACH }).map((h) => h.sort))))
+  const shown = heroes.filter((h) => { const p = place(...h.at); return Math.hypot(p.x - ax, p.z - az) < (h.far === 'place' ? LANDMARK_REACH.place : LANDMARK_REACH.near) })
+  put('bay/landmarks.bin', landmarksOf(readFileSync(join(out, 'bay/landmarks.bin')), new Set(shown.map((h) => h.sort))))
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)

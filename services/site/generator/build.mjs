@@ -7,11 +7,12 @@ import { buildKit } from "./kit.mjs";
 import { loadPosts } from "./posts.mjs";
 import { renderPost, ContentError } from "./markdown.mjs";
 import { homePage } from "./landing.mjs";
-import { personalHomeOn, buildFrontAssets, frontPage } from "./front.mjs";
+import { personalHomeOn, litePage } from "./front.mjs";
+import { homePage as frontPage } from "./home.mjs";
 import { layout, blogPage, sectionPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
 import { aboutPage, fittingsPage, notesJson, sections } from "./rack.mjs";
 import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
-import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, HOME, LITE, frontTwin } from "../lib/paths.mjs";
+import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -108,10 +109,11 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   fs.mkdirSync(outDir, { recursive: true });
   for (const entry of fs.readdirSync(outDir)) fs.rmSync(path.join(outDir, entry), { recursive: true, force: true });
   const siteDir = path.join(outDir, base);
-  const frontStatic = path.join(ROOT, "static/front");
+  // (The front pages' sheets are inlined: only the scripts and stills of "/" are files, and only where it is built.)
+  const inlined = ["static/front", "static/home/home.css", "static/home/controls.css", "static/home/stills/signs.json", ...(front ? [] : ["static/home"])].map((p) => path.join(ROOT, p));
   fs.cpSync(path.join(ROOT, "static"), siteDir, {
     recursive: true,
-    filter: (src) => src !== path.join(ROOT, "static/landing/eggs") && src !== frontStatic,
+    filter: (src) => src !== path.join(ROOT, "static/landing/eggs") && !inlined.includes(src),
   });
   const vendor = path.join(siteDir, "vendor/village");
   await buildKit(vendor);
@@ -147,17 +149,11 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 
   // Optional personal front page at "/" while the blog stays mounted under its base. The sitemap and llms.txt
   // list it first: it is the origin's own page, though it lives outside the base.
-  // The same page again at /lite/ (#708): "/" is the realm's first view once deploy/assemble.mjs lays it over this one
-  // (deploy/landing.mjs), and /lite/ stays the quick, plain page.
-  const homes = [];
-  if (front) {
-    const frontCss = await buildFrontAssets(outDir, base);
-    for (const at of [HOME, LITE]) {
-      const page = frontPage(site, { dev, css: frontCss, at });
-      write(outDir, path.join(at, "index.html"), page.html);
-      write(outDir, frontTwin(at), page.markdown);
-      homes.push(page);
-    }
+  // "/" is San Francisco with the page's links on its signs (home.mjs), and /lite/ the same links as a plain page (#708).
+  const homes = front ? [frontPage(site, { dev }), litePage(site, { dev })] : [];
+  for (const page of homes) {
+    write(outDir, path.join(page.path, "index.html"), page.html);
+    write(outDir, frontTwin(page.path), page.markdown);
   }
 
   write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, homes));

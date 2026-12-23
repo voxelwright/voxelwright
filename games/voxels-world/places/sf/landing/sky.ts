@@ -4,7 +4,8 @@
 import { createAtmosphere, type Atmosphere } from '../../../../../engine/page/main/atmosphere.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
-import { HOURS, keptMode, modes, type Mode } from '../../../../../engine/page/modes.ts'
+import { HOURS, chosenSky, modes, type Mode } from '../../../../../engine/page/modes.ts'
+import { setSkyControls } from '../../../../../engine/page/style.ts'
 import { OWN_HOUR, skies, type Skies } from '../../../../../engine/page/weather.ts'
 import { SF, fresh, heavens, localHour, weatherOf } from '../almanac.ts'
 
@@ -27,10 +28,21 @@ export interface SkyOwner extends Sky {
   step(dt: number): void
 }
 
-/** Whether the lamps are lit in the sky the visitor's choice opens with. Only what is compiled first hangs on it. */
+/** The city's own light on the sky over its roofs by night: warm at the horizon, gone by the top of the picture. */
+const GLOW = { nightGlow: 1 } as const
+
+/**
+ * The sky the page opens in: the one the visitor chose here, else the city by night, whatever the system's theme or the
+ * blog's (the owner, 22 December 2026). The game's own first light is its own (modes.ts `keptMode`).
+ */
+export function opensWith(): Mode {
+  return chosenSky() ?? 'dark'
+}
+
+/** Whether the lamps are lit in the sky the page opens in. Only what is compiled first hangs on it. */
 export function opensAtNight(): boolean {
-  const kept = keptMode()
-  return kept === 'dark' || (kept === 'sf' && heavens(Date.now()).sun[1] < 0.02)
+  const mode = opensWith()
+  return mode === 'dark' || (mode === 'sf' && heavens(Date.now()).sun[1] < 0.02)
 }
 
 export function atmosphereAt(o: { march: Marcher; core: Core; east(): number; changed(): void }): SkyOwner {
@@ -38,12 +50,13 @@ export function atmosphereAt(o: { march: Marcher; core: Core; east(): number; ch
   // (An address says nothing here: the landing has no `?hour=` or `?rain=`.)
   const atmos = createAtmosphere({ march, core, query: new URLSearchParams(), resetTaa() {}, stageWorkbench: false })
   const sky = skies(march, () => atmos.hour, atmos.setHour, o.east)
-  const kept = keptMode(), now = Date.now()
-  if (kept === 'sf') atmos.setSky(localHour(now, SF.zone), heavens(now), 1)
-  else if (kept) atmos.setHour(HOURS[kept])
+  setSkyControls(GLOW)
+  const opens = opensWith(), now = Date.now()
+  if (opens === 'sf') atmos.setSky(localHour(now, SF.zone), heavens(now), 1)
+  else atmos.setHour(HOURS[opens])
   const chosen = modes({
     almanac: { SF, fresh, heavens, localHour, weatherOf }, sky, hour: () => atmos.hour, setHour: atmos.setHour,
-    setSky: (h, real, ease) => atmos.setSky(h, real, ease), pinned: false, weather: '',
+    setSky: (h, real, ease) => atmos.setSky(h, real, ease), pinned: false, weather: '', opens,
     // zahynailo.dev is static files: nothing there tells the weather (voxels.world's Worker does), so San Francisco's
     // own sky is its sun, its moon and its hour, and a clear one.
     weatherAdapter: { kind: 'none', fetch: async () => ({ condition: 'clear' }) } as unknown as NonNullable<Parameters<typeof modes>[0]['weatherAdapter']>,
