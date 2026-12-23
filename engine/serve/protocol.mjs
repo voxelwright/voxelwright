@@ -12,6 +12,8 @@ import { controlsOf } from "../page/living.ts"
 import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.mjs"
 
 export const LOG = 1, STATE = 2, ECHO = 3, NOW = 4, HERE = 5, SAID = 6, LIVING = 7, OFFERS = 8, SHOWN = 9, PLUGGED = 11, BODIES = 12, BLOW = 13, GROUND = 14, SHOTS = 16, PACKED = 17
+/** The most words, in bytes, a PACKED frame may come to (page/frames.ts). A frame of folded rows is less: a record of them is within one 64³ sector. */
+export const PACKED_MOST = 8 << 20
 export const OPEN_FIELDS = ["parts", "behaviour", "affordances", "controls", "seats", "sounds", "facts"]
 export const FIELD_MOST = 16384
 export const CONTROLS_MOST = 32768

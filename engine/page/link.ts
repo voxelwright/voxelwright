@@ -13,7 +13,7 @@ import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
 import { radioOf } from '../rules/car-seats.mjs'
 import { leapt } from '../rules/honest-place.mjs'
-import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PACKED, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
+import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PACKED, PACKED_MOST, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
 import { shotQueue, type Shot, type Shots } from './fired.ts'
 import { shotsTold } from '../rules/shots.mjs'
 
@@ -209,10 +209,10 @@ export const FRAME_MOST = 64 << 20
 const STALL = 30
 /** Whether this browser can read a frame that comes deflated. */
 const UNPACKS = typeof DecompressionStream === 'function'
-/** The words of a frame that came deflated (frames.ts `PACKED`): as long as it said they are, and no longer than a frame may be. */
+/** The words of a frame that came deflated (frames.ts `PACKED`): as long as it said they are, and no longer than one may be. */
 export async function unpacked(from: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const size = from.length < 4 ? Infinity : new DataView(from.buffer, from.byteOffset, 4).getUint32(0, true)
-  if (size > FRAME_MOST) throw new Error('the world sent a frame too big for this page')
+  if (size > PACKED_MOST) throw new Error('the world sent a frame too big for this page')
   const words = new Uint8Array(size), reader = new Blob([from.subarray(4)]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader()
   let length = 0
   for (;;) {
