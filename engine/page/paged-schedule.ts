@@ -9,14 +9,14 @@ type Box = Edit['box']
 type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' }>
 export const sectorKey = (s: Seed | Drop) => `${s.level}/${s.x}/${s.y}/${s.z}`
 
-// Solver row batches also reach the page as ordinary writes with upper
-// windows explicitly disabled. Keep replay, group changes and far-state
+// Solver batches of rows (1) and boxes (5) also reach the page as ordinary
+// writes with upper windows explicitly disabled. Keep replay, group changes and far-state
 // initialization in submission order.
 export function bulk(cmd: Command): boolean {
   if (cmd.type === 'rubbleStamp') return true
   if (cmd.type !== 'edit') return false
   const r = cmd.request
-  return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && cmd.edit.words[0] === 1
+  return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && (cmd.edit.words[0] === 1 || cmd.edit.words[0] === 5)
 }
 
 export const touchesFloor = (b: Box, f: Floor) =>
@@ -56,6 +56,15 @@ export function footprint(cmd: Op): Box {
   const floor = r.floors?.some(f => b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256) || (r.impact?.rubble && r.impact.radius >= 10)
   return [b[0] - pad, floor ? -Infinity : Math.min(b[1] - pad, region?.origin[1] ?? Infinity), b[2] - pad,
     b[3] + pad, floor ? Infinity : Math.max(b[4] + pad, region ? region.origin[1] + region.step * region.side : -Infinity), b[5] + pad]
+}
+
+// What a write must not pass: cells it changes, with the room behind a
+// breached window. Smoke, canopy and rubble floors are only looks. Waiting
+// for all debris in their 51 m column held blasts for half a minute (#2443).
+export function conflictBox(cmd: Op): Box {
+  if (cmd.type !== 'edit') return footprint(cmd)
+  const b = cmd.edit.box, pad = cmd.request?.upper || cmd.request?.breach ? 128 : 0
+  return [b[0] - pad, b[1] - pad, b[2] - pad, b[3] + pad, b[4] + pad, b[5] + pad]
 }
 
 export function touches(s: Seed | Drop, b: Box) {
@@ -113,13 +122,13 @@ export function promote(queue: Command[]) {
   const at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
   const cmd = queue[at]
   if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
-  const box = footprint(cmd)
+  const box = footprint(cmd), writes = conflictBox(cmd)
   let start = at
   while (start) {
     const prev = queue[start - 1]
     if (prev.type === 'seed' || (prev.type === 'drop' && !touches(prev, box))) { start--; continue }
     if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
-    if (!bulk(prev) || overlaps(box, footprint(prev))) break
+    if (!bulk(prev) || overlaps(writes, conflictBox(prev))) break
     start--
   }
   if (start === at) return

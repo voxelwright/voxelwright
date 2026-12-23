@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ball, rows } from '../page/edits.ts'
+import { ball, boxes, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { columnKey } from '../page/world-types.ts'
 
@@ -242,6 +242,70 @@ test('a blast passes 200 unrelated stamps and 5,000 expired seeds on a one-op tu
     assert.equal(first.remaining, 201)
     assert.deepEqual(r.queue.byType, { seed: 1, rubbleStamp: 200 })
   } finally { PagedRuntime.turnMs = saved }
+})
+
+// The owner's report (#2443): a volley into a building already coming down.
+// Every piece is inside the blast's 51 m rubble column, none in its crater.
+for (const [form, piece] of [
+  ['rows', (x, y, z) => rows([x, x + 4, y, z, 0], [x, y, z, x + 4, y + 1, z + 1])],
+  ['boxes', (x, y, z) => boxes(Int32Array.of(x, x + 4, y, y + 1, z, z + 1, 0), [x, y, z, x + 4, y + 1, z + 1])],
+]) test(`eight rockets pass 2,500 ${form} of debris falling beside them`, async () => {
+  const { r } = runtime()
+  const saved = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0
+  try {
+    const debris = Array.from({ length: 2500 }, (_, i) => ({ type: 'edit', intent: i + 1, group: 0,
+      edit: piece(200 + i % 60, 520 + i % 40, i % 64), request: { upper: false } }))
+    const volley = Array.from({ length: 8 }, (_, i) => {
+      const at = [10 + i, 550, 31]
+      return { type: 'edit', intent: 3001 + i, group: 0, edit: ball(...at, 12, 0),
+        request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+    })
+    const landed = []
+    let turn = await r.run({ commands: [...debris, ...volley], budget: 0 })
+    for (let i = 0; i < 8; i++) {
+      landed.push(...turn.reactions.map(x => x.intent))
+      turn = await r.run({ commands: [], budget: 0 })
+    }
+    assert.deepEqual(landed, volley.map(v => v.intent), 'one rocket lands a turn, ahead of the debris')
+  } finally { PagedRuntime.turnMs = saved }
+})
+
+test('debris inside the crater still lands before the rocket', async () => {
+  const { r, c } = runtime()
+  const at = [31, 550, 31]
+  const lay = { type: 'edit', intent: 1, group: 0, edit: paint(1, 31, 0x5518).edit, request: { upper: false } }
+  const blast = { type: 'edit', intent: 2, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+  const turn = await r.run({ commands: [lay, blast], budget: 0 })
+  assert.deepEqual(turn.reactions.map(x => x.intent), [1, 2])
+  assert.equal(c.paged_kind(...at), 0, 'rubble laid before the blast was left standing in the crater')
+})
+
+test('a rubble floor is sampled once for all the writes that reached it, a few a turn', async () => {
+  const { r, c } = runtime()
+  const floors = Array.from({ length: 16 }, (_, i) => ({ x: -128 + i, z: -97, from: 560 }))
+  const falling = Array.from({ length: 100 }, (_, i) => ({ type: 'edit', intent: i + 1, group: 0,
+    edit: paint(i + 1, 20 + i % 30, i === 99 ? 0x5518 : 0).edit, request: { upper: false, floors } }))
+  const savedTurn = PagedRuntime.turnMs, savedFloor = PagedRuntime.floorMs
+  PagedRuntime.turnMs = Infinity
+  PagedRuntime.floorMs = 0
+  try {
+    const first = await r.run({ commands: falling, budget: 0 })
+    assert.equal(first.reactions.length, 100)
+    assert.equal(first.floors.length, 1, 'a floor past the budget was sampled in the same turn')
+    assert.equal(first.floorsDue, true)
+    const seen = [...first.floors]
+    for (let i = 0; i < 40; i++) {
+      const next = await r.run({ commands: [], budget: 0 })
+      seen.push(...next.floors)
+      if (!next.floorsDue) break
+    }
+    assert.deepEqual(seen.map(f => f.x), floors.map(f => f.x), 'each floor comes once, the longest waiting first')
+    // The painted cell (29, 550, 31) is the last write. The floor that samples it has it.
+    assert.equal(c.paged_kind(29, 550, 31), 0x5518)
+    const f = seen.find(f => (29 - f.x) % 4 === 0)
+    assert.equal(f.heights[(31 - f.z) / 4 * 64 + (29 - f.x) / 4], 551)
+  } finally { PagedRuntime.turnMs = savedTurn; PagedRuntime.floorMs = savedFloor }
 })
 
 test('a pending stamp holds only its own drop and re-ask, and an overlapping cut observes the stamp', async () => {

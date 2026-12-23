@@ -5,7 +5,7 @@ import type { CoreSubset } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
 import type { QualityTier } from './perf-mode.ts'
 import type { SectorUploadRing } from './sector-upload.ts'
-import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
+import type { FloorImage, Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
 import { bulk } from './paged-schedule.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
@@ -73,6 +73,8 @@ export interface PageHooks {
   failed(reason: string, after?: { carried: Unanswered[]; answered: boolean; dropped: number }): void
   /** A write has gone unanswered for `BrickPages.stallMs` of visible time (once per stall). */
   stalled?(health: PagedHealth): void
+  /** A rubble floor as it is after the writes of one turn. */
+  floor?(tile: FloorImage): void
 }
 
 /** What the paged world holds and waits on, for a report (`diagnostics.paged`, #1658/#1924). */
@@ -633,7 +635,7 @@ export class BrickPages {
       if (r.blocked) this.blockedCount++
       if (r.reactions.length) { this.stallMs = 0; this.stallReported = false }
       this.remaining = r.remaining
-      this.needsAdvance = !!r.stats[3]
+      this.needsAdvance = !!r.stats[3] || r.floorsDue
       this.status = r.stats
       this.bytes = r.bytes
       this.deltaBytes = r.deltaBytes
@@ -711,6 +713,7 @@ export class BrickPages {
           entry.hooks.receive(reaction)
         }
       }
+      for (const tile of r.floors) hooks.floor?.(tile)
       for (const mask of r.samples) this.samples.shift()!(mask)
       this.needsReclaim = r.blocked
     }
