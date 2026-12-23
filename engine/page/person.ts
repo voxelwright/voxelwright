@@ -946,7 +946,7 @@ export function person(o: {
     get doings() {
       const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
       return {
-        crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && sinking > 60 && can.fly === 0, canopy: body && canopy,
+        crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && !jet.on && sinking > 60 && can.fly === 0, canopy: body && canopy,
         down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && vaultAt >= 0 && now - vaultAt < VAULT_DURATION, phone: body && phoneReading,
       }
     },

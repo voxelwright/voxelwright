@@ -10,7 +10,7 @@
 //   blows    nothing is run into: no crash and no scrape over a way that is open
 //   frames   no gap over 150 ms (the recorder's own stall). Before each way the page stands still for `STILL` seconds, and
 //            that is printed beside it, not judged: gaps as long in there are the machine's, not the flight's
-// and, where the last way ends over land, it is set down with C and stands.
+// and, where the last way ends over land, it is set down with C and stands, and no frame of it was told to others as a fall.
 //
 //   node engine/test/jetpack-flight.mjs --dist <built SF> [--only bridge,vanness,market] [--profile desktop] [--prefs high]
 //                                       [--shots folder [--shot-every 2]] [--json file] [--query "a=1"]
@@ -83,10 +83,12 @@ try {
     }), STILL)
     console.log(`  standing still for ${STILL} s: median ${share(still, 0.5)?.toFixed(1)} ms, worst twentieth ${share(still, 0.95)?.toFixed(1)} ms, longest ${Math.max(...still).toFixed(0)} ms, ${still.filter((g) => g > 80).length} over 80 ms (${still.length})`)
     await page.evaluate(({ line, over }) => {
-      const e = globalThis.engine, S = (globalThis.__jet = { rows: [], events: [], gaps: [], long: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
+      const e = globalThis.engine, S = (globalThis.__jet = { fell: 0, rows: [], events: [], gaps: [], long: [], at: 0, on: true, late0: e.world.stats.lateSectorInFrustum ?? 0, t0: performance.now(), last: 0, was: null, blowsAt: [] })
       const was = e.me.onJet
       e.me.onJet = (event, speed) => { was?.(event, speed); S.events.push({ event, speed, t: (performance.now() - S.t0) / 1000, at: e.me.feet?.at.map((v) => Math.round(v) / 10) }) }
       e.watch(() => {
+        // (Until it is out, the set-down included: what the others in a shared city are told of it, figure-told.ts.)
+        if (e.me.jet.on && e.me.doings.falling) S.fell++
         if (!S.on) return
         const now = performance.now(), f = e.me.feet
         if (S.last) S.gaps.push(now - S.last)
@@ -162,8 +164,9 @@ try {
     await page.waitForFunction(() => !globalThis.engine.me.jet.on, null, { timeout: 20_000 }).catch(() => {})
     await page.keyboard.up('KeyC')
     await page.waitForTimeout(800)
-    const down = await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet; return { on: e.me.jet.on, aloft: e.me.aloft, over: f ? f.at[1] / 10 - e.ground(f.at[0] / 10, f.at[2] / 10) : null, last: globalThis.__jet.events.at(-1) } })
+    const down = await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet; return { on: e.me.jet.on, aloft: e.me.aloft, over: f ? f.at[1] / 10 - e.ground(f.at[0] / 10, f.at[2] / 10) : null, last: globalThis.__jet.events.at(-1), fell: globalThis.__jet.fell } })
     check(!down.on && !down.aloft && down.last?.event === 'landed', `C sets it down and it stands (${JSON.stringify(down)})`)
+    check(down.fell === 0, `and nobody was told that it fell (${down.fell} frames)`)
   }
   check(!errors.length, `the page threw nothing (${errors.slice(0, 3)})`)
 } finally {
