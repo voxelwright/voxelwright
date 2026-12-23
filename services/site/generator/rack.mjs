@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { escapeHtml as e } from "./markdown.mjs";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.mjs";
 
-export const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
+const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
 const { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } =
   // a checkout has the kit's sources, an installed package its prepared modules
   await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/hardware-theme.js")).find((file) => fs.existsSync(file))));

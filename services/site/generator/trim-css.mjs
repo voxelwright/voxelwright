@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { transformSync } from "esbuild";
 import { HARDWARE_CSS_FILES } from "voxelmorphism/hardware-css";
 
-const KIT_CSS = path.join(path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css"))), "css");
+export const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
 
 /** Splits at `mark` outside brackets and strings. */
 function split(text, mark) {
@@ -23,6 +23,13 @@ function split(text, mark) {
     else if (c === mark && !depth) { parts.push(text.slice(from, i)); from = i + 1; }
   }
   return [...parts, text.slice(from)].map((part) => part.trim()).filter(Boolean);
+}
+
+/** Where the bracket opened just before `from` closes. */
+function closing(text, from) {
+  let depth = 1, i = from;
+  for (; depth && i < text.length; i++) depth += text[i] === "(" ? 1 : text[i] === ")" ? -1 : 0;
+  return i - 1;
 }
 
 /** A sheet as [head, body] pairs, in order. A statement with no body (@import) has a null one. */
@@ -75,11 +82,9 @@ function wanted(selector, have) {
   for (let i = 0; i < selector.length; i++) {
     const at = /^::?([\w-]+)\(/.exec(selector.slice(i));
     if (!at) { rest += selector[i]; continue; }
-    let depth = 1, j = i + at[0].length;
-    const from = j;
-    for (; depth; j++) depth += selector[j] === "(" ? 1 : selector[j] === ")" ? -1 : 0;
-    if (["is", "where", "has"].includes(at[1])) ok &&= split(selector.slice(from, j - 1), ",").some((one) => wanted(one, have));
-    i = j - 1;
+    const from = i + at[0].length, to = closing(selector, from);
+    if (["is", "where", "has"].includes(at[1])) ok &&= split(selector.slice(from, to), ",").some((one) => wanted(one, have));
+    i = to;
   }
   if (!ok) return false;
   const named = (pattern, test) => [...rest.matchAll(pattern)].every((m) => test(...m.slice(1)));
@@ -97,6 +102,9 @@ function trim(css, have) {
   return blocks(css).flatMap(([head, body]) => {
     if (body === null || (head.startsWith("@") && !isGroup(head))) return [[head, body]];
     if (isGroup(head)) {
+      // a sheet scoped to a kind of page this is not
+      const scope = /^@scope\s*\(/.exec(head);
+      if (scope && !wanted(head.slice(scope[0].length, closing(head, scope[0].length)), have)) return [];
       const inner = trim(body, have);
       return inner.length ? [[head, inner]] : [];
     }
@@ -141,12 +149,12 @@ const join = (nodes) => nodes.reduce((out, [head, body]) => {
 }, []);
 
 /**
- * The hardware sheets and then the page's own, trimmed to `markup` and minified.
+ * The hardware sheets, a rack page's among them, and then the page's own, trimmed to `markup` and minified.
  * @param {string} markup every element the page has or will have
  * @param {string} own the page's sheet
  */
 export function trimmedHardwareCss(markup, own) {
-  const kit = HARDWARE_CSS_FILES.filter((name) => name !== "hardware-gpu.css").map((name) => fs.readFileSync(path.join(KIT_CSS, name), "utf8")).join("\n");
+  const kit = [...HARDWARE_CSS_FILES.filter((name) => name !== "hardware-gpu.css"), "hardware-page.css"].sort().map((name) => fs.readFileSync(path.join(KIT_ROOT, "css", name), "utf8")).join("\n");
   const css = (kit + "\n" + own).replace(/\/\*[\s\S]*?\*\//g, "");
   return transformSync(write(settle(join(trim(css, inventory(markup))), markup)), { loader: "css", minify: true }).code.trim();
 }

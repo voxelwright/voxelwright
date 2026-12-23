@@ -6,8 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { escapeHtml as e } from "./markdown.mjs";
-import { BUILD_ATTRS, KIT_ROOT } from "./rack.mjs";
-import { trimmedHardwareCss } from "./trim-css.mjs";
+import { BUILD_ATTRS } from "./rack.mjs";
+import { KIT_ROOT, trimmedHardwareCss } from "./trim-css.mjs";
 import { sitePath } from "../lib/paths.mjs";
 
 const { digitsMarkup } = await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/seven-segment.js")).find((file) => fs.existsSync(file))));
