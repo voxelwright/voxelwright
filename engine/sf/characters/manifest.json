@@ -651,7 +651,13 @@
         "Vault Step",
         "Ledge Hang",
         "Wall Up",
-        "Vault Speed"
+        "Vault Speed",
+        "Mantle Run",
+        "Vault Kong",
+        "Drop Roll",
+        "Land Heavy",
+        "Slide",
+        "Hood Slide"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -699,13 +705,19 @@
         "hit": 12,
         "vaultLow": 20,
         "vaultSpeed": 60,
+        "vaultKong": 62,
         "vaultStep": 57,
+        "mantleRun": 61,
         "mantleHigh": 54,
         "wallClimb": 53,
         "wallUp": 59,
         "ledgeHang": 58,
         "ledgeClimb": 55,
         "ledgeHop": 56,
+        "dropRoll": 63,
+        "landHeavy": 64,
+        "slide": 65,
+        "hoodSlide": 66,
         "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
@@ -714,9 +726,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5481916,
+      "bytes": 5733144,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T18:01:55.108Z"
+      "updatedAt": "2026-12-23T18:14:05.704Z"
     }
   ]
 }
