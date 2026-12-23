@@ -294,8 +294,8 @@ console.log('the worker as it is built')
 {
   const src = readFileSync(new URL('../page/sign-words.ts', import.meta.url), 'utf8')
   const imports = [...src.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
-  check(imports.join() === './logos.ts,./sign-paint.ts', `the worker imports only the painters (${imports.join(', ')})`)
-  for (const file of ['sign-paint.ts', 'logos.ts']) {
+  check(imports.join() === './ad-paint.ts,./logos.ts,./sign-paint.ts', `the worker imports only the painters (${imports.join(', ')})`)
+  for (const file of ['ad-paint.ts', 'sign-paint.ts', 'logos.ts']) {
     const paint = readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
     check(![...paint.matchAll(/^import (?!type )/gm)].length, `${file} imports nothing at run time (no Wasm, no GPU, no DOM)`)
   }

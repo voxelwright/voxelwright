@@ -8,6 +8,7 @@
 // painters (and logos.ts `sign`) are the only copy of how each is drawn: the worker runs them, and the page runs
 // `paintGround` alone, for a screen's ground while its words are coming. They use the system's fonts, which a worker
 // has as the page does; none of them is a web font.
+import type { AdArt } from './ad-paint.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
 import type { Style } from './screens.ts'
 
@@ -21,14 +22,15 @@ export type WordsStyle = Pick<Style, 'ground' | 'ground2' | 'ink'>
 export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind' | 'style'>
 /**
  * What a picture shows: words on their ground (a screen's), a storefront sign, a person's name and words over their
- * head (`paintPlate`), or a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
- * and `seen`, the pixels it is seen at).
+ * head (`paintPlate`), a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
+ * and `seen`, the pixels it is seen at), or a billboard's ad (ad-paint.ts).
  */
 export type SignWork =
   | { words: { text: string; style: WordsStyle; aspect: number } }
   | { sign: SignFace }
   | { plate: { name: string; says: string } }
   | { logo: { mark: string; legs: number; seen?: readonly [number, number] } }
+  | { ad: AdArt }
 /** A picture to paint, `w` x `h` pixels. */
 export type SignJob = SignWork & { w: number; h: number }
 export type SignAsk = SignJob & { id: number }

@@ -13,7 +13,7 @@ const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
 const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/(?:src|places\/sf|biomes|catalog))\/[\w/-]+\.(js|ts)$/
-const OVERLAY_ROOT = /^(page|runtime|render|make|kit|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
+const OVERLAY_ROOT = /^(page|runtime|render|make|kit|blocks|probe)\/|^[a-z-]+\.(js|mjs)$|^rules\/car-seats\.(js|mjs)$/
 const STATIC_ASSET_TYPES = {
   '.css': () => 'text/css; charset=utf-8',
   '.wav': () => 'audio/wav',

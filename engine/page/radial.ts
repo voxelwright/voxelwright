@@ -16,6 +16,7 @@
 import { HARDWARE_OPTIONS } from '../kit/src/core/hardware-theme.js'
 import { wheelAccent } from './hw-ui/theme.ts'
 import { CHAMFER, CHASSIS, CORNER_WORDS, GLASS, GROOVE, INNER, LED, OUTER, RING, ROUND, SCREW, SEAM, UPRIGHT_WORDS, WHEEL_ATTR, WHEEL_BAYS } from './hw-ui/wheel-shape.ts'
+import { GOLDEN_RPG } from './weapon-roster.ts'
 import { WEAPON_SILHOUETTES } from './weapon-silhouettes.ts'
 
 export { wheelAccent }
@@ -42,6 +43,8 @@ export const TOOL_ICONS: Record<string, string> = {
   // on its line; a racket and its ball, the ball on its throat (apart from the racket, it read as a stray dot on the pie,
   // #255). The racket is strung, oval, and joins its handle by a throat: a ring on a stick read as a magnifying glass (#255).
   ...Object.fromEntries(Object.entries(WEAPON_SILHOUETTES).map(([name, d]) => [name, `<path fill-rule="evenodd" d="${d}"/>`])),
+  // (The same launcher, in its metal.)
+  [GOLDEN_RPG]: `<path fill="#f2bf4b" fill-rule="evenodd" d="${WEAPON_SILHOUETTES.Rocket}"/>`,
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
   Tennis: '<ellipse cx="19" cy="15" rx="15" ry="11" fill="none" stroke="#fff" stroke-width="3"/><path d="M11 6.5v17M15 5v20M19 4.5v21M23 5v20M27 6.5v17M7 10h24M5.5 15h27M7 20h24" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".8"/><path d="M32 9.5L42 15l-10 5.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="41" y="13" width="21" height="4" rx="2"/><rect x="50" y="12" width="12" height="6" rx="2"/><circle cx="45.5" cy="6" r="5"/><path d="M42 3c2.4 1.6 2.4 4.4 0 6" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
@@ -73,7 +76,7 @@ export function wheelTimeScale(s: { readonly open: boolean; readonly shared: boo
 export function toolIcon(name: string, cls = 'tool-ic'): string {
   const icon = ICONS[name]
   // (A hand-drawn picture fills its box to the edges and is solid; the guns are slim. With air round it, it weighs the same.)
-  return icon ? `<svg class="${cls}" viewBox="${name in WEAPON_SILHOUETTES ? '0 0 64 32' : '-8 -4 80 40'}" aria-hidden="true">${icon}</svg>` : ''
+  return icon ? `<svg class="${cls}" viewBox="${name in WEAPON_SILHOUETTES || name === GOLDEN_RPG ? '0 0 64 32' : '-8 -4 80 40'}" aria-hidden="true">${icon}</svg>` : ''
 }
 
 // ── The chassis's materials, one row per Finish & Fittings enclosure (#1351, #1376) ──

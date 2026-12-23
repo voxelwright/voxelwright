@@ -30,7 +30,8 @@ import type { Hands, hands as handsFn } from '../../../../../engine/page/hands.t
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../../../../../engine/page/held.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { loadExperimentalTools } from '../../../../../engine/page/hud-shell.ts'
-import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
+import { unlocked } from '../../../../../engine/page/unlocks.ts'
+import { GOLDEN_RPG, offered } from '../../../../../engine/page/weapon-roster.ts'
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Kept } from '../../../../../engine/page/kept.ts'
 import type { link as linkFn } from '../../../../../engine/page/link.ts'
@@ -82,6 +83,7 @@ const FIGHTS: Readonly<Record<string, ToolName>> = {
   AWP: 'awp',
   Lightsaber: 'saber',
   Rocket: 'rocket',
+  [GOLDEN_RPG]: 'rocket',
   Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
@@ -544,6 +546,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
     { name: 'Torch', use: () => ignite(4) },
+    { name: GOLDEN_RPG, use: fire },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
@@ -591,7 +594,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const c = getCombat()
     return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
   })
-  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_TOOLS.has(t.name)) return; pickTool(i) }) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (offered(t.name, experimentalTools, unlocked)) pickTool(i) }) })
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.actionKey = (code) => {
     if (actions.matches('ignite', code)) { void ignite(); return true }

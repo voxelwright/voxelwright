@@ -235,6 +235,11 @@ export interface Screen {
   painted(work: SignWork, crisp?: boolean): void
   /** What it shows now, as a word for the checks: 'text', 'image', 'video' or 'nothing', and whether its picture has come. */
   readonly showing: { kind: string; ready: boolean }
+  /**
+   * Another screen of the same picture, as this one lies now, placed and masked by itself: what a part of a sign that
+   * falls off shows (features/ad-boards.ts). It takes no memory for the picture, which lives until the last is destroyed.
+   */
+  twin(): Screen
   destroy(): void
 }
 /**
@@ -405,7 +410,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       f[12] = fx; f[13] = fy; f[14] = fz
       f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
       f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
-      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0
+      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : s.push
       u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
       // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
       f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
@@ -426,21 +431,26 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
       const mipCount = leds ? 1 : Math.min(5, Math.floor(Math.log2(Math.max(pixels[0], pixels[1]))) + 1)
       const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-      const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const ownUniforms = () => device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
+      /** The screens that show this picture (`twin`), and whether its smaller sizes are to be made again. */
+      let users = 1, mipsDirty = false
+      const letGo = () => { if (--users === 0) texture.destroy() }
       const mipSteps: MipStep[] = []
       for (let lvl = 1; lvl < mipCount; lvl++) {
         const srcView = texture.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 })
         const dstView = texture.createView({ baseMipLevel: lvl, mipLevelCount: 1 })
         mipSteps.push({ bind: device.createBindGroup({ layout: mipBgl, entries: [{ binding: 0, resource: srcView }] }), dst: dstView })
       }
-      let bound: { source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
-      const bind = (crisp: boolean) => {
-        const source = held.feed?.view ?? pictured
-        if (bound?.source === source && bound.crisp === crisp) return bound.group
-        const group = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: source }, { binding: 2, resource: crisp ? nearest : sampler }] })
-        bound = { source, crisp, group }
-        return group
+      const binder = (uniforms: GPUBuffer) => {
+        let bound: { source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
+        return (crisp: boolean) => {
+          const source = held.feed?.view ?? pictured
+          if (bound?.source === source && bound.crisp === crisp) return bound.group
+          const group = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: source }, { binding: 2, resource: crisp ? nearest : sampler }] })
+          bound = { source, crisp, group }
+          return group
+        }
       }
       // The paper is kept in memory (`willReadFrequently: true`): `copyExternalImageToTexture` is then a plain copy of
       // its bytes (0.3 to 0.9 ms for 1024 x 600 on an M1 Pro and on an AMD APU alike). Paper the GPU holds is quicker
@@ -463,14 +473,14 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       let blank = true
       const sent = () => {
         device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
-        held.mipsDirty = mipSteps.length > 0
+        mipsDirty = mipSteps.length > 0
         blank = false
       }
       /** A picture painted by the sign worker, sent as it is and let go. */
       const sentPicture = (bitmap: ImageBitmap) => {
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, mipLevel: 0 }, pixels)
         bitmap.close()
-        held.mipsDirty = mipSteps.length > 0
+        mipsDirty = mipSteps.length > 0
         blank = false
       }
       const level0 = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 })
@@ -528,9 +538,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: current } }
         void ask()
       }
+      const uniforms = ownUniforms()
       const held: Held = {
-        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
-        feed: null, mipsDirty: false, mipSteps,
+        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind: binder(uniforms), tiles, both, leds: leds ? pixels : [0, 0], style,
+        feed: null, mipSteps,
+        get mipsDirty() { return mipsDirty },
+        set mipsDirty(on: boolean) { mipsDirty = on },
         get showing() { return held.feed ? { kind: 'camera', ready: true } : showing },
         show(content) {
           const mine = ++asked
@@ -566,7 +579,18 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
           frame = video.currentTime
           try { cover(video, video.videoWidth, video.videoHeight); sent(); showing = { kind: 'video', ready: true } } catch { /* a frame that may not be read (another origin's): the last one stays */ }
         },
-        destroy() { if (!live.delete(held)) return; asked++; texture.destroy(); uniforms.destroy() },
+        twin() {
+          // What it does not have of its own (its picture, its style, its tiles, what it is showing) it reads from this one.
+          const uniforms = ownUniforms(), copy = Object.create(held) as Held
+          Object.assign(copy, {
+            at: [...held.at], hu: [...held.hu], hv: [...held.hv], bend: [...held.bend], mask: held.mask, hidden: held.hidden, push: held.push,
+            uniforms, bind: binder(uniforms), tick() {}, destroy() { if (!live.delete(copy)) return; uniforms.destroy(); letGo() },
+          } satisfies Partial<Held>)
+          users++
+          live.add(copy)
+          return copy
+        },
+        destroy() { if (!live.delete(held)) return; asked++; uniforms.destroy(); letGo() },
       }
       live.add(held)
       return held

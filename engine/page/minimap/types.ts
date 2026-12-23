@@ -90,8 +90,8 @@ export interface MapSystemOptions {
   shiftActive?: () => boolean
 }
 
-/** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). */
-export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string; kind?: 'store' }
+/** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). A `board` is one of many to find, so the corner map does not hold it at its edge. */
+export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string; kind?: 'store' | 'board' }
 
 export type MapWaypoint = GpsStop
 

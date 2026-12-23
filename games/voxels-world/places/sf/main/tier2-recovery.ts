@@ -99,6 +99,7 @@ export async function rebindTier2Gpu(
     playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
     Object.defineProperty(worldUi, 'walkIn', { get: () => deps.getPlayFeat()?.walkIn ?? null, configurable: true, enumerable: true })
   }
+  playFeat?.adBoards?.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat })
   // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, Neighborhood, and Racing beacons on the replacement device.
   const [, nextNeighborhood] = await Promise.all([
     combatSpells?.rebindGpu({

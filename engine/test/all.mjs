@@ -495,6 +495,7 @@ let checks = [
   ['together-sky', 'node', ['test/together-sky.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players at a time' }],
   ['car-seats', 'node', ['--test', 'test/car-seats.mjs'], false, here, { noCore: true }],
   ['together-seats', 'node', ['test/together-seats.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with three players' }],
+  ['together-unlocks', 'node', ['test/together-unlocks.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
@@ -614,6 +615,7 @@ let checks = [
   ['street-macro', 'node', ['../kits/test/street-macro.mjs'], false],
   ['racing-breakers', 'node', ['test/racing-breakers.mjs'], false],
   ['sf-pursuit-breakers', 'node', ['--test', '../games/voxels-world/test/sf-pursuit-breakers.mjs'], false],
+  ['ad-boards', 'node', ['--test', '../games/voxels-world/test/ad-boards.mjs'], false],
   ['map-search', 'node', ['../games/voxels-world/test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],

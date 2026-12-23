@@ -1249,9 +1249,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         const at = told.gone[i], piece = moving.get(at.id)
         if (piece) { piece.pos = at.pos; piece.rot = at.rot }
       }
-      if (!far && deps.onLoosePiecesStep && !(world.paged && answer.sbvDescs !== undefined) && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
+      if (!far && deps.onLoosePiecesStep && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
         const goneIds = told.gone.length ? told.gone.map((g) => g.id) : []
-        deps.onLoosePiecesStep(told.born, moving, goneIds)
+        deps.onLoosePiecesStep(told.born, moving, goneIds, Boolean(world.paged && answer.sbvDescs !== undefined))
       }
       emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {

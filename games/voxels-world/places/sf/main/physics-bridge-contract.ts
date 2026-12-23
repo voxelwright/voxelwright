@@ -195,8 +195,8 @@ export interface MoverBridgeDeps {
   readonly onRubbleRejected?: (box: Edit['box']) => void
   /** Phase 4 / Layer 3 (#1774): Fired with authoritative Dynamic SBV descriptors after each mover sync. */
   readonly onSbvUpdate?: (descs: Uint32Array, count: number, posF64: Float64Array | undefined) => void
-  /** Phase 4 / Layer 3 (#1774): Fired with non-paged loose piece births/moves/settlements for pursuit-breaker tracking. */
-  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[]) => void
+  /** Fired with loose pieces' births, moves and settlements. `bySbv`: this answer's Dynamic SBV descriptors (`onSbvUpdate`) tell of the detached regions, so pursuit breakers (#1774) take those instead. */
+  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[], bySbv: boolean) => void
 }
 
 export interface MoverBridge {
