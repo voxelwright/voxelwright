@@ -40,6 +40,13 @@ const coming: Shell = {
 export function startJoin(at: Shell | null, agreed = !MASTER_NAMED): typeof under {
   if (at && !shell) { shell = at; for (const f of waiting.splice(0)) f(at) }
   if (under || !MASTER) return under ?? null
+  // SPIKE (#2447): `?host=1` plays in a world this page hosts itself (page/host/start.ts).
+  const asks = new URLSearchParams(location.search)
+  if (under === undefined && asks.has('host')) {
+    const name = asks.get('name')
+    under = { ticket: { lobby: 'mine', name, label: '' }, joined: import('../../../../../engine/page/host/start.ts').then((h) => h.host({ master: MASTER!, name, keep: asks.get('host') === 'keep', proxy: asks.has('proxy') })) }
+    return under
+  }
   const coded = typeof RULES.lobbies === 'object' ? gameLink(new URLSearchParams(location.search)) : null
   const link = agreed ? JOIN ?? (coded?.kind === 'lobby' ? coded.id : null) : null
   const ticket = (under === undefined ? takeTicket(MASTER) : null) ?? (link ? { lobby: link, name: null, label: '' } : null)

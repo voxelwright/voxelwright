@@ -296,6 +296,8 @@ if (esbuild) {
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
   ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } }))
+  // SPIKE (#2447): the Workers of a world hosted by a page.
+  console.log('hosted world:', JSON.stringify(await (await import('../page/host/build.mjs')).buildHost({ root, out, esbuild })))
   if (browserCore) {
     const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
     if (coreAsset !== `core-${wantHash}.wasm`) failClean(`expected bundled core-${wantHash}.wasm, got ${coreAsset} (page/core.wasm changed mid-build)`)

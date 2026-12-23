@@ -125,7 +125,7 @@ const GOT_EVERY = 100
 export const comesBack = (said: string): boolean => /^(the server is stopping|it is starting again|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/.test(said)
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */
-async function keyPair(): Promise<CryptoKeyPair> {
+export async function keyPair(): Promise<CryptoKeyPair> {
   const make = () => crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
   try {
     const db = await new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open('village-door', 1); r.onupgradeneeded = () => r.result.createObjectStore('keys'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
@@ -136,7 +136,7 @@ async function keyPair(): Promise<CryptoKeyPair> {
     return pair
   } catch { return make() }
 }
-const base64 = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b)))
+export const base64 = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b)))
 
 /** Reads a small JSON answer of the master, at most a megabyte of it, or says why not in plain words. */
 export async function asked(r: Response): Promise<Record<string, unknown>> {
