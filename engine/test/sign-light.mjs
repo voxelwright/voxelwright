@@ -56,6 +56,8 @@ ok('the shader still paints the tubes the way the lights read them', () => {
   const tubes = [...src.match(/let tubes = array<vec3f,5>\(([\s\S]*?)\);/)[1].matchAll(/vec3f\(([^)]*)\)/g)].map((m) => m[1].split(',').map(Number))
   assert.equal(tubes.length, BLADE_LIGHTS.length)
   const order = (c) => [0, 1, 2].sort((a, b) => c[b] - c[a]).join()
+  const seen = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  for (const [i, l] of BLADE_LIGHTS.entries()) assert.ok(seen(l) <= seen(BLADE_LIGHTS[0]) + 1e-9, `tube ${i} washes no house brighter than the cyan`)
   for (const [i, tube] of tubes.entries()) assert.equal(order(BLADE_LIGHTS[i]), order(tube), `tube ${i} and its light are one hue`)
 })
 

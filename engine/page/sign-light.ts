@@ -32,8 +32,8 @@ const BLADE_POWER = 2.6, BOARD_POWER = 2.4
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
-/** The blade's light by its tube, its picture mixed in, in the order of `neonBlade`'s tubes: cyan, pink, amber, green, violet. */
-export const BLADE_LIGHTS = [[0.12, 0.78, 1], [1, 0.1, 0.42], [1, 0.45, 0.1], [0.16, 0.92, 0.45], [0.62, 0.2, 1]] as const
+/** The blade's light by its tube, its picture mixed in, in the order of `neonBlade`'s tubes: cyan, pink, amber, green, violet. The eye takes green for the brightest, so a green tube as strong as the pink turned the yellow house beside it lime: it and the amber give less. */
+export const BLADE_LIGHTS = [[0.12, 0.78, 1], [1, 0.1, 0.42], [0.74, 0.33, 0.074], [0.078, 0.45, 0.22], [0.62, 0.2, 1]] as const
 
 const linear = (hex: string, at: number): number => {
   const v = parseInt(hex.slice(at, at + 2), 16) / 255
