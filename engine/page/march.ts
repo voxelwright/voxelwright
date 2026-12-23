@@ -14,7 +14,7 @@ import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } f
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
-import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
+import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
@@ -566,6 +566,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (next === st.splitReflOn) return
       st.splitReflOn = next
       st.reflNeedsReset = true
+      if (!next) releaseSplitRefl(st)
       if (next && st.secondaryWarmStarted) ensureReflPipelines(st)
       // A standalone trace-mode switch needs the current light only. Compiling
       // the opposite lighting can stall the first draw of the ready variant.
@@ -610,6 +611,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         if (next !== st.splitReflOn) {
           st.splitReflOn = next
           st.reflNeedsReset = true
+          if (!next) releaseSplitRefl(st)
           shadeChanged = true
           if (next && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflPipelines(st)
         }
@@ -625,9 +627,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         const next = Boolean(flags.restir) && st.hasCompute && !st.behind
         if (next !== st.restirExpected) {
           st.restirExpected = next
+          if (!next) releaseRestirPacked(st)
           shadeChanged = true
         }
       }
+      if (!st.giOn && !st.restirExpected) releaseHalfGbuf(st)
       if (flags.mirrors !== undefined) {
         const next = Boolean(flags.mirrors) && !st.behind
         if (next !== st.mirrorsEnabled) {

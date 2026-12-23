@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
+import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
 import { footprintsMeet, storefrontId } from '../../../engine/page/storefront-layout.ts'
@@ -366,6 +367,45 @@ const device = (() => {
   assert.ok(Math.abs(crate.rot[1] - Math.sin((yaw + Math.PI / 2) / 2)) < 1e-8, 'the rendered display turns across the sidewalk')
   assert.equal(neighborhood.pushOutFoot(crate.pos[0], cy + 1, crate.pos[2], 3.5, scratch), scratch, 'the turned display remains solid')
   console.log('PASS produce stands: rotated contact, mapped and shifted doorways, unload, reload and reset')
+}
+
+// A tall cabinet (#2504, cabinet-signs.ts) hangs by arms 4 to 7 m up. Blast that wall and leave the shop front whole,
+// and it comes down at the next refresh; with a bay window in its place it never goes up.
+{
+  const shop = { n: 'Lee Restaurant', c: 'restaurant', t: '', x: 52269, z: 66845, nx: 0, nz: 1, w: 9, sw: 1, h: 14, p: 'none', s: 0, bl: 2 }
+  const across = bladeAlong(shop) * 10
+  let gone = false, bay = false
+  const live = new Set(), shocks = []
+  const neighborhood = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks,
+    pieces: { add(born) { const piece = { born, pos: [0, 0, 0], destroy() { live.delete(piece) } }; live.add(piece); return piece } },
+    land: { ground_at: () => 180, top_at: () => 7, world_kind(x, y, z) {
+      const up = y - 180, out = z - shop.z * 10
+      if (up < 0 || up > 140) return 0
+      if (gone && up >= 40 && up <= 76) return 0
+      if (bay && up > 45 && out < 9 && out > -20 && Math.abs(x - shop.x * 10 - across) < 8) return 8
+      return out <= 0 && out > -20 ? 8 : 0
+    } },
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
+  })
+  const view = { eye: [shop.x * 10, 197, shop.z * 10 + 60] }
+  const refresh = async () => { shocks.push({ x: 0, y: 0, z: 0, r: 0, t: 0, at: 0 }); neighborhood.frame(view); await Promise.resolve(); neighborhood.frame(view) }
+  const signs = () => neighborhood.visibleSigns().map(s => s.kind).sort()
+  const brackets = () => [...live].filter(p => p.born === kit.bladeBracket.born).length
+  await refresh()
+  assert.deepEqual(signs(), ['blade', 'fascia'], 'the cabinet hangs over its fascia')
+  assert.equal(brackets(), 0, 'by its own arms, with no small bracket beside it')
+  gone = true
+  await refresh()
+  assert.deepEqual(signs(), ['fascia'], 'the wall behind its arms is gone and so is the cabinet; the fascia below stays')
+  gone = false
+  await refresh()
+  assert.deepEqual(signs(), ['blade', 'fascia'], 'the wall is back and so is the cabinet')
+  bay = true
+  neighborhood.reset()
+  await refresh()
+  assert.deepEqual(signs(), ['fascia'], 'none is hung through a bay window')
+  console.log('PASS cabinets: up on a whole wall, down when it is blasted, never through a bay window')
 }
 
 // The neighboring tenant's door rules out one of two preferred patio positions.

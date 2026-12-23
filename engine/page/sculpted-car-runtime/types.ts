@@ -94,6 +94,7 @@ export interface SculptedCarRuntime {
   warm(format: GPUTextureFormat, warmShadows?: boolean, warmDither?: boolean): Promise<void>
   loadModel(modelId: string): Promise<SculptedLoadAssetResult>
   ensureHiLoaded(modelId: string): Promise<boolean>
+  evictModel(modelId: string): boolean
   resetFrame(): void
   tickStreams(dtSec: number, heroModelIds?: ReadonlySet<string>): void
   sweepDamage(): number

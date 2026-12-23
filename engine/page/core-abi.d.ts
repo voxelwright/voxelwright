@@ -342,6 +342,9 @@ export interface CoreBrowserExports {
   world_source_kind(): number
   world_source_caps(): number
   world_landmark_load(): number
+  world_landmark_load_min_step(min_step_dm: number): number
+  world_landmark_min_step(id: number): number
+  world_landmark_evict(id: number): number
   world_landmark_drop(id: number): number
   world_landmark_count(): number
   world_tunnel_load(): number

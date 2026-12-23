@@ -37,6 +37,42 @@ export function createResidency(
     }
   }
 
+  /**
+   * Evicts every GPU tier and understructure for `modelId` when `husk-residency` drops a far car,
+   * deferring buffer/texture destruction until in-flight GPU work finishes (#2509).
+   */
+  function evictModel(modelId: string): boolean {
+    const slot = byId.get(modelId)
+    if (!slot || !hasAnyLoadedTier(slot)) return false
+    slot.hiSeq++
+    const doomed: SculptedTierMesh[] = []
+    for (let t = 0; t < SCULPTED_LOD_COUNT; t++) {
+      const tier = slot.tiers[t]
+      if (tier) doomed.push(tier)
+      slot.tiers[t] = null
+    }
+    if (slot.understructure) {
+      doomed.push(slot.understructure)
+      slot.understructure = null
+    }
+    slot.baseGpuBytes = 0
+    slot.hiGpuBytes = 0
+    slot.baseRig = null
+    slot.paneGeometry = null
+    slot.boundLightBuf = null
+    slot.boundKnobBuf = null
+    slot.hiStream.state = 'unloaded'
+    slot.hiStream.farSeconds = 0
+    slot.hiError = null
+    slot.lod.reset()
+    slot.lastByTier = [0, 0, 0, 0, 0, 0]
+    slot.lastActiveTransitions = 0
+    slot.lastL0HeldAtL1 = 0
+    const finish = () => { for (const tier of doomed) destroyTier(tier) }
+    void device.queue.onSubmittedWorkDone().then(finish, finish)
+    return true
+  }
+
   async function requestHiLoad(slot: SculptedModelSlot): Promise<boolean> {
     if (state.unloaded) return false
     if (slot.tiers[0] && slot.hiStream.state === 'resident') return true
@@ -293,7 +329,7 @@ export function createResidency(
     }
   }
 
-  return { loadModel, ensureHiLoaded, requestHiLoad, evictHi, tickStreams, destroyAllTiers }
+  return { loadModel, ensureHiLoaded, requestHiLoad, evictHi, evictModel, tickStreams, destroyAllTiers }
 }
 
 export type Residency = ReturnType<typeof createResidency>

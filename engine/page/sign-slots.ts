@@ -4,7 +4,7 @@
 // (test/storefront-slots.mjs) and the page can check the signs it has placed (`signConflicts`).
 import type { RawShop } from './places-data.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
-import { CABINET_PAINT, CABINET_FOOT, CABINET_REACH, cabinetArms, cabinetHeights, cabinetOf, cabinetWidth, hasTrade, inChinatown } from './cabinet-signs.ts'
+import { CABINET_PAINT, CABINET_FOOT, CABINET_REACH, cabinetArms, cabinetHeights, cabinetOf, cabinetWidth, hasTrade, inChinatown, tradeOf } from './cabinet-signs.ts'
 
 /** Cells to a metre. */
 const M = 10
@@ -142,6 +142,9 @@ const BLADE_CLEAR = 0.15, BLADE_HEADROOM = 2.5, BLADE_EAVE = 0.35
 /** `tall`: the whole height of a cabinet (cabinet-signs.ts) where the wall has room for one, metres. */
 export interface BladePlace { along: number; y: number; tall?: number }
 
+/** How far along its wall from its middle a shop's blade hangs, metres. */
+export const bladeAlong = (s: RawShop) => Math.min(s.w * 0.34, fasciaSize(s).w * 0.45 + 0.35) * (hash01(shopSeed(s), 3) < 0.5 ? 1 : -1)
+
 /** Whether the world is solid at a point (x, height, z), metres. */
 export type Solid = (x: number, y: number, z: number) => boolean
 
@@ -169,9 +172,7 @@ function cabinetFits(s: RawShop, m: WallMeasure, along: number, foot: number, ta
  */
 export function bladePlace(s: RawShop, m: WallMeasure, solid?: Solid): BladePlace | null {
   if (!(s.bl && (s.bl === 2 || s.sw >= 1.5) && s.w >= 3.2)) return null
-  const { w, h } = fasciaSize(s)
-  const side = hash01(shopSeed(s), 3) < 0.5 ? 1 : -1
-  const along = Math.min(s.w * 0.34, w * 0.45 + 0.35) * side
+  const { h } = fasciaSize(s), along = bladeAlong(s)
   if (s.bl === 2) {
     const foot = Math.max(m.centerY + h / 2 + BLADE_CLEAR, m.groundM + CABINET_FOOT)
     const tall = cabinetHeights(shopSeed(s)).find((t) => foot + t + BLADE_EAVE <= m.groundM + m.bldgH && (!solid || cabinetFits(s, m, along, foot, t, solid)))
@@ -190,7 +191,7 @@ export function bladeSpec(s: RawShop, style: SignStyle, m: WallMeasure, place: B
   const [rx, rz] = rightOf(s), w = place.tall ? cabinetWidth(place.tall) : BLADE_W, tall = place.tall ?? BLADE_H
   const mid = m.outOffsetM + (place.tall ? CABINET_REACH - w / 2 : w / 2 + 0.02)
   const x = s.x + rx * place.along, z = s.z + rz * place.along
-  const cabinet = place.tall ? cabinetOf(s.c, shopSeed(s), mid - w / 2) : null
+  const cabinet = place.tall ? cabinetOf(tradeOf(s.n, s.c), shopSeed(s), mid - w / 2) : null
   return {
     id: `b:${s.x}:${s.z}:${s.n}`,
     title: s.n,

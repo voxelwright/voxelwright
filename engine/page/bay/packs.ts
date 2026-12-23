@@ -1,6 +1,7 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
 import { canShareBuffer, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
+import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
 import { createPackReleaseGuard } from './pack-release.ts'
 import type { Requests } from './requests.ts'
 import type { WorkerPacks, WorkerPort } from './worker-port.ts'
@@ -123,14 +124,39 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
   }
   let landmarksPack: Promise<TileBuffer | null> | null = null
+  let landmarkStore: LandmarkDemandStore | null = null
+  let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null
   const streamedLandmarks = () => (landmarksPack ??= (
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => (packs.landmarks !== undefined ? packs.landmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
         : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }).then((out) => {
+          // On phones, split the 36 MB landmarks bundle into a ~0.2 MB metadata stub bundle plus
+          // gzip-compressed per-ID packs loaded spatially on demand so all 5 Wasm cores avoid
+          // holding ~217 MB of distant landmark bricks permanently (#2509).
+          if (out && env.DEVICE === 'phone') {
+            const store = createLandmarkDemandStore(out)
+            if (store) {
+              landmarkStore = store
+              return store.stubBundle
+            }
+          }
           if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('landmarks', out)
           return out
         })
   ))
+  /** World-cell landmark bounding boxes when on-demand landmark loading is active, or `null` for full-load mode. */
+  const landmarkDemandBoxes = (): Promise<LandmarkBox[] | null> => (landmarkBoxesCache ??= (
+    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => packs.landmarkBoxes ?? null)
+        : Promise.all([streamedLandmarks(), heroes()]).then(([, h]) =>
+            landmarkStore ? computeLandmarkBoxes(h, landmarkStore.meta) : null)
+  ))
+  /** Returns one filtered `LND1` pack for landmark `id` at `minStep`, on demand (#2509). */
+  const getLandmarkPack = async (id: number, minStep: number): Promise<ArrayBuffer | null> => {
+    if (!env.owns) return worker.landmarkFromPage(id, minStep)
+    await streamedLandmarks()
+    return landmarkStore ? landmarkStore.getPack(id, minStep) : null
+  }
   let tunnelsPack: Promise<TileBuffer | null> | null = null
   const streamedTunnels = () => (tunnelsPack ??= (
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
@@ -201,6 +227,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     kerbing = Promise.resolve(o.kerbs ?? null)
     bridging = Promise.resolve(o.bridges ?? null)
     landmarksPack = Promise.resolve(o.landmarks ?? null)
+    landmarkStore = null
+    landmarkBoxesCache = Promise.resolve(null)
     tunnelsPack = Promise.resolve(o.tunnels ?? null)
     rulesPack = Promise.resolve(o.rules ?? null)
   }
@@ -230,7 +258,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   }
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
-    streamedLandmarks, streamedTunnels, streamedRules, marks, mapData, placesData, releasePlacesData,
+    streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
+    streamedTunnels, streamedRules, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get contactMarks() { return contactMarks },
   }

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { buildPlaces } from '../sf/places.mjs'
 import { bladePlace, bladeSpec, plainWall, settleSlots, shopSeed } from '../page/sign-slots.ts'
-import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf } from '../page/cabinet-signs.ts'
+import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf, tradeOf } from '../page/cabinet-signs.ts'
 import { neonPick } from '../page/shop-joinery.ts'
 import { SHOP_SHADING } from '../page/shop-shading.ts'
 
@@ -49,6 +49,14 @@ assert.ok(bladePlace(small, plainWall(small)), 'and it has one')
   assert.equal(bladePlace(s, m, world(foot + 1, 99, 99)).tall, undefined, 'a bay window beside it: an ordinary blade')
   assert.equal(bladePlace(s, m, world(99, foot - 1, foot + 1)).tall, undefined, 'its lower arm shot away: no cabinet hangs there')
 }
+// The word goes by the name over the door where the directory's category contradicts it.
+for (const [name, filed, trade] of [
+  ['G & Y Bakery Cafe', 'corner_store', 'bakery'], ['Lun Ting Cafe', 'restaurant', 'coffee'], ['Geary Salon', 'bar', 'salon'], ['The Café', 'bar', 'coffee'],
+  ['Wa Li Bakery & Cafe', 'bakery', 'bakery'], ['Nova Bar & Restaurant', 'bar', 'bar'], ['Cafe & Market', 'corner_store', 'corner_store'],
+  ['Osher Salon', 'cinema', 'cinema'], ['The Dog Barber', 'boutique', 'boutique'], ['Wycen Foods', 'grocery', 'grocery'],
+]) assert.equal(tradeOf(name, filed), trade, name)
+const renamed = data.shops.filter((s) => tradeOf(s.n, s.c) !== s.c).length
+assert.ok(renamed > 100 && renamed < 250, `${renamed} shops go by their name`)
 // Settled with no quarter at all, the same shops have a blade: no shop paid for a neighbour's tall sign with its own.
 const away = settleSlots(data.shops.map((s) => ({ ...s, x: s.x + 100_000, bl: s.bl ? 1 : 0 })))
 const before = away.filter((s) => bladePlace(s, plainWall(s))).length
@@ -113,4 +121,4 @@ for (const [what, kinds, pick] of [['neon blades', 25, neonPick], ['fascia pictu
   assert.ok(Math.max(...tally.values()) < (2 * 4000) / kinds, `no one of the ${what} is seen twice as often as its share`)
   assert.ok(same / pairs < 0.25, `${what}: ${same} of ${pairs} neighbours alike`)
 }
-console.log(`cabinet-signs: ${tall.length} cabinets of ${placed.length} blades, ${parts} sides each, ${CABINET_PAINT.length} paints`)
+console.log(`cabinet-signs: ${tall.length} cabinets of ${placed.length} blades, ${parts} sides each, ${CABINET_PAINT.length} paints, ${renamed} shops of ${data.shops.length} go by their name`)

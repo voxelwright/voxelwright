@@ -2,6 +2,7 @@
 // They share the sign pass's depth, previous camera, instance buffer and fade.
 import { SHOP_WINDOWS, entranceCorridor, footprintsMeet, type Footprint } from './storefront-layout.ts'
 import { palette } from './palette.ts'
+import { tradeOf } from './cabinet-signs.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
 import type { NeighborhoodLand } from './places-data.ts'
@@ -249,7 +250,7 @@ export function shopJoinery(
       if (score < cost) { slot = j; cost = score }
     }
     let reserved: string | undefined
-    const room = roomOf(signs[slot]?.category, seed)
+    const room = roomOf(slot < 0 ? undefined : tradeOf(signs[slot].title, signs[slot].category), seed)
     let fabric = runs[i + RUN.glass]
     if (slot >= 0 && (!tenantTrim || h >= 10.3)) {
       const s = signs[slot]
