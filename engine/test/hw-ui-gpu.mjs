@@ -983,6 +983,23 @@ await check('a toggle says it has its own lamp, a fader draws its own segments, 
   a.destroy()
 })
 
+await check('a Settings switch lights its lamp in the pass when it is on, and only then (#2436)', () => {
+  const { doc, canvas } = makeDoc()
+  const root = new El('section', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '' }, [0, 0, 500, 300])
+  const lamps = [true, false].map((on, i) => {
+    const label = new El('label', { class: 'vx-toggle' }, [20, 20 + i * 60, 400, 44])
+    label.append(new Input('input', { type: 'checkbox', role: 'switch', ...on ? { checked: '' } : {} }), new El('i', { 'data-vx-hw': 'pinhole-led' }, [380, 30 + i * 60, 6, 6]))
+    root.append(label)
+    return label
+  })
+  doc.body.append(root)
+  const a = createHwUiAdapter({ canvas, doc })
+  assert.deepEqual(a.sync().filter((p) => p.kind === 'pinholeLed').map((p) => p.led), [1, 0])
+  lamps[1].children[0].setAttribute('checked', '')
+  assert.deepEqual(a.sync().filter((p) => p.kind === 'pinholeLed').map((p) => p.led), [1, 1])
+  a.destroy()
+})
+
 await check('a keycap carries its plastic, its slot, its state and its travel to the shader (#2305)', () => {
   const { doc, canvas, rail, tab } = scenePage()
   const heard = {}
@@ -1563,6 +1580,34 @@ await check('a mounted pass asks the page no query a frame, steps aside for feed
   m.destroy()
 })
 
+await check('an open Settings console is drawn, alone, on the game\'s own canvas; the report panel over it is not (#2436)', async () => {
+  const { doc, canvas, rail } = scenePage()
+  const realm = new El('div', { id: 'realm' }), sky = new El('section', { id: 'realm-sky', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', 'data-vx-hw': 'panel' }, [60, 60, 800, 420])
+  sky.append(new El('button', { class: 'vx-hw-key' }, [100, 100, 120, 40]))
+  realm.append(sky)
+  const report = new El('div', { id: FEEDBACK_PANEL_ID }); report.hidden = true
+  doc.body.append(realm, report)
+  doc.getElementById = (id) => [...doc.body.descendants()].find((e) => e.getAttribute('id') === id) ?? null
+  const device = fakeDevice(), canvases = []
+  doc.createElement = (tag) => { canvases.push(tag); return new El(tag) }
+  const m = await mountHwUi({ device, format: 'bgra8unorm', canvas })
+  const drawn = () => [rail, sky].map((el) => el.getAttribute('data-vx-gpu'))
+  sky.hidden = true
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(drawn()[0], '1', 'shut: the HUD')
+  sky.hidden = false; realm.setAttribute('class', 'open')
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.deepEqual(drawn(), [null, '1'], 'open: the console, and the HUD under it goes back to CSS')
+  report.hidden = false
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.deepEqual(drawn(), [null, null], 'a report dims the whole page from its own box: CSS draws')
+  report.hidden = true; realm.setAttribute('class', ''); sky.hidden = true
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(drawn()[0], '1', 'shut again')
+  assert.ok(!canvases.includes('canvas'), 'no second canvas')
+  m.destroy()
+})
+
 await check('coverLayout and coverBlendLayout GPUBindGroups are cached by GPUTextureView across steady frames', async () => {
   const device = fakeDevice()
   let coverCreates = 0
@@ -1728,6 +1773,26 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
   const drawn2 = r.encode(enc2, scene, target, [1920, 1080], { ...frame, retained: true })
   assert.equal(drawn2, true, 'encode returns true once needed lazy pipelines finish')
   assert.ok(enc2.passes.some((p) => p.label === 'hw-ui'), 'retained composite pass renders once ready')
+  r.destroy()
+})
+
+await check('a build picked in play goes on once its materials have compiled; until then the one before it is still drawable (#2436)', async () => {
+  const device = fakeDevice(), waiting = []
+  device.createRenderPipelineAsync = (d) => new Promise((resolve) => waiting.push(() => resolve({ label: d.label })))
+  const drain = async (until) => { for (let i = 0; i < 80 && !until(); i++) { waiting.shift()?.(); await new Promise((res) => setTimeout(res, 1)) } }
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm', lazy: true })
+  const draw = () => r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: true })
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  r.setPrimitives([{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }, { kind: 'keycap', x: 60, y: 60, w: 80, h: 30 }])
+  await drain(draw)
+  assert.ok(draw(), 'the opaque build draws')
+  const jade = HARDWARE_PRESETS['atomic-jade'].build
+  assert.equal(r.themeReady(jade), false, 'its glass has to compile first')
+  assert.ok(draw(), 'and the old build is drawn meanwhile, not the CSS')
+  await drain(() => r.themeReady(jade))
+  assert.ok(r.themeReady(jade))
+  r.setTheme(jade)
+  assert.ok(draw(), 'the frame it goes on is drawn')
   r.destroy()
 })
 

@@ -49,6 +49,8 @@ export function playHud(o: HudOptions): PlayHud {
   held.setAttribute('data-vx-surface', 'hardware')
   held.setAttribute('data-vx-gpu-ready', '')
   held.setAttribute('data-vx-depth', '1')
+  // Its own four bolts hold it: a glass build's cast-in standoffs have no room in a strip this low and stood in the count.
+  held.setAttribute('data-vx-flush', '')
   for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
   const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
   // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)

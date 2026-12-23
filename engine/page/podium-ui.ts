@@ -16,6 +16,7 @@ import { brandForBake, setBrandMark } from './brands.ts'
 import { hexToPaint, PAINT_FAMILIES, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS, applyHardwareBuild, loadHardwareBuild, saveHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { hwPreviewBuild } from './hw-ui/dom.ts'
+import { slimFinishOf, type SlimFinish } from './hud-shell.ts'
 
 /** The hardware model badge on the rail header and the index plate (#1359). */
 export const PODIUM_BADGE = 'Podium-01'
@@ -42,9 +43,8 @@ const QUICK_RIGS: readonly StudioLightPresetId[] = ['nfs-white', 'nfs-neon', 'nf
 type HardwareBuild = ReturnType<typeof loadHardwareBuild>
 /** The seven #1351 builds in the kit's order (Obsidian & Walnut first), as the SCENE tab's Hardware Build keys. */
 export const PODIUM_BUILDS = Object.entries(HARDWARE_PRESETS).map(([id, p]) => ({ id, name: p.name, build: p.build as HardwareBuild }))
-/** The slim kit finish (`--vx-hw-*` ink and glass) that suits each enclosure: light ceramic reads dark ink on opal. */
-const SLIM_FOR_ENCLOSURE: Record<string, HardwareFinish> = { 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'glazed-ceramic': 'opal' }
-export const slimFinishFor = (build: HardwareBuild): HardwareFinish => SLIM_FOR_ENCLOSURE[build.enclosure] ?? 'smoke'
+/** The slim kit finish (`--vx-hw-*` ink and glass) that suits a build's enclosure. */
+export const slimFinishFor = (build: HardwareBuild): HardwareFinish => slimFinishOf(build.enclosure)
 /** Which preset a saved build is (each preset has its own enclosure), or null for a hand-made build. */
 export const podiumBuildId = (build: HardwareBuild): string | null => PODIUM_BUILDS.find((b) => b.build.enclosure === build.enclosure)?.id ?? null
 
@@ -1174,7 +1174,7 @@ ${paintPickerCss('#podium-panel')}
 }
 `
 
-type HardwareFinish = 'alloy' | 'walnut' | 'smoke' | 'opal'
+type HardwareFinish = SlimFinish
 type PodiumTab = 'car' | 'scene' | 'lights' | 'optics'
 
 
