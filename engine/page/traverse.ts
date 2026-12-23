@@ -151,6 +151,8 @@ export interface Edge {
   readonly beyond: number
   /** How much room is over its top (up to a standing body's). */
   readonly room: number
+  /** How much higher than its edge it is where somebody up on it stands: a car's roof is, over its flank. */
+  readonly up: number
   /** The edge itself in the world, and the way square into the face. */
   readonly at: Vec3
   readonly into: [number, number]
@@ -200,18 +202,19 @@ function edgesAt(s: Section, step: number, ground: number): Edge[] {
     for (let i = -Math.min(5, step - 1); i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
     if (at < 0 || !s.clear(MIDDLE, at, h, h + 5) || !s.clear(MIDDLE, at - 1, h - 1, h + 5)) continue
     let depth = 1, level = h
+    const levels = [h]
     while (at + depth < STEPS - 6) {
       const top = s.top(MIDDLE, at + depth, level + 3, level - 4)
       if (Number.isNaN(top)) break
-      level = top; depth++
+      level = top; depth++; levels.push(top)
     }
     let room = STANDS
-    for (let i = 0; i < Math.min(depth, 6); i++) for (let up = 0; up < room; up++) if (s.solid(MIDDLE, at + i, h + up + (i ? 3 : 0))) room = up
+    for (let i = 0; i < Math.min(depth, 6); i++) for (let up = 0; up < room; up++) if (s.solid(MIDDLE, at + i, levels[i] + up)) room = up
     const past = at + depth, blocked = s.solid(MIDDLE, past, level + 3)
     const beyond = blocked ? NaN : s.top(MIDDLE, Math.min(STEPS - 1, past + 3), level + 2, -DOWN)
     const into = square(s, at, h - 1)
     if (!into) continue
-    edges.push({ ahead: at, rise: h, depth, beyond, room, at: s.place(at, 0, h), into })
+    edges.push({ ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into })
     h += 4
   }
   return edges
@@ -265,7 +268,7 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
   const own = Math.hypot(...[0, 2].map((a) => (wayAt(take, t + 0.05)[a] - wayAt(take, t)[a]) / 0.05))
   const haste = clamp(entry / Math.max(own, 12), 0.8, 1.3)
   // The floor it comes down on, from the edge: the recording is lifted or let down by what this one differs from its own.
-  const floor = take.past ? edge.beyond - edge.rise : 0, lower = take.past ? floor - take.floor : 0
+  const floor = take.past ? edge.beyond - edge.rise : edge.up, lower = take.past ? floor - take.floor : floor
   const deeper = take.past ? Math.max(0, edge.depth - take.depth) : 0
   // Further down past it than the recording lands, the body is let go into the air: the fall is the core's.
   const falls = take.past && !(lower >= -5)
@@ -470,7 +473,7 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
         const best = going ? holdsOver(asks.pressed ? HOP.leap : HOP.most) : null
         const over: Holds | null = held ? { step: 12, h: 0, aside: 0, stands: section.clear(MIDDLE, 14, 3, STANDS) && section.clear(MIDDLE, 17, 3, STANDS) && !Number.isNaN(section.top(MIDDLE, 15, 3, -4)) } : null
         if (going && over?.stands && takes.ledgeClimb) {
-          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, at: [...hands], into }
+          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, up: 0, at: [...hands], into }
           const move = begin(edge, 'ledgeClimb')
           if (move) { onto = move; return move.step(dt, asks) }
         }
@@ -614,7 +617,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     for (const edge of edges) for (const name of movesFor(edge, speed)) {
       const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide'
       if (!take) continue
-      if (lets ? !roomOver(section, edge, 1, TUCKED, edge.depth + 4) : !roomOver(section, edge, 3, STANDS, 4)) continue
+      if (lets ? !roomOver(section, edge, 1, TUCKED, edge.depth + 4) : !roomOver(section, edge, edge.up + 3, edge.up + STANDS, 4)) continue
       // (`f` of its first sample is how far off it sets out; slower, it needs less of a run.)
       const starts = -wayAt(take, 0)[0] * clamp(speed / 45, 0.35, 1)
       if (edge.ahead - 0.5 > Math.max(starts, 5)) { waits = edge.ahead < Math.max(soon, starts + 8); return null }
@@ -680,7 +683,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const into = square(section, best.step, best.h - 1)
     if (!into || into[0] * way[0] + into[1] * way[1] < 0.5) return null
     const at = section.place(best.step, 0, best.h), stands = section.clear(MIDDLE, best.step + 2, best.h + 3, best.h + STANDS) && !Number.isNaN(section.top(MIDDLE, best.step + 3, best.h + 3, best.h - 4))
-    const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, at, into }
+    const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, up: 0, at, into }
     const picked = stands && best.h < 17 ? pick(best.h < 10 ? ['mantleRun', 'mantleHigh'] : ['mantleHigh', 'wallClimb']) : null
     if (picked) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
     return best.h >= 10 ? climb(at, into, true) : null

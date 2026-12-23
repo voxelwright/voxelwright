@@ -2,6 +2,8 @@
 // it takes it, and that it neither goes through anything nor is left hanging in the air. The moves here are drawn with a
 // ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
+import { createDecks } from '../page/decks.ts'
+import { Section, movesFor, readAhead } from '../page/traverse.ts'
 import { RULED, course, onCar, outline } from '../../kits/test/motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
@@ -141,4 +143,31 @@ for (const own of [false, true]) {
     assert.ok(Math.abs(rode.end.yaw - rode.rows[0].yaw - turning * 4.5) < 0.1, 'turned with it')
     assert.ok(smooth(rode.rows) < 2.4, 'and is not thrown there')
   }
+}
+
+// A car leans with its street, and most of this city's do. Its roof is then not where a level car's is over its flank, by a
+// cell or so, and there was no way up onto it in two places of five: Space at its side did nothing at all.
+{
+  let looks = 0, none = 0
+  for (const id of ['jager_t_pose', 'hoshi_wrt', 'rove']) for (const lean of [-0.12, -0.04, 0, 0.08]) for (const nose of [-0.08, 0, 0.08]) for (const side of [-14, -2, 10]) for (const sink of [0, 0.35, 0.7]) {
+    const rows = outline(id), long = Math.hypot(1, lean / 2, nose / 2), decks = createDecks()
+    const car = { of: rows, at: [0, 270.6 - sink, 0], rot: [lean / 2 / long, 0, nose / 2 / long, 1 / long], vel: [0, 0, 0], turning: 0, rows, lives: true }
+    decks.look((_x, _z, _reach, out) => { out[0] = car; return 1 }, car.at, 60, 0)
+    const street = decks.over((x, y0, z, dx, dz, steps, lanes, gap) => {
+      const out = new Uint32Array(steps * lanes * 3)
+      for (let lane = 0; lane < lanes; lane++) for (let i = 0; i < steps; i++) {
+        const top = Math.min(96, Math.round(271 - lean * (z + dz * i * gap) + nose * x - y0))
+        for (let b = 0; b < top; b++) out[(lane * steps + i) * 3 + (b >> 5)] |= 1 << (b & 31)
+      }
+      return out
+    })
+    for (const back of [14, 14.5, 15.3, 16]) {
+      const seen = new Section()
+      seen.look(street, [side, 270.8 + lean * back + nose * side, -back], 0, 1)
+      looks++
+      if (!readAhead(seen).edges.some((edge) => movesFor(edge, 60).length)) none++
+    }
+  }
+  console.log(`  cars parked on streets that lean: a way up or over in ${looks - none} of ${looks} places`)
+  assert.equal(none, 0, 'there is one everywhere along them')
 }
