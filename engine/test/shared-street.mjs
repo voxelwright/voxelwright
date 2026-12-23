@@ -162,6 +162,19 @@ const scenes = {
     console.log(`  she had ${all - owns} of his ${all} cars; now he drives ${b.st.shared.owned.size} of ${look(b).length}; steps: ${say(steps)} m; vanished near him: ${lost.length}`)
     check(!lost.length && b.st.shared.owned.size === look(b).length, 'her cars go on, his to drive')
   },
+  async meet() {
+    console.log('Bram drives to Ada from 800 m off at 25 m/s: his traffic and hers become one')
+    clock = 1000; world = []
+    const a = page('ada', COLUMBUS, { seed: 1 }), b = page('bram', [COLUMBUS[0] - 5600, 300, COLUMBUS[2] + 5600], { seed: 2, fps: 40 })
+    await boot(a, b); await go(20)
+    const quiet = [a.says, b.says], got = fresh(), over = { pairs: 0, deep: 0, who: new Map() }
+    let n = 0
+    await go(32, () => { b.eye[0] += 177 * 0.005; b.eye[2] -= 177 * 0.005; if (++n % 20 === 0) { compare(a, b, 1600, got); overlaps(a, over); overlaps(b, over) } })
+    console.log(`  apart they said ${quiet.join(' and ')} bytes in 20 s; ${Math.round(Math.hypot(a.eye[0] - b.eye[0], a.eye[2] - b.eye[2]) / 10)} m apart now; pairs over half a metre into each other ${over.deep} of ${over.pairs} ${JSON.stringify([...over.who].slice(0, 6))}`)
+    const at = fresh(); compare(a, b, 1600, at); compare(b, a, 1600, at)
+    console.log(`  the same car on both: ${say(at.off)} m (${at.off.length}), ${at.alone} alone`)
+    check(over.deep / Math.max(1, over.pairs) < 0.002 && at.alone <= 1, 'no two cars in one another as the two streets meet')
+  },
   async sleep() {
     console.log("Ada's page is in the background for 20 s (no frames, still in the world), and then it is back")
     clock = 1000; world = []

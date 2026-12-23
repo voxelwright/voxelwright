@@ -275,9 +275,10 @@ export function createSharedStreet(tc: TrafficShared, share: StreetShare) {
         const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
         const silent = now - o.heard > SILENT, other = silent ? nearestOther(c.x, c.z, o.by) : null
         if (o.given || (silent && d < (other?.d ?? Infinity))) {
+          // (A road not looked at yet is asked again next frame: only so many are looked at in one.)
           if (o.road && tc.open(o.road)) { take(c); continue }
-          if (silent) { byGid.delete(o.gid); drop(c); continue }
-        } else if (now - o.heard > SILENT * 2) { byGid.delete(o.gid); drop(c); continue }
+          if (now - o.heard > SILENT * 3) { byGid.delete(o.gid); drop(c); continue }
+        } else if (now - o.heard > SILENT * 3) { byGid.delete(o.gid); drop(c); continue }
         if (!o.road) o.road = roadOf(o.roadHash)
         if (o.road && !o.next) o.next = roadOf(o.nextHash)
         put(c, o, now)
