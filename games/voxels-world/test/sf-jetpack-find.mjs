@@ -1,7 +1,7 @@
 // The jetpack found in the real city (#2451), as a player does it: the page in Chrome over a built San Francisco, with
 // real keys. Its strobe is seen from the bridge's roadway; one walks up to the case on the tower's balcony, takes it, and
-// it is kept over a reload; stepping off and lighting it flies; run into the tower at speed it goes out and throws its
-// wearer, who lives. Without it, the fly key does nothing.
+// it is kept over a reload, its strobe out; stepping off and lighting it flies; run into the tower at speed it goes out
+// and throws its wearer, who lives. Without it, the fly key does nothing.
 //
 //   node games/voxels-world/test/sf-jetpack-find.mjs --dist <built SF> [--shots folder] [--query "a=1"]
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -53,26 +53,36 @@ try {
   await stand(far, from(far))
   const stood = await state()
   check(!stood.aloft && Math.abs(stood.feet[1] - onDeck(TOWER - 100, WALK)[1]) < 0.6, `one stands on the bridge (${stood.feet})`)
-  // Its strobe: about the middle of the picture, where the look goes, something small burns brighter than it did and goes out again, twice every 1.6 s.
-  await page.waitForTimeout(1500)
-  const seen = await page.evaluate(() => new Promise((done) => {
+  /**
+   * How many pixels about the middle of the picture, where the look goes, blink as the strobe does: 4 to 8 times in 5 s
+   * (it flashes twice every 1.6 s) and dark most of the time. A car going by lights a pixel once or twice, and an edge
+   * that flickers does it dozens of times: neither is counted, and `other` says how many of them there were.
+   */
+  const blinking = (name) => page.evaluate(() => new Promise((done) => {
     const c = document.querySelector('body > canvas[data-hw-overlay="mirror"]'), w = Math.round(c.width * 0.16), h = Math.round(c.height * 0.16), from = performance.now(), frames = []
     const paper = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
     const look = () => {
       paper.drawImage(c, (c.width - w) / 2, (c.height - h) / 2, w, h, 0, 0, w, h)
       frames.push(paper.getImageData(0, 0, w, h).data)
       if (performance.now() - from < 5000) return requestAnimationFrame(look)
-      const least = new Uint8Array(w * h).fill(255), light = (d, i) => (d[i * 4] + d[i * 4 + 1]) / 2
-      for (const d of frames) for (let i = 0; i < least.length; i++) least[i] = Math.min(least[i], light(d, i))
-      const lit = frames.map((d) => { let n = 0; for (let i = 0; i < least.length; i++) if (light(d, i) - least[i] > 70) n++; return n })
+      const light = (d, i) => (d[i * 4] + d[i * 4 + 1]) / 2, lit = new Uint16Array(frames.length), here = []
+      let other = 0
+      for (let i = 0; i < w * h; i++) {
+        let least = 255, rises = 0, on = false, frames_ = 0
+        for (const d of frames) least = Math.min(least, light(d, i))
+        for (const d of frames) { const up = light(d, i) - least; if (!on && up > 70) { on = true; rises++ } else if (on && up < 30) on = false; if (on) frames_++ }
+        if (rises >= 4 && rises <= 8 && frames_ < frames.length * 0.35) here.push([i, least]); else if (rises) other++
+      }
+      frames.forEach((d, f) => { for (const [i, least] of here) if (light(d, i) - least > 70) lit[f]++ })
       const best = lit.indexOf(Math.max(...lit)), out = document.createElement('canvas')
       out.width = w; out.height = h; out.getContext('2d').putImageData(new ImageData(frames[best], w, h), 0, 0)
-      done({ frames: frames.length, most: lit[best], flashes: lit.filter((n, i) => n >= 4 && !(lit[i - 1] >= 4)).length, picture: out.toDataURL().split(',')[1] })
+      done({ frames: frames.length, pixels: here.length, other, picture: out.toDataURL().split(',')[1] })
     }
     look()
-  }))
-  if (shots) writeFileSync(join(shots, 'strobe.png'), Buffer.from(seen.picture, 'base64'))
-  check(seen.most >= 4 && seen.flashes >= 2, `its strobe is seen from there (${seen.most} pixels at most, ${seen.flashes} flashes in 5 s, ${seen.frames} frames)`)
+  })).then((seen) => { if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from(seen.picture, 'base64')); return seen })
+  await page.waitForTimeout(1500)
+  const seen = await blinking('strobe')
+  check(seen.pixels >= 4, `its strobe is seen from there (${seen.pixels} pixels blink as it does, ${seen.other} otherwise, ${seen.frames} frames)`)
   await shot('from-the-sidewalk-far')
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
@@ -131,7 +141,7 @@ try {
   const away = await state()
   check(away.jet && away.speed > 40, `lit, it flies out over the bay (${away.speed.toFixed(0)} m/s)`)
 
-  // Round, and into the tower's leg at speed.
+  // Round, and into the tower's leg at speed, so high over the balcony that there is time to light it again: 45 m is 3 s of falling.
   await page.evaluate(([x, y, z]) => {
     const e = globalThis.engine, S = (globalThis.__hit = { events: [], on: true }), was = e.me.onJet
     e.me.onJet = (event, speed) => { was?.(event, speed); S.events.push({ event, speed: speed / 10 }) }
@@ -141,13 +151,13 @@ try {
       e.pose.yaw += Math.atan2(Math.sin(yaw - e.pose.yaw), Math.cos(yaw - e.pose.yaw)) * 0.12
       e.pose.pitch += (Math.atan2(y - p[1], d) - e.pose.pitch) * 0.12
     })
-  }, [foot[0] - fx * 8, foot[1] + 14, foot[2] - fz * 8])
+  }, [foot[0] - fx * 8, foot[1] + 45, foot[2] - fz * 8])
   const hit = await page.waitForFunction(() => globalThis.__hit.events.find((e) => e.event === 'crashed'), null, { timeout: 20_000, polling: 30 }).then((h) => h.jsonValue(), () => null)
   await page.evaluate(() => { globalThis.__hit.on = false })
   await page.keyboard.up('KeyW')
   const thrown = await state()
-  // (A picture may take seconds on a busy machine, and who is thrown is falling meanwhile: none is taken lower than this.)
-  for (let i = 0; i < 3 && shots && ((await state()).feet?.[1] ?? 0) > 60; i++) await shot('thrown')
+  // (One picture: each takes a second or more on a busy machine, and who is thrown is falling meanwhile.)
+  await shot('thrown')
   check(hit && !thrown.jet, `run into the tower at ${hit?.speed?.toFixed(0)} m/s it goes out (${JSON.stringify(thrown)})`)
   await page.waitForFunction(() => !(globalThis.engine.me.jet.stalled > 0), null, { timeout: 5000 }).catch(() => {})
   await page.keyboard.press('KeyB')
@@ -163,6 +173,11 @@ try {
   await page.waitForTimeout(600)
   check(again_ && !(await state()).says, 'and the case stands empty')
   await shot('empty-case')
+  // From where the strobe was seen, nothing blinks like it now: it is the strobe that was counted.
+  await stand(far, from(far))
+  await page.waitForTimeout(1500)
+  const dark = await blinking('strobe-gone')
+  check(dark.pixels === 0, `and its strobe is out (${dark.pixels} pixels blink as it did, ${dark.other} otherwise, ${dark.frames} frames)`)
   check(!errors.length, `the page threw nothing (${errors.slice(0, 3)})`)
 } finally {
   await browser.close().catch(() => {})
