@@ -154,6 +154,12 @@ export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 :
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
 /** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
 const CORNERS = 215
+/** What a sprint does to the eye behind it: how much wider it opens (degrees), how far it falls back (cells), and how far it leans into a bend (radians). */
+const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
+/** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
+const CLIMBS = { back: 16, over: 5 } as const
+/** How fast the eye catches up with a body that a move throws about, and comes back from a landing (a second). */
+const FOLLOWS = 11, SETTLES = 13
 /** How long after a floor's edge a jump is still from it, and how early before a landing one is kept for it (seconds). */
 const COYOTE = 0.12, JUMP_KEPT = 0.14
 
@@ -271,8 +277,6 @@ export interface Me {
   takes: () => Takes
   /** What it is climbing or going over, by the name of the recording, or null. */
   readonly climbing: TakeName | null
-  /** How hard it runs past a jog, 0 to 1: how much wider the eye opens and how much it leans into a bend (radians). */
-  readonly rush: { readonly wide: number; readonly lean: number }
   /** How fast time goes for this body: 1, or the world's clock when a rule has slowed it and has not spared this person. */
   clock: number
   /** True while holding and looking at the in-game smartphone on foot (people.ts `reading`). */
@@ -297,7 +301,7 @@ export function person(o: {
   input: Input
   hud: Hud
   /** The eye: metres, and which way it looks. */
-  pose: { x: number; y: number; z: number; yaw: number; pitch: number; /** A turn of the eye's whole frame (x, y, z, w): for someone whose down is not the world's, so that what they stand on is the floor they see. */ tilt?: [number, number, number, number] }
+  pose: { x: number; y: number; z: number; yaw: number; pitch: number; /** A turn of the eye's whole frame (x, y, z, w): for someone whose down is not the world's, so that what they stand on is the floor they see. */ tilt?: [number, number, number, number]; /** On foot: how much wider the lens opens (degrees), and how far it rolls (radians, clockwise). */ lens?: { wide: number; roll: number } }
   folk: People
   /** Who they are to look at, and what they are called. */
   seed: number
@@ -391,8 +395,11 @@ export function person(o: {
   const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
-  // Where the eye is still behind a body that a move has taken on (cells).
-  const swings: [number, number, number] = [0, 0, 0]
+  // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
+  // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
+  const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
+  let climbOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
+  const lens = { wide: 0, roll: 0 }
   const GETUP_DURATION = RISE_SECONDS
   const STRUCK_DURATION = 0.85
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
@@ -877,7 +884,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; swings.fill(0); struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -1047,7 +1054,6 @@ export function person(o: {
     get takes() { return takes },
     set takes(t) { takes = t },
     get climbing() { return posed?.take ?? null },
-    get rush() { return { wide: wind, lean } },
     get clock() { return clock },
     set clock(rate) { clock = rate },
     get phoneReading() { return phoneReading },
@@ -1130,6 +1136,7 @@ export function person(o: {
         if (feetKnown && wasOff && !off && can.fly === 0 && !jet.on && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
           const landing = feet()
           if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
+          if (fallSpeed > 30) dips -= Math.min(120, fallSpeed) * 0.5
           // Down from a height it rolls on, or takes it on its hands.
           if (landing && playClock.now() >= downUntil) climbs?.lands(asksOf(hasMoveInput ? [Math.cos(heading), Math.sin(heading)] : null, false, false), fallSpeed)
         }
@@ -1399,11 +1406,26 @@ export function person(o: {
         const look = turned(tilt, [Math.sin(o.pose.yaw) * cp, Math.sin(o.pose.pitch), -Math.cos(o.pose.yaw) * cp]), right = turned(tilt, [Math.cos(o.pose.yaw), 0, Math.sin(o.pose.yaw)])
         // The eye: in the head, or behind and above it. Level, its height is eased so that a kerb is not a jolt.
         const eyesNow = EYES - CROUCH_DROP * crouchBlend
-        const want = f.at[1] + eyesNow
+        // (Along with it at the speed it goes, and after it no faster than a head turns: the way of a move is all starts and stops.)
+        if (posed && Number.isNaN(eyeAt[0])) for (let a = 0; a < 3; a++) { eyeAt[a] = was[a]; eyeGoes[a] = dt > 0 ? feltAt[a] : 0; bodyWas[a] = was[a] }
+        if (!Number.isNaN(eyeAt[0]) && dt > 0) {
+          let off = 0
+          for (let a = 0; a < 3; a++) {
+            const goes = (f.at[a] - bodyWas[a]) / dt
+            eyeGoes[a] += (goes - eyeGoes[a]) * (1 - Math.exp(-dt * 2 * FOLLOWS)) + (f.at[a] - eyeAt[a]) * FOLLOWS * FOLLOWS * dt
+            eyeAt[a] += eyeGoes[a] * dt
+            bodyWas[a] = f.at[a]
+            off += Math.abs(f.at[a] - eyeAt[a]) + Math.abs(goes - eyeGoes[a]) * 0.02
+          }
+          if (off > 60 || (!posed && off < 0.15)) eyeAt[0] = NaN
+        }
+        const inHead = view === 'head' || scoped || tilted(), seen: readonly number[] = Number.isNaN(eyeAt[0]) || inHead ? f.at : eyeAt
+        dips -= (dip * SETTLES * SETTLES + dips * 1.5 * SETTLES) * dt; dip = Math.max(-5, dip + dips * dt)
+        const want = seen[1] + eyesNow
         // (Not known, it is the height now: something else has had the body, perhaps some way down the hill.)
         if (Number.isNaN(eyeY)) eyeY = want
         eyeY += (want - eyeY) * (Math.abs(want - eyeY) > 30 || !level || jet.on ? 1 : 1 - Math.exp(-dt * 14))
-        const head = level ? [f.at[0], eyeY, f.at[2]] : [f.at[0] + up[0] * eyesNow, f.at[1] + up[1] * eyesNow, f.at[2] + up[2] * eyesNow]
+        const head = level ? [seen[0], eyeY + dip, seen[2]] : [f.at[0] + up[0] * eyesNow, f.at[1] + up[1] * eyesNow, f.at[2] + up[2] * eyesNow]
         // Behind: back from the head, over it, and a little to the right, so that what is aimed at is not behind one's own head.
         // On a wall the eye is in the head: behind and above, it would be inside the wall or the ground as often as not (nothing keeps the eye out of what is solid).
         // Under a canopy it stands off further and higher: from close behind, the cloth was the top half of the picture.
@@ -1413,13 +1435,19 @@ export function person(o: {
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
         seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
-        const near = behind(), inHead = view === 'head' || scoped || tilted()
+        climbOut += ((posed && !posed.take.startsWith('vault') && posed.take !== 'dropRoll' ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
+        rushGoes += ((wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60) - rushes) * 14 - rushGoes * 7.5) * dt; rushes += rushGoes * dt
+        const near = behind()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
         if (near === BEHIND.touchWide) shoulder += ((weapon?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
         else shoulder = 0
-        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting
-        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut
+        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut
+        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut
+        lens.wide = scoped ? 0 : RUSH.wide * rushes; lens.roll += (RUSH.roll * lean * rushes - lens.roll) * (1 - Math.exp(-dt * 6))
+        if (lens.wide < 0.01) lens.wide = 0
+        if (Math.abs(lens.roll) < 1e-5) lens.roll = 0
+        o.pose.lens = lens
         const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).
