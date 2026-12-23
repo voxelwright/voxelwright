@@ -89,6 +89,23 @@ function hanging(parts, groundAt = () => GROUND, car = null) {
   }
   return parts.filter((p, i) => p.asleep && !held.has(i))
 }
+/** How much of a table, chair or parasol is in another (0 to 1): the share of its touching points over 15 cm deep in one. The worst of them. */
+function packed(parts) {
+  const big = parts.filter(p => p.kind !== 'cup')
+  return Math.max(0, ...big.map(p => {
+    const [x, y, z, w] = p.rot, { points } = POINTS[p.kind]
+    return points.filter(([a, b, c]) => {
+      const tx = 2 * (y * c - z * b), ty = 2 * (z * a - x * c), tz = 2 * (x * b - y * a)
+      const at = [p.at[0] + a + w * tx + y * tz - z * ty, p.at[1] + b + w * ty + z * tx - x * tz, p.at[2] + c + w * tz + x * ty - y * tx]
+      return big.some(q => {
+        if (q === p) return false
+        const [i, j, k, r] = q.rot, [e, f, g] = at.map((v, n) => v - q.at[n]), ux = 2 * (k * f - j * g), uy = 2 * (i * g - k * e), uz = 2 * (j * e - i * f)
+        const own = [e + r * ux + k * uy - j * uz, f + r * uy + i * uz - k * ux, g + r * uz + j * ux - i * uy]
+        return POINTS[q.kind].boxes.some(box => box.half.every((half, n) => half - Math.abs(own[n] - box.at[n]) > 1.5))
+      })
+    }).length / points.length
+  }))
+}
 const blocked = (s, x, z) => s.scene.pushOutFoot(x, s.at[1] + 1, z, 3, scratch) !== null
 
 for (const kmh of [15, 50, 110]) for (const dt of [1 / 144, 1 / 60, 1 / 30]) {
@@ -201,6 +218,22 @@ pass('driven through at 15, 50 and 110 km/h and at 30, 60 and 144 fps: apart, th
   assert.ok(Math.hypot(now.at[0] - was.at[0], now.at[2] - was.at[2]) > 5, 'a table that lies there is pushed on by the next car')
   pass('what lies there is struck again')
 }
+{
+  // In the city a car pushed three sets along the pavement, and they came to rest in one heap, each inside the others.
+  const shares = []
+  for (const wall of [false, true]) for (const past of [60, 150]) for (const stops of [false, true]) for (const speed of [60, 160, 300]) for (const aside of [-6, 2, 9]) {
+    const s = await street({ wall })
+    s.drive(speed, { aside, past })
+    if (stops) s.cars[0].along = s.cars[0].ground = 0
+    else s.cars.length = 0
+    shares.push(packed(s.rest()))
+  }
+  shares.sort((a, b) => a - b)
+  const half = shares[shares.length >> 1], worst = shares.at(-1)
+  console.log(`       ${shares.length} heaps: ${(half * 100).toFixed(0)}% of a part inside another as a rule, ${(worst * 100).toFixed(0)}% at worst`)
+  assert.ok(half < 0.02 && worst < 0.15, `what lies in a heap lies beside or on the rest, not in it (${(half * 100).toFixed(0)}% as a rule, ${(worst * 100).toFixed(0)}% at worst)`)
+  pass('what a car pushes together does not end up inside one another')
+}
 /** How far a drawn car goes each frame at a steady speed, as measured in the city: the solver's steps and the frames do not agree. */
 /** How far behind the table a part may end after a crash (cells). */
 const BEHIND = -60
@@ -264,5 +297,5 @@ const UNEVEN = [0.7, 1.3, 0.4, 1.8, 0.5, 1.5, 0.8, 1.2, 0.3, 2.2, 0.6, 0.7]
   console.log(`       ${n} parts awake: ${ms.toFixed(2)} ms a frame`)
   assert.ok(ms < 4, `${ms.toFixed(2)} ms a frame`)
 }
-console.log(`PASS patio breakage: ${passed} of 10`)
-assert.equal(passed, 10)
+console.log(`PASS patio breakage: ${passed} of 11`)
+assert.equal(passed, 11)

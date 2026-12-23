@@ -492,7 +492,8 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
         if (cx * cx + cy * cy + cz * cz > (near.part.reach + 1) ** 2) continue
         speedAt(near.vel, near.spin, cx, cy, cz, other)
         speedAt(b.vel, b.spin, rx, ry, rz, v)
-        if (!inBox(near.part.boxes, near.rot, cx, cy, cz, pad, v[0] - other[0], v[1] - other[1], v[2] - other[2], null)) continue
+        // (The nearest way out, whichever way it moves: a car that pushes both along packs them into one another otherwise.)
+        if (!inBox(near.part.boxes, near.rot, cx, cy, cz, pad, 0, 0, 0, null)) continue
         const n: V3 = [...touch.n]
         const closing = -((v[0] - other[0]) * n[0] + (v[1] - other[1]) * n[1] + (v[2] - other[2]) * n[2])
         if (near.asleep && closing * MASS[b.part.kind] > 6 * MASS[near.part.kind]) rouse(near)
