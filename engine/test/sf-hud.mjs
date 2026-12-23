@@ -325,7 +325,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     }
     return box
   }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, .police-hud .ph-wanted, .police-hud .ph-health, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #lobby-tag, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, .police-hud .ph-wanted, .police-hud .ph-health, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -770,8 +770,8 @@ try {
       const phoneKey = () => page.evaluate(() => { const el = document.querySelector('[data-panel="phone-trigger"]'); if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round) })
       const ride = async (scheme) => {
         const keyAfoot = phone ? await phoneKey() : null
-        // (On a desk the servers key has the top left corner where a master is known, as on the live site: one stands in for it here.)
-        if (!phone) await page.evaluate(() => { const r = document.querySelector('div#realm'); if (r && !r.querySelector('.lobbies')) { const b = Object.assign(document.createElement('button'), { className: 'vx-button lobbies stand-in', type: 'button', textContent: 'Servers' }); r.append(b) } })
+        // (On a desk a server's tag has the top left corner while in one: one stands in for it here.)
+        if (!phone) await page.evaluate(() => { if (!document.querySelector('#lobby-tag')) document.body.append(Object.assign(document.createElement('button'), { id: 'lobby-tag', className: 'vx-button stand-in', type: 'button', textContent: 'Fern Hollow' })) })
         const got = await page.evaluate(async (scheme) => {
           const e = globalThis.engine
           // (Off whatever was ridden before, where getting off failed.)
@@ -844,7 +844,7 @@ try {
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') || !!el.querySelector('.hud-lens[data-vx-hw="touch-glass"]')?.checkVisibility() } })
-          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
+          return { servers: seen(document.querySelector('#lobby-tag')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
@@ -977,11 +977,11 @@ try {
         } else {
           if (scheme === 'drive') {
             // (#1332: driving on a desk the top corners are clear, and the tachometer is the car's own read-out.)
-            check(shown.keys.length === 0 && !shown.card && !shown.servers && !shown.gear && !shown.phoneKey, `drive: on a desk the top corners are clear: no card, servers key, gear or phone key, and no keys (${JSON.stringify({ keys: shown.keys.length, card: shown.card, servers: shown.servers, gear: shown.gear, phone: shown.phoneKey })})`)
+            check(shown.keys.length === 0 && !shown.card && !shown.servers && !shown.gear && !shown.phoneKey, `drive: on a desk the top corners are clear: no card, server tag, gear or phone key, and no keys (${JSON.stringify({ keys: shown.keys.length, card: shown.card, servers: shown.servers, gear: shown.gear, phone: shown.phoneKey })})`)
             check(shown.dial, 'drive: on a desk the tachometer is shown')
           } else {
             check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
-            check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+            check(shown.servers, `${scheme}: a server's tag is shown beside the card (measured against it above)`)
           }
           // (#255: no seat view on a desk either: V does nothing, and C goes round the outside views only.)
           await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
@@ -996,7 +996,7 @@ try {
         await page.waitForTimeout(120)
         const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
         check(off && !after.choosing && after.afoot && after.ask === !phone, `${scheme}: ${phone ? 'Get off' : 'F'} sets the body down, the wheel not opened, and the on-foot controls return (${JSON.stringify({ off, ...after })})`)
-        await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
+        await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#lobby-tag.stand-in')?.remove() })
       }
       if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(300) }
       if (rideOnly) {
@@ -1559,8 +1559,10 @@ try {
         const at = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return r.width && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [r.left + r.width / 2, r.top + r.height / 2] : null }, sel)
         const gear = await at('#realm .fold')
         if (gear) { await page.touchscreen.tap(...gear); await page.waitForTimeout(500) }
+        const unasked = await at('#realm .sky .home')
+        await page.evaluate(() => { const i = document.querySelector('#realm input.acc-experimental-settings'); if (!i.checked) i.click() })
         const key = await at('#realm .sky .home')
-        check(!!key, 'by touch the Settings panel has Back to the view')
+        check(!unasked && !!key, 'by touch the Settings panel has Back to the view, once Experimental settings is on (#2436)')
         if (key) {
           await page.touchscreen.tap(...key)
           const backed = await until(page, () => !globalThis.engine.first.engaged && document.documentElement.classList.contains('first') && globalThis.engine.explore.state !== 'leaving', 20_000)

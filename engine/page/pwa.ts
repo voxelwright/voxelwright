@@ -347,9 +347,9 @@ export function bindRadioMediaSession(
       }
       return
     }
-    const title = st.track?.title || st.station.name || 'Voxelwright Radio'
+    const title = st.track?.title || st.station.name || 'Voxels.World Radio'
     const artist = st.track?.artist || (st.station.freq ? `${st.station.freq} FM · San Francisco` : st.station.name)
-    const album = 'Voxelwright — San Francisco'
+    const album = 'Voxels.World — San Francisco'
     const art = st.track?.artwork || st.playlist?.artwork || ''
     const metaKey = `${title}|${artist}|${art}`
     if (metaKey !== lastMetaKey) {
@@ -517,7 +517,7 @@ export function initPwa(opts: {
   const wakeLock = createWakeLock()
   const install = createInstallPrompt({
     onIosHint: () => opts.notice?.('Tap Share, then “Add to Home Screen” for fullscreen & offline San Francisco', 7000),
-    onInstalled: () => opts.notice?.('Voxelwright installed — fullscreen & offline cache ready', 4000),
+    onInstalled: () => opts.notice?.('Voxels.World installed — fullscreen & offline cache ready', 4000),
   })
 
   // Quietly surface offline/online transitions only after the page is up.

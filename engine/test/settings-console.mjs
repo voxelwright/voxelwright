@@ -10,8 +10,9 @@
 //
 //   node test/settings-console.mjs
 import assert from 'node:assert/strict'
-import { DEFAULT_SPEED_UNIT, HUD_PREFS_EVENT, loadUiAccess, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, UI_ACCESS_PREF } from '../page/hud-shell.ts'
-import { LIMIT_MAX, LIMIT_MIN } from '../page/perf-mode.ts'
+import { readFileSync } from 'node:fs'
+import { DEFAULT_SPEED_UNIT, EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, EXPERIMENTAL_SETTINGS_KEY, HUD_PREFS_EVENT, loadExperimentalSettings, loadUiAccess, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, UI_ACCESS_PREF } from '../page/hud-shell.ts'
+import { featureWorks, LIMIT_MAX, LIMIT_MIN, QUALITY_TIERS, qualityFeaturesOf, qualityProfileFor } from '../page/perf-mode.ts'
 import {
   bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarks, faderMarkup, FINISH_TILE_ORDER, finishTilesMarkup, limitFieldCh,
   pctText, SETTINGS_TABS, SLIDE_TOGGLE, switchRowMarkup, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
@@ -267,6 +268,7 @@ try {
 }
 
 // ── Markup ──
+const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })).filter((r) => selRe.test(r.sel))
 check('Driving HUD markup reads MPH / KM/H, checks the saved unit, and its switch sits after a real checkbox', () => {
   const m = drivingHudMarkup('kmh', false)
   assert.match(m, />MPH<\/label>/)
@@ -279,10 +281,29 @@ check('Driving HUD markup reads MPH / KM/H, checks the saved unit, and its switc
 
 check('slide toggles show ON and OFF words beside a paddle with an LED pip, and are not the kit\'s .vx-switch', () => {
   assert.match(SLIDE_TOGGLE, /vx-slide-toggle-paddle"><i class="vx-led-pip"><\/i>/)
-  assert.match(SLIDE_TOGGLE, /<b class="on">On<\/b><b class="off">Off<\/b>/)
   assert.doesNotMatch(SLIDE_TOGGLE, /vx-switch/)
   const row = switchRowMarkup({ cls: 'acc-x', title: 'X', checked: true })
   assert.ok(row.indexOf('class="acc-x" checked') < row.indexOf('vx-slide-toggle'), 'input precedes the toggle (input:checked ~ drives it)')
+})
+
+check('the word under the paddle is the one that is lit: Off on the left, where the paddle rests, On on the right (#2436)', () => {
+  assert.match(SLIDE_TOGGLE, /<b class="off">Off<\/b><b class="on">On<\/b>/)
+  assert.ok(rules(/^#realm-sky \.esc-onoff$/).some((r) => /display:\s*flex/.test(r.body) && /space-between/.test(r.body) && !/reverse|direction/.test(r.body)), 'the words stand in the order they are written')
+  const on = rules(/^#realm-sky \.vx-toggle input:checked ~ \.vx-slide-toggle \.vx-slide-toggle-paddle$/)
+  assert.ok(on.length === 1 && Number(/translateX\((-?\d+)px\)/.exec(on[0].body)?.[1]) > 0, 'checked moves the paddle right, over On')
+})
+
+check('a graphics switch Fast mode (or a phone) overrules is shown off and locked, not On with nothing behind it (#2436)', () => {
+  for (const tier of QUALITY_TIERS) for (const phone of [false, true]) for (const fastShade of [false, true]) {
+    const features = { ...qualityFeaturesOf(tier), fastShade }
+    for (const key of ['shadows', 'mirrors', 'volumetrics', 'gi', 'fastShade']) {
+      const on = qualityProfileFor(tier, { ...features, [key]: true }, { phone })[key], works = featureWorks(key, tier, features, phone)
+      assert.equal(works, on, `${tier}${phone ? ' phone' : ''}${fastShade ? ' fast' : ''}: ${key}`)
+      if (works) assert.equal(qualityProfileFor(tier, { ...features, [key]: false }, { phone })[key], false, `${key} off is off`)
+    }
+    if (fastShade) assert.deepEqual(['volumetrics', 'gi'].filter((k) => featureWorks(k, tier, features, phone)), [], `${tier}: Fast mode leaves both out`)
+  }
+  assert.match(rui, /el\.checked = works && r\.features\[k\]\s*el\.disabled = !works/)
 })
 
 check('fader scales show only values the fader can reach; UI scale marks match hud-shell\'s 0.85..1.35 clamp', () => {
@@ -325,6 +346,39 @@ check('the typed FPS limit field is wide enough for its placeholder ("20 to 360"
   assert.ok(limitFieldCh(ph) > ph.length)
 })
 
+check('Experimental settings (#2436): off for a new player; saved, on the panel at once, and off again takes Depth of field with it', () => {
+  const store = memStorage()
+  assert.equal(loadExperimentalSettings(store), false)
+  store.setItem(EXPERIMENTAL_SETTINGS_KEY, 'true')
+  assert.equal(loadExperimentalSettings(store), true)
+  const inputs = new Map(), attrs = new Set(), dof = { checked: true }, told = []
+  const $ = (sel) => { if (!inputs.has(sel)) { const ls = []; inputs.set(sel, { checked: false, closest: () => null, addEventListener: (t, f) => { if (t === 'change') ls.push(f) }, change() { for (const f of ls) f() } }) } return inputs.get(sel) }
+  const root = { toggleAttribute: (name, on) => { if (on) attrs.add(name); else attrs.delete(name) }, querySelector: (sel) => (sel === 'input[data-effect="dof"]' ? dof : null) }
+  const aim = bindAim({ root, $ }, { controls: {}, onDof: (on) => told.push(on) }, { shooterPrefs: { combatHitmarkers: false }, experimentalTools: false, experimentalDriverCam: false, experimentalSettings: false })
+  const input = $('input.acc-experimental-settings')
+  input.checked = true; input.change()
+  assert.ok(attrs.has(EXPERIMENTAL_ATTR) && aim.experimentalSettings)
+  assert.deepEqual(told, [], 'turning it on starts no effect')
+  input.checked = false; input.change()
+  assert.ok(!attrs.has(EXPERIMENTAL_ATTR) && !aim.experimentalSettings)
+  assert.ok(!dof.checked); assert.deepEqual(told, [false], 'no effect left on with its switch put away')
+})
+
+check('Servers, Depth of field and Back to the view are on the panel only with Experimental settings on; Invite friends always', () => {
+  assert.ok(rules(/^#realm:not\(\[data-experimental\]\) \.esc-experimental-only$/).some((r) => /display:\s*none !important/.test(r.body)))
+  assert.equal(EXPERIMENTAL_ATTR, 'data-experimental'); assert.equal(EXPERIMENTAL_ENTRY, 'esc-experimental-only')
+  assert.match(rui, /class="vx-button esc-servers ' \+ EXPERIMENTAL_ENTRY \+ '"[^>]*>Servers…</)
+  assert.match(rui, /class="vx-button esc-servers"[^>]*>Invite friends…</)
+  assert.match(rui, /id: 'dof'[^}]*experimental: true/)
+  assert.match(rui, /effect\.experimental \? `vx-toggle \$\{EXPERIMENTAL_ENTRY\}`/)
+  assert.match(readFileSync(new URL('../page/entry.ts', import.meta.url), 'utf8'), /className: `vx-button home vx-hw-key \$\{EXPERIMENTAL_ENTRY\}`/)
+})
+
+check('no Servers key stands over play: it is an entry of this menu (#2436)', () => {
+  assert.doesNotMatch(rui, /class="[^"]*\blobbies\b/)
+  assert.doesNotMatch(css + readFileSync(new URL('../page/play-hud/play-hud.css', import.meta.url), 'utf8'), /#realm[^,{]*\.lobbies/)
+})
+
 check('external shooter and experimental preferences update live controls without echoing user changes', () => {
   const inputs = new Map()
   const $ = (selector) => {
@@ -332,9 +386,9 @@ check('external shooter and experimental preferences update live controls withou
     return inputs.get(selector)
   }
   const unexpected = () => assert.fail('external sync must not notify the page again')
-  const aim = bindAim({ $ }, {
+  const aim = bindAim({ root: {}, $ }, {
     controls: {}, onShooterPrefs: unexpected, onExperimentalTools: unexpected, onExperimentalDriverCam: unexpected,
-  }, { shooterPrefs: { combatHitmarkers: false }, experimentalTools: false, experimentalDriverCam: false })
+  }, { shooterPrefs: { combatHitmarkers: false }, experimentalTools: false, experimentalDriverCam: false, experimentalSettings: false })
   for (const enabled of [true, false]) {
     aim.syncShooterPrefs({ combatHitmarkers: enabled })
     aim.syncExperimentalTools(enabled)
@@ -349,7 +403,6 @@ check('external shooter and experimental preferences update live controls withou
 })
 
 // ── The panel's source: what realm-ui.ts actually builds and styles ──
-const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })).filter((r) => selRe.test(r.sel))
 
 check('all six panes are built, each a tabpanel labelled by its tab, with their controls', () => {
   for (const t of SETTINGS_TABS) assert.match(rui, new RegExp(`id="esc-pane-${t.id}" role="tabpanel" aria-labelledby="esc-tab-${t.id}"`))

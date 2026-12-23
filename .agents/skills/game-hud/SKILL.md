@@ -91,8 +91,8 @@ icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly
 
 **Direction (owner, November 26, #75):** the Make bar opened must always have a way out by touch: a × key before the
 line, a press anywhere on the picture (its click is swallowed, so it does nothing else), or Escape; each gives the keys
-back to the world and brings the keys of play straight back. No Back (`<`) key over play: Back to the view lives in the
-Settings panel (and Backquote). The first view uses the same slim look as play (credits and lockers keys, the gear, the
+back to the world and brings the keys of play straight back. No Back (`<`) or Servers key over play: both live in the
+Settings panel, shown only with **Experimental settings** on (owner, #2436); Backquote always goes back. The first view uses the same slim look as play (credits and lockers keys, the gear, the
 panel, the EXPLORE hint as a smoked plate with the cobalt edge). The Settings panel is in sections that are always all
 shown (tests press its controls by place): Time & weather, Graphics (with the resolution), and the keys that act; two
 columns at a desk in play, one on an upright phone, columns on a phone on its side. `sf-hud.mjs` fails a section

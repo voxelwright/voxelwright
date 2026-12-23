@@ -303,7 +303,8 @@ check('Hold to reset world: a dark groove in the key face (above its words) that
 check('header: brand, build badge to Finish & Fittings, Studio key with a carved S and READY pinhole, close key', () => {
   for (const enc of Object.keys(HARDWARE_BADGES)) {
     const h = craftHeaderMarkup(enc)
-    assert.match(h, /Voxelwright \/ <strong>Settings<\/strong>/)
+    assert.match(h, /<span class="esc-brand">Voxels\.World<\/span>/, 'the game is called Voxels.World (#2436)')
+    assert.doesNotMatch(h, /Voxelwright/)
     assert.match(h, new RegExp(`<button class="esc-badge" type="button" data-esc-nav="finish"[^>]*><span class="esc-badge-long">${badgeFor(enc).long}</span><span class="esc-badge-short">${badgeFor(enc).short}</span>`))
   }
   const h = craftHeaderMarkup('graphite-walnut')

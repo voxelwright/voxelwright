@@ -200,7 +200,7 @@ check('Settings console matches e.code === Escape, yields to Phone OS, hides .fo
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-left,\s*0px\)[^}]*env\(safe-area-inset-right,\s*0px\)/)
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)[^}]*env\(safe-area-inset-bottom,\s*0px\)/)
   assert.doesNotMatch(rui, /max-block-size:\s*calc\(100dvh\s*-\s*\d+px\)/)
-  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
+  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-settings[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
   const lw = read('../games/voxels-world/places/sf/main/living-wiring.ts')
   assert.match(lw, /loadExperimentalDriverCam\(\)/)
   assert.doesNotMatch(lw, /seat:\s*query\.get\('seat'\)\s*!==\s*'0'/)
@@ -230,7 +230,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
+  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1', 'vw.experimentalSettings.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = readPlayHud()

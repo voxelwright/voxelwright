@@ -463,8 +463,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     gap: 6px;
     padding: 4px 6px 4px 7px;
   }
-  /* (Under the servers key or a shared world's tag while they show.) */
-  html:not(.away):has(#realm .lobbies, #lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
+  /* (Under a shared world's tag while it shows.) */
+  html:not(.away):has(#lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
   .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-signal-emerald, #2ee578); filter: drop-shadow(0 0 3px rgb(46 229 120 / 0.6)); }
   .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
   .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }

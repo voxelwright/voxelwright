@@ -1,6 +1,8 @@
 #realm { position: fixed; inset: 0; pointer-events: none; z-index: 5; font: 400 13px/1.4 var(--vx-font); color: var(--vx-hw-ink, var(--vx-ink)); }
 #realm > * { pointer-events: auto; }
 #realm [hidden] { display: none !important; }
+/* On the panel only with Experimental settings on (Controls, #2436). */
+#realm:not([data-experimental]) .esc-experimental-only { display: none !important; }
 
 /* ── Backdrop scrim when Settings console is open in play ── */
 #realm .esc-backdrop {
@@ -524,6 +526,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   flex-direction: column;
   gap: 6px;
 }
+#realm-sky .gfx-note { display: block; margin-block-start: 2px; font: 400 10.5px/1.25 var(--vx-font); color: var(--vx-hw-ink-dim); }
 #realm-sky .gfx-toggles .r-title {
   font: 600 11.5px/1.2 var(--vx-font);
   color: var(--vx-hw-ink);
@@ -1170,14 +1173,11 @@ html[data-vx-motion="reduce"] #realm-sky .vx-hold-fill {
 }
 html[data-vx-motion="reduce"] #realm-sky .esc-applying-led { animation: none; }
 
-/* ── Realm HUD controls outside Settings console (tools, lobbies, fold gear, touch thumbs) ── */
+/* ── Realm HUD controls outside Settings console (tools, fold gear, touch thumbs) ── */
 #realm .tools { position: absolute; left: 50%; bottom: max(30px, env(safe-area-inset-bottom)); transform: translateX(-50%); --vx-key-size: var(--vx-key-small); }
 #realm .tools > label { padding-inline: calc(var(--vx) * 5.5) calc(var(--vx) * 4); white-space: nowrap; }
 #realm .tools .n { margin-inline-end: 6px; color: var(--vx-ink-quiet); }
-#realm .lobbies { position: absolute; left: max(24px, env(safe-area-inset-left)); top: max(24px, env(safe-area-inset-top)); min-block-size: 44px; }
-html.first #realm .lobbies { display: none; }
-html:has(#realm .lobbies, #lobby-tag) #card { top: calc(max(24px, env(safe-area-inset-top)) + 60px); }
-html:is([data-hud="quiet"], [data-hud="wheel"]).away #realm .lobbies { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.4s ease-out; }
+html:has(#lobby-tag) #card { top: calc(max(24px, env(safe-area-inset-top)) + 60px); }
 html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act, .held, .tools, .cues) * { visibility: hidden !important; }
 #realm .thumbs { display: none; }
 #realm .fold { display: none; --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
@@ -1185,8 +1185,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
 @media (pointer: coarse), (max-aspect-ratio: 16/9) { html .acc-frame-row { display: none !important; } }
 #realm.folds .fold { display: block; position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); z-index: 3; }
 @media (pointer: coarse) {
-  #realm .lobbies { top: calc(env(safe-area-inset-top, 0px) + 20px); left: calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 98px); --vx: 3px; --vx-key-size: var(--vx-key-small); min-inline-size: 64px; }
-  html[data-hud="wheel"].away #realm .lobbies { opacity: 1 !important; pointer-events: auto !important; }
   #realm .fold { display: block; position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(12px, env(safe-area-inset-top)); z-index: 3; }
   #realm-sky .esc-close { inline-size: 36px; block-size: 36px; font-size: 18px; }
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }

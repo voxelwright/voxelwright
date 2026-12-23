@@ -17,7 +17,6 @@ export function bindSystem(
     if (coarse.matches || root.classList.contains('folds') || !panel.hidden) folded(true)
     fn?.()
   }
-  root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
   root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.invite ?? page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))

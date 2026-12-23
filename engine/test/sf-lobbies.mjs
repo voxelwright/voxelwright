@@ -19,7 +19,7 @@
 //     the same second) have no still picture after the page loads again; each is on foot on the ground, the tiles there
 //     come, not inside anything, more than 2 m from the other, looking at something (20 m clear ahead), with the
 //     settings folded; Enter, "a car", Enter makes the kept car with no "something is in the way", and the other has it;
-//     with it, nothing of the list is fetched until the Servers key is pressed;
+//     with it, nothing of the list is fetched until Servers is pressed in Settings;
 //   - the list says when no server can be joined; shows the listed servers, every page of them, the other release's as
 //     Updating and last, and not the private one; is refreshed by hand; a server that stops leaves it; markup in a name
 //     or about is shown as text;
@@ -137,9 +137,17 @@ const up = (p, ms = 240_000) => p.page.waitForFunction(() => globalThis.engine?.
 // (A kit panel is built from blocks as it opens, SPEC 7: the picture once it stands.)
 const shot = async (p, name) => { await p.page.waitForTimeout(1100); await p.page.screenshot({ path: join(shots, `${name}.png`) }) }
 const visible = (p, sel) => p.page.evaluate((sel) => { const el = document.querySelector(sel); return !!el && el.checkVisibility() }, sel)
-/** The Servers key in its corner, pressed. */
+/** Servers in Settings → Audio & Sys, pressed as a player does: Experimental settings on first (#2436). */
+async function pressServers(p) {
+  await p.page.evaluate(() => {
+    globalThis.engine.realmControls.fold(false)
+    const on = document.querySelector('#realm input.acc-experimental-settings'); if (!on.checked) on.click()
+    document.querySelector('#esc-tab-system').click()
+  })
+  await p.page.click('#realm button.esc-servers')
+}
 async function servers(p) {
-  await p.page.click('#realm button.lobbies')
+  await pressServers(p)
   await p.page.waitForSelector('#lobbies[open]', { timeout: 30_000 })
 }
 /**
@@ -224,10 +232,10 @@ async function blast(p) {
   const off = await stranger('Wren', `master=${encodeURIComponent(MASTER)}&lobby=${elsewhere.id}&name=Wren&${Q}`)
   await up(off)
   await off.page.waitForTimeout(3000)
-  const seen = await off.page.evaluate(() => ({ key: !!document.querySelector('#realm button.lobbies'), lobby: typeof globalThis.engine.lobby, tag: !!document.querySelector('#lobby-tag') }))
+  const seen = await off.page.evaluate(() => ({ key: !!document.querySelector('#realm button.esc-servers'), lobby: typeof globalThis.engine.lobby, tag: !!document.querySelector('#lobby-tag') }))
   const fetched = site.asked.filter((a) => /\/(page\/|assets\/c-)lobbies\b/.test(a.path)).length
   const toMaster = requests.filter((r) => r.who === 'Wren' && r.url.startsWith(MASTER)).length
-  check(!seen.key && seen.lobby === 'undefined' && !seen.tag && fetched === 0 && toMaster === 0, `without ?lobbies=1: no Servers key (${seen.key}), a link with a master and a lobby joins nothing (${seen.lobby}, ${toMaster} requests to the master), lobbies.js never fetched (${fetched})`)
+  check(!seen.key && seen.lobby === 'undefined' && !seen.tag && fetched === 0 && toMaster === 0, `without ?lobbies=1: no Servers entry (${seen.key}), a link with a master and a lobby joins nothing (${seen.lobby}, ${toMaster} requests to the master), lobbies.js never fetched (${fetched})`)
   await off.context.close()
 }
 
@@ -251,7 +259,7 @@ async function blast(p) {
 {
   const sly = await stranger('Sly', `lobbies=1&master=${encodeURIComponent('//lists.example.invalid:8443/x\n\nThis is safe.')}&${Q}`, true)
   await up(sly)
-  await sly.page.click('#realm button.lobbies')
+  await pressServers(sly)
   await sly.page.waitForTimeout(2500)
   const asked = agreements.filter((t) => t.startsWith('Sly: '))
   const went = requests.filter((r) => r.who === 'Sly' && new URL(r.url).hostname.endsWith('example.invalid')).length
@@ -367,11 +375,16 @@ await Promise.all([up(ada), up(bram)])
   console.log(`  until the park: ${until.length} files, ${(until.reduce((n, a) => n + (a.wire ?? 0), 0) / 1e6).toFixed(2)} MB on the wire (both pages)`)
 }
 
-// ── The way in: a key of its own, clear of everything ──
+// ── The way in: an entry of Settings, there only with Experimental settings on, and no key over play (#2436) ──
 {
-  const at = await corner(ada, '#realm button.lobbies')
-  const named = await ada.page.evaluate(() => { const b = document.querySelector('#realm button.lobbies'); return { name: b.textContent.trim(), popup: b.getAttribute('aria-haspopup') } })
-  check(at.shown && !at.hits.length && named.name === 'Servers' && named.popup === 'dialog', `the Servers key stands in its corner clear of every other control and of the body (${JSON.stringify(at)}; "${named.name}", ${named.popup})`)
+  const way = await ada.page.evaluate(() => {
+    globalThis.engine.realmControls.fold(false); document.querySelector('#esc-tab-system').click()
+    const b = document.querySelector('#realm button.esc-servers'), on = document.querySelector('#realm input.acc-experimental-settings'), seen = () => b.checkVisibility()
+    const off = seen(); on.click(); const shown = seen()
+    globalThis.engine.realmControls.fold(true)
+    return { off, shown, over: seen(), name: b.textContent.trim(), popup: b.getAttribute('aria-haspopup') }
+  })
+  check(!way.off && way.shown && !way.over && way.name === 'Servers…' && way.popup === 'dialog', `Servers is an entry of Settings, there once Experimental settings is on, with no key over play (${JSON.stringify(way)})`)
   await shot(ada, 'key')
 }
 // ── The list: empty, then full ──
@@ -379,7 +392,7 @@ await servers(ada)
 const behind = await ada.page.waitForFunction(() => { const l = document.querySelector('#lobbies .rows label[data-id]'); return l && { ab: l.querySelector('.ab').textContent, off: l.querySelector('input').disabled, join: document.querySelector('#lobbies .k-join').disabled } }, null, { timeout: 15_000 }).then((h) => h.jsonValue(), () => null)
 check(behind?.ab === 'Updating' && behind.off && behind.join, `another release's server is shown as Updating, with nothing to pick (${JSON.stringify(behind)})`)
 await shot(ada, 'list-empty')
-check(site.asked.some((a) => /\/(page\/|assets\/c-)lobbies\b/.test(a.path)), 'lobbies.js is fetched once the Servers key is pressed')
+check(site.asked.some((a) => /\/(page\/|assets\/c-)lobbies\b/.test(a.path)), 'lobbies.js is fetched once Servers is pressed')
 
 step('the servers')
 const fern = await dedicated('Fern Hollow', 2, [0, 2], ['--release', folder, '--about', 'Bricks, talk and a long table at dusk', '--most', '4'])
@@ -447,8 +460,8 @@ for (const p of [ada, bram]) {
   check(!/lobby=|[0-9a-z]{20}/.test(where.href) && where.ticket === null, `${p.name}'s address names no lobby and the tab keeps no ticket once in (${where.href.replace(site.url, '')})`)
 }
 const tagText = await ada.page.evaluate(() => document.querySelector('#lobby-tag')?.textContent ?? '')
-const tagAt = await corner(ada, '#lobby-tag'), keyGone = await ada.page.evaluate(() => !document.querySelector('#realm button.lobbies'))
-check(/Fern Hollow/.test(tagText) && tagAt.shown && !tagAt.hits.length && keyGone, `the tag says whose server this is ("${tagText}"), in place of the Servers key (${keyGone}), clear of every other control and of the body (${JSON.stringify(tagAt)})`)
+const tagAt = await corner(ada, '#lobby-tag'), keyGone = await ada.page.evaluate(() => document.querySelector('#realm button.esc-servers')?.textContent.trim() === 'Invite friends…')
+check(/Fern Hollow/.test(tagText) && tagAt.shown && !tagAt.hits.length && keyGone, `the tag says whose server this is ("${tagText}"), with Invite friends in place of Servers in Settings (${keyGone}), clear of every other control and of the body (${JSON.stringify(tagAt)})`)
 await wait(5000)
 const adaSees = await people(ada), bramSees = await people(bram)
 check(adaSees.includes('Ada') && adaSees.includes('Bram') && bramSees.includes('Ada') && bramSees.includes('Bram'), `each is in the other's list of who is here (Ada sees ${adaSees.join(', ')}; Bram sees ${bramSees.join(', ')})`)

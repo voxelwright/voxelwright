@@ -637,6 +637,13 @@ export function qualityProfileFor(tier: QualityTier, features: QualityFeatures =
   }
 }
 
+/**
+ * Whether a Custom switch can do anything with the others as they are: Fast mode leaves out clouds, fog, AO and global
+ * illumination whatever their switches say, and so does a phone. Settings shows such a switch off and locked (#2436).
+ */
+export const featureWorks = (key: 'shadows' | 'mirrors' | 'volumetrics' | 'gi' | 'fastShade', base: QualityTier, features: QualityFeatures, phone = false): boolean =>
+  qualityProfileFor(base, { ...features, [key]: true }, { phone })[key]
+
 export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
   if (!said || typeof said !== 'object') return undefined
   const o = said as Record<string, unknown>
