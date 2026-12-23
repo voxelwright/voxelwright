@@ -53,7 +53,7 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
   quoting". Known flakes under GPU load: `shared`, `falls`, `living`, `water` (#304).
 - **Heavy jobs queue** (`engine/heavy.mjs`, #584): bakes, captures, fairs, splits, GPU checks, and ML runs (`ml` kind),
   VRAM-aware across up to 3 GPU + 2 CPU slots by default on `knz-omarchy` (2048 MB VRAM headroom, 4 `ENGINE_TURNS` total so
-  1 turn stays free for interactive checks/MCP; `--vram <mb>`, `--exclusive` (its class to itself) and `--alone` (the whole queue, for what is timed) supported), each in a fresh process of the
+  1 turn stays free for interactive checks/MCP; `--vram <mb>` and `--ram <mb>` say what a job needs: free main memory gates both classes (#2456), else by what the label took before; `--exclusive` (its class to itself) and `--alone` (the whole queue) are for what is timed), each in a fresh process of the
   submitting worktree, logged with wait and run times (`node engine/heavy.mjs status`). `submit` returns at once and
   `wait <id> --max 540` exits 124 while the job goes on, so no tool call outlives its timeout. Its checks are
   `heavy-queue` and `workbench-daemon` (about 25 s, no GPU).
