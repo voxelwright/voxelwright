@@ -145,7 +145,7 @@ The design rules live in [DESIGN.md](https://github.com/voxelwright/voxelwright/
 
 Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the kit's `hardware-page.css`). [generator/rack.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/rack.mjs) writes the shell: the header with its lamps and Light knob, the side rail of sections, the finish strip and the search key. On a phone the rail becomes a row of chips, and a post gets a bar of octagonal keys. The parts come from the kit's `hardware-*.css`, the same sheets Studio and the game use.
 
-- **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one.
+- **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one. The blog can wear all seven. The front page's Settings share the blog's storage, so a finish picked there is the blog's at once. The game on voxels.world is another site, and browsers keep each site's storage apart. So the finish goes along on the links between them, in the address's fragment (`#finish=atomic-jade.<when>`, `linkWithFinish` and `takeFinish` in the kit): from the **Blog** key in the game's Settings, and back on **Play now** and every other link to the game. The newest pick wins, and the fragment is taken off the address on arrival. A visitor who types the blog's address sees the finish last worn there (#2436).
 - **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
 - **Shortcuts** are etched on the caps they press (`corner` in `key()`), and the cap goes down when its key is pressed. They are left off phones.
 - **The hero** on the list shows the contour map until a `hero.webp` (about 3.3:1) is put in `services/site/static/rack/`, with an optional `hero-phone.webp` (3:2) beside it. The build picks them up by name.
@@ -161,13 +161,13 @@ The standalone home page (`base: "/"`, below) is the one page that still draws t
 
 On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's links on signs in the city: FREE ROAM, BLOG and the four profiles. [generator/home.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/home.mjs) writes the page, and it is whole without a script (#2288):
 
-- **The still.** One AVIF picture of the view, taken by the view itself, fills the window. Its sky is the one the time selector will show once the city is live. The links lie over its signs by shares of the picture, so they fit at any size.
+- **The still.** One AVIF picture of the view, taken by the view itself, fills the window. It is the night the live city opens at; an hour set on the time fader while the city loads shows the still nearest to it. The links lie over its signs by shares of the picture, so they fit at any size.
 - **The fog.** Three banks of CSS fog lie over the still, thin out as the city loads and part round the pointer (`static/home/fog.js`). They are animated only by transforms and opacity. Reduced motion holds them still.
-- **The controls.** A settings unit behind the gear (sky, time, volume, picture quality, credits) and the radio, both made of the kit's hardware. `static/home/controls.js` works them.
+- **The controls.** A settings unit behind the gear (time, volume, picture quality, credits) and the radio, both made of the kit's hardware. `static/home/controls.js` works them.
 
 `static/home/home.js` then brings in the live city, after the still has painted. It fetches `/view-<hash>.json`, imports the view that file names, and fades the canvas in once the live picture matches the still. Easter eggs and the radio load after that. `?view=2d`, reduced motion, Save-Data, forced colours or no WebGPU keep the still and ask for nothing of the engine. A view that fails, or a lost graphics device, goes back to the still.
 
-**The sky.** The page opens at night, 21:30, whatever theme the system or the blog has. Only a sky chosen in its own settings changes that, and it is remembered (`vx-sky`). The rule is `skyOf` and `stillOf` in `static/home/sky.js`, and the live view keeps the same rule in `places/sf/landing/sky.ts`. At night the city lights the sky at the horizon (`cityGlow`, on this page only).
+**The sky.** The page is always at night: every visit opens at 21:30, whatever theme the system or the blog has, and there is no switch for it. The time fader moves the sun for that visit only and nothing is kept. The hours and their stills are in `static/home/sky.js`, and the live view opens at `OPENS_AT` in `places/sf/landing/sky.ts`. At night the city lights the sky at the horizon (`cityGlow`, on this page only).
 
 **The live view.** `engine/sf/build.mjs` bundles `games/voxels-world/places/sf/landing/view.ts` into `landing/`, next to the tiles it reads. It is the renderer, the near world, the far model's landing cut, the sky and the signs. It has no street life, traffic, physics, map or tools. The [landing folder](/deploy) reaches the site through [deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs), which copies the files beside the site's and names the view's record on `<html data-view>`. FREE ROAM opens [voxels.world](https://voxels.world/) in a new tab, straight on the map (`?first=1` keeps the first view there).
 
@@ -175,7 +175,7 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 
 **Taking the stills again.** Do this after any change to the city, the signs, the sky or the framing that shows in the view:
 
-1. Build the landing: `node engine/sf/build.mjs --out <folder>`.
+1. Build the landing: `node engine/sf/build.mjs --out <folder>` (a relative folder is counted from where you run it).
 2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.mjs <folder>/landing`.
 3. Look at them, then commit `services/site/static/home/stills/`. The upright ones are taken as a phone sees the city, whose BLOG sign has bigger letters.
 
@@ -184,12 +184,12 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 | Command | What it holds |
 | --- | --- |
 | `node games/voxels-world/test/landing-home.mjs` | Still and live view share a framing and a sky, the signs are in place, and no module of the game is in the view's code |
-| `node engine/test/landing-front.mjs --site <folder>` | In a browser: the still paints first, the live city is the same picture on a desk, a wide window and a phone, the links stay on their signs, a chosen sky, a lost device and the plain fallbacks |
+| `node engine/test/landing-front.mjs --site <folder>` | In a browser: the still paints first, the live city is the same picture on a desk, a wide window and a phone, the links stay on their signs, the sky is always the night's, a lost device and the plain fallbacks |
 | `npm --prefix services/site run check-home` | The page with no script, and `/lite/` |
 
 Every deploy of zahynailo.dev runs `services/deploy/landing-check.mjs` on the assembled folder before the upload and on the live origin after it. The check follows every asset the view's code names, stylesheets included. It then asks for the release's manifest, the far model's landing cut and the bay's marks, kerbs and landmarks as `stored.ts` asks, and checks the eggs' lists. A miss fails the deploy, and after the upload it rolls the Worker back. `engine/test/landing-folder.mjs` checks the same layout without a build.
 
-The dev server lays the live view over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
+**Seeing it here.** `npm --prefix services/site run preview` builds the live city with the eggs' videos into `engine/dist-sf-home/` and serves the page with it at <http://localhost:4321/>; `-- --no-build` serves the last build again. `npm run dev` lays the live view over `/` when `engine/dist-sf/landing/` exists, and says so when only the still will show. `SITE_LANDING=<folder>` names another build, and the server stops if that folder has no live city. `SITE_LANDING=0` turns it off.
 
 ## The older landing
 

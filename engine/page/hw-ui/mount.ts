@@ -135,8 +135,10 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     try { renderer.releaseScreenTargets() } catch { /* device already lost or closing */ }
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
-  // Raised modals (`#realm-sky`, feedback) render via CSS hardware without creating a second
-  // full-screen WebGPU canvas/swapchain (#1613), saving ~30-60 MB of swapchain/backing VRAM on iOS WebKit.
+  // An open modal is the only hardware drawn: the HUD under it stays with the CSS. Settings (`#realm-sky`) is drawn into the
+  // game's own canvas like the HUD's plates (#2436), so it needs no second full-screen canvas and swapchain, which cost
+  // iOS ~30-60 MB (#1613). Feedback's panel keeps its CSS hardware: it dims and blurs the whole
+  // page from its own box, and that would lie over anything drawn on the canvas.
   // Asked every frame, so nothing here queries the page (#1880): the panels have ids, and the wheels are a live
   // collection the browser keeps itself. An open wheel is no such modal: its glass is drawn over the HUD (#2414).
   const wheels = canvas.ownerDocument.getElementsByClassName?.('radial') ?? null
@@ -194,21 +196,23 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       if (!decision.gpu) { standAside(); return }
       let scopes = 0
       try {
-        if (activeModal()) { standAside(); return }
-        const list = adapter.sync(null)
+        const modal = activeModal()
+        if (modal?.id === FEEDBACK_PANEL_ID) { standAside(); return }
+        const list = adapter.sync(modal)
         const pie = wheelToDraw()
         if (!list.length && !pie) { standAside(); return }
         for (const filter of filters) { device.pushErrorScope(filter); scopes++ }
         const encoder = device.createCommandEncoder({ label: 'hardware-ui' })
         const now = performance.now()
-        // A build changes when someone picks one (another tab, the podium's keys): looked at a few times a second.
+        renderer.setPrimitives(list)
+        // A build changes when someone picks one (Settings, another tab, the podium's keys): looked at a few times a second.
+        // The one it replaces stays drawn until the new one's materials have compiled, so no CSS shows between the two.
         if (now - themeAt > 250) {
           themeAt = now
           const build = adapter.build()
           const worn = JSON.stringify(build)
-          if (worn !== themeKey) { themeKey = worn; accent = hexToLinear(wheelAccent(renderer.setTheme(build).build.enclosure)) }
+          if (worn !== themeKey && (!themeKey || renderer.themeReady(build))) { themeKey = worn; accent = hexToLinear(wheelAccent(renderer.setTheme(build).build.enclosure)) }
         }
-        renderer.setPrimitives(list)
         // Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend
         // (zero second full-screen WebGPU canvas, #1493, #1613).
         const canRetain = renderer.canRetain()

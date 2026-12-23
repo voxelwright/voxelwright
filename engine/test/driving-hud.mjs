@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { readPlayHud } from './lib/page-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { HARDWARE_BUILD_EVENT } from '../kit/src/core/hardware-theme.js'
 
 let passed = 0
 const failures = []
@@ -298,8 +299,8 @@ check('the multiplier is bright at every tier: a tier\'s dark ink goes with its 
   assert.match(body, /background:\s*none/)
   assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-stunt-ink/)
 })
-check('opal with Reduced Transparency: the solid strips are light enough for opal\'s dark inks (4.5:1)', () => {
-  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"])')
+check('opal with Reduced Transparency: the solid notices are light enough for opal\'s dark inks (4.5:1)', () => {
+  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] #notices p')
   const back = /background:\s*(#[0-9a-f]{6})/i.exec(body)?.[1]
   assert.ok(back, 'no solid background')
   const kit = read('kit/css/hardware-v2.css')
@@ -315,11 +316,8 @@ check('opal with Reduced Transparency: the solid strips are light enough for opa
     const ratio = (hi + 0.05) / (lo + 0.05)
     assert.ok(ratio >= 4.5, `${name} ${ink} on ${back} is ${ratio.toFixed(2)}:1`)
   }
-  // The timer is a shape, not text: 3:1.
-  const fill = /background:\s*(#[0-9a-f]{6})/i.exec(ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i'))?.[1]
-  assert.ok(fill, 'the timer keeps the bright fill')
-  const [hi, lo] = [light(back), light(fill)].sort((a, b) => b - a)
-  assert.ok((hi + 0.05) / (lo + 0.05) >= 3, `the timer ${fill} on ${back}`)
+  // The combo is smoked glass with light words in every finish (#2437, ui-gates.mjs): no light plate of its own is left.
+  assert.doesNotMatch(read('page/index.html'), /data-vx-finish="opal"\][^{]*data-panel="stunts"/)
 })
 check('a notice is told to stand clear under the combo while both are up', () => {
   // (hud.ts moves a live notice below any `data-hud-clear` panel; page-anomaly-clusters.mjs measures it in a browser.)
@@ -669,15 +667,27 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   const e = new Event('storage'); e.key = 'vw.hwBuild'
   ev.dispatchEvent(e)
   assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
-  assert.match(read('page/realm-ui/comfort.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+  // One choice dresses it all (#2436): the slim finish follows the build, by itself.
+  assert.equal(attrs.get('data-vx-finish'), 'opal')
+  for (const [enclosure, slim] of Object.entries({ 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'smoke-poly': 'smoke', 'forged-carbon': 'smoke', 'jade-poly': 'smoke', 'purple-poly': 'smoke' })) {
+    saved = JSON.stringify({ enclosure })
+    ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+    assert.equal(attrs.get('data-vx-enclosure'), enclosure)
+    assert.equal(attrs.get('data-vx-finish'), slim, enclosure)
+  }
+  saved = null; ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+  assert.equal(attrs.get('data-vx-finish'), 'alloy', 'no build is Alloy')
+  const comfort = read('page/realm-ui/comfort.ts')
+  assert.match(comfort, /applyHudEnclosure\(html\)/)
+  assert.doesNotMatch(comfort, /vxFinish/, 'nothing else picks a slim finish')
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
-  assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)
+  assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: var\(--vx-hud-edge-left, 9px\); bottom: var\(--vx-hud-edge-bottom, 9px\); width: var\(--mm-w\); height: (\d+)px;/)
   const strip = Number(/\.ph-health \{ top: auto !important;[^}]*height: (\d+)px/.exec(playFine)[1]), lift = Number(/\.ph-health:not\(\[hidden\]\)\) :is\(#minimap, #where\) \{ translate: 0 -(\d+)px; \}/.exec(playFine)?.[1])
   assert.ok(strip <= 14, `${strip} px tall`)
   assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
-  // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
-  assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
+  // (The minimap and the strip share one edge line with every other piece of the HUD, #2437: it was twice as far in.)
+  assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: var\(--vx-hud-edge-left, 9px\);\n  bottom: var\(--vx-hud-edge-bottom, 9px\);/)
   assert.match(read('../games/voxels-world/src/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
   assert.match(read('kit/css/hardware-v2.css'), /--vx-signal-emerald: #2ee578;/)
 })

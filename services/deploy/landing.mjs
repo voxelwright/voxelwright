@@ -17,6 +17,9 @@ export const viewOf = (names) => {
   return views[0] ?? null;
 };
 
+/** The view's record in the landing folder `dir`, or null where there is no such folder or no view in it. */
+export const viewIn = (dir) => (fs.existsSync(dir) ? viewOf(fs.readdirSync(dir)) : null);
+
 /**
  * The page at "/": `front` is the site's (site/dist/index.html), `names` the landing folder's files. Throws when the page
  * has changed shape, so a build never ships one that quietly stays a still.

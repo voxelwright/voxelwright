@@ -1,6 +1,6 @@
 // The front page's controls as markup (static/home/controls.js makes them work, controls.css places them), and the one
 // sheet they need. Two pieces of hardware in the blog's default finish: a settings unit behind a gear, top right, and
-// a small radio, bottom left. Every `data-home`, `data-sky`, `data-picture`, `data-live` and `data-needs` is what
+// a small radio, bottom left. Every `data-home`, `data-picture`, `data-live` and `data-needs` is what
 // controls.js looks for.
 import fs from "node:fs";
 import path from "node:path";
@@ -37,9 +37,8 @@ ${key(ICONS.gear, 'data-home="settings" aria-label="Settings" aria-expanded="fal
 <section class="vx-craft-cheeks home-panel" id="home-panel" data-home="panel" role="dialog" aria-labelledby="home-panel-title" hidden>
 <header class="home-head"><h2 class="vx-craft-title" id="home-panel-title">Settings</h2>${key(ICONS.close, 'data-home="close" aria-label="Close settings" aria-keyshortcuts="Escape"')}</header>
 <div class="home-sets">
-${bank("Sky", "sky", [["light", "Light"], ["dark", "Dark"], ["sf", "SF now"]])}
 <div class="home-set"><label class="vx-craft-label" for="home-hour">Time</label><div class="home-row">${
-  fader('<input type="range" id="home-hour" min="0" max="24" step="0.25" value="13.5" data-home="hour">', 0.5625, 24)}<span class="vx-craft-display home-clock" data-home="clock">${digitsMarkup("13:30")}</span></div></div>
+  fader('<input type="range" id="home-hour" min="0" max="24" step="0.25" value="21.5" data-home="hour">', 0.8958, 24)}<span class="vx-craft-display home-clock" data-home="clock">${digitsMarkup("21:30")}</span></div></div>
 <div class="home-set"><label class="vx-craft-label" for="home-volume">Volume</label><div class="home-row">${
   fader('<input type="range" id="home-volume" min="0" max="100" step="1" value="100" data-home="volume">', 1, 20)}${key(ICONS.mute, 'data-home="mute" aria-label="Mute" aria-pressed="false"', { lamp: true })}</div></div>
 ${bank("Picture", "picture", [["auto", "Auto"], ["low", "Low"], ["high", "High"]], " data-live hidden")}

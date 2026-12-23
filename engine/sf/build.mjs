@@ -73,7 +73,8 @@ import { PROTO } from '../page/wire.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-const out = resolve(root, arg('out', 'dist-sf'))
+// (A relative --out is taken from where the command is run, as --reuse and --from are.)
+const out = arg('out', null) ? resolve(arg('out')) : join(root, 'dist-sf')
 const VILLAGE = join(homedir(), '.village', 'engine')
 const PUBLICATION = join(VILLAGE, 'bay', '450-accuracy', 'publication')
 // The combined pilot release (far, street life, cars, graphs, names) as the data lane staged it: the pin.

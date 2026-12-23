@@ -1,8 +1,7 @@
 // zahynailo.dev's front page and the live city behind it agree, and the city brings nothing of the game (#2288), checked
 // without a GPU:
-//   (a) the still and the city open in one sky: static/home/sky.js (the page's, run before anything loads) against
-//       places/sf/landing/sky.ts (the city's), for every choice a visitor can have kept, and by the hour for "SF now";
-//       night unless the visitor chose here, whatever the blog's theme says;
+//   (a) the still and the city open in one sky: static/home/sky.js (the page's) against places/sf/landing/sky.ts (the
+//       city's); it is night for everyone, whatever they chose here before or the blog's theme says;
 //   (b) one frame: the city's widest window is the wide still's shape, a wider one keeps the top of the picture, and the
 //       skyline's smallest face goes by its angle (a phone's towers stood torn when it went by the pixels);
 //   (c) every link of the page stands on a sign of the realm, and every still it can ask for is there;
@@ -30,43 +29,24 @@ const check = async (name, fn) => { try { await fn(); passed++; console.log(`  o
 
 console.log('one sky')
 {
-  const kept = new Map()
-  globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) }
   const page = await import('../../../services/site/static/home/sky.js')
-  const modes = await import('../../../engine/page/modes.ts')
   const city = await import('../places/sf/landing/sky.ts')
-  const { heavens, sfHour } = await import('../places/sf/almanac.ts')
-  await check('the still and the city open in the same sky, for everything a visitor can have kept', () => {
-    for (const sky of [null, 'light', 'dark', 'sf', 'nonsense']) for (const theme of [null, 'light', 'dark']) {
-      kept.clear()
-      if (sky) kept.set('vx-sky', sky)
-      if (theme) kept.set('vx-theme', theme)
-      assert.equal(page.skyOf(kept.get('vx-sky') ?? null), city.opensWith(), `vx-sky ${sky}, vx-theme ${theme}`)
-    }
+  const { homePage } = await import('../../../services/site/generator/home.mjs')
+  const { default: config } = await import('../../../services/site/site.config.mjs')
+  const { html } = homePage(config)
+  await check('the still and the city open at one hour, by night', () => {
+    assert.equal(page.HOURS.night, city.OPENS_AT)
+    assert.equal(page.stillAt(city.OPENS_AT), 'night')
+    assert.match(html, /<html[^>]* data-still="night"/)
   })
-  await check('night, unless a sky was chosen here: the blog\'s light theme does not turn it to day', () => {
-    kept.clear(); kept.set('vx-theme', 'light')
-    assert.equal(city.opensWith(), 'dark')
-    assert.equal(city.opensAtNight(), true)
-    assert.equal(page.stillOf(page.skyOf(null), 0), 'night')
+  await check('for everyone: no switch for the sky, and nothing kept from before that would choose another', () => {
+    assert.doesNotMatch(html, /data-sky|SF now/)
+    for (const file of ['home.js', 'controls.js', 'sky.js']) assert.doesNotMatch(readFileSync(join(site, 'static/home', file), 'utf8'), /vx-sky|vx-theme|prefers-color-scheme/, file)
+    assert.doesNotMatch(html, /vx-sky|vx-theme/)
+    assert.doesNotMatch(readFileSync(join(here, '../games/voxels-world/places/sf/landing/sky.ts'), 'utf8'), /modes\.ts|localStorage/)
   })
-  await check('Light and Dark are photographed at the hours the city shows them at', () => {
-    assert.equal(page.HOURS[page.stillOf('light', 0)], modes.HOURS.light)
-    assert.equal(page.HOURS[page.stillOf('dark', 0)], modes.HOURS.dark)
-  })
-  await check('"SF now", every 40 minutes of a year: the night\'s still exactly while San Francisco\'s sun is down', () => {
-    let nights = 0, asked = 0
-    for (let t = Date.UTC(2026, 11, 1); t < Date.UTC(2027, 11, 1); t += 40 * 60e3) {
-      const up = heavens(t).sun[1], still = page.stillOf('sf', t)
-      // (A minute either way at the horizon: the two reckon the sun by formulas of different length.)
-      if (Math.abs(up) < 0.012) continue
-      asked++
-      if (still === 'night') nights++
-      assert.equal(still === 'night', up < 0, `${new Date(t).toISOString()}: ${still}, the sun ${up.toFixed(3)} high`)
-      if (still === 'morning') assert.ok(sfHour(t) < 13.5, `${new Date(t).toISOString()} is no morning`)
-      if (still === 'evening') assert.ok(sfHour(t) > 11.5, `${new Date(t).toISOString()} is no evening`)
-    }
-    assert.ok(asked > 12_000 && nights > 0.4 * asked && nights < 0.6 * asked, `${nights} nights of ${asked}`)
+  await check('every hour of the fader has the still photographed nearest it', () => {
+    for (const [still, hour] of Object.entries(page.HOURS)) assert.equal(page.stillAt(hour), still)
   })
 }
 

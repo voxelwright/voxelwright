@@ -71,7 +71,8 @@ const HARNESS = `<!doctype html>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
   <div data-panel="drive-hud"></div>
-  <div data-panel="free-roam" hidden><div class="vx-event-banner"><span class="vx-event-banner-title">COLUMBUS DRIFT</span><span class="vx-event-banner-detail">Hold a 40 m slide</span></div><div class="nb-actions"><button type="button">Skip</button></div></div>
+  <div data-panel="north-beach" hidden></div>
+  <div data-panel="free-roam" hidden><div class="vx-event-banner vx-machined" data-vx-glass><span class="vx-event-banner-title">COLUMBUS DRIFT</span><span class="vx-event-banner-detail">Hold a 40 m slide</span></div><div class="nb-actions"><button class="vx-hw-key" data-vx-kind="main" type="button">Line up</button><button class="vx-hw-key" type="button">Later</button></div></div>
   <div data-panel="stunts" data-state="active" data-slot="event" data-tone="stunt" data-hud-clear><div class="st-row"><span class="st-label">Drift chain</span><span class="st-score">12,450</span><span class="st-mult" data-tier="3">x3</span></div><div class="st-chain">Near miss + Air + Drift</div><div class="st-bar"><i></i></div></div>
 </div>
 <div id="ask"><div id="ask-row"><span class="ask-voxel"></span></div></div>
@@ -87,6 +88,7 @@ const HARNESS = `<!doctype html>
   import { driveReadout } from '/page/living.ts'
   import { createPoliceHud } from '/games/voxels-world/src/police-ui.ts'
   import { garageUi } from '/games/voxels-world/places/sf/garage-ui.ts'
+  import { runBanner } from '/games/voxels-world/places/sf/north-beach-ui.ts'
   import { wrapLabel } from '/kit/src/components/util.js'
   import { createRadioWaveMarkup } from '/page/radio-tuner.ts'
   // Radio's key on foot as main/local-ui.ts fills it when the quick tuner is there.
@@ -147,6 +149,10 @@ const HARNESS = `<!doctype html>
     const panel = document.querySelector('[data-panel="free-roam"]')
     if (panel) panel.hidden = !on
   }
+  // The street offer as its own module builds it (#2437).
+  const strip = document.querySelector('[data-panel="north-beach"]'), no = () => {}
+  const offer = runBanner({ panel: () => strip }, no, no, no, no, no)
+  window.__street = (on) => { if (on) offer.invite(); else strip.hidden = true }
   window.__stuntPop = (on) => {
     document.querySelector('[data-panel="stunts"]')?.classList.toggle('pop', on)
   }
@@ -189,7 +195,7 @@ const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 
 const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
 const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
-const DRIVE = '#garage-goal, [data-panel="free-roam"] .vx-event-banner, [data-panel="stunts"], [data-panel="living"] .vx-button, [data-panel="living"] .dt-wheel, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
+const DRIVE = '#garage-goal, [data-panel="free-roam"] :is(.vx-event-banner, .vx-hw-key), [data-panel="north-beach"] :is(.vx-event-banner, .vx-hw-key), [data-panel="stunts"], [data-panel="living"] .vx-button, [data-panel="living"] .dt-wheel, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
 
 /** What is shown of `selector`: name, box, whether it is a key (a lens is expected) and what its lens looks like. */
 const look = (page, selector) => page.evaluate((selector) => {
@@ -208,6 +214,8 @@ const look = (page, selector) => page.evaluate((selector) => {
         // (The weapon strip is a button on a desk; by touch it is a read-out and takes no touch.)
         key: el.matches('.vx-button, button') && !el.matches('.held'), lenses: lenses.length, firstIsLens: !!lens,
         keyClip: getComputedStyle(el).clipPath, lensClip: ls?.clipPath ?? '', blur: ls ? (ls.backdropFilter || ls.webkitBackdropFilter || '') : '', glass: ls?.backgroundColor ?? '',
+        // A mission strip's key is the kit's own keycap, not a lens.
+        cap: el.matches('.vx-hw-key'),
         corner: !!hit && (hit === el || el.contains(hit)), hit: hit ? name(hit) : 'nothing',
       }
     })
@@ -261,7 +269,7 @@ try {
       check(audit.safeViolations.length === 0, `${what}: all inside the safe area (${audit.safeViolations.map((v) => `${v.element} ${v.edges}`).join(', ') || 'inside'})`)
       const small = items.filter((k) => k.key && Math.min(k.right - k.left, k.bottom - k.top) < 44)
       check(small.length === 0, `${what}: every key 44 px or more (${small.map((k) => `${k.name} ${Math.round(k.right - k.left)}x${Math.round(k.bottom - k.top)}`).join(', ') || 'all'})`)
-      const keys = items.filter((k) => k.key)
+      const keys = items.filter((k) => k.key && !k.cap)
       const bad = keys.filter((k) => !(k.lenses === 1 && k.firstIsLens && /polygon/.test(k.lensClip) && /blur/.test(k.blur) && k.keyClip === 'none' && k.corner))
       check(keys.length > 0 && bad.length === 0, `${what}: each key is one frosted octagonal lens, its corners still the key's (${bad.map((k) => `${k.name} lenses ${k.lenses} clip ${k.lensClip.slice(0, 12)} blur ${k.blur || 'none'} key-clip ${k.keyClip} corner ${k.corner ? 'own' : k.hit}`).join('; ') || `${keys.length} keys`})`)
     }
@@ -410,7 +418,9 @@ try {
         const saved = map.className
         map.classList.remove('police-wanted', 'police-searching')
         map.classList.add(state)
-        const visible = getComputedStyle(map).boxShadow !== 'none'
+        // Round the whole housing, header and map, not the map alone (#2437).
+        const mark = getComputedStyle(map, '::after')
+        const visible = mark.content !== 'none' && mark.boxShadow !== 'none' && ['top', 'right', 'bottom', 'left'].every((side) => parseFloat(mark[side]) === parseFloat(getComputedStyle(housing)[side]))
         map.className = saved
         return visible
       })
@@ -509,6 +519,16 @@ try {
     const damagedPop = await look(page, DRIVE)
     layout(damagedPop, 'driving damaged with stunts .pop')
     await page.evaluate(() => window.__stuntPop(false))
+    // An offer, wanted, with a score running: upright the score lay over the offer's key (#2437).
+    for (const [what, on] of [['a street offer', '__street'], ['a dare', '__mission']]) {
+      await page.evaluate(async (on) => { window[on](true); await window.__tick() }, on)
+      const up = await look(page, DRIVE)
+      await shot(`driving-${on.slice(2)}-stunt`)
+      layout(up, `driving wanted + ${what} with stunts active`)
+      const keys = up.filter((k) => k.cap)
+      check(keys.length === 2 && keys.every((k) => k.bottom - k.top >= 43.9), `${what}: its strip and two keys at least 44 px tall are up (${keys.map((k) => `${k.name} ${Math.round(k.right - k.left)}x${Math.round(k.bottom - k.top)}`).join(', ') || up.map((k) => k.name).join(' ')})`)
+      await page.evaluate((on) => window[on](false), on)
+    }
     if (!screen.portrait) {
       await page.evaluate(async () => { window.__mission(true); await window.__tick() })
       const damagedMission = await look(page, DRIVE)

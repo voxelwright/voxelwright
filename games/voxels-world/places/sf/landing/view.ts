@@ -11,7 +11,7 @@
 // cells the view sees are made (landing-view.ts), and the makers rest once it is whole (world.ts `restsWhenWhole`).
 import { offscreen, openGpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import { BUDGET, DEVICE, compiledCore, marks, need, openPageCore, setTileArrived, surveyReady, where } from '../../../../../engine/page/bay.ts'
-import { atmosphereAt, opensAtNight, type SkyOwner } from './sky.ts'
+import { atmosphereAt, type SkyOwner } from './sky.ts'
 import type { Boards, Needs as BoardNeeds } from '../../../../../engine/page/boards.ts'
 import type { CoreSubset } from '../../../../../engine/page/core-abi.d.ts'
 import { far, type Far } from '../../../../../engine/page/far.ts'
@@ -187,7 +187,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     step(marcher(device, gpu.sceneFormat, world, false, false, size(), {
       qualityTier: phone ? 'min' : 'med', envProbeSize: 64, phone, fastShade: fast,
       gtao: !fast, eagerGtao: !fast, gi: false, sparseVis: false, splitRefl: false, inlineRefl: false, taaMeta: false, autotile: false,
-      deferNonCritical: true, bootMirrors: true, oneForm: true, eagerNight: opensAtNight(), brickSurface: false, groundTrails: false, foliageShade: false, foliageWarp: false,
+      deferNonCritical: true, bootMirrors: true, oneForm: true, eagerNight: true, brickSurface: false, groundTrails: false, foliageShade: false, foliageWarp: false,
       upperWindow: !fast, layeredAsphalt: false, detailedRain: false,
     }).then((m) => (marchRef = m))),
     step(glow(gpu)),

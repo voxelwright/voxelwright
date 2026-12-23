@@ -46,8 +46,6 @@ export interface ModesPage {
   /** Optional pluggable `WeatherAdapter` resolved for the active Place (#1506). */
   weatherAdapter?: WeatherAdapter | null
   now?: () => number
-  /** The choice the page opens with, where its rule is its own (zahynailo.dev's front page is by night); else `keptMode`. */
-  opens?: Mode
   /** The sky is the mode's now: whoever kept a sky to give back (an egg, eggs.ts) forgets it. */
   claim?: () => void
 }
@@ -76,19 +74,13 @@ const store = {
   set: (k: string, v: string | null) => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { /* not kept */ } },
 }
 
-/** The sky a visitor chose with this control, or null: the blog's night and the system's say nothing here. */
-export function chosenSky(): Mode | null {
-  const kept = store.get('vx-sky')
-  return kept === 'light' || kept === 'dark' || kept === 'sf' ? kept : null
-}
-
 /**
  * The choice a visitor made, on this page or the blog's; else Dark for a system that is dark. Else none: the realm's
  * own light (the landing's photograph, the picture the loader shows) until a choice is made.
  */
 export function keptMode(): Mode | null {
-  const kept = chosenSky(), theme = store.get('vx-theme')
-  if (kept) return kept
+  const kept = store.get('vx-sky'), theme = store.get('vx-theme')
+  if (kept === 'light' || kept === 'dark' || kept === 'sf') return kept
   if (theme === 'light' || theme === 'dark') return theme
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : null
 }
@@ -104,7 +96,7 @@ export function modes(page: ModesPage) {
     place?.weather.kind === 'http-observation'
       ? place.weather.pollIntervalSec
       : WEATHER_EVERY
-  let mode: Mode | null = page.opens ?? keptMode()
+  let mode: Mode | null = keptMode()
   /** Whether the mode's sky is the one shown: false until it is applied, and once something else has taken the sky. */
   let held = false
   /** Whether the visitor has set the sky by hand already (before the first view was shown, too): a kept choice then waits. */

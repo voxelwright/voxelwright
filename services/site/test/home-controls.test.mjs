@@ -22,7 +22,7 @@ test("the controls fit in the page's first paint", () => {
 
 test("the script finds every part it asks for", () => {
   for (const [, name] of script.matchAll(/\b(?:q|press|say)\("([\w-]+)"/g)) assert.match(html, new RegExp(`data-home="${name}"`), name);
-  for (const name of ["sky", "picture", "live", "needs"]) assert.match(html, new RegExp(` data-${name}[ =]`), name);
+  for (const name of ["picture", "live", "needs"]) assert.match(html, new RegExp(` data-${name}[ =]`), name);
   assert.match(html, /<a href="https:\/\/example\.org\/\?a&amp;b" rel="noopener">A &lt;b&gt;<\/a>/);
   assert.match(html, /<li>No link<\/li>/);
 });
@@ -52,5 +52,5 @@ test("trimming weighs lists, :not() and what a build is", () => {
 
 test("the clock lights the segments of its digits", () => {
   const figures = [...html.matchAll(/<g [^>]*>(.*?)<\/g>/g)].map((m) => [...m[1].matchAll(/data-n="(\d+)"( data-on)?/g)]);
-  assert.deepEqual(figures.map((segments) => segments.reduce((mask, [, , on], bit) => mask | (on ? 1 << bit : 0), 0)), [1, 3, 3, 0].map((digit) => DIGITS[digit]));
+  assert.deepEqual(figures.map((segments) => segments.reduce((mask, [, , on], bit) => mask | (on ? 1 << bit : 0), 0)), [2, 1, 3, 0].map((digit) => DIGITS[digit]));
 });

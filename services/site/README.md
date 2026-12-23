@@ -13,6 +13,7 @@ Node 24 or later. Run `npm ci` once.
 | `npm run blog -- <command>` | Drafts and posts on zahynailo.dev: `list`, `new "Title"`, `pull <slug>`, `push <slug>`, `export <folder>`. Needs an Access service token in `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`, and never publishes. |
 | `npm run new "Title"` | Creates `posts/<slug>/index.md` with front matter and `draft: true`. |
 | `npm run dev` | Builds with drafts into `.dev/`, watches, and serves http://localhost:4321/ with live reload. Uses `cf dev` (the Workers runtime, Markdown negotiation on) and falls back to a Node server that mimics it; `npm run dev -- --node` forces the fallback and mounts the local WYSIWYG editor at `/blog/drafts/`. |
+| `npm run preview` | The front page as a visitor gets it: builds the live city with the eggs' videos, then runs the dev server with it. `-- --no-build` reuses the last build. |
 | `npm run edit` | Starts the local Node dev server with the WYSIWYG blog drafts dashboard at http://localhost:4321/blog/drafts/ and live editor at `/blog/edit/<slug>/`, writing directly to `posts/<slug>/index.md`. |
 | `npm run build` | What a deploy needs, into `dist/`: the front page at `/` and the blog's styles, scripts and shell under `/blog/`, without posts. `-- --posts` builds the whole blog from `posts/`, drafts left out. `SITE_PERSONAL_HOME=0` leaves out `/`. |
 | `npm test` | The unit tests in `test/`. |

@@ -10,7 +10,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { SOURCES } from "../../../engine/page/credits.ts";
-import { stillOf, skyOf } from "../static/home/sky.js";
 import { BIO, DEV_RELOAD, frontSocials, frontTwinText, shareMetaFront, WORLD_URL } from "./front.mjs";
 import { homeControls, homeControlsCss } from "./home-controls.mjs";
 import { escapeHtml as e } from "../lib/html.mjs";
@@ -79,24 +78,6 @@ export function homeCss(site) {
   return `${fs.readFileSync(path.join(STATIC, "home.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n\s*\n/g, "\n")}\n${fogCss()}\n${homeControlsCss(site.base)}`;
 }
 
-/** Before anything is drawn: which sky the page opens in, and so which still. The two rules are static/home/sky.js's. */
-const EARLY = `<script>
-{
-  ${skyOf.toString().replace(/\n/g, "\n  ")}
-  ${stillOf.toString().replace(/\n/g, "\n  ")}
-  let kept = null;
-  try { kept = localStorage.getItem("vx-sky"); } catch {}
-  document.documentElement.dataset.still = stillOf(skyOf(kept), Date.now());
-}
-</script>`;
-/** Right behind the still's own markup, before the browser asks for it: another sky's names in place of the night's. */
-const PICK = `<script>
-{
-  const name = document.documentElement.dataset.still;
-  if (name !== "night") for (const el of document.querySelectorAll("#still > *")) for (const at of ["src", "srcset"]) if (el.hasAttribute(at)) el.setAttribute(at, el.dataset[at].replaceAll("{still}", name));
-}
-</script>`;
-
 function picture(site) {
   const at = (still, size) => stillAt(site.base, still, size);
   const set = (still) => SIZES.filter(([shape]) => shape === "wide").map((s) => `${at(still, s)} ${s[1]}w`).join(", ");
@@ -120,7 +101,6 @@ export function homePage(site, { dev = false } = {}) {
 <title>${e(site.title)}</title>
 <meta name="description" content="${e(BIO)}">
 <meta name="theme-color" content="#1b1534">
-${EARLY}
 ${shareMetaFront(site, BIO, HOME)}
 <link rel="canonical" href="${e(site.origin + HOME)}">
 <link rel="alternate" type="text/markdown" href="${frontTwin(HOME)}" title="This page as Markdown">
@@ -134,7 +114,6 @@ ${CLEAR_REALM_KEY}</head>
 <p class="words">${e(BIO)}</p>
 <div class="frame">
 ${picture(site)}
-${PICK}
 </div>
 <canvas id="city" hidden aria-hidden="true"></canvas>
 <nav class="frame signs" aria-label="Signs in the city">

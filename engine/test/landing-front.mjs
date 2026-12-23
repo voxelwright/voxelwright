@@ -5,7 +5,7 @@
 // - the city is its still's own picture, tile by tile, on a desk, on a very wide window and on an upright phone (its
 //   towers whole, its crown lit, its edges filled, its glow there), and the links stay on their signs;
 // - with the eggs' videos in the build, a window of the city opens on one and the radio plays;
-// - a sky chosen while it loads is the one it opens in, and is kept; a lost device leaves the still with its links;
+// - it opens by night for everyone, and an hour set while it loads is the one it goes to; a lost device leaves the still with its links;
 // - `?view=2d`, less motion and no WebGPU keep the still and ask for nothing of the engine;
 // - and voxels.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
 //
@@ -70,7 +70,6 @@ async function visit({ options = DESK, query = '', kept = {}, init = null, mirro
 }
 const state = (page) => page.evaluate(() => ({
   still: document.documentElement.dataset.still, live: 'live' in document.documentElement.dataset, fog: !!document.getElementById('fog'),
-  pressed: document.querySelector('[data-sky][aria-pressed=true]')?.dataset.sky ?? null, sky: localStorage.getItem('vx-sky'),
 }))
 const until = async (page, f, ms) => page.waitForFunction(f, null, { timeout: ms }).then(() => true, () => false)
 const comes = (page) => until(page, () => 'live' in document.documentElement.dataset && !document.getElementById('fog'), 90_000)
@@ -145,18 +144,18 @@ try {
     await context.close()
   }
 
-  // ── A sky chosen while the city loads ──
+  // ── Night for everyone, and an hour set while the city loads ──
   {
-    const { page, context } = await visit()
+    const { page, context } = await visit({ kept: { 'vx-sky': 'light', 'vx-theme': 'light' } })
+    check((await state(page)).still === 'night', 'someone who had chosen Light here before comes to the night too')
     await page.click('[data-home=settings]')
-    await page.click('[data-sky=light]')
-    await until(page, () => document.documentElement.dataset.still === 'evening', 5000)
-    check((await state(page)).still === 'evening', 'Light, chosen while it loads: the still is the evening\'s')
+    check(await page.locator('[data-sky]').count() === 0, 'there is no switch for the sky')
+    await page.locator('[data-home=hour]').fill('17.25')
+    check(await until(page, () => document.documentElement.dataset.still === 'evening', 5000), 'a quarter past five, set while it loads: the still is the evening\'s')
     await comes(page)
-    const s = await state(page)
-    check(s.live && s.pressed === 'light' && s.sky === 'light', `and the city opens in it (${JSON.stringify(s)})`)
+    check(await until(page, () => document.querySelector('[data-home=hour]').getAttribute('aria-valuetext') === '17:15', 10_000), 'and the city goes round to it')
     await page.reload()
-    check((await state(page)).still === 'evening', 'and it is kept: the page opens on the evening\'s still')
+    check((await state(page)).still === 'night', 'and it is not kept: the next visit opens by night')
     await context.close()
   }
 

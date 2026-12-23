@@ -228,6 +228,7 @@ check('the wheel opens in 0 ms, and blurs the whole picture behind it', () => {
 
 console.log('\n3. The top corners on foot on a desk')
 const play = readPlayHud()
+const mapSrcOf = () => read('page/minimap/minimap.css') + read('page/minimap/system.ts') + read('../games/voxels-world/src/police-ui.ts')
 const playCss = stripComments(read('page/play-hud/play-hud.css'))
 check('health and the weapon strip are one height, --hud-strip-h', () => {
   assert.match(playCss, /html\[data-hud\] \{[^}]*--hud-strip-h: (\d+)px;/)
@@ -247,8 +248,8 @@ check('the weapon strip is one line, `<mag> / ∞ · NAME` and its silhouette, w
   assert.doesNotMatch(play, /['"`]ACC['"`]/)
   assert.doesNotMatch(play, /held\.append\([^)]*kbd|class="kbd"[^\n]*wp-read/)
 })
-check('the wanted pod is the strip\'s height and tucks directly under the weapon strip', () => {
-  assert.match(playCss, /html\[data-hud\]:not\(\.driving\) \.police-hud \.ph-wanted \{ height: var\(--hud-strip-h\);/)
+check('the wanted pod is the strip\'s height, on foot and driving, and tucks directly under the weapon strip', () => {
+  assert.match(playCss, /html\[data-hud\] \.police-hud \.ph-wanted \{ height: var\(--hud-strip-h\);/)
   assert.match(playCss, /html\[data-hud="wheel"\]:not\(\.driving\):not\(\.holstered\):not\(\.first\) \.police-hud \.ph-wanted \{ top: calc\(var\(--wp-top, var\(--vx-hud-edge-top, 9px\)\) \+ var\(--hud-strip-h\) \+ \d+px\); \}/)
 })
 check('the weapon strip goes while holstered, and stays (dimmed and blurred with the other pods) while the wheel is open', () => {
@@ -263,12 +264,39 @@ check('the weapon strip goes while holstered, and stays (dimmed and blurred with
   for (const m of playCss.matchAll(/\.choosing :is\([^)]*#hood-toast[^)]*\) \{([^}]*)\}/g)) assert.doesNotMatch(m[1], /(^|;)\s*opacity:/, 'it never sets opacity, so what is hidden stays hidden')
 })
 check('on foot every housing wears the chosen enclosure, opaque under reduced transparency', () => {
-  const sel = ':is(#minimap, .police-hud, #realm .held, #hood-toast)'
+  const sel = ':is(#minimap, .police-hud, #realm .held, #hood-toast, [data-panel="stunts"], [data-panel="bay-run"], [data-panel="north-beach"], [data-panel="free-roam"])'
   assert.ok(playCss.includes(`html[data-hud][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-glass);`), 'the tint, on foot and driving')
   assert.ok(playCss.includes(`html[data-hud][data-vx-solid="1"][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }`))
   assert.ok(playCss.includes(`@media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] ${sel} { --vx-hw-glass: var(--dh-enc-solid);`))
   for (const e of HARDWARE_OPTIONS.enclosure) assert.match(playCss, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-trim: linear-gradient`), `${e}'s standoffs`)
   for (const e of ['jade-poly', 'purple-poly']) assert.match(playCss, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-trim: linear-gradient\\(135deg, #e3c27c`), `${e} has brass standoffs`)
+})
+
+check('every corner piece is one family: the kit\'s housing, smoked glass by the hardware pass, no bolts of its own (#2437)', () => {
+  const police = read('../games/voxels-world/src/police-ui.ts'), map = read('page/minimap/system.ts')
+  assert.match(play, /'vx-machined', 'sm'|vx-machined sm/, 'the weapon strip')
+  for (const pod of ['ph-wanted', 'ph-health']) assert.ok(police.includes(`'${pod} vx-machined sm'`), pod)
+  assert.match(map, /class="mm-housing vx-machined sm"[^>]*data-vx-glass/)
+  assert.match(police, /setAttribute\('data-vx-glass', ''\)/)
+  assert.match(play, /held\.setAttribute\('data-vx-glass', ''\)/)
+  assert.match(read('page/living/readout.ts'), /class="dh-bezel"[^>]*data-vx-ring data-vx-glass/)
+  assert.doesNotMatch(play, /vx-bolt/)
+  for (const m of police.matchAll(/\.ph-(?:health|wanted|stars|health-track) \{([^}]*)\}/g)) assert.doesNotMatch(m[1], /background|border(-radius)?:|clip-path/, 'the housing is the kit\'s, and holds no black box')
+})
+check('the mission strips wear the HUD\'s housing and the kit\'s keys, with no colours of their own (#2437)', () => {
+  const at = '../games/voxels-world/places/sf/'
+  for (const f of ['north-beach-ui.ts', 'free-roam-ui.ts', 'intro/run-ui.ts']) {
+    const src = read(at + f)
+    assert.match(src, /class="vx-event-banner vx-machined" data-vx-glass/, f)
+    assert.match(src, /vxSurface = 'hardware'/, f)
+    for (const [tag] of src.matchAll(/<button[^>]*>/g)) assert.match(tag, /class="vx-hw-key"/, `${f}: ${tag}`)
+  }
+  for (const line of read('page/index.html').split('\n').filter((l) => /^\s*(:is\()?\[data-panel="(bay-run|north-beach|free-roam)"\]/.test(l))) assert.doesNotMatch(line.replace(/var\([^()]*\)/g, ''), /#[0-9a-f]{3,8}\b|rgba?\(|border-radius/i, line.trim().slice(0, 90))
+})
+check('the HUD writes in the kit\'s face: no font token that is defined nowhere (#2437)', () => {
+  // The street's name fell back to the system's face for want of a --vx-font-ui.
+  const css = read('kit/voxelmorphism.css') + read('page/index.html') + readPlayHud() + mapSrcOf()
+  for (const [, name] of css.matchAll(/font[^;{}]*var\((--vx-(?:font|mono)[\w-]*)/g)) assert.ok(new RegExp(`${name}:`).test(css), `${name} is used and never set`)
 })
 
 console.log('\n4. The minimap\'s header and the district toast')
@@ -287,12 +315,13 @@ check('the header is the street and its cross street, never a house number', () 
   assert.match(mapSrc, /gpsHeaderView\(\{ street: line, hood: crossStreet\(line\), driving, turn, unit: headUnit \}\)/, 'the header is given it')
 })
 check('the header sits inside one housing with the map: one shadow, no seam, no M keycap on the desk', () => {
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before \{[^}]*inset: calc\(-1 \* var\(--mm-head-h\)\) 0 0;[^}]*box-shadow: 0 8px 22px/)
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\) #minimap \{ box-shadow: 0 -1px 0 var\(--vx-hw-rim-lo[^;}]*\) inset; \}/, 'no top highlight between header and map')
+  const over = /@media \(pointer: fine\) \{ html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap \{ --mm-over: calc\(-1 \* var\(--mm-head-h\)\); \} \}/
+  assert.match(mapCss, over, 'the housing reaches up behind the header, and not through a scope')
+  for (const part of ['#minimap .mm-housing', '#minimap::before']) assert.match(mapCss, new RegExp(`${part.replace(/[.]/g, '\\.')} \\{[^}]*inset: var\\(--mm-over\\) 0 0;`), `${part} is the whole housing`)
+  const paint = /(^|;|\{)\s*(background|box-shadow|border(-radius)?|backdrop-filter):/
+  for (const m of mapCss.matchAll(/(?:^|\n)[^\n{}]*#minimap(?: \.mm-head)?(?:\.turn)? \{([^}]*)\}/g)) assert.doesNotMatch(m[1], paint, 'only the housing is painted as one')
   assert.match(mapCss, /html\.mm-headed #minimap \.mm-key \{ display: none; \}/)
-  assert.match(mapCss, /html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\]:not\(\[data-vx-solid="1"\]\) #minimap \.mm-head \{ color: #[0-3]/, 'dark ink on ivory ceramic, but not on its dark opaque solid')
-  assert.match(mapCss, /@media \(prefers-reduced-transparency: reduce\) \{\s*html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\] #minimap \.mm-head \{ color: var\(--vx-hw-ink/, 'light again where the OS asks for less transparency')
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before/, 'the chassis shadow goes with the header through a scope')
+  assert.doesNotMatch(mapSrc, /mm-screw|glazed-ceramic/, 'no screws under the corners\' pips, no finish of its own')
 })
 // The :has() list can contain several :not([hidden]) arguments. Stop at the rule boundary.
 const toastHide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^{}]+)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)

@@ -736,7 +736,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     return out
   }
   if (LOCAL) {
-    const localCfg = LOCAL
+    const localCfg = LOCAL, blogAt = localCfg.signs?.boards.find((b) => b.id === 'blog')?.to
     own.keys.set('Backspace', () => void askReset())
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
     watchers.add(() => pwa.theme.update({
@@ -947,6 +947,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           if (enabled) ensureCarplay()
         },
         say: () => deps.getEggs?.()?.open?.(),
+        // Settings has the way to the blog, which stands on a site of its own: the game has no BLOG board.
+        ...(blogAt ? { blog: blogAt } : {}),
         onLookTheme: (theme: LookThemeId) => {
           const pillars = getPillars()
           if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)

@@ -5,7 +5,7 @@
 // the header, and a note gets a bar of octagonal keys. Everything here is links and words first:
 // what only a script can do (lamps, finishes, search) is shown once a script has said it is there
 // (html[data-js]). The Worker composes these pages too (live.mjs), so nothing here reads a file.
-import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
 import { escapeHtml as e } from "../lib/html.mjs";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.mjs";
 
@@ -36,16 +36,24 @@ const standard = resolveHardwareBuild();
 export const BUILD_ATTRS = Object.entries(standard).map(([k, v]) => ` data-vx-${kebab(k)}="${e(String(v))}"`).join("")
   + ` data-vx-mat="${matFor[standard.enclosure]}" style="--vx-craft-led:${standard.lightingColor};--vx-craft-brightness:${standard.lightingBrightness}"`;
 
+// What each finish changes in the default build, for one that came on a link from the game (`linkWithFinish`): it is
+// worn from the first paint here, and kept by static/rack.js (`takeFinish`).
+const changes = Object.fromEntries(Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, Object.fromEntries(Object.entries(build).filter(([k, v]) => v !== standard[k]))]));
+
 // Also run again when the page comes back from the back/forward cache, when one prepared ahead is
 // opened, and when a finish is chosen here or in another tab, so no page shows an old finish.
 export const WEAR = `<script>
 {
-  const r = document.documentElement, b = document.body, mats = ${JSON.stringify(matFor)};
+  const r = document.documentElement, b = document.body, mats = ${JSON.stringify(matFor)}, finishes = ${JSON.stringify(changes)};
   r.dataset.js = "";
   if (/Mac|iPhone|iPad/.test(navigator.platform)) r.dataset.mac = "";
   const wear = () => {
     let c = null;
     try { c = JSON.parse(localStorage.getItem(${JSON.stringify(HARDWARE_BUILD_KEY)})); } catch {}
+    const [, id, at] = /^#finish=([a-z-]+)\\.([0-9a-z]+)$/.exec(location.hash) ?? [];
+    if (Object.hasOwn(finishes, id)) try {
+      if (!c || (finishes[id].enclosure ?? ${JSON.stringify(standard.enclosure)}) !== c.enclosure && parseInt(at, 36) > Number(localStorage.getItem(${JSON.stringify(HARDWARE_PICKED_KEY)}))) c = finishes[id];
+    } catch { c = finishes[id]; }
     c = { ...${JSON.stringify(standard)}, ...(c && typeof c === "object" ? c : null) };
     if (!Object.hasOwn(mats, c.enclosure)) c.enclosure = ${JSON.stringify(standard.enclosure)};
     for (const k in c) b.setAttribute("data-vx-" + k.replace(/[^a-z]/gi, "").replace(/[A-Z]/g, (l) => "-" + l.toLowerCase()), c[k]);

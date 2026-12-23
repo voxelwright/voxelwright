@@ -64,6 +64,8 @@ export const HW_FLAG = Object.freeze({
   slot: 262144,
   /** A rack module or a well in it (.vx-craft-module, .vx-craft-well): one plain part in its colour, not a console's case. */
   rack: 524288,
+  /** A pod of the HUD in play: smoked glass over the live street in a thin rim of the finish, as the weapon wheel's panes are. */
+  glass: 1048576,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */

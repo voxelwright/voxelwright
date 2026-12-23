@@ -1,6 +1,8 @@
 // Hardware surfaces opt in individually. Only the nine build choices are stored.
 export const HARDWARE_BUILD_EVENT = 'vw:hw-build';
 export const HARDWARE_BUILD_KEY = 'vw.hwBuild';
+/** When this site's build was picked, in seconds. Kept beside the build, for the newest pick to win between sites. */
+export const HARDWARE_PICKED_KEY = 'vw.hwBuildAt';
 
 export const HARDWARE_OPTIONS = Object.freeze({
   enclosure: Object.freeze(['graphite-walnut', 'smoke-poly', 'walnut-bronze', 'forged-carbon', 'glazed-ceramic', 'jade-poly', 'purple-poly']),
@@ -93,11 +95,56 @@ export function saveHardwareBuild(choices, storage) {
     if (storage === undefined) storage = globalThis.localStorage;
     if (storage) {
       storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(build));
+      storage.setItem(HARDWARE_PICKED_KEY, String(Math.floor(Date.now() / 1000)));
       // Storage events reach other documents only. The game can stay mounted under Studio.
       globalThis.dispatchEvent?.(new Event(HARDWARE_BUILD_EVENT));
     }
   } catch { /* Storage may be blocked or full. */ }
   return build;
+}
+
+// A browser gives each site a storage of its own, so a finish picked in the game is unknown to the blog. A link from
+// one to the other says it in its fragment, `#finish=<preset>.<when, base 36>`, which is never sent to a server.
+const CARRIED = /#finish=([a-z-]+)\.([0-9a-z]+)$/;
+
+/** `href` with this site's finish on it. Unchanged where none was ever picked, or where it has a fragment of its own. */
+export function linkWithFinish(href, storage) {
+  const plain = href.replace(CARRIED, '');
+  if (plain.includes('#')) return href;
+  try {
+    if (storage === undefined) storage = globalThis.localStorage;
+    if (!storage?.getItem(HARDWARE_BUILD_KEY)) return plain;
+    const { enclosure } = loadHardwareBuild(storage);
+    const id = Object.keys(HARDWARE_PRESETS).find((key) => HARDWARE_PRESETS[key].build.enclosure === enclosure);
+    const at = Number(storage.getItem(HARDWARE_PICKED_KEY)) || 0;
+    return id ? `${plain}#finish=${id}.${at.toString(36)}` : plain;
+  } catch {
+    return plain;
+  }
+}
+
+/**
+ * Keeps the finish this page's address came with, if it is newer than the one kept here, and takes it off the address.
+ * Fittings of the same build and the switch sound stay as they are. Returns the preset put on, or null.
+ */
+export function takeFinish(win = globalThis, storage) {
+  const [carried, id, when] = CARRIED.exec(win.location?.hash ?? '') ?? [];
+  if (!carried) return null;
+  win.history.replaceState(win.history.state, '', win.location.pathname + win.location.search);
+  if (!Object.hasOwn(HARDWARE_PRESETS, id)) return null;
+  try {
+    if (storage === undefined) storage = win.localStorage;
+    // A clock that runs ahead must not make a pick that nothing can follow.
+    const at = Math.min(parseInt(when, 36), Math.floor(Date.now() / 1000));
+    if (storage.getItem(HARDWARE_BUILD_KEY) && !(at > Number(storage.getItem(HARDWARE_PICKED_KEY)))) return null;
+    const own = loadHardwareBuild(storage), { build } = HARDWARE_PRESETS[id];
+    const other = own.enclosure !== build.enclosure || !storage.getItem(HARDWARE_BUILD_KEY);
+    if (other) saveHardwareBuild({ ...build, switchSound: own.switchSound }, storage);
+    storage.setItem(HARDWARE_PICKED_KEY, String(at));
+    return other ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Apply a preview or a saved build to one opted-in root. A software boundary always wins. */

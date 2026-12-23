@@ -8,7 +8,7 @@
 // What is found later (windows, planes' jokes) and the radio are asked for when the city is whole and the page idle.
 import { mountControls } from "./controls.js";
 import { fog as makeFog } from "./fog.js";
-import { HOURS, hourInSf, skyOf, stillAt, stillOf } from "./sky.js";
+import { HOURS, stillAt } from "./sky.js";
 
 const root = document.documentElement, $ = (id) => document.getElementById(id);
 const store = {
@@ -46,22 +46,11 @@ async function showStill(name) {
 }
 
 // ── The sky ──
-let mode = skyOf(store.get("vx-sky")), hour = mode === "sf" ? hourInSf(Date.now()) : HOURS[stillOf(mode)];
+// (The hour is not kept: every visit opens by night.)
+let hour = HOURS.night;
 const sky = {
-  get mode() { return live ? live.sky.mode : mode; },
   get hour() { return live ? live.sky.hour : hour; },
-  choose(to) {
-    mode = to;
-    if (live) return live.sky.choose(to);
-    // The same two keys the city's own control writes (engine/page/modes.ts `choose`): the blog's night follows.
-    store.set("vx-sky", to);
-    store.set("vx-theme", to === "sf" ? null : to);
-    hour = to === "sf" ? hourInSf(Date.now()) : HOURS[stillOf(to)];
-    void showStill(stillOf(to, Date.now()));
-    changed();
-  },
   setHour(to) {
-    mode = null;
     hour = to;
     if (live) return live.sky.setHour(to);
     void showStill(stillAt(to));
@@ -144,6 +133,12 @@ function notice(text, ms) {
   hiding = setTimeout(() => { box.hidden = true; }, ms);
 }
 
+// ── The way into the game: a finish picked on the blog goes along (static/rack.js does the same there) ──
+if (store.get("vw.hwBuild")) import(new URL("../vendor/village/kit/src/hardware.js", import.meta.url).href).then(({ linkWithFinish }) => {
+  const play = stage.querySelector('a[data-sign="explore"]');
+  play.href = linkWithFinish(play.href);
+}).catch(() => {});
+
 // ── The live city ──
 const links = [...stage.querySelectorAll("a[data-sign]")];
 /** Lays the links over the signs where the live picture has them (home.css places them over the still's). */
@@ -186,20 +181,18 @@ async function goLive(veil) {
     lost(why) {
       console.warn(`the live city stopped: ${why}`);
       // The hour it stood at, as near as a still has it. The page goes on as it does where nothing is live.
-      const last = live;
-      if (last) { mode = last.sky.mode; hour = last.sky.hour; }
+      if (live) hour = live.sky.hour;
       live = found = null;
       canvas.hidden = true;
       delete root.dataset.live;
       for (const a of links) { a.hidden = false; Object.assign(a.style, { left: "", top: "", width: "", height: "" }); }
-      void showStill(mode ? stillOf(mode, Date.now()) : stillAt(hour));
+      void showStill(stillAt(hour));
       changed();
     },
   });
   if (picture !== city.picture) city.picture = picture;
   // What was chosen while the city was coming.
-  if (mode === null) city.sky.setHour(hour);
-  else if (mode !== city.sky.mode) city.sky.choose(mode);
+  if (hour !== HOURS.night) city.sky.setHour(hour);
   // Shown when it is the still's own picture: the signs stand and are lit. (A slow machine's is shown as it is, late.)
   for (let i = 0; i < 80 && !city.settled(); i++) await wait(100);
   live = city;

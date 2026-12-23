@@ -242,7 +242,9 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   pointer-events: none;
 }
 
-/* ── Compact Voxelmorphism 2.0 Wanted Stars Strip (stars only, machined bezel + recessed LED well) ── */
+/* ── The wanted stars and the health strip: pods of the HUD's one family (#2437). The kit's .vx-machined.sm is their housing,
+   as it is the weapon strip's: the same glass, rim and chamfer, drawn by the hardware pass as smoked glass. Their LEDs sit
+   in the glass itself, each in a dark socket of its own, never in a black box inside the housing. ── */
 .police-hud .ph-wanted {
   position: fixed;
   top: calc(max(18px, env(safe-area-inset-top) + 14px) + 46px);
@@ -251,15 +253,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   align-items: center;
   justify-content: center;
   padding: 3px 4px;
-  border-radius: 5px;
-  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
-  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
-  box-shadow:
-    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
-    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
-    0 6px 16px rgb(0 0 0 / 0.44);
-  backdrop-filter: var(--vx-hw-blur, none);
-  -webkit-backdrop-filter: var(--vx-hw-blur, none);
 }
 .police-hud .ph-wanted[hidden] { display: none !important; }
 
@@ -270,9 +263,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   width: 100%;
   gap: 5px;
   padding: 2.5px 5px;
-  border-radius: 3px;
-  background: #0a0d11;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset, 0 0 0 1px rgb(255 255 255 / 0.05);
 }
 .police-hud .ph-star {
   display: block;
@@ -280,13 +270,14 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   width: 15px;
   height: 15px;
   /* An unlit star is a dark recessed socket; a lit one a glowing Golden Gate Vermilion LED (#1329). */
-  fill: #1d2127;
-  stroke: rgb(0 0 0 / 0.55);
-  stroke-width: 0.6px;
+  fill: rgb(5 7 9 / 0.72);
+  stroke: rgb(214 226 236 / 0.26);
+  stroke-width: 0.7px;
   transition: fill 0.14s ease, opacity 0.14s ease;
 }
 .police-hud .ph-star.on {
   fill: var(--vx-vermilion, #ff4f24);
+  stroke: none;
   filter: drop-shadow(0 0 2.5px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)));
 }
 /* (The state is said by how the lit stars behave, never by another colour: wanted holds steady, evading blinks,
@@ -316,16 +307,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2.5px 4px;
-  border-radius: 5px;
-  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
-  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
-  box-shadow:
-    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
-    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
-    0 6px 16px rgb(0 0 0 / 0.44);
-  backdrop-filter: var(--vx-hw-blur, none);
-  -webkit-backdrop-filter: var(--vx-hw-blur, none);
+  padding: 2.5px 5px;
 }
 .police-hud .ph-health[hidden] { display: none !important; }
 .police-hud .ph-health-ic {
@@ -350,17 +332,14 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   gap: 2px;
-  padding: 1.5px;
-  border-radius: 2.5px;
-  background: #0a0d11;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset;
 }
 .police-hud .ph-health-seg {
   position: relative;
   display: block;
   height: 100%;
-  border-radius: 1px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: 1.5px;
+  background: rgb(5 7 9 / 0.72);
+  box-shadow: 0 0 0 0.6px rgb(214 226 236 / 0.16), 0 1px 1px rgb(0 0 0 / 0.6) inset;
   overflow: hidden;
 }
 .police-hud .ph-health-seg > i {
@@ -382,16 +361,14 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     bottom: auto;
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     height: 15px;
-    padding: 2px 3.5px;
-    border-radius: 4.5px;
-    gap: 3px;
+    padding: 3px 5px;
+    gap: 4px;
   }
-  .police-hud .ph-health-track { gap: 1.5px; padding: 1.5px; }
+  .police-hud .ph-health-track { gap: 1.5px; }
   .police-hud .ph-wanted {
     right: auto;
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     padding: 2.5px 3px;
-    border-radius: 4.5px;
   }
   .police-hud .ph-stars { gap: 3px; padding: 2px 4px; }
   .police-hud .ph-star { width: 13px; height: 13px; }
@@ -439,37 +416,22 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 
 /* ── Desk (#1329): health top left only while it matters; stars top right under the weapon pod, flush to the top
-   when no pod shows. Both machined smoked glass. (#over, their panel's root, already grows with --hud-scale, as #realm
+   when no pod shows. (#over, their panel's root, already grows with --hud-scale, as #realm
    and the pod do: their offsets share one scale.) ── */
 @media (pointer: fine) {
-  .police-hud :is(.ph-wanted, .ph-health) {
-    border: 0;
-    border-radius: 0;
-    background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
-    backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
-    -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
-    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
-    box-shadow:
-      0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset,
-      0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
-      0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
-  }
   .police-hud .ph-health {
     top: var(--vx-hud-edge-top, 9px);
     left: var(--vx-hud-edge-left, 9px);
     bottom: auto;
-    width: 172px;
+    width: 184px;
     height: 22px;
-    gap: 6px;
-    padding: 4px 6px 4px 7px;
+    gap: 7px;
+    padding: 6px 8px;
   }
   /* (Under a shared world's tag while it shows.) */
   html:not(.away):has(#lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
-  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-signal-emerald, #2ee578); filter: drop-shadow(0 0 3px rgb(46 229 120 / 0.6)); }
-  .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
-  .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
-  .police-hud .ph-health-seg { border-radius: 0; background: #15191d; box-shadow: 0 1px 1px rgb(0 0 0 / 0.7) inset; }
-  .police-hud .ph-health-seg > i { border-radius: 0; }
+  .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 12px; height: 12px; }
+  .police-hud .ph-health-track { gap: 3px; }
   .police-hud .ph-wanted {
     top: var(--wp-top, var(--vx-hud-edge-top, 9px));
     right: var(--wp-right, var(--vx-hud-edge-right, 9px));
@@ -477,7 +439,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   }
   /* The weapon pod shows (the wheel's HUD, a tool in hand): the stars stand under it. */
   html[data-hud="wheel"]:not(.holstered):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + 50px); }
-  .police-hud .ph-stars { gap: 6px; padding: 3px 6px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
+  .police-hud .ph-stars { gap: 6px; padding: 3px 6px; }
   .police-hud .ph-star { width: 17px; height: 17px; }
 }
 
@@ -523,14 +485,18 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 20px rgba(0, 0, 0, 0.48);
 }
 
-/* (No siren animation on the ring: an !important box-shadow outranks any animation of it, so one never showed and
-   only restyled the minimap every frame, #974. test/hud-mutations.mjs.) */
-#minimap.police-wanted {
-  box-shadow: 0 0 0 2px rgba(255, 59, 74, 0.85), 0 0 16px rgba(59, 123, 255, 0.55), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
+/* The ring goes round the whole housing, street header and map (--mm-over, minimap.css): on the map alone it cut a line
+   under the street's name (#2437). (No siren animation on it: that restyled the minimap every frame, #974.
+   test/hud-mutations.mjs.) */
+#minimap:is(.police-wanted, .police-searching)::after {
+  content: "";
+  position: absolute;
+  inset: var(--mm-over, 0px) 0 0;
+  border-radius: 4px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px rgb(255 59 74 / 0.9), 0 0 14px rgb(59 123 255 / 0.5);
 }
-#minimap.police-searching {
-  box-shadow: 0 0 0 1.5px rgba(77, 141, 255, 0.75), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
-}
+#minimap.police-searching::after { box-shadow: 0 0 0 1.5px rgb(77 141 255 / 0.8); }
 
 @keyframes ph-evade-star {
   0%, 100% { opacity: 1; }
@@ -545,32 +511,11 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   50% { opacity: 0.42; }
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  .police-hud :is(.ph-wanted, .ph-health) {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-}
-html[data-vx-solid="1"] .police-hud :is(.ph-wanted, .ph-health) {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-html[data-vx-solid="1"][data-vx-finish="smoke"] .police-hud :is(.ph-wanted, .ph-health) {
-  background: linear-gradient(180deg, #323842 0%, #1a1e24 100%);
-}
-html[data-vx-solid="1"][data-vx-finish="opal"] .police-hud :is(.ph-wanted, .ph-health) {
-  background: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
-}
-@media (prefers-contrast: more) {
-  .police-hud :is(.ph-wanted, .ph-health) {
-    border-color: rgb(255 255 255 / 0.6);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .police-hud *, #minimap.police-wanted { animation: none !important; transition: none !important; }
+  .police-hud *, #minimap.police-wanted::after { animation: none !important; transition: none !important; }
 }
 html[data-vx-motion="reduce"] .police-hud *,
-html[data-vx-motion="reduce"] #minimap.police-wanted {
+html[data-vx-motion="reduce"] #minimap.police-wanted::after {
   animation: none !important;
   transition: none !important;
 }
@@ -607,7 +552,7 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   stack.className = 'ph-stack'
 
   const wantedCard = doc.createElement('div')
-  wantedCard.className = 'ph-wanted'
+  wantedCard.className = 'ph-wanted vx-machined sm'
   wantedCard.hidden = true
 
   const starsRow = doc.createElement('div')
@@ -629,7 +574,7 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   wantedCard.append(starsRow)
 
   const healthCard = doc.createElement('div')
-  healthCard.className = 'ph-health'
+  healthCard.className = 'ph-health vx-machined sm'
   healthCard.setAttribute('role', 'progressbar')
   healthCard.setAttribute('aria-label', 'Health')
   healthCard.setAttribute('aria-valuemin', '0')
@@ -667,8 +612,10 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   for (const pod of [wantedCard, healthCard]) {
     pod.setAttribute('data-vx-surface', 'hardware')
     pod.setAttribute('data-vx-hw', 'panel')
-    pod.setAttribute('data-vx-depth', '1')
+    pod.setAttribute('data-vx-depth', '3')
+    pod.setAttribute('data-vx-glass', '')
     pod.setAttribute('data-vx-gpu-ready', '')
+    pod.setAttribute('data-vx-flush', '')
   }
   stack.append(wantedCard, healthCard)
 

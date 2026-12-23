@@ -1,37 +1,29 @@
-// Apply the saved HUD finish and accessibility settings before the console mounts.
+// The hardware finish and the accessibility settings: applied before the console mounts, then wired to its Comfort pane.
+import { takeFinish } from "../../kit/src/core/hardware-theme.js"
 import { applyHudEnclosure, applyUiAccess, loadUiAccess, saveUiAccess, type ColorVisionMode, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
-import { save } from "../save.ts"
-import { UI_FINISH_PREF, isUiFinish, loadSavedFinish, syncSliderVisual, type UiFinish } from "./options.ts"
+import { wearFinish } from "../settings-console.ts"
+import { syncSliderVisual } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
 
 export function initialComfort(html: HTMLElement) {
-  const currentFinish: UiFinish = loadSavedFinish()
-  html.dataset.vxFinish = currentFinish
-  // The seven Finish & Fittings enclosures dress the HUD's housings where a build was saved (#1378).
+  // A finish picked on the blog or the front page comes on the link here (#2436): kept first, for all that reads it below.
+  takeFinish()
+  // The seven Finish & Fittings enclosures dress the HUD where a build was saved (#1378), and it follows the next one picked.
   applyHudEnclosure(html)
   const uiAccess: UiAccessPrefs = loadUiAccess()
   applyUiAccess(uiAccess, html)
-  return { currentFinish, uiAccess }
+  return { uiAccess }
 }
 
 export function bindComfort(
   { root, $ }: RealmDom, html: HTMLElement, prefs: ReturnType<typeof initialComfort>, syncKitSound: () => void,
 ) {
-  // ── Live Hardware UI Finish switcher & Comfort accessibility prefs (COMFORT tab) ──
-  const finishChips = [...root.querySelectorAll<HTMLButtonElement>('.fin-chip')]
-  const applyFinish = (fin: UiFinish) => {
-    prefs.currentFinish = fin
-    html.dataset.vxFinish = fin
-    for (const chip of finishChips) chip.setAttribute('aria-pressed', String(chip.dataset.finish === fin))
-    try { save.prefs.setItem(UI_FINISH_PREF, fin) } catch { /* private mode */ }
-  }
-  for (const chip of finishChips) {
-    chip.addEventListener('click', () => {
-      const f = chip.dataset.finish
-      if (isUiFinish(f)) applyFinish(f)
-    })
+  // ── Hardware finish: one build for the HUD, the wheels, every menu and the Studio (panel.ts keeps the pressed tile live) ──
+  for (const tile of root.querySelectorAll<HTMLButtonElement>('.fin-chip')) {
+    tile.addEventListener('click', () => { wearFinish(tile.dataset.finish ?? '') })
   }
 
+  // ── Comfort accessibility prefs ──
   const scaleIn = $<HTMLInputElement>('input.ui-scale')
   const scaleOut = $<HTMLOutputElement>('output.ui-scale-out')
   const visionKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-vision]')]

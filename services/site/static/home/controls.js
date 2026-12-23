@@ -5,11 +5,9 @@
 // there with the first paint; `mountControls` makes them work, before the live city has come and with no city at all.
 
 /**
- * @typedef {"light" | "dark" | "sf"} SkyMode
  * @typedef {object} HomeHost
- * @property {{ readonly mode: SkyMode | null, readonly hour: number, choose(mode: SkyMode): void, setHour(hour: number): void }} sky
- *   `mode` is null for the city's own light and once the hour was set by hand. `hour` is 0 to 24, as it is shown.
- *   Before the city is live, `choose` changes the still; `setHour` picks the still nearest that hour.
+ * @property {{ readonly hour: number, setHour(hour: number): void }} sky
+ *   `hour` is 0 to 24, as it is shown. Before the city is live, `setHour` picks the still nearest that hour.
  * @property {{ readonly volume: number, readonly muted: boolean, set(to: { volume?: number, muted?: boolean }): void }} sound
  * @property {{ readonly value: "auto" | "low" | "high", set(to: "auto" | "low" | "high"): void }} picture
  * @property {{ readonly on: boolean, readonly station: string, readonly title: string, toggle(): void, step(by: 1 | -1): void } | null} radio
@@ -40,7 +38,6 @@ export function mountControls(root, host) {
   root.addEventListener("keydown", (e) => { if (e.key === "Escape" && !panel.hidden) { e.stopPropagation(); open(false); } });
   addEventListener("pointerdown", (e) => { if (!panel.hidden && !panel.contains(e.target)) open(false, false); });
 
-  for (const b of all("data-sky")) b.addEventListener("click", () => host.sky.choose(b.dataset.sky));
   for (const b of all("data-picture")) b.addEventListener("click", () => host.picture.set(b.dataset.picture));
   hour.addEventListener("input", () => host.sky.setHour(Number(hour.value)));
   volume.addEventListener("input", () => host.sound.set({ volume: Number(volume.value) / 100, muted: false }));
@@ -69,7 +66,6 @@ export function mountControls(root, host) {
 
   const sync = () => {
     const { sky, sound, picture, radio, secrets, live } = host;
-    for (const b of all("data-sky")) pressed(b, b.dataset.sky === sky.mode);
     for (const b of all("data-picture")) pressed(b, b.dataset.picture === picture.value);
     const minutes = Math.round(sky.hour * 60) % 1440;
     const clock = [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");

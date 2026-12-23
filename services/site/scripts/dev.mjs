@@ -8,7 +8,7 @@ import path from "node:path";
 import { startServer } from "./serve.mjs";
 import { personalHomeOn } from "../generator/front.mjs";
 import { normalizeBase } from "../lib/paths.mjs";
-import { overlayLanding, viewOf } from "../../deploy/landing.mjs";
+import { overlayLanding, viewIn } from "../../deploy/landing.mjs";
 import site from "../site.config.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -21,13 +21,18 @@ const WATCH = ["posts", "static", "generator", "lib", "src", "site.config.mjs"];
 // The live city behind "/" (#708, deploy/landing.mjs), where the engine's build has made it (node engine/sf/build.mjs, or
 // SITE_LANDING=<its landing/ folder>); SITE_LANDING=0 leaves the page its still.
 const LANDING = process.env.SITE_LANDING === "0" ? null : path.resolve(ROOT, process.env.SITE_LANDING ?? "../../engine/dist-sf/landing");
-const landed = BASE === "/" && LANDING && fs.existsSync(LANDING) && viewOf(fs.readdirSync(LANDING));
+const landed = BASE === "/" && LANDING && viewIn(LANDING);
+// (A folder that was asked for and is not one: the still alone would look like a page that has lost its city.)
+if (BASE === "/" && LANDING && !landed && process.env.SITE_LANDING) {
+  console.error(`SITE_LANDING names ${LANDING}, which holds no live city (view-<hash>.json). Build one and serve it with: npm --prefix services/site run preview`);
+  process.exit(1);
+}
 const rebuild = () => {
   if (spawnSync(process.execPath, ["scripts/build.mjs", "--dev"], { cwd: ROOT, stdio: "inherit" }).status !== 0) return false;
   if (landed) overlayLanding(path.join(ROOT, DEV_DIR), LANDING);
   return true;
 };
-if (BASE === "/" && LANDING && !landed) console.log(`No landing at ${path.relative(ROOT, LANDING)}: "/" is its still alone (node engine/sf/build.mjs makes it).`);
+if (BASE === "/" && LANDING && !landed) console.log(`No landing at ${path.relative(ROOT, LANDING)}: "/" is its still alone, with no 3D and no eggs (npm --prefix services/site run preview builds the city and shows it).`);
 
 if (!rebuild()) console.error("First build failed; fix the content and save to retry.");
 
