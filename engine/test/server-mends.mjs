@@ -68,7 +68,9 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
     const c = await fresh(), rows = holes.flatMap(([x0, y0, z0, x1, y1, z1]) => Array.from({ length: (y1 - y0) * (z1 - z0) }, (_, k) => [x0, x1, y0 + Math.floor(k / (z1 - z0)), z0 + k % (z1 - z0), 0])), w = [1, rows.length, ...rows.sort((a, b) => a[2] - b[2]).flat()]
     put(c, w)
     if (holes.some((b) => cells(c, b).some((k) => k))) throw new Error('a hole is not empty')
-    const back = puttingBack({ core: () => c, post: () => {}, edit: (e) => put(c, e), told: () => {}, lives: () => lives }), boxes = [...new Touched().words(w).boxes.values()].sort((a, b) => a[1] - b[1])
+    // (A car is a body of the core's as well, and counts as one.)
+    const core = { ...c, world_bodies_in: (...b) => lives.filter(({ at: [x, y, z], wide }) => meets([x - wide, y, z - wide, x + wide, y + 8, z + wide], b)).length }
+    const back = puttingBack({ core: () => core, post: () => {}, edit: (e) => put(c, e), told: () => {}, lives: () => lives }), boxes = [...new Touched().words(w).boxes.values()].sort((a, b) => a[1] - b[1])
     const is = await back.putBack(boxes, { built }), off = (b) => differ(cells(bare, b), cells(c, b))
     return { ...is, c, off, again: () => back.putBack(boxes) }
   }
@@ -84,6 +86,11 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
     // A car parked at the kerb under a tree, 3 m from a crater.
     const under = [640, 166, 4018], t = await tried([CRATER], { lives: [car(under)] }), roof = Array.from({ length: 60 }, (_, k) => bare.world_kind(under[0], under[1] + 10 + k, under[2])).filter((k) => (k & 15) === 13).length
     check(roof > 0 && t.why === '' && !t.left.length && t.off(CRATER) === 0, `a car parked under a tree leaves the street to be mended (${t.why || t.stays || 'nothing'} in the way; ${roof} cells of leaves over it)`)
+  }
+  {
+    // One stands between two holes that are put back in one step, 5 m from either.
+    const PAIR = [650, 780].map((x) => [x, Y - 6, 4060, x + 6, Y + 1, 4076]), t = await tried(PAIR, { lives: [car([718, Y + 1, 4068])] })
+    check(t.why === '' && !t.left.length && PAIR.every((b) => t.off(b) === 0), `nor does one that stands between two holes keep either (${t.why || t.stays || 'nothing'} in the way)`)
   }
   {
     // One drove into a house through its front, and one stands in a crater.

@@ -253,16 +253,21 @@ A hole, a crater or a cut closes 12 minutes after it was made, once nobody has b
 Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
 
 - someone is within 200 m, or their page was lost there in the last while and may come back;
-- a person, in passive mode or not, or a body or loose piece still moving is in it;
-- a car is in it or within 1 m, or stands near it under a roof, where it could be shut in;
-- anything burns within 1.6 m of it, for what is put back would burn as well;
-- the hole reaches what someone built or dug, or goes into it.
+- a person, in passive mode or not, is in it;
+- anything burns within 1.6 m of it, for what is put back would burn as well.
+
+Other things keep only the 6.4 m cubes broken that they are in, and the rest of the place is mended round them (`engine/spared.mjs`). Those cubes are tried again in the same way:
+
+- a car is in the damage there or within 1 m of it, or a body or loose piece still moving is;
+- the damage there reaches what someone built or dug, or goes into it;
+- what would be put back there would shut a car in: it can get 24 m away now, through gaps as wide and as high as it is, and could not after. A car under a tree or a bridge is not shut in;
+- what would be put back there would stand on nothing but what is left: the crown of a tree isn't put back over a foot that is left.
 
 All of that is asked again before every step. So whoever comes, builds or shoots there half way stops it, and the rest is mended later. What someone built is known by its shape, so a crater between four pillars closes. A thing whose record is taken out without its cells stays as well, and a rule's building counts until the rule takes it down.
 
 Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. Pages are told of it as of any other change, but slowly: 150 KB a second for the whole world, so that a slow line still carries where everyone is. A step takes about 5 ms by the clock. Tiles of the city that nobody is near are loaded one a second, each at least 100 ms away from other mending.
 
-Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when all of it is on the disk. The folding of a long file waits for that and follows straight after; a place mended while a fold is under way goes out of the folded file. After a restart, what the file still holds counts as made when the file was last written.
+Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when all of it is on the disk. A long file is folded in between, however many places are being mended: the fold takes out what was mended before it began, and a place mended while it is under way goes out after it. After a restart, what the file still holds counts as made when the file was last written.
 
 `GET /world/mends`, answered only on the server's own machine, says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends,fold-mends` checks all of it against a real server, the second with a fold and a mending at once, and `together-mends` with two players in the city.
 
@@ -271,6 +276,8 @@ A driver can claim one live vehicle at a time.
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
 
 **A world much was done to stays quick to join.** Whoever joins is told all that was done to the city, and a fire says it one burnt cell at a time: an evening's grass fire was 122 MB, and nobody could join after it. So the server folds its file as it grows (`engine/serve/fold.mjs`, by the core's `fold.rs`, on a thread of its own): of each cell only the last word is kept, and neighbours that are alike are one row. A blast or a thing someone made keeps its place, and before it what was done to the cells it may reach. Pieces that fell and are no more, and dust, are left out. The cells come out the same; that fire is 19 MB in the file. A page that says it can (`stream?packed=1`) is sent those rows deflated, as `PACKED` frames: 4 MB for the same fire. `node engine/test/all.mjs --only world-fold` holds it to that.
+
+**The file is never written over.** A server that starts, folds or mends writes the new file beside the old one, sees it onto the disk and only then gives it the name (`engine/serve/world-file.mjs`). Killed at any moment, or out of disk, it leaves the old file or the new one, whole; the next start clears away what was half written. If the end of a file can't be read, the world starts with all that is before it, and the rest is put beside it as `<file>.bad-<time>`. If something in the middle can't be read, only that is passed over, and the file as it was is kept as `<file>.was-<time>`. The server says so in one line of its log. `node engine/test/all.mjs --only world-file` kills and spoils to check it.
 
 ### Cars by valet
 

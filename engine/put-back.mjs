@@ -154,17 +154,21 @@ export function puttingBack({ core, post, edit, told, lives, feet = () => [], ti
       let first = true
       for (let part = 0, row = 0; part < goes.length; first = false) {
         if (!first || performance.now() < sayAt) await pause(Math.max(PAUSE, sayAt - performance.now()))
-        // What comes meanwhile stops it: what someone builds or breaks there, and whoever drives or walks into it.
-        const some = { box: none(), rows: [] }
-        while (some.rows.length < much && part < goes.length) {
-          const of = goes[part].rows, end = Math.min(of.length, row + much - some.rows.length)
-          for (; row < end; row++) { const r = of[row]; some.rows.push(r); grow(some.box, [r[0], r[2], r[3], r[1], r[2] + 1, r[3] + 1]) }
+        // What comes meanwhile stops it: what someone builds or breaks there, and whoever drives or walks into it. (Asked
+        // sector by sector: the box round all of a step reaches over cars that stand where nothing is put back.)
+        const some = []
+        for (let n = 0; n < much && part < goes.length;) {
+          const of = goes[part].rows, rows = of.slice(row, row + much - n)
+          some.push({ rows, box: rows.reduce((box, r) => grow(box, [r[0], r[2], r[3], r[1], r[2] + 1, r[3] + 1]), none()) })
+          n += rows.length; row += rows.length
           if (row === of.length) { part++; row = 0 }
         }
-        if ((why = stops() || someone(some) || something(some))) return { why, left }
+        why = stops()
+        for (const piece of some) why ||= someone(piece) || something(piece)
+        if (why) return { why, left }
         // What came down and lies there at rest goes with the hole.
         if (first) told(core().world_clear_ruins(...wider(back, LITTER)), false)
-        lay(some)
+        lay({ rows: some.flatMap((piece) => piece.rows), box: some.reduce((box, piece) => grow(box, piece.box), none()) })
       }
       return { why: '', left, stays }
     } finally { free(pins); spent.longestMs = Math.max(spent.longestMs, performance.now() - began) }
