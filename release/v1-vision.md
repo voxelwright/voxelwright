@@ -349,6 +349,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-23 (Owner, #712 — Intro off):** The opening chase no longer starts by itself. A new player arrives straight in the city. The intro stays playable from the settings ("Play the intro"), and `OPENING_ON_FIRST_VISIT` in `places/sf/intro/opening.ts` turns it back on.
 - **2026-12-23 (Owner, #2447, #2473 — The city mends itself):** The mending timer is on in every shared city for now. A smarter way to choose what is mended, with repair crews, is to replace it (#2473).
 - **2026-12-23 (Owner, #2447 — Playing together):** Players can hurt each other everywhere, always, except someone in passive mode, which also covers the car they are in. No server switch for it. Cops and robbers is agreed as the first thing to play together (#2463), but not to be built yet. Undecided: a relay for players who can't connect directly (the game makes no money, and people can host their own servers).
 - **2026-12-23 (Owner, #2475 — AI billboards):** The billboards show the actual billboards: the real artwork with the companies' logos, not the ads' words set in type. The artwork is not ours, so it ships with the private media and never enters the public repository.
