@@ -161,9 +161,17 @@ fn neonLight(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f 
  * A tree's crown by night (#450). A crown in a city is lit from under and from the side by the sky's glow and the
  * street's lamps, clump by clump: clumps of 30 cells counted from the world's corner (`g.fog.w`, `-g.sea`,
  * `g.fogTint.a`), so they stay put across 64-cell anchor hops (#407). Shared by march and far.ts (both bind `g`).
+ *
+ * `standIn` is how much of the lamps' part to add: it stands in for lamps that are too far off to be lights of the
+ * frame. Where the frame's own lamps light the crown it is 0, or the crown is lit twice (#2504).
+ *
+ * `LEAF_LAMP` is what a crown gives back of a lamp's light, against a solid wall of the same paint (#2504). A crown is
+ * leaves and gaps: most of a near light goes in between them and is lost. Without it a tree by a lamp was the brightest
+ * thing in a night street, a flat yellow-green, brighter than the painted wall behind it.
  */
+export const LEAF_LAMP = 0.2
 export const LEAF_NIGHT = /* wgsl */ `
-fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
+fn leafNight(albedo: vec3f, n: vec3f, at: vec3f, standIn: f32) -> vec3f {
   let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
   let hi = vec3i(floor(vec3f(corner) / 21000.0));
   let lo = vec3f(corner - hi * 21000);
@@ -174,7 +182,7 @@ fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
   let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
-  return albedo * (glow + lamps) * 0.95;
+  return albedo * (glow + lamps * standIn) * 0.95;
 }
 `
 

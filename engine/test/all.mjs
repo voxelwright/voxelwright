@@ -556,6 +556,7 @@ let checks = [
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
   ['beam-pool', 'node', ['test/beam-pool.mjs'], true],
+  ['crown-lamp', 'node', ['test/crown-lamp.mjs'], true],
   ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
   ['ios-webkit-trackc-perf', 'node', ['test/ios-webkit-trackc-perf.mjs'], false, here, { noCore: true }],
   ['pool-and-reach-bounds', 'node', ['../games/voxels-world/test/pool-and-reach-bounds.mjs'], false],
