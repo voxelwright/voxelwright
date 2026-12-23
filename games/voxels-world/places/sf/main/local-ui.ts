@@ -1278,6 +1278,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
   })
 
+  // A car of the fleet as a maker takes it, for a check or a script: `engine.alive.spawn({ ...await engine.fleetCar('saloon'), low })`.
+  Object.assign(engineObj, { fleetCar: fleetCarLoader(meshFleet, decodeKept) })
+
   const driver = !far && LOCAL ? save.get('driver') : null
   const garageChoice: CarChoice = driver ? starterCar(driver.starter) : { ...defaultCar }
   const summonCarNow = async () => {

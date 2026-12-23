@@ -35,6 +35,8 @@ import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
 
 import type { LivingOptions } from "../../../engine/page/living/options.ts"
+import type { Seat } from "../../../engine/page/link.ts"
+import type { createLivingSeats } from "./seats.ts"
 export type { LivingOptions }
 
 export interface Worn {
@@ -144,6 +146,11 @@ export interface LivingShared {
   waiting: { making: Making; done: (thing: Thing) => void }[]
   struck: Struck[]
   riding: Thing | null
+  /** Which seat of it this page's person is in (#2447); the scheme of what they ride; and seats.ts, which asks for one. */
+  seatName: Seat
+  schemeNow: Scheme | null
+  company: ReturnType<typeof createLivingSeats>
+  moveOver(seat: Seat): void
   /** The car the player got out of as it went, and how long it has stood still since (the solver's seconds). */
   left: Thing | null
   leftStill: number
@@ -440,7 +447,7 @@ export interface LivingShared {
   tellWrecked: (thing: Thing) => void
   rows: (m: Making) => number[]
   offAt: (thing: Thing, at: { at: readonly number[]; front: readonly number[] }) => [number, number, number]
-  mount: (thing: Thing | null, opts?: { instant?: boolean; byPlayer?: boolean }) => void
+  mount: Living['mount']
   setSeat: (enabled: boolean) => void
   huskCars: Living["huskCars"]
   huskNeeds: Living["huskNeeds"]

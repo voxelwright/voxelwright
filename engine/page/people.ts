@@ -319,6 +319,8 @@ export interface Person {
   says?: string
   /** Seated inside an enclosed vehicle cabin: uses automotive leg/torso posture, removes protruding outdoor gear, and fits within `cabinHeight`/`cabinHalfW`. */
   inCar?: boolean
+  /** In a car and not at its wheel (#2447): their hands are in their lap. */
+  passenger?: boolean
   /** Available interior cabin height from floorpan top to roof lining (10 cm cells) when `inCar` is true. */
   cabinHeight?: number
   /** Available lateral clearance from seat center to the nearest door/glass wall (10 cm cells) when `inCar` is true. */
@@ -1504,7 +1506,8 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   // line from its shoulder to what is aimed at.
   for (const side of SIDES_2) {
     const holds = !inCar && side > 0 && (p.umbrella || reading > 0 || filming > 0)
-    let lift = inCar ? 0.62 : P[side < 0 ? J.liftL : J.liftR], bend = inCar ? 0.63 : P[side < 0 ? J.bendL : J.bendR], out = inCar ? -0.14 : P[side < 0 ? J.outL : J.outR], round = 0
+    const lap = inCar && p.passenger
+    let lift = lap ? 0.2 : inCar ? 0.62 : P[side < 0 ? J.liftL : J.liftR], bend = lap ? 0.95 : inCar ? 0.63 : P[side < 0 ? J.bendL : J.bendR], out = inCar ? -0.14 : P[side < 0 ? J.outL : J.outR], round = 0
     const aims = inCar ? 0 : P[side < 0 ? J.aimL : J.aimR]
     place(ARM, CHEST, side * (2.05 * broad * shoulders + 0.5), 4.4, 0)
     if (aims > 0) {

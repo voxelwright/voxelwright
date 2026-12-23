@@ -38,6 +38,7 @@ import type { Stunts, stunts as stuntsFn } from '../../../../../engine/page/stun
 import type { Things } from '../../../../../engine/page/things.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
+import { createCarRadio } from '../../../../../engine/page/sound/car-radio.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
@@ -225,6 +226,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     return core.ground_at(Math.round(x), Math.round(z))
   }
 
+  const carRadio = far ? createCarRadio(far, () => getEars()?.radio) : null
   const alive = living({
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
@@ -411,6 +413,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           ears?.radio.setDriving(entering, car)
         }
       },
+      sharedRadio: carRadio ? (car, dt) => { if (car) carRadio.frame(car.id, car.driving, car.others, dt); else carRadio.stop() } : undefined,
       radioKey: deps.quickTuner ? (code, e) => deps.quickTuner!.handleKeyDown(code, e) : undefined,
       bindRadioButton: deps.quickTuner
         ? (el) => deps.quickTuner!.bindOctagon(el, { compact: true }).dispose

@@ -687,7 +687,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         lay: layCells,
         retained: laidStill,
         // (The stolen car is handed over at Mack's, not worked on: features/heist.ts.)
-        riding: () => intro?.state === 'chase' || (garagesFeat?.phase === 'idle' && heistFeat?.mine(alive.riding)) ? null : alive.riding,
+        riding: () => intro?.state === 'chase' || (garagesFeat?.phase === 'idle' && heistFeat?.mine(alive.riding)) ? null : alive.driving,
         where: (t, source) => (t.alive ? alive.where(t, source) : null),
         speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
@@ -782,7 +782,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (phoneOs?.open || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
           return null
         },
-        riding: () => alive.riding,
+        riding: () => alive.driving,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
         cars: carSummon,
         there: (car) => car.alive,

@@ -11,6 +11,7 @@ import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
+import { radioOf } from '../rules/car-seats.mjs'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
@@ -40,8 +41,16 @@ const changed = (record: Realm, { name = record.name, about = record.about, arri
 export type { Look } from './wear.ts'
 import type { Look } from './wear.ts'
 import type { Move } from './moves.ts'
+/** A seat of a car by name, and how asking for one went. */
+export type Seat = 'driver' | 'front' | 'rearLeft' | 'rearRight'
+/** What a car's radio plays: a station, which of its tracks, and when that track began on the server's clock (ms). */
+export interface CarRadio { station: string; track: number; from: number }
+/** Someone else in a car: which seat, and at the wheel, what its radio plays. */
+export interface Aboard { by: string; name: string; seat: Seat; radio?: CarRadio }
+export type Rode = 'ok' | 'full' | 'far' | 'fast' | 'gone' | 'down' | 'unheard'
+const isSeat = (s: unknown): s is Seat => s === 'driver' || s === 'front' || s === 'rearLeft' || s === 'rearRight'
 /** Someone in the world as the world tells of them: where their feet are, how they face, what they are doing. `seat` is a body the world moves for someone outside a page. */
-export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.mjs, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.mjs): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
+export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.mjs, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; /** Which of its seats, when it is not the driver's (#2447, rules/car-seats.mjs). */ sits?: string; /** What the radio of the car they drive plays, while someone rides along. */ radio?: CarRadio; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.mjs): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
 /** Something a rule offers people to do (rules/hands.mjs): a word to show, held or tapped, aimed or not, the key it would like, and who it is for (null: everyone). */
 export interface Offer { rule: string; id: string; word: string; hold: boolean; aim: boolean; key: string; to: string[] | null }
 /** Something a rule shows people (rules/hands.mjs): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
@@ -120,7 +129,11 @@ export interface Link {
   /** This page's person has got on a living thing, or off it. Resolves to what the world said (#410): `ok`; `full`, no
    * seat is left on it (someone else rides it); `gone`, nothing of that id lives; `down`, the world has stopped; or
    * `unheard`, the world could not be reached (what was done stands until it says otherwise). */
-  ride(id: string, on: boolean): Promise<'ok' | 'full' | 'gone' | 'down' | 'unheard'>
+  ride(id: string, on: boolean, seat?: Seat): Promise<Rode>
+  /** Who else sits in a living thing, as they were last told of (#2447): the driver's seat is one that is not named. */
+  aboard(id: string): Aboard[]
+  /** The driver says what the car's radio plays, for whoever rides along. */
+  radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, the emote its body is doing for as long as it does it, and the body it wears, now and then. */
@@ -241,12 +254,19 @@ export function link(base = '/world', via: Via | null = null): Link {
     get onoffers() { return hears },
     set onoffers(f: ((offers: Offer[]) => void) | null) { hears = f; f?.(offers) },
     act(rule, id, phase, from, to) { void fetch(`${base}/act`, { method: 'POST', body: JSON.stringify({ by: self.me, rule, id, phase, from, to }) }).catch(() => {}) },
-    ride: (id, on) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, on }) }).then(async (r) => {
-      if (r.ok) return 'ok' as const
+    ride: (id, on, seat) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, on, ...(on && seat && seat !== 'driver' ? { seat } : {}) }) }).then(async (r) => {
+      if (r.ok) {
+        // A server from before passenger seats puts everyone at the wheel, and does not say which seat it gave.
+        if (!on || !seat || seat === 'driver' || (await r.json().catch(() => null))?.seat === seat) return 'ok' as const
+        void self.ride(id, false)
+        return 'full' as const
+      }
       if (r.status === 503) return 'down' as const
       const why = await r.text().catch(() => '')
-      return /seat/.test(why) ? 'full' as const : r.status === 409 ? 'gone' as const : 'unheard' as const
+      return /too fast/.test(why) ? 'fast' as const : /too far/.test(why) ? 'far' as const : /seat/.test(why) ? 'full' as const : r.status === 409 ? 'gone' as const : 'unheard' as const
     }, () => 'unheard' as const),
+    aboard: (id) => { const all: Aboard[] = []; for (const w of there.values()) if (w.riding === id) { const radio = radioOf(w.radio); all.push({ by: w.by, name: String(w.name ?? ''), seat: isSeat(w.sits) ? w.sits : 'driver', ...(radio ? { radio } : {}) }) } return all },
+    radio(id, radio) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, radio }) }).catch(() => {}) },
     drive: (id, go, turn, rise, once, boost, wetness) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).then((r) => r.status, () => 0),
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
     here(at, yaw, name, frame, emote, skin) {

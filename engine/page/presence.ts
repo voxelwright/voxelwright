@@ -150,6 +150,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       person.says = o.who.thinking ? DOTS[Math.floor(now / 350) % 3] : now < o.until ? o.says : ''
       person.move = doing; person.moveName = o.who.move?.name; person.was = was
       person.inCar = doing?.move === NAMED.drive
+      person.passenger = person.inCar && o.who.sits !== undefined
       shown.push(person)
     }
     return shown

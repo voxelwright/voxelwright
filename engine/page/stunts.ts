@@ -883,7 +883,7 @@ export function stunts(o: {
   }
   const onCrash = (e: Event) => {
     if (quiet()) return
-    const riding = o.alive.riding
+    const riding = o.alive.seat && o.alive.seat !== 'driver' ? null : o.alive.riding
     if (!riding || (riding.controls ?? 'drive') !== 'drive') return
     const detail = (e as CustomEvent<CrashDetail | undefined>).detail
     if (!detail || typeof detail.speed !== 'number' || !Number.isFinite(detail.speed) || detail.speed <= BUST_IMPACT_SPEED) return
@@ -1007,7 +1007,7 @@ export function stunts(o: {
         lastStruck = o.alive.struck[o.alive.struck.length - 1] ?? null
         return
       }
-      const riding = o.alive.riding
+      const riding = o.alive.seat && o.alive.seat !== 'driver' ? null : o.alive.riding
       const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
       if (!isDrive) {
         if (wasRidingId !== 0) {

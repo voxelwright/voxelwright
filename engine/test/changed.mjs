@@ -130,6 +130,7 @@ export const RULES = [
   [/^engine\/(page\/presence\.ts|test\/(together|lib\/together)\.mjs)$/, 'what people see of each other in a shared city (#2447)', ['types', 'together']],
   [/^engine\/(page\/presence\.ts|rules\/figure\.mjs|test\/(figure|together-figures)\.mjs)$/, 'the body and the doings of everyone else in a shared city (#2447)', ['types', 'figure', 'together-figures']],
   [/^engine\/(serve\/sky\.mjs|page\/(world-sky|shared-sky)\.ts|test\/(world-sky|together-sky)\.mjs)$/, 'the one sky of a shared city (#2447)', ['types', 'world-sky', 'together-sky']],
+  [/^(engine\/rules\/car-seats\.mjs|kits\/vehicles\/living\/seats\.ts|engine\/test\/(car|together)-seats\.mjs)$/, 'who sits where in a car, and riding together (#2447)', ['types', 'car-seats', 'enter-vehicle', 'server-security', 'host-timing', 'together-seats']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],

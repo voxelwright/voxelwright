@@ -131,7 +131,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 | Who | What |
 | --- | --- |
-| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
+| Everyone let in | Read the stream (`GET /world/stream`, rules without their sources). Say where they are, which body they wear and which emote they are doing (`here`, each telling numbered by the page's clock so that an overtaken or runaway one is not heard; the world takes only the names the emote wheel offers, `engine/page/emotes.ts`), talk (`say`), play what a rule offers (`act`, `pick`), and drive only what they ride, from the driver's seat (`drive`). Ask about the world: `at`, `look`, `tops`, `things`, `realm`, `ground`, `rules` without sources, and a living thing's fine look. |
 | Builders (everyone, or admins only, as an admin sets) | Change the world by hand: `POST /world/ask` (blasts, fire, balls, bricks, made things, holding and throwing) and `POST /world/fine`. |
 | Admins only | Rules put in, changed or taken out, and the realm's record (`POST /world/ask` with `rule`, `unrule` or `realm`). Rules' sources, gaps, realms made and taken out, plugins and the core read again. |
 | Nobody | Voicing the world's people (`/world/minds`, `/world/mind`), which would spend the host's model on a stranger's behalf. Seats for agents (`join`, `walk` and the rest), tiles (`/release/`, `/bay/`), pages and plugins' page sides, `/report`, [anchor zones](/engine#anchor-zones) (`/world/anchors`), and other realms. |
@@ -270,6 +270,32 @@ The sun moves all the time, so its shadows can't be drawn anew at each step: tha
 
 `engine/test/world-sky.mjs` holds the numbers, a restart and records from a hostile server. `engine/test/together-sky.mjs` holds three real players to one sky and takes the pictures. With `--cost` it measures what the moving sun costs a frame.
 
+### Riding together
+
+Anyone may sit in the passenger seat of a car that someone else drives (#2447). The seats have four names: `driver`, `front` (beside the driver), `rearLeft` and `rearRight`. `engine/rules/car-seats.mjs` says which of them a car has and where, from the seats in its own record or, without any, from its size. A sports car has two. A saloon has four when its model has rear doors.
+
+| Key | What it does |
+| --- | --- |
+| Enter (`F`), at a car with a driver | Takes the free seat of the nearest door. The prompt says whose car it is: "Get in beside Ada". |
+| Enter, at an empty car | A tap takes the wheel. Held for 0.3 s, it takes the seat of the nearest door. |
+| Enter, in a passenger seat | Gets out on that side. Above 3 m/s it asks once more first. |
+| Action (`R`), in a passenger seat | Takes the wheel, if it is free. |
+| Camera and look | As for the driver, for this player alone |
+
+The world decides, not the page. `POST /world/drive` with `{id, on: true, seat}` asks for a seat, and its answer names the seat (`{"seat": "front"}`). A server from before this answers without it, and the page gets off again. The rules are in `engine/rules/things.mjs` (`rides`):
+
+- A seat is one person's: the first to ask. Without a `seat` it is the driver's, under the rules it always had.
+- A passenger seat is taken from within 4.5 m of the car's body, while the car goes slower than 3 m/s.
+- Someone already in the car may move to another free seat at any speed, so a passenger can take the wheel when the driver is gone.
+- What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.mjs`).
+- Getting out, leaving the server, and the end of the car each free the seat.
+
+Where someone is (`here`) carries `sits`, the name of the seat, for a passenger. It is absent for a driver. On a page, `engine.alive.seat` is the player's own seat, `alive.driving` whether they have the wheel, `alive.seats(thing)` the seats a car has, `alive.company(thing)` who else is in it, and `alive.board(thing, seat)` asks for one.
+
+Everyone in the car hears one radio (`engine/page/sound/car-radio.ts`). While someone rides along, the driver's page tells the station, the track and when that track began on the server's clock, each time one of them changes. Passengers' pages play it from there, and go back to their own choice outside the car. A streaming account that someone linked is not shared.
+
+`node engine/test/car-seats.mjs` checks the rules, and `node engine/test/together-seats.mjs` a ride of two (`--three` adds one who looks on).
+
 ### Pages and servers of different builds
 
 A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with what to do, and its own number (`proto`) beside it: an older page is told to reload, and a newer one that the server is about to update.
@@ -364,4 +390,4 @@ await t.done()
 
 The rig's sky stands still and clear at two in the afternoon, so pictures can be compared. `query: '&hour=21'` or `'&rain=1'` sets it, and any of `--hour`, `--day-minutes` and `--weather` in `server` gives the sky back to the server.
 
-`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn.
+`cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. `engine.fleetCar(id)` gives the record of a car of the fleet, for `engine.alive.spawn({...record, low})`. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn.
