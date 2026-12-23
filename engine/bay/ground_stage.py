@@ -8,9 +8,11 @@ Reads the pinned release and the retained inputs, and changes neither. OUT becom
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+import gc
 import io
 import json
 from hashlib import sha256
+from multiprocessing import get_context
 from pathlib import Path
 import struct
 import subprocess
@@ -313,9 +315,16 @@ def tile(key):
     if (laid != height).any() or changed.any() or (out != cls).any():
         blob[64:64 + laid.nbytes] = laid.tobytes()
         blob[at:at + 2 * wide ** 2] = out.tobytes() + paint.tobytes()
-        path.unlink()  # never write through a link to the pinned file
-        path.write_bytes(blob)
+        part = path.with_suffix(".part")
+        part.write_bytes(blob)
+        part.replace(path)  # never through a link to the pinned file, and whole or not at all
     return key, int(changed.sum())
+
+
+def left(keys, release, pinned):
+    """The tiles a stopped run had not written. The copy keeps the pinned files' times, so a written tile has its own."""
+    changed = lambda name: (release / name).stat().st_mtime_ns != (pinned / name).stat().st_mtime_ns
+    return [k for k in keys if not changed(f"tiles/0/{k}.bay")]
 
 
 def mend(heights, baked):
@@ -398,14 +407,23 @@ def main():
                      help="only tiles near a cell. Repeat for more places")
     cli.add_argument("--bay", type=Path, default=BAY)
     cli.add_argument("--workers", type=int, default=4)
+    cli.add_argument("--resume", action="store_true", help="finish the near tiles of a run that was stopped, with the same code and places")
     args = cli.parse_args()
     pin = json.loads((HERE.parent / "sf/pilot/current.json").read_text())["release"]
-    if args.out.exists():
-        cli.error("choose a fresh folder")
     args.release = args.out / "releases" / pin
     args.pinned = args.bay / "450-city-paint/sf/releases" / pin
-    args.release.parent.mkdir(parents=True)
-    subprocess.run(["cp", "-a", "--reflink=auto", args.pinned, args.release], check=True)
+    copied, joined = args.out / "copied", args.out / "joined"
+    if args.resume:
+        if not copied.exists() or joined.exists():
+            cli.error("that run stopped outside its near tiles: start again in a fresh folder")
+        for part in (args.release / "tiles/0").glob("*.part"):
+            part.unlink()
+    elif args.out.exists():
+        cli.error("choose a fresh folder")
+    else:
+        args.release.parent.mkdir(parents=True)
+        subprocess.run(["cp", "-a", "--reflink=auto", args.pinned, args.release], check=True)
+        copied.touch()
     manifest = json.loads((args.release / "manifest.json").read_text())
 
     def record(row):
@@ -420,9 +438,14 @@ def main():
         keys = [k for k in keys for a, b in [map(int, k.split("_"))]
                 if near.intersects(box(a * 2500, b * 2500, a * 2500 + 2500, b * 2500 + 2500))]
     total = 0
-    with ProcessPoolExecutor(args.workers, initializer=start, initargs=(args, kerbs)) as pool:
-        for key, count in pool.map(tile, keys, chunksize=2):
+    # Workers fork after the survey is read and share its pages. A copy each ran the machine out of memory (#2418).
+    start(args, kerbs)
+    gc.collect()
+    gc.freeze()
+    with ProcessPoolExecutor(args.workers, get_context("fork")) as pool:
+        for key, count in pool.map(tile, left(keys, args.release, args.pinned) if args.resume else keys, chunksize=2):
             total += count
+        joined.touch()
         address = lambda k: "_".join(map(str, k)) + ".bay"
         heights = {tuple(map(int, k.split("_"))): grades(args.release / "tiles/0" / (k + ".bay")) for k in tiles}
         for k in mend(heights, lambda k: grades(args.pinned / "tiles/0" / address(k))):
@@ -456,6 +479,8 @@ def main():
             path.unlink()
             path.write_text(json.dumps(graph, separators=(",", ":")))
             record(row)
+    copied.unlink()
+    joined.unlink()
     text = json.dumps(manifest, separators=(",", ":"))
     (args.release / "manifest.json").unlink()
     (args.release / "manifest.json").write_text(text)

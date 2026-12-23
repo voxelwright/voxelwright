@@ -203,6 +203,7 @@ py="uv run --no-project --python 3.13 --with scipy --with shapely --with pillow 
 $py engine/bay/fetch.py city                       # once: every kerb and bike path, into raw/city/
 $py engine/bay/ground_stage.py STAGE               # the whole city: 24 minutes with four workers
 $py engine/bay/ground_stage.py STAGE --around 516140 664390 200   # or only near a cell. Repeat for more
+$py engine/bay/ground_stage.py STAGE --resume      # finish a run that was stopped among its near tiles
 node engine/sf/build.mjs --fast --staged STAGE --out DIST
 ```
 

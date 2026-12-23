@@ -1,4 +1,7 @@
+import os
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 
 import numpy as np
@@ -26,6 +29,20 @@ def blob(x, z, size, gstep, tstep, margin, ground, kind):
     g, t = size // gstep + 1, (size + 2 * margin) // tstep
     head = struct.pack("<16i", 0x31594142, x, z, size, gstep, g, x, z, tstep, t, x - margin, z - margin, 0, 0, 0, 0)
     return head + np.full((g, g), ground, "<i2").tobytes() + bytes(2 * t * t) + np.full((t, t), kind, np.uint8).tobytes() + bytes(t * t)
+
+
+class Resume(unittest.TestCase):
+    def test_a_stopped_run_goes_on_with_the_tiles_it_had_left(self):
+        with tempfile.TemporaryDirectory() as folder:
+            release, pinned = Path(folder, "release"), Path(folder, "pinned")
+            for root in (release, pinned):
+                (root / "tiles/0").mkdir(parents=True)
+                for key in ("1_1", "1_2"):
+                    path = root / f"tiles/0/{key}.bay"
+                    path.write_bytes(b"pinned")
+                    os.utime(path, (1000, 1000))
+            (release / "tiles/0/1_1.bay").write_bytes(b"laid")
+            self.assertEqual(G.left(["1_1", "1_2"], release, pinned), ["1_2"])
 
 
 class Far(unittest.TestCase):
