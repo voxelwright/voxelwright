@@ -259,9 +259,9 @@ A place is mended whole or left. Holes less than 1.6 m apart are one place, up t
 
 Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. The work goes in steps of about 3 ms, and pages are told of it as of any other change.
 
-Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when it is whole. After a restart, what the file still holds counts as made when the file was last written.
+Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.mjs`). It is written again beside the old one, in slices, at most once a minute, and takes its place when it is whole. The folding of a long file waits for that and follows straight after; a place mended while a fold is under way goes out of the folded file. After a restart, what the file still holds counts as made when the file was last written.
 
-`GET /world/mends` on the server's own machine says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends` checks all of it against a real server, and `together-mends` with two players in the city.
+`GET /world/mends` on the server's own machine says how many places wait and, for the first 20, where, for how long and why one was left. `POST /world/mends` with `{"ahead": 780000}` moves the clock of mending, and no other, on by so many milliseconds, for a check that can't wait. `node engine/test/all.mjs --only server-mends,fold-mends` checks all of it against a real server, the second with a fold and a mending at once, and `together-mends` with two players in the city.
 
 A driver can claim one live vehicle at a time.
 
