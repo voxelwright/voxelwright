@@ -20,13 +20,16 @@ export function inChinatown(x: number, z: number): boolean {
   return east > -312 && east < 130 && south > -385 && south < 400
 }
 
-/** Enamel, letters, tube and trim, set so the letters read by day from their paint and by night from their light. */
+/**
+ * Enamel, letters, tube and trim, set so the letters read by day from their paint and by night from their light. The
+ * enamels are as bright as they may be without a glow of their own (`CABINET_GLOW`): darker ones were black in the shade.
+ */
 export const CABINET_PAINT: readonly Pick<SignStyle, 'bg' | 'ink' | 'accent' | 'trim'>[] = [
-  { bg: '#7a1a1c', ink: '#fff1cf', accent: '#ffc24a', trim: '#3a0f10' }, // oxblood, cream, gold
-  { bg: '#0f4a41', ink: '#fbf0d4', accent: '#ff9a7a', trim: '#0a2a26' }, // jade, cream, coral
-  { bg: '#1b2f6b', ink: '#ffe08a', accent: '#ff8fc0', trim: '#101b3d' }, // ink blue, yellow, pink
-  { bg: '#4c1d4e', ink: '#fdeee0', accent: '#6fe0e6', trim: '#2a102c' }, // plum, ivory, cyan
-  { bg: '#1c1a1d', ink: '#ffd9a0', accent: '#ff9d6b', trim: '#4a1512' }, // lacquer, amber, orange
+  { bg: '#9c2420', ink: '#fff1cf', accent: '#ffc24a', trim: '#3a0f10' }, // oxblood, cream, gold
+  { bg: '#14665a', ink: '#fbf0d4', accent: '#ff9a7a', trim: '#0a2a26' }, // jade, cream, coral
+  { bg: '#2a48a0', ink: '#ffe08a', accent: '#ff8fc0', trim: '#101b3d' }, // ink blue, yellow, pink
+  { bg: '#6c2b70', ink: '#fdeee0', accent: '#6fe0e6', trim: '#2a102c' }, // plum, ivory, cyan
+  { bg: '#b03a14', ink: '#fff3d6', accent: '#ffd23c', trim: '#4a1512' }, // vermilion, ivory, yellow
 ]
 
 /** A trade's word as such a sign gives it. A shop whose trade is not here has its trade's emblem instead. */
@@ -49,8 +52,11 @@ export interface Cabinet {
 
 /** The crown's height and the box's depth, metres. The box's outer side is as far out as an ordinary blade's. */
 export const CROWN_H = 0.44, CABINET_D = 0.24, CABINET_REACH = 0.9
-/** The narrowest pavement a cabinet hangs over, metres. It is over a van's height, and may pass the kerb by a hand. */
-export const CABINET_PAVEMENT = 1
+/**
+ * The least height of its foot over the ground, metres: over a bus. So it needs no width of pavement, which the shops'
+ * survey (`sw`) gives as under half a metre on much of Grant and Powell, where it is three.
+ */
+export const CABINET_FOOT = 3.8
 /** Heights a box may be, tallest first. Its face is a quarter as wide as it is high, as its slot of the atlas is. */
 const HEIGHTS = [2.8, 2.4, 2.0] as const
 
@@ -61,6 +67,10 @@ export function cabinetHeights(seed: number): number[] {
 }
 /** How wide a cabinet's face is, by its whole height. */
 export const cabinetWidth = (whole: number) => (whole - CROWN_H) / 4
+
+/** How far up and down from its box's middle an arm is, in half heights of the box; and the arms' heights over a foot. */
+const ARM_AT = 0.72
+export const cabinetArms = (foot: number, whole: number) => [-1, 1].map((k) => foot + ((whole - CROWN_H) / 2) * (1 + k * ARM_AT))
 
 /** A shop's cabinet, by its seed. Its style is its own, not the trade's: a whole block of one trade is not one colour. */
 export function cabinetOf(category: string, seed: number, arm: number): Cabinet {
@@ -119,7 +129,7 @@ export function cabinetParts(
   // The arms run into the wall, so no gap shows where its face is set back between two mouldings.
   const reach = (cab.arm * M + 1.5) / 2
   for (const s of [1, -1]) {
-    const y = mid + s * boxHalf * 0.72, x = -half - reach
+    const y = mid + s * boxHalf * ARM_AT, x = -half - reach
     side(CABINET_SIDE, [x, y, 0], [reach, 0, 0], [0, 0.4, 0], [0, 0, 1], true, IRON)
     side(CABINET_SIDE, [x, y, 0], [reach, 0, 0], [0, 0, 0.4], [0, 1, 0], true, IRON)
   }

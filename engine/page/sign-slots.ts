@@ -4,7 +4,7 @@
 // (test/storefront-slots.mjs) and the page can check the signs it has placed (`signConflicts`).
 import type { RawShop } from './places-data.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
-import { CABINET_PAINT, CABINET_PAVEMENT, CABINET_REACH, cabinetHeights, cabinetOf, cabinetWidth, hasTrade, inChinatown } from './cabinet-signs.ts'
+import { CABINET_PAINT, CABINET_FOOT, CABINET_REACH, cabinetArms, cabinetHeights, cabinetOf, cabinetWidth, hasTrade, inChinatown } from './cabinet-signs.ts'
 
 /** Cells to a metre. */
 const M = 10
@@ -71,6 +71,16 @@ export function shopSpecs(s: RawShop, style: SignStyle, m: WallMeasure): SignSpe
 const FASCIA_LEAST = 1.6
 
 /**
+ * A cabinet with its band taken down to the fascias'. An awning lifts a real wall's fascia by up to a storey, into the
+ * band of a tall sign beside it (New Honolulu's on Stockton), so a cabinet keeps clear along the wall of every
+ * neighbour's fascia, however high that ends up.
+ */
+function overFascias(spec: SignSpec): SignSpec {
+  const top = spec.at[1] + spec.hv[1], low = 2.5 * M
+  return { ...spec, at: [spec.at[0], (top + low) / 2, spec.at[2]], hv: [0, (top - low) / 2, 0] }
+}
+
+/**
  * Gives every shop a slot of its own on its wall, laid out on a plain wall (`plainWall`): where two fascias would
  * come within `FASCIA_GAP` of each other, both are narrowed to share the wall between them (`fw`), and the smaller
  * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). A blade
@@ -83,8 +93,8 @@ export function settleSlots<T extends RawShop>(shops: T[]): T[] {
   for (const s of shops) if ((s.bl || hasTrade(s.c)) && inChinatown(s.x, s.z)) s.bl = 2
   for (let pass = 0; pass < 5; pass++) {
     const specs: SignSpec[] = [], owner: number[] = []
-    shops.forEach((s, i) => { for (const sp of shopSpecs(s, style, plainWall(s))) { specs.push(sp); owner.push(i) } })
-    const pairs = conflictPairs(specs)
+    shops.forEach((s, i) => { for (const sp of shopSpecs(s, style, plainWall(s))) { specs.push(sp.cabinet ? overFascias(sp) : sp); owner.push(i) } })
+    const pairs = conflictPairs(specs).filter(([i, j]) => owner[i] !== owner[j])
     if (!pairs.length) break
     for (const [i, j] of pairs) {
       const a = shops[owner[i]], b = shops[owner[j]], ka = specs[i].kind, kb = specs[j].kind
@@ -132,20 +142,39 @@ const BLADE_CLEAR = 0.15, BLADE_HEADROOM = 2.5, BLADE_EAVE = 0.35
 /** `tall`: the whole height of a cabinet (cabinet-signs.ts) where the wall has room for one, metres. */
 export interface BladePlace { along: number; y: number; tall?: number }
 
+/** Whether the world is solid at a point (x, height, z), metres. */
+export type Solid = (x: number, y: number, z: number) => boolean
+
+/** Whether a cabinet `tall` high from `foot` is clear of the building's own mouldings, with wall behind both its arms. */
+function cabinetFits(s: RawShop, m: WallMeasure, along: number, foot: number, tall: number, solid: Solid): boolean {
+  const [rx, rz] = rightOf(s)
+  const at = (u: number, out: number, y: number) => solid(s.x + rx * (along + u) + s.nx * out, y, s.z + rz * (along + u) + s.nz * out)
+  const outer = m.outOffsetM + CABINET_REACH, inner = outer - cabinetWidth(tall)
+  for (let y = foot; y <= foot + tall; y += 0.2) for (let out = inner; out <= outer; out += 0.12) for (const u of [-0.14, 0, 0.14]) {
+    if (at(u, out, y)) return false
+  }
+  return cabinetArms(foot, tall).every((y) => {
+    for (let out = inner; out >= -0.75; out -= 0.1) if (at(0, out, y)) return true
+    return false
+  })
+}
+
 /**
  * Where a shop's blade sign goes: how far along its wall from its middle, its middle's height, metres. Null when the
  * shop has none, or its wall has no room for one. A blade stands a metre out from the wall, so from along the street
  * it covers what is beside it on the wall: it hangs in a band of its own, over the fascia (or under it, over the
  * awning, where the wall is too low), never at the fascia's height beside it (#255: the Caffe Trieste Annex's covered "ANNEX").
+ * `solid` says whether the world has something at a point, metres: a cabinet then hangs only where its box is clear of
+ * bay windows and fire escapes and both its arms have a wall behind them.
  */
-export function bladePlace(s: RawShop, m: WallMeasure): BladePlace | null {
-  if (!(s.bl && s.sw >= (s.bl === 2 ? CABINET_PAVEMENT : 1.5) && s.w >= 3.2)) return null
+export function bladePlace(s: RawShop, m: WallMeasure, solid?: Solid): BladePlace | null {
+  if (!(s.bl && (s.bl === 2 || s.sw >= 1.5) && s.w >= 3.2)) return null
   const { w, h } = fasciaSize(s)
   const side = hash01(shopSeed(s), 3) < 0.5 ? 1 : -1
   const along = Math.min(s.w * 0.34, w * 0.45 + 0.35) * side
   if (s.bl === 2) {
-    const foot = Math.max(m.centerY + h / 2 + BLADE_CLEAR, m.groundM + BLADE_HEADROOM)
-    const tall = cabinetHeights(shopSeed(s)).find((t) => foot + t + BLADE_EAVE <= m.groundM + m.bldgH)
+    const foot = Math.max(m.centerY + h / 2 + BLADE_CLEAR, m.groundM + CABINET_FOOT)
+    const tall = cabinetHeights(shopSeed(s)).find((t) => foot + t + BLADE_EAVE <= m.groundM + m.bldgH && (!solid || cabinetFits(s, m, along, foot, t, solid)))
     if (tall) return { along, y: foot + tall / 2, tall }
     if (s.sw < 1.5) return null
   }

@@ -16,15 +16,15 @@ const tall = placed.filter((p) => p.at.tall)
 
 // ── Where they hang ──
 assert.ok(tall.length > 150, `${tall.length} cabinets in the quarter`)
-for (const [name, x, z, least] of [['Clay below Stockton', 52150, 66865, 8], ['Stockton and Clay', 52128.9, 66868.4, 8], ['Grant and Clay', 52269.3, 66845.2, 15], ['Grant and Washington', 52253, 66747.4, 15]]) {
+for (const [name, x, z, least] of [['Powell and Clay', 51984.6, 66892.3, 3], ['Clay below Stockton', 52150, 66865, 8], ['Stockton and Clay', 52128.9, 66868.4, 8], ['Grant and Clay', 52269.3, 66845.2, 15], ['Grant and Washington', 52253, 66747.4, 15]]) {
   const near = tall.filter(({ s }) => Math.hypot(s.x - x, s.z - z) < 70)
   assert.ok(near.length >= least, `${near.length} by ${name}`)
-  assert.ok(new Set(near.map(({ s }) => shopSeed(s) >>> 9).map((k) => k % CABINET_PAINT.length)).size >= 4, `${name} is not all one colour`)
+  assert.ok(new Set(near.map(({ s }) => shopSeed(s) >>> 9).map((k) => k % CABINET_PAINT.length)).size >= Math.min(4, near.length - 1), `${name} is not all one colour`)
 }
 assert.ok(tall.every(({ s }) => inChinatown(s.x, s.z)), 'none outside Chinatown')
 assert.ok(!inChinatown(52125, 66340) && !inChinatown(52560, 66845), 'Columbus Avenue and the Financial District keep their own')
 for (const { s, m, at } of tall) {
-  assert.ok(at.y - at.tall / 2 >= m.groundM + 2.5, `${s.n} hangs clear of heads`)
+  assert.ok(at.y - at.tall / 2 >= m.groundM + 3.8 - 1e-9, `${s.n} hangs clear of a bus`)
   assert.ok(at.y + at.tall / 2 <= m.groundM + m.bldgH - 0.3, `${s.n} ends under its roof`)
 }
 // Where a tall one does not fit, the shop keeps the blade it had.
@@ -32,6 +32,22 @@ const small = { n: 'Low', c: 'coffee', t: '', x: 52269, z: 66845, nx: 1, nz: 0, 
 assert.equal(bladePlace(small, plainWall(small))?.tall, undefined)
 assert.deepEqual(bladePlace(small, plainWall(small)), bladePlace({ ...small, bl: 1 }, plainWall(small)))
 assert.ok(bladePlace(small, plainWall(small)), 'and it has one')
+// In the world (`solid`): a bay window beside it, or no wall behind an arm, and the box is a shorter one or none.
+{
+  const { s, m, at } = tall.find((p) => p.at.tall > 3 && p.s.sw >= 1.5 && p.m.bldgH > 12)
+  const [rx, rz] = [s.nz, -s.nx]
+  const world = (bayFrom, holeFrom, holeTo) => (x, y, z) => {
+    const out = (x - s.x) * s.nx + (z - s.z) * s.nz, u = (x - s.x) * rx + (z - s.z) * rz
+    if (y > holeFrom && y < holeTo) return false
+    return out <= 0 && out > -0.8 || out > 0 && out < 0.9 && y > bayFrom && Math.abs(u - at.along) < 0.8
+  }
+  const foot = at.y - at.tall / 2
+  assert.deepEqual(bladePlace(s, m, world(99, 99, 99)), at, 'a plain wall takes the tallest')
+  const under = bladePlace(s, m, world(foot + 2.7, 99, 99))
+  assert.ok(under.tall < at.tall && under.y + under.tall / 2 <= foot + 2.7, 'a bay window over it: a shorter one')
+  assert.equal(bladePlace(s, m, world(foot + 1, 99, 99)).tall, undefined, 'a bay window beside it: an ordinary blade')
+  assert.equal(bladePlace(s, m, world(99, foot - 1, foot + 1)).tall, undefined, 'its lower arm shot away: no cabinet hangs there')
+}
 // Settled with no quarter at all, the same shops have a blade: no shop paid for a neighbour's tall sign with its own.
 const away = settleSlots(data.shops.map((s) => ({ ...s, x: s.x + 100_000, bl: s.bl ? 1 : 0 })))
 const before = away.filter((s) => bladePlace(s, plainWall(s))).length
@@ -75,7 +91,7 @@ for (const t of cabinetHeights(0)) assert.ok(cabinetWidth(t) < 0.9, 'a face is n
 const luma = (hex) => linearOf(hex).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
 for (const [i, p] of CABINET_PAINT.entries()) {
   const contrast = (luma(p.ink) + 0.05) / (luma(p.bg) + 0.05)
-  assert.ok(contrast >= 7, `paint ${i}: letters ${contrast.toFixed(1)} to 1 on their enamel`)
+  assert.ok(contrast >= 5, `paint ${i}: letters ${contrast.toFixed(1)} to 1 on their enamel`)
   assert.ok(luma(p.bg) < CABINET_GLOW[0] && luma(p.trim) < CABINET_GLOW[0], `paint ${i}: enamel does not glow`)
   assert.ok(luma(p.ink) > CABINET_GLOW[1] && luma(p.accent) > CABINET_GLOW[1], `paint ${i}: letters and tube do`)
 }
