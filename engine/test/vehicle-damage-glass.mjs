@@ -757,6 +757,29 @@ function evalGlassCrackModel({
   assert.ok(Math.abs(wsCenter[1] - ((0.96 + 1.38) * 0.5 * cpm)) < 1e-4, 'M1: shard origin uses exact decoded GLB windshield height')
   ok('B2 ceramic-frit retention & M1 decoded GLB pane geometry extraction')
 
+  // A car's shell is 70,000 to 160,000 triangles, read in one task on the page as its model loads (#2269). The shell is
+  // counted first and written in place: as many triangles as that, with no list grown for them.
+  {
+    const shell = 50_000, first = decoded.indices.length, long = new Uint32Array(first + shell * 3)
+    long.set(decoded.indices)
+    for (let i = first; i < long.length; i++) long[i] = decoded.indices[i % first]
+    const door = { partId: SCULPTED_PART_ID.DOOR_FL, paneId: 0, first, count: shell * 3 + 2 }
+    const big = { ...decoded, indices: long, batches: [...decoded.batches, { ...opaqueBatch, first, count: shell * 3, partRanges: [door] }] }
+    const push = Array.prototype.push
+    let pushes = 0, geom
+    Array.prototype.push = function (...a) { pushes++; return push.apply(this, a) }
+    try { geom = extractSculptedPaneGeometry(big) } finally { Array.prototype.push = push }
+    const before = paneGeom.bodyTrianglePartIds.length
+    assert.equal(geom.bodyTrianglePartIds.length, before + shell, 'every whole triangle of the shell is kept, and no part of one')
+    assert.equal(geom.bodyTrianglesMeters.length, geom.bodyTrianglePartIds.length * 9)
+    assert.deepEqual(geom.bodyTrianglesMeters.slice(0, before * 9), paneGeom.bodyTrianglesMeters)
+    assert.ok(geom.bodyTrianglePartIds.subarray(before).every((id) => id === SCULPTED_PART_ID.DOOR_FL), 'each with its part')
+    const f32 = new Float32Array(decoded.geo), wide = SCULPTED_VERTEX_STRIDE >> 2
+    for (const t of [0, 1, shell - 1]) for (let k = 0; k < 9; k++) assert.equal(geom.bodyTrianglesMeters[(before + t) * 9 + k], f32[long[first + t * 3 + Math.floor(k / 3)] * wide + k % 3])
+    assert.ok(pushes < 1000, `${pushes} pushes for ${shell} triangles`)
+    ok(`a shell of ${shell} triangles is read in place (${pushes} pushes)`)
+  }
+
   // ── 7. syncCockpitWindshieldDamage with real cockpit.ts & decoded geometry ─
   const makeMockHud = () => ({
     panel() {
