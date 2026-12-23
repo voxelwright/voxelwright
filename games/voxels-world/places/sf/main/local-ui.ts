@@ -114,7 +114,7 @@ import type { fleetModels as fleetModelsVal, meshFleet as meshFleetVal } from '.
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import type { MoodInput, RealmLook } from '../../../../../engine/page/main/atmosphere.ts'
-import type { ShooterApi } from './combat-spells.ts'
+import type { ShooterApi } from './shooter-api.ts'
 import type { EngineGraphicsApi, GraphicsApi, WindowEffectSetting } from './graphics-settings.ts'
 import type { FaceAnswer } from './smoother.ts'
 import type { Kept } from './street-kept.ts'

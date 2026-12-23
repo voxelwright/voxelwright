@@ -326,6 +326,8 @@ jobs:
       - run: node ../scripts/pipeline-registry-lint.mjs
       - run: node --test ../scripts/pipeline-registry-lint.test.mjs
       - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
+      # The page's files stay under their line caps and import one way (<1 s): #2468 put two over, and nothing said so.
+      - run: node --test ../games/voxels-world/test/main-structure.mjs
       - run: node ../games/voxels-world/test/place-boot.mjs
       - run: node ../games/voxels-world/test/lazy-passes.mjs
       # Every module the city imports is one the local servers hand out: main's city did not start on a checkout twice (#2447).
