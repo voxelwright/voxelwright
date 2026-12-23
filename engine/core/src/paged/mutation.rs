@@ -209,9 +209,11 @@ impl Overlay {
 
 // Map each row separately. Two distant falling pieces do not dirty the
 // entire box between them. Cap a transaction at BMD2's sector count.
-fn affected(edits: &[Edit]) -> Result<FastMap<Key, Dirty>, Error> {
+// When all edits are `Runs`/`Rows` with many rows across multiple sectors,
+// also bucket runs per sector in O(runs) to avoid O(sectors * runs) scans (#2443).
+fn affected(edits: &[Edit]) -> Result<(FastMap<Key, Dirty>, Option<FastMap<Key, Vec<crate::scratch::Run>>>), Error> {
     let mut keys = FastMap::<Key, Dirty>::default();
-    let mut touch = |lo: [i32; 3], hi: [i32; 3]| -> Result<(), Error> {
+    fn touch(keys: &mut FastMap<Key, Dirty>, lo: [i32; 3], hi: [i32; 3], sphere: Option<([i64; 3], i64)>) -> Result<(), Error> {
         if (0..3).any(|a| hi[a] <= lo[a]) {
             return Ok(());
         }
@@ -219,19 +221,62 @@ fn affected(edits: &[Edit]) -> Result<FastMap<Key, Dirty>, Error> {
         for y in lo[1] >> 6..=high[1] >> 6 {
             for z in lo[2] >> 6..=high[2] >> 6 {
                 for x in lo[0] >> 6..=high[0] >> 6 {
-                    let key = Key { x, y, z, level: 0 };
-                    if keys.len() == 256 && !keys.contains_key(&key) {
-                        return Err(Error::Invalid);
+                    if let Some((centre, max_r2)) = sphere {
+                        let s0 = [i64::from(x) << 6, i64::from(y) << 6, i64::from(z) << 6];
+                        let mut d2 = 0i64;
+                        for a in 0..3 {
+                            let d = centre[a] - centre[a].clamp(s0[a], s0[a] + 63);
+                            d2 = d2.saturating_add(d.saturating_mul(d));
+                        }
+                        if d2 > max_r2 {
+                            continue;
+                        }
                     }
-                    let dirty = keys.entry(key).or_default();
+                    let key = Key { x, y, z, level: 0 };
                     let range = |a: usize, base: i32| {
                         let base = base << 6;
                         ((lo[a].saturating_sub(base).max(0) >> 2) as usize)..=((high[a].saturating_sub(base).min(63) >> 2) as usize)
                     };
-                    for j in range(1, y) {
-                        for k in range(2, z) {
-                            for i in range(0, x) {
-                                dirty.add(brick_id([i, j, k]));
+                    if let Some((centre, max_r2)) = sphere {
+                        let mut local = Dirty::default();
+                        let s0 = [i64::from(x) << 6, i64::from(y) << 6, i64::from(z) << 6];
+                        for j in range(1, y) {
+                            let dy = centre[1] - centre[1].clamp(s0[1] + 4 * j as i64, s0[1] + 4 * j as i64 + 3);
+                            let dy2 = dy.saturating_mul(dy);
+                            if dy2 > max_r2 {
+                                continue;
+                            }
+                            for k in range(2, z) {
+                                let dz = centre[2] - centre[2].clamp(s0[2] + 4 * k as i64, s0[2] + 4 * k as i64 + 3);
+                                let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
+                                if dyz2 > max_r2 {
+                                    continue;
+                                }
+                                for i in range(0, x) {
+                                    let dx = centre[0] - centre[0].clamp(s0[0] + 4 * i as i64, s0[0] + 4 * i as i64 + 3);
+                                    if dyz2.saturating_add(dx.saturating_mul(dx)) <= max_r2 {
+                                        local.add(brick_id([i, j, k]));
+                                    }
+                                }
+                            }
+                        }
+                        if local.empty() {
+                            continue;
+                        }
+                        if keys.len() == 256 && !keys.contains_key(&key) {
+                            return Err(Error::Invalid);
+                        }
+                        keys.entry(key).or_default().merge(&local);
+                    } else {
+                        if keys.len() == 256 && !keys.contains_key(&key) {
+                            return Err(Error::Invalid);
+                        }
+                        let dirty = keys.entry(key).or_default();
+                        for j in range(1, y) {
+                            for k in range(2, z) {
+                                for i in range(0, x) {
+                                    dirty.add(brick_id([i, j, k]));
+                                }
                             }
                         }
                     }
@@ -239,34 +284,133 @@ fn affected(edits: &[Edit]) -> Result<FastMap<Key, Dirty>, Error> {
             }
         }
         Ok(())
-    };
+    }
+    let mut only_runs = true;
+    let mut total_runs = 0usize;
     for e in edits {
         match e {
-            Edit::Boxes(boxes) => {
-                for b in boxes {
-                    touch([b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1])?;
+            Edit::Runs(rows) | Edit::Rows(rows) => {
+                total_runs += rows.len();
+                let mut last_key: Option<Key> = None;
+                let mut last_dirty = Dirty::default();
+                for r in rows {
+                    if r.x1 <= r.x0 {
+                        continue;
+                    }
+                    let high_x = r.x1 - 1;
+                    let sy = r.y >> 6;
+                    let sz = r.z >> 6;
+                    let by = ((r.y as usize) & 63) >> 2;
+                    let bz = ((r.z as usize) & 63) >> 2;
+                    for sx in r.x0 >> 6..=high_x >> 6 {
+                        let key = Key { x: sx, y: sy, z: sz, level: 0 };
+                        let base = sx << 6;
+                        let bx0 = (r.x0.saturating_sub(base).max(0) >> 2) as usize;
+                        let bx1 = (high_x.saturating_sub(base).min(63) >> 2) as usize;
+                        if last_key != Some(key) {
+                            if let Some(prev) = last_key {
+                                keys.entry(prev).or_default().merge(&last_dirty);
+                                last_dirty = Dirty::default();
+                            }
+                            if keys.len() == 256 && !keys.contains_key(&key) {
+                                return Err(Error::Invalid);
+                            }
+                            last_key = Some(key);
+                        }
+                        for bx in bx0..=bx1 {
+                            last_dirty.add(brick_id([bx, by, bz]));
+                        }
+                    }
+                }
+                if let Some(prev) = last_key {
+                    keys.entry(prev).or_default().merge(&last_dirty);
                 }
             }
-            Edit::Runs(rows) | Edit::Rows(rows) | Edit::Fine(rows, _) => {
-                let shift = if let Edit::Fine(_, n) = e { *n } else { 0 };
+            Edit::Boxes(boxes) => {
+                only_runs = false;
+                for b in boxes {
+                    touch(&mut keys, [b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1], None)?;
+                }
+            }
+            Edit::Fine(rows, shift) => {
+                only_runs = false;
+                let shift = *shift;
                 for r in rows {
                     touch(
+                        &mut keys,
                         [r.x0 >> shift, r.y >> shift, r.z >> shift],
                         [
                             ((i64::from(r.x1) + (1 << shift) - 1) >> shift) as i32,
                             (r.y >> shift).saturating_add(1),
                             (r.z >> shift).saturating_add(1),
                         ],
+                        None,
                     )?;
                 }
             }
+            Edit::Ball { centre, radius, kind: 0 } => {
+                only_runs = false;
+                if *radius <= 0 {
+                    continue;
+                }
+                let bb = crate::scratch::BlastBounds::new(*centre, *radius, crate::scratch::lumps(centre));
+                let r = bb.max_reach.min(i32::MAX as i64) as i32;
+                let lo = centre.map(|c| c.saturating_sub(r));
+                let hi = centre.map(|c| c.saturating_add(r).saturating_add(1));
+                touch(&mut keys, lo, hi, Some((bb.centre, bb.max_reach2)))?;
+            }
             Edit::Ball { .. } => {
+                only_runs = false;
                 let (lo, hi) = crate::bodies::reach(e);
-                touch(lo, hi)?;
+                touch(&mut keys, lo, hi, None)?;
             }
         }
     }
-    Ok(keys)
+    let buckets = if only_runs && total_runs > 128 && keys.len() > 1 {
+        let mut map = FastMap::<Key, Vec<crate::scratch::Run>>::default();
+        for e in edits {
+            let (Edit::Runs(rows) | Edit::Rows(rows)) = e else { continue };
+            for r in rows {
+                if r.x1 <= r.x0 {
+                    continue;
+                }
+                let high_x = r.x1 - 1;
+                let sy = r.y >> 6;
+                let sz = r.z >> 6;
+                for sx in r.x0 >> 6..=high_x >> 6 {
+                    let key = Key { x: sx, y: sy, z: sz, level: 0 };
+                    let s_lo = sx << 6;
+                    let s_hi = s_lo.saturating_add(64);
+                    map.entry(key).or_default().push(crate::scratch::Run {
+                        x0: r.x0.max(s_lo),
+                        x1: r.x1.min(s_hi),
+                        y: r.y,
+                        z: r.z,
+                        kind: r.kind,
+                    });
+                }
+            }
+        }
+        Some(map)
+    } else {
+        None
+    };
+    Ok((keys, buckets))
+}
+
+enum SurveyColumn<'a, 'b, 'c> {
+    Podium { x: i32, z: i32 },
+    Bay(&'a mut crate::bay::ColumnQuery<'b, 'c>),
+}
+
+impl SurveyColumn<'_, '_, '_> {
+    #[inline]
+    fn solid_with_slab(&mut self, y: i32) -> (bool, Option<(i32, u64, u64)>) {
+        match self {
+            Self::Podium { x, z } => (crate::podium::kind_single(*x, y, *z) != 0, None),
+            Self::Bay(col) => col.solid_with_slab(y),
+        }
+    }
 }
 
 impl Store {
@@ -327,7 +471,9 @@ impl Store {
     }
 
     pub(super) fn kind(&self, x: i32, y: i32, z: i32) -> Kind {
-        self.held_kind(x, y, z).unwrap_or_else(|| Self::survey_kind(x, y, z))
+        self.held_kind(x, y, z)
+            .or_else(|| super::pristine::coarse_kind(x, y, z))
+            .unwrap_or_else(|| Self::survey_kind(x, y, z))
     }
 
     /// The cell as a resident sector or an earlier write has it. `None` where only the survey knows.
@@ -345,7 +491,7 @@ impl Store {
         if crate::podium::on() {
             return crate::podium::kind_single(x, y, z);
         }
-        crate::bay::kind_single(x, y, z)
+        crate::bay::kind_single_paged(x, y, z)
     }
 
     pub(super) fn begin(&mut self, intent: u32, packet: &mut Vec<u32>) -> Result<(), Error> {
@@ -380,7 +526,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         let edits = crate::read_edits(words);
-        let keys = affected(&edits)?;
+        let (keys, sector_runs) = affected(&edits)?;
         let fine = edits.iter().any(|e| matches!(e, Edit::Fine(..)));
         let blast = match edits.as_slice() {
             [Edit::Ball { centre, radius, kind: 0 }] => {
@@ -392,7 +538,10 @@ impl Store {
         let mut damage = FastMap::<Key, Vec<u64>>::default();
         let mut undo = super::retire::Writes::default();
         let mut cold_l1 = FastMap::<(Key, usize), [Kind; 64]>::default();
-        for (key, dirty) in keys {
+        // Group vertically stacked sectors together so cold fills share bay's per-(sx, sz) column cache (#2443).
+        let mut ordered_keys: Vec<(Key, Dirty)> = keys.into_iter().collect();
+        ordered_keys.sort_unstable_by_key(|(k, _)| (k.x, k.z, k.y));
+        for (key, dirty) in ordered_keys {
             let hidden = if group == 0 {
                 match self.removable.underlay(key, &dirty, s, &edits, &mut undo) {
                     Ok(masks) => masks,
@@ -403,6 +552,170 @@ impl Store {
                 FastMap::default()
             };
             let resident = self.active.get(&key).filter(|r| !r.provisional);
+            if resident.is_none() && !fine {
+                let filter_to = self.filter_to;
+                let overlay = &self.overlay;
+                let removable = &mut self.removable;
+                let saved = overlay.sectors.get(&key);
+                // Phase 1: build only the exact dirty brick columns not already in `overlay` (#2443).
+                let mut dirty_xz = [0u64; 4];
+                for id in dirty.ids() {
+                    if saved.is_some_and(|m| m.contains_key(&id)) {
+                        continue;
+                    }
+                    let [bx, _, bz] = brick_xyz(id);
+                    let col = bz * 16 + bx;
+                    dirty_xz[col >> 6] |= 1u64 << (col & 63);
+                }
+                let mut sector_dirty = Dirty::default();
+                let apply_for_sector = |s: &mut Scratch| {
+                    if let Some(buckets) = &sector_runs {
+                        if let Some(runs) = buckets.get(&key) {
+                            s.run_slice(runs);
+                        }
+                    } else {
+                        for e in &edits {
+                            crate::apply_l0(s, e);
+                        }
+                    }
+                };
+                let mut finish_cold = |s: &mut Scratch, prior: Vec<(usize, Image)>| -> bool {
+                    if prior.is_empty() {
+                        return false;
+                    }
+                    apply_for_sector(s);
+                    if s.refused != 0 {
+                        return true;
+                    }
+                    if group != 0 {
+                        removable.with_written_masks(key, &edits, |written_masks| {
+                            for (id, old) in prior {
+                                let mut after = Image::read(s, id);
+                                let cell_diff = old.difference(&after);
+                                after.preserve_untouched(&old, cell_diff);
+                                let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                                let previous = saved.and_then(|b| b.get(&id));
+                                if previous.is_none_or(|b| b.retention == Retention::Temporary) {
+                                    after.retention = Retention::Temporary;
+                                }
+                                let written = written_masks.map_or(0, |m| m[id]);
+                                removable.cover(group, (key, id), old, changed, written, &mut undo);
+                                if changed != 0 {
+                                    sector_dirty.add(id);
+                                    patches.entry(key).or_default().insert(id, after);
+                                }
+                            }
+                        });
+                    } else {
+                        for (id, old) in prior {
+                            let mut after = Image::read(s, id);
+                            let cell_diff = old.difference(&after);
+                            after.preserve_untouched(&old, cell_diff);
+                            let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                            if changed != 0 {
+                                damage.entry(key).or_default().push(changed);
+                                sector_dirty.add(id);
+                                patches.entry(key).or_default().insert(id, after);
+                            }
+                        }
+                    }
+                    false
+                };
+                let refused = if dirty_xz == [0; 4] {
+                    s.start_raw(key.x, key.y, key.z, 0);
+                    let mut prior = Vec::new();
+                    for id in dirty.ids() {
+                        if let Some(prev) = saved.and_then(|m| m.get(&id)) {
+                            if blast.is_some() && prev.cells == [0; 64] && !hidden.contains_key(&id) {
+                                continue;
+                            }
+                            prev.load(s, id);
+                            prior.push((id, prev.clone()));
+                        }
+                    }
+                    finish_cold(s, prior)
+                } else {
+                    super::pristine::with_sector_columns(s, key, dirty_xz, |kept, s| {
+                        s.start_raw(key.x, key.y, key.z, 0);
+                        let mut prior = Vec::new();
+                        for id in dirty.ids() {
+                            if let Some(prev) = saved.and_then(|m| m.get(&id)) {
+                                if blast.is_some() && prev.cells == [0; 64] && !hidden.contains_key(&id) {
+                                    continue;
+                                }
+                                prev.load(s, id);
+                                prior.push((id, prev.clone()));
+                            } else {
+                                if blast.is_some() && kept.is_air(id) && !hidden.contains_key(&id) {
+                                    continue;
+                                }
+                                let img = kept.load_brick(s, id);
+                                prior.push((id, img));
+                            }
+                        }
+                        finish_cold(s, prior)
+                    })
+                };
+                if refused {
+                    return self.refuse(packet);
+                }
+                // Phase 2: only for bricks that actually changed, fetch any missing sibling columns needed to pre-filter L1.
+                if filter_to >= 1 && !sector_dirty.empty() {
+                    let parent = key.parent();
+                    let mut parent_dirty = Dirty::default();
+                    for id in sector_dirty.ids() {
+                        parent_dirty.add(key.parent_brick(id));
+                    }
+                    let sector_patches = patches.get(&key);
+                    let mut sib_xz = [0u64; 4];
+                    for p_id in parent_dirty.ids() {
+                        let [cx, cy, cz] = brick_xyz(p_id).map(|v| (v & 7) * 2);
+                        for dz in 0..2 {
+                            for dx in 0..2 {
+                                let col_needed = (0..2).any(|dy| {
+                                    let b = brick_id([cx + dx, cy + dy, cz + dz]);
+                                    sector_patches.is_none_or(|m| !m.contains_key(&b))
+                                        && saved.is_none_or(|m| !m.contains_key(&b))
+                                });
+                                if col_needed {
+                                    let col = (cz + dz) * 16 + (cx + dx);
+                                    sib_xz[col >> 6] |= 1u64 << (col & 63);
+                                }
+                            }
+                        }
+                    }
+                    if sib_xz == [0; 4] {
+                        for p_id in parent_dirty.ids() {
+                            let cells = Self::filter(p_id, |b| {
+                                if let Some(img) = sector_patches.and_then(|m| m.get(&b)) {
+                                    img.cells
+                                } else if let Some(prev) = saved.and_then(|m| m.get(&b)) {
+                                    prev.cells
+                                } else {
+                                    [0; 64]
+                                }
+                            });
+                            cold_l1.insert((parent, p_id), cells);
+                        }
+                    } else {
+                        super::pristine::with_sector_columns(s, key, sib_xz, |kept, _| {
+                            for p_id in parent_dirty.ids() {
+                                let cells = Self::filter(p_id, |b| {
+                                    if let Some(img) = sector_patches.and_then(|m| m.get(&b)) {
+                                        img.cells
+                                    } else if let Some(prev) = saved.and_then(|m| m.get(&b)) {
+                                        prev.cells
+                                    } else {
+                                        kept.brick_cells(b)
+                                    }
+                                });
+                                cold_l1.insert((parent, p_id), cells);
+                            }
+                        });
+                    }
+                }
+                continue;
+            }
             let mut prior = Vec::new();
             if let Some(r) = resident {
                 if blast.is_some() && r.sector.root == 0 && hidden.is_empty() {
@@ -437,8 +750,7 @@ impl Store {
                     prior.push((id, image));
                 }
             } else {
-                // A cold or provisional sector needs the real survey. No
-                // maker request or old edit stream is required.
+                // A cold or provisional sector with fine edits needs the full sector fine count.
                 super::pristine::fill(s, key);
                 let saved = self.overlay.sectors.get(&key);
                 if let Some(saved) = saved {
@@ -457,8 +769,14 @@ impl Store {
             if prior.is_empty() {
                 continue;
             }
-            for e in &edits {
-                crate::apply_l0(s, e);
+            if let Some(buckets) = &sector_runs {
+                if let Some(runs) = buckets.get(&key) {
+                    s.run_slice(runs);
+                }
+            } else {
+                for e in &edits {
+                    crate::apply_l0(s, e);
+                }
             }
             if s.refused != 0 {
                 return self.refuse(packet);
@@ -597,11 +915,309 @@ impl Store {
 }
 
 impl Store {
-    /// The analytic survey supplies untouched columns. Walk only columns
-    /// intersecting changed bricks, against the same cells as the renderer.
-    pub(super) fn patch_floor(&self, x0: i32, z0: i32, from: i32, out: &mut [f32]) {
+    /// Column-batched solid grid sampler for `paged_solid_box`: resolves resident/overlay sectors
+    /// once per `(x, z)` column and hoists Bay pack/hero/bridge/kerb filters across the whole box (#2443).
+    pub(super) fn fill_solid_box(&self, ox: i32, oy: i32, oz: i32, step: i32, side: usize, out: &mut Vec<u8>) {
+        out.resize(side * side * side, 0);
+        let at = |o: i32, t: usize| o.wrapping_add(step.wrapping_mul(t as i32));
+        let y0 = oy;
+        let y1 = at(oy, side - 1);
+        let sy_lo = y0 >> 6;
+        let sy_hi = y1 >> 6;
+        let fast_span = y0 <= y1 && (i64::from(sy_hi) - i64::from(sy_lo)) < 8;
+        let span_secs = if fast_span { (sy_hi - sy_lo + 1) as usize } else { 0 };
+        let mut any_survey = false;
+        let mut survey_cols = Vec::new();
+        super::pristine::with_kept_lookup(|kept_map| {
+            for z in 0..side {
+                let wz = at(oz, z);
+                let sz = wz >> 6;
+                let lz = (wz as usize) & 63;
+                let bz = lz >> 2;
+                let pz = lz & 3;
+                for x in 0..side {
+                    let wx = at(ox, x);
+                    let sx = wx >> 6;
+                    let lx = (wx as usize) & 63;
+                    let bx = lx >> 2;
+                    let px = lx & 3;
+                    let mut need_survey = false;
+                    if fast_span {
+                        let mut active_secs: [Option<&super::Resident>; 8] = [None; 8];
+                        let mut overlay_secs: [Option<&Blocks>; 8] = [None; 8];
+                        let mut kept_secs: [Option<&super::pristine::Kept>; 8] = [None; 8];
+                        for k in 0..span_secs {
+                            let key = Key { x: sx, y: sy_lo + k as i32, z: sz, level: 0 };
+                            active_secs[k] = self.active.get(&key).filter(|r| !r.provisional);
+                            overlay_secs[k] = self.overlay.sectors.get(&key);
+                            if active_secs[k].is_none() {
+                                kept_secs[k] = kept_map.sector(key);
+                            }
+                        }
+                        for y in 0..side {
+                            let wy = at(oy, y);
+                            let sy_idx = ((wy >> 6) - sy_lo) as usize;
+                            let ly = (wy as usize) & 63;
+                            let id = brick_id([bx, ly >> 2, bz]);
+                            let ln = lane([px, ly & 3, pz]);
+                            let held = if let Some(r) = active_secs[sy_idx] {
+                                Some(r.sector.cell(&self.arena, id, ln))
+                            } else {
+                                overlay_secs[sy_idx]
+                                    .and_then(|m| m.get(&id))
+                                    .map(|b| b.cells[ln])
+                                    .or_else(|| kept_secs[sy_idx].and_then(|k| k.coarse_cell(id, ln)))
+                            };
+                            match held {
+                                Some(k) => out[x + side * (z + side * y)] = u8::from(k != 0),
+                                None => {
+                                    out[x + side * (z + side * y)] = 2;
+                                    need_survey = true;
+                                }
+                            }
+                        }
+                    } else {
+                        for y in 0..side {
+                            let wy = at(oy, y);
+                            let held = self.held_kind(wx, wy, wz).or_else(|| {
+                                let key = Key { x: wx >> 6, y: wy >> 6, z: wz >> 6, level: 0 };
+                                let p = [wx, wy, wz].map(|n| n as usize & 63);
+                                kept_map.sector(key).and_then(|k| k.coarse_cell(brick_id(p.map(|v| v >> 2)), lane(p)))
+                            });
+                            match held {
+                                Some(k) => out[x + side * (z + side * y)] = u8::from(k != 0),
+                                None => {
+                                    out[x + side * (z + side * y)] = 2;
+                                    need_survey = true;
+                                }
+                            }
+                        }
+                    }
+                    if need_survey {
+                        any_survey = true;
+                        survey_cols.push((x, z, wx, wz));
+                    }
+                }
+            }
+        });
+        if !any_survey {
+            return;
+        }
+        if crate::podium::on() {
+            for (x, z, wx, wz) in survey_cols {
+                for y in 0..side {
+                    let slot = &mut out[x + side * (z + side * y)];
+                    if *slot == 2 {
+                        *slot = u8::from(crate::podium::kind_single(wx, at(oy, y), wz) != 0);
+                    }
+                }
+            }
+        } else {
+            let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+            for &(_, _, wx, wz) in &survey_cols {
+                x_lo = x_lo.min(wx);
+                x_hi = x_hi.max(wx);
+                z_lo = z_lo.min(wz);
+                z_hi = z_hi.max(wz);
+            }
+            crate::bay::with_region(x_lo, z_lo, x_hi, z_hi, |region| {
+                for (x, z, wx, wz) in survey_cols {
+                    region.eval_column(wx, wz, |col| {
+                        for y in 0..side {
+                            let slot = &mut out[x + side * (z + side * y)];
+                            if *slot == 2 {
+                                *slot = u8::from(col.kind(at(oy, y)) != 0);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    fn walk_floor_columns(
+        &self,
+        x0: i32,
+        z0: i32,
+        from: i32,
+        dirty: [u64; 64],
+        survey: &mut super::pristine::SurveyCols,
+        base: Option<&[f32; 4096]>,
+        out: &mut [f32],
+    ) {
         let low = from - 96;
         let high = from + 64;
+        let sy0 = low >> 6;
+        let sy1 = high >> 6;
+        let n_sec = (sy1 - sy0 + 1) as usize;
+        let mut misses: Vec<(usize, usize)> = Vec::new();
+        super::pristine::with_kept_lookup(|kept_map| {
+            for (j, mask) in dirty.into_iter().enumerate() {
+                for i in bits(mask) {
+                    let x = x0 + 4 * i as i32;
+                    let z = z0 + 4 * j as i32;
+                    let sx = x >> 6;
+                    let sz = z >> 6;
+                    let lx = (x as usize) & 63;
+                    let lz = (z as usize) & 63;
+                    let bx = lx >> 2;
+                    let bz = lz >> 2;
+                    let px = lx & 3;
+                    let pz = lz & 3;
+                    let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
+                    let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                    let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
+                    for k in 0..n_sec {
+                        let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
+                        active_secs[k] = self.active.get(&key).filter(|r| !r.provisional);
+                        overlay_secs[k] = self.overlay.sectors.get(&key);
+                        if active_secs[k].is_none() {
+                            kept_secs[k] = kept_map.sector(key);
+                        }
+                    }
+                    let col_idx = j * 64 + i;
+                    let base_h = base.map_or(out[col_idx], |b| b[col_idx]);
+                    let mut last_key = usize::MAX;
+                    let mut last_brick: Option<[Kind; 64]> = None;
+                    let mut held = |y: i32| -> Option<bool> {
+                        let sy_idx = ((y >> 6) - sy0) as usize;
+                        let ly = (y as usize) & 63;
+                        let by = ly >> 2;
+                        let bkey = (sy_idx << 4) | by;
+                        if bkey != last_key {
+                            last_key = bkey;
+                            let id = brick_id([bx, by, bz]);
+                            last_brick = if let Some(r) = active_secs[sy_idx] {
+                                Some(r.sector.cells(&self.arena, id))
+                            } else {
+                                overlay_secs[sy_idx]
+                                    .and_then(|m| m.get(&id))
+                                    .map(|b| b.cells)
+                                    .or_else(|| kept_secs[sy_idx].and_then(|k| k.coarse_brick_cells(id)))
+                            };
+                        }
+                        last_brick.map(|cells| cells[lane([px, ly & 3, pz])] != 0)
+                    };
+                    // Fast path: resolve using held cells, cached pristine sectors, and shared SurveyCols without touching Bay packs.
+                    let cached_h = match held(from).or_else(|| survey.asked_solid(x, z, from)) {
+                        Some(true) => {
+                            let mut found = Some((from + 1000) as f32);
+                            for y in from + 1..=high {
+                                match held(y).or_else(|| survey.asked_solid(x, z, y)) {
+                                    Some(false) => { found = Some(y as f32); break; }
+                                    Some(true) => {}
+                                    None => { found = None; break; }
+                                }
+                            }
+                            found
+                        }
+                        Some(false) => {
+                            let mut found = Some(base_h.min(low as f32));
+                            for y in (low..from).rev() {
+                                match held(y).or_else(|| survey.asked_solid(x, z, y)) {
+                                    Some(true) => { found = Some((y + 1) as f32); break; }
+                                    Some(false) => {}
+                                    None => { found = None; break; }
+                                }
+                            }
+                            found
+                        }
+                        None => None,
+                    };
+                    if let Some(h) = cached_h {
+                        out[col_idx] = h;
+                    } else {
+                        misses.push((i, j));
+                    }
+                }
+            }
+        });
+        if misses.is_empty() {
+            return;
+        }
+        super::pristine::with_kept_lookup(|kept_map| {
+            let resolve_col = |i: usize, j: usize, survey: &mut super::pristine::SurveyCols, out: &mut [f32], col: &mut SurveyColumn<'_, '_, '_>| {
+                let x = x0 + 4 * i as i32;
+                let z = z0 + 4 * j as i32;
+                let sx = x >> 6;
+                let sz = z >> 6;
+                let lx = (x as usize) & 63;
+                let lz = (z as usize) & 63;
+                let bx = lx >> 2;
+                let bz = lz >> 2;
+                let px = lx & 3;
+                let pz = lz & 3;
+                let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
+                let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
+                for k in 0..n_sec {
+                    let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
+                    active_secs[k] = self.active.get(&key).filter(|r| !r.provisional);
+                    overlay_secs[k] = self.overlay.sectors.get(&key);
+                    if active_secs[k].is_none() {
+                        kept_secs[k] = kept_map.sector(key);
+                    }
+                }
+                let col_idx = j * 64 + i;
+                let base_h = base.map_or(out[col_idx], |b| b[col_idx]);
+                let mut last_key = usize::MAX;
+                let mut last_brick: Option<[Kind; 64]> = None;
+                let mut solid = |y: i32| -> bool {
+                    let sy_idx = ((y >> 6) - sy0) as usize;
+                    let ly = (y as usize) & 63;
+                    let by = ly >> 2;
+                    let bkey = (sy_idx << 4) | by;
+                    if bkey != last_key {
+                        last_key = bkey;
+                        let id = brick_id([bx, by, bz]);
+                        last_brick = if let Some(r) = active_secs[sy_idx] {
+                            Some(r.sector.cells(&self.arena, id))
+                        } else {
+                            overlay_secs[sy_idx]
+                                .and_then(|m| m.get(&id))
+                                .map(|b| b.cells)
+                                .or_else(|| kept_secs[sy_idx].and_then(|k| k.coarse_brick_cells(id)))
+                        };
+                    }
+                    match last_brick {
+                        Some(cells) => cells[lane([px, ly & 3, pz])] != 0,
+                        None => survey.solid(x, z, y, low, || col.solid_with_slab(y)),
+                    }
+                };
+                out[col_idx] = if solid(from) {
+                    (from + 1..=high).find(|&y| !solid(y)).unwrap_or(from + 1000) as f32
+                } else {
+                    (low..from).rev().find(|&y| solid(y)).map_or_else(|| base_h.min(low as f32), |y| (y + 1) as f32)
+                };
+            };
+            if crate::podium::on() {
+                for (i, j) in misses {
+                    let mut col = SurveyColumn::Podium { x: x0 + 4 * i as i32, z: z0 + 4 * j as i32 };
+                    resolve_col(i, j, survey, out, &mut col);
+                }
+            } else {
+                let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+                for &(i, j) in &misses {
+                    let x = x0 + 4 * i as i32;
+                    let z = z0 + 4 * j as i32;
+                    x_lo = x_lo.min(x);
+                    x_hi = x_hi.max(x);
+                    z_lo = z_lo.min(z);
+                    z_hi = z_hi.max(z);
+                }
+                crate::bay::with_region(x_lo, z_lo, x_hi, z_hi, |region| {
+                    for (i, j) in misses {
+                        region.eval_column(x0 + 4 * i as i32, z0 + 4 * j as i32, |col| {
+                            let mut sc = SurveyColumn::Bay(col);
+                            resolve_col(i, j, survey, out, &mut sc);
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    fn overlay_floor_dirty(&self, x0: i32, z0: i32, low: i32, high: i32) -> [u64; 64] {
         let mut dirty = [0u64; 64];
         for y in low >> 6..=high >> 6 {
             for z in z0 >> 6..=(z0 + 252) >> 6 {
@@ -619,23 +1235,93 @@ impl Store {
                 }
             }
         }
-        super::pristine::with_floor(x0, z0, low, |survey| {
-            for (j, mask) in dirty.into_iter().enumerate() {
-                for i in bits(mask) {
-                    let x = x0 + 4 * i as i32;
-                    let z = z0 + 4 * j as i32;
-                    let height = &mut out[j * 64 + i];
-                    let mut solid = |y| match self.held_kind(x, y, z) {
-                        Some(k) => k != 0,
-                        None => survey.solid(j * 64 + i, y, || Self::survey_kind(x, y, z) != 0),
-                    };
-                    *height = if solid(from) {
-                        (from + 1..=high).find(|&y| !solid(y)).unwrap_or(from + 1000) as f32
-                    } else {
-                        (low..from).rev().find(|&y| solid(y)).map_or_else(|| height.min(low as f32), |y| (y + 1) as f32)
-                    };
-                }
+        dirty
+    }
+
+    /// Cached base + incremental patched rubble floor for `paged_rubble_tile` (#2443).
+    pub(super) fn rubble_floor_cached(
+        &self,
+        x0: i32,
+        z0: i32,
+        from: i32,
+        cols: &mut Vec<crate::RubbleCol>,
+        out: &mut [f32],
+    ) {
+        let low = from - 96;
+        let high = from + 64;
+        super::pristine::with_floor(x0, z0, low, |floor, survey_cols| {
+            let base = floor.base.take().unwrap_or_else(|| {
+                let mut b = Box::new([0.0f32; 4096]);
+                crate::ffi::rubble_tile_base(x0, z0, from, cols, &mut b);
+                b
+            });
+            if let Some(patched) = &floor.patched
+                && floor.patched_store == self.id
+                && floor.patched_rev == self.cell_rev
+            {
+                out[..4096].copy_from_slice(&patched[..]);
+                floor.base = Some(base);
+                return;
             }
+            let incremental = floor.patched.is_some()
+                && floor.patched_store == self.id
+                && floor.patched_rev >= self.oldest_floor_rev;
+            let (mut patched, dirty) = if incremental
+                && let Some(patched) = floor.patched.take()
+            {
+                let mut dirty = [0u64; 64];
+                let (sx0, sx1) = (x0 >> 6, (x0 + 252) >> 6);
+                let (sz0, sz1) = (z0 >> 6, (z0 + 252) >> 6);
+                let (sy0, sy1) = (low >> 6, high >> 6);
+                for entry in &self.floor_log {
+                    if entry.rev <= floor.patched_rev {
+                        continue;
+                    }
+                    let k = entry.key;
+                    if k.x < sx0 || k.x > sx1 || k.z < sz0 || k.z > sz1 || k.y < sy0 || k.y > sy1 {
+                        continue;
+                    }
+                    for (word_idx, &word) in entry.xz.iter().enumerate() {
+                        for bit in bits(word) {
+                            let col = word_idx * 64 + bit;
+                            let bx = (col & 15) as i32;
+                            let bz = (col >> 4) as i32;
+                            let i = k.x * 16 + bx - (x0 >> 2);
+                            let j = k.z * 16 + bz - (z0 >> 2);
+                            if (0..64).contains(&i) && (0..64).contains(&j) {
+                                dirty[j as usize] |= 1 << i;
+                            }
+                        }
+                    }
+                }
+                (patched, dirty)
+            } else {
+                let mut patched = floor.patched.take().unwrap_or_else(|| base.clone());
+                patched.copy_from_slice(&base[..]);
+                (patched, self.overlay_floor_dirty(x0, z0, low, high))
+            };
+            if dirty.iter().any(|&m| m != 0) {
+                self.walk_floor_columns(x0, z0, from, dirty, survey_cols, Some(&base), &mut patched[..]);
+            }
+            out[..4096].copy_from_slice(&patched[..]);
+            floor.base = Some(base);
+            floor.patched = Some(patched);
+            floor.patched_store = self.id;
+            floor.patched_rev = self.cell_rev;
+        });
+    }
+
+    /// The analytic survey supplies untouched columns. Walk only columns
+    /// intersecting changed bricks, against the same cells as the renderer.
+    pub(super) fn patch_floor(&self, x0: i32, z0: i32, from: i32, out: &mut [f32]) {
+        let low = from - 96;
+        let high = from + 64;
+        let dirty = self.overlay_floor_dirty(x0, z0, low, high);
+        if dirty.iter().all(|&m| m == 0) {
+            return;
+        }
+        super::pristine::with_floor(x0, z0, low, |_, survey| {
+            self.walk_floor_columns(x0, z0, from, dirty, survey, None, out);
         });
     }
 }

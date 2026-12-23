@@ -152,6 +152,7 @@ impl BayState {
             sc.piers.clear();
             sc.epoch = 0;
         }
+        super::boundary::clear_partial_cols();
         self.on.set(false);
         self.bump_gen();
     }

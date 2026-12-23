@@ -3832,4 +3832,4 @@ impl Bodies {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

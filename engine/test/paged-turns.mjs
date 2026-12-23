@@ -444,3 +444,56 @@ test('a full arena can reclaim an overlapping address and still finish the logic
   assert.equal(retry.roots.at(-2), 8)
   assert.equal(c.paged_kind(31, 550, 31), 0)
 })
+
+test('a blast skips trailing debris and floor sweeps on its own turn (#2443)', async () => {
+  const { r } = runtime()
+  const floor = { x: -128, z: -97, from: 560 }
+  const savedTurn = PagedRuntime.turnMs, savedFloor = PagedRuntime.floorMs
+  PagedRuntime.turnMs = Infinity
+  PagedRuntime.floorMs = 100
+  try {
+    // Queue a non-overlapping debris edit (marks the rubble floor stale), a blast, and 100 trailing debris edits.
+    const at = [31, 550, 31]
+    const blast = { type: 'edit', intent: 1, group: 0, edit: ball(...at, 12, 0), request: { upper: true, floors: [floor], impact: { at, radius: 12, rubble: true } } }
+    const trailing = Array.from({ length: 100 }, (_, i) => ({
+      type: 'edit', intent: i + 2, group: 0,
+      edit: paint(i + 2, 1200 + (i % 50) * 64, 0x5518).edit,
+      request: { upper: false, floors: [floor] },
+    }))
+    const first = await r.run({ commands: [blast, ...trailing], budget: 0 })
+    assert.deepEqual(first.reactions.map(x => x.intent), [1], 'blast replies immediately without running trailing debris')
+    assert.equal(first.floors.length, 0, 'floor sweeps defer off the blast turn')
+    assert.equal(first.floorsDue, true)
+    assert.equal(first.remaining, 100)
+    // Next turn drains the deferred stale floor and trailing debris.
+    let drained = 0, gotFloors = 0
+    for (let i = 0; i < 20; i++) {
+      const next = await r.run({ commands: [], budget: 0 })
+      drained += next.reactions.length
+      gotFloors += next.floors.length
+      if (!next.remaining && !next.floorsDue) break
+    }
+    assert.equal(drained, 100)
+    assert.equal(gotFloors, 1)
+  } finally { PagedRuntime.turnMs = savedTurn; PagedRuntime.floorMs = savedFloor }
+})
+
+test('a blast pulls an overlapping debris edit ahead of thousands of unrelated debris writes (#2443)', async () => {
+  const { r, c } = runtime()
+  const savedTurn = PagedRuntime.turnMs
+  PagedRuntime.turnMs = Infinity
+  try {
+    const unrelated = Array.from({ length: 2000 }, (_, i) => ({
+      type: 'edit', intent: i + 1, group: 0,
+      edit: paint(i + 1, 1200 + (i % 40) * 64, 0x5518).edit,
+      request: { upper: false },
+    }))
+    const overlap = { type: 'edit', intent: 2001, group: 0, edit: paint(2001, 31, 0x5518).edit, request: { upper: false } }
+    const at = [31, 550, 31]
+    const blast = { type: 'edit', intent: 2002, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12, rubble: true } } }
+    const turn = await r.run({ commands: [...unrelated, overlap, blast], budget: 0 })
+    assert.deepEqual(turn.reactions.map(x => x.intent), [2001, 2002], 'overlapping debris and blast jump ahead of 2,000 unrelated writes in order')
+    assert.equal(turn.remaining, 2000)
+    assert.equal(c.paged_kind(...at), 0, 'blast crater clears the overlapping debris')
+  } finally { PagedRuntime.turnMs = savedTurn }
+})

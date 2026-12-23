@@ -1223,14 +1223,14 @@ fn region_sector_city_span_is_lazy_on_warm_kept_and_memoized_per_column() {
     );
 }
 
-pub(super) struct BayClearGuard;
+pub(crate) struct BayClearGuard;
 impl Drop for BayClearGuard {
     fn drop(&mut self) {
         crate::bay::clear();
     }
 }
 
-pub(super) fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
+pub(crate) fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
     let span = 640i32;
     let gw = span / gstep + 1;
     let tstep = gstep;

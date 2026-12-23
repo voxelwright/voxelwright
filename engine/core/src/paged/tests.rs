@@ -1885,3 +1885,188 @@ fn a_remembered_sector_goes_when_the_origin_or_the_source_changes() {
     crate::podium::set(false);
     asked("the town again");
 }
+
+fn load_test_bay_building() -> crate::bodies::tests::streaming::BayClearGuard {
+    let guard = crate::bodies::tests::streaming::BayClearGuard;
+    crate::podium::set(false);
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = crate::bodies::tests::streaming::make_test_bay_pack(10, 20, Some(([120, 120, 260, 260], 180)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    assert!(crate::bay::on());
+    guard
+}
+
+#[test]
+fn partial_bay_columns_match_full_fill_and_serve_coarse_reads() {
+    let _bay = load_test_bay_building();
+    pristine::open(16 << 20);
+    let (mut partial, mut full) = (crate::Scratch::new(), crate::Scratch::new());
+    for finer in [false, true] {
+        partial.finer = finer;
+        full.finer = finer;
+        for sy in [0, 1, 2] {
+            let key = Key { x: 2, y: sy, z: 2, level: 0 };
+            crate::fill(&mut full, key.x, key.y, key.z, 0, &[]);
+            let truth = image_of(&full);
+            let mut set_a = [0u64; 4];
+            let mut set_b = [0u64; 4];
+            for &(bx, bz) in &[(0usize, 0usize), (1, 1), (4, 5), (15, 14)] {
+                let col = bz * 16 + bx;
+                set_a[col >> 6] |= 1u64 << (col & 63);
+            }
+            for &(bx, bz) in &[(2usize, 3usize), (7, 8), (12, 12)] {
+                let col = bz * 16 + bx;
+                set_b[col >> 6] |= 1u64 << (col & 63);
+            }
+            pristine::with_sector_columns(&mut partial, key, set_a, |kept, s| {
+                s.start_raw(key.x, key.y, key.z, 0);
+                for &(bx, bz) in &[(0usize, 0usize), (1, 1), (4, 5), (15, 14)] {
+                    for by in 0..16 {
+                        let id = brick_id([bx, by, bz]);
+                        let img = kept.load_brick(s, id);
+                        assert!(img == truth[id], "finer={finer} sy={sy} set_a brick ({bx},{by},{bz}) mismatch");
+                        if let Some(cells) = kept.coarse_brick_cells(id) {
+                            for ln in 0..64 {
+                                let [px, py, pz] = codec::xyz(ln);
+                                let wx = key.x * 64 + (bx * 4 + px) as i32;
+                                let wy = key.y * 64 + (by * 4 + py) as i32;
+                                let wz = key.z * 64 + (bz * 4 + pz) as i32;
+                                assert_eq!(cells[ln], crate::bay::kind_single(wx, wy, wz), "coarse_brick_cells mismatch at ({wx},{wy},{wz})");
+                                assert_eq!(kept.coarse_cell(id, ln), Some(cells[ln]));
+                            }
+                        }
+                    }
+                }
+            });
+            // Incremental second column batch reuses the existing sparse sector and matches full fill.
+            pristine::with_sector_columns(&mut partial, key, set_b, |kept, s| {
+                s.start_raw(key.x, key.y, key.z, 0);
+                for &(bx, bz) in &[(0usize, 0usize), (2, 3), (7, 8), (12, 12)] {
+                    for by in 0..16 {
+                        let id = brick_id([bx, by, bz]);
+                        let img = kept.load_brick(s, id);
+                        assert!(img == truth[id], "finer={finer} sy={sy} set_b brick ({bx},{by},{bz}) mismatch");
+                    }
+                }
+            });
+        }
+    }
+    for y in [18, 20, 21, 50, 120, 179, 185] {
+        for z in [115, 120, 140, 259, 270] {
+            for x in [115, 120, 140, 259, 270] {
+                assert_eq!(
+                    crate::bay::kind_single_paged(x, y, z),
+                    crate::bay::kind_single(x, y, z),
+                    "kind_single_paged mismatch at ({x},{y},{z})",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rubble_floor_cache_and_solid_box_match_direct_sampling_across_edits_and_retire() {
+    let _bay = load_test_bay_building();
+    pristine::open(16 << 20);
+    let mut store = Store::new(8 << 20);
+    let mut scratch = crate::Scratch::new();
+    scratch.finer = true;
+    let mut packet = vec![];
+    let mut cols = vec![];
+
+    let check_floor = |store: &Store, cols: &mut Vec<crate::RubbleCol>, x0: i32, z0: i32, from: i32, label: &str| {
+        let mut cached = vec![0.0f32; 4096];
+        store.rubble_floor_cached(x0, z0, from, cols, &mut cached);
+        let mut fresh = [0.0f32; 4096];
+        crate::ffi::rubble_tile_base(x0, z0, from, cols, &mut fresh);
+        store.patch_floor(x0, z0, from, &mut fresh);
+        assert_eq!(cached.as_slice(), fresh.as_slice(), "rubble_floor_cached mismatch: {label}");
+    };
+    let check_solid_box = |store: &Store, ox: i32, oy: i32, oz: i32, label: &str| {
+        let mut box_out = vec![];
+        store.fill_solid_box(ox, oy, oz, 2, 16, &mut box_out);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let want = u8::from(store.kind(ox + x * 2, oy + y * 2, oz + z * 2) != 0);
+                    assert_eq!(box_out[x as usize + 16 * (z as usize + 16 * y as usize)], want, "solid_box mismatch ({x},{y},{z}): {label}");
+                }
+            }
+        }
+    };
+
+    check_floor(&store, &mut cols, 64, 64, 120, "pristine");
+    check_solid_box(&store, 112, 96, 112, "pristine");
+
+    // Blast into the building wall.
+    let blast = [0, 124, 108, 124, 12, 0];
+    store.mutate(1, 0, &mut scratch, &blast, &mut packet).unwrap();
+    check_floor(&store, &mut cols, 64, 64, 120, "after blast phase (0,0)");
+    check_floor(&store, &mut cols, 65, 66, 122, "after blast phase (1,2) shifted from");
+    check_solid_box(&store, 112, 96, 112, "after blast");
+
+    // Multi-sector run edit with >128 runs across 4 sectors to exercise per-sector run bucketing and octant cascade.
+    let mut big_runs = vec![1, 0];
+    let mut n = 0;
+    for y in 56..72 {
+        for z in 120..136 {
+            big_runs.extend_from_slice(&[120, 140, y, z, if (y + z) & 1 == 0 { 0 } else { 0x5508 }]);
+            n += 1;
+        }
+    }
+    assert!(n > 128);
+    big_runs[1] = n;
+    store.mutate(2, 0, &mut scratch, &big_runs, &mut packet).unwrap();
+    check_floor(&store, &mut cols, 64, 64, 120, "after multi-sector runs");
+    check_floor(&store, &mut cols, 65, 66, 122, "after multi-sector runs phase (1,2)");
+    check_solid_box(&store, 112, 52, 112, "after multi-sector runs");
+
+    // Temporary edit + retirement must invalidate cached floor state and restore pre-temporary heights.
+    let temp = [5, 1, 124, 140, 100, 120, 124, 140, 0x3307];
+    store.mutate(3, 7, &mut scratch, &temp, &mut packet).unwrap();
+    check_floor(&store, &mut cols, 64, 64, 120, "after temporary fill");
+    store.retire(4, 7, &mut packet).unwrap();
+    check_floor(&store, &mut cols, 64, 64, 120, "after temporary retire");
+    check_solid_box(&store, 112, 96, 112, "after temporary retire");
+}
+
+#[test]
+fn blast_sphere_pruning_matches_full_cube_and_skips_unreachable_corners() {
+    let _bay = load_test_bay_building();
+    pristine::open(16 << 20);
+    let mut store = Store::new(8 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    // Blast centered on the 8-sector corner (128, 64, 128) inside the building [120..260]^2.
+    let centre = [128, 64, 128];
+    let blast = [0, centre[0], centre[1], centre[2], 12, 0];
+    store.mutate(1, 0, &mut scratch, &blast, &mut packet).unwrap();
+    // Compare every cell across the 8 touched sectors against direct `crate::fill` with the same blast edit.
+    let edits = crate::read_edits(&blast);
+    let mut truth = crate::Scratch::new();
+    for sy in 0..=1 {
+        for sz in 1..=2 {
+            for sx in 1..=2 {
+                crate::fill(&mut truth, sx, sy, sz, 0, &edits);
+                for ly in (0..64).step_by(2) {
+                    for lz in (0..64).step_by(2) {
+                        for lx in (0..64).step_by(2) {
+                            let got = store.kind(sx * 64 + lx, sy * 64 + ly, sz * 64 + lz);
+                            let want = truth.cells[crate::tree::at(lx as usize, ly as usize, lz as usize)];
+                            assert_eq!(got, want, "sphere-pruned blast mismatch at ({},{},{})", sx * 64 + lx, sy * 64 + ly, sz * 64 + lz);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Brick (0, 0, 0) of sector (1, 0, 1) is > 80 cells from (128, 64, 128), far past max blast reach.
+    assert!(
+        store.overlay.sectors.get(&Key { x: 1, y: 0, z: 1, level: 0 }).is_none_or(|b| !b.contains_key(&0)),
+        "out-of-sphere corner brick should not be dirtied",
+    );
+}

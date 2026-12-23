@@ -116,33 +116,53 @@ export function evict(queue: Command[], release: (drop: Drop) => void) {
   queue.length = kept
 }
 
-// Give the next interactive write the first op of the turn. Bring any
-// earlier L0 inputs with it. A later seed must never supply its pre-image.
+// Give the next interactive write (and only the earlier bulk writes it actually depends on)
+// the front of the turn, jumping past all independent debris. Bring any earlier L0 inputs
+// they read with them. A later seed must never supply an op's pre-image.
 export function promote(queue: Command[]) {
   const at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
   const cmd = queue[at]
   if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
-  const box = footprint(cmd), writes = conflictBox(cmd)
+  const depBoxes: Box[] = [conflictBox(cmd)]
+  const readBoxes: Box[] = [footprint(cmd)]
+  const pulled = new Set<number>([at])
   let start = at
-  while (start) {
-    const prev = queue[start - 1]
-    if (prev.type === 'seed' || (prev.type === 'drop' && !touches(prev, box))) { start--; continue }
+  for (let i = at - 1; i >= 0; i--) {
+    const prev = queue[i]
+    if (prev.type === 'seed') {
+      if (!prev.level && readBoxes.some(b => touches(prev, b))) pulled.add(i)
+      start = i
+      continue
+    }
+    if (prev.type === 'drop') {
+      if (readBoxes.some(b => touches(prev, b))) break
+      start = i
+      continue
+    }
     if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
-    if (!bulk(prev) || overlaps(writes, conflictBox(prev))) break
-    start--
+    if (!bulk(prev)) break
+    const pb = conflictBox(prev)
+    if (depBoxes.some(b => overlaps(b, pb))) {
+      pulled.add(i)
+      depBoxes.push(pb)
+      readBoxes.push(footprint(prev))
+    }
+    start = i
   }
   if (start === at) return
-  const pending = queue.slice(start, at)
+  // Check whether anything actually moves ahead of an unpulled command.
+  let moved = false, seenUnpulled = false
+  for (let i = start; i <= at; i++) {
+    if (pulled.has(i)) { if (seenUnpulled) { moved = true; break } }
+    else seenUnpulled = true
+  }
+  if (!moved) return
+  const slice = queue.slice(start, at + 1)
   let put = start
-  for (const s of pending) {
-    if (s.type === 'seed' && !s.level && touches(s, box)) queue[put++] = s
-  }
-  if (put === at) return
-  // Preserve both the order of snapshots for a key and the order of debris.
-  queue[put++] = cmd
-  for (const s of pending) {
-    if (s.type !== 'seed' || s.level !== 0 || !touches(s, box)) queue[put++] = s
-  }
+  // Preserve relative order among pulled commands (L0 seeds and overlapping deps before cmd)
+  // and among the bypassed debris/seeds behind them.
+  for (let i = 0; i < slice.length; i++) if (pulled.has(start + i)) queue[put++] = slice[i]
+  for (let i = 0; i < slice.length; i++) if (!pulled.has(start + i)) queue[put++] = slice[i]
 }
 
 // How far one commit may grow: sectors of its joint box, words of its edits, and commands looked at to find them.

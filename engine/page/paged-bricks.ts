@@ -422,9 +422,12 @@ export class BrickPages {
     // serials and the original save/recovery words stay on the page.
     const group = edit.walkInGroup ?? edit.transient?.id ?? 0
     this.commands.push({ type: 'edit', intent, group, edit: { words: edit.words.slice(), box: edit.box }, request: hooks?.request })
-    // Start a local impact during the current frame when the worker is
-    // free. The reply wakes one ordered World.flush on the page.
-    if (hooks?.request.impact && !this.opening) this.send(this.lastBudget)
+    // Start a local impact during the current frame when the worker is free,
+    // or wake immediately if an earlier turn's reply is waiting for the next RAF (#2443).
+    if (hooks?.request.impact && !this.opening) {
+      if (this.reply) queueMicrotask(() => { if (this.reply && !this.stopped) this.wake?.() })
+      else this.send(this.lastBudget)
+    }
   }
 
   /** Phase 4C (#1778): Atomically batch-stamps settled Dynamic SBV rubble runs (`[1, n, ...]`) through

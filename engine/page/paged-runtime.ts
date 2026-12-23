@@ -86,9 +86,9 @@ export class PagedRuntime {
   // (`need` waits up to 8 s) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
   /** A turn that has spent this long (ms) runs no further op; seeds still go in. */
-  static turnMs = 24
-  /** How long (ms) a turn samples rubble floors. In a real city one costs 2 to 6 ms, more than most writes (#2443). */
-  static floorMs = 6
+  static turnMs = 12
+  /** How long (ms) a turn samples rubble floors. In a real city one costs < 1 ms cached (#2443). */
+  static floorMs = 4
   /** How long (ms) a turn waits for the head op's survey before it replies without it. */
   static surveyGraceMs = 30
   private prepareMs = 0
@@ -203,7 +203,14 @@ export class PagedRuntime {
     const heldBoxes: Edit['box'][] = []
     const delayed = new Set<string>()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, barrier = Infinity, ran = 0
+    let seedsHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0
+    const hasImpactFrom = (from: number) => {
+      for (let j = from; j < this.commands.length; j++) {
+        const c = this.commands[j]
+        if (c.type === 'edit' && c.request?.impact) return true
+      }
+      return false
+    }
     const install = (cmd: Seed, budget: number) => {
       const { data, ...key } = cmd
       const at = c.paged_room(data.length)
@@ -326,9 +333,11 @@ export class PagedRuntime {
         // Seeds behind a furniture switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs)) {
+      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
         // The first op of a turn always runs, so writes progress even when
-        // seeds spent the time; no later op starts past the turn's time.
+        // seeds spent the time; no later op starts past the turn's time, and
+        // once a blast finishes (with no further blast waiting behind it) reply
+        // immediately instead of burning the turn budget on trailing debris (#2443).
         opsHeld = true
         if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
@@ -338,6 +347,7 @@ export class PagedRuntime {
         let result = await op(cmd)
         if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
+        if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) hadImpact = true
         if (result === 'held') {
           opsHeld = true
           if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
@@ -346,13 +356,16 @@ export class PagedRuntime {
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept
-    if (!this.blocked && c.paged_stat(3)) {
+    // Keep cascade reductions and stale floor refreshes off blast turns so the impact reply
+    // reaches the page immediately; `stats[3]` and `floorsDue` schedule the follow-up turn (#2443).
+    const deferHousekeeping = hadImpact || this.commands.some(c => c.type === 'edit' && c.request?.impact)
+    if (!this.blocked && !deferHousekeeping && c.paged_stat(3)) {
       const n = c.paged_advance(32)
       if (n === FULL) this.blocked = true
       else if (n < 0) throw new Error('Invalid paged cascade')
       else publish(n)
     }
-    const floors = this.effects.takeFloors(PagedRuntime.floorMs)
+    const floors = deferHousekeeping ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)
