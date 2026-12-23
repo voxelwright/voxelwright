@@ -50,6 +50,8 @@ note('ground', (await (await page.evaluateHandle(() => globalThis.door.fetch('/w
 note('at', await page.evaluate(async () => { const a = JSON.parse(document.getElementById('realm').textContent).arrive.at.map(Math.round); return (await globalThis.door.fetch(`/world/at?x=${a[0]}&y=${a[1]}&z=${a[2]}`)).text() }))
 if (has('short')) { console.log(JSON.stringify(await page.evaluate(() => globalThis.world.filter((x) => x.url)), null, 0).replaceAll('},{', '},\n{')); over(0); await wait(5000) }
 const pin = JSON.parse(readFileSync(join(BUILD, 'sf/current.json'), 'utf8')).release, bots = [], at = await page.evaluate(() => JSON.parse(document.getElementById('realm').textContent).arrive.at)
+/** What every friend's line carries, both ways, headers and all: what a relay would carry for them. */
+const carried = async () => { const now = () => page.evaluate(async () => { let up = 0, down = 0; for (const pc of globalThis.hosting.peers.values()) for (const s of (await pc.getStats()).values()) if (s.type === 'candidate-pair' && s.nominated) { up += s.bytesSent; down += s.bytesReceived } return [up, down] }), a = await now(); await wait(5000); const b = await now(); return { sends: +((b[0] - a[0]) / 5120).toFixed(1), hears: +((b[1] - a[1]) / 5120).toFixed(1) } }
 const beats = []; stops.push(() => beats.forEach(clearInterval))
 for (let i = 0; i < 7; i++) {
   const t = performance.now(), w = await wire(`Bot${i}`, { master: MASTER, lobby: h.lobby.code, pin, stops })
@@ -57,7 +59,8 @@ for (let i = 0; i < 7; i++) {
   const inAt = performance.now() - t; bots.push(w); void w.fetch('/world/stream?from=0')
   let a = i, n = 0
   beats.push(setInterval(() => { a += 0.05; void w.fetch('/world/here', { method: 'POST', body: { at: [Math.round(at[0] + Math.cos(a) * 60), at[1], Math.round(at[2] + Math.sin(a) * 60)], yaw: a, pitch: 0, feet: true } }).then((r) => { if (r.status !== 202 && r.status !== 200 && !n++) console.log('    here:', r.status, r.text) }) }, 100))
-  if ([0, 3, 6].includes(i)) { const trips = []; for (let k = 0; k < 15; k++) { const s = performance.now(); await w.fetch(`/world/at?x=${Math.round(at[0])}&y=${Math.round(at[1])}&z=${Math.round(at[2])}`); trips.push(performance.now() - s); await wait(70) } trips.sort((x, y) => x - y); note(`friend ${i + 1}: let in after ${Math.round(inAt)} ms; question and answer, ms`, { p50: +trips[7].toFixed(1), worst: +trips[14].toFixed(1) }); await cost(`${i + 1} walking friend${i ? 's' : ''}`) }
+  if ([0, 3, 6].includes(i)) { await wait(1500); note(`${i + 1} walking: what the host sends and hears in all, KB/s`, await carried())
+    const trips = []; for (let k = 0; k < 15; k++) { const s = performance.now(); await w.fetch(`/world/at?x=${Math.round(at[0])}&y=${Math.round(at[1])}&z=${Math.round(at[2])}`); trips.push(performance.now() - s); await wait(70) } trips.sort((x, y) => x - y); note(`friend ${i + 1}: let in after ${Math.round(inAt)} ms; question and answer, ms`, { p50: +trips[7].toFixed(1), worst: +trips[14].toFixed(1) }); await cost(`${i + 1} walking friend${i ? 's' : ''}`) }
 }
 // One of them makes a hole: told to all.
 const was = bots.map((b) => b.frames().length), said = (await bots[0].fetch(`/world/look?x=${Math.round(at[0])}&y=${Math.round(at[1]) + 40}&z=${Math.round(at[2])}&dx=0&dy=-1&dz=0`)).text
