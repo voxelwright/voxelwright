@@ -35,6 +35,7 @@ import {
   frame, recorded, changed,
 } from './serve/protocol.mjs'
 import { createWorldHost } from './serve/world-host.mjs'
+import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const recordedSound = process.argv.includes('--recorded-sound')
@@ -274,6 +275,7 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
   }
   if (extname(rel) === '.html') {
     const local = tailnet(host) ? ` https://${host}:* wss://${host}:*` : ''
+    if (rel === join('page', 'loading.html')) body = Buffer.from(loaderMarkup(body.toString('utf8')))
     const loading = rel === join('page', 'loading.html') && /<script>([\s\S]*?)<\/script>/.exec(body.toString())
     const hash = loading ? ` 'sha256-${createHash('sha256').update(loading[1]).digest('base64')}'` : ''
     const extraConnect = (process.env.VW_CSP_CONNECT_EXTRA ?? '')
