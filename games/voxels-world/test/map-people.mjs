@@ -87,6 +87,18 @@ console.log('names on the full map')
 
 console.log('a player\'s own colour')
 check(presence.colourOf === colourOf && COLOURS.includes(colourOf('someone')) && colourOf('a') !== colourOf('b'), 'the page and the door work it out by the same rule')
+{
+  // How far apart two colours look (OKLab): 0.02 is just seen side by side; on a map they are small and apart.
+  const lab = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]
+  }
+  const far = (a, b) => Math.hypot(...lab(a).map((v, i) => v - lab(b)[i])), least = (list) => list.reduce((a, b) => b[0] < a[0] ? b : a)
+  const own = least(COLOURS.map((c) => [far(c, '#ff5533'), c])), two = least(COLOURS.flatMap((a, i) => COLOURS.slice(i + 1).map((b) => [far(a, b), `${a} and ${b}`])))
+  check(own[0] > 0.12, `no friend is the colour of the player's own arrow (nearest ${own[1]}, ${own[0].toFixed(3)} away)`)
+  check(two[0] > 0.08, `and no two friends' colours look the same (nearest ${two[1]}, ${two[0].toFixed(3)} apart)`)
+}
 
 console.log('set down beside a friend')
 /** Level ground at 100: road where x < 0, pavement for 30 cells east of it, then a wall of a building. */

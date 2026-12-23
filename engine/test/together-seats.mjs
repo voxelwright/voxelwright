@@ -42,7 +42,7 @@ const watch = (p) => p.page.evaluate(() => {
   const look = (now) => {
     if (globalThis.rode !== rows) return
     const r = e.alive.riding, w = r && e.alive.where(r), me = e.alive.rider
-    if (w && me) rows.push({ now, at: [...w.at], me: back(w.rot, me.at.map((v, a) => v - w.at[a])), eye: back(w.rot, [e.pose.x * 10 - w.at[0], e.pose.y * 10 - w.at[1], e.pose.z * 10 - w.at[2]]), kmh: e.alive.telemetry?.kmh ?? 0 })
+    if (w && me) rows.push({ now, at: [...w.at], me: back(w.rot, me.at.map((v, a) => v - w.at[a])), eye: back(w.rot, [e.pose.x * 10 - w.at[0], e.pose.y * 10 - w.at[1], e.pose.z * 10 - w.at[2]]), kmh: e.alive.telemetry?.kmh ?? 0, hits: e.alive.damage(r)?.impactCount ?? 0 })
     requestAnimationFrame(look)
   }
   requestAnimationFrame(look)
@@ -133,12 +133,18 @@ try {
   t.check(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 3, `and their car is in one place (${cm(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]))} cm apart)`)
   const off = rows.map((r) => Math.hypot(r.me[0] - rows[0].me[0], r.me[1] - rows[0].me[1], r.me[2] - rows[0].me[2])), worst = Math.max(...off)
   t.check(rows.length > 60 && worst < 0.05, `Bram's figure keeps its place in the car: ${cm(worst)} cm at most in ${rows.length} frames`)
-  // How evenly the car goes under him: each frame's way against the frames round it, at speed.
-  const steps = rows.slice(1).map((r, i) => ({ dt: (r.now - rows[i].now) / 1000, went: Math.hypot(...r.at.map((v, k) => v - rows[i].at[k])), eye: Math.hypot(...r.eye.map((v, k) => v - rows[i].eye[k])), kmh: r.kmh })).filter((s) => s.dt > 0.002 && s.dt < 0.1 && s.kmh > 15)
-  const pace = steps.map((s) => s.went / s.dt), jumps = pace.slice(2).map((v, i) => Math.abs(v - (pace[i] + pace[i + 1]) / 2) / Math.max(20, v)).sort((x, y) => x - y)
-  const p95 = jumps[Math.floor(jumps.length * 0.95)] ?? 1
-  t.check(p95 < 0.2, `the car goes evenly under him: its pace differs by ${(p95 * 100).toFixed(1)} % from the frames before in 19 of 20 (${steps.length} frames)`)
-  const eye = steps.map((s) => s.eye).sort((x, y) => x - y)
+  // How evenly the car goes under him: each frame's way against the two before it, at speed. Only where the page itself ran
+  // evenly (three frames on end, none over 40 ms) and the car had hit nothing for half a second: a machine with too much to
+  // do, or a tree, makes any car uneven. Too few of those is a run that says nothing, and it fails as that.
+  const steps = rows.slice(1).map((r, i) => ({ dt: (r.now - rows[i].now) / 1000, went: Math.hypot(...r.at.map((v, k) => v - rows[i].at[k])), eye: Math.hypot(...r.eye.map((v, k) => v - rows[i].eye[k])), kmh: r.kmh, hit: r.hits !== rows[i].hits, now: r.now }))
+  const hits = steps.filter((s) => s.hit).map((s) => s.now)
+  const even = (s) => s.dt > 0.002 && s.dt < 0.04 && s.kmh > 15 && !hits.some((h) => s.now >= h - 50 && s.now < h + 500)
+  const jumps = steps.flatMap((s, i) => { const by = steps.slice(i - 2, i + 1); if (i < 2 || !by.every(even)) return []; const [a, b, c] = by.map((s) => s.went / s.dt); return [Math.abs(c - (a + b) / 2) / Math.max(20, c)] }).sort((x, y) => x - y)
+  const slow = steps.filter((s) => s.dt >= 0.04).length, p95 = jumps[Math.floor(jumps.length * 0.95)] ?? 1
+  if (t.check(jumps.length >= 120, `there are frames enough to judge the ride by: ${jumps.length} (of ${steps.length}, ${slow} took over 40 ms, the car hit something in ${hits.length}); with few, the machine was busy: run it by itself`)) {
+    t.check(p95 < 0.2, `the car goes evenly under him: its pace differs by ${(p95 * 100).toFixed(1)} % from the frames before in 19 of 20 (${jumps.length} frames)`)
+  }
+  const eye = steps.filter(even).map((s) => s.eye).sort((x, y) => x - y)
   console.log(`  the eye moves against the car ${cm(eye[eye.length >> 1])} cm a frame, ${cm(eye[Math.floor(eye.length * 0.95)])} in one of twenty`)
 
   // Cleo sees both, side by side.

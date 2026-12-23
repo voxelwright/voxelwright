@@ -445,7 +445,7 @@ Choosing someone, by mouse, touch, keys or a controller, offers two things:
 
 Fast Travel in a shared city works the same way and lands you on your feet.
 
-A player's colour is one of eight, worked out from the id the server gives them ([player-colour.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/player-colour.mjs)). It is the same on the maps, in the name over their head and in the list of who is here, so two players can share one. Names are cut to length and drawn as text. Alone, no list is read and only your own car is marked.
+A player's colour is one of eight, none of them close to the orange-red of your own arrow, worked out from the id the server gives them ([player-colour.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/rules/player-colour.mjs)). It is the same on the maps, in the name over their head and in the list of who is here, so two players can share one. Names are cut to length and drawn as text. Alone, no list is read and only your own car is marked.
 
 `node games/voxels-world/test/map-people.mjs` checks the sums without a browser: where a mark goes on the rim, which way it turns, how names are kept apart, and where someone may be set down. `node engine/test/together-map.mjs` plays it with two players, one of them on a phone's page (`--hour 22` for night).
 
