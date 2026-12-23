@@ -4,7 +4,12 @@
 //! sectors hundreds of times, so the answer is kept until the survey changes
 //! (#2443).
 use super::{FastMap, Key, codec::*, mutation::{Image, index}};
-use crate::{Scratch, kinds::FINE, tree::Kind};
+use crate::{
+    Scratch,
+    kinds::FINE,
+    tree::Kind,
+    world_source::{self, PlaceOriginFrame, WorldSourceKind},
+};
 use std::cell::RefCell;
 
 /// The bytes kept: a tenth of the arena the device opened, 11 MB of a phone's 112. A tower's sector is mostly air
@@ -15,11 +20,19 @@ const fn share(arena_words: usize) -> usize {
     if bytes < 4 << 20 { 4 << 20 } else if bytes > 24 << 20 { 24 << 20 } else { bytes }
 }
 
-/// All that the answer depends on beside the key.
-#[derive(Clone, Copy, Default, PartialEq)]
+/// All that the answer depends on beside the key. The origin is asked for itself: `world_source::reset` moves it
+/// without a new pack generation.
+#[derive(Clone, Copy, PartialEq)]
 struct Source {
     packs: u32,
-    podium: bool,
+    kind: WorldSourceKind,
+    origin: PlaceOriginFrame,
+}
+
+impl Source {
+    fn now() -> Self {
+        Self { packs: crate::bay::pack_gen(), kind: world_source::active_kind(), origin: world_source::origin() }
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +73,7 @@ impl FloorCells {
 
 #[derive(Default)]
 struct Pristine {
-    source: Source,
+    source: Option<Source>,
     sectors: FastMap<(Key, bool), Kept>,
     floors: std::collections::VecDeque<([i32; 3], FloorCells)>,
     bytes: usize,
@@ -75,7 +88,7 @@ thread_local! {
 impl Pristine {
     /// Forgets everything if the survey is not the one it came from.
     fn renew(&mut self) {
-        let source = Source { packs: crate::bay::pack_gen(), podium: crate::podium::on() };
+        let source = Some(Source::now());
         if self.source != source {
             *self = Self { source, ..Default::default() };
         }

@@ -1861,3 +1861,27 @@ fn remembered_sectors_stay_inside_the_devices_share() {
     pristine::open(1 << 28);
     assert_eq!(pristine::kept(), (0, 0, 24 << 20));
 }
+
+#[test]
+fn a_remembered_sector_goes_when_the_origin_or_the_source_changes() {
+    let mut s = crate::Scratch::new();
+    let key = Key { x: 0, y: 4, z: 28, level: 0 };
+    let mut asked = |why: &str| {
+        let before = crate::bodies::stats::sector_builds();
+        pristine::fill(&mut s, key);
+        pristine::fill(&mut s, key);
+        assert_eq!(crate::bodies::stats::sector_builds().wrapping_sub(before), 1, "{why}");
+    };
+    asked("the first ask");
+    crate::world_source::set_origin(300, 37, 300);
+    asked("a new origin");
+    // Unlike `set_origin`, this leaves the pack generation as it is.
+    let packs = crate::bay::pack_gen();
+    crate::world_source::reset();
+    assert_eq!(crate::bay::pack_gen(), packs);
+    asked("the origin put back");
+    crate::podium::set(true);
+    asked("the podium");
+    crate::podium::set(false);
+    asked("the town again");
+}
