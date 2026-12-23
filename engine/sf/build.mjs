@@ -2,7 +2,11 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--fast [--reuse <an earlier build>]]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]]
+//
+// `--place` says how the release's files and their Brotli copies may reach the output, first choice first
+// (sf/release-files.mjs, #2423): sharing blocks with ~/.village where the disk can, else hard-linked, else copied. Write
+// inside the output's release folder only with `writeApart`: a hard-linked file is the original.
 //
 // `--fast` is for local QA and Studio sessions, never a release: the release's objects (tiles, far, names, graphs,
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
@@ -24,7 +28,7 @@
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
-import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
@@ -35,14 +39,13 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
-import { cityGraphs, kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
+import { cityGraphs, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
-import { said as wiresSaid, wiresForRelease } from './wires.mjs'
-import { buildMap } from './map.mjs'
+import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { bundleHorizon, makePack, streamPacks } from './stream-packs.mjs'
@@ -56,6 +59,8 @@ import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createFreshSfOutput } from './build-output.mjs'
+import { aside } from './build-aside.mjs'
+import { WAYS, releaseFiles, sumFiles, writeApart } from './release-files.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
@@ -79,6 +84,8 @@ const PYTHON = join(VILLAGE, 'bay', 'venv', 'bin', 'python')
 const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
 const browserCore = process.argv.includes('--browser-core') || (!fast && !process.argv.includes('--full-core'))
+const placeWays = arg('place', WAYS.join(',')).split(',')
+if (placeWays.some((way) => !WAYS.includes(way))) { console.error(`--place takes ${WAYS.join(', ')}`); process.exit(1) }
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
@@ -136,6 +143,11 @@ const js = (text) => text.replace(NAMED, '$1$2$3.js')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail = (why) => { console.error(why); process.exit(1) }
+// Where the build's time goes (#2423): each stage named as it ends, and one line of them at the end.
+const stages = []
+let stageFrom = performance.now()
+const stage = (name) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
+const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
@@ -373,20 +385,11 @@ if (existsSync(shippedWeaponsDir) && readdirSync(shippedWeaponsDir).some((f) => 
   }
 }
 
+stage('page')
+
 // ── The city: a release, written by its owner, or as a run staged it ──
 if (realm.release !== 'current.json') fail('sf/realm.json must name its release pointer: "release": "current.json"')
-const cloneFile = (from, to) => {
-  mkdirSync(dirname(to), { recursive: true })
-  try { copyFileSync(from, to, fsConstants.COPYFILE_FICLONE) } catch { copyFileSync(from, to) }
-}
-const cloneTree = (from, to) => {
-  for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue
-    const src = join(from, entry.name), dst = join(to, entry.name)
-    if (entry.isDirectory() || (entry.isSymbolicLink() && statSync(src).isDirectory())) cloneTree(src, dst)
-    else cloneFile(src, dst)
-  }
-}
+const placed = releaseFiles(placeWays)
 
 if (staged) {
   // As a run staged it: a pointer and the one release it names. The data lane's folder keeps releases side by side, so
@@ -421,7 +424,8 @@ if (staged) {
     if (extraCars.length) addExtraCars(relDst, linkFrom)
   } else {
     // Not what a run keeps beside it for itself (`.bay-store`, a link to its store of objects): only the release's files.
-    cloneTree(relSrc, relDst)
+    placed.placeTree(relSrc, relDst)
+    console.log(`  release files: ${placed.said()}`)
   }
 } else {
   if (!existsSync(PYTHON)) fail(`${PYTHON} is missing: the Bay's Python environment (bay/README.md)`)
@@ -431,6 +435,7 @@ if (staged) {
   const candidate = /^([0-9a-f]{64}) .*staged/m.exec(made.stdout)?.[1]
   if (!existsSync(join(out, 'sf', 'current.json')) && candidate) writeFileSync(join(out, 'sf', 'current.json'), JSON.stringify({ version: 1, release: candidate, manifest: `releases/${candidate}/manifest.json` }, null, 2) + '\n')
 }
+stage('release files')
 const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8'))
 const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
@@ -452,6 +457,17 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
 const GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
+const RELEASE = join(out, 'sf', dirname(pointer.manifest))
+// Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
+// and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
+  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
+  ? join(reuse, 'bay/wires.bin') : null
+// In threads of their own while this one does the rest (sf/build-aside.mjs); each is awaited where it is written.
+const placesMade = buildPlaces()
+const kerbsAside = aside('kerbs', { graphs: GRAPHS })
+const wiresAside = reusedWires ? null : aside('wires', { release: RELEASE, manifest })
+const mapAside = aside('map', { releaseDir: RELEASE, graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
 const bridges = bridgesBin(undefined, GRAPHS, join(out, 'sf', dirname(pointer.manifest), 'tiles', '0'))
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
 const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: coreWasmBytes, bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
@@ -461,7 +477,7 @@ const squaresBin = squaresBytes(marksMade)
 writeFileSync(join(out, 'bay/marks-squares.bin'), squaresBin)
 realm.bay = { heroes: JSON.parse(heroesRaw), marksSquares: Buffer.from(squaresBin).toString('base64') }
 console.log(`  road marks: ${said(marks)}`)
-const kerbs = kerbsBytes(kerbsIn(GRAPHS))
+const { bytes: kerbs } = await kerbsAside
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
@@ -483,12 +499,7 @@ writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
 console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
 console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
-// Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
-// and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
-const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
-  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
-  ? join(reuse, 'bay/wires.bin') : null
-const wiresBytes = reusedWires ? readFileSync(reusedWires) : wiresForRelease(join(out, 'sf', dirname(pointer.manifest)), manifest).bytes
+const wiresBytes = reusedWires ? readFileSync(reusedWires) : (await wiresAside).bytes
 writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
 console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)
 // The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
@@ -501,6 +512,7 @@ if (realm.street) {
   realm.street.junctions = JUNCTIONS_FILE
   console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
 }
+stage('roads and rules')
 
 /**
  * `--extra-car` (#961): the linked release's `cars` link becomes a folder of links to its files, so nothing is written
@@ -529,16 +541,19 @@ function addExtraCars(relDst, linkFrom) {
   writeFileSync(join(carsDst, 'index.json'), JSON.stringify(index))
 }
 
+/** Files whose name in the Brotli cache (sha256 of the bytes and `q<quality>`) is known already. */
+const brSums = new Map()
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
   const relDir = join(out, 'sf', dirname(pointer.manifest))
   const packsDir = join(relDir, 'packs')
   const writePack = (name, paths) => {
     const entries = [...paths].sort().map((p) => [p, readFileSync(join(relDir, p))])
-    mkdirSync(packsDir, { recursive: true })
-    const pack = makePack(entries)
-    packsMeta.hashes[name] = createHash('sha256').update(pack).digest('hex')
-    writeFileSync(join(packsDir, name), pack)
+    const pack = makePack(entries), at = join(packsDir, name), hash = createHash('sha256').update(pack)
+    // The name of its Brotli copy too, while its bytes are here: the Brotli pass need not read it back.
+    brSums.set(at, hash.copy().update(`q${quality}`).digest('hex'))
+    packsMeta.hashes[name] = hash.digest('hex')
+    writeApart(at, pack)
     return entries.length
   }
   const packsMeta = { dir: 'packs/', hashes: {} }
@@ -602,12 +617,13 @@ if (!noPacks) {
     console.log(`  release packs: ${packedFiles} objects into ${packCount} packs`)
   }
 }
-const placesMade = buildPlaces()
+stage('packs')
 writeFileSync(join(out, 'bay/places.json'), placesMade.bytes)
 console.log(`  neighborhoods: ${placesMade.summary}`)
-const mapMade = buildMap({ releaseDir: join(out, 'sf', dirname(pointer.manifest)), graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
+const mapMade = await mapAside
 writeFileSync(join(out, 'bay/map.bin'), mapMade.bytes)
 console.log(`  3D map & GPS: ${mapMade.summary}`)
+stage('places and map')
 // The loader (page/loading.html, sf/loading-page.mjs): the realm's name and its postcards, there from the first byte
 // (just after the engine's canvas, which main.ts takes as the page's first), each card written beside the page under a
 // name of its bytes. The page's script is asked for from the head (modulepreload), so that the loader's bytes before
@@ -803,6 +819,8 @@ put('sf/CREDITS.txt', [
   '',
 ].join('\n'))
 
+stage('cars and page record')
+
 // ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
 // Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site. sf/landing.mjs writes its
 // releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
@@ -811,6 +829,8 @@ if (landingScript) {
   const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before Brotli), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
+
+stage('landing')
 
 // A release's raw graph/ is build input, omitted by deploy. Players use the folded junction
 // graph, GPS map and survey packs. Bind these and loose fleet/resident assets to this build's
@@ -851,6 +871,8 @@ if (fast) {
   console.log(`${relative(process.cwd(), out)} (--fast, not for release): ${esbuild ? `${bundleCount} bundled chunks (from ${moduleCount} modules)` : `${moduleCount} modules`}, ${own} files written (${(ownBytes / 1048576).toFixed(1)} MB), ${linked} release folders linked, no Brotli`)
   console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names`)
   console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
+  stage('offline list')
+  console.log(saidStages())
   process.exit(0)
 }
 
@@ -864,14 +886,19 @@ mkdirSync(CACHE, { recursive: true })
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
 const allFiles = files(out).filter((f) => f !== join(out, 'sf/current.json') && !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
+stage('list')
 const uncached = []
 const entries = []
+// Reading and hashing what is not hashed yet (6 GB of city) is most of a warm build's Brotli pass: in threads.
+const unsummed = allFiles.filter((f) => !brSums.has(f))
+const sums = await sumFiles(unsummed, `q${quality}`, Math.min(8, availableParallelism()))
+unsummed.forEach((f, i) => brSums.set(f, sums[i]))
 for (const file of allFiles) {
-  const body = readFileSync(file), sum = createHash('sha256').update(body).update(`q${quality}`).digest('hex'), cached = join(CACHE, `${sum}.br`)
-  const media = /\.(mp4|m4a)$/.test(file)
-  entries.push({ file, size: body.length, cached, media })
+  const cached = join(CACHE, `${brSums.get(file)}.br`), media = /\.(mp4|m4a)$/.test(file)
+  entries.push({ file, size: statSync(file).size, cached, media })
   if (!media && !existsSync(cached)) uncached.push({ file, cached })
 }
+stage('hash')
 // Deduplicate identical bodies across files before compressing in parallel.
 const uniqueUncached = [...new Map(uncached.map((u) => [u.cached, u])).values()]
 if (uniqueUncached.length >= 4) {
@@ -934,17 +961,19 @@ if (uniqueUncached.length >= 4) {
     renameSync(tmp, job.cached)
   }
 }
+stage('compress')
 let raw = 0, br = 0, code = 0, codeBr = 0, compressed = uniqueUncached.length
 const sentOf = new Map()
 for (const { file, size, cached, media } of entries) {
   const brSize = !media && existsSync(cached) ? statSync(cached).size : size
   // Worth it only where it is smaller, and never for video or music (H.264 and AAC are squeezed already; the eggs').
-  if (!media && brSize < size) cloneFile(cached, `${file}.br`)
+  if (!media && brSize < size) placed.place(cached, `${file}.br`)
   const sent = media ? size : Math.min(brSize, size)
   sentOf.set(file, sent)
   raw += size; br += sent
   if (!relative(out, file).startsWith(join('sf', 'releases'))) { code += size; codeBr += sent }
 }
+stage('Brotli copies')
 writeOfflinePointer(pointer)
 // What each release object costs on the wire, by its sha256 (#1623): the page's offline download shows the exact size
 // for a device's tier (page/offline.ts). Written after the Brotli copies, beside the manifest, which it leaves alone.
@@ -960,7 +989,7 @@ writeOfflinePointer(pointer)
     } else for (const v of Object.values(o)) walk(v)
   }
   walk(manifest)
-  writeFileSync(join(relDir, 'wire.json'), JSON.stringify({ version: 1, sizes }))
+  writeApart(join(relDir, 'wire.json'), JSON.stringify({ version: 1, sizes }))
   console.log(`  wire sizes: ${Object.keys(sizes).length} release objects in wire.json`)
 }
 
@@ -969,3 +998,7 @@ console.log(`${relative(process.cwd(), out)}: ${esbuild ? `${bundleCount} bundle
 console.log(`  page, code and kept things: ${mb(code)} (${mb(codeBr)} brotli)`)
 console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names, ${Object.keys(manifest.graph ?? {}).length} graphs, ${Object.keys(manifest.far?.tiles ?? {}).length} far keys; ${mb(raw - code)} (${mb(br - codeBr)} brotli)`)
 console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
+const spoiled = placed.changed()
+if (spoiled.length) fail(`${spoiled.length} hard-linked original(s) were written during the build: ${spoiled.slice(0, 5).join(', ')}. Restore them (services/deploy/data.mjs fetch --force) and write that output with writeApart (sf/release-files.mjs)`)
+stage('sizes')
+console.log(saidStages())
