@@ -42,8 +42,12 @@ for (const [, id, low, high] of readFileSync(new URL('../core/engine-sound/src/s
 
 const wasm = (await WebAssembly.instantiate(readFileSync(new URL('../page/engine-sound.wasm', import.meta.url)), {})).instance.exports
 if (wasm.kinds() !== LIVE_ENGINES.length) fail(`the wasm has ${wasm.kinds()} engines, the page names ${LIVE_ENGINES.length}`)
-if (liveEngineFor('Richter K3') !== 0) fail('the Richter K3 has no live engine')
-if (liveEngineFor('blue saloon') !== -1) fail('a car with no live engine was given one')
+// A car's live engine is of the kind its rendered loops are, so the fallback is the same car.
+const { profiles } = JSON.parse(readFileSync(new URL('../../tools/engine-sim/engines/voxelwright/profiles.json', import.meta.url), 'utf8'))
+const LOOPS = { turbo_six: 'b58', flat_v8: 'gt_v8', turbo_boxer: 'rally_boxer', inline_four: 'city_i4', van_v6: 'van_v6', truck_v8: 'truck_v8', kart_single: 'kart_single', moped_single: 'moped_single' }
+const live = (car) => LIVE_ENGINES[liveEngineFor(car)].id
+for (const p of profiles) for (const car of p.cars) if (LOOPS[live(car)] !== p.id) fail(`${car} is ${live(car)} live, and ${p.id} in loops`)
+for (const made of ['flying bathtub', '']) if (live(made) !== 'inline_four') fail(`a made car "${made}" is ${live(made)}, want inline_four`)
 if (revsOf(0.15) !== 0 || revsOf(0.99) !== 1 || pedalOf(0.1) !== 0 || pedalOf(1) !== 1) fail('revsOf, pedalOf: game 0.15 to 0.99 is idle to redline, 0.1 is off the pedal and 1 flat out')
 
 /** `seconds` of engine `kind`; `game(t)` gives [revs, pedal, level] and may send events. */
@@ -164,13 +168,16 @@ async function inChrome() {
   }, [car, rpm])
   try {
     const page = await open(false)
-    const id = 'turbo_six', rpm = idle[id] + (redline[id] - idle[id]) * 0.6
-    const got = await listen(page, 'Richter K3', 0.15 + 0.84 * 0.6)
-    const x = Float32Array.from(got.x), on = comb(x, got.sr, rpm / 120), off = comb(x, got.sr, rpm / 120 * 1.06)
-    console.log(`  Richter K3 -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm.toFixed(0)} rpm: ${db(rms(x)).toFixed(1)} dB, comb ${on.toFixed(0)} dB (a semitone off ${off.toFixed(0)})`)
-    if (got.id !== id || !got.live) fail(`Richter K3: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
-    if (on < COMB_DB || off > on - COMB_DB) fail('Richter K3: the page\'s output is not on the harmonics of the engine at that rpm')
-    if (!got.own) fail('Richter K3: a gear change was not passed to its engine')
+    // One car after another, as a player swaps them: each starts its own engine in the same worklet.
+    for (const car of profiles.map((p) => p.cars[0])) {
+      const id = live(car), rpm = idle[id] + (redline[id] - idle[id]) * 0.6
+      const got = await listen(page, car, 0.15 + 0.84 * 0.6)
+      const x = Float32Array.from(got.x), on = comb(x, got.sr, rpm / 120), off = comb(x, got.sr, rpm / 120 * 1.06)
+      console.log(`  ${car} -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm.toFixed(0)} rpm: ${db(rms(x)).toFixed(1)} dB, comb ${on.toFixed(0)} dB (a semitone off ${off.toFixed(0)})`)
+      if (got.id !== id || !got.live) fail(`${car}: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
+      if (on < COMB_DB || off > on - COMB_DB) fail(`${car}: the page's output is not on the harmonics of the engine at that rpm`)
+      if (!got.own) fail(`${car}: a gear change was not passed to its engine`)
+    }
     const out = await listen(page, null, 0)
     if (out.id !== null || rms(Float32Array.from(out.x)) > 1e-3) fail(`out of the car the engine still sounds (${out.id}, rms ${rms(Float32Array.from(out.x))})`)
 

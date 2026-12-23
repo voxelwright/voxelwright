@@ -630,7 +630,7 @@ export function createAiAudio(
   let simEngines = !!opts.simEngines
   const chooseEngine = () => {
     const name = simEngines && mode === 'ai' && manifest ? engineCarName : null
-    const kind = name !== null && !liveBroken ? liveEngineFor(name) : -1
+    const kind = name === null || liveBroken ? -1 : liveEngineFor(name)
     liveEngine.choose(kind < 0 ? null : LIVE_ENGINES[kind].id)
     loopEngine.choose(name === null || kind >= 0 ? null : engineFor(manifest?.engines, name, manifest?.engineFallback))
     simEngine = kind < 0 ? loopEngine : liveEngine

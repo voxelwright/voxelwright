@@ -15,7 +15,7 @@ Voxelwright plays recorded/AI-generated samples alongside a zero-import AudioWor
    - Verify with `node engine/test/ai-audio.mjs --local-packs` and `node engine/sound/packs/build-world.mjs --local --verify`.
 2. **Engine-sim combustion loops (`tools/engine-sim/`, `engine/sound/engine-loops.mjs`, `engine/page/sound/sim-engine.ts`):**
    - With Settings → Engine sound → Simulated (`?engines=sim`), combustion cars play rendered rpm/load loops through `dsp.ts` `EngineLoops`, muting shared engine beds while active.
-   - **Live engines (#2503) replace the loops car by car**, Richter K3 first: `engine/core/engine-sound` (Rust) → `page/engine-sound.wasm` → `dsp.ts` `LiveEngine` → `live-engine.ts`. The game keeps rpm, pedal and gears. Add an engine in `spec.rs` and `LIVE_ENGINES` in the same order, then run `node engine/test/engine-live.mjs --wav <dir>`.
+   - **Live engines (#2503) play for all eight combustion engines**; the loops are the fallback: `engine/core/engine-sound` (Rust) → `page/engine-sound.wasm` → `dsp.ts` `LiveEngine` → `live-engine.ts`. The game keeps rpm, pedal and gears. Add an engine in `spec.rs` and `LIVE_ENGINES` in the same order, then run `node engine/test/engine-live.mjs --wav <dir>`.
 3. **AudioWorklet synthesiser (`engine/page/sound/dsp.ts`, `patch.ts`, `sound.ts`, `world.ts`):**
    - Runs playable instruments, custom realm-rule patches/modes, and `?audio=synth` fallback.
    - **Zero-import single module:** `dsp.ts` must have zero runtime imports so it loads cleanly as an AudioWorklet (`village-voice`) and runs identically in Node (`new Synth(rate).render(l, r)`).
