@@ -1,0 +1,336 @@
+"""Stage a private copy of the pinned city with its street ground re-made from the citywide survey (#2418).
+
+    PYTHON engine/bay/ground_stage.py OUT --kerbs curbs.geojson [--around X Z METRES]
+
+Reads the pinned release and the retained inputs, and changes neither. OUT becomes a staged folder for
+`node engine/sf/build.mjs --fast --staged OUT --out DIR`. Buildings and trees are left as they are.
+"""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
+import io
+import json
+from hashlib import sha256
+from pathlib import Path
+import struct
+import subprocess
+import zipfile
+
+import numpy as np
+from PIL import Image
+from scipy.ndimage import binary_opening, distance_transform_edt, gaussian_filter, median_filter, uniform_filter
+import shapely
+from shapely.geometry import LineString, box, shape
+from shapely.ops import linemerge
+
+from coverage import bounds
+from street_detail import furthest, half_width
+from street_graph import PROJECT, clip_motorway_kerbs, ground_way
+from street_surface import ISLAND, OPEN, ROAD, STEPS, WALK, Survey, mask, parts
+
+HERE = Path(__file__).resolve().parent
+BAY = Path.home() / ".village/engine/bay"
+ASPHALT, PAVEMENT, GRASS, STAIR = np.uint8([0, 1, 2, 64])
+STEEP = 0.2  # nobody paves open ground this steep without steps
+BANK = 0.5  # no street, sidewalk or yard climbs like this. The city's steepest street is near 0.3
+WIDE = 5  # metres from the road where a sidewalk ends and a slope counts as open ground
+CROSS = 0.02  # a walk's fall towards its kerb
+LEVEL = 1  # cells a walk may stand off its road's grade before it is laid again
+UPPER = 15  # cells. A walk this far off its road's grade at the kerb stands on a wall of its own and stays there
+REACH = 24  # metres of the neighbours' ground a tile reads, so both sides of an edge get one height
+LEAFY = 0.35  # of the picture within 7.5 m. Open ground greener than this is planted
+
+
+def frame(points):
+    p = np.asarray(points, float)[:, :2]
+    e, n = PROJECT.transform(p[:, 0], p[:, 1])
+    return np.c_[(np.asarray(e) - 500000) * 10, (4250000 - np.asarray(n)) * 10]
+
+
+def lines(geometry):
+    return [geometry["coordinates"]] if geometry["type"] == "LineString" else geometry["coordinates"]
+
+
+def read_kerbs(path):
+    """(layer, objectid, points) of the city's whole kerb file."""
+    return [(f["properties"]["layer"], f["properties"]["objectid"], frame(line))
+            for f in json.loads(Path(path).read_bytes())["features"] if f["geometry"] for line in lines(f["geometry"])]
+
+
+def survey(inputs, graphs, kerbs):
+    lots, roads, steps, raised = {}, {}, {}, {}
+    for name, graph in graphs.items():
+        with zipfile.ZipFile(inputs / (name + ".zip")) as src:
+            for f in json.loads(src.read("landuse.geojson"))["features"]:
+                if f["geometry"]:
+                    g = shapely.transform(shape(f["geometry"]), frame)
+                    lots[g.wkb] = g
+        for r in graph["roads"] + graph["closed"]:
+            key = tuple(sorted(map(tuple, r["line"])))
+            (roads if ground_way(r) else raised)[key] = (r["line"], half_width(r["lanes"]), furthest(r["lanes"]))
+        for e in graph["pavements"]:
+            if e["kind"] == "steps" and ground_way(e):
+                steps[tuple(sorted(map(tuple, e["line"])))] = e["line"]
+    return (Survey([(layer, points) for layer, _, points in kerbs], lots.values(), roads.values(), steps.values()),
+            [LineString(line).buffer(far) for line, _, far in raised.values()])
+
+
+def road_kerbs(name):
+    """The square's kerbs as the edge its road shares with a walk or an island. The survey also has the kerbs of streets
+    nobody built, and the core takes the ground between two kerbs for road."""
+    w, n, e, s = [v * 10 for v in bounds(name)]
+    faces = CITY.faces(w - 50, n - 50, e + 50, s + 50)
+    beside = shapely.union_all([faces[WALK], faces[ISLAND]]).buffer(0.5)
+    inner = box(w - 49, n - 49, e + 49, s + 49)
+    edge = faces[ROAD].boundary.intersection(beside).intersection(inner)
+    edge = list(parts(edge, "LineString"))
+    merged = linemerge(edge) if edge else shapely.MultiLineString()
+    rows = []
+    for i, line in enumerate(parts(merged, "LineString")):
+        points = [[round(x), round(z)] for x, z in shapely.simplify(line, 0.2).coords]
+        points = [p for k, p in enumerate(points) if k == 0 or p != points[k - 1]]
+        if len(points) > 1 and line.length >= 10:
+            rows.append({"id": f"{name}/{i}", "line": points})
+    return name, rows
+
+
+def picture(inputs, squares, x0, z0, wide):
+    """How leafy the aerial picture is around each sample, from the squares that cover it."""
+    leaf, seen = np.zeros((wide, wide), np.float32), np.zeros((wide, wide), bool)
+    for name in squares:
+        w, n, e, s = [v * 10 for v in bounds(name)]
+        if e <= x0 or w >= x0 + wide * 5 or s <= z0 or n >= z0 + wide * 5:
+            continue
+        with zipfile.ZipFile(inputs / (name + ".zip")) as src:
+            red = np.asarray(Image.open(io.BytesIO(src.read("naip.png"))).convert("RGB"))[:, :, 0].astype(np.float32)
+            nir = np.asarray(Image.open(io.BytesIO(src.read("naip-nir.png"))).convert("RGB"))[:, :, 0].astype(np.float32)
+        pad = (red.shape[0] - 2000) // 2
+        green = uniform_filter(((nir - red) / (nir + red + 1) > 0.12).astype(np.float32), 15)
+        j, i = np.meshgrid(*[np.arange(wide)] * 2, indexing="ij")
+        col, row = (x0 + i * 5 - w) // 5 + pad, (z0 + j * 5 - n) // 5 + pad
+        ok = (col >= 0) & (col < red.shape[1]) & (row >= 0) & (row < red.shape[0]) & ~seen
+        leaf[ok] = green[row[ok], col[ok]]
+        seen |= ok
+    return leaf, seen
+
+
+def kerb_grade(height, road, away):
+    """The road's height at the kerb straight across from each sample: a plane through the road near it, read at the
+    kerb. The nearest road sample would do on the flat, but on a hill it jumps along the kerb and leaves steps."""
+    near = lambda a: gaussian_filter(a, 2.5, mode="constant", truncate=3.2)
+    z, x = np.indices(height.shape, float)
+    w = road.astype(float)
+    total = near(w)
+    ok = total > 1e-3
+    safe = np.where(ok, total, 1)
+    mz, mx, mh = [near(w * a) / safe for a in (z, x, height)]
+    zz, xx, zx = near(w * z * z) / safe - mz * mz, near(w * x * x) / safe - mx * mx, near(w * z * x) / safe - mz * mx
+    zh, xh = near(w * z * height) / safe - mz * mh, near(w * x * height) / safe - mx * mh
+    zz, xx = zz + 0.1, xx + 0.1  # a sliver of road says nothing about the slope across it
+    whole = zz * xx - zx * zx
+    dz, dx = (zh * xx - xh * zx) / whole, (xh * zz - zh * zx) / whole
+    nz, nx = np.gradient(total)
+    size = np.maximum(np.hypot(nz, nx), 1e-9)
+    kerb = np.maximum(away - 0.5, 0)
+    return np.where(ok, mh + dz * (z + nz / size * kerb - mz) + dx * (x + nx / size * kerb - mx), np.nan)
+
+
+def relay(height, ground, still):
+    """Heights (1 m samples, 10 cm units) with each walk laid beside its road, and open ground cleared of lidar rubble.
+    The bank behind a walk then starts at the walk's back, as a wall or a slope, instead of running down over it."""
+    old = height.astype(float)
+    road = ground == ROAD
+    new = old.copy()
+    if road.any():
+        away = distance_transform_edt(~road)
+        grade = kerb_grade(old, road, away) + 10 * CROSS * away
+        off = np.abs(old - grade)
+        walk = (ground == WALK) & (away <= 6) & ~still & ~np.isnan(grade)
+        kerb = walk & (away < 2)
+        if kerb.any():
+            # A bank that spilled over the back of a walk is high too, so the kerb side answers for the whole width.
+            j, i = distance_transform_edt(~kerb, return_distances=False, return_indices=True)
+            walk &= (off[j, i] < UPPER) & (off > LEVEL)
+            new[walk] = np.rint(grade[walk])
+    # Three metres of median takes a lump out and leaves the hill. Only among open samples.
+    rough = (ground == OPEN) & ~still
+    calm = median_filter(new, 3)
+    new[rough] = calm[rough]
+    return new.astype(height.dtype)
+
+
+def slope(height):
+    z, x = np.gradient(uniform_filter(height.astype(float) / 10, 3))
+    return np.hypot(z, x)
+
+
+def banks(height, ground, still):
+    """Samples too steep for what the survey or the bake calls them, and open ground too steep to pave. On a lot
+    only a broad slope counts: a garden wall is steep too, and both its sides are still yard."""
+    climb = slope(height)
+    away = distance_transform_edt(ground != ROAD) if (ground == ROAD).any() else np.full(ground.shape, np.inf)
+    loose = (ground == OPEN) | ((ground == WALK) & (away > WIDE))
+    bank = climb > BANK
+    bank &= (ground > 0) | binary_opening(bank, np.ones((5, 5)))
+    return bank & ~still, loose & (climb > STEEP) & ~still
+
+
+@lru_cache(64)
+def baked(a, b):
+    """A pinned tile's heights, and which of those samples are steps. None where the city has no tile."""
+    path = PINNED / f"tiles/0/{a}_{b}.bay"
+    if not path.exists():
+        return None
+    blob = path.read_bytes()
+    h = struct.unpack_from("<16i", blob)
+    height = np.frombuffer(blob, "<i2", h[5] ** 2, 64).reshape(h[5], h[5])
+    cls = np.frombuffer(blob, np.uint8, h[9] ** 2, 64 + 2 * h[5] ** 2 + 2 * h[9] ** 2).reshape(h[9], h[9])
+    off = (h[6] - h[10]) // h[8]  # the heights start inside the surfaces' margin
+    return height, (cls[off:, off:][::2, ::2][:h[5], :h[5]] & 71) == 65
+
+
+def around(a, b):
+    """A tile's heights and steps with REACH metres of its neighbours. Edges of the city repeat their last sample."""
+    height, steps = baked(a, b)
+    n, r = height.shape[0] - 1, REACH
+    height, steps = np.pad(height, r, mode="edge"), np.pad(steps, r)
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            other = baked(a + dx, b + dz) if dx or dz else None
+            if other is None:
+                continue
+            i0, i1 = max(-r, dx * n), min(n + r, dx * n + n)
+            j0, j1 = max(-r, dz * n), min(n + r, dz * n + n)
+            here = np.s_[j0 + r:j1 + r + 1, i0 + r:i1 + r + 1]
+            there = np.s_[j0 - dz * n:j1 - dz * n + 1, i0 - dx * n:i1 - dx * n + 1]
+            height[here], steps[here] = other[0][there], other[1][there]
+    return height, steps
+
+
+def resurface(cls, tint, ground, leaf, seen, held, bank, steep):
+    """New classes and tints. `held` samples (under a bridge or viaduct) stay as baked, and so does a lot but for its banks."""
+    kind, out, paint = cls & 7, cls.copy(), tint.copy()
+    ours = np.isin(kind, (0, 1, 2, 6)) & ~held & (ground > 0)
+    grass = steep | (ground == OPEN) & np.where(seen, leaf > LEAFY, kind == GRASS)
+    # Open ground that was never street or paving keeps what the bake saw there: sand, water, a yard.
+    want = np.select([ground == ROAD, ground == STEPS, grass, ground == WALK, ground == OPEN],
+                     [ASPHALT, PAVEMENT, GRASS, PAVEMENT, PAVEMENT], kind)
+    want = np.where((ground == ISLAND) & (kind == ASPHALT), PAVEMENT, want)
+    want = np.where((ground == OPEN) & (kind == 6), kind, want)
+    # A bank is planted whoever owns it. Buildings and steps keep theirs, and so does a street that was baked as one.
+    bank = bank & ~held & ((cls & 80) == 0) & (ground != STEPS)
+    want = np.where(bank & np.isin(kind, (1, 2, 6)), GRASS, want)
+    ours |= bank & (kind == 6)
+    changed = ours & (want != kind)
+    # Leaves and the building over a sample survive. Marks that only the old surface could carry do not.
+    out[changed] = (cls[changed] & 24) | want[changed]
+    out[ours & (ground == STEPS)] |= STAIR
+    asphalt = tint[(cls & 159) == 0]
+    if asphalt.size:
+        paint[changed & (want == ASPHALT)] = np.median(asphalt)
+    return out, paint, changed
+
+
+def start(args, kerbs):
+    global CITY, RAISED, INPUTS, SQUARES, OUT, PINNED
+    INPUTS, OUT, PINNED = args.bay / "sf-450-city/inputs", args.release, args.pinned
+    graphs = {p.stem: json.loads(p.read_bytes()) for p in (OUT / "graph").glob("*.json")}
+    SQUARES = sorted(graphs)
+    CITY, RAISED = survey(INPUTS, graphs, kerbs)
+    RAISED = shapely.STRtree(RAISED)
+
+
+def under(x0, z0, wide, step):
+    """Samples below a bridge or viaduct."""
+    area = box(x0, z0, x0 + wide * step, z0 + wide * step)
+    over = [RAISED.geometries[i] for i in RAISED.query(area)]
+    return mask(shapely.union_all(over), x0, z0, wide, step) if over else np.zeros((wide, wide), bool)
+
+
+def tile(key):
+    path = OUT / "tiles/0" / (key + ".bay")
+    blob = bytearray(path.read_bytes())
+    h = struct.unpack_from("<16i", blob)
+    if h[4] != 10 or h[8] != 5:
+        raise ValueError(f"not a near tile: {key}")
+    wide, x0, z0 = h[9], h[10], h[11]
+    at = 64 + 2 * h[5] ** 2 + 2 * wide ** 2
+    cls = np.frombuffer(blob, np.uint8, wide ** 2, at).reshape(wide, wide)
+    tint = np.frombuffer(blob, np.uint8, wide ** 2, at + wide ** 2).reshape(wide, wide)
+    ground = CITY.raster(x0, z0, wide)
+    held = under(x0, z0, wide, 5)
+    leaf, seen = picture(INPUTS, SQUARES, x0, z0, wide)
+    height, steps = around(*map(int, key.split("_")))
+    # Heights stand on whole metres. Each reads the surface of the half metre that starts there.
+    gx, gz, n = h[6] - REACH * 10, h[7] - REACH * 10, height.shape[0]
+    metres, still = CITY.raster(gx, gz, 2 * n)[::2, ::2], under(gx, gz, 2 * n, 5)[::2, ::2] | steps
+    laid = relay(height, metres, still)
+    j, i = [((origin + 5 * np.arange(wide) - start) // 10).clip(0, n - 1) for origin, start in ((z0, gz), (x0, gx))]
+    bank, steep = [a[np.ix_(j, i)] for a in banks(laid, metres, still)]
+    out, paint, changed = resurface(cls, tint, ground, leaf, seen, held, bank, steep)
+    inner = np.s_[REACH:n - REACH, REACH:n - REACH]
+    height, laid = height[inner], laid[inner]
+    if (laid != height).any() or changed.any() or (out != cls).any():
+        blob[64:64 + laid.nbytes] = laid.tobytes()
+        blob[at:at + 2 * wide ** 2] = out.tobytes() + paint.tobytes()
+        path.unlink()  # never write through a link to the pinned file
+        path.write_bytes(blob)
+    return key, int(changed.sum())
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument("out", type=Path)
+    cli.add_argument("--kerbs", type=Path, required=True, help="the whole DataSF kerb layer, as GeoJSON")
+    cli.add_argument("--around", type=int, nargs=3, metavar=("X", "Z", "METRES"), help="only tiles near a cell")
+    cli.add_argument("--bay", type=Path, default=BAY)
+    cli.add_argument("--workers", type=int, default=4)
+    args = cli.parse_args()
+    pin = json.loads((HERE.parent / "sf/pilot/current.json").read_text())["release"]
+    if args.out.exists():
+        cli.error("choose a fresh folder")
+    args.release = args.out / "releases" / pin
+    args.pinned = args.bay / "450-city-paint/sf/releases" / pin
+    args.release.parent.mkdir(parents=True)
+    subprocess.run(["cp", "-a", "--reflink=auto", args.pinned, args.release], check=True)
+    manifest = json.loads((args.release / "manifest.json").read_text())
+
+    def record(row):
+        data = (args.release / row["path"]).read_bytes()
+        row.update(bytes=len(data), sha256=sha256(data).hexdigest())
+
+    kerbs = read_kerbs(args.kerbs)
+    tiles = manifest["levels"][0]["tiles"]
+    keys = sorted(tiles)
+    if args.around:
+        x, z, metres = args.around
+        near = box(x - metres * 10, z - metres * 10, x + metres * 10, z + metres * 10)
+        keys = [k for k in keys for a, b in [map(int, k.split("_"))]
+                if near.intersects(box(a * 2500, b * 2500, a * 2500 + 2500, b * 2500 + 2500))]
+    total = 0
+    with ProcessPoolExecutor(args.workers, initializer=start, initargs=(args, kerbs)) as pool:
+        for key, count in pool.map(tile, keys, chunksize=2):
+            record(tiles[key])
+            total += count
+        squares = [n for n in manifest["graph"] if not args.around or near.intersects(box(*[v * 10 for v in bounds(n)]))]
+        for name, rows in pool.map(road_kerbs, squares):
+            row = manifest["graph"][name]
+            path = args.release / row["path"]
+            graph = json.loads(path.read_bytes())
+            graph["kerbs"] = rows
+            clip_motorway_kerbs(graph)
+            path.unlink()
+            path.write_text(json.dumps(graph, separators=(",", ":")))
+            record(row)
+    text = json.dumps(manifest, separators=(",", ":"))
+    (args.release / "manifest.json").unlink()
+    (args.release / "manifest.json").write_text(text)
+    new = sha256(text.encode()).hexdigest()
+    args.release.rename(args.release.with_name(new))
+    (args.out / "current.json").write_text(json.dumps(
+        {"version": 1, "release": new, "manifest": f"releases/{new}/manifest.json"}))
+    print(f"release {new}: {len(keys)} tiles, {total / 4:.0f} m2 of ground changed")
+
+
+if __name__ == "__main__":
+    main()
