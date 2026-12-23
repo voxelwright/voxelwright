@@ -127,7 +127,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
      */
     prepare(frameInput: OverlayFrameInput, froxelFog: FroxelFogPass | null, taaPass: TaaPass | null, reactiveView: GPUTextureView | null, result: OverlayDrawResult): boolean {
       const {
-        encoder, to, view: v, seconds, dt, qualityTier = 'high', aspect, studioDarkBackdrop, taaReset, upscaleActive,
+        encoder, to, view: v, seconds, airSeconds = seconds, dt, qualityTier = 'high', aspect, studioDarkBackdrop, taaReset, upscaleActive,
         upscaleMode, jitter, fogLvl, goldenHaze, twilight, shownDirect, shownLow, froxelFogActive, timedBase, timedPace,
         activeProbe,
       } = frameInput
@@ -210,7 +210,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
-          froxelUpdateParamsScratch.time = seconds; froxelUpdateParamsScratch.nearDist = nearDist
+          froxelUpdateParamsScratch.time = airSeconds; froxelUpdateParamsScratch.nearDist = nearDist
           froxelUpdateParamsScratch.ambientNearDist = ambientNearDist
           // Style C (#1160): a daytime/dawn low bank reaches out past the usual 600 m (`fogBankReach`) and breaks into banks (`fogBankBreakup`), leaving night fog (#1117) untouched.
           froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000

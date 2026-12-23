@@ -11,6 +11,7 @@ import { door } from "../mind/door.mjs"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
 import { Reader } from "./newest.mjs"
+import { skyKeeper } from "./sky.mjs"
 import {
   LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND,
   ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
@@ -23,7 +24,7 @@ export function createWorldHost(ctx) {
     HOME = 'home',
     getActiveBuild, getPlugins, pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
     anchorsFor, anchorsFile, replace, send, HEADERS, BODY_MOST,
-    guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL,
+    guide, groundWord, pluggedList, plugged, forgetStage, staged, STAGE_TTL, skyAsked = null,
   } = ctx
 
 function open(of) {
@@ -56,17 +57,25 @@ function open(of) {
   /** Ids of rules asked for that the world has not yet put in: they count towards the most a world may have. */
   const awaited = new Set()
   let realm = { name: '', about: '' }
+  /** The sky everyone here is under (sky.mjs), where whoever started the server asked for one: said to who joins and when it changes, never kept among what was done. */
+  let sky = null
   /** Whether anything in it moves, burns or flows, as its process last said. */
   let moving = false
   /** Whether the world has a rule under the id for talk: the engine's own until the world's file says otherwise (its own rule put there, or the rule taken out). */
   let talks = true, given = false
   /** The world's process is told what the realm is called and is about (#264): its people, asked to think, are told where they live. Said when the world starts and when it changes. */
   // And its hour, if it says one: the world's process has the town's residents out by it, as every page there does.
-  const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
+  const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(sky ? { sky: sky.record } : {}), ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
   const note = (ask, at) => {
     if (ask.rule) { rules.set(ask.rule.id, ask.rule); awaited.delete(ask.rule.id); if (ask.rule.id === TALK.id) talks = true }
     else if (ask.unrule) { rules.delete(ask.unrule); if (ask.unrule === TALK.id) { talks = false; given = false } }
-    else if (ask.realm) { realm = of.record = changed(realm, ask.realm); called() }
+    else if (ask.realm) {
+      realm = of.record = changed(realm, ask.realm)
+      // An hour or a rain set for the realm by an ask is asked of its sky, which is what everyone here goes by.
+      const { hour, rain } = ask.realm.look ?? {}
+      if (sky && (typeof hour === 'number' || typeof rain === 'number')) sky.set({ ...(typeof hour === 'number' ? { hour } : {}), ...(typeof rain === 'number' ? { weather: rain > 0.3 ? 'rain' : 'clear' } : {}) })
+      else called()
+    }
     // Picked up, a thing's record says who holds it; put down, where it now stands, and its cells are the rows of that ask.
     else if (ask.hold !== undefined) { const t = things.get(ask.hold); if (t) t.record.held = ask.by; going.delete(ask.hold) }
     else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
@@ -129,6 +138,12 @@ function open(of) {
   }
   /** The first load of the plugins: the guide is not given out before it is done, or a model would be handed a guide without their lines. */
   const plugging = plug()
+  if (skyAsked && of.id === HOME) sky = skyKeeper({ file: `${worldFile}.sky.json`, ask: skyAsked === true ? null : skyAsked, replace, told: (record) => {
+    called()
+    // Not kept: it has the number the next kept one will have, as what a page is told beside the log does (`stream`).
+    const f = frame(ECHO, log.length, json({ by: 'the world', realm: { look: { sky: record } } }))
+    for (const r of readers) r.tell(ECHO, f)
+  } })
   called()
   // What its people remembered of talk when the world last stopped (#264): kept beside the rules' people, under a name no rule can have.
   if (peopleKept['~talk']) thread.postMessage({ talked: peopleKept['~talk'] })
@@ -241,6 +256,7 @@ function open(of) {
     for (const r of [...readers]) r.res.end()
     readers.clear()
     minds.close()
+    sky?.close()
   }
   thread.on('error', (e) => died(e))
   thread.on('exit', (code) => { if (!closing) died(`the world thread exited (${code})`) })
@@ -271,9 +287,19 @@ function open(of) {
       for (const r of readers) r.res.end()
       readers.clear()
       minds.close()
+      sky?.close()
       await thread.terminate()
     },
     guide: async (res) => { await plugging; send(res, 200, guide()) },
+    /** The sky everyone here is under: as it is now, or changed (the door lets only an admin ask, door.mjs `sky`). */
+    async sky(req, res) {
+      if (!sky) return send(res, 404, 'this world has no sky of its own')
+      if (req.method === 'POST') {
+        const why = sky.set(await body(req, 1024))
+        if (why) return send(res, 400, why)
+      }
+      send(res, 200, JSON.stringify(sky.now()), MIME_TYPES['.json'])
+    },
     plug,
     notifyCore(build) {
       announcedBuild = build
@@ -451,7 +477,7 @@ function open(of) {
     /** A helper that voices this world asks what its people were asked to think, and answers (mind/door.mjs). */
     minds: (url, res) => (down ? send(res, 503, 'the world has stopped') : minds.take(url, res)),
     mind: async (req, res) => { const b = await body(req, 4096); return down ? send(res, 503, 'the world has stopped') : minds.mind(b, res) },
-    realm: (res) => send(res, 200, JSON.stringify({ ...realm, ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), rules: [...rules.keys()] }), MIME_TYPES['.json']),
+    realm: (res) => send(res, 200, JSON.stringify({ ...realm, ...(sky ? { look: { ...realm.look, sky: sky.record } } : {}), ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), rules: [...rules.keys()] }), MIME_TYPES['.json']),
     /** Live living-city telemetry snapshot (#164): heat, witnesses, crowd mood, Smart Objects, directorBrief. */
     async city(res) {
       if (down) return send(res, 503, 'the world has stopped')
@@ -521,7 +547,9 @@ function open(of) {
       res.write(frame(GROUND, 0, Buffer.from(JSON.stringify(groundWord()))))
       for (let i = Math.max(0, from); i < log.length; i++) res.write(log[i])
       // A released world whose record says nowhere to arrive arrives where the server says (--arrive, sf/realm.json): said, not kept.
-      if (ground && !realm.arrive) res.write(frame(ECHO, log.length, Buffer.from(JSON.stringify({ by: 'the world', realm: { arrive: groundWord().arrive } }))))
+      // So is the sky (sky.mjs). In one echo: a page takes no more than one that is not kept before "now".
+      const beside = { ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), ...(sky ? { look: { sky: sky.record } } : {}) }
+      if (Object.keys(beside).length) res.write(frame(ECHO, log.length, json({ by: 'the world', realm: beside })))
       res.write(frame(NOW, log.length, Buffer.from(Float64Array.of(Date.now()).buffer)))
       for (const [thing, body] of living) res.write(frame(LIVING, 0, Buffer.from(JSON.stringify({ thing, body }))))
       if (extractionFrame) res.write(extractionFrame)

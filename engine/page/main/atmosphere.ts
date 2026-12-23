@@ -47,7 +47,7 @@ export interface DirectLightTarget {
 }
 
 export interface AtmosphereDeps {
-  march: Pick<Marcher, 'light' | 'liveSun' | 'moon' | 'beacons' | 'span' | 'air' | 'rain'>
+  march: Pick<Marcher, 'light' | 'liveSun' | 'sunFollows' | 'moon' | 'beacons' | 'span' | 'air' | 'rain'>
   core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light' | 'hero_lamp'>
   query: Pick<URLSearchParams, 'get' | 'has'>
   resetTaa: () => void
@@ -83,6 +83,10 @@ export interface Atmosphere {
     rawSun?: readonly [number, number, number],
   ): void
   setHour(h: number | null): void
+  /** The hour of a day that goes on by itself (shared-sky.ts), as often as it is asked: the light follows, and nothing that is kept from frame to frame is let go for it. */
+  follow(h: number): void
+  /** The time the clouds, the rain and the fog are drawn at (s, for a frame's `now`), where a shared world says it; else null, and they go by the page's. */
+  airTime: ((now: number) => number) | null
   setSunAngles(azimuthDeg: number, elevationDeg: number): void
   setSky(h: number, sky: Heavens, ease?: number): boolean
   ownLight(): void
@@ -205,6 +209,19 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     const { sun, rawSun, day, low } = sunOf(hour)
     march.liveSun = false
     lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
+  }
+
+  const follow = (h: number) => {
+    const next = ((h % 24) + 24) % 24
+    // The hour set, or the page back from a sleep: a cut, like any other.
+    const far = hour === null ? 24 : Math.abs(next - hour)
+    if (Math.min(far, 24 - far) > 0.5) resetTaa()
+    hour = next
+    const { sun, rawSun, day, low } = sunOf(hour)
+    march.liveSun = false
+    march.sunFollows = true
+    lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
+    march.sunFollows = false
   }
 
   const setSunAngles = (azimuthDeg: number, elevationDeg: number) => {
@@ -398,6 +415,8 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     sunOf,
     lightBy,
     setHour,
+    follow,
+    airTime: null,
     setSunAngles,
     setSky,
     ownLight,

@@ -39,6 +39,7 @@ flowchart LR
 | [engine/page/join-link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/join-link.ts) | Reads a phrase, a link or a code, and keeps what a join needs over a page load. |
 | [engine/page/wire.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/wire.ts) | What both ends share: the protocol number, message sizes, the signed words and the gathering deadline. |
 | [engine/page/door-clock.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door-clock.ts) | Keeps the server's time on the page, from the answers to its pings. |
+| [engine/page/world-sky.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/world-sky.ts), [engine/serve/sky.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve/sky.mjs) | The one sky of a server: what the hour and the weather are at a time, and the record the server keeps. `shared-sky.ts` puts it on a page. |
 | [engine/page/person-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/person-track.ts) | Draws everyone else a little in the past, between the places the server told. |
 | [engine/page/body-track.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/body-track.ts) | Draws cars and other loose bodies between the places the server told, and the car you drive on from its last. |
 | [engine/page/lateness.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lateness.ts) | How late the line is, for both. |
@@ -251,6 +252,24 @@ Cars and every other loose body come about 30 times a second, all in the same fr
 
 A server that sends no time is drawn as it comes, and so is everything with `?ahead=0`. A world of the page's own has none of this. Sounds and sparks of a hit are not held back, so they come a little before another's car is seen to hit. `engine/test/timed-cars.mjs` drives a straight, a hard turn, a wall and a stop over seeded lines, beside the old rule.
 
+### One sky for everyone
+
+Everyone in a server's city has the same hour, sun, moon, clouds, fog and rain at the same moment. Nothing of it is streamed. The server keeps one small record, `look.sky` of the realm, and says it to whoever joins and again when it changes. Each page, and the world's own process for grip and residents, works the sky out from that record and the server's clock (`skyAt` in [engine/page/world-sky.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/world-sky.ts)). A page that joins late, drops out or was in a background tab is right on its next frame.
+
+| | |
+| --- | --- |
+| The day | 48 minutes, of which the night is a third. A new world starts at 8 in the morning. |
+| The weather | Six minutes of one kind after another, picked by a seed: clear about two times in three, else overcast, fog or rain, and never rain twice in a row. Each comes over 100 s. |
+| A change by the server's keeper or an admin | The sky comes round to it in 10 s, from what was showing. |
+| A restart | The day goes on from the hour it had. `<world>.sky.json` is written every 15 s with the record and the time, and the time away does not count. |
+| Clouds, rain, fog, wind and water | Drawn at the server's time, so they are in the same place for everyone. |
+
+A visitor's own time and weather (Settings, the quick menu, `?hour=`, a race's look) do nothing there, and the controls say that the server decides. Their choice is kept for when they play alone, where nothing has changed. What a server says is checked by `readSky`. A record out of bounds is no sky, and neither is one from an older server: the page then keeps its own.
+
+The sun moves all the time, so its shadows can't be drawn anew at each step: that takes seconds, with none meanwhile. `SunMaps.follow` ([engine/page/sun.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sun.ts)) draws a second set for where the sun is now, a few tiles a frame, and changes them over once it is whole, about every 13 s.
+
+`engine/test/world-sky.mjs` holds the numbers, a restart and records from a hostile server. `engine/test/together-sky.mjs` holds three real players to one sky and takes the pictures. With `--cost` it measures what the moving sun costs a frame.
+
 ### Pages and servers of different builds
 
 A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with what to do, and its own number (`proto`) beside it: an older page is told to reload, and a newer one that the server is about to update.
@@ -304,6 +323,7 @@ Where a visitor stands on arrival is dealt by `spot`, the lowest number nobody h
 | `build` | Sets who may build: `everyone` or `admins` |
 | `say` | Sends text to everyone, as the server |
 | `rename` | Sets the name and about |
+| `sky` | Sets the hour (`hour`, 0 to 24), the minutes a day takes (`day`, 0 to stand still, else 5 or more) and the weather (`weather`: `auto`, `clear`, `overcast`, `fog`, `rain`) for everyone, any of them. Answers with the sky as it is. |
 
 Anyone let in may ask who is here (`{n, people: true}`): names only, no ids. What an admin changes is kept in `<world>.door.json` (mode 600) with the bans and the HMAC secret. A flag given at start wins over what is kept. A file that is there but can't be read stops the server, so its bans are never written over.
 
@@ -341,5 +361,7 @@ await t.shots('walk')
 t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
 await t.done()
 ```
+
+The rig's sky stands still and clear at two in the afternoon, so pictures can be compared. `query: '&hour=21'` or `'&rain=1'` sets it, and any of `--hour`, `--day-minutes` and `--weather` in `server` gives the sky back to the server.
 
 `cd engine && node test/together.mjs` is the smallest check on it (20 seconds after the build). Pass `--built` when only the server or the rules changed. `presence.ts` `everyone()`, on the page as `engine.folkHere()`, lists everyone else as they are shown: name, feet, facing, what they ride, whether they are a player, the body they chose and the one drawn (`skin`, `wears`), and their own colour. The map, the minimap and checks read that list. The body a player wears is `player-look.ts`: `mySkin()`, `setSkin()`, `onSkin()`. `cd engine && node test/together-chooser.mjs` changes a player's body in Settings and checks the one drawn.

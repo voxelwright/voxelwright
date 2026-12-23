@@ -85,6 +85,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 - the world itself (`world.log`), which stops taking changes at 256 MB;
 - the door's secret, bans, password hash and the settings an admin changed (`world.log.door.json`, readable only by you);
 - who has been here (`world.log.people.json`);
+- the hour and the weather (in a `.sky.json` file named after it), so the day goes on where it was;
 - any realms (`world.realms/`) and the finer looks of living things (`world.fine/`);
 - reports from pages (`world.log.reports.jsonl`);
 - the city's pieces (`world.releases/`), about 18 MB at first and more as people walk further.
@@ -111,6 +112,9 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 | `--private` | off | Not listed: joined by its phrase or code only |
 | `--password-file <file>` | none | A password every player must give |
 | `--admin-password-file <file>` | none | The password that makes someone an admin |
+| `--day-minutes <n>` | 48 | How long a day takes, 5 minutes or more. With 0 the hour stands still. |
+| `--hour <h>` | 8 for a new world, else the kept one | The hour it starts at, 0 to 24 (18.5 is half past six in the evening) |
+| `--weather <kind>` | `auto`, else the kept one | `auto` changes by itself. `clear`, `overcast`, `fog` or `rain` stays. |
 | `--ping-port <n>` | none | A UDP port that answers pings, so the list can show how far the server is. The list then also shows the server's address. Open it like the `--ice-ports`. |
 | `--port <n>` | 5747 | The world's own HTTP server, on `127.0.0.1` |
 | `--ice-ports <a-b>` | any | The UDP ports WebRTC uses |

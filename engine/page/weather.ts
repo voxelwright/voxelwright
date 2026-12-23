@@ -5,11 +5,12 @@
 // What sets the march itself at once (the R key, `engine.rain`, `engine.hour`, a realm's look) still does: what is
 // asked here follows from where the march is, and a change made there is taken as the weather or hour now.
 import type { Marcher } from './march.ts'
+import type { SkyNow } from './world-sky.ts'
 
 export type Weather = 'clear' | 'overcast' | 'fog' | 'rain'
 export const WEATHERS: readonly Weather[] = ['clear', 'overcast', 'fog', 'rain']
 /** What each weather is: how hard it rains, how overcast the sky is, how far the sea's fog is in. */
-const SKY: Record<Weather, { rain: number; cloud: number; fog: number }> = {
+export const SKY: Record<Weather, { rain: number; cloud: number; fog: number }> = {
   clear: { rain: 0, cloud: 0, fog: 0 },
   overcast: { rain: 0, cloud: 1, fog: 0 },
   fog: { rain: 0, cloud: 0, fog: 1 },
@@ -31,7 +32,20 @@ export function holdWeather(march: object, on: boolean): void {
   else held.delete(march)
 }
 
+/** The marches that are under a shared world's sky (shared-sky.ts), and what it is now: nothing a visitor chooses moves those. */
+const shared = new WeakMap<object, () => SkyNow>()
+export function shareWeather(march: object, now: (() => SkyNow) | null): void {
+  if (now) shared.set(march, now)
+  else shared.delete(march)
+}
+/** The hour of the shared world this march is under the sky of, or null. */
+export const sharedHour = (march: object): number | null => shared.get(march)?.().hour ?? null
+/** Whether something else lights this march now (`holdWeather`). */
+export const heldWeather = (march: object): boolean => held.has(march)
+
 export interface Skies {
+  /** Whether the sky is a shared world's: `set` and `glide` then do nothing. */
+  readonly shared: boolean
   /** The weather asked for (or, after a change from outside, the one the march is nearest). */
   readonly weather: Weather
   /** Asks for a weather: the march goes over to it in the next seconds. */
@@ -60,18 +74,20 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
   const toward = (now: number, to: number, perSecond: number, dt: number) => (now < to ? Math.min(to, now + perSecond * dt) : Math.max(to, now - perSecond * dt))
   const smooth = (t: number) => t * t * (3 - 2 * t)
   const self: Skies = {
-    get weather() { return weather },
+    get shared() { return shared.has(march) },
+    get weather() { const s = shared.get(march)?.(); return s ? s.rain > 0.5 ? 'rain' : s.fog > 0.5 ? 'fog' : s.cloud > 0.5 ? 'overcast' : 'clear' : weather },
     set(w) {
+      if (shared.has(march)) return
       weather = w
       target = { ...SKY[w] }
       // Fog that comes in comes from the sea: its front starts west of the eye and rolls east over the city.
       if (w === 'fog' && march.fog < 0.01) { rolled = 0; from = east() - REACH; march.front = from }
     },
-    get hour() { return wanted ?? hour() },
-    glide(h) { wanted = ((h % 24) + 24) % 24 },
-    get moving() { return wanted !== null || march.rain !== target.rain || march.cloud !== target.cloud || march.fog !== target.fog || rolled < 1 },
+    get hour() { return shared.has(march) ? hour() : wanted ?? hour() },
+    glide(h) { if (!shared.has(march)) wanted = ((h % 24) + 24) % 24 },
+    get moving() { return !shared.has(march) && (wanted !== null || march.rain !== target.rain || march.cloud !== target.cloud || march.fog !== target.fog || rolled < 1) },
     step(dt) {
-      if (held.has(march)) return
+      if (held.has(march) || shared.has(march)) return
       dt = Math.min(dt, 0.1)
       // Set from outside (the R key, a realm's look, a check): that is the weather now, and the hour.
       if (march.rain !== told.rain || march.cloud !== told.cloud || march.fog !== told.fog) {

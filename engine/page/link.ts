@@ -31,7 +31,7 @@ export interface Realm {
   /** Where one's feet are set down (the world's finest cells; without a height, on the ground there) and how one faces, radians. */
   arrive?: { at: [number, number] | [number, number, number]; yaw: number; pitch: number }
   /** What a page shows there: the hour (null: the sun where it always stood), rain 0 to 1, the last pass's colour and contrast in place of the hour's own, and what the finished picture is multiplied by. */
-  look?: { hour?: number | null; rain?: number; grade?: [number, number]; tint?: [number, number, number] }
+  look?: { hour?: number | null; rain?: number; grade?: [number, number]; tint?: [number, number, number]; /** The sky everyone in a server is under, whatever `hour` and `rain` say (world-sky.ts `readSky` reads it: it is a stranger's). */ sky?: unknown }
 }
 /** A realm's record after a change to it: only what a page reads of a realm (its name, about, arrival and look), whatever else a world's echo carries. */
 const changed = (record: Realm, { name = record.name, about = record.about, arrive = record.arrive, look }: Partial<Realm>): Realm =>

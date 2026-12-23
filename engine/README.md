@@ -56,6 +56,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--release-cache` | `~/.village/engine/world/releases` | Where a fetched release is kept |
 | `--arrive` | the realm's | Where people arrive: `x,y,z,yaw` |
 | `--most`, `--tiles-most`, `--ground-wait` | 8, 16, 3000 | How many people and spare tiles a released world holds, and how long a change waits for ground (ms) |
+| `--sky` | none | JSON: give the world one hour and weather for everyone (`true`, or any of `hour`, `day`, `weather` to start it at). `server.mjs` always does ([one sky](../guide/multiplayer.md#one-sky-for-everyone)). |
 | `--plugins` | `plugins/` | The engine plugins folder |
 | `--anchor-regen-ttl` | none: nothing heals | Turn on [anchor zones](../guide/engine.md#anchor-zones): seconds a change outside every zone is left alone before it is healed. Not with `--release`. |
 | `--anchor-regen-cells` | 256 | The most cells one healing step, once a second, puts back in a world |

@@ -111,6 +111,7 @@ export function wireFrameLoop(
     getGrade: () => atmos.grade,
     easeMood: atmos.easeMood,
     started: env.started,
+    getAirTime: () => atmos.airTime,
     seen: env.seen,
     off: env.off,
     engineFrame: env.engineFrame,
