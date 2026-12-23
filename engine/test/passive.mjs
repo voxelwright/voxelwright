@@ -206,8 +206,9 @@ try {
     // High over the ground, where nothing is broken by it: two who stand near each other, and a third.
     at.set('ada', [0, 1200, 0]); at.set('bram', [70, 1200, 0]); at.set('cleo', [70, 1200, 24])
     const boom = (by = 'ada', x = 72) => ask({ as: { things: 4, cells: 1e6, at: at.get(by), reach: 1200 }, by, blast: [x, 1208, 10], radius: 12 })
-    const joined = Date.now()
     assert.ok(await until(() => ['ada', 'bram', 'cleo'].every((by) => seen.has(by))), 'everyone is there')
+    // (Counted from when the world is known to have heard them: on a busy machine that is well after they were told.)
+    const joined = Date.now()
     // New here, they are safe for five seconds.
     assert.equal(await hurts('bram', boom), false, 'nobody hurts someone who has only just come')
     // A stranger's asks.
