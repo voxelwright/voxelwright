@@ -328,6 +328,8 @@ jobs:
       - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
       - run: node ../games/voxels-world/test/place-boot.mjs
       - run: node ../games/voxels-world/test/lazy-passes.mjs
+      # Every module the city imports is one the local servers hand out: main's city did not start on a checkout twice (#2447).
+      - run: node --test test/sf-overlay-modules.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs
       # The Intel shader-statistics reader and gate, on real driver lines; the capture itself needs an Intel GPU (#1880).
