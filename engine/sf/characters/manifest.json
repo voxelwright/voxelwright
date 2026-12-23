@@ -645,7 +645,10 @@
         "Jet Hover",
         "Jet Cruise",
         "Wall Climb",
-        "Mantle High"
+        "Mantle High",
+        "Ledge Climb Up",
+        "Ledge Hop Up",
+        "Vault Step"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -692,8 +695,11 @@
         "hitUnarmed": 44,
         "hit": 12,
         "vaultLow": 20,
+        "vaultStep": 57,
         "mantleHigh": 54,
         "wallClimb": 53,
+        "ledgeClimb": 55,
+        "ledgeHop": 56,
         "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
@@ -702,9 +708,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5218144,
+      "bytes": 5356644,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T17:46:49.101Z"
+      "updatedAt": "2026-12-23T17:52:49.803Z"
     }
   ]
 }
