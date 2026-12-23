@@ -24,7 +24,7 @@ export interface TraversalClip {
   /** The obstacle's top over the ground the clip starts from, 0 for none, and how far it goes back. 9 is more than there is: a roof with no far side, a wall with no top. */
   readonly height: number
   readonly depth: number
-  /** From the hips at the clip's start to the obstacle's near edge, along the way the body faces. */
+  /** From the hips at the clip's start to the obstacle's near edge, along the way the body faces. With no obstacle, to where the hand goes down. */
   readonly forward: number
   /** The hips over the ground at the clip's start. `height - hipsUp` is the edge over the hips. */
   readonly hipsUp: number
@@ -41,6 +41,8 @@ export interface TraversalClip {
    * ledge a hop catches is (`handRelease` is then off the lower one and `handPlant` on the upper).
    */
   readonly rise?: number
+  /** A slide or a roll: from when to when the hips are less than 0.5 m over the ground. */
+  readonly low?: readonly [number, number]
   /** The first shoe on the obstacle, and the first frame of two in which its ball is within 9 cm of the top. */
   readonly foot: 'left' | 'right' | null
   readonly footOn: number | null
@@ -58,4 +60,10 @@ export const TRAVERSAL_CLIPS: Readonly<Partial<Record<TraversalKey, TraversalCli
   ledgeHang: { name: 'Ledge Hang', loop: true, seconds: 2.2, entrySpeed: 0, exitSpeed: 0.1, height: 2.5, depth: 9, forward: 0.36, hipsUp: 1.57, hand: 'both', handPlant: 0, handRelease: 2.2, foot: null, footOn: null, landingFoot: null, landing: null },
   wallUp: { name: 'Wall Up', loop: true, seconds: 1.5, entrySpeed: 0.4, exitSpeed: 0.4, height: 9, depth: 9, forward: 0.42, hipsUp: 2.09, hand: null, handPlant: null, handRelease: null, rise: 0.86, foot: null, footOn: null, landingFoot: null, landing: null },
   vaultSpeed: { name: 'Vault Speed', loop: false, seconds: 1.2, entrySpeed: 5.9, exitSpeed: 5, height: 0.95, depth: 0.3, forward: 2.67, hipsUp: 0.88, hand: 'left', handPlant: 0.35, handRelease: 0.52, foot: null, footOn: null, landingFoot: 'left', landing: 0.75 },
+  mantleRun: { name: 'Mantle Run', loop: false, seconds: 1.1, entrySpeed: 5.6, exitSpeed: 3, height: 1, depth: 9, forward: 3.13, hipsUp: 0.87, hand: 'left', handPlant: 0.5, handRelease: 0.65, foot: 'right', footOn: 0.57, landingFoot: null, landing: null },
+  vaultKong: { name: 'Vault Kong', loop: false, seconds: 1.333, entrySpeed: 5.8, exitSpeed: 4.8, height: 0.95, depth: 0.3, forward: 2.96, hipsUp: 0.92, hand: 'both', handPlant: 0.35, handRelease: 0.53, foot: null, footOn: null, landingFoot: 'left', landing: 0.85 },
+  dropRoll: { name: 'Drop Roll', loop: false, seconds: 2.067, entrySpeed: 2.2, exitSpeed: 4.6, height: 0, depth: 0, forward: 0, hipsUp: 3.44, hand: null, handPlant: null, handRelease: null, rise: -2.59, low: [0.75, 1.25], foot: null, footOn: null, landingFoot: 'left', landing: 0.42 },
+  landHeavy: { name: 'Land Heavy', loop: false, seconds: 1.867, entrySpeed: 0.3, exitSpeed: 0.2, height: 0, depth: 0, forward: 0.45, hipsUp: 2.9, hand: 'right', handPlant: 0.58, handRelease: 1.07, rise: -1.96, foot: null, footOn: null, landingFoot: 'left', landing: 0.32 },
+  slide: { name: 'Slide', loop: false, seconds: 1.933, entrySpeed: 7.1, exitSpeed: 4.8, height: 0, depth: 0, forward: 0, hipsUp: 0.87, hand: null, handPlant: null, handRelease: null, low: [0.7, 1.35], foot: null, footOn: null, landingFoot: null, landing: null },
+  hoodSlide: { name: 'Hood Slide', loop: false, seconds: 1.533, entrySpeed: 5.6, exitSpeed: 3.3, height: 0.95, depth: 1.6, forward: 2.67, hipsUp: 0.88, hand: 'right', handPlant: 0.6, handRelease: 0.8, foot: null, footOn: null, landingFoot: 'left', landing: 1.27 },
 }

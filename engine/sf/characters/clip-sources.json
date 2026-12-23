@@ -496,6 +496,137 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "b53ca8af0b44d25f47487a5d8d423aed9fb456c8097c99d7257f5290d98f593e"
+    },
+    {
+      "clip": "Mantle Run",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person runs forward, jumps up onto a waist-high platform using one hand and one foot, and keeps running on top of it.",
+      "seed": 17,
+      "sample": 11,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.35-1.87 s of the take",
+        "played 1.2 times as fast as it was generated, and 1.6 times towards the end",
+        "the run brought down onto its floor",
+        "the height of the hips brought to the reference obstacle",
+        "shoes kept from sinking into the top",
+        "planted shoes held still"
+      ],
+      "seconds": 1.1,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "f3fc32a2482d6511f9c2b09dc252602570f7781ecb2eb461de8a9001ec5c61b8"
+    },
+    {
+      "clip": "Vault Kong",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person runs forward, dives onto a waist-high obstacle with both hands and passes their tucked legs between their arms, then keeps running.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.40-2.15 s of the take",
+        "played 1.3 times as fast as it was generated",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still"
+      ],
+      "seconds": 1.33,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "8d73ba4f9d23dfd6fba951296321a8dedef0d6b53db72e9792015cb6fde0393f"
+    },
+    {
+      "clip": "Drop Roll",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person does a combat roll forward over their shoulder while running and keeps running.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-2.30 s of the take",
+        "played 1.1 times as fast as it was generated",
+        "the height of the hips brought to the reference obstacle",
+        "planted shoes held still"
+      ],
+      "seconds": 2.07,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "178053ecb7d2687f9906ce4aa264d08d0b03739b475dcc45ffe91892f2c1b83d"
+    },
+    {
+      "clip": "Land Heavy",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person drops down from a height, lands in a deep crouch with one hand on the ground, then stands up.",
+      "seed": 17,
+      "sample": 1,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.00-2.40 s of the take",
+        "played 1 times as fast as it was generated, and 1.1 times towards the end",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "shoes kept from sinking into the top",
+        "planted shoes held still"
+      ],
+      "seconds": 1.87,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "ff94661d69e0b06adc0dc8eaf22e9c308610a3b5671e1968286eaf08f87b2fee"
+    },
+    {
+      "clip": "Slide",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person sprints forward, drops down and slides along the ground on one hip with one leg extended, then gets up and keeps running.",
+      "seed": 17,
+      "sample": 1,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.45-2.80 s of the take",
+        "played 1.2 times as fast as it was generated",
+        "planted shoes held still"
+      ],
+      "seconds": 1.93,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "909c7eb2202e4dc9e8d582506e5a136902817965ead5623edaf2595c355ff0c5"
+    },
+    {
+      "clip": "Hood Slide",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person runs up to a car, slides across the hood on their hip with one hand down, lands on the other side and keeps running.",
+      "seed": 17,
+      "sample": 0,
+      "constraints": "path of the hips over the ground, with their height and the places of hands and feet at the key moments",
+      "changes": [
+        "cut to 0.55-2.40 s of the take",
+        "played 1.2 times as fast as it was generated",
+        "the height of the hips brought to the reference obstacle",
+        "the planted wrists held where they meet the edge (two-bone, eased)",
+        "planted shoes held still"
+      ],
+      "seconds": 1.53,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "d841c95d842bedd1f5a15b3e69ac963c1a5c7989fe8bc0fafb94d66cf46a6232"
     }
   ]
 }

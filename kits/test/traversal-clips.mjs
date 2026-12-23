@@ -57,9 +57,10 @@ export function measure(row, clip) {
   if (row.hand) {
     const near = (side, y) => J[`${side}Hand`].map((p) => p[2] > edge - HAND.before && p[2] < edge + Math.min(row.depth, HAND.past) + 0.1 && p[1] > y - HAND.under && p[1] < y + HAND.over)
     const bears = (y) => { const l = near('Left', y), r = near('Right', y); return stretch(row.hand === 'both' ? l.map((v, i) => v && r[i]) : row.hand === 'left' ? l : r) }
-    const off = bears(top), on = row.rise ? bears(top + row.rise) : off
+    const off = bears(top), on = top > 0 && row.rise ? bears(top + row.rise) : off
     out.handPlant = at(on?.[0]); out.handRelease = at(off?.[1])
   }
+  if (row.low !== undefined) { const low = stretch(H.map((p) => p[1] < 0.5)); out.low = low && [at(low[0]), at(low[1])] }
   /** First frame a shoe's ball rests on ground `y` high wherever `there` holds, and which shoe. */
   const first = (y, there, from = 0) => {
     let best = null
@@ -111,6 +112,7 @@ export function faults(row, clip) {
   for (const [field, near] of Object.entries(NEAR)) {
     if ((row[field] === null) !== (is[field] === null) || (row[field] !== null && Math.abs(row[field] - is[field]) > near)) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   }
+  if (row.low && !(is.low && row.low.every((t, i) => Math.abs(t - is.low[i]) <= 0.05))) wrong.push(`low is ${row.low} in the table and ${is.low} in the clip`)
   for (const field of ['foot', 'landingFoot']) if (row[field] !== is[field]) wrong.push(`${field} is ${row[field]} in the table and ${is[field]} in the clip`)
   if (row.rise) { const H = track(clip).Hips, up = H.at(-1)[1] - H[0][1]; if (Math.abs(up - row.rise) > 0.03) wrong.push(`rise is ${row.rise} in the table and ${up.toFixed(2)} in the clip`) }
   const deep = depthIn(row, clip)
@@ -131,7 +133,7 @@ for (const [key, row] of Object.entries(TRAVERSAL_CLIPS)) {
   assert.equal(clip?.name, row.name, `${key}: the pack plays "${clip?.name}" for it, not "${row.name}"`)
   assert.deepEqual(faults(row, clip), [], `${row.name}: the table and the clip part`)
   assert.ok(BORROWED_CLIPS.includes(key), `${key}: a body whose own pack has no such take cannot borrow it`)
-  ok(`${row.name}: ${row.seconds} s, ${row.entrySpeed} -> ${row.exitSpeed} m/s${row.height ? `, top ${row.height} m` : ''}${row.handPlant === null ? '' : `, ${row.hand} hand${row.hand === 'both' ? 's' : ''} ${row.rise ? `off ${row.handRelease}, on ${row.handPlant}` : `${row.handPlant}-${row.handRelease}`} s`}${row.footOn === null ? '' : `, ${row.foot} foot on at ${row.footOn} s`}${row.landing === null ? '' : `, ${row.landingFoot} foot lands at ${row.landing} s`}`)
+  ok(`${row.name}: ${row.seconds} s, ${row.entrySpeed} -> ${row.exitSpeed} m/s${row.height ? `, top ${row.height} m` : ''}${row.handPlant === null ? '' : `, ${row.hand} hand${row.hand === 'both' ? 's' : ''} ${row.height && row.rise ? `off ${row.handRelease}, on ${row.handPlant}` : `${row.handPlant}-${row.handRelease}`} s`}${row.footOn === null ? '' : `, ${row.foot} foot on at ${row.footOn} s`}${row.low ? `, low ${row.low.join('-')} s` : ''}${row.landing === null ? '' : `, ${row.landingFoot} foot lands at ${row.landing} s`}`)
 }
 assert.equal(pack.clips[pack.clipAliases.vaultLow].name, 'Vault Low Cover')
 ok('the vault over low cover is still the old take')
