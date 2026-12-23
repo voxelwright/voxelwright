@@ -1137,4 +1137,18 @@ if (existsSync(shippedManifest)) {
   ok(`#1319 all ${packs.length} shipped packs keep wrist joints inside their hand skin (worst ${worstRatio.toFixed(3)} forearm lengths on ${worstAt}, max ${MAX_WRIST_TO_HAND_RATIO})`)
 }
 
+// ── No entry point is called by another (#2447) ──
+// WGSL has no such call: the whole module fails to compile, and everybody is drawn by boxes. The GPU checks see it too.
+{
+  const { CHAR_WGSL } = await import('../characters/characters.ts')
+  const entries = [...CHAR_WGSL.matchAll(/@(?:fragment|vertex|compute)[^\n]*?\bfn (\w+)/g)].map((m) => m[1])
+  assert.ok(entries.includes('fs_vel') && entries.includes('fs_ghost_vel') && entries.length >= 6, `the entry points are found (${entries})`)
+  for (const name of entries) assert.equal(CHAR_WGSL.split(new RegExp(`\\b${name}\\(`)).length - 1, 1, `${name} is an entry point and is only written, never called`)
+  ok('no entry point of the character shader is called by another')
+  // What of a figure is left out near the eye and far away is left out of a ghost's depth as well, and by the one rule.
+  const of = (name) => { const at = CHAR_WGSL.search(new RegExp(`fn ${name}\\(`)); return CHAR_WGSL.slice(at, CHAR_WGSL.indexOf('\n}', at)) }
+  for (const name of ['evalCharacter', 'fs_under', 'fs_aux']) assert.match(of(name), /if \(fadedOut\(in\)\) \{ discard; \}/, `${name} leaves out what is faded`)
+  ok("a ghost's depth is left out where its colour is")
+}
+
 console.log(`character-skin: ${passed} checks passed`)

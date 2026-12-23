@@ -21,6 +21,8 @@
 export const WAYS = { along: { fast: 900, holds: 1900 }, up: { fast: 950, holds: 2200 }, down: { fast: 1600, holds: 3700 } }
 /** Going far at once is granted once in this long, and for this long after it nobody is taken for being near anything (ms). */
 export const TRAVEL_EVERY = 10_000, SETTLES = 3_000
+/** Where the world itself knows why they go far, that is not counted as theirs: the first place after they join, and the hospital after a fall it saw. How long after they join the first may be, how long the page has to say the other, before or after the world hears why, and how near before (ms). */
+export const JOINS = 30_000, OWED = 10_000, JUST = 3_000
 /** Further than this in one telling (cells) is going far at once, where it is said to be. */
 export const AT_ONCE = 150
 
@@ -43,7 +45,7 @@ export function leapt(from, to, seconds) {
  * Everyone's buckets. Times are ms of a clock that nobody sets.
  */
 export function honestPlaces() {
-  /** @typedef {{ at: At, heard: number, along: number, up: number, down: number, travels: number | undefined, next: number, until: number, held: boolean }} Kept */
+  /** @typedef {{ at: At, heard: number, along: number, up: number, down: number, travels: number | undefined, next: number, until: number, held: boolean, owed: number, excused: number }} Kept */
   /** @type {Map<string, Kept>} */
   const all = new Map()
   /** @param {Kept} s */
@@ -52,7 +54,7 @@ export function honestPlaces() {
   const arrive = (by, at, now, travels) => {
     // (One not heard of for as long as a travel takes to be granted is forgotten: they gain nothing by it.)
     for (const [k, s] of all) if (now - s.heard > TRAVEL_EVERY) all.delete(k)
-    const s = { at, heard: now, along: 0, up: 0, down: 0, travels, next: -Infinity, until: now + SETTLES, held: false }
+    const s = { at, heard: now, along: 0, up: 0, down: 0, travels, next: -Infinity, until: now + SETTLES, held: false, owed: now + JOINS, excused: -Infinity }
     full(s)
     all.set(by, s)
     return s
@@ -76,7 +78,8 @@ export function honestPlaces() {
       s.heard = now
       const fits = NAMES.every((k) => d[k] <= s[k]), far = Math.hypot(d.along, d.up, d.down) > AT_ONCE
       const says = far && (travel === undefined ? !fits : travel !== s.travels)
-      if (says && now >= s.next) { s.next = now + TRAVEL_EVERY; full(s) }
+      if (says && now < s.owed) { s.owed = -Infinity; full(s) }
+      else if (says && now >= s.next) { s.next = now + TRAVEL_EVERY; full(s) }
       else if (fits) for (const k of NAMES) s[k] = Math.min(WAYS[k].holds, s[k] - d[k])
       else { s.held = true; s.at = was; return was }
       if (says || s.held) s.until = now + SETTLES
@@ -88,6 +91,18 @@ export function honestPlaces() {
       const s = all.get(by) ?? arrive(by, at, now, travel)
       s.at = at; s.heard = now; s.travels = travel; s.held = false
       full(s)
+    },
+    /**
+     * The world knows why someone goes far just now: it is not counted, whether their page has said it a moment ago or
+     * says it next. Once in TRAVEL_EVERY, for what the world knows of a fall may be a page's own word.
+     * @param {string} by @param {number} now
+     */
+    excused(by, now) {
+      const s = all.get(by)
+      if (!s || now - s.excused < TRAVEL_EVERY) return
+      s.excused = now
+      if (s.next - TRAVEL_EVERY > now - JUST) s.next = -Infinity
+      else s.owed = Math.max(s.owed, now + OWED)
     },
     /** Whether their page says they are somewhere the world does not have them. @param {string} by */
     held: (by) => all.get(by)?.held === true,

@@ -104,7 +104,8 @@ export const writePiecePose = (
 export interface MoverBridgeDeps {
   readonly onBlast: (at: readonly [number, number, number], radius: number) => void
   readonly onRoadContact: (car: Thing, told: Pick<Told, 'ploughed' | 'struck' | 'broke'>, physicalOnly: boolean) => void
-  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
+  /** `driven`: another person was at the wheel of what they rode in. Both as it was before the crash, which may have broken it. */
+  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean, driven: boolean) => void
   readonly query: URLSearchParams
   readonly stageWorkbench: boolean
   readonly flying: boolean

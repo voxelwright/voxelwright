@@ -130,9 +130,9 @@ console.log('who is here, and whose car is whose')
   p.step(0.016)
   check(none.length === 0 && p.people() === none && p.myCar() === null, 'alone and on foot: nobody, no car, and nothing made for it')
   const one = (by, at, more = {}) => ({ by, name: by, at, yaw: 1, player: true, colour: '#ffffff', ...more })
-  list = [one('bram', [400, 100, -300], { riding: 'car-1' }), one('seat', [1, 1, 1], { player: false }), one('bad', [NaN, 0, 0]), one('cleo', [5, 100, 5])]
+  list = [one('bram', [400, 100, -300], { riding: 'car-1', passive: true }), one('seat', [1, 1, 1], { player: false }), one('bad', [NaN, 0, 0]), one('cleo', [5, 100, 5])]
   p.step(0.016)
-  check(p.people().map((m) => m.by).join() === 'bram,cleo' && p.people()[0].x === 40 && p.people()[0].z === -30 && p.people()[0].riding && !p.people()[1].riding, 'players only, in metres, in a car or not; one with no place is left out')
+  check(p.people().map((m) => m.by).join() === 'bram,cleo' && p.people()[0].x === 40 && p.people()[0].z === -30 && p.people()[0].riding && !p.people()[1].riding && p.people()[0].passive === true && !p.people()[1].passive, 'players only, in metres, in a car or not; one with no place is left out')
   list = Array.from({ length: 5000 }, (_, i) => one(`p${i}`, [i, 0, 0]))
   p.step(0.016)
   check(p.people().length === 64, 'a server that tells of thousands is not believed')

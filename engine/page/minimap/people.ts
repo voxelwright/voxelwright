@@ -6,7 +6,7 @@
 import { rayOnRoundedRect, wrapAngle } from './helpers.ts'
 
 /** Another player as the maps show them: where they are (metres), which way they face (0 north, a quarter turn east). */
-export interface MapPerson { by: string; name: string; colour: string; x: number; z: number; yaw: number; riding: boolean }
+export interface MapPerson { by: string; name: string; colour: string; x: number; z: number; yaw: number; riding: boolean; /** In passive mode (rules/passive.mjs): their mark is half see-through, as they are. */ passive?: boolean }
 /** The player's own car where it stands (metres). */
 export interface MapCar { x: number; z: number; yaw: number }
 /** A place on the corner map that a mark is kept off: the compass pip, another mark. */
@@ -94,6 +94,9 @@ export function placeNames(marks: readonly Named[], w: number, h: number, taken:
     return { box: all[best], side: best }
   })
 }
+
+/** How much of the mark of someone in passive mode is seen. */
+export const PASSIVE_MARK = 0.5
 
 // ── Drawing. Each mark is its colour inside a pale edge inside a dark one: it stands off a sunlit roof and off a street at night. ──
 const INK = '#101519', PALE = '#fffaf0'

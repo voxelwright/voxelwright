@@ -6,6 +6,7 @@ import {
 } from '../vehicle-damage-understructure.ts'
 import { SCULPTED_LOD_COUNT } from '../sculpted-car-decode.ts'
 import { sculptedVisiblePartRanges, type SculptedVisibleSpan } from '../sculpted-car-rig.ts'
+import type { GhostDraw } from '../ghost-look.ts'
 import { drawStats } from './stats.ts'
 import type { SculptedModelDrawStats } from './types.ts'
 import type { CarBindings } from './bindings.ts'
@@ -447,5 +448,27 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
   }
 
-  return { tallyDraws, draw }
+  /** The cars of people in passive mode (mode -3, only once their pipelines are made), each by itself: its depth, then its nearest surface, blended. */
+  function ghosts(out: GhostDraw[]): void {
+    if (state.unloaded || !frame.worldGroup) return
+    const vel = frame.velocityFlag ? 1 : 0
+    for (const slot of slots) {
+      if (!slot.ghosts || !hasAnyLoadedTier(slot)) continue
+      for (const damaged of [false, true]) {
+        const under = pipes[damaged ? (`underDamaged${vel}` as const) : (`under${vel}` as const)], ghost = pipes[damaged ? (`ghostDamaged${vel}` as const) : (`ghost${vel}` as const)]
+        if (!under || !ghost) continue
+        for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
+          const tier = slot.tiers[tierIdx], range = (damaged ? slot.damagedFadingRanges : slot.fadingRanges)[tierIdx]
+          if (!tier) continue
+          for (let first = range.first; first < range.first + range.count; first++) {
+            const planned = slot.ordered[first]
+            if (!((planned.car.ghost ?? 0) > 0)) continue
+            out.push({ far: Math.sqrt(planned.d2), draw: (pass) => { for (const pipe of [under, ghost]) recordTierBatches(pass, pipe, slot, tier, { first, count: 1 }, false, { bound: false }, damaged) } })
+          }
+        }
+      }
+    }
+  }
+
+  return { tallyDraws, draw, ghosts }
 }

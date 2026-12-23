@@ -130,6 +130,19 @@ struct Told {
     share: Option<f32>,
 }
 
+/// Whether what moves touches a living thing (#2447, `rules/harm.mjs`): it stands on the world and meets its walls either way.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Spared {
+    /// It meets everything, as all things do.
+    #[default]
+    No,
+    /// No other body meets it, and no shot, blast, blade or fire reaches it. (A ghost: only what rolls passes through it.)
+    Yes,
+    /// Hurt like anything, and met by all but what it stands in (`Live::within`): two cars let go of while one is inside
+    /// the other would be thrown apart. Clear of the last of those, it is `No`.
+    Leaving,
+}
+
 /// Living body controller: shared motor/input/solver-bridge core + explicit typed `archetype`.
 pub struct Live {
     /// Which way is forward in its own cells: 0 to 3 for +x, -x, +z, -z.
@@ -177,6 +190,10 @@ pub struct Live {
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
     pub keep: bool,
+    /// Whether other bodies, shots and blasts pass it by (`spare`), and whether it stood in one of them this step.
+    pub(in crate::bodies) spared: Spared,
+    /// The bodies it stood in when it was let go of, for as long as it stands in them (`Spared::Leaving`).
+    pub(in crate::bodies) within: Vec<u32>,
     pub wrecked: bool,
     /// What it was last told of its mass. It outlives what kind of thing its motor makes of it, as its weight does.
     told: Option<Told>,
@@ -248,6 +265,8 @@ impl Live {
             hull: None,
             given: [0.0; 3],
             keep: false,
+            spared: Spared::No,
+            within: Vec::new(),
             wrecked: false,
             told: None,
             archetype: Archetype::Walker(WalkerState::default()),
@@ -903,7 +922,7 @@ impl Bodies {
         for b in &mut self.list {
             let away = sub(b.pos, centre);
             let far = dot(away, away).sqrt();
-            if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
+            if b.live.as_ref().is_none_or(|live| live.ghost) || b.spared() || far > r * 3.0 + b.radius {
                 continue;
             }
             b.rouse();
@@ -1516,6 +1535,37 @@ impl Bodies {
         };
         b.live.as_mut().unwrap().keep = on;
         true
+    }
+
+    /// Lets other bodies, shots and blasts pass a living thing by, or not any more (`Spared`).
+    pub fn spare(&mut self, id: u32, how: Spared) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // (One that nothing passes has nothing to come clear of.)
+        let was = self.list[at].spares();
+        if how == Spared::Leaving && was != Spared::Yes {
+            return true;
+        }
+        let within = if how == Spared::Leaving { self.list.iter().filter(|b| b.id != id && self.list[at].passes(b) && self.list[at].amid(b)).map(|b| b.id).collect() } else { Vec::new() };
+        let live = self.list[at].live.as_mut().unwrap();
+        live.spared = if how == Spared::Leaving && within.is_empty() { Spared::No } else { how };
+        live.within = within;
+        true
+    }
+
+    /// Whoever was let go of inside another body (`Spared::Leaving`) meets it again once it is clear of it, asleep or awake.
+    pub(in crate::bodies) fn come_clear(&mut self) {
+        for at in 0..self.list.len() {
+            if self.list[at].spares() != Spared::Leaving {
+                continue;
+            }
+            let mut within = std::mem::take(&mut self.list[at].live.as_mut().unwrap().within);
+            within.retain(|&id| self.list.iter().any(|b| b.id == id && self.list[at].amid(b)));
+            let live = self.list[at].live.as_mut().unwrap();
+            if within.is_empty() {
+                live.spared = Spared::No;
+            }
+            live.within = within;
+        }
     }
 
     /// Punctures wheel `wheel_idx` (`0..4`, foot index) on rolling vehicle `id`, waking the body so pressure bleeds out (#2168).
@@ -2700,3 +2750,6 @@ mod road_tests;
 
 #[cfg(test)]
 mod rung2_tests;
+
+#[cfg(test)]
+mod spared_tests;

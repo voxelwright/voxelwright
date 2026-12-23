@@ -4,6 +4,7 @@ import type { Offscreen } from '../probe/gpu.ts'
 import type { CharacterAsset } from './character-format.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { Emote } from './emotes.ts'
+import type { GhostDraw } from './ghost-look.ts'
 import type { VoxelGIPass } from './gi.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Person } from './people.ts'
@@ -107,6 +108,8 @@ export interface CharacterRenderer {
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */
   record(pass: GPURenderPassEncoder): void
+  /** Adds the people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
+  ghosts?(out: GhostDraw[]): void
   /** Records albedo-demodulation aux pass for TSR (`march.surfaceAuxView`). */
   recordAux(pass: GPURenderPassEncoder): void
   /** Whether skinned people cast their own bodies into the dynamic sun shadow map (`?charShadows=0` turns it off). */

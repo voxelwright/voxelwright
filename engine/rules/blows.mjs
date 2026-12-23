@@ -18,6 +18,8 @@ const SPEED = [10, 700], SIZE = [1, 4], THROWS_A_SECOND = 20, REMEMBERED = 15_00
 const OWN_THROW = 130
 /** The fastest a push, the longest on the ground (seconds), and how soon the same two may be told of again (ms). */
 const PUSH_MOST = 400, DOWN_MOST = 60, AGAIN = 400
+/** How long what met a player stands for what goes on pushing them (ms). */
+const PUSHES = 1000
 /** What a rule may break and burn: the widest blast and fire (cells: as an ask from anyone), and how many of each a second. */
 const BLAST_MOST = 40, FIRE_MOST = 8, BLASTS_A_SECOND = 4, FIRES_A_SECOND = 8
 /** How long a ghost is carried on after its person was last told of, seconds. */
@@ -39,9 +41,10 @@ const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number
  * @param rested  a held thing that was thrown has come to rest as cells again: (thing id, who threw it, its rows) => it is a made thing where it lies, to be picked up again
  * @param bodyOf  the core's body of a living thing, by its thing's id, or nothing when it is gone
  * @param lost    a held thing that was thrown broke, or never came to rest: (thing id, who threw it) => its record goes
+ * @param harm    whose doing a blow on a player is, and whether it reaches them (rules/harm.mjs); without it all of them do
  * @param letGo   what someone holds leaves their hand to be thrown (rules/holding.mjs): (by) => its cells as the core takes a living thing's ({cells, size}), or nothing
  */
-export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {}, bodyOf = () => undefined }) {
+export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {}, bodyOf = () => undefined, harm = null }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt)
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** How many blasts and fires each rule asked for this second. */
@@ -52,6 +55,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
   const thrown = new Map(), threw = new Map()
   /** When each pair was last told of. */
   const lately = new Map()
+  /** By ghost: whether what last met that player was to reach them, and when (rules/harm.mjs). The core says how far a step pushed them before it says what met them, and goes on pushing without another word. */
+  const judged = new Map()
   const who = (p) => ({ id: p.rule ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page' })
   /** Starts a thrown body clear of the thrower's ghost box along `dir` (and out in front rather than underground when aimed steeply down). */
   const clearFrom = (thrower, start, dir, halfSize) => {
@@ -133,6 +138,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       ghost = c.living_ghost(Math.round(p.at[0]) - 2, Math.round(p.at[1]), Math.round(p.at[2]) - 1, BOX[0], BOX[1], BOX[2])
       if (!ghost) return
       ghosts.set(p.by, ghost); whose.set(ghost, p.by)
+      // (Passive, or only just here: cars go through them from now and not from the next look at it.)
+      harm?.born(p.by, ghost, now)
     }
     put(ghost, p.at, p.yaw)
     // Getting out, they stand in the side of the car, and pushed a parked one 40 cm (#2447). Everything else can hit them at once.
@@ -155,10 +162,13 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     const c = getCore(), sim = simTime(now)
     for (const [by, ghost] of ghosts) if (!folk.has(by)) { c.living_vanish(ghost); ghosts.delete(by); whose.delete(ghost); going.delete(by) }
     for (const by of sat.keys()) if (!folk.has(by)) sat.delete(by)
+    for (const ghost of judged.keys()) if (!whose.has(ghost)) judged.delete(ghost)
     for (const [body, t] of thrown) if (sim - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
     for (const [pair, t] of lately) if (sim - t > AGAIN) lately.delete(pair)
     threw.clear(); blasted.clear(); lit.clear()
   }
+  /** Whose doing it is that a body met a player at a place: a name, null for a player nobody can name, false for a rule's. */
+  const doing = (body, at, now) => { const from = thrown.get(body), living = thing(body); return from ? (from.rule ? false : from.from ?? null) : living ? harm.ownerOf(living, now) : harm.whose(at, now) }
   /** What the core said: who was struck by what, and what a blow would have done to someone at a page. */
   function heed(words, now) {
     if (!ghosts.size && !thrown.size) return
@@ -167,6 +177,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     let pieces = null
     // The rows of cells the core last put into the world, one after another: a body that came to rest is told as those, then as gone.
     let laid = []
+    /** By ghost of a player: whether anything that met them in this call may hurt them. And the pushes, told once all of that is known. */
+    const reached = new Map(), pushed = []
     const i32 = new Int32Array(words.buffer, words.byteOffset, words.length)
     for (let i = 0; i < words.length;) {
       const tag = words[i], n = words[i + 1], at = i + 2
@@ -190,11 +202,15 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       } else if (tag === 10) {
         const a = words[at], b = words[at + 1], hit = whose.has(a) ? a : whose.has(b) ? b : 0, other = hit === a ? b : a
         const p = hit && folk.get(whose.get(hit)), pair = `${hit}:${other}`
+        // Whose doing it is: a rule's reaches everyone; anything else is a player's, though it may not be known whose.
+        const doer = p && other && harm && !p.rule && !p.seat ? doing(other, [f[at + 2], f[at + 3], f[at + 4]], now) : false
+        if (p && other && !whose.has(other)) reached.set(hit, reached.get(hit) === true || !harm || harm.may(doer, p.by, now))
         // What was thrown strikes each person once: it bounces off them, falls at their feet and would be told again.
         if (p && other && !whose.has(other) && !lately.has(pair) && !thrown.get(other)?.hit.has(hit) && thrown.get(other)?.from !== p.by) {
           lately.set(pair, simTime(now))
           thrown.get(other)?.hit.add(hit)
           const from = thrown.get(other), living = thing(other), kind = words[at + (hit === a ? 8 : 7)]
+          if (harm && !harm.strikes(doer, p.by, now)) { i = at + n; continue }
           const thrower = from?.from && folk.get(from.from)
           const by = from && !from.cannon ? { kind: 'thrown', rule: from.rule, ...(thrower ? { from: who(thrower) } : {}), material: MATERIALS[kind & 15], ...(from.thing ? { thing: from.thing, called: from.called } : {}), ...(from.tag ? { tag: from.tag } : {}) } : living ? { kind: 'thing', id: living } : { kind: 'loose', material: MATERIALS[kind & 15] }
           const where = [f[at + 2], f[at + 3], f[at + 4]]
@@ -214,13 +230,23 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       } else if (tag === 13) {
         const p = folk.get(whose.get(words[at]))
         // Someone at a page: their own page moves their body, and is sent the speed the blow gives it.
-        if (p && !p.rule && !p.seat) post({ blow: { by: p.by, push: [f[at + 1], f[at + 2], f[at + 3]].map((v) => Math.round(v * 10) / 10) } })
+        if (p && !p.rule && !p.seat) pushed.push([p, words[at], [f[at + 1], f[at + 2], f[at + 3]].map((v) => Math.round(v * 10) / 10)])
       }
       i = at + n
     }
+    for (const [p, ghost, push] of pushed) {
+      const last = judged.get(ghost)
+      // (Nothing said of what pushes them: it is as it was a moment ago, or else whoever is safe is not pushed.)
+      const may = reached.get(ghost) ?? (last && now - last.t < PUSHES ? last.may : !harm?.safe(p.by, now))
+      judged.set(ghost, { may, t: now })
+      if (may) post({ blow: { by: p.by, push } })
+    }
+    for (const [ghost, may] of reached) judged.set(ghost, { may, t: now })
   }
   return {
     seen, sweep, heed, track, recored,
+    /** The core's body that stands for someone, or 0. */
+    ghostOf: (by) => ghosts.get(by) ?? 0,
     /** Register a player's cannon ball before its first contact. It cannot hit its own thrower. */
     cannon(n, by, now) {
       const c = getCore(), words = new Uint32Array(c.memory.buffer, c.bodies_words(), n)

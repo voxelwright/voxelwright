@@ -3,6 +3,7 @@ import type { HuskStreetInput } from '../husk-street.ts'
 import type { HuskCarPose, HuskPlanned } from '../husk-car.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import type { DeformState } from '../crash-field.ts'
+import type { GhostDraw } from '../ghost-look.ts'
 import type {
   VehicleDamageBridge,
   VehicleDamageBridgeOptions,
@@ -23,8 +24,8 @@ export interface SculptedCrossFadeDraw {
   readonly planned: HuskPlanned
   /** Target fixed LOD tier index (`0..4`) for this half of the complementary cross-fade pair. */
   readonly tier: number
-  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut). */
-  readonly mode: -1 | 1
+  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut), `-2` no cross-fade but a passive player's car, `cut` of a ghost (ghost-look.ts), and `-3` the same one blended. */
+  readonly mode: -3 | -2 | -1 | 1
   /** Cut threshold `1 - t` in `(0, 1)`. */
   readonly cut: number
 }
@@ -111,6 +112,8 @@ export interface SculptedCarRuntime {
     paintOf?: (car: HuskCarPose) => HuskPaintOverride | null | undefined,
   ): SculptedModelDrawStats
   draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void
+  /** Adds the cars of people in passive mode, to be drawn after all that is solid (ghost-look.ts `drawGhosts`). */
+  ghosts(out: GhostDraw[]): void
   beginCastShadows(): void
   castShadow(modelId: string, planned: HuskPlanned, mask: number, origin: Vec3, deform?: DeformState): void
   finishCast(shadowOriginFallback?: Vec3): void

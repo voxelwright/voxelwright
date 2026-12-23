@@ -224,6 +224,30 @@ impl Body {
         self.live.as_ref().is_some_and(|live| live.ghost)
     }
 
+    /// Whether shots, blasts, blades and fire pass it by (`Live::spared`).
+    pub(crate) fn spared(&self) -> bool {
+        self.spares() == living::Spared::Yes
+    }
+
+    pub(in crate::bodies) fn spares(&self) -> living::Spared {
+        self.live.as_ref().map_or(living::Spared::No, |live| live.spared)
+    }
+
+    /// Whether the boxes round it and `other` overlap.
+    pub(in crate::bodies) fn amid(&self, other: &Body) -> bool {
+        let (one, two) = (self.aabb(), other.aabb());
+        (0..3).all(|k| one.min[k] <= two.max[k] && one.max[k] >= two.min[k])
+    }
+
+    /// Whether it and `other` pass through each other: a thing nothing touches, or whoever a ghost stands for and what rolls.
+    pub(in crate::bodies) fn passes(&self, other: &Body) -> bool {
+        match self.spares() {
+            living::Spared::No => false,
+            living::Spared::Yes => !self.ghostly() || other.live.as_ref().is_some_and(|live| live.rides()),
+            living::Spared::Leaving => self.live.as_ref().is_some_and(|live| live.within.contains(&other.id)),
+        }
+    }
+
     /// Awake, with nothing counted towards sleeping again and nothing known to hold it. The rest of its island is
     /// woken as the next step begins (`propagate_wakes`).
     pub(crate) fn rouse(&mut self) {

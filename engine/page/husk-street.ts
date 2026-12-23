@@ -20,6 +20,7 @@ import type { CarReflBody } from './car-reflections.ts'
 import type { Wheels } from './wheels.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
+import type { GhostDraw } from './ghost-look.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createSculptedCarRuntime, type SculptedLodControls, type SculptedStreamStats } from './sculpted-car-runtime.ts'
@@ -98,6 +99,8 @@ export interface HuskStreet extends HuskStreetPass {
   warm(format: GPUTextureFormat): Promise<void>
   prepare(input: HuskStreetInput): boolean
   record(pass: GPURenderPassEncoder): void
+  /** Adds the cars of people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
+  ghosts(out: GhostDraw[]): void
   recordGlass(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
   /** Queues LOD2 (Cascade 0) and LOD3 (Cascade 1) instanced directional shadow casters for all meshed cars (#1141). */
@@ -756,6 +759,7 @@ export function createHuskStreet(
       if (!active) return
       sculpted?.draw(pass, 'solid')
     },
+    ghosts(out) { if (active) sculpted?.ghosts(out) },
     recordGlass(pass) {
       if (!active) return
       sculpted?.draw(pass, 'glass')

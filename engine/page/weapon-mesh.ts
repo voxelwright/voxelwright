@@ -83,6 +83,8 @@ export function syncWeaponMuzzle(mesh: WeaponMesh, parsedMuzzle: V3 | null): voi
 export interface WeaponMount {
   weaponMesh: WeaponMesh
   handR: Float64Array
+  /** As `Person.ghost` (people.ts). */
+  ghost?: number
 }
 
 /** Active 8-weapon roster with normalized `.glb` assets (`rifle` aliases `ak47`). */

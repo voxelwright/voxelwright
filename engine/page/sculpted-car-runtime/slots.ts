@@ -148,6 +148,7 @@ export function createModelSlots(
       damagedSettledCount: 0,
       fadingCount: 0,
       damagedFadingCount: 0,
+      ghosts: false,
       casts: 0,
       boundLightBuf: null,
       boundKnobBuf: null,

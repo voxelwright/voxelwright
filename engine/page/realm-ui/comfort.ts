@@ -2,6 +2,7 @@
 import { takeFinish } from "../../kit/src/core/hardware-theme.js"
 import { applyHudEnclosure, applyUiAccess, loadUiAccess, saveUiAccess, type ColorVisionMode, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
 import { bindFace } from "../face-chooser.ts"
+import { onPassive, passiveMode, passiveTag } from "../passive.ts"
 import { wearFinish } from "../settings-console.ts"
 import { syncSliderVisual } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
@@ -26,6 +27,22 @@ export function bindComfort(
 
   // ── The body the player wears (#2447) ──
   if (root.querySelector('.face')) bindFace(root)
+
+  // ── Passive mode, in a shared city (#2447) ──
+  const passiveRow = root.querySelector<HTMLElement>('.esc-passive'), passiveOn = passiveRow?.querySelector<HTMLInputElement>('input')
+  if (passiveRow && passiveOn) {
+    const says = passiveRow.querySelector('small')!, plain = says.textContent
+    const sync = () => {
+      const s = passiveMode()
+      passiveRow.hidden = !s
+      if (!s) return
+      passiveOn.checked = s.state === 'on' || s.state === 'waiting'
+      says.textContent = s.state === 'waiting' ? `You were just in a fight. ${passiveTag(s)}` : s.state === 'ending' ? `Ends soon: ${passiveTag(s)}` : plain
+    }
+    passiveOn.addEventListener('change', () => { passiveMode()?.set(passiveOn.checked); sync() })
+    onPassive(sync)
+    sync()
+  }
 
   // ── Comfort accessibility prefs ──
   const scaleIn = $<HTMLInputElement>('input.ui-scale')

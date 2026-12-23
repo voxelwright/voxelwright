@@ -141,6 +141,7 @@ export const RULES = [
   [/^engine\/(rules\/valet\.mjs|serve\/valet\.mjs|page\/(summon|living\/(parked|rims))\.ts|test\/(shared|together)-valet\.mjs)$/, 'the valet, alone and in a shared world (#2447)', ['types', 'shared-valet', 'together-valet', 'valet-drive']],
   [/^(engine\/(page\/minimap\/(people|friends)\.ts|rules\/player-colour\.mjs|test\/together-map\.mjs)|games\/voxels-world\/(places\/sf\/main\/map-people\.ts|test\/map-people\.mjs))$/, 'other players and the player\'s own car on the maps (#2447)', ['types', 'map-people', 'together-map']],
   [/^engine\/test\/together-evening\.mjs$/, 'an evening in a shared car (#2447)', ['together-evening']],
+  [/^(engine\/(rules\/(passive|harm|blows)\.mjs|page\/(passive|ghost-look)\.ts|core\/src\/bodies\/living\/spared_tests\.rs|test\/(together-)?passive\.mjs)|games\/voxels-world\/places\/sf\/main\/passive-mode\.ts)$/, 'passive mode, and who may hurt whom (#2447)', ['types', 'passive', 'server-security', 'wire-compat', 'weapon-shots', 'together-passive']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],

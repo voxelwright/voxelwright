@@ -5,7 +5,7 @@
 //   node --test kits/test/car-boarding.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createLivingSeats } from '../vehicles/living/seats.ts'
+import { createLivingSeats, LAGS } from '../vehicles/living/seats.ts'
 
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 /** A page beside a shared car, and a world that answers when it is told to. `way` is what the way in says of being asked for a seat. */
@@ -49,6 +49,13 @@ test('an answer that comes in the middle of something else sits nobody down, and
   assert.deepEqual(did, ['way in to front: busy'])
   assert.equal(ls.riding, null)
   assert.deepEqual(asked, ['asks for front', 'gives back coupe'])
+})
+
+test('a seat refused because the world has them somewhere else yet says so', async () => {
+  const { ls, car, seats, did } = page()
+  void seats.board(car, 'front')
+  ls.answer('far'); await tick()
+  assert.deepEqual(did, [LAGS]); assert.match(LAGS, /catching up with where you are/)
 })
 
 test('with no way in to be shown they sit down at once, as before', async () => {

@@ -449,7 +449,7 @@ console.log('9b. a race keeps the driven car')
 // no (someone else rides it, it is gone, the world has stopped), the page sets the rider down and says why. Unheard,
 // or with no world at all, nothing is undone.
 console.log('7. the world says whether there is a seat')
-for (const [answer, stays, words] of [['full', false, /Someone else is driving/], ['gone', false, /not there any more/], ['down', false, /world has stopped/], ['unheard', true, null], ['ok', true, null], [null, true, null]]) {
+for (const [answer, stays, words] of [['full', false, /Someone else is driving/], ['far', false, /still catching up with where you are/], ['gone', false, /not there any more/], ['down', false, /world has stopped/], ['unheard', true, null], ['ok', true, null], [null, true, null]]) {
   const asked = []
   const world = answer === null ? null : { ride: (ref, on) => { asked.push([ref, on]); return Promise.resolve(answer) }, drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
   const h = harness({ world })

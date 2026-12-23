@@ -571,6 +571,9 @@ impl Bodies {
                 }
             }
             let (a, b) = (&self.list[i], &self.list[j]);
+            if a.passes(b) || b.passes(a) {
+                continue;
+            }
             let apart = sub(b.pos, a.pos);
             let v_rel = sub(a.vel, b.vel);
             let sweep_ext = dot(v_rel, v_rel).sqrt() * h + 0.15;
@@ -771,6 +774,7 @@ impl Bodies {
         }
         }
         self.pairs = pairs;
+        self.come_clear();
         timer.mark(1);
     }
 }

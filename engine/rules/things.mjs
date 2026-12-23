@@ -76,8 +76,9 @@ export const thingId = (rule, id) => `${rule}-${id}`.slice(0, 40)
  * @param place  puts a living thing at a place, turned so, and still: (thing, at, rot)
  * @param hear   one rule hears something: (rule id, event, e)
  * @param retune gives a living thing a motor of these numbers: (thing, motor)
+ * @param reseated  somebody has got on a thing, off it or into another of its seats
  */
-export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune, clock, rate, sampled = () => {} }) {
+export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune, clock, rate, sampled = () => {}, reseated = () => {} }) {
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** By thing: the numbers its rule set on it for good, and those set for a while with when they end. */
   const tuned = new Map()
@@ -138,6 +139,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       p.follow = undefined; p.goal = null; p.path = undefined
       happen('ride', { by: p.by, name: p.name, thing, on: true })
     }
+    reseated()
   }
   /** Which place someone takes, and what it is called: the one asked for (`as`), else the first that is free. */
   const sit = (thing, as) => {
@@ -160,7 +162,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     return false
   }
   /** Someone who sits in a thing takes another of its seats. Whoever is told of them hears the new place at once. */
-  const move = (by, as) => { const s = seats.get(by), p = folk.get(by); s.n = -1; s.radio = undefined; Object.assign(s, sit(s.thing, as)); if (p) { p.carried = true; tell(p) } }
+  const move = (by, as) => { const s = seats.get(by), p = folk.get(by); s.n = -1; s.radio = undefined; Object.assign(s, sit(s.thing, as)); if (p) { p.carried = true; tell(p) } reseated() }
   /** Who is on a thing, as a rule is told them. */
   const riders = (thing, rule) => [...seats].filter(([, s]) => s.thing === thing).map(([by]) => folk.get(by)).filter(Boolean).map((p) => idOf(p, rule))
   /** By thing: the rule that drives it and what it asked. */
@@ -348,6 +350,8 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     broke(id) { const rule = made.get(id); held.delete(id); stilled.delete(id); tuned.delete(id); if (rule) { made.delete(id); hear(rule, 'broke', { thing: id, own: id.slice(rule.length + 1) }) } },
     /** Whether a thing is held still: then nobody's hands move it. */
     held: (id) => stilled.has(id),
+    /** Whether a rule drives a thing, or holds it still. */
+    ruled: (id) => held.has(id) || stilled.has(id),
     /** `world.thing(id, {like, at, yaw, colour})`: brings one of the kept living things into the world; like: null takes it away. */
     thing(rule, w, now, wrong) {
       if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(w.id)) return wrong('a thing a rule brings has an id of its own: lower-case letters, digits and dashes, up to 16')
@@ -445,7 +449,12 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       if (as === undefined || as === 'driver') {
         // (Someone a rule sat here says so with the page's own word, and keeps the place the rule gave.)
         if ((!aboard && !room(thing)) || ((!aboard || has.as !== 'driver') && !has?.rule && drivenByOther(thing, by))) return 'there is no seat left on that'
-        if (!aboard) ride(by, thing, undefined, now, 'driver')
+        if (!aboard) {
+          // (As from any other seat, but at any speed: a car that rolls on may be jumped into. One of no known place, or whose asker has none, is had as before.)
+          const a = alive.get(thing), p = folk.get(by), why = a.pose && p && !p.rule ? canBoard(a.controls, a.pose, 0, p.at) : ''
+          if (why) return why
+          ride(by, thing, undefined, now, 'driver')
+        }
         else if (!has.rule && has.as !== 'driver') move(by, 'driver')
         return ''
       }
@@ -470,6 +479,8 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     },
     /** What someone rides, if they ride. */
     seatOf: (by) => seats.get(by)?.thing ?? null,
+    /** Who is at the wheel of a thing, or null. */
+    driver(thing) { for (const [by, s] of seats) if (s.thing === thing && s.as === 'driver') return by; return null },
     /** The name of the seat they are in, if it is not the driver's: told with where they are. */
     passenger: (by) => { const as = seats.get(by)?.as; return as === 'driver' ? undefined : as },
     /** What the radio of the car someone drives plays (car-seats.mjs `radioOf`): the driver's page says it, and it goes with where they are. */

@@ -2,6 +2,7 @@
 
 use super::{INSTANCE, begin_out, keeping, moving, prune_phone_ground_edits, reclaim_edits_scratch};
 use std::cell::RefCell;
+use crate::bodies::Spared;
 use crate::*;
 
 // ── Living things (bodies/living.rs, #245): bodies that are kept, and driven from outside the solver. ──
@@ -85,6 +86,18 @@ pub extern "C" fn living_slides(id: u32, on: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn living_breaks(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).breaks(id, on != 0) as u32)
+}
+
+/// Lets what moves pass a living thing by (#2447): 1, no other body meets it and no shot, blast, blade or fire reaches it
+/// (someone's ghost: only what rolls goes through it); 2, the same until it stands in nothing; 0, no more. Returns 1 if it is there.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_spare(id: u32, how: u32) -> u32 {
+    let how = match how {
+        0 => Spared::No,
+        1 => Spared::Yes,
+        _ => Spared::Leaving,
+    };
+    INSTANCE.with_borrow_mut(|i| moving(i).spare(id, how) as u32)
 }
 
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,

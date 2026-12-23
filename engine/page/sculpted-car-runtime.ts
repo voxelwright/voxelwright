@@ -107,14 +107,14 @@ export function createSculptedCarRuntime(
   }
   const { frame } = state
   const hasVlodModels = slots.some((s) => s.vlodMode)
-  const { pipes, warm } = createCarPipelines(state, gpu, bindings, hasVlodModels)
+  const { pipes, warm, ghosts } = createCarPipelines(state, gpu, bindings, hasVlodModels)
   const residency = createResidency(state, gpu, opts, bindings)
   const { loadModel, ensureHiLoaded, tickStreams, destroyAllTiers } = residency
   const damage = createRigDamage(frame)
   const effects = createDamageEffects(detachedWheelTracker)
   const { planInstances } = createInstancePlanner(damageBridge)
   const { hasDetachedWheels, stagePoses } = createPoseStaging(state, damage, effects)
-  const { tallyDraws, draw } = createColorPass(state, pipes, bindings)
+  const { tallyDraws, draw, ghosts: ghostDraws } = createColorPass(state, pipes, bindings)
   const { beginCastShadows, castShadow, finishCast, recordShadow } = createShadowPass(state, pipes, bindings, damage)
   let frameAdvancedSincePrepare = false
   const ownedWheelIds = new Set<number>()
@@ -184,7 +184,7 @@ export function createSculptedCarRuntime(
     resetInstances(slot)
     slot.preparedThisFrame = true
     const hasDetached = hasDetachedWheels(slot, origin, input)
-    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned)
+    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned, () => ghosts(input.format, input.writeVelocity ? 1 : 0))
     if (!effectiveShown.length && !fadeList && !hasDetached) {
       return emptyDrawStats()
     }
@@ -257,6 +257,7 @@ export function createSculptedCarRuntime(
     beginPrepare,
     prepareModel,
     draw,
+    ghosts: ghostDraws,
     beginCastShadows,
     castShadow,
     finishCast,

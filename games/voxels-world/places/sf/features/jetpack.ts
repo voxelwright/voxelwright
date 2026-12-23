@@ -70,8 +70,8 @@ export interface JetPlumes {
 export interface JetpackFeature extends Feature<'jetpack', JetpackInit> {
   /** What else is drawn as the pack is: the case it is found in (jetpack-find.ts). */
   beside: (() => readonly WeaponMount[]) | null
-  /** What people.ts draws on the wearer's back, moved on to now, and what is `beside`. */
-  readonly mounts: () => readonly WeaponMount[]
+  /** What people.ts draws on the wearer's back, moved on to now and as much of a ghost as they are, and what is `beside`. */
+  readonly mounts: (ghost?: number) => readonly WeaponMount[]
   /** Its flames, or null while it is out or the wearer is not drawn (first person has none before the eye). */
   readonly plumes: JetPlumes | null
   /** Puts it on, as finding it does. Lighting it does so too; getting into a car, or sitting down, takes it off. */
@@ -165,10 +165,11 @@ export const jetpackFeature: JetpackFeature = {
     if (jet.on) worn = true
     else if (!me.on || me.carEntryPose || me.emoting?.name === 'sit') worn = false
   },
-  mounts() {
+  mounts(ghost = 0) {
     if (!init || !pack) return []
     pack.step(owed, worn ? init.me.chest : null, init.me.jet)
     owed = 0
+    for (const part of pack.mounts) part.ghost = ghost
     const more = jetpackFeature.beside?.()
     if (!more?.length) return pack.mounts
     drawn.length = 0

@@ -33,6 +33,7 @@ import {
   type CharacterClipOverride,
   type CharacterPoseResult,
 } from './character-anim.ts'
+import { ghostPhase, IN_CAR } from '../../engine/page/ghost-look.ts'
 import { isTownEye, type Person } from '../../engine/page/people.ts'
 import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
@@ -377,8 +378,8 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
 }
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
 const INIT_JOINT_CAPACITY = 2048
-/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
-const INSTANCE_FLOATS = 40
+/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 + ghost 4 = 44 floats = 176 bytes). */
+const INSTANCE_FLOATS = 44
 /** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 + gi 4 = 52 floats = 208 bytes). */
 const FRAME_UNIFORM_FLOATS = 52
 /** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
@@ -490,6 +491,8 @@ interface QueuedDraw {
   readonly own: boolean
   readonly lod: CharacterLodTier
   readonly pose: CharacterPoseResult
+  /** How far they are from the eye, for the order ghosts are drawn in (cells). */
+  readonly far: number
 }
 
 import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
@@ -607,12 +610,14 @@ function charPipelinesFor(device: GPUDevice): Map<string, GPURenderPipeline> {
   return map
 }
 
-const charPipelineKey = (kind: 'lit' | 'vel' | 'aux', fmt: GPUTextureFormat, doubleSided: boolean, cached: boolean) =>
+/** How a body is drawn: `under` and `ghost` are the two draws of one in passive mode (ghost-look.ts), with a velocity target or without. */
+type CharKind = 'lit' | 'vel' | 'aux' | 'under-lit' | 'under-vel' | 'ghost-lit' | 'ghost-vel'
+const charPipelineKey = (kind: CharKind, fmt: GPUTextureFormat, doubleSided: boolean, cached: boolean) =>
   `${cached ? 'cache:' : ''}${kind}:${fmt}:${doubleSided ? 1 : 0}`
 
 function charPipelineDescriptor(
   base: Pick<CharBase, 'layout' | 'module'>,
-  kind: 'lit' | 'vel' | 'aux',
+  kind: CharKind,
   fmt: GPUTextureFormat,
   doubleSided: boolean,
   cached: boolean,
@@ -647,9 +652,13 @@ function charPipelineDescriptor(
       { arrayStride: 4, attributes: [{ shaderLocation: 6, offset: 0, format: 'unorm8x4' }] },
     ],
   }
+  const under = kind.startsWith('under'), ghost = kind.startsWith('ghost')
+  const colour: GPUColorTargetState = under ? { format: fmt, writeMask: 0 } : ghost ? { format: fmt, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } } : { format: fmt }
   const targets: GPUColorTargetState[] =
     kind === 'aux'
       ? [{ format: VIS_NORMAL_FORMAT }]
+      : under || ghost
+        ? kind.endsWith('vel') ? [colour, { format: VELOCITY_FORMAT, ...(under ? { writeMask: 0 } : {}) }] : [colour]
       : kind === 'vel'
         ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
         : [{ format: fmt }]
@@ -659,11 +668,11 @@ function charPipelineDescriptor(
     vertex,
     fragment: {
       module: base.module,
-      entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
+      entryPoint: under ? 'fs_under' : kind === 'ghost-vel' ? 'fs_ghost_vel' : ghost ? 'fs_ghost' : kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
       targets,
     },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
-    depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux' && !ghost, depthCompare: kind === 'aux' || ghost ? 'greater-equal' : 'greater' },
   }
 }
 
@@ -1082,6 +1091,7 @@ export function createCharacterRenderer(
   let jointCursor = 0
   let npcQueuedCount = 0
   const queued: QueuedDraw[] = []
+  const ghostsAsked = new Set<string>()
   let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
   const useCompute = rendererOpts?.computeSkinning ?? (typeof location !== 'undefined' && new URLSearchParams(location.search).get('charCompute') === '1')
   let skinPipeline: GPUComputePipeline | undefined
@@ -1299,7 +1309,7 @@ export function createCharacterRenderer(
 
   function pipelineFor(
     g: CharGpuState,
-    kind: 'lit' | 'vel' | 'aux',
+    kind: CharKind,
     fmt: GPUTextureFormat,
     doubleSided: boolean,
   ): GPURenderPipeline {
@@ -1309,6 +1319,40 @@ export function createCharacterRenderer(
     p = createRenderPipeline(device, charPipelineDescriptor(g, kind, fmt, doubleSided, cached), { warmPhase: 'first5m', allowSync: true })
     g.pipelines.set(key, p)
     return p
+  }
+
+  /**
+   * Whether a ghost can be blended this frame: its pipelines are made when the first one is near, off the page's thread,
+   * and until then it is drawn by the pattern (ghost-look.ts).
+   */
+  function ghostReady(g: CharGpuState, q: QueuedDraw, fmt: GPUTextureFormat, vel: boolean): boolean {
+    let ready = true
+    for (const doubleSided of new Set(q.model.materials.map((m) => m.doubleSided)))
+      for (const onCache of skinPipeline ? [false, true] : [false])
+        for (const kind of vel ? ['under-vel', 'ghost-vel'] as const : ['under-lit', 'ghost-lit'] as const) {
+          const key = charPipelineKey(kind, fmt, doubleSided, onCache)
+          if (g.pipelines.has(key)) continue
+          ready = false
+          if (ghostsAsked.has(key)) continue
+          ghostsAsked.add(key)
+          createRenderPipelineAsync(device, charPipelineDescriptor(g, kind, fmt, doubleSided, onCache), { warmPhase: 'first5m' }).then((p) => { g.pipelines.set(key, p) }, (e) => { lastError = `ghost: ${e instanceof Error ? e.message : String(e)}` })
+        }
+    return ready
+  }
+
+  function drawBody(pass: GPURenderPassEncoder, g: CharGpuState, q: QueuedDraw, kind: CharKind, fmt: GPUTextureFormat): void {
+    const m = q.model, useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
+    pass.setVertexBuffer(0, m.staticBuf)
+    if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
+    else pass.setVertexBuffer(1, m.skinBuf)
+    pass.setVertexBuffer(2, m.aoBuf)
+    pass.setIndexBuffer(useLod ? m.lodIndexBuf! : m.indexBuf, 'uint32')
+    for (const prim of useLod ? m.lodPrimitives! : m.asset.primitives) {
+      const mat = m.materials[prim.materialIndex] ?? m.materials[0]
+      pass.setPipeline(pipelineFor(g, kind, fmt, mat.doubleSided))
+      pass.setBindGroup(2, mat.group)
+      pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
+    }
   }
 
   function attachGiProbe(g: CharGpuState, base: CharGiProbeBase): void {
@@ -2179,6 +2223,7 @@ export function createCharacterRenderer(
       // Street pedestrians carry the result of their overhead awning probe.
       const sheltered = (p as Person & { sheltered?: boolean }).sheltered
       instanceData[io + 39] = p.umbrella || p.inCar || sheltered ? 0 : 1
+      instanceData[io + 40] = p.ghost ?? 0
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       if (p.own && p.carEntry?.brace && !clipOverride) {
@@ -2188,7 +2233,7 @@ export function createCharacterRenderer(
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
 
-      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0) })
       if (!p.own) npcQueuedCount++
       lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
@@ -2277,9 +2322,14 @@ export function createCharacterRenderer(
       frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
       const pbrLodNow = pbrLodOverride ?? (DEVICE === 'phone' || march.fastShade ? 'low' : 'high')
       frameUniformData[FRAME_GI_ON + 2] = pbrLodNow === 'low' ? 1 : pbrLodNow === 'med' ? 0.5 : 0
+      frameUniformData[FRAME_GI_ON + 3] = ghostPhase(frameNo, Boolean(temporal?.writeVelocity))
       giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
+      for (const q of queued) {
+        const ghost = q.slot * INSTANCE_FLOATS + 40
+        if (instanceData[ghost] > 0 && ghostReady(gpu, q, to.format, Boolean(temporal?.writeVelocity))) instanceData[ghost] *= -1
+      }
       device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
       if (jointCursor > 0) {
         device.queue.writeBuffer(gpu.currJointsBuf, 0, currJointData, 0, jointCursor * 16)
@@ -2301,6 +2351,7 @@ export function createCharacterRenderer(
       let lastIndexBuf: GPUBuffer | null = null
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
+        if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) continue
         const m = q.model
         const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
         const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
@@ -2328,6 +2379,15 @@ export function createCharacterRenderer(
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
+    },
+    ghosts(out) {
+      if (!gpu || !preparedFormat || !preparedPanes) return
+      const g = gpu, fmt = preparedFormat, panes = preparedPanes, kind = preparedWriteVel ? 'vel' : 'lit'
+      for (const q of queued) if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) out.push({ far: q.far, draw(pass) {
+        pass.setBindGroup(0, g.group0)
+        pass.setBindGroup(1, worldGroupFor(g, panes))
+        for (const draw of ['under', 'ghost'] as const) drawBody(pass, g, q, `${draw}-${kind}`, fmt)
+      } })
     },
     recordAux(pass) {
       if (!gpu || !queued.length || !preparedPanes) return
@@ -2395,9 +2455,10 @@ export function createCharacterRenderer(
         const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
         feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
         feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
-        // A body more than half faded out (#1097) or in far LOD 2 (#1497) casts no dynamic sun shadow.
+        // A body more than half faded out (#1097) or in far LOD 2 (#1497) casts no dynamic sun shadow, nor does a ghost
+        // (ghost-look.ts): people.ts lays a thin one of its own under it.
         const mask =
-          queued[i].lod >= 2 || instanceData[io + 36] < 0.5
+          queued[i].lod >= 2 || instanceData[io + 36] < 0.5 || Math.abs(instanceData[io + 40]) > 0.5
             ? 0
             : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask

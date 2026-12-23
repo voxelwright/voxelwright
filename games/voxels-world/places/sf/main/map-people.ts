@@ -110,8 +110,8 @@ export function createMapPeople(o: MapPeopleNeeds): MapPeople {
       shown.length = 0
       for (const p of all) {
         if (!p.player || shown.length >= MOST || !Number.isFinite(p.at[0] + p.at[2] + p.yaw)) continue
-        const m = pool[shown.length] ??= { by: '', name: '', colour: '', x: 0, z: 0, yaw: 0, riding: false }
-        m.by = p.by; m.name = p.name; m.colour = p.colour; m.x = p.at[0] / M; m.z = p.at[2] / M; m.yaw = p.yaw; m.riding = p.riding !== undefined
+        const m = pool[shown.length] ??= { by: '', name: '', colour: '', x: 0, z: 0, yaw: 0, riding: false, passive: false }
+        m.by = p.by; m.name = p.name; m.colour = p.colour; m.x = p.at[0] / M; m.z = p.at[2] / M; m.yaw = p.yaw; m.riding = p.riding !== undefined; m.passive = p.passive
         shown.push(m)
       }
       stepCar(dt)

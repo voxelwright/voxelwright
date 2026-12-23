@@ -62,6 +62,7 @@ import { lookOf, ownLook } from './page/wear.ts'
 import { skyAt } from './page/world-sky.ts'
 import { plugger } from './plugins.mjs'
 import { blows } from './rules/blows.mjs'
+import { harm as harms } from './rules/harm.mjs'
 import { bodies, CAN } from './rules/bodies.mjs'
 import { built } from './rules/built.mjs'
 import { hands } from './rules/hands.mjs'
@@ -321,7 +322,7 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
   parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt, ...(of ? { of } : {}) })
   if (alive.size) heed(words)
   blow.heed(words, Date.now())
-  for (const [at, radius] of bursts) shock(at, radius)
+  for (const [at, radius] of bursts) shock(at, radius, null, harm.whose(at))
 }
 
 // ── Living things (#245) ─────────────────────────────────────────────────
@@ -693,10 +694,13 @@ function heed(words) {
       const sa = words[at], sb = words[at + 1], speed = f[at + 5], push = f[at + 6], flags = words[at + 9]
       if ((flags & 24) === 0 && speed >= VEHICLE_DENT_SPEED && Number.isFinite(speed) && Number.isFinite(push) && push >= 0) {
         const hitAt = [f[at + 2], f[at + 3], f[at + 4]]
+        if (bodies.has(sa) && bodies.has(sb)) harm.met(bodies.get(sa), bodies.get(sb))
         for (const bid of [sa, sb]) {
           if (!bid) continue
           const id = bodies.get(bid), a = id ? alive.get(id) : undefined
           if (!a || a.controls.scheme !== 'drive') continue
+          const other = bid === sa ? sb : sa
+          if (other && !bodies.has(other) && !harm.marks(id, hitAt)) continue
           hardestStruck ??= new Map()
           const prev = hardestStruck.get(id)
           if (!prev || speed > prev.speed) hardestStruck.set(id, { at: hitAt, speed, push })
@@ -720,6 +724,8 @@ function heed(words) {
       }
     } else if (tag === 16 && n >= 17 && !restoringDamage) {
       const childId = words[at], parentId = words[at + 1], cutKind = words[at + 8]
+      // (Cut: not a panel that came off in a crash, nor a wreck's hulk.)
+      if (cutKind < 4 && bodies.has(parentId)) harm.harmed(bodies.get(parentId))
       if (childId === parentId) {
         const id = bodies.get(childId), a = id ? alive.get(id) : undefined
         if (a && a.controls.scheme === 'drive') {
@@ -753,7 +759,7 @@ function heed(words) {
           }
         }
       }
-    } else if (tag === 6) broke.add(words[at])
+    } else if (tag === 6) { broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])) }
     i = at + n
   }
   for (const [id, a] of [...alive]) {
@@ -953,10 +959,10 @@ const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now), sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...harm.told(p.by), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
-/** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
-function shock(at, radius, by = null) {
+/** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. `whose` it is decides whom it reaches (rules/harm.mjs; false: no player's). */
+function shock(at, radius, by = null, whose = by) {
   const now = Date.now(), sim = simNow()
   shocks.push({ at, radius, t: now / 1000 })
   while (shocks.length > 32 || (shocks.length && now / 1000 - shocks[0].t > 60)) shocks.shift()
@@ -968,7 +974,7 @@ function shock(at, radius, by = null) {
   })
   for (const p of folk.values()) {
     const far = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
-    if (far < blastReach(radius)) {
+    if (far < blastReach(radius) && harm.strikes(whose, p.by, now)) {
       p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds'
       if (!p.rule && !p.seat) parentPort.postMessage({ blow: {
         by: p.by, down: 3.5,
@@ -983,7 +989,7 @@ function shock(at, radius, by = null) {
 let shotsUntil = 0
 /** What people's weapons fired (rules/shooting.mjs), done as a page alone does it: what they break is the world's, and a car's dents and panes are its record's. */
 const shoot = shooting({
-  core: () => core, look, alive,
+  core: () => core, look, alive, may: (by, shot) => harm.reaches(by, shot), hit: (by, id) => harm.hit(by, id),
   told: (n) => told(n, false),
   carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
   dent: (ref, a, hit) => {
@@ -993,9 +999,10 @@ const shoot = shooting({
     commitDamage(ref, a)
   },
   pane: (ref, a, hit) => {
-    if (hit === 'repair' || !isBulletGlassEvent(hit)) return
+    if (hit === 'repair' || !isBulletGlassEvent(hit)) return false
     ensureDamage(a).bulletGlass = nextBulletGlass(a.damage.bulletGlass, hit)
     commitDamage(ref, a)
+    return true
   },
   // A bang, not a blast: people start at it and nobody is knocked down. One of a burst is enough.
   heard: (at, radius) => {
@@ -1553,10 +1560,12 @@ setInterval(() => {
   if (driven.step(now)) nudged = true
   driven.watch(now)
   driven.carry(now)
+  harm.step(now)
   for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); leaveHeld({ by, at: a.at }); body.say() }
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
+      harm.left(p.by, now)
       // A returning page keeps its belongings (AWAY_KEPT), but the wheel is free now.
       // Tell passengers too: the figure fades on its own, the list of riders needs 'gone'.
       const ridden = driven.seatOf(p.by)
@@ -1675,7 +1684,7 @@ function takeOut(id) {
   nudged = true
 }
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
-const driven = livingThings({ alive, folk, sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+const driven = livingThings({ alive, folk, reseated: () => harm.cover(), sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
   // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
   bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
@@ -1900,14 +1909,16 @@ does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
+/** Whose doing it is when a player is hurt, and whether it reaches them (#2447, rules/harm.mjs): passive mode. */
+const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
+const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
     const blastEcho = { by: 'the world', blast: at, radius, spark }
     if (zones) blastEcho.restated = true
     parentPort.postMessage({ echo: blastEcho })
-    shock(at, radius)
+    shock(at, radius, null, false)
     told(n, true, 'loose', torn)
     nudged = true
   },
@@ -2129,7 +2140,7 @@ function livesNow() {
   })
 }
 function handle(said) {
-  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors } = said
+  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors } = said
   if (city) return parentPort.postMessage({ id, city: citySnapshot(Date.now(), true) })
   if (anchors) return parentPort.postMessage({ id, ...anchored(anchors) })
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
@@ -2203,7 +2214,9 @@ function handle(said) {
     let lit = 0
     if (was?.fire && !was.error) for (let f = 0; f + 2 < was.fire.length && lit < 256; f += 3, lit++) core.bodies_ignite(Math.floor(was.fire[f]), Math.floor(was.fire[f + 1]), Math.floor(was.fire[f + 2]), 1)
     nudged = true
+    harm.recored()
     blow.recored()
+    harm.cover()
     plug.recored()
     parentPort.postMessage({ id, swapped: { instantiate: Number((was?.ms ?? 0).toFixed(1)), ms: Number((performance.now() - (was?.began ?? performance.now())).toFixed(1)), held: was?.held.length ?? 0, relit: lit, error: was?.error ?? '' } })
     // What was said meanwhile is done now, in the order it came, before anything said since (`step`).
@@ -2241,6 +2254,7 @@ function handle(said) {
     if (id !== undefined) parentPort.postMessage({ id, error: err })
     return
   }
+  if (passive) return parentPort.postMessage({ id, ...harm.ask(passive) })
   if (drive?.radio) return driven.tunes(drive.by, drive.id, drive.radio)
   // (A passenger does not steer, whatever their page says.)
   if (drive && (driven.held(drive.id) || away.has(drive.by) || !driven.steers(drive.by, drive.id))) return
@@ -2296,6 +2310,7 @@ function handle(said) {
       if (p.move && !p.move.stays && e.over === p.move.n) p.move.over = true
     }
     folk.set(here.by, p)
+    if (!old) harm.came(here.by)
     // Someone new: their ground is their own from now, if there is a place for them among the players.
     if (GROUND && !old) owners()
     return tell(p)
@@ -2335,7 +2350,7 @@ function handle(said) {
     catch (e) { return reply({ id, error: e.message }) }
     return reply({ id, done: true })
   }
-  if (ask.shots) { shoot(ask.shots, ask.guard); shotsUntil = performance.now() + IN_FLIGHT; nudged = true; if (id !== undefined) reply({ id, done: true }); return }
+  if (ask.shots) { shoot(ask.shots, ask.guard, ask.by); shotsUntil = performance.now() + IN_FLIGHT; nudged = true; if (id !== undefined) reply({ id, done: true }); return }
   if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
   if (ask.hold !== undefined && grasp.of(ask.by)) {
     const why = lay({ by: ask.by, put: true })
@@ -2377,15 +2392,17 @@ function handle(said) {
   if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
-    const n = core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0)
+    harm.did(ask.by, ask.blast, ask.radius)
+    const n = harm.sparingFrom(ask.by, ask.blast, ask.radius, () => core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0))
     emitEcho()
     shock(ask.blast, ask.radius, ask.by)
     told(n, true, 'loose', torn)
   }
-  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
+  else if (ask.ignite) { harm.did(ask.by, ask.ignite, ask.radius); harm.lit(ask.by, ask.ignite, ask.radius); core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
   else if (ask.ball) {
     const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind)
     blow.cannon(n, ask.by, Date.now())
+    harm.did(ask.by, ask.ball.from, ask.ball.radius)
     emitEcho()
     told(n, false)
   }
