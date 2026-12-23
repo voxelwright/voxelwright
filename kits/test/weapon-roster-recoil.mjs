@@ -504,12 +504,13 @@ console.log('7. Live core.wasm counter-strafe stop timing & ballistics_fire cali
       return lastPos
     }
 
-    // Settle, then sprint sideways (+Z) for 0.5 s to reach full 45 cells/s.
+    // Settle, then run sideways (+Z) for 0.5 s to reach the 45 cells/s a weapon in the hands allows (a sprint is 70).
+    const armed = 45
     step(0, 0, 180)
-    step(0, 1, 60)
+    step(0, armed / ON_FOOT.top, 60)
 
-    const thresh = ACCURATE_SPEED_RATIO * ON_FOOT.top
-    let prevZ = step(0, 1, 1)[2]
+    const thresh = ACCURATE_SPEED_RATIO * armed
+    let prevZ = step(0, armed / ON_FOOT.top, 1)[2]
     let tAcc = Infinity
     let tStop = Infinity
     for (let k = 1; k <= 60; k++) {

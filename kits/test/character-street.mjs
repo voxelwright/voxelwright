@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { player, donors, roster } from './motion/cast.mjs'
-import { street, interruptions as fuzz } from './motion/street.mjs'
+import { JOGS, street, interruptions as fuzz } from './motion/street.mjs'
 import { getActiveSimClock } from '../../engine/runtime/sim-clock.ts'
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
@@ -26,7 +26,7 @@ function stopTrials(fps, asset = player) {
       const stride = play(strength, yaw, duration)
       const braking = play(0, yaw, 0.9)
       const still = braking.slice(braking.findLastIndex(f => f.speed >= 0.5) + 1)
-      assert.ok(still.length > fps * 0.5 && stride.at(-1).speed > strength * 40, 'complete the run and stop')
+      assert.ok(still.length > fps * 0.5 && stride.at(-1).speed > Math.min(0.95 * JOGS, strength * 40), 'complete the run and stop')
       const moving = stride.findIndex(f => f.speed > 1)
       const first = stride.findIndex(f => f.clip !== idle)
       assert.ok(first >= 0 && stride[first].clip === take, `${fps} Hz, ${strength} should lead with the intended gait`)
@@ -63,7 +63,7 @@ function reversals(fps) {
       hold(speed, yaw, duration)
       const turn = Array.from({ length: Math.round(fps * 0.35) }, () => step(speed, Math.PI - yaw))
       const pivot = turn.reduce((slowest, f) => f.speed < slowest.speed ? f : slowest)
-      assert.ok(pivot.speed < 10 && turn.at(-1).speed > speed * 40)
+      assert.ok(pivot.speed < 10 && turn.at(-1).speed > Math.min(0.95 * JOGS, speed * 40))
       lift = Math.max(lift, Math.min(...pivot.soles))
     }
   }

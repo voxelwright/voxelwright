@@ -56,8 +56,8 @@ export const SPRINT_REF_PACE = 61.0
  */
 export const RUN_ENTER_PACE = 24
 const RUN_EXIT_PACE = 20
-const SPRINT_ENTER_PACE = 50
-const SPRINT_EXIT_PACE = 45
+const SPRINT_ENTER_PACE = 46
+const SPRINT_EXIT_PACE = 42
 
 /** Gameplay end-clamp fractions for non-looping Mixamo clips that loop back to their start pose at the very end. */
 const VAULT_END_FRAC = 0.68

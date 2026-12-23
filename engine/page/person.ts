@@ -147,7 +147,9 @@ const REST: Move = { keys: [{ t: 0 }], hold: true }
 /** How high the eyes are over the feet, and crouch eye drop (cells). */
 const EYES = 16.5, CROUCH_DROP = 5.2
 /** What share of its sprint each pace is (#2498): a jog of 3.8 m/s unless told otherwise, a walk of 1.5, a crouch of 1.4. */
-export const PACES = { jog: 38 / 70, walk: 15 / 70, crouch: 13.5 / 70 } as const
+export const PACES = { jog: 37 / 70, walk: 15 / 70, crouch: 13.5 / 70 } as const
+/** What share of a sprint a stick pushed `by` (0 to 1) asks for: half way a walk, nine tenths a jog. */
+export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 : PACES.walk + (PACES.jog - PACES.walk) * Math.min(1, (by - 0.5) / 0.4)
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
 /** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
@@ -1168,8 +1170,7 @@ export function person(o: {
         latched = pushed > 0.5 && (latched || (asksSprint && keys === 0))
         const sprints = !crouching && (keys > 0 || pushed > 0.5) && (asksSprint || latched || (o.input.thumb !== null && pushed > 0.97))
         wind = Math.max(0, Math.min(1, wind + (sprints ? dt / WINDS_UP : -dt / WINDS_DOWN)))
-        const walks = pushed < 0.5 ? PACES.walk * pushed / 0.5 : PACES.walk + (PACES.jog - PACES.walk) * Math.min(1, (pushed - 0.5) / 0.4)
-        const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : walks, most = weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
+        const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : paceOf(pushed), most = weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
         const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * wind * (2 - wind))
         go -= stick[1]; side += stick[0]
         const all = Math.hypot(go, side)

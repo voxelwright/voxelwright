@@ -68,7 +68,7 @@ export interface Asks {
   readonly top: number
 }
 
-const STEPS = 48, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
+const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
 /** What the legs step up by themselves, and what a standing body needs over its feet. */
 const STEP_UP = 4, STANDS = 18
 /** The heights of what each move goes over or onto (over the feet). */
@@ -177,9 +177,9 @@ export function readAhead(s: Section, reach = STEPS - 1): { edges: Edge[]; drop:
 function edgesAt(s: Section, step: number, ground: number): Edge[] {
   const edges: Edge[] = []
   for (let h = ground + STEP_UP; h <= ground + REACH.climb; h++) {
-    // (An edge may lie a little behind the first thing met: a sill over a kerb, a rounded wall.)
+    // (An edge may lie a little behind the first thing met, as a sill over a kerb, or stand out over it, as a ledge does.)
     let at = -1
-    for (let i = 0; i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
+    for (let i = -Math.min(5, step - 1); i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
     if (at < 0 || !s.clear(MIDDLE, at, h, h + 5) || !s.clear(MIDDLE, at - 1, h - 1, h + 5)) continue
     let depth = 1, level = h
     while (at + depth < STEPS - 6) {
@@ -471,6 +471,12 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
   /** What a body on its feet does about what is ahead, if it is near enough; `waits` where it soon will be. */
   const fromGround = (asks: Asks): Move | null => {
     const speed = Math.hypot(asks.speed[0], asks.speed[2]), way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
+    // (Not asked for anything, only what a runner would step up onto matters: one narrow look says whether there is any.)
+    if (!asks.jump) {
+      if (speed <= 22 || !asks.wish) return null
+      const near = o.columns(asks.feet[0], Math.round(asks.feet[1]) + STEP_UP, asks.feet[2], way[0], way[1], 12, 1, 1)
+      if (!near || !near.some((word, i) => i % 3 === 0 && (word & 0x1fff) !== 0)) return null
+    }
     if (!section.look(o.columns, asks.feet, way[0], way[1])) return null
     const { edges, drop } = readAhead(section)
     const soon = Math.max(12, speed * 0.65)

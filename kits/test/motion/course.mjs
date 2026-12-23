@@ -1,6 +1,6 @@
 // A body run by the keys over a course of blocks (#2498): the page's own mover on the built core, with the clips it is drawn by.
 import { file, player } from './cast.mjs'
-import { rows } from '../../../engine/page/edits.ts'
+import { boxes } from '../../../engine/page/edits.ts'
 import { numbers } from '../../../engine/page/living.ts'
 import { BODY, ON_FOOT, person } from '../../../engine/page/person.ts'
 import { read } from '../../../engine/page/told.ts'
@@ -19,16 +19,11 @@ export const FLOOR = 513, START = [700, 4060]
  * Returns `step(keys, stick)`: one frame with those keys held.
  */
 export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true } = {}) {
-  const dt = 1 / fps, core = new WebAssembly.Instance(wasm, {}).exports, pad = []
-  const [sx, sz] = START, x0 = sx - 120, x1 = sx + 120, z0 = sz - floor, z1 = sz + 100
-  let top = 0, far = floor
-  for (let z = z0; z < z1; z++) pad.push(x0, x1, FLOOR - 1, z, 8)
-  for (const [ax, ay, az, bx, by, bz] of blocks) {
-    top = Math.max(top, by); far = Math.max(far, bz)
-    for (let y = ay; y < by; y++) for (let z = az; z < bz; z++) pad.push(sx + ax, sx + bx, FLOOR + y, sz - z - 1, 8)
-  }
-  const low = Math.min(0, ...blocks.map((b) => b[1]))
-  const edit = rows(pad, [x0, FLOOR - 1 + low, sz - far, x1, FLOOR + top + 1, z1])
+  const dt = 1 / fps, core = new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = START, all = []
+  const put = (x0, x1, y0, y1, z0, z1) => all.push(sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, 8)
+  put(-120, 120, -1, 0, -100, floor)
+  for (const [x0, y0, z0, x1, y1, z1] of blocks) put(x0, x1, y0, y1, z0, z1)
+  const edit = boxes(Int32Array.from(all), [sx - 200, FLOOR - 200, sz - 1200, sx + 200, FLOOR + 200, sz + 100])
   const ptr = core.edits_room(edit.words.length)
   new Int32Array(core.memory.buffer, ptr, edit.words.length).set(edit.words)
   core.world_edit(-1)
@@ -37,12 +32,13 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
   let pushed = null, asks = [], ticks = []
   const me = person({
     send(msg) { if (msg.walk) ticks.push(msg); else asks.push(msg) },
-    wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
+    onFoot() {}, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
     columns: (...q) => { const at = core.world_columns(...q); return at ? new Uint32Array(core.memory.buffer, at, q[5] * q[6] * 3) : null },
     pose: { x: sx / 10, y: FLOOR / 10 + 1.7, z: sz / 10, yaw: 0, pitch: 0 },
     input: { push: (l) => { pushed = l; return () => {} }, turn: () => [0, 0], held: (code) => keys.has(code), stick, thumb: null },
   })
-  if (takes) me.takes = () => takesOf(asset)
+  // (`true`: what the figure has clips for. Else those it is given, whether it has a clip or not.)
+  if (takes) me.takes = takes === true ? () => takesOf(asset) : () => takes
   me.walk(true)
   core.living_figure(sx - 2, FLOOR + 3, sz - 1, ...BODY)
   const id = core.living_last()

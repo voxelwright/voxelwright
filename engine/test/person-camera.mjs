@@ -11,6 +11,7 @@ globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 const { footEye } = await import('../page/eye.ts')
+const { rows } = await import('../page/edits.ts')
 const { BODY, ON_FOOT, person } = await import('../page/person.ts')
 const { createToldScratch, read } = await import('../page/told.ts')
 const { numbers } = await import('../page/living.ts')
@@ -193,7 +194,13 @@ for (const [name, dts] of FRAMES) {
   const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
   /** Someone who stands, runs with `keys` down from frame `off`, and from frame `turn` with `then`, through the frames `lens(i)` of the core's own motor. */
   const run = ({ yaw, keys, then = [], off, turn, frames, lens, horizon = 0.1, act }) => {
-    const core = new WebAssembly.Instance(wasm, {}).exports, low = [691, core.ground_at(691, 4079) + 2, 4079]
+    const core = new WebAssembly.Instance(wasm, {}).exports, low = [691, 515, 4079], pad = []
+    // (On a floor of its own over the town: a sprint is into a wall of it before it is done.)
+    for (let z = 3950; z < 4210; z++) pad.push(560, 820, 512, z, 8)
+    const { words: floor } = rows(pad, [560, 512, 3950, 820, 513, 4210])
+    const at = core.edits_room(floor.length)
+    new Int32Array(core.memory.buffer, at, floor.length).set(floor)
+    core.world_edit(-1)
     core.living_figure(...low, ...BODY)
     const id = core.living_last(), motor = numbers(ON_FOOT), room = core.edits_room(motor.length)
     new Float32Array(core.memory.buffer, room, motor.length).set(motor)
@@ -255,7 +262,6 @@ for (const [name, dts] of FRAMES) {
   }
   // Turned round, aside or stopped at a full run, through any mix of frames: the speed changes by more in a step than the core's word at its
   // end alone bears out, and what the picture was out by was let go whole: 0.9 m in a frame, and 1.5 with no word of the core's at all.
-  // (Not for longer: one way there is a wall, of which this page is told nothing.)
   {
     let seed = 7
     const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647, all = []
@@ -264,7 +270,8 @@ for (const [name, dts] of FRAMES) {
       all.push(run({ yaw, keys: ['KeyW'], then, off: 20, turn: 50, frames: 78, lens: (i) => (i < 48 + k % 3 ? 1 / 30 : some[(i - 48 - k % 3) % 12]) }).added)
     }
     all.sort((a, b) => a - b)
-    check(all.at(-1) <= 0.25 && all[270] <= 0.1, `${all.length} turns and stops at a run through frames of 17 to 100 ms: the eye jerks ${all.at(-1).toFixed(3)} m a frame more than the body at the most, ${all[270].toFixed(3)} in nine of ten`)
+    // (At 7 m/s: what is out by a step's change of speed grows with the speed. At 4.5 it was 0.25.)
+    check(all.at(-1) <= 0.36 && all[270] <= 0.1, `${all.length} turns and stops at a run through frames of 17 to 100 ms: the eye jerks ${all.at(-1).toFixed(3)} m a frame more than the body at the most, ${all[270].toFixed(3)} in nine of ten`)
   }
   // Turned right round, in the very frame the uneven ones begin: half round, none of the speed is along the front the core tells it by.
   for (const yaw of [0, PI / 2, 2.1]) {
