@@ -11,6 +11,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const HELP = `usage: node .agents/skills/trailer/rig/film.mjs <command> <production> …
   new <production>                       a new production from the example
   start <production> --dist <build>      opens the film set on a built city (holds a GPU turn; closes itself after 20 idle minutes)
+        --code <checkout>                with that checkout's own code over the build's (no build of its own needed: edit, then "reopen")
   shoot <production> <shot.js>…          films shots/<shot.js>; its first line may name files to put before it: // with street.inc.js
   lib | reopen | stop <production>       loads the helpers again | loads the page again | closes the set
   frames <production> <take> <s>…        tiles those seconds of a take, full detail: --cols 2 --width 960

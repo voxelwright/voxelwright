@@ -2,6 +2,7 @@
 //   POST /run     the body runs as `async (d, e)` in the page: the director (director.js, cast.js) and `globalThis.engine`
 //   POST /lib     loads the helpers again after an edit        POST /reopen  loads the page again
 //   POST /still   a screenshot of the page to the path in the body              POST /quit
+// `--code <checkout>`: the page runs that checkout's own modules, core and clips over the built city, so an edit is one /reopen away.
 // It holds one of the machine's GPU turns, so it closes itself after `--idle` minutes with nothing to do.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
@@ -58,7 +59,8 @@ const finish = async () => {
 }
 
 // ── the page ──
-const site = await plain(DIST, '127.0.0.1', 0, { extra })
+const CODE = arg('code')
+const site = CODE ? await (await import('../../../../engine/test/sf-overlay.mjs')).overlay(DIST, join(resolve(CODE), 'engine'), { extraHandler: extra }) : await plain(DIST, '127.0.0.1', 0, { extra })
 const back = await turn()
 const browser = await launchChrome()
 let page = null
