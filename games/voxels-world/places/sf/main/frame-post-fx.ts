@@ -7,7 +7,7 @@ import type { AmbientAirFrameParams } from '../../../../../engine/page/ambient-a
 import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } from '../../../../../engine/page/driving-vfx.ts'
 import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
-import { createContactShadowPass } from '../../../../../engine/page/gtao.ts'
+import { CONTACT_BODIES, createContactShadowPass } from '../../../../../engine/page/gtao.ts'
 import { createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
@@ -167,6 +167,8 @@ export function createPostOverlayFx(
     sunDir: ZERO_V3 as readonly [number, number, number],
     strength: 1,
     jitter: ZERO_V3 as unknown as readonly [number, number],
+    bodies: new Float32Array(CONTACT_BODIES * 4),
+    bodyCount: 0,
   }
   // Pre-allocated mutable V4 compute/draw parameter structs (zero per-frame heap allocations, #1568).
   const v4SwStepScratch = { eye: ZERO_V3 as readonly [number, number, number], dt: 0, time: 0, seaLevel: 0, rain: 0, reset: false }
@@ -448,6 +450,7 @@ export function createPostOverlayFx(
         contactPrepScratch.sunDir = march.sun.s
         contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * contactDayWeight * (1 - overcast * 0.75)))
         contactPrepScratch.jitter = jitter
+        contactPrepScratch.bodyCount = deps.getFolk()?.characters?.selfLit?.(v.eye, contactPrepScratch.bodies) ?? 0
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
       const lowTier = phone || qualityTier === 'min'

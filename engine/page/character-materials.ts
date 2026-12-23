@@ -29,19 +29,19 @@ export interface SurfaceLook {
 
 /** One row for every name in SURFACES but 'none'. */
 export const SURFACE_LOOKS: Readonly<Record<string, SurfaceLook>> = {
-  skin: { kind: 'skin', f0: 0.028, sun: 0.50, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35, wet: [0.05, 0.3] },
-  eye: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
-  hair: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.12, sheen: 1, sheenRough: 0.32, rim: 0.7, wet: [0.35, 0.4] },
-  nylon: { kind: 'cloth', f0: 0.048, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.16, sheenRough: 0.45, rim: 1, wet: [0.14, 0.24] },
-  cotton: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.20, fill: 0.09, sheen: 0.42, sheenRough: 0.75, rim: 0.55, wet: [0.42, 0.52] },
-  rib: { kind: 'cloth', f0: 0.030, sun: 0.60, wrap: 0.24, fill: 0.09, sheen: 0.50, sheenRough: 0.8, rim: 0.6, wet: [0.38, 0.55] },
-  cargo: { kind: 'cloth', f0: 0.036, sun: 0.62, wrap: 0.12, fill: 0.08, sheen: 0.28, sheenRough: 0.6, rim: 0.6, wet: [0.36, 0.48] },
-  rubber: { kind: 'hard', f0: 0.040, sun: 0.62, wrap: 0.04, fill: 0.06, sheen: 0, sheenRough: 0.5, rim: 0.5, wet: [0.1, 0.22] },
-  metal: { kind: 'hard', f0: 0.050, sun: 0.80, wrap: 0, fill: 0.02, sheen: 0, sheenRough: 0.5, rim: 0.4, wet: [0, 0.2] },
-  leather: { kind: 'hard', f0: 0.045, sun: 0.62, wrap: 0.05, fill: 0.07, sheen: 0.06, sheenRough: 0.5, rim: 0.6, wet: [0.1, 0.22] },
-  lace: { kind: 'cloth', f0: 0.032, sun: 0.60, wrap: 0.15, fill: 0.08, sheen: 0.30, sheenRough: 0.7, rim: 0.4, wet: [0.42, 0.52] },
-  cornea: { kind: 'eye', f0: 0.030, sun: 0.46, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
-  lash: { kind: 'hair', f0: 0.046, sun: 0.62, wrap: 0.35, fill: 0.06, sheen: 0, sheenRough: 0.3, rim: 0, wet: [0, 0.4] },
+  skin: { kind: 'skin', f0: 0.028, sun: 0.56, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35, wet: [0.05, 0.3] },
+  eye: { kind: 'eye', f0: 0.030, sun: 0.52, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
+  hair: { kind: 'hair', f0: 0.046, sun: 0.70, wrap: 0.35, fill: 0.12, sheen: 1, sheenRough: 0.32, rim: 0.7, wet: [0.35, 0.4] },
+  nylon: { kind: 'cloth', f0: 0.042, sun: 0.84, wrap: 0.05, fill: 0.07, sheen: 0.16, sheenRough: 0.45, rim: 1, wet: [0.14, 0.24] },
+  cotton: { kind: 'cloth', f0: 0.030, sun: 0.74, wrap: 0.20, fill: 0.09, sheen: 0.42, sheenRough: 0.75, rim: 0.55, wet: [0.42, 0.52] },
+  rib: { kind: 'cloth', f0: 0.030, sun: 0.80, wrap: 0.24, fill: 0.09, sheen: 0.50, sheenRough: 0.8, rim: 0.6, wet: [0.38, 0.55] },
+  cargo: { kind: 'cloth', f0: 0.036, sun: 0.84, wrap: 0.12, fill: 0.08, sheen: 0.28, sheenRough: 0.6, rim: 0.6, wet: [0.36, 0.48] },
+  rubber: { kind: 'hard', f0: 0.040, sun: 0.78, wrap: 0.04, fill: 0.06, sheen: 0, sheenRough: 0.5, rim: 0.5, wet: [0.1, 0.22] },
+  metal: { kind: 'hard', f0: 0.050, sun: 0.90, wrap: 0, fill: 0.02, sheen: 0, sheenRough: 0.5, rim: 0.4, wet: [0, 0.2] },
+  leather: { kind: 'hard', f0: 0.045, sun: 0.78, wrap: 0.05, fill: 0.07, sheen: 0.06, sheenRough: 0.5, rim: 0.6, wet: [0.1, 0.22] },
+  lace: { kind: 'cloth', f0: 0.032, sun: 0.74, wrap: 0.15, fill: 0.08, sheen: 0.30, sheenRough: 0.7, rim: 0.4, wet: [0.42, 0.52] },
+  cornea: { kind: 'eye', f0: 0.030, sun: 0.52, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
+  lash: { kind: 'hair', f0: 0.046, sun: 0.70, wrap: 0.35, fill: 0.06, sheen: 0, sheenRough: 0.3, rim: 0, wet: [0, 0.4] },
 }
 
 const f = (n: number) => n.toFixed(4)
@@ -210,14 +210,18 @@ fn madeDaylight(s: Made, rd: vec3f, seen: f32, sky: f32, open: f32, near: f32) -
   let zenith = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
   let ground = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let above = mix(g.lightFill.rgb, zenith, 1.0 - s.rough * 0.75);
-  col += mix(ground, above, smoothstep(-0.65, 0.65, refl.y)) * (clear * hidden) * f;
+  var street = mix(ground, above, smoothstep(-0.65, 0.65, refl.y));
+  // A strand mirrors a whole circle of the street at once, so black hair does not turn blue with the sky.
+  if (s.kind == KIND_HAIR) { street = mix(street, vec3f(dot(street, vec3f(0.2126, 0.7152, 0.0722))), 0.7); }
+  col += street * (clear * hidden) * f;
 
   // Where the open sky stands over them: a window of it in the wet of the eye, a band across the hair.
   if (s.kind == KIND_EYE) {
     // Just under the upper lid, a little to the sun's side, where a portrait's catchlight sits.
     let side = vec3f(g.sun.x, 0.0, g.sun.z);
     let window = normalize(v + vec3f(0.0, 0.26, 0.0) + 0.13 * side);
-    col += g.lightFill.rgb * (smoothstep(0.990, 0.9965, dot(s.n, window)) * 0.85 * clear * near);
+    let white = dot(g.lightFill.rgb, vec3f(0.2126, 0.7152, 0.0722));
+    col += mix(g.lightFill.rgb, vec3f(white), 0.7) * (smoothstep(0.990, 0.9965, dot(s.n, window)) * 0.85 * clear * near);
   } else if (s.kind == KIND_HAIR && s.b.x > 0.0) {
     let up = normalize(v + vec3f(0.0, 0.9, 0.0));
     let th = dot(normalize(s.strand + s.n * 0.06), up);

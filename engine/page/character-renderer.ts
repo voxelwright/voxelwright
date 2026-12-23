@@ -126,6 +126,12 @@ export interface CharacterRenderer {
   castShadows(shadows: DynamicShadows): boolean
   /** Draws this frame's skinned bodies, depth only, into one cascade pass of the dynamic sun shadow map. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /**
+   * Bodies whose own surfaces already answer for the sun on them (#2498), nearest first: where their feet stand from
+   * `eye` (cells, x y z, then the body's height), four floats each into `out`. Returns how many. The screen's contact
+   * shadows leave them alone, since that pass knows only their flat triangles.
+   */
+  selfLit?(eye: readonly number[], out: Float32Array): number
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
   setDynamicShadowLive(live: boolean): void
   /**

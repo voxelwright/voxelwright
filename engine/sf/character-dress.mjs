@@ -23,13 +23,15 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { MeshoptSimplifier } from 'meshoptimizer'
-import { CHR_STATIC_FLOATS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../page/character-format.ts'
+import { CHR_STATIC_FLOATS, SLOTS, SURFACES, parseCharacterPack, surfaceId, writeCharacterPack } from '../page/character-format.ts'
 import { bakeCharacterAo } from './character-ao.mjs'
 import { LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR, slugifyCharacterName, writeManifestSerialized } from './character-pack.mjs'
 
 /** Triangles of the lighter levels, and the share of each that hair may take. */
 export const LEVEL_TRIS = [25_000, 8_000]
 const HAIR_SHARE = 0.18
+/** More triangles than this in one piece of hair make it a shell; of the hair's share it takes this much. */
+const SHELL_TRIS = 200, SHELL_SHARE = 0.8
 /** How far a rig joint may sit from the GLB's joint of the same name, in metres. */
 const JOINT_SLACK_M = 0.001
 
@@ -133,26 +135,33 @@ function fitToRig(shared) {
 // ── Lighter levels ──
 
 /** Whole cards, the largest first, up to a budget: a card thinned by a simplifier is a torn card. */
-function fewerCards(indices, pos, budgetTris) {
+function fewerCards(indices, pos, mesh, budgetTris) {
   const root = new Map()
   const find = (i) => { let r = i; while ((root.get(r) ?? r) !== r) r = root.get(r); root.set(i, r); return r }
-  for (let i = 0; i < indices.length; i += 3) { const a = find(indices[i]); for (const k of [1, 2]) root.set(find(indices[i + k]), a) }
+  // Joined by place, not by number: a cut in the picture's layout is not an end of the lock.
+  const at = new Map(), spot = (i) => { const k = `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`; if (!at.has(k)) at.set(k, i); return at.get(k) }
+  for (let i = 0; i < indices.length; i += 3) { const a = find(spot(indices[i])); for (const k of [1, 2]) root.set(find(spot(indices[i + k])), a) }
   const cards = new Map()
   for (let i = 0; i < indices.length; i += 3) {
-    const r = find(indices[i]), [a, b, c] = [0, 1, 2].map((k) => indices[i + k] * 3)
+    const r = find(spot(indices[i])), [a, b, c] = [0, 1, 2].map((k) => indices[i + k] * 3)
     const card = cards.get(r) ?? { tris: [], area: 0, first: i }
     const u = [0, 1, 2].map((k) => pos[b + k] - pos[a + k]), v = [0, 1, 2].map((k) => pos[c + k] - pos[a + k])
     card.area += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
     card.tris.push(i); cards.set(r, card)
   }
+  // A shell of clumps is one large piece, and is simplified like any other surface; locks go whole, the smallest first.
+  const shell = [...cards.values()].filter((c) => c.tris.length > SHELL_TRIS), share = shell.length ? SHELL_SHARE : 0
+  const whole = (list) => Uint32Array.from(list.flatMap((c) => c.tris.flatMap((i) => [indices[i], indices[i + 1], indices[i + 2]])))
+  const solid = share ? lighter(whole(shell), mesh, budgetTris * share) : new Uint32Array(0)
+  for (const c of shell) cards.delete(find(spot(indices[c.first])))
   const kept = []
-  let left = budgetTris
+  let left = budgetTris - solid.length / 3
   for (const card of [...cards.values()].sort((a, b) => b.area - a.area || a.first - b.first)) {
     if (card.tris.length > left) continue
     left -= card.tris.length; kept.push(card)
   }
   kept.sort((a, b) => a.first - b.first)
-  return Uint32Array.from(kept.flatMap((c) => c.tris.flatMap((i) => [indices[i], indices[i + 1], indices[i + 2]])))
+  return Uint32Array.from([...solid, ...whole(kept)])
 }
 
 function lighter(indices, mesh, budgetTris) {
@@ -245,14 +254,16 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
     if (!drawOf.has(key)) { drawOf.set(key, materials.length); materials.push({ name: m.name.split(':')[0], ...made }); groups.push([]) }
     const surface = surfaceId(m.name)
     if (!surface) throw new Error(`material "${m.name}" names no surface; end it with one of: ${SURFACES.slice(1).join(', ')}`)
-    groups[drawOf.get(key)].push({ p, surface })
+    const slot = p.extras?.slot, part = p.extras?.part ?? slot
+    if (slot && !SLOTS.includes(slot)) throw new Error(`a primitive fills "${slot}"; the slots are ${SLOTS.join(', ')}`)
+    groups[drawOf.get(key)].push({ p, surface, slot, part })
   }
   const vertexArrays = { s: [], j: [], w: [], m: [] }, index = [], primitives = []
   let vertexCount = 0, reach = 0
   const turn = (m, x, y, z) => { const v = [m[0] * x + m[4] * y + m[8] * z, m[1] * x + m[5] * y + m[9] * z, m[2] * x + m[6] * y + m[10] * z], l = Math.hypot(...v) || 1; return v.map((k) => k / l) }
   groups.forEach((group, materialIndex) => {
     const firstIndex = reach
-    for (const { p, surface } of group) {
+    for (const { p, surface, slot, part } of group) {
       const get = (k) => { if (p.attributes[k] === undefined) throw new Error(`a "${SURFACES[surface]}" mesh has no ${k}`); return accessor(p.attributes[k]) }
       const P = get('POSITION'), N = get('NORMAL'), T = get('TANGENT'), U = get('TEXCOORD_0'), Jn = get('JOINTS_0'), Wt = get('WEIGHTS_0'), I = accessor(p.indices)
       // Several surfaces may index one vertex buffer: only what this one uses is taken.
@@ -270,7 +281,7 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
         }
         index.push(take[i])
       }
-      surfaceSpans.push({ materialIndex, surface, firstIndex: reach, indexCount: I.length })
+      surfaceSpans.push({ materialIndex, surface, slot, part, firstIndex: reach, indexCount: I.length, spans: [[reach, I.length]] })
       reach += I.length
     }
     primitives.push({ firstIndex, indexCount: reach - firstIndex, materialIndex })
@@ -292,10 +303,11 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
     materials.forEach((_, materialIndex) => {
       const firstIndex = at
       for (const s of surfaceSpans.filter((x) => x.materialIndex === materialIndex)) {
-        if (s.surface === LASH) continue // a lash is under a pixel wide by here
+        if (s.surface === LASH) { s.spans.push([at, 0]); continue } // a lash is under a pixel wide by here
         const own = mesh.indices.subarray(s.firstIndex, s.firstIndex + s.indexCount)
-        const kept = s.surface === HAIR ? fewerCards(own, pos, cards) : lighter(own, mesh, (rest * s.indexCount * worth(s.surface)) / total)
+        const kept = s.surface === HAIR ? fewerCards(own, pos, mesh, cards) : lighter(own, mesh, (rest * s.indexCount * worth(s.surface)) / total)
         for (const i of kept) out.push(i)
+        s.spans.push([at, kept.length])
         at += kept.length
       }
       if (at > firstIndex) prim.push({ firstIndex, indexCount: at - firstIndex, materialIndex })
@@ -303,6 +315,16 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
     if (at / 3 > budget * 1.15) throw new Error(`level ${level + 1} came out at ${at / 3} triangles, over its ${budget}`)
     return { indices: Uint32Array.from(out), primitives: prim, triangleCount: at / 3 }
   })
+
+  // Every part's triangles lie together, in each level: one run a part and a draw.
+  const slots = []
+  for (const s of surfaceSpans) {
+    if (!s.slot) continue
+    const last = slots.at(-1)
+    const joins = last && last.part === s.part && last.materialIndex === s.materialIndex && last.spans.every(([first, count], i) => first + count === s.spans[i][0])
+    if (joins) last.spans.forEach((x, i) => { x[1] += s.spans[i][1] })
+    else slots.push({ slot: s.slot, part: s.part, materialIndex: s.materialIndex, spans: s.spans.map((x) => [...x]) })
+  }
 
   // The animator knows the shared street rig by its first material's name (character-anim.ts `fitFreeArms`): without it
   // the walk and idle keep the shoulders of the take, 12% too narrow for this rig.
@@ -317,7 +339,7 @@ export async function dressRig({ glb, rig, name, source = `${name}.glb`, texSize
   const asset = {
     ...rig, name, source, ...mesh, primitives, materials, images, levels, compact: true,
     nodes, jointNodes, evalOrder: Int32Array.from(evalOrder), inverseBindMatrices: Float32Array.from(ibm),
-    ...(followers.length ? { followers } : {}), ao: undefined,
+    ...(followers.length ? { followers } : {}), ...(slots.length ? { slots } : {}), ao: undefined,
   }
   return { asset: bakeOnce(asset), worst }
 }

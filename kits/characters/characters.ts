@@ -494,6 +494,8 @@ interface GpuCharacterModel {
   lodTriangleCount: number
   /** A pack's own lighter levels, nearest first (#2498): drawn at tiers 1 and 2 and into the sun's shadow. Empty on packs without. */
   readonly levels: readonly MeshLevel[]
+  /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`). */
+  readonly namesSurfaces: boolean
   /** How the pack's extra finger joints follow the shared rig's (#2498). */
   readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
@@ -503,6 +505,9 @@ interface GpuCharacterModel {
   readonly uploadMs: number
   readonly bytes: number
 }
+
+/** How high above its feet a body's own light reaches, hair and all (cells). */
+const SELF_LIT_HEIGHT = 20
 
 interface QueuedDraw {
   vertexBase: number
@@ -1674,6 +1679,7 @@ export function createCharacterRenderer(
     // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
     if (Number.isFinite(texCap)) asset = lighterMesh(asset)
     const hasAo = Boolean(asset.ao)
+    const namesSurfaces = Boolean(asset.materialIds)
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1864,6 +1870,7 @@ export function createCharacterRenderer(
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
       levels,
+      namesSurfaces,
       followers: followerRig(slimAsset),
       aoBuf,
       textures,
@@ -2610,6 +2617,32 @@ export function createCharacterRenderer(
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
+    },
+    selfLit(eye, out) {
+      const room = Math.floor(out.length / 4)
+      let n = 0
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i]
+        // Someone in a car is behind its doors, whose contacts are the car's.
+        if (!q.model.namesSurfaces || q.lod >= 2 || q.far < 0) continue
+        const io = q.slot * INSTANCE_FLOATS
+        const x = anchorScratch[0] + instanceData[io + 12] - eye[0], y = anchorScratch[1] + instanceData[io + 13] - eye[1]
+        const z = anchorScratch[2] + instanceData[io + 14] - eye[2]
+        const d = x * x + y * y + z * z
+        // Kept nearest first: whoever is further than all of a full list is left out.
+        let at = n
+        while (at > 0) {
+          const o = (at - 1) * 4
+          if (out[o] * out[o] + out[o + 1] * out[o + 1] + out[o + 2] * out[o + 2] <= d) break
+          if (at < room) out.copyWithin(o + 4, o, o + 4)
+          at--
+        }
+        if (at >= room) continue
+        const o = at * 4
+        out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = SELF_LIT_HEIGHT
+        if (n < room) n++
+      }
+      return n
     },
     setDynamicShadowLive(live) {
       if (!gpu || !queued.length) return

@@ -11,6 +11,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mirrorPage } from './lib/mirror.mjs'
 import { decodePng } from './sf-towers.mjs'
 import { shotBuffer, start, still } from './kit.mjs'
 
@@ -58,7 +59,7 @@ const { city, check, failures, finish } = await start()
 const results = {}
 try {
   for (const mode of ['main', 'now']) {
-    const page = await city(`quality=ultra&fire=0&rest=0&people=0&froxel_fog=0&vol_clouds=0&gtao=0${mode === 'main' ? '&charShadows=0' : ''}`)
+    const page = await city(`quality=ultra&fire=0&rest=0&people=0&froxel_fog=0&vol_clouds=0&gtao=0${mode === 'main' ? '&charShadows=0' : ''}`, { beforeGoto: (p) => mirrorPage(p.context()) })
     await still(page)
     // An open plaza south of the arrival street, in the afternoon sun, looking across the sun so shadows lie sideways.
     const stage = await page.evaluate(async () => {
@@ -115,7 +116,7 @@ try {
       await page.evaluate((people) => { globalThis.shadowStage.length = 0; globalThis.shadowStage.push(...people) }, people)
       await page.waitForTimeout(1500)
       await still(page, { sun: true })
-      const buf = await shotBuffer(page)
+      const buf = await shotBuffer(page, { requireCanvas: true })
       writeFileSync(join(out, `${mode}-${name}.png`), buf)
       return decodePng(buf)
     }

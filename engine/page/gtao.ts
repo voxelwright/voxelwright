@@ -1307,6 +1307,10 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   }
 }
 
+/** How many bodies the contact pass can leave to their own light, nearest first. */
+export const CONTACT_BODIES = 4
+const CONTACT_UNIFORM_FLOATS = 28 + CONTACT_BODIES * 4 + 4
+
 /**
  * Screen-space micro contact shadows over unified reversed-Z `depth32float` scene depth (#1557).
  * Short 6-step raymarch toward the sun in view space so curbs, tires, character shoes, debris,
@@ -1329,6 +1333,10 @@ struct ContactU {
   sunView: vec4f,
   // x: rayLenCells, y: thicknessCells, z: maxDepthCells, w: shadowFloor (e.g. 0.45)
   params: vec4f,
+  // xyz: feet in view space, w: height; bodies that answer for their own sun (#2498), the first up.w of them
+  bodies: array<vec4f, ${CONTACT_BODIES}>,
+  // xyz: the world's up in view space, w: how many bodies
+  up: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> cu: ContactU;
@@ -1365,6 +1373,19 @@ fn csVisLinearDepth(coord: vec2i, maxPx: vec2i) -> f32 {
 
 fn csViewPos(px: vec2f, linearZ: f32, ndcScale: vec2f, ndcBias: vec2f) -> vec3f {
   return vec3f((px * ndcScale + ndcBias) * linearZ, -linearZ);
+}
+
+/** How much of a pixel is a body lit by its own surfaces: this pass sees only that body's flat triangles, each turned from the sun or not. */
+fn csOwnLight(p: vec3f) -> f32 {
+  var own = 0.0;
+  for (var i = 0; i < i32(cu.up.w); i++) {
+    let d = p - cu.bodies[i].xyz;
+    let h = dot(d, cu.up.xyz);
+    let across = length(d - cu.up.xyz * h);
+    // The soles keep their contact with the ground.
+    own = max(own, smoothstep(0.8, 2.2, h) * step(h, cu.bodies[i].w) * (1.0 - smoothstep(6.0, 7.5, across)));
+  }
+  return own;
 }
 
 @fragment fn fs_contact_shadow(in: VsOut) -> @location(0) vec4f {
@@ -1439,7 +1460,7 @@ fn csViewPos(px: vec2f, linearZ: f32, ndcScale: vec2f, ndcBias: vec2f) -> vec3f 
         let edgeD = min(min(uvC.x, 1.0 - uvC.x), min(uvC.y, 1.0 - uvC.y));
         let edgeFade = smoothstep(0.0, 0.04, edgeD);
         let facingFade = smoothstep(0.08, 0.24, ndl);
-        factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * distFade * edgeFade * facingFade);
+        factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * distFade * edgeFade * facingFade * (1.0 - csOwnLight(pC)));
       }
     }
   }
@@ -1467,6 +1488,9 @@ export interface ContactShadowPrepare {
   readonly maxDepth?: number
   /** Minimum multiplicative brightness at full contact occlusion (default 0.48). */
   readonly shadowFloor?: number
+  /** Bodies this pass leaves alone above the ankle: `CharacterRenderer.selfLit`, four floats each, and how many. */
+  readonly bodies?: Float32Array
+  readonly bodyCount?: number
 }
 
 export interface ContactShadowPass {
@@ -1485,7 +1509,7 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
   const bgl = device.createBindGroupLayout({
     label: 'contact-shadow-bgl',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 112 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: CONTACT_UNIFORM_FLOATS * 4 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
     ],
@@ -1493,10 +1517,10 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
   const pl = device.createPipelineLayout({ label: 'contact-shadow-pl', bindGroupLayouts: [bgl] })
   const ubo = device.createBuffer({
     label: 'contact-shadow-u',
-    size: 112,
+    size: CONTACT_UNIFORM_FLOATS * 4,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
-  const uScratch = new Float32Array(28)
+  const uScratch = new Float32Array(CONTACT_UNIFORM_FLOATS)
   const dummyVisTex = device.createTexture({
     label: 'contact-shadow-dummy-vis',
     size: [1, 1],
@@ -1574,6 +1598,18 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
       uScratch[25] = opts.thickness ?? 1.7
       uScratch[26] = opts.maxDepth ?? 420.0
       uScratch[27] = opts.shadowFloor ?? 0.58
+      const bodies = opts.bodies
+      const count = bodies ? Math.min(CONTACT_BODIES, opts.bodyCount ?? 0) : 0
+      for (let i = 0; i < count; i++) {
+        const o = i * 4, to = 28 + o
+        const x = bodies![o], y = bodies![o + 1], z = bodies![o + 2]
+        uScratch[to] = x * right[0] + y * right[1] + z * right[2]
+        uScratch[to + 1] = x * up[0] + y * up[1] + z * up[2]
+        uScratch[to + 2] = -(x * forward[0] + y * forward[1] + z * forward[2])
+        uScratch[to + 3] = bodies![o + 3]
+      }
+      const upAt = 28 + CONTACT_BODIES * 4
+      uScratch[upAt] = right[1]; uScratch[upAt + 1] = up[1]; uScratch[upAt + 2] = -forward[1]; uScratch[upAt + 3] = count
       device.queue.writeBuffer(ubo, 0, uScratch)
 
       const visView = opts.vis1 ?? dummyVisView

@@ -139,6 +139,21 @@ export interface CharacterLevel {
   readonly triangleCount: number
 }
 
+/**
+ * What a part of a person is worn as (#2498), from the skin out. A part fills one slot, and everything drawn for it lies in
+ * runs of its own, so another jacket replaces the one in `top` without touching the head, the hands or the shoes.
+ */
+export const SLOTS = ['head', 'body', 'hair', 'under', 'top', 'bottom', 'shoes'] as const
+export type SlotName = (typeof SLOTS)[number]
+export interface CharacterSlot {
+  readonly slot: SlotName
+  /** The part that fills it: `jacket`. */
+  readonly part: string
+  readonly materialIndex: number
+  /** First index and count in the mesh's own list, then in each lighter level's. */
+  readonly spans: readonly (readonly [firstIndex: number, indexCount: number])[]
+}
+
 /** A joint no clip turns: it takes the turn of another joint, about its own pivot (character-followers.ts). */
 export interface CharacterFollower {
   /** Index into `jointNodes`. */
@@ -223,6 +238,8 @@ export interface CharacterAsset {
   readonly levels?: readonly CharacterLevel[]
   /** Joints that follow others, parents before children (#2498). */
   readonly followers?: readonly CharacterFollower[]
+  /** Which part of the person each run of triangles belongs to (#2498). */
+  readonly slots?: readonly CharacterSlot[]
   /** Written small: 16-bit vertices and shared clip times (#2498). Read back as the same arrays, to within 0.02 mm. */
   readonly compact?: boolean
   readonly vertexCount: number
@@ -909,6 +926,7 @@ interface ChrHeader {
   compact?: { box: number[]; uv: number[] }
   levels?: { primitives: CharacterPrimitive[]; triangleCount: number; section: string }[]
   followers?: CharacterFollower[]
+  slots?: CharacterSlot[]
 }
 
 // ── Compact vertices (#2498): position 3 x u16 in the mesh's box, uv 2 x u16, normal and tangent as octahedral 2 x i16 ──
@@ -1062,6 +1080,7 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
     ...(small ? { compact: { box: small.box, uv: small.uv } } : {}),
     ...(levelsMeta ? { levels: levelsMeta } : {}),
     ...(asset.followers ? { followers: [...asset.followers] } : {}),
+    ...(asset.slots ? { slots: [...asset.slots] } : {}),
   }
 
   const headerBytes = new TextEncoder().encode(JSON.stringify(header))
@@ -1129,6 +1148,12 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
   }
   validateMeshBounds(header.vertexCount, indices, header.primitives, header.nodes.length, jointNodes, skinJoints, 'CHR1')
   for (const [i, l] of (levels ?? []).entries()) validateMeshBounds(header.vertexCount, l.indices, l.primitives, header.nodes.length, jointNodes, skinJoints, `CHR1 level ${i + 1}`)
+  for (const s of header.slots ?? []) {
+    if (!SLOTS.includes(s.slot)) throw new Error(`CHR1 part "${s.part}" fills "${s.slot}", which is no slot`)
+    const lists = [indices.length, ...(levels ?? []).map((l) => l.indices.length)]
+    if (s.spans.length !== lists.length) throw new Error(`CHR1 part "${s.part}" does not say what it is in every level`)
+    s.spans.forEach(([first, count], i) => { if (first < 0 || count < 0 || first + count > lists[i]!) throw new Error(`CHR1 part "${s.part}" runs past level ${i}`) })
+  }
   for (const f of header.followers ?? []) {
     if (!(f.joint >= 0 && f.joint < jointNodes.length && f.source >= 0 && f.source < jointNodes.length)) throw new Error(`CHR1 follower names a joint out of range (${f.joint} after ${f.source}, of ${jointNodes.length})`)
   }
@@ -1157,6 +1182,7 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
     ...(materialIds ? { materialIds } : {}),
     ...(levels ? { levels } : {}),
     ...(header.followers ? { followers: header.followers } : {}),
+    ...(header.slots ? { slots: header.slots } : {}),
     ...(header.compact ? { compact: true } : {}),
     vertexCount: header.vertexCount,
     triangleCount: header.triangleCount,
