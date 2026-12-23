@@ -125,6 +125,29 @@ export function computeAeroVortexStrength(
   return Math.min(1, smooth * humidity * load)
 }
 
+/**
+ * Which way a trail is wide at each of its `count` points: square to the way it runs there and to the line from the eye.
+ * One for each point and not for each piece between two, so that the pieces meet along one edge: in a turn they stood
+ * across each other's ends, and a hard line showed at every joint (#2451). `pts` are cells from `eye`'s world, three to a point.
+ */
+export function ribbonSides(pts: Float64Array, from: number, count: number, eye: readonly number[], out: Float64Array): void {
+  let hx = 0, hy = 0, hz = 0
+  for (let n = 0; n < count; n++) {
+    const o = from + n * 3, a = from + Math.max(0, n - 1) * 3, b = from + Math.min(count - 1, n + 1) * 3
+    const tx = pts[b] - pts[a], ty = pts[b + 1] - pts[a + 1], tz = pts[b + 2] - pts[a + 2]
+    const mx = pts[o] - eye[0], my = pts[o + 1] - eye[1], mz = pts[o + 2] - eye[2]
+    let sx = ty * mz - tz * my, sy = tz * mx - tx * mz, sz = tx * my - ty * mx
+    const sl = Math.hypot(sx, sy, sz)
+    // (Two points at one place, or a trail seen end on: as wide the way the last one was.)
+    if (sl > 1e-6) {
+      sx /= sl; sy /= sl; sz /= sl
+      if (sx * hx + sy * hy + sz * hz < 0) { sx = -sx; sy = -sy; sz = -sz }
+      hx = sx; hy = sy; hz = sz
+    }
+    out[n * 3] = hx; out[n * 3 + 1] = hy; out[n * 3 + 2] = hz
+  }
+}
+
 const DRIVING_VFX_WGSL = /* wgsl */ `
 struct VfxU {
   right: vec3f, tanHalf: f32,
@@ -367,6 +390,7 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
 
   // f64 ring-buffered world trails (4 trails x TRAIL_NODES x 3 coords) so SF coordinates stay jitter-free.
   const trailPts = new Float64Array(MAX_TRAILS * TRAIL_NODES * 3)
+  const sides = new Float64Array(TRAIL_NODES * 3)
   const trailCount = new Int32Array(MAX_TRAILS)
   const trailSampleAcc = new Float64Array(MAX_TRAILS)
 
@@ -562,10 +586,10 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
           if (cnt === 0) {
             // Seed a clean initial trailing ribbon along -carForward so the first frame above 160 km/h reads immediately.
             for (let n = 0; n < TRAIL_NODES; n++) {
-              const o = baseOff + n * 3
-              trailPts[o + 0] = anchor[0] - cf[0] * (n * stepDist)
-              trailPts[o + 1] = anchor[1] - cf[1] * (n * stepDist) + n * 0.04
-              trailPts[o + 2] = anchor[2] - cf[2] * (n * stepDist)
+              const o = baseOff + n * 3, back = Math.max(0, n - 1) * stepDist
+              trailPts[o + 0] = anchor[0] - cf[0] * back
+              trailPts[o + 1] = anchor[1] - cf[1] * back + n * 0.04
+              trailPts[o + 2] = anchor[2] - cf[2] * back
             }
             trailCount[t] = TRAIL_NODES
             trailSampleAcc[t] = 0
@@ -580,19 +604,16 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
               continue
             }
             // Rate-independent distance sampling: push a trail node per `stepDist` of anchor travel (same length at 30/60/120 fps).
-            trailSampleAcc[t] += moved
-            if (trailSampleAcc[t] >= stepDist) {
-              const shifts = Math.min(TRAIL_NODES - 1, Math.floor(trailSampleAcc[t] / stepDist))
-              trailSampleAcc[t] -= shifts * stepDist
-              for (let s = 0; s < shifts; s++) {
-                for (let n = TRAIL_NODES - 1; n >= 1; n--) {
-                  const dst = baseOff + n * 3
-                  const src = baseOff + (n - 1) * 3
-                  trailPts[dst + 0] = trailPts[src + 0]
-                  trailPts[dst + 1] = trailPts[src + 1]
-                  trailPts[dst + 2] = trailPts[src + 2]
-                }
-              }
+            // Each is left where the anchor was when it had gone that far: a frame at 200 km/h passes three of them, and left all
+            // in one place they made one piece of three, each beginning narrower or wider than the last ended (#2451).
+            const had = trailSampleAcc[t], passed = Math.floor((had + moved) / stepDist)
+            trailSampleAcc[t] = had + moved - passed * stepDist
+            for (let s = Math.max(1, passed - TRAIL_NODES + 2); s <= passed; s++) {
+              const at = baseOff + 3, k = (s * stepDist - had) / moved
+              trailPts.copyWithin(at + 3, at, baseOff + (TRAIL_NODES - 1) * 3)
+              trailPts[at + 0] = trailPts[baseOff + 0] + dx0 * k
+              trailPts[at + 1] = trailPts[baseOff + 1] + dy0 * k
+              trailPts[at + 2] = trailPts[baseOff + 2] + dz0 * k
             }
             // Rate-independent subtle vortex wake lift (cells/sec * worldDt).
             if (riseStep > 0) {
@@ -610,30 +631,27 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
           const isSpoiler = t >= 2
           const baseRadius = (isSpoiler ? 0.38 : 0.28) * (vapour?.wide ?? 1)
           const alpha = isSpoiler ? 0.72 : 0.56
+          const sinceLast = Math.min(1, trailSampleAcc[t] / stepDist)
+          ribbonSides(trailPts, baseOff, nodes, view.eye, sides)
           for (let n = 0; n < nodes - 1; n++) {
             const o0 = baseOff + n * 3
             const o1 = baseOff + (n + 1) * 3
             const p0x = trailPts[o0 + 0] - ex, p0y = trailPts[o0 + 1] - ey, p0z = trailPts[o0 + 2] - ez
             const p1x = trailPts[o1 + 0] - ex, p1y = trailPts[o1 + 1] - ey, p1z = trailPts[o1 + 2] - ez
-            const tx = p1x - p0x, ty = p1y - p0y, tz = p1z - p0z
-            const tl = Math.hypot(tx, ty, tz)
-            if (tl < 1e-4) continue
-            const u0 = n / (nodes - 1)
-            const u1 = (n + 1) / (nodes - 1)
+            if (Math.hypot(p1x - p0x, p1y - p0y, p1z - p0z) < 1e-4) continue
+            // (By how far back it is: the first of them is still as near as the anchor has gone since it was left.)
+            const u0 = n === 0 ? 0 : (n - 1 + sinceLast) / (nodes - 1)
+            const u1 = (n + sinceLast) / (nodes - 1)
             const r0 = baseRadius * (0.6 + u0 * 1.65)
             const r1 = baseRadius * (0.6 + u1 * 1.65)
-            // Side vector perpendicular to ribbon tangent and view ray.
-            const mx = (p0x + p1x) * 0.5, my = (p0y + p1y) * 0.5, mz = (p0z + p1z) * 0.5
-            let sx = ty * mz - tz * my
-            let sy = tz * mx - tx * mz
-            let sz = tx * my - ty * mx
-            const sl = Math.hypot(sx, sy, sz) || 1
-            sx /= sl; sy /= sl; sz /= sl
+            const s0 = n * 3, s1 = s0 + 3
+            const ax = sides[s0] * r0, ay = sides[s0 + 1] * r0, az = sides[s0 + 2] * r0
+            const bx = sides[s1] * r1, by = sides[s1 + 1] * r1, bz = sides[s1 + 2] * r1
             if (pushQuad(
-              p0x - sx * r0, p0y - sy * r0, p0z - sz * r0,
-              p1x - sx * r1, p1y - sy * r1, p1z - sz * r1,
-              p1x + sx * r1, p1y + sy * r1, p1z + sz * r1,
-              p0x + sx * r0, p0y + sy * r0, p0z + sz * r0,
+              p0x - ax, p0y - ay, p0z - az,
+              p1x - bx, p1y - by, p1z - bz,
+              p1x + bx, p1y + by, p1z + bz,
+              p0x + ax, p0y + ay, p0z + az,
               u0, u1,
               0.94, 0.97, 1.0, alpha,
               0, vortexStrength, input.time + t * 0.71, r1,
