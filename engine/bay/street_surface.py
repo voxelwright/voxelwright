@@ -201,6 +201,7 @@ class Survey:
 
     def __init__(self, kerbs, lots, roads, steps):
         blocks, islands, open_kerbs, inside = [], [], [], []
+        self.gone = []  # pieces of kerb loops with today's lanes running over them
         roads = [(LineString(line), half, reach, *more) for line, half, reach, *more in roads]
         streets = [road for road in roads if not any(road[3:4])]
         crossing = STRtree([road[0] for road in streets])
@@ -210,19 +211,23 @@ class Survey:
             within = [streets[i] for i in crossing.query(face, predicate="intersects")]
             inner = face.buffer(-DEEP)
             if not any(road[0].intersection(inner).length > 2 * DEEP for road in within):
-                return []
-            lanes = lambda half: max(half - PARKING, LANE) if name == "ISLANDS" else half
-            return [line.buffer(lanes(half)) for line, half, *_ in within if line.intersection(face).length > 2 * DEEP]
+                return [], None
+            within = [road for road in within if road[0].intersection(face).length > 2 * DEEP]
+            middle = [line.buffer(max(half - PARKING, LANE)) for line, half, *_ in within]
+            return middle if name == "ISLANDS" else [road[0].buffer(road[1]) for road in within], union(middle)
 
         for name, points in kerbs:
             if len(points) < 2:
                 continue
             face = solid(points) if math.dist(points[0], points[-1]) <= CLOSE else None
-            lanes = held(face, name) if face is not None else []
+            lanes, middle = held(face, name) if face is not None else ([], None)
             if lanes:
                 # The survey drew some loops round a street as well: a plaza with the lanes beside it, a block that has
-                # since been divided. Their line is still a kerb, and a strip between it and the lanes is road.
-                open_kerbs.append(LineString(points))
+                # since been divided. Their line is still a kerb, and a strip between it and the lanes is road. But where
+                # it runs down the lanes themselves the street was rebuilt after the survey, and there is no kerb there.
+                outline = LineString(points)
+                open_kerbs.extend(parts(outline.difference(middle), "LineString"))
+                self.gone.extend(parts(outline.intersection(middle), "LineString"))
                 if name != "ISLANDS":
                     inside.extend(both(lane, face) for lane in lanes)
                 rest = [g for g in parts(cut(face, union(lanes))) if not g.buffer(-STRIP).is_empty]
@@ -299,8 +304,10 @@ class Survey:
         # A pocket between a junction's lanes and its kerb is road too. Between the two kerbs of an unbuilt street most
         # of the way round is kerb.
         closed = union([road, blocks, kerbs])
+        rim = road.buffer(1)
+        shapely.prepare(rim)
         for pocket in (Polygon(h) for g in parts(closed) for h in g.interiors):
-            if pocket.area < POCKET and 0.5 < pocket.exterior.intersection(road.buffer(1)).length / pocket.length < 0.9:
+            if pocket.area < POCKET and 0.5 < pocket.exterior.intersection(rim).length / pocket.length < 0.9:
                 holes.append(pocket.buffer(2 * KERB))
         road = cut(union([road, *holes]), blocks, islands, land, kerbs)
         road = cut(road.buffer(1.5 * KERB).buffer(-1.5 * KERB), blocks, islands, land)

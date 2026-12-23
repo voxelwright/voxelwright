@@ -280,12 +280,13 @@ if (tiles.has('207_265')) {
 //    no stranded asphalt bleed past the waterfront kerb, and no inverted-kerb asphalt moat inside Harry Bridges Plaza.
 if (tiles.has('213_267')) {
   const mat = (x, z) => api.world_kind(x, api.ground_at(x, z), z) & 15
-  // NB Embarcadero across z=667538 (sf/2134_2670): lanes in [533755..533812] must be ASPHALT; waterfront promenade [533820..533875] must be CONCRETE.
+  // NB Embarcadero across z=667538 (sf/2134_2670): lanes, painted strip and bike path in [533755..533905] must be ASPHALT;
+  // the promenade [533935..533990] must not be. The aerial picture and the laser's reflection show both edges (#2418).
   let nbConcrete = 0, promenadeAsphalt = 0
-  for (let x = 533755; x <= 533812; x++) if (mat(x, 667538) === CONCRETE) nbConcrete++
-  for (let x = 533820; x <= 533875; x++) if (mat(x, 667538) === ASPHALT) promenadeAsphalt++
-  if (nbConcrete > 0) failures.push(`Embarcadero NB concrete gap: ${nbConcrete} CONCRETE cells in [533755..533812, 667538]`)
-  if (promenadeAsphalt > 0) failures.push(`Embarcadero promenade asphalt bleed: ${promenadeAsphalt} ASPHALT cells in [533820..533875, 667538]`)
+  for (let x = 533755; x <= 533905; x++) if (mat(x, 667538) === CONCRETE) nbConcrete++
+  for (let x = 533935; x <= 533990; x++) if (mat(x, 667538) === ASPHALT) promenadeAsphalt++
+  if (nbConcrete > 0) failures.push(`Embarcadero NB concrete gap: ${nbConcrete} CONCRETE cells in [533755..533905, 667538]`)
+  if (promenadeAsphalt > 0) failures.push(`Embarcadero promenade asphalt bleed: ${promenadeAsphalt} ASPHALT cells in [533935..533990, 667538]`)
   // SB Embarcadero & Harry Bridges Plaza across z=667586 (sf/2133_2670): plaza [533352..533385] must have zero ASPHALT moat, SB lanes [533180..533342] zero CONCRETE shelves.
   let sbConcrete = 0, plazaAsphalt = 0
   for (let x = 533180; x <= 533342; x++) if (mat(x, 667586) === CONCRETE) sbConcrete++

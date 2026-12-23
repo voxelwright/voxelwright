@@ -1,13 +1,16 @@
 """How wide a street is where nobody surveyed its kerb, read from the aerial picture and the laser survey (#2418).
 
     uv run --no-project --with scikit-learn --with shapely --with pillow --with numpy --with pyproj \\
-        python engine/bay/street_width.py KERBS.geojson engine/bay/sf-street-widths.json
+        python engine/bay/street_width.py engine/bay/sf-street-widths.json
 
 A road without a kerb used to get its width from its lane count, which is within 2 m of the truth on six streets in ten.
 Most of a city's streets do have a surveyed kerb, so they teach a small model what a street of a given width looks like
-across: its colour, the kerb's step in the laser heights, and asphalt's weak reflection. It reads the others. Squares held out of the lesson say how good it is. The table it writes
-is an input of ground_stage.py: {way: [left, right]}, in cells from the centreline, for the sides without a kerb. Left is
-(-dz, dx) of the way's own direction, null where the side has one. A new city runs this once with its own kerbs.
+across: its colour, the kerb's step in the laser heights, and asphalt's weak reflection. It reads the others.
+Squares held out of the lesson say how good it is. It takes the painted strip beside a bike path for the edge, so those
+are measured: a mapped path with no kerb before it is road, out to the first kerb behind it. The table this writes is an input of
+ground_stage.py: {way: [left, right]}, in cells from the centreline, for the sides without a kerb. Left is (-dz, dx) of the
+way's own direction, null where the side has one. A new city runs this once with its own kerbs. `fetch.py city`
+gets the kerbs and the bike paths.
 """
 import argparse
 import io
@@ -21,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import shapely
 from PIL import Image
+from pyproj import Transformer
 from shapely.geometry import LineString
 
 from coverage import bounds
@@ -34,6 +38,8 @@ STEP, ROWS = 50, 5  # a profile every 5 m along a way, read five at a time
 LESSONS = 25000  # windows are enough, and more only take longer
 KERBED = 130  # a kerb further off than this is another street's
 MINOR = ("service", "busway")
+LEVEL = 8  # cm: half a kerb. Ground this far over the gutter is up on the pavement
+BESIDE = 30  # cells past a bike path in which its own kerb is looked for
 
 
 def rows(line, side):
@@ -76,20 +82,57 @@ def kerb_distance(mid, out, tree):
     return best
 
 
+def read_bikeways(path):
+    """Bike paths on the ground that walkers do not share, as lines and half widths."""
+    kept = [e for e in json.loads(path.read_text())["elements"]
+            if e["tags"].get("highway") == "cycleway" and e["tags"].get("foot") not in ("yes", "designated")
+            and e["tags"].get("cycleway") != "crossing" and not {"bridge", "tunnel"} & set(e["tags"])]
+    metres = Transformer.from_crs(4326, 26910, always_xy=True)
+    lines = []
+    for e in kept:
+        x, y = metres.transform([p["lon"] for p in e["geometry"]], [p["lat"] for p in e["geometry"]])
+        lines.append(LineString(np.stack([(np.array(x) - 500000) * 10, (4250000 - np.array(y)) * 10], 1)))
+    return lines, [10 if e["tags"].get("oneway") == "yes" else 15 for e in kept]
+
+
+def past(high, far, half):
+    """How far a road reaches where a bike path lies `far` from its centreline, by row: to the first kerb beyond the path,
+    or the path's edge when none is near. 0 where the ground steps up before the path, which is then on the pavement."""
+    tilt = np.median(np.diff(high[:, 2:18], axis=1), axis=1).clip(0)  # a street across a hill climbs without a kerb
+    ground = high - tilt[:, None] * np.arange(len(FINE))
+    rise = ground - np.minimum.accumulate(ground, axis=1)
+    on = (rise[np.arange(len(high)), (far / 2.5).astype(int).clip(0, len(FINE) - 1)] < LEVEL)
+    kerb = (rise >= LEVEL) & (FINE > far[:, None]) & (FINE <= (far + half + BESIDE)[:, None])
+    return np.where(on, np.where(kerb.any(1), FINE[kerb.argmax(1)], far + half), 0)
+
+
+def beside(mid, out, high, bikes):
+    """How far a road reaches over the bike path on its level, by row: 0 without one."""
+    tree, half = bikes
+    if not len(half):
+        return np.zeros(len(mid))
+    rays = shapely.linestrings(np.stack([mid, mid + out * KERBED], 1))
+    reach = np.zeros(len(rays))
+    i, k = tree.query(rays, predicate="intersects")
+    far = shapely.distance(shapely.intersection(rays[i], tree.geometries[k]), shapely.points(mid[i]))
+    np.maximum.at(reach, i, past(high[i], far, np.asarray(half)[k]))
+    return reach
+
+
 def picture(src):
     rgb = np.asarray(Image.open(io.BytesIO(src.read("naip.png"))).convert("RGB"), np.float32)
     nir = np.asarray(Image.open(io.BytesIO(src.read("naip-nir.png"))).convert("L"), np.float32)
     return np.dstack([rgb, nir])
 
 
-def look(name, graph, inputs, kerbs):
-    """Every way's sides in a square: (way, side, highway, lanes, profiles, kerb distances)."""
-    tree = shapely.STRtree(kerbs)
+def look(name, graph, inputs, kerbs, bikeways):
+    """Every way's sides in a square: (way, side, highway, lanes, profiles, kerb distances, bike path reaches)."""
+    tree, bikes = shapely.STRtree(kerbs), (shapely.STRtree(bikeways[0]), bikeways[1])
     with zipfile.ZipFile(inputs / (name + ".zip")) as src:
         image, scanned = picture(src), scan(src, name)
     w, n, _, _ = [v * 10 for v in bounds(name)]
     pad = (image.shape[1] - 2000) // 2
-    found = defaultdict(lambda: ([], []))
+    found = defaultdict(lambda: ([], [], []))
     kinds = {}
     for r in graph["roads"] + graph["closed"]:
         if not ground_way(r) or r["highway"] in MINOR:
@@ -104,9 +147,11 @@ def look(name, graph, inputs, kerbs):
             kinds[key] = r["highway"], r["lanes"]
             seen = np.log1p(image[row[ok].astype(int), col[ok].astype(int)])
             seen = (seen - seen[:, 1:5].mean(1, keepdims=True)).reshape(ok.sum(), -1)
-            found[key][0].extend(np.hstack([seen, laser(scanned, mid[ok], out[ok], way[ok])]).astype(np.float16))
+            heights = laser(scanned, mid[ok], out[ok], way[ok])
+            found[key][0].extend(np.hstack([seen, heights]).astype(np.float16))
             found[key][1].extend(kerb_distance(mid[ok], out[ok], tree))
-    return [(*key, *kinds[key], np.array(p), np.array(d)) for key, (p, d) in found.items()]
+            found[key][2].extend(beside(mid[ok], out[ok], heights[:, :len(FINE)], bikes))
+    return [(*key, *kinds[key], *map(np.array, rows)) for key, rows in found.items()]
 
 
 def windows(profiles):
@@ -125,7 +170,7 @@ def features(seen, kinds, highway, lanes):
 
 def lesson(sides, kinds):
     x, y = [], []
-    for _, _, highway, lanes, profiles, kerb in sides:
+    for _, _, highway, lanes, profiles, kerb, _ in sides:
         for i in range(0, len(profiles) - ROWS + 1, 2):
             near = kerb[i:i + ROWS]
             if near.max() < KERBED and np.ptp(near) < 8:
@@ -145,19 +190,24 @@ def read(model, sides, kinds):
 def main():
     from sklearn.ensemble import ExtraTreesRegressor
 
-    from ground_stage import read_kerbs
+    from ground_stage import read_kerbs, survey
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument("kerbs", type=Path)
     cli.add_argument("out", type=Path)
     cli.add_argument("--bay", type=Path, default=BAY)
     args = cli.parse_args()
     pin = json.loads((Path(__file__).resolve().parent.parent / "sf/pilot/current.json").read_text())["release"]
     graphs = args.bay / "450-city-paint/sf/releases" / pin / "graph"
-    kerbs = [LineString(p) for _, _, p in read_kerbs(args.kerbs) if len(p) > 1]
+    inputs = args.bay / "sf-450-city/inputs"
+    rows = read_kerbs(args.bay / "raw/city/curbs.geojson")
+    city, _ = survey(inputs, {p.stem: json.loads(p.read_bytes()) for p in graphs.glob("*.json")}, rows, {})
+    gone = shapely.union_all(city.gone).buffer(1)
+    shapely.prepare(gone)
+    kerbs = [k.difference(gone) if gone.intersects(k) else k for k in (LineString(p) for _, _, p in rows if len(p) > 1)]
+    bikeways = read_bikeways(args.bay / "raw/city/bikeways.json")
     names = sorted(p.stem for p in graphs.glob("*.json"))
     with ProcessPoolExecutor(5) as pool:
-        jobs = [pool.submit(look, n, json.loads((graphs / (n + ".json")).read_bytes()), args.bay / "sf-450-city/inputs",
-                            [k for k in kerbs if k.intersects(shapely.box(*[v * 10 for v in bounds(n)]).buffer(300))]) for n in names]
+        jobs = [pool.submit(look, n, json.loads((graphs / (n + ".json")).read_bytes()), inputs,
+                            [k for k in kerbs if k.intersects(shapely.box(*[v * 10 for v in bounds(n)]).buffer(300))], bikeways) for n in names]
         squares = {n: job.result() for n, job in zip(names, jobs)}
     print(sum(map(len, squares.values())), "sides read", flush=True)
     kinds = sorted({s[2] for sides in squares.values() for s in sides})
@@ -173,15 +223,18 @@ def main():
         print(f"{label}: {len(off)} held-out sides, median {np.median(off) / 10:.1f} m off, {np.mean(off <= 20):.0%} within 2 m, bias {np.mean(guess - truth) / 10:+.1f} m")
 
     model = fit([s for sides in squares.values() for s in sides])
-    ways = defaultdict(lambda: ([], []))
+    ways, widened = defaultdict(lambda: ([], [])), 0
     for sides in squares.values():
         bare = [s for s in sides if np.mean(s[5] < KERBED) < 0.7]
         for s, width in zip(bare, read(model, bare, kinds) if bare else ()):
-            ways[s[0]][s[1] < 0].append((width, len(s[4])))
+            # A path along most of the side counts: one that only crosses it, or ends, does not.
+            path = int(np.median(s[6][s[6] > 0])) if np.mean(s[6] > 0) > 0.5 else 0
+            widened += path > width
+            ways[s[0]][s[1] < 0].append((max(width, path), len(s[4])))
     table = {way: [round(np.average([g for g, _ in a], weights=[n for _, n in a])) if a else None for a in pair]
              for way, pair in sorted(ways.items())}
     args.out.write_text("{\n" + ",\n".join(f'"{k}": {json.dumps(v)}' for k, v in table.items()) + "\n}\n")
-    print(f"{len(table)} ways have a side without a kerb")
+    print(f"{len(table)} ways have a side without a kerb, {widened} sides reach over a bike path")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Stage a private copy of the pinned city with its street ground re-made from the citywide survey (#2418).
 
-    PYTHON engine/bay/ground_stage.py OUT --kerbs curbs.geojson [--around X Z METRES]
+    PYTHON engine/bay/ground_stage.py OUT [--around X Z METRES]
 
 Reads the pinned release and the retained inputs, and changes neither. OUT becomes a staged folder for
 `node engine/sf/build.mjs --fast --staged OUT --out DIR`. Buildings and trees are left as they are.
@@ -393,7 +393,7 @@ def farther(job):
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("out", type=Path)
-    cli.add_argument("--kerbs", type=Path, required=True, help="the whole DataSF kerb layer, as GeoJSON")
+    cli.add_argument("--kerbs", type=Path, default=BAY / "raw/city/curbs.geojson", help="the whole DataSF kerb layer (`fetch.py city`)")
     cli.add_argument("--around", type=int, nargs=3, action="append", metavar=("X", "Z", "METRES"),
                      help="only tiles near a cell. Repeat for more places")
     cli.add_argument("--bay", type=Path, default=BAY)

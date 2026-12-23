@@ -152,10 +152,10 @@ class Surfaces(unittest.TestCase):
         self.assertEqual([at(got, x) for x in (480, 500, 550)], [ROAD] * 3)
         self.assertEqual([at(got, x) for x in (200, 250, 450)], [ISLAND] * 3)
         self.assertEqual(at(got, 580), WALK)
-        # Further on the street comes within 2 m of the loop's edge.
+        # Further on the loop's edge runs down the street's own lanes, which were laid after the survey.
         bent = ([(500, -3000), (500, 0), (540, 200), (540, 3000)], 60, 110)
         got = city(kerbs=(loop,), lots=(), roads=(bent,)).raster(0, 1000, 300)
-        self.assertEqual([at(got, x) for x in (450, 520, 550, 580)], [ISLAND, ROAD, ROAD, WALK])
+        self.assertEqual([at(got, x) for x in (450, 520, 550, 580, 620)], [ISLAND, ROAD, ROAD, ROAD, WALK])
         # A busway through the plaza, or a centreline along a thin median, leaves it an island.
         got = city(kerbs=(loop,), lots=(), roads=((*street, True),)).raster(0, 0, 300)
         self.assertEqual(at(got, 500), ISLAND)

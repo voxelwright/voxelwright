@@ -187,6 +187,7 @@ The SHA-256 per square covers compact JSON rows `[way,bridge,tunnel,layer]` sort
   - Within half the road's width (1.75 m a lane of the whole road and 3.5 m for parking, at least 5 m) it is road unless it crosses `highway=steps` or a >40% slope outside 2 m of the OSM centreline.
   - Beyond that it is road where the OSM centreline reaches it through road, kerbs, `highway=steps` and >40% slopes being walls, before a DataSF centreline that runs with no OSM road under it does. It never reaches past the end of an OSM road that no road carries straight on from (at a T, past the road across and 1.5 m), nor more than 6 m beyond half the width.
   - The rest becomes pavement, or grass where the aerial picture is leafy. Open paving and planting within 15 m of a paper street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the nearest paper-street centreline (drivable OSM road centrelines are excluded). A centreline whose ends lie within 15 degrees of an axis, and which runs steadily along it, is read along that axis alone, so the risers run straight across the grid rather than in a stagger and never jump where the line bends. Where the profile itself climbs more than one in ten its paving is marked steps (64 on a pavement sample), only where every ground sample a tread reads was laid from it; raw ground is never terraced. Paving beside the laid street whose own ground stands more than half a metre off the profile (the bank beside Greenwich Street's flight), and more than 3 m from a road, is planted, so the flight keeps one clean edge; and on the laid street each open sample takes the paving or planting most of the open 5 by 5 around it has, twice, so no loose slab or notched edge is left (#425, `node engine/sf/check-steps.mjs`). Along OSM's flights of steps elsewhere (park stairs) the ground rises steadily and never falls back, and they are marked steps too. Nothing within 3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and a flight's foot is a paved landing with its kerb. The core draws steps unramped, in treads of two cells (20 cm).
+  `ground_stage.py` then replaces this street ground in a staged release, working from whole kerbs instead of a square's own (#2418, below).
 - **Kerbs.** Kerbs and flush crossings are class bits on pavement samples. At level 0 the road surface follows the ground in 2.5 cm steps, except on a flight of steps.
 - **Trees.** Trunks are aligned to the DataSF tree inventory, crown heights reject isolated returns, and the leaf colour comes from NAIP colour and near-infrared.
 - **Fixtures.** Lamps, poles, signs and wires go in each pack's `SFST` trailer. Heights of masts, signs and hydrants are typical values, not measured. A utility span inferred from lidar needs narrow raised returns along it and photo-supported poles at both ends.
@@ -194,6 +195,20 @@ The SHA-256 per square covers compact JSON rows `[way,bridge,tunnel,layer]` sort
 For the two measured pitches on 36th Avenue, run `node engine/sf/check-roof-fronts.mjs /path/to/packs/tiles/0` from the repository root after building the core. It samples the compiled heights across each pitch and checks the Mission flat and three low porch sites.
 
 For a fixed-camera comparison of two built releases, run `node engine/sf/landmark-shots.mjs --dist /path/to/dist-sf --out /path/to/shots` from the repository root for each build. Each image has a sibling JSON file with the requested camera, the rendered eye and forward vector, and the release and renderer digests. The [city pipeline](../../guide/city-pipeline.md#place-and-check-a-landmark) shows how to reproduce a surveyed roof surface and use the neighbourhood poses.
+
+## Lay the street ground again (#2418)
+
+```sh
+py="uv run --no-project --python 3.13 --with scipy --with shapely --with pillow --with numpy --with pyproj --with laspy --with lazrs --with tifffile --with pmtiles --with mapbox-vector-tile python"
+$py engine/bay/fetch.py city                       # once: every kerb and bike path, into raw/city/
+$py engine/bay/ground_stage.py STAGE               # the whole city: 24 minutes with four workers
+$py engine/bay/ground_stage.py STAGE --around 516140 664390 200   # or only near a cell. Repeat for more
+node engine/sf/build.mjs --fast --staged STAGE --out DIST
+```
+
+It reads the pinned release and the retained archives and changes neither. STAGE holds a full staged release: tiles it did not touch are the pinned ones. `street_surface.py` holds the rules for what lies where, and `ground_stage.py` the heights, the tiles and the graphs' kerbs.
+
+`sf-street-widths.json` gives the width of each street side without a surveyed kerb. `street_width.py` writes it, and prints how far it is off on squares it did not learn from (run it with `$py` and `--with scikit-learn` too). Run it again after the kerbs, the lidar or the aerial picture change.
 
 ## Citywide street audit (#1446)
 
@@ -270,6 +285,8 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 | `street_sources.py`, `street_detail_sources.py`, `street_inputs.py` | The street sidecars and which of them a recipe reads |
 | `bake.py`, `appearance.py`, `surface_detail.py`, `street_detail.py`, `street_trees.py`, `street_furniture.py` | One square's pack: ground, buildings, facades, surfaces, trees and fixtures |
 | `street_graph.py`, `transport.py`, `transit_platforms.py` | The street graph, its road levels and controls, and measured boarding islands and rails |
+| `ground_stage.py`, `street_surface.py` | Lays a staged release's roads, sidewalks and islands again from the citywide survey |
+| `street_width.py` | Reads the width of streets without a surveyed kerb into `sf-street-widths.json` |
 | `tiles.py`, `earth.py` | Cuts packs into tiles. `earth.py` makes tiles anywhere from Overture and Mapterhorn. |
 | `full_run.py`, `run-city.sh` | The checkpointed city run and its launchd job |
 | `compact_store.py` | zstd storage for tiles, and export of a compact release |
@@ -288,7 +305,7 @@ node engine/sf/check-streets.mjs --dist /path/to/built-sf       # kerbs, asphalt
 node engine/sf/check-street-mounds.mjs --dist /path/to/built-sf # lumps left on roads and pavements over a citywide sample of tiles
 ```
 
-A change to `bake.py`, `street_detail.py` or `tiles.py` changes tile bytes, so it needs a new release and a panel pass before the pin moves.
+A change to `bake.py`, `street_detail.py`, `tiles.py`, `ground_stage.py` or `street_surface.py` changes tile bytes, so it needs a new release and a panel pass before the pin moves.
 
 `check-carriageway.mjs` reads a built release's level-0 tiles through this checkout's core (`npm --prefix engine run core`). It fails where a 40 m square holds 3 or more asphalt samples (every 2 m) steeper than 25% and more than half a road's width and 6 m from an OSM drivable road: the paper-street ramps of #364. It also lists the OSM ways steeper than 35% over 3 m or bumpier than 4 cm, and fails on them with `--strict-grades`; release 28814519 has 472 such ways, so they are listed rather than failed. It also fails (c) where a known carriageway closed to cars is not asphalt across its middle (`KEPT`: Market Street at 3rd, 0 of 9 m in b029a3e5, #580). `npm run check` runs it on `engine/dist-sf` where that build exists. `--line x0,z0,x1,z1` prints the surface every metre along a line.
 
