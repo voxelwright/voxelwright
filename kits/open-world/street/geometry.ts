@@ -27,6 +27,8 @@ import {
   GRID_END,
   GRID_HALF_L,
   GRID_HALF_W,
+  SLOT_HALF_L,
+  SLOT_HALF_W,
   GRID_ROW,
   LANE_CELLS,
   RACE_WRECK_CLEAR,
@@ -692,6 +694,21 @@ export function footprintOn(x: number, z: number, heading: number, road: (x: num
   for (const a of [-1, 0, 1]) for (const b of [-1, 1]) {
     const px = x + fx * GRID_HALF_L * a - fz * GRID_HALF_W * b, pz = z + fz * GRID_HALF_L * a + fx * GRID_HALF_W * b
     if (!road(px, pz)) return false
+  }
+  return true
+}
+
+/** Whether a grid car at (x, z) stands clear of every parking slot in `slots`: two boxes, separating axes. */
+export function clearOfSlots(x: number, z: number, heading: number, slots: Iterable<{ x: number; z: number; yaw: number }>): boolean {
+  for (const p of slots) {
+    const dx = p.x - x, dz = p.z - z
+    if (Math.hypot(dx, dz) > 60) continue
+    const c = Math.abs(Math.cos(p.yaw - heading)), s = Math.abs(Math.sin(p.yaw - heading))
+    const past = (t: number, reachL: number, reachW: number) =>
+      Math.abs(dx * Math.cos(t) + dz * Math.sin(t)) > reachL || Math.abs(dz * Math.cos(t) - dx * Math.sin(t)) > reachW
+    const apart = past(heading, GRID_HALF_L + SLOT_HALF_L * c + SLOT_HALF_W * s, GRID_HALF_W + SLOT_HALF_W * c + SLOT_HALF_L * s)
+      || past(p.yaw, SLOT_HALF_L + GRID_HALF_L * c + GRID_HALF_W * s, SLOT_HALF_W + GRID_HALF_W * c + GRID_HALF_L * s)
+    if (!apart) return false
   }
   return true
 }

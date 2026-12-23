@@ -66,6 +66,9 @@ try {
       })
       throw Error(`Capture stalled at ${name}, ${view}: ${JSON.stringify({ state, errors })}`, { cause })
     }
+    // Settings rests open on a wide page, and its panel and the HUD's glass are drawn into the picture (#2440, #2442).
+    await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first { display: none !important }' })
+    await page.waitForTimeout(500)
     const { release, tilesFailed, farFailed, eye, forward, lens } = await page.evaluate(async () => {
       const e = globalThis.engine
       e.scale = 1

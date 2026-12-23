@@ -148,6 +148,7 @@ export {
   acceptMacroRoad,
   alignParkedSlot,
   boxGap,
+  clearOfSlots,
   coordinateCablePhases,
   farSquaresToEvict,
   footprintOn,
