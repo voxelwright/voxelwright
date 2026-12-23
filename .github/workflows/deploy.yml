@@ -93,8 +93,9 @@ jobs:
         if: vars.EGG_OVERLAY_TAG != ''
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
+      # Dev gets them too, and the same check below: a recording the pinned bank lacks fails there first (#2359).
       - name: fetch private game recordings
-        if: github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && vars.SOUND_OVERLAY_TAG != ''
+        if: inputs.target != 'site' && vars.SOUND_OVERLAY_TAG != ''
         shell: bash
         env:
           SOUND_OVERLAY_TAG: ${{ vars.SOUND_OVERLAY_TAG }}
@@ -193,6 +194,7 @@ jobs:
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
             node assemble.mjs --dev --carry-from https://dev.voxels.world
+            node ../../engine/sound/packs/game-bank.mjs dist-world-dev/page/sound/ai
           elif [[ "$TARGET" == site ]]; then
             node assemble.mjs --site-only
           else

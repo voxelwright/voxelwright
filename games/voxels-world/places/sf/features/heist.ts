@@ -330,7 +330,7 @@ export const heistFeature: HeistFeature = {
       o.phone.notify({ appId: 'messages', title, body, accent: '#e0b040', sound, durationMs: ms })
     }
     const made = heist({
-      ring: () => { write(`${BOSS.firm}’s CEO is calling`, 'Something about a car. Open to answer.', o.ring() ? undefined : 'order', 12_000); o.told?.('ring') },
+      ring: () => { write(`${BOSS.name} is calling`, `The CEO of ${BOSS.firm}, about a car. Open to answer.`, o.ring() ? undefined : 'order', 12_000); o.told?.('ring') },
       taken: () => o.told?.('taken'),
       says: (text) => write(BOSS.name, text, 'chat', 8000),
       route(to) {
