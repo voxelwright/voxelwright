@@ -1,7 +1,8 @@
 // A billboard's advertisement, set in type and drawn (#2450): its words as big as they fit, its colours, a line under
 // them, the company's name, and one simple picture (`motif`) made of shapes. The sign worker (sign-words.ts) runs it
-// on a canvas of its own; the page never does. It is a sketch of an ad and carries no company's artwork, so an ad is a
-// few lines of data (games/voxels-world/places/sf/ad-boards/ads.ts) and costs no download.
+// on a canvas of its own; the page never does. The city's billboards show their real pictures (features/ad-boards.ts);
+// this is what stands for one where a build has none or it does not come, and what a vacant board says. It carries no
+// company's artwork: an ad is a few lines of data (games/voxels-world/places/sf/ad-boards/ads.ts).
 //
 // In `text`, `*words*` are in the second colour, `~words~` struck out, `[words]` on a label of the second colour and
 // `{words}` in outline. A line break is kept; a line too long for the biggest letters is broken where they fit.

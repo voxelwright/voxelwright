@@ -5,9 +5,12 @@
 //   node --test games/voxels-world/test/ad-boards.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ADS } from '../places/sf/ad-boards/ads.ts'
-import { boardEdit, columnGone, DOWN_AT, faceOut, isDown, mirrored, postsOf, shapeOf, standing, TILES } from '../places/sf/ad-boards/board.ts'
+import { boardEdit, columnGone, DOWN_AT, faceOut, isDown, mirrored, panelOf, postsOf, shapeOf, SHORT, standing, TILES } from '../places/sf/ad-boards/board.ts'
+import { adPictures, SHAPES, webpSize } from '../places/sf/ad-boards/pictures.mjs'
 import { adHunt, FORGET_PAST, LAY_WITHIN } from '../places/sf/ad-boards/hunt.ts'
 import { PLACED } from '../places/sf/ad-boards/placed.ts'
 import { AD_BOARDS_KEY, adTally } from '../places/sf/ad-boards/records.ts'
@@ -47,6 +50,42 @@ test('every ad is one of a kind, readable, and on a board', () => {
       assert.ok((hi + 0.05) / (lo + 0.05) >= 1.9, `${a.id}: ${a.ink} on ${g} cannot be read`)
     }
   }
+})
+
+test('both sides of a board have an ad of its shape', () => {
+  const byId = new Map(ADS.map((a) => [a.id, a])), n = { long: 0, short: 0, poster: 0 }
+  for (const b of PLACED) {
+    n[panelOf(b)]++
+    assert.ok(b.wide === undefined || (b.wide === SHORT && b.kind !== 'kiosk'), `${b.id} is ${b.wide} wide`)
+    for (const id of b.ads) assert.equal(byId.get(id).panel ?? 'long', panelOf(b), `${id} would be stretched on ${b.id}`)
+  }
+  assert.ok(n.long >= 30 && n.short >= 30 && n.poster === 20, JSON.stringify(n))
+})
+
+/** The head of a lossy WebP so big, which is all a build reads of one. */
+const webp = (w, h) => { const b = Buffer.alloc(40); b.write('RIFF', 0, 'latin1'); b.write('WEBPVP8 ', 8, 'latin1'); b.writeUInt16LE(w, 26); b.writeUInt16LE(h, 28); return b }
+test('a build takes the real pictures there are, and refuses one its board would stretch', async () => {
+  const media = await mkdtemp(join(tmpdir(), 'ads-')), list = [{ id: 'wide-one' }, { id: 'squarer', panel: 'short' }, { id: 'kerb', panel: 'poster' }]
+  const put = (index, files) => Promise.all([writeFile(join(media, 'ads/index.json'), JSON.stringify(index)), ...Object.entries(files).map(([id, size]) => writeFile(join(media, `ads/${id}.webp`), webp(...size)))])
+  try {
+    assert.deepEqual(adPictures(null, list), { index: {}, files: [], without: ['wide-one', 'squarer', 'kerb'] })
+    assert.deepEqual(adPictures(media, list).files, [], 'an older media folder has none')
+    await mkdir(join(media, 'ads'))
+    await put({ 'wide-one': '#102030', squarer: '#ffffff', kerb: '#000000' }, { 'wide-one': [1536, 463], squarer: [1364, 600], kerb: [764, 1200] })
+    const all = adPictures(media, list)
+    assert.deepEqual([all.files.map((f) => f.id), all.without], [['wide-one', 'squarer', 'kerb'], []])
+    await put({ 'wide-one': '#102030' }, {})
+    assert.deepEqual(adPictures(media, list).without, ['squarer', 'kerb'])
+    await put({ squarer: '#ffffff' }, { squarer: [1536, 463] })
+    assert.throws(() => adPictures(media, list), /1536 x 463: its board is 2\.27 times/)
+    await put({ nobody: '#ffffff' }, { nobody: [1536, 463] })
+    assert.throws(() => adPictures(media, list), /no billboard ad "nobody"/)
+    await put({ 'wide-one': '#102030' }, {}); await rm(join(media, 'ads/wide-one.webp'))
+    assert.throws(() => adPictures(media, list), /missing/)
+  } finally { await rm(media, { recursive: true, force: true }) }
+  assert.deepEqual(webpSize(webp(1536, 463)), [1536, 463])
+  assert.equal(webpSize(Buffer.from('not a picture, whatever it is called')), null)
+  assert.deepEqual(Object.values(SHAPES).map((v) => +v.toFixed(2)), [3.32, 2.27, 0.64])
 })
 
 test('the boards: ids kept for good, none in another, each on something', () => {
@@ -150,8 +189,8 @@ const rockets = (f, us) => {
 }
 const byHeight = (kind) => PLACED.filter((b) => b.kind === kind).sort((a, b) => a.base - a.foot - b.base + b.foot)
 for (const [kind, us, most] of [['pole', [40, -40, 10], 2], ['roof', [0, 28, -28], 3], ['kiosk', [0], 1]]) test(`a ${kind} board: at most ${most} rocket(s) in its face take it down, all of it, and it counts once`, async () => {
- // The lowest there is and the highest.
- for (const b of [byHeight(kind)[0], byHeight(kind).at(-1)]) {
+ // The lowest there is and the highest, of both widths.
+ for (const b of ['long', 'short', 'poster'].flatMap((panel) => { const all = byHeight(kind).filter((b) => panelOf(b) === panel); return all.length ? [all[0], all.at(-1)] : [] })) {
   const f = await field(b)
   f.run(near(b))
   assert.deepEqual(f.log, ['laid'], 'laid once as the player comes near')
@@ -178,9 +217,9 @@ test('a rocket low on the column brings the whole board down', async () => {
 })
 
 test('a scratch does not count, and neither does what the world never took', async () => {
-  const b = firstOf('roof'), f = await field(b), { mid, box, frame: { right } } = shapeOf(b)
+  const b = firstOf('roof'), f = await field(b), { mid, box, wide, frame: { right } } = shapeOf(b), corner = wide / 2 - 3
   f.run(near(b))
-  f.blast([mid[0] + right[0] * 70, mid[1] + 18, mid[2] + right[1] * 70], 18)
+  f.blast([mid[0] + right[0] * corner, mid[1] + 18, mid[2] + right[1] * corner], 18)
   f.run(near(b))
   assert.deepEqual(f.log, ['laid'], 'a corner shot off')
   assert.ok(!f.s.down && f.s.mask !== FULL('roof'), 'though it shows')
@@ -294,6 +333,46 @@ test('every tile of a board shot down is on the part that has its cells, and non
     f.blast([mid[0], b.foot - 50, mid[2]], 1, 1, told)
     assert.ok(bits(taken & rest) >= bits(rest) * 0.7, `${b.id}: ${bits(taken & rest)} of the ${bits(rest)} tiles left came down on a part`)
   }
+})
+
+/** What the page's one sign worker was asked to paint: it is kept from one run to the next. */
+const painted = []
+/** The page's half on a stand-in GPU and sign worker: what it asks to be painted for the board at the eye. */
+async function asked(media, site) {
+  painted.length = 0
+  const was = { Worker: globalThis.Worker, fetch: globalThis.fetch, OffscreenCanvas: globalThis.OffscreenCanvas, warn: console.warn }, warned = [], nothing = () => ({})
+  Object.assign(globalThis, {
+    GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 }, GPUTextureUsage: { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }, GPUBufferUsage: { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 },
+    OffscreenCanvas: class { getContext() { return new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true }) } },
+    Worker: class { postMessage(m) { painted.push(m); queueMicrotask(() => this.onmessage({ data: { id: m.id, bitmap: { close() {} } } })) } terminate() {} },
+    fetch: site,
+  })
+  console.warn = (m) => warned.push(m)
+  const device = {
+    limits: { maxTextureDimension2D: 8192 }, createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }), createRenderPipelineAsync: async () => ({ getBindGroupLayout: nothing }),
+    createTexture: () => ({ createView: nothing, destroy() {} }), createBuffer: () => ({ destroy() {} }), createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: nothing }),
+    createBindGroupLayout: nothing, createPipelineLayout: nothing, createSampler: nothing, createBindGroup: nothing, queue: { submit() {}, writeBuffer() {}, copyExternalImageToTexture() {} },
+  }
+  const b = PLACED.find((b) => b.id === 'canva-nut'), { mid, frame: { normal } } = shapeOf(b), eye = [mid[0] + normal[0] * 200, mid[1], mid[2] + normal[1] * 200], laid = []
+  try {
+    adBoardsFeature.init({ device, format: 'rgba8unorm', passes: { add() {}, remove() {} }, small: false, media, reach: () => 0, cell: () => 1, day: () => 1, dull: () => 0, faced: () => null, drawn: () => null,
+      lay: (e) => laid.push(e), retained: () => true, kind: () => 1, done: () => 0, editsSince: () => [], strike() {}, suspended: () => false, notice() {} })
+    for (let i = 0; i < 40; i++) { adBoardsFeature.onTick(0.3, { eye }); await new Promise((r) => setTimeout(r, 1)) }
+    const at = adBoardsFeature.snapshot(), own = painted.find((j) => j.ad.text === ADS.find((a) => a.id === 'canva-nut').text)
+    return { own, jobs: [...painted], real: at.real, showing: at.boards.find((s) => s.id === 'canva-nut').showing, warned }
+  } finally { adBoardsFeature.destroy(); Object.assign(globalThis, { Worker: was.Worker, fetch: was.fetch, OffscreenCanvas: was.OffscreenCanvas }); console.warn = was.warn }
+}
+test('a board shows its real picture where the site has it, and its ad set in type where it does not', async () => {
+  const site = async (url) => ({ ok: String(url) === 'https://a.test/eggs/ads.json', status: 404, json: async () => ({ 'canva-nut': '#7e6d95', 'no-such-ad': '#000000' }) })
+  const with_ = await asked('https://a.test/eggs/', site)
+  assert.equal(with_.own.photo, 'https://a.test/eggs/ads/canva-nut.webp')
+  assert.deepEqual([with_.real, with_.showing, with_.warned.length], [1, true, 0])
+  assert.ok(Math.abs(with_.own.w / with_.own.h - SHAPES.short) < 0.02, `${with_.own.w} x ${with_.own.h}: not stretched`)
+  assert.ok(with_.jobs.some((j) => !j.photo), 'its neighbours, which have none, are set in type')
+  const without = await asked(null, async () => { throw Error('asked for nothing') })
+  assert.deepEqual([without.own.photo, without.showing, without.warned.length], [undefined, true, 0])
+  const down = await asked('https://b.test/eggs/', site)
+  assert.deepEqual([down.own.photo, down.showing, down.warned.length], [undefined, true, 1], 'said once on the console')
 })
 
 test('the tally: counts once, keeps what other tabs and older cities counted, and shrugs at a damaged save', () => {

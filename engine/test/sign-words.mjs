@@ -13,7 +13,9 @@
 //       sign before its picture came shows only the new sign's; a plate's slot given to another plate, or a plate
 //       nobody is shown with any more, drops its answer; a logo sharpened twice shows only the sharper);
 //   (d) a worker that fails leaves the sign's ground (a plate's slot empty) and says so once on the console;
-//   (e) the worker's canvas is kept in memory (`willReadFrequently`, #942), it imports no Wasm, and the release
+//   (e) a billboard's real picture is fetched, read and brought to size in the worker, other pictures come meanwhile,
+//       and one that does not come is set in type;
+//   (f) the worker's canvas is kept in memory (`willReadFrequently`, #942), it imports no Wasm, and the release
 //       bundle builds it.
 //
 //   node test/sign-words.mjs
@@ -78,6 +80,9 @@ class ThreadWorker {
         transferToImageBitmap() { const p = this.pen, b = { width: this.width, height: this.height, said: p.said, drew: p.drew, opts: p.opts, canvases: made.length }; p.said = []; p.drew = []; return b }
       }
       globalThis.self = { postMessage: (m) => parentPort.postMessage(m) }
+      // The site: pictures under /slow come once a later one has been painted, and /gone has none.
+      globalThis.fetch = async (url) => { if (url.includes('/slow')) await new Promise((r) => setTimeout(r, 60)); return { ok: !url.includes('/gone'), status: 404, blob: async () => ({ url }) } }
+      globalThis.createImageBitmap = async (blob, o) => ({ width: o.resizeWidth, height: o.resizeHeight, photo: blob.url, said: [], drew: [], canvases: made.length })
       parentPort.on('message', (data) => self.onmessage({ data }))
       import(${JSON.stringify(url)}).then(() => parentPort.postMessage('ready'), (e) => parentPort.postMessage({ failed: String(e) }))
     `, { eval: true })
@@ -125,6 +130,18 @@ console.log('a banner\'s words (screens.ts)')
   cloth.destroy()
   await new Promise((r) => setTimeout(r, 100))
   check(uploads.length === 0, `words that come for a screen let go are dropped (${uploads.length} uploads)`)
+}
+
+console.log('a billboard\'s real picture (ad-boards.ts)')
+{
+  const ad = { text: 'Ship it', ground: ['#101010'], ink: '#ffffff', by: 'Co' }, came = []
+  const paint = (w, photo) => painter.paint({ w, h: 40, ad, ...(photo ? { photo } : {}) }).then((b) => (came.push(w), b))
+  const [slow, typed, gone] = await Promise.all([paint(300, 'http://x/slow.webp'), paint(200), paint(100, 'http://x/gone.webp')])
+  check(slow.photo === 'http://x/slow.webp' && slow.width === 300 && slow.height === 40 && !slow.said.length, `the picture comes at the size it was asked for, with nothing set in type (${JSON.stringify(slow)})`)
+  check(!typed.photo && typed.said.join(' ').includes('Ship'), `an ad without one is set in type (${JSON.stringify(typed.said)})`)
+  check(!gone.photo && gone.said.join(' ').includes('Ship'), `and so is one whose picture does not come (${JSON.stringify(gone.said)})`)
+  check(came.at(-1) === 300, `a picture on its way holds up no other (${came})`)
+  check(quiet(), `none of it on the page's thread (${onPage()})`)
 }
 
 console.log('storefront signs (storefront-signs.ts)')

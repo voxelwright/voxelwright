@@ -40,7 +40,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 
 ## AI billboards
 
-The billboards in the game's San Francisco are after real ones that two galleries list: [The Valley of AI](https://thevalleyofai.com/#gallery) and [101 Ads](https://101ads.org/). From them come which ads there are, what each says and roughly where it was seen. The game sets the words in type itself. It ships none of the galleries' photographs and none of the advertisers' logos or artwork. The names and slogans belong to their companies, which have no part in this project.
+The billboards in the game's San Francisco are real ones that two galleries list: [The Valley of AI](https://thevalleyofai.com/#gallery) and [101 Ads](https://101ads.org/). From them come which ads there are, what each says and roughly where it was seen. The playable site shows each ad's own artwork and logo, taken from the photographs the galleries show and straightened, cleaned and in places redrawn for the game. Those pictures are not in this repository or covered by its licence: a build without them sets the ads in type. The artwork, logos, names and slogans belong to their companies, which have no part in this project.
 
 ## Fonts, samples and other assets
 

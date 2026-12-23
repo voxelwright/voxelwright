@@ -7,12 +7,15 @@
 // ahead of that point: open ground for its column or a roof for its legs, no road or deck through it, its whole panel
 // over what is under it, in plain sight from the photo's point and some way before it, and not on top of another board.
 // An ad at the kerb gets a poster on the nearest pavement. Ads seen only out of town take the backs of the city's boards.
+// A big board is the shape of the ad it was seen with (ads.ts `panel`), and the ad on its back is of that shape too. Room
+// is looked for as for a long one, so an ad that turns out to be squarer moves no board.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openCity } from '../../../../../engine/test/lib/city.mjs'
 import { place } from '../../../../../engine/runtime/utm.ts'
-import { PANEL, frameOf } from './board.ts'
+import { ADS } from './ads.ts'
+import { PANEL, SHORT, frameOf } from './board.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? null : process.argv[i + 1] }
@@ -51,6 +54,8 @@ function wayOf(land, p, on, heading) {
 
 const boards = [], used = new Map()
 const named = (ad) => { const n = (used.get(ad) ?? 0) + 1; used.set(ad, n); return n > 1 ? `${ad}-${n}` : ad }
+/** The shape of an ad's picture. */
+const shape = (ad) => { const a = ADS.find((a) => a.id === ad); if (!a) throw Error(`${ad}: no such ad`); return a.panel ?? 'long' }
 const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 function bulletin(land, p, sight) {
@@ -140,23 +145,28 @@ const missed = []
   const land = await open(wide)
   for (const s of main) {
     const got = bulletin(land, s.p, s)
-    if (got) { const { cost, ...rest } = got; boards.push({ id: named(s.ad), ads: [s.ad, null], ...rest, where: s.road ?? 'the street', cost: Math.round(cost) }) } else missed.push(s)
+    if (got) { const { cost, ...rest } = got; boards.push({ id: s.board ?? named(s.ad), ads: [s.ad, null], ...rest, ...(shape(s.ad) === 'short' ? { wide: SHORT } : {}), where: s.road ?? 'the street', cost: Math.round(cost) }) } else missed.push(s)
   }
 }
-// A road with no room left for one more board: the ad is on the back of the nearest that is there.
+// A road with no room left for one more board: the ad is on the back of the nearest that is there, unless it has a board
+// of its own elsewhere (every back is needed).
 const lost = missed.filter((s) => {
-  const near = boards.filter((b) => !b.ads[1] && b.ads[0] !== s.ad && gap(b.at, s.p) < 2500).sort((a, b) => gap(a.at, s.p) - gap(b.at, s.p))[0]
+  if (boards.some((b) => b.ads[0] === s.ad)) return false
+  const near = boards.filter((b) => !b.ads[1] && b.ads[0] !== s.ad && shape(b.ads[0]) === shape(s.ad) && gap(b.at, s.p) < 2500).sort((a, b) => gap(a.at, s.p) - gap(b.at, s.p))[0]
   if (near) near.ads[1] = s.ad
   return !near
 }).map((s) => s.ad)
 for (const s of kept.filter((k) => k.street)) {
   const got = kiosk(await open([s.p[0] - 900, s.p[1] - 900, s.p[0] + 900, s.p[1] + 900]), s.p)
-  if (got) { const { cost, ...rest } = got; boards.push({ id: named(s.ad), ads: [s.ad, null], ...rest, where: 'the street', cost: Math.round(cost) }) } else lost.push(s.ad)
+  if (got) { const { cost, ...rest } = got; boards.push({ id: s.board ?? named(s.ad), ads: [s.ad, null], ...rest, where: 'the street', cost: Math.round(cost) }) } else lost.push(s.ad)
 }
-// The other backs: the ads seen only out of town, spread along the roads, and the last of them on posters.
-const shown = new Set(boards.flatMap((b) => b.ads)), waiting = [...new Set(lost), ...away].filter((ad) => !shown.has(ad))
-const roadside = boards.filter((b) => b.kind !== 'kiosk' && !b.ads[1]), over = Math.max(0, waiting.length - roadside.length)
-waiting.forEach((ad, i) => { const b = i < over ? boards.filter((k) => k.kind === 'kiosk')[i] : roadside[i - over]; if (b) b.ads[1] = ad; else console.warn(`no back left for ${ad}`) })
+// The other backs: the ads seen only out of town, spread along the roads, each on a board of its shape.
+const shown = new Set(boards.flatMap((b) => b.ads))
+for (const ad of [...new Set(lost), ...away]) {
+  if (shown.has(ad)) continue
+  const b = boards.find((b) => !b.ads[1] && shape(b.ads[0]) === shape(ad))
+  if (b) { b.ads[1] = ad; shown.add(ad) } else console.warn(`no back left for ${ad}, which is ${shape(ad)}`)
+}
 // A poster has the same ad on both sides where no other is left for it.
 for (const b of boards) if (b.kind === 'kiosk') b.ads[1] ??= b.ads[0]
 console.log(`${seen.length} sightings, ${kept.length} places, ${boards.length} boards (${['pole', 'roof', 'kiosk'].map((k) => `${boards.filter((b) => b.kind === k).length} ${k}`).join(', ')}); on a neighbour's back: ${missed.map((s) => s.ad).join(', ') || 'none'}; no place: ${lost.join(', ') || 'none'}; bare backs: ${boards.filter((b) => !b.ads[1]).length}`)
