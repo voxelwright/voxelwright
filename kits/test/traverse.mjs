@@ -8,12 +8,13 @@ import { RULED, course, onCar, outline } from './motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
-function run({ seconds = 4, keys, ...o }) {
-  const c = course({ takes: RULED, ...o }), rows = []
+function run({ seconds = 4, fps = 60, keys, can = null, ...o }) {
+  const c = course({ takes: RULED, fps, ...o }), rows = []
+  if (can) c.me.can = can
   let last = { t: 0, at: [0, 0, 0], take: null }
-  for (let i = 0; i < seconds * 60; i++) rows.push(last = c.step(keys(last)))
-  const did = rows.map((r) => r.take).filter((t, i, all) => t && t !== all[i - 1]), busy = rows.filter((r) => r.take).length / 60
-  return { rows, did, busy, end: rows.at(-1), high: Math.max(...rows.map((r) => r.at[1])) }
+  for (let i = 0; i < seconds * fps; i++) rows.push(last = c.step(keys(last, c)))
+  const did = rows.map((r) => r.take).filter((t, i, all) => t && t !== all[i - 1]), busy = rows.filter((r) => r.take).length / fps
+  return { heard: c.heard, rows, did, busy, end: rows.at(-1), high: Math.max(...rows.map((r) => r.at[1])) }
 }
 /** The furthest the body's place goes in one frame, and whether it ever stands inside a block. */
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
@@ -83,10 +84,38 @@ for (const own of [false, true]) {
     assert.ok(smooth(r.rows) < 2.4, 'and is not thrown there')
   }
   {
+    // A shelf overhead, a balcony or an awning: from under it Space did nothing but jump. And a cornice, which is climbed past.
+    const stuck = []
+    for (const y of [22, 25, 28, 31]) for (const out of [2, 4, 6, 8]) for (const thick of [1, 2, 5]) {
+      const r = go({ seconds: 10, blocks: [[-60, 0, 90, 60, 90, 200], [-60, y, 90 - out, 60, y + thick, 90]], keys: (s) => (s.at[1] > 88 ? [] : ['KeyW', 'Space']) })
+      if (Math.abs(r.end.at[1] - 90) > 1.5 || smooth(r.rows) > 2.4 || r.rows.some((s) => s.at[2] > 90 - out && s.at[2] < 90 && s.at[1] > y - 11 && s.at[1] < y + thick - 11.5)) stuck.push(`${y} up, ${out} out, ${thick} thick`)
+    }
+    console.log(`  a wall with a shelf across it, of 48 kinds: ${48 - stuck.length} climbed`)
+    assert.deepEqual(stuck, [], 'up over every one, and never through it')
+  }
+  {
     const r = go({ floor: 100, blocks: [[-60, -30, 145, 60, 0, 300]], keys: space(60, 104) })
     say('a gap of 4.5 m between two roofs at a sprint', r)
     assert.equal(r.did[0], 'leap')
     assert.ok(r.end.at[2] > 160 && Math.abs(r.end.at[1]) < 1.5, 'and is on the other')
+  }
+  // What stands in the way of a move once it is under way stops it: nobody goes through a wall, at any frame rate.
+  for (const fps of [30, 120]) {
+    const leap = go({ fps, floor: 100, blocks: [[-60, -30, 145, 60, 0, 300], [-60, -30, 120, 60, 60, 124]], keys: space(60, 104) })
+    say(`a gap with a wall 6 m high in it, at ${fps} Hz`, leap)
+    assert.ok(!leap.did.includes('leap') && !leap.rows.some((s) => s.at[2] > 120 && s.at[1] > -30), 'is not leapt through')
+    const fence = go({ fps, blocks: [[-60, 0, 120, 60, 10, 123], [-60, 0, 130, 60, 40, 133]], keys: space(100, 115) })
+    say(`a fence with a wall 0.7 m behind it, at ${fps} Hz`, fence)
+    assert.ok(!fence.rows.some((s) => s.at[2] >= 130 && s.at[1] < 39), 'is not vaulted into the wall')
+    assert.ok(smooth(fence.rows) < 2.4 * 60 / fps, 'and nobody is thrown back from it')
+  }
+  {
+    // Where a rule makes everything fall faster a leap does too, and still comes down where it said.
+    const heavy = go({ can: { fall: 3 }, floor: 100, blocks: [[-60, -30, 125, 60, 0, 300]], keys: space(60, 104) }), usual = go({ floor: 100, blocks: [[-60, -30, 125, 60, 0, 300]], keys: space(60, 104) })
+    say('a gap of 2.5 m where all falls three times as fast', heavy); say('the same as it is', usual)
+    const air = (r) => { const up = r.rows.filter((s) => s.take === 'leap'); return up.length / 60 }
+    assert.ok(heavy.did[0] === 'leap' && usual.did[0] === 'leap', 'both leap it')
+    assert.ok(air(heavy) < air(usual) * 0.75, `and it is over sooner (${air(heavy).toFixed(2)} s, and ${air(usual).toFixed(2)})`)
   }
   {
     const r = go({ floor: 100, blocks: [[-60, -45, 100, 60, -44, 300]], keys: () => FAST })
@@ -114,6 +143,35 @@ for (const own of [false, true]) {
     const r = go({ seconds: 8, blocks: [[-60, 0, 90, 60, 90, 200]], keys: (s) => (s.t < 4.5 ? ['KeyW', 'Space'] : ['KeyC']) })
     say('let go of half way up', r)
     assert.ok(r.high > 15 && r.end.at[1] < 1.5, 'falls to the floor')
+  }
+  {
+    let down = false
+    const r = go({ seconds: 14, blocks: [[-60, 0, 90, 60, 90, 200]], keys: (s) => { down ||= s.at[1] > 25 && !!s.take; return down ? s.at[1] < 0.5 && !s.take ? [] : ['KeyS'] : ['KeyW', 'Space'] } })
+    say('up a bare wall and down it again', r)
+    const top = r.rows.findIndex((s) => s.at[1] > 25), low = Math.min(...r.rows.slice(top).map((s) => s.at[1]))
+    assert.ok(top > 0 && low > -0.5, `never under the ground (${low.toFixed(2)})`)
+    assert.ok(Math.abs(r.end.at[1]) < 1.5 && !r.end.take, 'and they stand on it')
+  }
+  {
+    // A ledge that goes while they hang from it: shot away, or dug out.
+    let gone = 0
+    const ledge = [-60, 28, 82, 60, 30, 90]
+    const r = go({ seconds: 7, blocks: [[-60, 0, 90, 60, 90, 200], ledge], keys: (s, c) => {
+      if (!gone && s.t > 1 && s.take === 'ledgeHang') { gone = s.t; c.put([ledge, [-60, 10, 90, 60, 90, 96]], 0) }
+      return s.take === 'ledgeHang' || gone ? [] : ['KeyW', 'Space']
+    } })
+    say('a ledge taken away from under their hands', r)
+    assert.ok(gone, 'they hung from it')
+    assert.ok(!r.end.take && r.end.at[1] < 11.5, 'and fell when it went')
+  }
+  {
+    // Off a roof 5 m up in a slide: it falls, and lands once.
+    const r = go({ seconds: 5, floor: 150, blocks: [[-60, -51, 150, 60, -50, 500]], keys: (s) => [...FAST, ...(s.t > 1.6 && s.at[2] < 170 ? ['KeyC'] : [])] })
+    say('a slide off a roof 5 m up', r)
+    const off = r.rows.find((s) => s.at[2] > 156), lands = r.heard.filter((e) => e.kind === 'land' && e.t > off.t)
+    assert.ok(r.did[0] === 'slide' && off.take !== 'slide', 'the slide ends at the edge')
+    assert.ok(Math.abs(r.end.at[1] + 50) < 1.5 && lands.length === 1, `it lands once below (${lands.length})`)
+    assert.ok(r.rows.filter((s) => s.t > off.t && s.at[1] > -45).length > 0.4 * 60, 'and was in the air as long as such a fall is')
   }
   {
     // Cars, as the city drives and parks them: no cells of the world. One across the way, nose to the right, then one that goes.
@@ -170,6 +228,19 @@ for (const own of [false, true]) {
   }
   console.log(`  cars parked on streets that lean: a way up or over in ${looks - none} of ${looks} places`)
   assert.equal(none, 0, 'there is one everywhere along them')
+}
+
+// The core takes no cars at all when it is told of one too many: in a jam the nearest are told, and one that is too tall for it never.
+{
+  const rows = outline('rove'), decks = createDecks(), car = (x, r = rows) => ({ of: {}, at: [x, 0, 0], rot: [0, 0, 0, 1], vel: [0, 0, 0], turning: 0, rows: r, lives: true })
+  const jam = [...Array.from({ length: 40 }, (_, i) => car((40 - i) * 50)), car(10, Array.from({ length: 97 * 4 }, (_, i) => i % 2 ? 5 : -5))]
+  decks.look((_x, _z, _reach, out) => { jam.forEach((d, i) => { out[i] = d }); return jam.length }, [0, 0, 0], 60, 0)
+  const words = decks.words(), c = course({ takes: RULED }), at = []
+  for (let i = 0; i < words.length; i += 12 + words[i + 11] * 4) at.push(words[i])
+  assert.deepEqual(at, Array.from({ length: 32 }, (_, i) => (i + 1) * 50), 'the 32 nearest')
+  new Float32Array(c.core.memory.buffer, c.core.edits_room(words.length), words.length).set(words)
+  assert.equal(c.core.bodies_drawn_cars(words.length), 32, 'and the core has them all')
+  console.log('  in a jam of 41 cars the 32 nearest are there')
 }
 
 // The eye behind somebody who has just come off a car sees them over it (their chest, not a head over its roof).

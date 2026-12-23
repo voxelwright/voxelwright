@@ -199,7 +199,7 @@ impl DrawnCars {
         let from = sub(foot, car.here);
         let [x, y, z] = back(car.rot, from);
         let (lo, hi) = (y.max(0.0) as usize, (y + tall).max(0.0) as usize);
-        let rows = self.rows[car.rows.clone()].iter().take(hi).skip(lo).filter(|r| r[1] > r[0]);
+        let rows = self.rows[car.rows.clone()].iter().take(hi).skip(lo).filter(|r| r[1] > r[0] && r[3] > r[2]);
         let [x0, x1, z0, z1] = rows.copied().reduce(|a, r| [a[0].min(r[0]), a[1].max(r[1]), a[2].min(r[2]), a[3].max(r[3])])?;
         let (dx, dz) = (x - x.clamp(x0, x1), z - z.clamp(z0, z1));
         let off = dx.hypot(dz);

@@ -413,7 +413,7 @@ export function person(o: {
   /** The top of a car under a shoe, for one who stands on it (`Person.footGround`). */
   const topUnder = (x: number, z: number, y = 0): number => { const on = decks.under(x, y, z, 4, 4); return on ? on.at[1] + topOf(on, x, z) : y }
   let decksNear: Me['decks'] = null
-  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
+  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), pull: () => 98 * Math.max(can.fall, 0.05), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
   let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */

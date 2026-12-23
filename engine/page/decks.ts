@@ -188,6 +188,8 @@ export interface Decks {
   words(): Float32Array<ArrayBuffer>
 }
 
+/** The most cars there are to a body at once, and the most rows of one (drawn.rs `DRAWN_MOST`, `DRAWN_ROWS_MOST`): told one more, the core takes none. */
+const MOST = 32, ROWS_MOST = 96
 /** The eye over the cars: how far down a body it is to see, how clear of a roof it looks, and the most it rises for one (cells). */
 const EYE_OVER = { chest: 6, clear: 1.5, most: 12 } as const
 const SLACK = [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]] as const
@@ -199,6 +201,13 @@ export function createDecks(): Decks {
     get some() { return count > 0 },
     look(near, at, reach, ahead) {
       count = near ? near(at[0], at[2], reach, found) : 0
+      // The nearest of them, by their sides and not their middles: a bus stood on is nearer than a car beside it.
+      if (count > MOST || found.some((d, i) => i < count && d.rows.length > ROWS_MOST * 4)) {
+        const off = (d: Deck) => { let half = 0; for (const v of d.rows) half = Math.max(half, Math.abs(v)); return Math.hypot(d.at[0] - at[0], d.at[2] - at[2]) - half }
+        const best = found.slice(0, count).filter((d) => d.rows.length <= ROWS_MOST * 4).map((d) => [off(d), d] as const).sort((a, b) => a[0] - b[0]).slice(0, MOST)
+        const rest = found.filter((d) => !best.some((b) => b[1] === d))
+        found.length = 0; found.push(...best.map((b) => b[1]), ...rest); count = best.length
+      }
       if (ahead > 0) for (let i = 0; i < count; i++) {
         const d = found[i]
         for (let a = 0; a < 3; a++) d.at[a] += d.vel[a] * ahead

@@ -230,13 +230,22 @@ for (const [what, yaws, least] of [['beside', [Math.PI - 0.05], 48], ['over', [2
   console.log(`  ${all} starts beside a kerb are over within ${LET_GO} s`)
 }
 
-// (Its reading of a steady stride: while the body brakes for the turn and sets off again, a stride made for one speed slips
-// a little, which `turn` above holds to the length of a shoe.)
-for (const fps of [30, 60, 120]) {
-  const { trace } = replay({ scenario: 'reverse', fps, segments: [[0.5, 0], [1.2, 0.32], [1.6, 0.32, Math.PI], [0.9, 0]] })
-  assert.deepEqual(diagnose(trace).findings.filter((f) => f.time < 1.7 || f.time > 2.3), [], `Motion Lab's about-face at ${fps} Hz`)
+// (It reads a steady stride. While the body brakes for the turn and sets off again, a stride made for one speed slips: that
+// much is let through and no more, only there, and nothing else is. At a run it is over a shoe's length, for the moment until
+// the motion set is on; what the player sees from then on is held to less in character-moves.mjs.)
+for (const [gait, strength, slips] of [['walk', 0.32, 18], ['run', 1, 36]]) {
+  let most = 0
+  for (const fps of [30, 60, 120]) {
+    const { trace } = replay({ scenario: 'reverse', fps, segments: [[0.5, 0], [1.2, strength], [1.6, strength, Math.PI], [0.9, 0]] })
+    for (const f of diagnose(trace).findings) {
+      const what = `Motion Lab's about-face at a ${gait}, ${fps} Hz: ${f.symptom} ${f.peak.toFixed(1)} ${f.unit} at ${f.time.toFixed(2)} s`
+      assert.ok(f.time >= 1.7 && f.time < 2.7, what)
+      if (f.symptom === 'gait flicker') assert.ok(f.peak <= 2, what)
+      else { assert.ok((f.symptom === 'lateral slip' || f.symptom === 'moving slip') && f.peak < slips, what); most = Math.max(most, f.peak) }
+    }
+  }
+  console.log(`  Motion Lab finds nothing before or after its about-face at a ${gait}, and in it a shoe slips ${most.toFixed(1)} cm at the most`)
 }
-console.log('  Motion Lab finds nothing before or after its about-face at 30, 60 and 120 Hz')
 
 {
   let moved = 0

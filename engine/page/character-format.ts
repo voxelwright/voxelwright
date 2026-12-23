@@ -444,6 +444,9 @@ export function detectRightHandBasis(
   return { basis, palmOffset }
 }
 
+/** The most lighter meshes a pack may hold. */
+const LEVELS_MOST = 4
+
 function validateMeshBounds(
   vertexCount: number,
   indices: Uint32Array,
@@ -1106,6 +1109,14 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
   const indices = indexList(header.sections.indices16 ? 'indices16' : 'indices')
   const materialIds = header.sections.surface ? sectionBytes('surface') : undefined
   if (materialIds && materialIds.byteLength < header.vertexCount) throw new Error(`CHR1 surface ids truncated (${materialIds.byteLength} < ${header.vertexCount})`)
+  // A lighter mesh is lighter: with that, and each list of its own, what a file can ask for is bounded by what it holds.
+  const lists = new Set<string>()
+  if ((header.levels?.length ?? 0) > LEVELS_MOST) throw new Error(`CHR1 has ${header.levels?.length} lighter meshes (max ${LEVELS_MOST})`)
+  for (const [i, l] of (header.levels ?? []).entries()) {
+    const held = (header.sections[l.section]?.byteLength ?? 0) / (l.section.includes('16') ? 2 : 4)
+    if (lists.has(l.section) || held > indices.length) throw new Error(`CHR1 level ${i + 1} ${lists.has(l.section) ? 'is another over again' : 'is heavier than the mesh'}`)
+    lists.add(l.section)
+  }
   const levels: CharacterLevel[] | undefined = header.levels?.map((l) => ({ indices: indexList(l.section), primitives: l.primitives, triangleCount: l.triangleCount }))
   const inverseBindMatrices = f32('ibm')
   // Optional: packs made before the bake (#1066) have no `ao` section and stay readable.

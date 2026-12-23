@@ -185,7 +185,7 @@ Push the stick lightly to stroll, then farther to walk or run. Try reversing mid
 | Higher | Take hold of the wall and climb. Hold W or Space |
 | A gap, or the end of a roof | Leap to the next floor within reach, or catch its edge |
 
-On a wall you go from ledge to ledge, and Space throws you 2.3 m up to one that a hand does not reach. Window sills, cornices, bays and garage lintels all hold. Bare wall holds you for 11 s (`WALL`), and a ledge rests your hands three times as fast as a wall tires them. C lets go. S with Space pushes off, turned round, to whatever stands opposite.
+On a wall you go from ledge to ledge, and Space throws you 2.3 m up to one that a hand does not reach. Window sills, cornices, bays and garage lintels all hold. From under a balcony or an awning up to 3.3 m high you catch its lip and pull yourself up onto it. Bare wall holds you for 11 s (`WALL`), and a ledge rests your hands three times as fast as a wall tires them. C lets go. S with Space pushes off, turned round, to whatever stands opposite.
 
 C at a sprint is a slide. Hold it down a steep street and it goes on for as long as the hill carries you, up to 12.5 m/s. Come down from a height at a run and you roll on. A roll takes the whole blow of a drop of up to 6.7 m, and part of it higher up; from 24 m a fall kills either way ([health](#health-and-recovery)).
 

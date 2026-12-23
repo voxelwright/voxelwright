@@ -1925,7 +1925,8 @@ impl Ground {
     pub fn world_columns(&mut self, from: [f64; 2], y0: i32, way: [f64; 2], steps: usize, lanes: usize, gap: f64, out: &mut Vec<u32>) {
         out.clear();
         let ([x, z], [dx, dz]) = (from, way);
-        if ![x, z, dx, dz, gap].iter().all(|v| v.is_finite()) || y0.checked_add(96).is_none() || steps.saturating_mul(lanes) > 1024 {
+        // (Nor for one at the end of all numbers, where a place and the next to it would be on two sides of the world.)
+        if ![x, z].iter().all(|v| v.abs() < 1e9) || ![dx, dz, gap].iter().all(|v| v.abs() <= 64.0) || y0.checked_add(96).is_none() || steps.saturating_mul(lanes) > 1024 {
             return;
         }
         out.reserve(steps * lanes * 3);
@@ -1934,15 +1935,15 @@ impl Ground {
             [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32]
         };
         let mut read = |region: &mut Option<&mut crate::bay::BayRegion<'_>>| {
-            let mut last = [i32::MAX; 2];
+            let mut last = None;
             for lane in 0..lanes {
                 for step in 0..steps {
                     let at = place(lane, step);
-                    if at == last {
+                    if last == Some(at) {
                         out.extend_from_within(out.len() - 3..);
                         continue;
                     }
-                    last = at;
+                    last = Some(at);
                     let words = self.column_words(at[0], y0, at[1], region);
                     out.extend_from_slice(&words);
                 }
@@ -2221,6 +2222,10 @@ mod tests {
         ground.world_columns([0.0, 0.0], 0, [1.0, 0.0], 1025, 1, 1.0, &mut out);
         assert!(out.is_empty());
         ground.world_columns([0.0, 0.0], i32::MAX - 5, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        // The last place there is, asked for first.
+        let far = f64::from(i32::MAX);
+        ground.world_columns([far, far], 0, [0.0, 1.0], 1, 1, 1.0, &mut out);
         assert!(out.is_empty());
     }
 

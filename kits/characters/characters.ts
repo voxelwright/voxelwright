@@ -1697,6 +1697,8 @@ export function createCharacterRenderer(
     let staticBuf: GPUBuffer
     let skinBuf: GPUBuffer
     let indexBuf: GPUBuffer
+    // (Refused here, a pack leaves the body that is worn, and nothing on the card.)
+    const followers = followerRig(asset)
     let lodIndexBuf: GPUBuffer | null = null
     let meshLod: SkeletalMeshLod | null = null
     let aoBuf: GPUBuffer
@@ -1849,7 +1851,7 @@ export function createCharacterRenderer(
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
       levels,
-      followers: followerRig(slimAsset),
+      followers,
       aoBuf,
       textures,
       materials,

@@ -53,20 +53,20 @@ export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
  * middle of it on its road, `heading` clockwise from the way the body starts out, `vel` along z, `turning` radians a second.
  * `late`: frames drawn after the core has said which body is its own and before it has said where that is, as in a page
  * whose world is in a worker, with the keys held.
- * Returns `step(keys, stick)`: one frame with those keys held.
+ * Returns `step(keys, stick)`: one frame with those keys held, and `put(blocks, kind)`: more blocks, or with a kind of 0 none there.
  */
 export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
   const FLOOR = world ? core.ground_at(sx, sz) : PAD
-  if (!world) {
-    const all = [], put = (x0, x1, y0, y1, z0, z1) => all.push(sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, 8)
-    put(-120, 120, -1, 0, -100, floor)
-    for (const [x0, y0, z0, x1, y1, z1] of blocks) put(x0, x1, y0, y1, z0, z1)
+  /** Fills blocks with a kind, or empties them (0). */
+  const put = (list, kind = 8) => {
+    const all = list.flatMap(([x0, y0, z0, x1, y1, z1]) => [sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, kind])
     const edit = boxes(Int32Array.from(all), [sx - 200, FLOOR - 200, sz - 1200, sx + 200, FLOOR + 200, sz + 100])
     const ptr = core.edits_room(edit.words.length)
     new Int32Array(core.memory.buffer, ptr, edit.words.length).set(edit.words)
     core.world_edit(-1)
   }
+  if (!world) put([[-120, -1, -100, 120, 0, floor], ...blocks])
 
   /** What was heard of the body: steps, landings, hands and shoes on things (`FootSound`), each with its time. */
   const heard = []
@@ -108,10 +108,11 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
   motorOf(numbers(ON_FOOT))
   const advance = (elapsed) => { const words = core.bodies_advance(elapsed); return read(new Uint32Array(core.memory.buffer, core.bodies_words(), words)) }
   const tell = () => {
-    for (const { place, kick, motor } of asks) {
+    for (const { place, kick, motor, ways } of asks) {
       if (place) { core.living_place(place.id, ...place.at, ...place.rot) }
       if (kick) core.living_kick(kick.id, ...kick.speed)
       if (motor?.numbers) motorOf(motor.numbers)
+      if (ways) core.living_ways(ways.id, ways.fall, ways.climb)
     }
     asks = []
   }
@@ -154,5 +155,5 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     const pose = stepCharacterAnim(inst, p, anchor, t)
     return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }
-  return { me, step, core, asset, inst, pose, heard }
+  return { me, step, put, core, asset, inst, pose, heard }
 }
