@@ -66,7 +66,8 @@ export const RULES = [
   [/^engine\/sf\/(?:kerbs\.mjs|sidewalk-widths\.(?:mjs|json))$/, 'surveyed kerbs and sidewalk widths', ['kerbs', 'street', ...REALM]],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
   [/^engine\/page\/driver\.ts$/, 'starter keys and opening checkpoints', ['types', 'mack', 'save', 'garage', 'auto-stores', 'player-look']],
-  [/^engine\/page\/player-look\.ts$/, 'which body a player wears (#2447)', ['types', 'player-look', 'save']],
+  [/^engine\/page\/player-look\.ts$/, 'which body a player wears (#2447)', ['types', 'player-look', 'save', 'face-chooser', 'face-settings', 'server-screens', 'together-chooser']],
+  [/^engine\/(page\/(face-chooser\.ts|faces\/.*|realm-ui\/comfort\.ts)|test\/(face-chooser|face-settings|together-chooser)\.mjs)$/, 'the character chooser and its portraits (#2447)', ['types', 'face-chooser', 'face-settings', 'server-screens', 'together-chooser']],
   [/^engine\/(sf|page)\/intro\//, 'the opening chase and garage handoff', ['types', 'act-zero', 'mack', 'intro-route', 'intro-hud-rules']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', 'auto-stores', ...REALM]],
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.

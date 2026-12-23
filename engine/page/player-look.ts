@@ -15,11 +15,16 @@ export const SKINS: readonly Skin[] = FACES.map((slug) => ({ slug, name: named(s
 export const isSkin = (v: unknown): v is string => typeof v === 'string' && SKINS.some((s) => s.slug === v)
 
 const KEY = 'village.skin'
-/** What someone of this browser wears: what they last chose, else the face on their ID, else the first of the list. */
-export function skinOf(store: Pick<Save, 'get' | 'prefs'>): string {
+/** The body someone of this browser picked, if they ever did and it is still in the game. */
+export function chosenSkin(store: Pick<Save, 'prefs'> = save): string | null {
   let chosen: string | null = null
   try { chosen = store.prefs.getItem(KEY) } catch { /* a page that may keep nothing */ }
-  if (isSkin(chosen)) return chosen
+  return isSkin(chosen) ? chosen : null
+}
+/** What someone of this browser wears: what they last chose, else the face on their ID, else the first of the list. */
+export function skinOf(store: Pick<Save, 'get' | 'prefs'>): string {
+  const chosen = chosenSkin(store)
+  if (chosen) return chosen
   const id = store.get('driver')?.avatar
   return isSkin(id) ? id : SF_PLAYER_SKIN
 }
@@ -29,8 +34,10 @@ export const mySkin = (): string => skinOf(save)
 /** Puts on another body. Whoever draws this player, or tells a shared world about them, listens with `onSkin`. */
 export function setSkin(slug: string): void {
   if (!isSkin(slug)) throw new Error(`"${slug}" is not a body a player can wear`)
-  if (slug === mySkin()) return
-  save.prefs.setItem(KEY, slug)
+  const was = mySkin()
+  // (Kept though it is the one worn already: a face printed on an ID is picked, and what is worn no longer hangs on the ID.)
+  if (slug !== chosenSkin()) save.prefs.setItem(KEY, slug)
+  if (slug === was) return
   for (const f of heard) f(slug)
 }
 /** Hears of each change; the answer stops it. */

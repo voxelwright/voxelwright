@@ -7,6 +7,7 @@ import {
   craftHeaderMarkup, drivingHudMarkup, faderMarkup, faderMarks, finishTilesMarkup, KBD_HINTS_MARKUP,
   pctText, savedEnclosure, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN,
 } from "../settings-console.ts"
+import { faceMarkup } from "../face-chooser.ts"
 import { offlineMarkup } from "../offline-ui.ts"
 import { EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, loadShowSpeedo, loadSpeedUnit, motionBlurLevelOf, type ShooterPrefs, type UiAccessPrefs } from "../hud-shell.ts"
 import type { AudioPrefs } from "../sound/audio-prefs.ts"
@@ -237,6 +238,10 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
 
             <!-- 5. COMFORT -->
             <div class="esc-pane" id="esc-pane-comfort" role="tabpanel" aria-labelledby="esc-tab-comfort" data-title="Comfort" hidden>
+              ${page.character ? `<div class="esc-field esc-face">
+                <div class="esc-field-hdr"><h2>Character</h2></div>
+                ${faceMarkup((words, cls, label) => `<button class="vx-button ${cls}" type="button" aria-label="${label}">${words}</button>`, 'vx-craft-display')}
+              </div>` : ''}
               <div class="esc-field esc-finish">
                 <div class="esc-field-hdr">
                   <h2>Hardware finish</h2>

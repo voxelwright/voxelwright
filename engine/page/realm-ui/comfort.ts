@@ -1,6 +1,7 @@
 // The hardware finish and the accessibility settings: applied before the console mounts, then wired to its Comfort pane.
 import { takeFinish } from "../../kit/src/core/hardware-theme.js"
 import { applyHudEnclosure, applyUiAccess, loadUiAccess, saveUiAccess, type ColorVisionMode, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
+import { bindFace } from "../face-chooser.ts"
 import { wearFinish } from "../settings-console.ts"
 import { syncSliderVisual } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
@@ -22,6 +23,9 @@ export function bindComfort(
   for (const tile of root.querySelectorAll<HTMLButtonElement>('.fin-chip')) {
     tile.addEventListener('click', () => { wearFinish(tile.dataset.finish ?? '') })
   }
+
+  // ── The body the player wears (#2447) ──
+  if (root.querySelector('.face')) bindFace(root)
 
   // ── Comfort accessibility prefs ──
   const scaleIn = $<HTMLInputElement>('input.ui-scale')

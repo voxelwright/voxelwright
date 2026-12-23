@@ -115,6 +115,8 @@ export interface RealmPage extends RealmLookOptions {
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
   /** Settings → Field of view (#1739): the vertical angle in degrees, kept with the other settings. `set` returns the value kept. Without it the panel has no such row. */
   fov?: { min: number; max: number; get(): number; set(deg: number): number }
+  /** Settings → Comfort → Character (#2447): whether this page's player wears one of player-look.ts's bodies, to be picked there. */
+  character?: boolean
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
   engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
   /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
