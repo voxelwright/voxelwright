@@ -932,7 +932,7 @@ try {
   await page.waitForTimeout(800)
   s = await state(page)
   check(!s.paused && s.playing && s.time > t0, `Play plays it on (${round(s.time)} s)`)
-  const box = await page.locator('.egg-player .vx-slider input').boundingBox()
+  const box = await page.locator('.egg-player .seek input').boundingBox()
   await page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2)
   await page.waitForTimeout(400)
   const d = await page.evaluate(() => globalThis.engine.eggs.media.duration)

@@ -70,6 +70,7 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightFillTint: [1, 1, 1],
     nightFillChroma: 0,
     nightFogTint: [0.07, 0.065, 0.075],
+    cityGlow: 0,
     fogBankBreakup: 0,
     fogBankReach: 0,
     fogBankWarm: 0,
@@ -121,7 +122,7 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   assert.deepEqual([0, 0.35, 0.5, 1].map(styleMod.nightWeight), [1, 0, 0, 0])
   const march = readSource(join(here, 'page/march.ts'), 'utf8')
   assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
-  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)/, 'the lamps\' night gain follows daylight, not lamp activation')
   // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
   // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
   assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
@@ -166,10 +167,10 @@ check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {
   assert.ok(styleMod.fogBank(0.25) > 0.4 && styleMod.fogBank(0.25) < 0.6)
 })
 
-check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
-  const src = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
+check('sky-frame.ts fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
+  const src = readFileSync(join(here, 'page/sky-frame.ts'), 'utf8')
   assert.match(src, /styleFade = Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\)/)
-  assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, skyControlsScratch\)/)
+  assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, faded\)/)
   assert.match(src, /horizonWarm = goldenWarmAmount\(skyControls, physSun\[1\], fogLvl\)/)
   assert.match(src, /horizonWhiten = horizonWhitenAmount\(skyControls, styleFade, physSun\[1\]\)/)
 })
@@ -245,9 +246,9 @@ check('style.ts is the sole page module reading ?style from URL query params', (
     if (/\.(?:get|has)\(\s*['"]style['"]\s*\)/.test(src)) offenders.push(file)
   }
   assert.deepEqual(offenders, [], `only style.ts may read ?style: found ${offenders.join(', ')}`)
-  const frameSceneSrc = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
-  assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'frame-scene.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
-  assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'frame-scene.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
+  const frameSceneSrc = readFileSync(join(here, 'page/sky-frame.ts'), 'utf8')
+  assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'sky-frame.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
+  assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'sky-frame.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
 })
 
 // ── 2. Core WASM `bay_style` export and byte-identical sector output ──
@@ -359,10 +360,10 @@ async function captureMarcher(search) {
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createBindGroup: () => ({}),
-      createComputePipeline: () => ({}),
-      createComputePipelineAsync: async () => ({}),
-      createRenderPipeline: () => ({}),
-      createRenderPipelineAsync: async () => ({}),
+      createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createRenderPipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
       createCommandEncoder: () => ({
         beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {}, end() {} }),
         beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
@@ -445,7 +446,7 @@ check('launch and explicit Style C agree on the sky, workers, core and shaders, 
     assert.equal(run.coreStyle, on ? 1 : 0)
     assert.deepEqual(run.sky, on ? styleMod.STYLE_C_SKY_CONTROLS : styleMod.DEFAULT_SKY_CONTROLS)
     for (const code of [run.constants.LIGHT, run.shadeCode]) {
-      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code), on, 'Style C night shading')
+      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code.replace(/\/\/.*/g, '')), on, 'Style C night shading')
     }
   }
   assert.equal(plain.shadeCode, styleCRun.shadeCode)
@@ -465,13 +466,14 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
   const shadeExtraShade = parseWgslStructs(shadeCode)('ShadeExtra')
   const shadeExtraRefl = parseWgslStructs(reflCode)('ShadeExtra')
   assert.equal(shadeExtraShade.size, constants.SHADE_EXTRA_BYTES, 'march-shade ShadeExtra size === SHADE_EXTRA_BYTES')
-  assert.equal(shadeExtraRefl.size, constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra size === SHADE_EXTRA_BYTES')
+  // (The reflections' own copy stops at the last field they read: a front part of the buffer, never past its end.)
+  assert.ok(shadeExtraRefl.size <= constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra fits in SHADE_EXTRA_BYTES')
   assert.equal(shadeExtraShade.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-shade ShadeExtra.skyExposures offset')
   assert.equal(shadeExtraRefl.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-trace ShadeExtra.skyExposures offset')
   assert.equal(shadeExtraShade.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-shade ShadeExtra.skyReflect offset')
   assert.equal(shadeExtraRefl.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-trace ShadeExtra.skyReflect offset')
   assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let whiten = shadeExtra\.skyReflect\.x;[\s\S]*?mix\(phys, vec3f\(max\(phys\.r, max\(phys\.g, phys\.b\)\)\), whiten\)/, 'reflected sky whitening wired into reflSkyBasePhys')
-  assert.deepEqual(shadeExtraRefl.offsets, shadeExtraShade.offsets, 'march-trace and march-shade ShadeExtra layouts must agree field-for-field')
+  for (const [field, at] of Object.entries(shadeExtraRefl.offsets)) assert.equal(at, shadeExtraShade.offsets[field], `march-trace and march-shade agree on where ShadeExtra.${field} is`)
 })
 
 check('omitted sky controls write neutral uniforms in both styles', () => {
@@ -482,8 +484,8 @@ check('omitted sky controls write neutral uniforms in both styles', () => {
     assert.ok(shadeExtraF32, `${label}: shadeExtra written`)
     assert.deepEqual(
       Array.from(globalsF32.slice(GLOBALS_SKY_GAIN_F32, GLOBALS_SKY_GAIN_F32 + 4)),
-      [1, 1, 1, 1],
-      `${label}: Globals.skyGain defaults to [1, 1, 1, 1]`,
+      [1, 1, 0, 1],
+      `${label}: Globals.skyGain defaults to [1, 1, 0, 1]: the city's glow off (#2288)`,
     )
     const baseF32 = Math.fround(1.21)
     assert.equal(shadeExtraF32[35], baseF32, `${label}: shadeExtra.skySunDir.w === base skyExposure`)
@@ -506,7 +508,7 @@ check('decoupled custom knobs move all 4 uniform channels independently', () => 
   const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: got ${a}, want ${b}`)
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 0], 0.65, 'Globals.skyGain.x = visibleSkyGain')
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 1], 0.9, 'Globals.skyGain.y = reflectedSkyGain')
-  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 2], 1.32 / 1.2, 'Globals.skyGain.z = skyShGain')
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 2], 0, 'Globals.skyGain.z = the city\'s glow at night, none here')
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 3], 0.84 / 1.2, 'Globals.skyGain.w = hazeGain')
 
   near(shadeExtraF32[35], 1.2, 'shadeExtra.skySunDir.w stays base skyExposure')
@@ -531,9 +533,10 @@ check('generated WGSL wires each decoupled channel and reduces to main exact exp
   assert.match(shadeCode, /var apScatter = ap\.rgb \* shadeExtra\.skyExposures\.w \* shadeExtra\.skyOvercast\.w;/)
   assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBaseRaw\(rd\) \* g\.skyGain\.y;[\s\S]*?let expo = shadeExtra\.skyExposures\.y;/)
 
-  // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
+  // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyGain.z = 0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
   // and verify exact reduction back to pre-#1042 main expressions.
   const simplifyDefaults = (wgsl) => wgsl
+    .replace(/  if \(g\.skyGain\.z > 0\.0\) \{\n[\s\S]*?\n  \}\n/, '') // (A city's glow at the horizon, off unless a place asks.)
     .replace(/fn skyBaseRaw\(rd: vec3f\) -> vec3f \{/, 'fn skyBase(rd: vec3f) -> vec3f {')
     .replace(/\nfn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/, '')
     .replace('skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w)', 'skyBase(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 1.6')

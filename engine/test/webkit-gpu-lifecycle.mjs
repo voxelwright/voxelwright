@@ -1579,7 +1579,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     const { MarchState } = await import('../page/march/state.ts')
     const { shadeConstants, shadeVariant } = await import('../page/march/pipelines.ts')
     const st = new MarchState()
-    st.isPhone = false
+    st.isPhone = false; st.inlineRefl = true
     const constants = shadeConstants(st, shadeVariant(st, { mirrors: true, useGtao: true }))
     check(Object.values(constants).every(Number.isFinite),
       '#1850 standalone shader construction has finite WebGPU override constants')
@@ -1589,7 +1589,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     const { selectShade } = await import('../page/march/select-shade.ts')
     const ask = (over) => { Object.assign(st, { maps: true, liveSun: false, world: { options: {} } }, over); return shadeVariant(st, { mirrors: true, night: true, useCluster: true }) }
     for (const phone of [false, true]) for (const fast of [false, true]) {
-      st.isPhone = phone
+      st.isPhone = phone; st.inlineRefl = !phone
       st.fastShadeOn = fast
       const traced = (over) => shadeConstants(st, ask(over)).SUN_SHADOW_TRACE
       const saw = [traced({}), traced({ maps: false }), traced({ liveSun: true }), traced({ world: { options: { fineSun: true } } })]
@@ -1598,7 +1598,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     }
     // Which compiled variant draws while another is asked for: with the maps off, never one that cannot cast a shadow.
     const select = (over, have, mirrors = false) => {
-      const s = Object.assign(new MarchState(), { isPhone: false, format: 'f', maps: true, world: { options: {} }, device: { queue: {}, createRenderPipeline: () => ({ name: 'compiled' }) }, shadeModNow: {}, shadePipelines: new Map(),
+      const s = Object.assign(new MarchState(), { isPhone: false, inlineRefl: true, format: 'f', maps: true, world: { options: {} }, device: { queue: {}, createRenderPipeline: () => ({ name: 'compiled' }) }, shadeModNow: {}, shadePipelines: new Map(),
         drawnShadePipelines: new Set(), visPipelines: new Map(), coldShadeDraws: 0, coldShadeToken: 0, coldShadePending: false, initMirrors: null, initPlain: null, lastDrawnShade: null }, over)
       const made = (traceSun, name) => { const v = { ...shadeVariant(s, { mirrors }), traceSun }; return { ...v, key: shadeKeyOf(v), pipeline: { name } } }
       const { last, init, cached, pending } = have(made)

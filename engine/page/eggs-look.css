@@ -1,0 +1,169 @@
+/* Where the parts of the eggs' hardware stand (eggs-look.ts). How they look is the kit's (kit/css/hardware-*.css);
+   engine/eggs-look.mjs puts the kit's rules they use and this sheet together in eggs-look-css.ts.
+   Every selector here names .egg-hw or an id as well, so it weighs more than a kit rule whichever sheet came first. */
+.egg-hw {
+  --gap: 6px;
+  color: var(--vx-craft-ink); font: 500 .8125rem/1.4 var(--vx-font, system-ui, sans-serif); -webkit-text-size-adjust: 100%;
+}
+.egg-hw[hidden], .egg-hw [hidden] { display: none !important; }
+/* (A press on a cap is a press on its key.) */
+.egg-hw .vx-craft-key > * { pointer-events: none; }
+.egg-hw :is(a, button, input):focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+.egg-hw .vx-craft-range:has(input:focus-visible) { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; border-radius: 4px; }
+.egg-hw .egg-icon { inline-size: 20px; block-size: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.egg-hw :is(p, h3, ul, form) { margin: 0; }
+.egg-hw .vx-craft-well { box-sizing: border-box; min-inline-size: 0; min-block-size: 44px; padding: 0 12px; font: 500 .9375rem/1.2 var(--vx-font, system-ui, sans-serif); user-select: text; -webkit-user-select: text; }
+.egg-hw .vx-craft-well::placeholder { color: var(--vx-craft-quiet); opacity: 1; }
+@media (pointer: coarse) { .egg-hw input.vx-craft-well { font-size: 16px; } }
+
+/* A lit window's light, as the city draws it (lockers.ts): a television's flicker, a green lamp, a red safelight. */
+.egg-hw [data-state="new"] { --vx-craft-led: #7fa6ff; animation: egg-tv 2.4s steps(1, end) infinite; }
+.egg-hw [data-state="seen"] { --vx-craft-led: #2ee578; }
+.egg-hw [data-state="locked"] { --vx-craft-led: #e0281c; }
+@keyframes egg-tv { 0% { --vx-craft-led: #7fa6ff; } 18% { --vx-craft-led: #c4d4ff; } 31% { --vx-craft-led: #5b7cf0; } 47% { --vx-craft-led: #9a86ff; } 58% { --vx-craft-led: #b5c8ff; } 74% { --vx-craft-led: #f08ad6; } 82% { --vx-craft-led: #8fb0ff; } }
+
+/* ── The player ── */
+.egg-hw.egg-player {
+  --key: 44px; --vx-craft-cheek: 10px; --inset: 16px;
+  position: absolute; display: grid; gap: 0 var(--gap); padding: 7px var(--inset); pointer-events: auto;
+  grid-template-columns: var(--key) minmax(0, 1fr) repeat(4, var(--key)); grid-template-rows: 25px 19px; align-items: stretch;
+  top: max(18px, env(safe-area-inset-top)); right: calc(max(18px, env(safe-area-inset-right)) + 50px); inline-size: min(540px, 100vw - 260px);
+}
+.egg-player.egg-hw .vx-craft-key { grid-row: 1 / span 2; inline-size: var(--key); block-size: var(--key); }
+.egg-hw .pause { grid-column: 1; } .egg-hw .mute { grid-column: 3; } .egg-hw .next { grid-column: 4; } .egg-hw .stop { grid-column: 5; } .egg-hw .tuck { grid-column: 6; }
+/* Standing by the left (a desk, gone in): the hide key at the left end. */
+.egg-hw.egg-player[data-side="left"] { grid-template-columns: repeat(2, var(--key)) minmax(0, 1fr) repeat(3, var(--key)); }
+.egg-hw[data-side="left"] .tuck { grid-column: 1; } .egg-hw[data-side="left"] .pause { grid-column: 2; } .egg-hw[data-side="left"] :is(.line, .seek) { grid-column: 3; }
+.egg-hw[data-side="left"] .mute { grid-column: 4; } .egg-hw[data-side="left"] .next { grid-column: 5; } .egg-hw[data-side="left"] .stop { grid-column: 6; }
+/* What plays and where in it, on the glass; under it the fader. */
+.egg-hw .line { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-inline-size: 0; padding-inline: 9px; container-type: inline-size; }
+/* (A short glass keeps its title long: the time it has played alone, the fader shows how much is left.) */
+@container (max-width: 240px) { .egg-hw .time .whole { display: none; } }
+.egg-hw .title { flex: 1 1 auto; display: inline-flex; min-inline-size: 0; color: inherit; font-weight: 600; line-height: 1.3; text-decoration: none; }
+.egg-hw .title > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.egg-hw .title[href] > span { text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+/* (The arrow stays when the title is cut short: it says the title is a link out.) */
+.egg-hw .title[href]::after { flex: none; content: "\00A0\2197\FE0E"; }
+.egg-hw .time { flex: none; color: #ff9a46; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.egg-hw .seek { --vx-craft-thumb: 16px; grid-column: 2; grid-row: 2; align-self: end; min-inline-size: 0; min-block-size: 0; block-size: 17px; }
+/* (Taller to the hand than it looks, down over the plate's edge and up to the title.) */
+.egg-player.egg-hw .seek > input { inset: -3px 0 -10px; block-size: auto; }
+.egg-player.egg-hw.tucked { inline-size: auto !important; grid-template-columns: var(--key); background: none; box-shadow: none; pointer-events: none; }
+.egg-player.egg-hw.tucked::before, .egg-player.egg-hw.tucked::after { display: none; }
+/* (Hidden, the key alone: no plate round it, and nothing but the key takes a tap.) */
+.egg-hw.tucked > :not(.tuck) { display: none; }
+.egg-hw.tucked > .tuck { grid-column: 1; pointer-events: auto; }
+@media (pointer: fine) { html:not(.first) .egg-hw.egg-player { left: max(18px, env(safe-area-inset-left)); right: auto; top: calc(max(18px, env(safe-area-inset-top)) + 46px); } }
+@media (pointer: coarse) { .egg-hw.egg-player { inline-size: min(460px, 100vw - 260px); } }
+/* Upright, as wide as the screen, in three rows on the same two edges: what plays, with Hide at the right; the fader
+   the whole width under the thumb; and the keys in the order they have on a wide screen, the first under the title's
+   start and the last under Hide. */
+@media (pointer: coarse) and (max-aspect-ratio: 1/1) {
+  .egg-hw.egg-player { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 8px; padding-block: 9px;
+    right: max(16px, env(safe-area-inset-right)); inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-right))); }
+  .egg-hw .line { order: 1; flex: 1 1 0; block-size: 40px; }
+  .egg-hw .title { font-size: .875rem; }
+  .egg-hw .tuck { order: 2; }
+  .egg-hw .seek { --vx-craft-thumb: 22px; order: 3; flex: 1 0 100%; block-size: 44px; margin-block: -6px; }
+  .egg-player.egg-hw .seek > input { inset: 0; }
+  .egg-hw .pause { order: 4; } .egg-hw .mute { order: 5; } .egg-hw .next { order: 6; } .egg-hw .stop { order: 7; }
+  .egg-player.egg-hw :is(.pause, .mute, .next, .stop) { flex: 1 1 var(--key); }
+  html.first .egg-hw.egg-player { top: calc(max(20px, calc(env(safe-area-inset-top) + 8px)) + 64px); }
+  html:not(.first) .egg-hw.egg-player { top: calc(max(14px, env(safe-area-inset-top)) + 110px); }
+}
+/* The first view, wide: at the bottom right, the video fitted above it (its top is the banner's round and the boards). */
+@media (min-aspect-ratio: 1/1) { html.first .egg-hw.egg-player { top: auto; left: auto; bottom: max(16px, env(safe-area-inset-bottom)); right: max(16px, env(safe-area-inset-right)); } }
+/* By touch, held wide, in the first view: right of the BLOG board (which ends a little past the middle of the
+   picture), in two rows: the title, Sound and Stop over Pause, the fader, Next and Hide (Hide in the corner the row
+   stands by, so that hidden its key is where it was). */
+@media (pointer: coarse) and (min-aspect-ratio: 1/1) {
+  html.first .egg-hw.egg-player { inline-size: calc(43vw - max(16px, env(safe-area-inset-right))); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  html.first .egg-hw .line { order: 1; flex: 1 1 calc(100% - 2 * (var(--key) + var(--gap)) - 1px); block-size: 40px; }
+  html.first .egg-hw .mute { order: 2; } html.first .egg-hw .stop { order: 3; }
+  html.first .egg-hw .pause { order: 4; } html.first .egg-hw .seek { --vx-craft-thumb: 22px; order: 5; flex: 1 1 calc(100% - 3 * (var(--key) + var(--gap)) - 1px); block-size: var(--key); }
+  html.first .egg-player.egg-hw .seek > input { inset: 0; }
+  html.first .egg-hw .next { order: 6; } html.first .egg-hw .tuck { order: 7; }
+  /* Held wide and gone in: in the top row, between the minimap and the column of the settings and tool keys. */
+  html:not(.first) .egg-hw.egg-player { top: max(7px, env(safe-area-inset-top)); right: calc(max(14px, env(safe-area-inset-right)) + 134px); inline-size: min(420px, 100vw - 2 * max(14px, env(safe-area-inset-left)) - 330px); }
+}
+
+/* ── The line to type on ── */
+.egg-hw.egg-line {
+  --vx-craft-cheek: 12px;
+  position: absolute; left: 50%; bottom: calc(max(30px, env(safe-area-inset-bottom)) + 64px); transform: translateX(-50%); pointer-events: auto;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 20px; inline-size: min(640px, calc(100vw - 32px)); max-inline-size: calc(100vw - 32px);
+}
+.egg-hw .egg-field { flex: 1 1 24ch; display: grid; min-inline-size: 0; }
+.egg-hw .egg-ideas { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.egg-hw .egg-idea { flex: 1 1 auto; min-block-size: 44px; font-size: .8125rem; white-space: nowrap; }
+.egg-hw .egg-idea > .vx-craft-cap { padding-inline: 7px; }
+@media (max-width: 480px), (pointer: coarse) { .egg-hw .egg-say, .egg-hw #egg-ideas-label { display: none; } }
+@media (pointer: coarse) and (max-height: 480px) { .egg-hw .egg-idea { font-size: .75rem; } .egg-hw .egg-idea > .vx-craft-cap { padding-inline: 1px; } .egg-hw .egg-ideas { gap: 4px; } }
+@media (max-width: 480px) {
+  .egg-hw .egg-ideas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ── The words beside a window ── */
+#egg-tip.egg-hw {
+  position: fixed; left: 0; top: 0; z-index: 7; pointer-events: none; display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; box-sizing: border-box;
+  max-inline-size: min(280px, calc(100vw - 24px)); padding: 8px 13px 9px 11px; opacity: 0; translate: var(--x) calc(var(--y) + 4px); transition: opacity .14s ease-out, translate .18s cubic-bezier(.23, 1, .32, 1);
+}
+#egg-tip.up { opacity: 1; translate: var(--x) var(--y); }
+#egg-tip > i { grid-row: 1 / span 2; inline-size: 12px; block-size: 18px; }
+#egg-tip b { grid-column: 2; overflow: hidden; font-size: .9375rem; font-weight: 600; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+#egg-tip > span { grid-column: 2; color: #c9d2dc; line-height: 1.35; }
+#egg-tip[data-state="new"] { animation: none; }
+#egg-tip[data-state="new"] b { letter-spacing: .12em; }
+
+/* ── The key that counts them ── */
+.egg-hw .egg-count { grid-template-columns: 36px auto; min-block-size: 46px; padding-block-end: 9px; }
+.egg-hw .egg-tally { display: grid; grid-auto-flow: column; place-content: center; margin-inline-start: 3px; padding-inline: 9px; color: #ff9a46; font-variant-numeric: tabular-nums; }
+.egg-hw .egg-count.more { animation: egg-more .5s cubic-bezier(.23, 1, .32, 1); }
+@keyframes egg-more { 30% { scale: 1.12; } }
+
+/* ── The lit windows as a grid: a key a window, its light in the slot under it ── */
+#egg-windows.egg-hw {
+  --vx-craft-cheek: 16px; --edge: 16px;
+  position: fixed; margin: 0; border: 0; padding: 12px 8px 14px 28px; overflow: visible; overflow-wrap: anywhere;
+  inset: auto auto calc(max(var(--edge), env(safe-area-inset-bottom)) + 70px) max(var(--edge), env(safe-area-inset-left));
+  inline-size: min(25rem, 100vw - 2 * var(--edge)); max-block-size: min(38rem, 100dvh - 110px);
+}
+#egg-windows:popover-open { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
+#egg-windows > header { display: flex; align-items: center; justify-content: space-between; margin-inline-end: 20px; padding-block-end: 8px; border-block-end: 1px solid var(--vx-craft-line); }
+#egg-windows .vx-craft-title { font-size: .9375rem; }
+#egg-windows .egg-close { inline-size: 46px; block-size: 46px; }
+#egg-windows .egg-scroll { display: grid; align-content: start; gap: 12px; min-block-size: 0; padding: 3px 20px 3px 3px; margin-inline-start: -3px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #6b727b transparent; }
+#egg-windows .legend { display: grid; gap: 5px; padding: 0; color: var(--vx-craft-quiet); list-style: none; }
+#egg-windows .legend li { display: grid; grid-template-columns: 9px 1fr; column-gap: 10px; align-items: center; }
+#egg-windows .legend i { block-size: 13px; }
+#egg-windows .egg-windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; }
+#egg-windows .egg-windows > button { min-block-size: 52px; }
+#egg-windows [data-state="seen"] { --vx-craft-led: #2ee578; }
+@media (pointer: coarse) {
+  #egg-windows.egg-hw { inset: 0; margin: auto; block-size: fit-content; max-block-size: calc(100dvh - 2 * max(var(--edge), env(safe-area-inset-top), env(safe-area-inset-bottom))); }
+}
+@media (max-height: 30rem) and (min-width: 34rem) { #egg-windows.egg-hw { inline-size: min(40rem, 100vw - 2 * var(--edge)); } }
+
+/* ── The YouTube link, under the grid ── */
+#yt-form.egg-hw { display: grid; gap: 9px; padding-block-start: 12px; border-block-start: 1px solid var(--vx-craft-line); }
+#yt-form .yt-desc { color: var(--vx-craft-quiet); }
+#yt-form .yt-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+#yt-form .yt-go > .vx-craft-cap { grid-auto-flow: column; gap: 5px; padding-inline: 8px; }
+#yt-form .yt-go .egg-icon { inline-size: 15px; block-size: 15px; }
+#yt-form .yt-err { color: #ff9b8a; }
+#yt-form .yt-recents { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#yt-form .yt-recents-head { display: flex; align-items: center; justify-content: space-between; }
+#yt-form .yt-clear { inline-size: 44px; block-size: 44px; }
+#yt-form .yt-recent-list { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 0; }
+#yt-form .yt-recent-btn { display: flex; align-items: center; gap: 9px; min-block-size: 44px; padding: 6px 12px; border: 0; background: none; color: inherit; font: inherit; font-size: .8125rem; text-align: start; cursor: pointer; }
+#yt-form .yt-recent-btn + .yt-recent-btn { border-block-start: 1px solid var(--vx-craft-line); }
+#yt-form .yt-recent-btn .egg-icon { flex: none; inline-size: 14px; block-size: 14px; color: var(--vx-craft-accent-ink); }
+#yt-form .yt-recent-btn > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) { #yt-form .yt-recent-btn:hover > span { text-decoration: underline; text-underline-offset: 2px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .egg-hw [data-state="new"] { animation: none; }
+  #egg-tip.egg-hw { translate: var(--x) var(--y); transition: opacity .14s ease-out; }
+  .egg-hw .egg-count.more { animation: none; }
+}
+@media (forced-colors: active) { .egg-hw { background: Canvas; } }

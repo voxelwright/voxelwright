@@ -14,13 +14,10 @@ import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, PUBLIC_RELEASE, type Local } from '../../../../../engine/page/local.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import { podiumInsets, podiumFrame } from '../../../../../engine/page/podium-frame.ts'
-import { linkWithFinish } from '../../../../../engine/kit/src/core/hardware-theme.js'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
 import { film, lensFrame } from './film.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
 
 /** How often a resting first view redraws (ms, 30 Hz). */
 export const REST_MS = 1000 / 30
@@ -55,10 +52,10 @@ export interface CameraAndEntryDeps {
   readonly core: Pick<Core, 'ground_at' | 'feet_at'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly world: Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
+  readonly world: Pick<World, 'update' | 'onPoolBuffer'>
   readonly march: Pick<Marcher, 'rebind' | 'under' | 'screen'>
   readonly farModel: Pick<Far, 'listing' | 'left'>
-  readonly getWorld?: () => Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
+  readonly getWorld?: () => Pick<World, 'update' | 'onPoolBuffer'>
   readonly getMarch?: () => Pick<Marcher, 'rebind' | 'under' | 'screen'>
   readonly getFarModel?: () => Pick<Far, 'listing' | 'left'>
   readonly getStreetLife: () => { enabled: boolean } | null
@@ -178,7 +175,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Frame 1 (and gate `seen.near` on them) so `firstFrame` and `farModel`'s `landing.pack` fetch start immediately.
   let mainSurveyReady = false
   const street = { x: startX / M, y: 0, z: startZ / M }
-  const eagerMainTiles = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench)
+  const eagerMainTiles = Boolean(LOCAL && !stageWorkbench)
   if (STREAM && !initialPodiumActive) {
     const there = query.get('at')?.split(',').map(Number)
     if (arrive && !there) {
@@ -216,7 +213,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584: a capture pins its strobes); null follows the clock. */
   let lampPhaseOverride: number | null = null
   // The arrival (#711) opens on the map, not the first view.
-  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
+  const arrivalWanted = query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
   const pose: CameraPose = {
     x: at[0],
     y: at[1],
@@ -228,9 +225,6 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const openEye: readonly [number, number, number] = [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE]
   applyOpeningFrustum(openEye, pose.yaw, pose.pitch, fov)
   world.update(openEye)
-  // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
-  // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
-  world.restsWhenWhole = !!globalThis.VW_LANDING
   world.onPoolBuffer = () => march.rebind()
   if (mainSurveyReady) street.y = core.ground_at(startX, startZ) / M
   let speed = 12
@@ -242,8 +236,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Act 0 takes the Toro there from the bridge. Both need the garage open.
   const deliveryAsked = query.get('delivery') === '1'
   // The intro's chase (#712, features/intro.ts): `?intro=1` plays it from the Bay Bridge, then hands over to the delivery.
-  const introAsked = query.get('intro') === '1' && !deliveryAsked && !globalThis.VW_LANDING
-  const garagesWanted = !globalThis.VW_LANDING && (deliveryAsked || introAsked || query.get('garages') !== '0')
+  const introAsked = query.get('intro') === '1' && !deliveryAsked
+  const garagesWanted = deliveryAsked || introAsked || query.get('garages') !== '0'
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', { ...(soundEnabled ? { onRadio: () => openRadioPicker() } : {}), deferKit: afterNearPaint }) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && (PUBLIC_RELEASE || query.get('debug') !== '1')) document.documentElement.classList.add('plain')
@@ -293,12 +287,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // `?boards=0`, boards or a flow that could not be had) the first view ends as it used to, on a key or a click on
   // the picture: nobody is left before a still picture with no way past it.
   let way: Explore | null = null, meant = false, askedAct = false, openly = false
-  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxels.world.
   const enter = (host: boolean) => {
-    if (globalThis.VW_LANDING) {
-      if (!host) globalThis.open(linkWithFinish(document.documentElement.dataset.play || 'https://voxels.world/'), '_blank', 'noopener')
-      return
-    }
     if (!first || first.engaged) return
     if (way) { if (host) void way.go(); else way.act() }
     else if (openly) first.engage()
@@ -324,7 +313,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // load never exposes the zahynailo.dev first-view landscape before the 3D arrival map is ready.
   const unveil = arrivalAsked ? veil(document, 0) : null
   setDismissArrivalCover(() => { unveil?.() })
-  if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
+  if (!arrivalAsked && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
   // framing (explore.ts `reframed`); once the flight has begun the first view is over, and nothing is framed again

@@ -14,7 +14,8 @@ export const EVERY = '*'
 const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-hq', 'sf-saved-seat', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
-  [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder']],
+  [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder', 'landing-home']],
+  [/^engine\/page\/landing-view\.ts$|^games\/voxels-world\/places\/sf\/landing\/|^services\/site\/static\/home\/(?:sky\.js|stills\/signs\.json)$/, "zahynailo.dev's live view and the still it has to match (#2288)", ['types', 'landing-folder', 'landing-home', 'landing-front']],
   [/^engine\/sf\/(?:release-files|build-aside)\.mjs$/, "how the realm's build places the city's files and shares its work (#2423)", ['types', 'sf-release-files', 'landing-folder']],
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -56,6 +57,7 @@ export const RULES = [
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
+  [/^engine\/(?:eggs-look\.mjs|page\/eggs-look(?:-css)?\.(?:ts|css))$/, "the eggs' player, line, windows and link form as hardware (#2288)", ['types', 'eggs-look']],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'build-server-regressions', 'podium', ...REALM]],
   [/^engine\/(sf\/check-highway-grades\.mjs|bay\/sf-way-levels\.json)$/, 'highway survey and detector prerequisites', ['highway-grades-options', 'kerbs']],
@@ -63,7 +65,8 @@ export const RULES = [
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],
   [/^engine\/sf\/(?:kerbs\.mjs|sidewalk-widths\.(?:mjs|json))$/, 'surveyed kerbs and sidewalk widths', ['kerbs', 'street', ...REALM]],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
-  [/^engine\/page\/driver\.ts$/, 'starter keys and opening checkpoints', ['types', 'mack', 'save', 'garage', 'auto-stores']],
+  [/^engine\/page\/driver\.ts$/, 'starter keys and opening checkpoints', ['types', 'mack', 'save', 'garage', 'auto-stores', 'player-look']],
+  [/^engine\/page\/player-look\.ts$/, 'which body a player wears (#2447)', ['types', 'player-look', 'save']],
   [/^engine\/(sf|page)\/intro\//, 'the opening chase and garage handoff', ['types', 'act-zero', 'mack', 'intro-route', 'intro-hud-rules']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', 'auto-stores', ...REALM]],
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
@@ -120,8 +123,10 @@ export const RULES = [
   [/^engine\/plugins(\.mjs|\/)/, 'plugin loader and bundled plugins', ['plugins', 'plugged', 'workshop', 'server-security']],
   [/^engine\/world\.mjs$/, 'world process and protocol', ['emotes', 'timed-people', 'world-pillars', 'pillars-live', 'whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'realms', 'arrival', 'about', 'host-env', 'blows-swap', 'host-timing', 'plugins', 'plugged', 'able', 'mind', 'portal', 'said', 'taken', 'moves', 'step', 'shared', 'server-security', 'build-server-regressions', 'sf-residents', 'world-living-city', 'vehicle-damage-snapshot']],
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'build-server-regressions', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'portal', 'blocks', 'vehicle-damage-snapshot']],
+  [/^engine\/(serve\/(blast-reach|world-host|protocol)\.mjs|test\/blast-reach\.mjs)$/, "what a visitor's asks may do to a shared world (#2447)", ['blast-reach', 'server-security', 'wire-compat', 'shared']],
   [/^engine\/(door|ping|server)\.mjs$/, "a dedicated server's door, its pings and its command line (#526, #2386)", ['arrival', 'door-address', 'ping', 'server-security', 'wire-compat', 'newest-pose', 'door-silent', 'phrase', 'lobby-suite']],
   [/^engine\/(page\/(lobbies[a-z-]*|latency|join-link)\.ts|test\/server-screens\.mjs)$/, "the servers' screens, a friend's link and coming back (#2386)", ['server-screens', 'phrase-links', 'lobby-suite']],
+  [/^engine\/(page\/presence\.ts|test\/(together|lib\/together)\.mjs)$/, 'what people see of each other in a shared city (#2447)', ['types', 'together']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
@@ -212,8 +217,8 @@ export const OUTSIDE_RUNNERS = {
   'realm-ui-source.mjs': { kind: 'helper', reason: 'shared realm-ui source reader imported by settings, fov, hud-style-reads, driving-hud, hw-ui-gpu, and runtime-hsm-clock checks' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
-  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
-  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
+  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev at / end to end: the live city against its still at three shapes, its links, requests, a chosen sky, a lost device, the plain fallbacks, the map-first realm (#708, #2288; needs a site build with the landing laid over it)' },
+  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the realm (#708; needs a built folder)' },
   'load-metrics.mjs': { kind: 'sf-closer', reason: 'page and game loading metrics harness: Web Vitals, engine boot stages, wire bytes, duplicates, and warm repeat (needs a built SF folder)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
@@ -227,7 +232,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-knock.mjs': { kind: 'sf-closer', reason: 'a car against street lamps, a stop sign and wooden poles in a built SF realm (#1450): what falls, what stands, the arcs and their light (GPU, needs dist-sf, a few minutes)' },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
-  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 and the landing do (#1043; needs dist-sf, GPU)' },
+  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 does (#1043; needs dist-sf, GPU)' },
   'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
   'sf-device-loss.mjs': { kind: 'sf-closer', reason: 'repeated SF boot stress check for WebGPU device loss (needs dist-sf)' },
   'sf-lost.mjs': { kind: 'sf-closer', reason: 'closer SF GPU device-loss modal dialog check (needs dist-sf)' },

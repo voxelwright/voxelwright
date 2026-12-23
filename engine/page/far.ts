@@ -2228,8 +2228,10 @@ export async function far(
     const mapX = Math.floor(ex / size) - 32, mapZ = Math.floor(ez / size) - 32
     const map: [number, number] = [mapX, mapZ]
     const shaded = sunBaked && activeMarch.sun.s ? sunBaked[0] * activeMarch.sun.s[0] + sunBaked[1] * activeMarch.sun.s[1] + sunBaked[2] * activeMarch.sun.s[2] > 0.999 : false
-    const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
-    const exact = there && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && (self.cutAlone || (!!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
+    const fromLanding = landing ? Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) : Infinity
+    // (Where the cut is all there is, it is what is drawn wherever the eye goes.)
+    const there = !!landing && (self.cutAlone || fromLanding < LANDED)
+    const exact = there && (self.cutAlone || (fromLanding < 10 && !!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
     const want: (FarWantSortItem & { t: Tile; bytes: number })[] = []
     cover.fill(0)
     let short = false

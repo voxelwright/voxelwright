@@ -4,7 +4,7 @@ import { SUN_AROUND, SUN_TILE, SUN_SIDE } from '../sun.ts'
 import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
 import { SPAN_LIT_STRUCT } from './span-light.ts'
-import { STYLE_C, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE } from '../style.ts'
+import { STYLE_C, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
@@ -297,6 +297,11 @@ fn skyBaseRaw(rd: vec3f) -> vec3f {
     horizon = mix(horizon, g.skyHorizonSun.rgb, sunward * sunward);
   }
   var col = mix(horizon, g.skyZenith.rgb, pow(up, g.skyZenith.a));
+  if (g.skyGain.z > 0.0) {
+    let glow = vec3f(${CITY_GLOW.join(', ')}) * g.skyGain.z;
+    col += glow * exp(-${CITY_GLOW_FALL.toFixed(1)} * up);
+    horizon += glow;
+  }
   let toward = max(dot(rd, g.sun), 0.0);
   let t3 = toward * toward * toward;
   col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (t3 * t3 * 0.22 + t3 * g.skyHorizon.a);

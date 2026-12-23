@@ -72,7 +72,6 @@ import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { film } from './film.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
@@ -239,7 +238,7 @@ export interface ToolsApiDeps {
   readonly far: ReturnType<typeof linkFn> | null
   readonly joined: Door | null
   readonly arrival: { state: 'waiting' | 'standing' | 'eye' | 'moved'; round?: 'host' | 'own'; at?: number[]; yaw?: number }
-  readonly others: { readonly count: number; say(text: string): void; where(by: string): readonly [number, number, number] | null } | null
+  readonly others: { readonly count: number; say(text: string): void; where(by: string): readonly [number, number, number] | null; everyone(): readonly import('../../../../../engine/page/presence.ts').Here[] } | null
   readonly takenOff: Set<number>
   readonly tempo: { rate: number }
   readonly moving: Map<number, Piece>
@@ -858,7 +857,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const casts = () => { staff.powers = [{ name: inHand?.name ?? 'Fireball' }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
   if (!LOCAL) await ensureSpellsMod()
-  else if (!globalThis.VW_LANDING) void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
+  else void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
   const bindStaffHandlers = (s: Wand) => {
@@ -919,6 +918,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get flowing() { return getRunning() },
       water,
       get others() { return others?.count ?? 0 },
+      /** Everyone else in this shared world, as they are shown now (presence.ts `Here`). */
+      folkHere: () => others?.everyone() ?? [],
       say: (text: string) => others?.say(text),
       shadowsDiffer, fell,
       get dropping() { return loose() + getLyingCount() + getPuttingCount() },

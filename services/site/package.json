@@ -12,6 +12,7 @@
     "new": "node scripts/new.mjs",
     "session": "node scripts/session.mjs",
     "dev": "node scripts/dev.mjs",
+    "preview": "node scripts/preview.mjs",
     "edit": "node scripts/dev.mjs --node",
     "build": "node scripts/build.mjs",
     "blog": "node scripts/blog.mjs",

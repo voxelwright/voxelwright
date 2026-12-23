@@ -49,8 +49,8 @@ publish() (
   if [[ -z "$mode" ]]; then
     node blog-db.mjs
   fi
-  # zahynailo.dev's "/" is the realm's first view: everything it asks for must be in the folder before it goes (#2288).
-  if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'landing-live' "$folder/index.html"; then
+  # zahynailo.dev's "/" brings in the live city: everything it asks for must be in the folder before it goes (#2288).
+  if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'data-view=' "$folder/index.html"; then
     node landing-check.mjs "$folder"
   fi
   # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
@@ -130,7 +130,7 @@ publish() (
     echo "$origin/blog/api/posts ${status:-000} (unauthenticated; want 302, 401 or 403)"
     [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
     # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
-    if grep -q 'landing-live' "$folder/index.html"; then
+    if grep -q 'data-view=' "$folder/index.html"; then
       node landing-check.mjs "$origin" "$folder"
     fi
     # An empty store answers 503 above; one that lost its published posts still answers, so look for one. After the

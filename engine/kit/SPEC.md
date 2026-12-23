@@ -148,12 +148,12 @@ Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/c
 | --- | --- |
 | `hardware-light.css` | The one light: what a height, a press and a driven lamp look like |
 | `hardware-craft.css`, `hardware-case.css` | What each enclosure, cap and mat is made of |
-| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner`, which has a column of its own so a long shortcut never meets the legend |
+| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner`, which has a column of its own so a long shortcut never meets the legend. A key that opened a panel (`aria-expanded`, a `<summary>`) stays down |
 | `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link`, a link with `aria-current` or a button with `aria-pressed` |
 | `hardware-lamp.css` | Domes, states, meters and the LED |
-| `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller |
+| `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller. `.vx-craft-scale` engraves `--vx-craft-ticks` steps either side of a fader's slot |
 | `hardware-octagon.css` | The phone's thumb key |
-| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window, readouts, swatches |
+| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window (`--vx-craft-cheek` sizes its walnut), readouts and their seven-segment figures `.vx-craft-digits` (`src/core/seven-segment.js`), swatches |
 | `hardware-page.css` | `.vx-rack`: a whole page as the instrument. Pages only, so it is not in the game's CSS |
 
 The light is the CSS twin of the WebGPU pass's. A part states `--vx-depth` (how high it stands or

@@ -126,9 +126,10 @@ const ROUTES = [
 /** A connection's own limits, a second unless said (flags of server.mjs). `backlog` is bytes of replies a page has asked for and not read. */
 const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20,
   // What one person who is not an admin may make (#526), kept by who they are, not by their connection: things made a
-  // minute, changes to things' records a minute (each is kept for good), things standing and their cells all told
+  // minute, changes to things' records a minute (each is kept for good), shots a second (blasts, fires and balls, by
+  // `shotCost`: ten seconds' worth may go at once), things standing and their cells all told
   // (the world's server counts those: serve.mjs `stranger`), and how far from where their page says they are (cells).
-  thingsMinute: 6, changesMinute: 30, things: 40, cells: 4_000_000, reach: 1200,
+  thingsMinute: 6, changesMinute: 30, shots: 4, things: 40, cells: 4_000_000, reach: 1200,
   // Joins that have not said hello from one address at once (known once their connection is: the offer's own
   // addresses are whatever its sender wrote). Past it, that address's oldest is let go.
   waitingPerAddress: 2 }
@@ -223,16 +224,25 @@ export function seatConflict(c, { id, on }, peers) {
 }
 
 /**
- * Which of a stranger's budgets an ask is counted against: `made` a new thing, `changed` anything else the world keeps
- * for good. Picking up, putting down and throwing are changes too: each writes all of the thing's cells to the world's
- * file, which has a most (serve.mjs `LOG_MOST`) and takes no more asks from anyone past it (#81).
+ * Which of a stranger's budgets an ask is counted against: `made` a new thing, `shot` a blast, a fire or a ball (a
+ * weapon goes off once or twice a second, and thirty changes a minute was fifteen seconds of it, #2447), `changed`
+ * anything else the world keeps for good. Picking up, putting down and throwing are changes too: each writes all of the
+ * thing's cells to the world's file, which has a most (serve.mjs `LOG_MOST`) and takes no more asks from anyone past it (#81).
  */
 export function budgetOf(ask) {
   // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
-  if (ask.blast || ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined || ask.ignite || ask.ball) return 'changed'
+  if (ask.blast) return 'shot'
+  if (ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined) return 'changed'
+  if (ask.ignite || ask.ball) return 'shot'
   if (ask.edit && ask.thing !== undefined) return 'made'
   return ask.thing !== undefined ? 'changed' : null
+}
+
+/** How many shots a blast, a fire or a ball counts as: a rocket's blast (12 cells) is one, and the biggest there is (40) twelve, for the work it is to the world. */
+export const shotCost = (ask) => {
+  const radius = ask.blast ? Number(ask.radius) : 0
+  return Math.max(1, Math.min(12, Math.ceil((radius / 12) ** 2) || 1))
 }
 
 export function selectedAddress(pc) {
@@ -336,8 +346,8 @@ export function door(o) {
   /** What each person has made lately, by who they are: a page that joins again is the same person, with the same pools. */
   const makers = new Map()
   // Forgotten once their pools are full again: nothing is lost by that, and a stream of new keys leaves nothing behind.
-  every(60_000, () => { for (const [you, m] of makers) if (m.made.left() >= limits.thingsMinute && m.changed.left() >= limits.changesMinute && m.fine.left() >= limits.upMinute) makers.delete(you) })
-  const makerOf = (c) => { if (!makers.has(c.you)) makers.set(c.you, { fine: pool(limits.upMinute, 60_000), made: pool(limits.thingsMinute, 60_000), changed: pool(limits.changesMinute, 60_000) }); return makers.get(c.you) }
+  every(60_000, () => { for (const [you, m] of makers) if (m.made.left() >= limits.thingsMinute && m.changed.left() >= limits.changesMinute && m.shot.left() >= limits.shots * 10 && m.fine.left() >= limits.upMinute) makers.delete(you) })
+  const makerOf = (c) => { if (!makers.has(c.you)) makers.set(c.you, { fine: pool(limits.upMinute, 60_000), made: pool(limits.thingsMinute, 60_000), changed: pool(limits.changesMinute, 60_000), shot: pool(limits.shots * 10, 10_000) }); return makers.get(c.you) }
   /** Whether someone may make a thing now, and why not: asked by their page before any model is (page/door.ts `may`), and again by the ask itself. */
   const mayMake = (c) => (c.admin ? null : kept.build === 'admins' ? 'on this server only admins build' : makerOf(c).made.left() < 1 ? `you have made ${limits.thingsMinute} things this minute: wait a little` : null)
   /** Every connection, welcomed or not; a welcomed one has `you`. */
@@ -819,6 +829,7 @@ export function door(o) {
           const budget = budgetOf(json)
           if (budget === 'made') { const why = mayMake(c); if (why || !makerOf(c).made.take()) return reply(c, h.n, 429, why ?? `you have made ${limits.thingsMinute} things this minute: wait a little`); untaken = () => makerOf(c).made.give() }
           else if (budget === 'changed') { if (!makerOf(c).changed.take()) return reply(c, h.n, 429, `you have changed things ${limits.changesMinute} times this minute: wait a little`); untaken = () => makerOf(c).changed.give() }
+          else if (budget === 'shot') { const n = shotCost(json); if (!makerOf(c).shot.take(n)) return reply(c, h.n, 429, 'that is more shots than this world can follow: wait a moment'); untaken = () => makerOf(c).shot.give(n) }
           json.as = { things: limits.things, cells: limits.cells, at: c.at ?? null, reach: limits.reach }
         }
       }

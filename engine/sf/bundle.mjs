@@ -2,8 +2,8 @@
 // Car Podium (podium/build.mjs): page/main.ts and the modules it starts by address (its workers, the AudioWorklet, the
 // kit's fonts), each `new URL('<relative>', import.meta.url)` rewritten to its bundled file, under `<out>/assets/`.
 // `extra` adds entries of the caller's own (the podium's page, which the realm never ships), split against the same
-// chunks as main. `landing` adds zahynailo.dev's landing (#708, page/landing.ts): the same page bundled apart with
-// `globalThis.VW_LANDING` true, so the game's modules fold out of it; every other bundle has it false.
+// chunks as main. `landing` adds zahynailo.dev's live view (#2288, places/sf/landing/view.ts), bundled apart from the
+// realm's page: nothing of the game is in it.
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -313,8 +313,6 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
-    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
-    define: { 'globalThis.VW_LANDING': 'false' },
     plugins: [assetPlugin],
   })
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
@@ -381,7 +379,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     }
     mainChunks.sort()
   }
-  const landingScript = landing ? await bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail }) : null
+  const landingScript = landing ? await bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFiles, fail }) : null
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
   if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   const jsFiles = readdirSync(assetDir).filter((f) => f.endsWith('.js'))
@@ -391,15 +389,15 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
 }
 
 /**
- * The landing's bundle (#708, page/landing.ts, sf/landing.mjs): the same page with `globalThis.VW_LANDING` true, so the
- * game's modules fold out of it. Built apart (its own chunks, hashed as the realm's are) into assets/; the workers, the
- * kit and the fonts it names by address are the realm's own files (`entryFiles`). Returns its entry's file name.
+ * The landing's bundle (#2288, sf/landing.mjs): zahynailo.dev's live view (places/sf/landing/view.ts), a module that
+ * imports what the picture needs and nothing of the game. Built apart (its own chunks, hashed as the realm's are) into
+ * assets/, with workers of its own (below); anything else it names by address is the realm's file (`entryFiles`). Returns the file names of the two modules the page asks for: the view, and what may be found in it (extras.ts).
  */
-async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail }) {
+async function bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFiles, fail }) {
   const assetDir = join(out, 'assets'), apart = join(out, '.landing-build')
   const landingBuilt = await esbuild.build({
     absWorkingDir: root,
-    entryPoints: { landing: '../games/voxels-world/places/sf/landing.ts' },
+    entryPoints: { view: '../games/voxels-world/places/sf/landing/view.ts', extras: '../games/voxels-world/places/sf/landing/extras.ts' },
     outdir: apart,
     bundle: true,
     splitting: true,
@@ -413,10 +411,10 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
     // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
     // builds' chunks of one name can differ.
     chunkNames: 'l-[name]-[hash]',
-    define: { 'globalThis.VW_LANDING': 'true', 'globalThis.VW_SPORTS': 'false' },
     plugins: [assetPlugin],
   })
-  const realmNamed = Object.fromEntries(Object.entries(entryFiles).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
+  const workers = await landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, fail })
+  const realmNamed = Object.fromEntries(Object.entries({ ...entryFiles, ...workers }).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
   const { files: rawLanding, fromDisk } = readBuiltJs(landingBuilt, apart)
   const landingTexts = new Map()
   for (const [file, rawText] of rawLanding) {
@@ -426,13 +424,41 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
     landingTexts.set(file, text)
   }
   const { renames: landingRenames, contents: landingContents } = rehashChunks(landingTexts)
-  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === '../games/voxels-world/places/sf/landing.ts'))
-  landingFile = landingRenames.get(landingFile) ?? landingFile
+  const entry = (name) => {
+    const file = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === `../games/voxels-world/places/sf/landing/${name}.ts`))
+    return landingRenames.get(file) ?? file
+  }
   for (const [newName, text] of landingContents) {
     const to = join(assetDir, newName)
     if (existsSync(to)) fail(`the landing's ${basename(to)} is named as a file of the realm's`)
     writeFileSync(to, text)
   }
   if (fromDisk) rmSync(apart, { recursive: true, force: true })
-  return landingFile
+  return { view: entry('view'), extras: entry('extras') }
+}
+
+/** The workers the landing's view starts. */
+const LANDING_WORKERS = ['brotli-worker', 'far-unpack', 'bay-cook', 'paged-worker', 'worker']
+
+/**
+ * The landing's workers, each one file. The realm's are split so that a dozen of them share their code; the view starts
+ * six makers at once, and every one of them asked for the same seventeen files, two and three deep (#2288).
+ * Returns their file names by entry.
+ */
+async function landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, fail }) {
+  const made = {}
+  // (In this order: a worker names only those before it.)
+  for (const key of LANDING_WORKERS) {
+    const built = await esbuild.build({
+      absWorkingDir: root, entryPoints: [entries[key]], bundle: true, splitting: false, format: 'esm', minify: true, target: 'es2022', platform: 'browser',
+      write: false, outdir: join(assetDir, '.w'), plugins: [assetPlugin],
+    })
+    let text = built.outputFiles[0].text
+    for (const [k, file] of Object.entries(made)) text = text.replaceAll(`__VW_ASSET_${k}__`, `./${file}`)
+    if (text.includes('__VW_ASSET_')) fail(`the landing's ${key} starts a worker sf/bundle.mjs LANDING_WORKERS does not list before it`)
+    const file = `w-${key}-${createHash('sha256').update(text).digest('hex').slice(0, 8)}.js`
+    writeFileSync(join(assetDir, file), text)
+    made[key] = file
+  }
+  return made
 }

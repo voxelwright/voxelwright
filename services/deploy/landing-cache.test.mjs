@@ -14,37 +14,7 @@ const DEPLOY_FILES = [
   'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer',
 ]
 
-const FRONT_HTML = `<!doctype html>
-<html lang="en" data-vx-look="lit">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Personal</title>
-<style>.front-page{color:red}</style>
-<script>document.documentElement.dataset.early = "1"</script>
-</head>
-<body class="front-page">
-<main class="front-column"><h1>Personal</h1></main>
-<script type="module" src="/blog/front/front.js"></script>
-</body>
-</html>
-`
-
-const LANDING_HTML = `<!doctype html>
-<html lang="en" data-play="https://voxels.world/">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>San Francisco</title>
-<style>canvas { position: fixed; }</style>
-</head>
-<body>
-<canvas></canvas>
-<script type="application/json" id="realm">{"commit":"aaaaaaaaaaaa","to":"/blog/"}</script>
-<script type="module" src="./assets/landing-0badf00d.js"></script>
-</body>
-</html>
-`
+const HOME_HTML = '<!doctype html>\n<html lang="en">\n<body class="home"><h1>Personal</h1></body>\n</html>\n'
 
 function stageDeploy(t, prefix) {
   const root = mkdtempSync(join(tmpdir(), prefix))
@@ -54,14 +24,14 @@ function stageDeploy(t, prefix) {
     writeFileSync(join(root, rel), text)
   }
   for (const file of DEPLOY_FILES) cpSync(join(here, file), join(root, file), { recursive: true })
-  put('site/index.html', FRONT_HTML)
-  put('site/lite/index.html', FRONT_HTML)
+  put('site/index.html', HOME_HTML)
+  put('site/lite/index.html', '<html></html>')
   put('site/blog/vendor/shell.json', '{}')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   return { root, put }
 }
 
-test('assemble --site-only fails when realm/landing/index.html is missing (#2423)', (t) => {
+test('assemble --site-only fails when realm/landing/ holds no view (#2423)', (t) => {
   const { root } = stageDeploy(t, 'site-only-missing-landing-')
   mkdirSync(join(root, 'realm'), { recursive: true })
   const res = spawnSync(
@@ -71,10 +41,10 @@ test('assemble --site-only fails when realm/landing/index.html is missing (#2423
   )
   assert.equal(res.status, 1, 'missing landing must exit 1')
   assert.match(res.stderr, /holds no landing at landing\//)
-  assert.equal(existsSync(join(root, 'dist', 'index.html')), false, 'must not write a plain front page without the landing')
+  assert.equal(existsSync(join(root, 'dist', 'index.html')), false, 'must not write a front page without the landing')
 })
 
-test('assemble fails full production assembly when realm/landing/index.html is missing (#2423)', (t) => {
+test('assemble fails full production assembly when realm/landing/ holds no view (#2423)', (t) => {
   const { root, put } = stageDeploy(t, 'prod-missing-landing-')
   put('realm/sf/index.html', '<!doctype html><html lang="en"><head><title>SF</title></head><body><script type="module" src="../assets/main-deadbeef.js"></script></body></html>')
   put('realm/assets/main-deadbeef.js', 'console.log("hi")')
@@ -91,15 +61,14 @@ test('assemble fails full production assembly when realm/landing/index.html is m
 
 test('assemble --site-only succeeds with only cached realm/landing/ and no realm/sf/ (#2423)', (t) => {
   const { root, put } = stageDeploy(t, 'site-only-cached-landing-')
-  put('realm/landing/index.html', LANDING_HTML)
-  put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
+  put('realm/landing/view-0a.json', '{}')
+  put('realm/landing/assets/view-0badf00d.js', 'console.log("landing")')
   put('realm/landing/current.json', '{"version":1}')
   put('realm/landing/releases/p/tiles/0/1_2.bay.br', 'stored-br')
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'])
   const index = readFileSync(join(root, 'dist/index.html'), 'utf8')
-  assert.match(index, /classList\.add\("landing-live"\)/)
-  assert.match(index, /"commit":"aaaaaaaaaaaa"/)
-  assert.equal(readFileSync(join(root, 'dist/assets/landing-0badf00d.js'), 'utf8'), 'console.log("landing")')
+  assert.equal(index, HOME_HTML.replace('<html', '<html data-view="/view-0a.json"'))
+  assert.equal(readFileSync(join(root, 'dist/assets/view-0badf00d.js'), 'utf8'), 'console.log("landing")')
   assert.equal(readFileSync(join(root, 'dist/releases/p/tiles/0/1_2.bay.br'), 'utf8'), 'stored-br')
   assert.equal(existsSync(join(root, 'dist-world')), false, '--site-only must not write dist-world')
 })
@@ -185,7 +154,6 @@ const REQUIRED_LANDING_FILES = [
   // engine page, kit, core, runtime, blocks, sound, probe, lockfiles
   'engine/page/index.html',
   'engine/page/loading.html',
-  'engine/page/landing-setup.ts',
   'engine/page/landing-view.ts',
   'engine/page/stored.ts',
   'engine/page/core-meta.ts',
@@ -207,7 +175,8 @@ const REQUIRED_LANDING_FILES = [
   'engine/package.json',
   'engine/package-lock.json',
   // games/ and kits/ modules imported by the page and landing
-  'games/voxels-world/places/sf/landing.ts',
+  'games/voxels-world/places/sf/landing/view.ts',
+  'games/voxels-world/places/sf/landing/extras.ts',
   'games/voxels-world/places/sf/client.ts',
   'games/voxels-world/places/sf/place.json',
   'games/voxels-world/places/sf/main.ts',
@@ -237,7 +206,7 @@ const EXCLUDED_FROM_LANDING_KEY = [
   'engine/README.md',
   'kits/open-world/README.md',
   'games/voxels-world/README.md',
-  'engine/dist-sf/landing/index.html',
+  'engine/dist-sf/landing/current.json',
   'engine/page/core.wasm',
   'engine/node_modules/esbuild/package.json',
 ]

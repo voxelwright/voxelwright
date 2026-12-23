@@ -624,6 +624,14 @@ export interface MarcherOptions {
    * velocity patch, split reflections/env probe, and voxelizer for `warmSecondary()`.
    */
   readonly deferNonCritical?: boolean
+  /** Whether a window's reflection is traced in the shade when the split pass has none; without it a window mirrors the sky (a phone's default). */
+  readonly inlineRefl?: boolean
+  /**
+   * For a page with one view that opens in a known light (with `deferNonCritical` and `bootMirrors`): boots exactly the
+   * form its frames draw, handed over to the far model, by night with `eagerNight`. Nothing is compiled ahead after
+   * that: what a frame asks for is compiled when it does, and the boot form stands in.
+   */
+  readonly oneForm?: boolean
   /** True when booting directly into Studio Podium mode (compiles `march-vis-podium` eagerly). */
   readonly podium?: boolean
   /** Keep GTAO awaited at boot even when `deferNonCritical` is true. */

@@ -10,8 +10,6 @@ import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import { WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 export interface FailCardKey {
   label: string
   main?: boolean
@@ -115,8 +113,6 @@ export function dismissFailCard(): void {
  */
 export function failCard(o: FailCardOptions): void {
   document.documentElement.dataset.failed = '1'
-  // The landing has the plain front page under it (deploy/landing.mjs): `data-failed` shows that, not a card.
-  if (globalThis.VW_LANDING) return
   document.querySelector('dialog.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
   // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and

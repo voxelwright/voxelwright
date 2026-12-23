@@ -44,6 +44,7 @@ import { things, type ThingId } from './eggs-things.ts'
 import { phrases, PHRASES, words, type Look, type Meme } from './eggs-said.ts'
 import { firstTaps, type Spot } from './eggs-first.ts'
 import { lockers } from './eggs-lockers.ts'
+import { LINE, PLAYER, dress as hardware, keyed, wordKey } from './eggs-look.ts'
 import type { Boards } from './boards.ts'
 import type { Far } from './far.ts'
 import type { Crumbs } from './crumbs.ts'
@@ -104,6 +105,8 @@ export interface EggsPage {
   canvas: HTMLCanvasElement
   /** Whether the first view is up as it opened: nobody on the way in, the eye where it arrived. */
   still(): boolean
+  /** The page counts the found windows with a key of its own (zahynailo.dev's dock), so none is made here. */
+  counts?: boolean
   /** An EXPLORE asked once is put back as it was (explore.ts `disarm`). */
   calm(): void
   /** The boards' own light off while an egg has the windows (true), and on again (false): boards.ts `dark`. */
@@ -617,14 +620,14 @@ export function eggs(page: EggsPage) {
   }
 
   // ── The player: what is playing, a link to where it came from, and a control for each thing the hand does to a
-  // video (DESIGN.md), in one row of the HUD's slim keys: a key to pause it and to play it on, a fader for where in it
+  // video (DESIGN.md), in one row of hardware keys (eggs-look.ts): a key to pause it and to play it on, a fader for where in it
   // the picture is (set by where it stands, as a scrubber is), a key for its sound, one for another meme, one to stop
   // it, and one to hide the row ──
   const realm = page.ui
   /** Where what the eggs lay over the picture goes: the realm's controls, or in the first view, where they are hidden, beside the first view's own keys. */
   const laidOn = () => (document.documentElement.classList.contains('first') ? document.getElementById('first') ?? realm : realm)
   const player = document.createElement('div')
-  player.className = 'vx-card egg-player'
+  player.className = 'vx-craft-cheeks egg-player'
   player.hidden = true
   player.setAttribute('role', 'group')
   player.setAttribute('aria-label', 'Now playing')
@@ -638,96 +641,22 @@ export function eggs(page: EggsPage) {
   // name, play-hud.ts); held wide and gone in, in the top row left of the settings key; held wide in the first view,
   // at the bottom right in two rows, right of the BLOG board (the banner and the boards are at the top). Hidden, it is its one key
   // where that key was. (By the page's state, not by what holds it: started in the first view it stays in #first.)
-  const placed = document.createElement('style')
-  placed.textContent = /* css */ `
-    .vx-card.egg-player { --vx: 2px; --key: 36px; --line: 15px; position: absolute; display: grid; gap: 0 4px; padding: 7px 5px 5px 8px; margin: 0; border: 0; pointer-events: auto; box-sizing: border-box;
-      grid-template-columns: var(--key) minmax(0, 1fr) repeat(4, var(--key)); grid-template-rows: var(--line) calc(var(--key) - var(--line)); align-items: center;
-      top: max(18px, env(safe-area-inset-top)); right: calc(max(18px, env(safe-area-inset-right)) + 50px); inline-size: min(520px, 100vw - 260px);
-      font: 600 13px/1 var(--hud-font, var(--vx-font, system-ui)); color: var(--lit-legend, inherit); }
-    .vx-card.egg-player > * { margin: 0; }
-    .egg-player .vx-button { grid-row: 1 / span 2; inline-size: var(--key); min-inline-size: var(--key); block-size: var(--key); min-block-size: var(--key); padding: 0; justify-content: center; }
-    .egg-player .pause { grid-column: 1; } .egg-player .mute { grid-column: 3; } .egg-player .next { grid-column: 4; } .egg-player .stop { grid-column: 5; } .egg-player .tuck { grid-column: 6; }
-    /* Standing by the left (a desk, gone in): the hide key at the left end. */
-    .vx-card.egg-player[data-side="left"] { grid-template-columns: repeat(2, var(--key)) minmax(0, 1fr) repeat(3, var(--key)); }
-    .egg-player[data-side="left"] .tuck { grid-column: 1; } .egg-player[data-side="left"] .pause { grid-column: 2; } .egg-player[data-side="left"] :is(.line, .seek) { grid-column: 3; }
-    .egg-player[data-side="left"] .mute { grid-column: 4; } .egg-player[data-side="left"] .next { grid-column: 5; } .egg-player[data-side="left"] .stop { grid-column: 6; }
-    @media (pointer: fine) { html:not(.first) .vx-card.egg-player { left: max(18px, env(safe-area-inset-left)); right: auto; top: calc(max(18px, env(safe-area-inset-top)) + 46px); } }
-    .egg-player .line { grid-column: 2; grid-row: 1; display: flex; align-items: baseline; gap: 8px; min-inline-size: 0; padding-inline: 4px; }
-    .egg-player .seek { grid-column: 2; grid-row: 2; display: flex; align-items: center; gap: 8px; align-self: stretch; min-inline-size: 0; padding-inline: 4px; container-type: inline-size; }
-    /* (A short row keeps its fader long: the time it has played alone, the fader shows how much is left.) */
-    @container (max-width: 200px) { .egg-player .time .whole { display: none; } }
-    .egg-player .vx-slider { flex: 1 1 auto; display: flex; align-items: center; align-self: stretch; min-inline-size: 0; }
-    .egg-player .vx-slider input { inline-size: 100%; block-size: 100%; margin: 0; accent-color: var(--vx-link, auto); }
-    .egg-player .title { flex: 0 1 auto; display: inline-flex; min-inline-size: 0; max-inline-size: 100%; color: var(--vx-link, inherit); text-decoration: none; }
-    .egg-player .title > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
-    /* (The arrow stays when the title is cut short: it says the title is a link out.) */
-    .egg-player .title::after { flex: none; content: "\\00A0\\2197\\FE0E"; }
-    .egg-player .title:focus-visible { outline: 2px solid var(--vx-focus, currentColor); outline-offset: 2px; border-radius: 2px; }
-    .egg-player .time { flex: none; font: 400 11px/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--vx-ink-quiet, inherit); }
-    .vx-card.egg-player.tucked { inline-size: auto !important; grid-template-columns: var(--key); }
-    .egg-player.tucked > :not(.tuck, .vx-canvas) { display: none; }
-    /* (Hidden, the key alone: no plate round it, and nothing but the key takes a tap.) */
-    .egg-player.tucked { pointer-events: none; } .egg-player.tucked > .vx-canvas { visibility: hidden; } .egg-player.tucked .tuck { pointer-events: auto; }
-    .egg-player.tucked .tuck { grid-column: 1; }
-    @media (pointer: fine) { .egg-player .title { font-size: 14px; } }
-    @media (pointer: coarse) {
-      .vx-card.egg-player { --key: 44px; --line: 16px; inline-size: min(440px, 100vw - 260px); }
-    }
-    /* Upright, as wide as the screen, in three rows on the same two edges: what plays, with Hide at the right; the
-       fader and the time the whole width under the thumb; and the keys in the order they have on a wide screen, the first
-       under the title's start and the last under Hide. */
-    @media (pointer: coarse) and (max-aspect-ratio: 1/1) {
-      .vx-card.egg-player { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 8px; padding: 9px 8px 8px 10px;
-        right: max(16px, env(safe-area-inset-right)); inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-right))); }
-      .egg-player .line { order: 1; flex: 1 1 0; align-items: center; padding-inline: 2px; }
-      .egg-player .title { font-size: 14px; }
-      .egg-player .tuck { order: 2; }
-      .egg-player .seek { order: 3; flex: 1 0 100%; block-size: 24px; padding-inline: 2px; box-sizing: border-box; }
-      .egg-player .pause { order: 4; } .egg-player .mute { order: 5; } .egg-player .next { order: 6; } .egg-player .stop { order: 7; }
-      html.first .vx-card.egg-player { top: calc(max(20px, calc(env(safe-area-inset-top) + 8px)) + 64px); }
-      html:not(.first) .vx-card.egg-player { top: calc(max(14px, env(safe-area-inset-top)) + 110px); }
-    }
-    /* The first view, wide: at the bottom right, the video fitted above it (its top is the banner's round and the boards). */
-    @media (min-aspect-ratio: 1/1) { html.first .vx-card.egg-player { top: auto; left: auto; bottom: max(16px, env(safe-area-inset-bottom)); right: max(16px, env(safe-area-inset-right)); } }
-    /* By touch, held wide, in the first view: right of the BLOG board (which ends a little past the middle of the
-       picture), in two rows: the title, Sound and Stop over Pause, the fader, Next and Hide (Hide in the corner the row
-       stands by, so that hidden its key is where it was). */
-    @media (pointer: coarse) and (min-aspect-ratio: 1/1) {
-      html.first .vx-card.egg-player { inline-size: calc(43vw - max(16px, env(safe-area-inset-right))); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 6px 6px 9px; }
-      html.first .egg-player .line { order: 1; flex: 1 1 calc(100% - 2 * var(--key) - 12px); box-sizing: border-box; }
-      html.first .egg-player .mute { order: 2; } html.first .egg-player .stop { order: 3; }
-      html.first .egg-player .pause { order: 4; } html.first .egg-player .seek { order: 5; flex: 1 1 0; block-size: var(--key); }
-      html.first .egg-player .next { order: 6; } html.first .egg-player .tuck { order: 7; }
-    }
-    /* Held wide and gone in: in the top row, between the minimap and the column of the settings and tool keys. */
-    @media (pointer: coarse) and (min-aspect-ratio: 1/1) {
-      html:not(.first) .vx-card.egg-player { top: max(7px, env(safe-area-inset-top)); right: calc(max(14px, env(safe-area-inset-right)) + 134px); inline-size: min(420px, 100vw - 2 * max(14px, env(safe-area-inset-left)) - 330px); }
-    }`
-  document.head.append(placed)
-  // (Each key is its picture alone, its name said to whoever cannot see it, with no tip over the picture.)
-  const key = (cls: string, icon: string, name: string, extra = '') => `<button class="vx-button ${cls}" type="button" data-vx-icon="${icon}" data-vx-icon-only aria-label="${name}"${extra}></button>`
-  player.innerHTML = `${key('pause', 'pause', 'Pause', ' data-vx-kind="main"')}
-    <div class="line"><a class="title" target="_blank" rel="noopener noreferrer"><span></span></a></div>
-    <div class="seek"><span class="vx-slider"><input type="range" min="0" max="1" step="0.05" value="0" aria-label="Where in it"></span><span class="time"><output class="at">0:00</output><span class="whole"> / <output class="of">0:00</output></span></span></div>
-    ${key('mute', 'sound', 'Mute')}${key('next', 'next', 'Next')}${key('stop', 'stop', 'Stop', ' data-vx-kind="danger"')}${key('tuck', 'minimize', 'Hide the player')}`
+  // The rules are eggs-look.css.
+  hardware(player)
+  player.innerHTML = PLAYER
   realm.append(player)
-  // (The kit's voxels for the row, as the lockers' key has them, unless the page asks for plain keys, first.ts: the kit
-  // took the realm's controls before this row was made, so the row is given to it here.)
-  if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(player)).catch(() => {})
   const $p = <T extends Element>(q: string) => player.querySelector<T>(q)!
   const muteKey = $p<HTMLButtonElement>('.mute'), stopKey = $p<HTMLButtonElement>('.stop'), pauseKey = $p<HTMLButtonElement>('.pause'), nextKey = $p<HTMLButtonElement>('.next'), tuckKey = $p<HTMLButtonElement>('.tuck')
-  const link = $p<HTMLAnchorElement>('.title'), fader = $p<HTMLInputElement>('.vx-slider input'), at = $p<HTMLOutputElement>('.at'), of = $p<HTMLOutputElement>('.of')
+  const link = $p<HTMLAnchorElement>('.title'), fader = $p<HTMLInputElement>('.seek input'), at = $p<HTMLOutputElement>('.at'), of = $p<HTMLOutputElement>('.of')
   const mmss = (t: number) => (Number.isFinite(t) ? `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}` : '0:00')
-  /** A key's name, picture and kind, set only where they change: the kit builds a key again when its picture does. */
-  const keyed = (b: HTMLButtonElement, name: string, icon: string, kind = '') => {
-    if (b.getAttribute('aria-label') !== name) b.setAttribute('aria-label', name)
-    if (b.dataset.vxIcon !== icon) b.dataset.vxIcon = icon
-    if ((b.dataset.vxKind ?? '') !== kind) { if (kind) b.dataset.vxKind = kind; else delete b.dataset.vxKind }
-  }
   /** Whether the hand is on the fader: what it says is the hand's then, not the video's. */
   let scrubbing = false
   /** The fader and the times as the video has them. */
   const where = () => {
+    said()
+    fader.closest<HTMLElement>('.seek')!.style.setProperty('--vx-craft-position', String(Number(fader.value) / (Number(fader.max) || 1)))
+  }
+  const said = () => {
     const yt = running?.youtube
     if (yt) {
       const d = Number.isFinite(yt.state.duration) ? yt.state.duration : 0
@@ -765,9 +694,9 @@ export function eggs(page: EggsPage) {
     if (sourceUrl) { link.href = sourceUrl; link.setAttribute('aria-label', `${title}: the original on YouTube (opens a new tab)`) }
     else { link.removeAttribute('href'); link.removeAttribute('aria-label') }
     const muted = yt ? yt.state.muted : running.media!.muted
-    // (The sound held back by the browser: the key is cobalt, the tap it wants.)
-    keyed(muteKey, muted ? 'Unmute' : 'Mute', muted ? 'muted' : 'sound', running.blocked ? 'main' : '')
-    keyed(pauseKey, running.paused ? 'Play' : 'Pause', running.paused ? 'play' : 'pause', 'main')
+    // (The sound held back by the browser: the key is vermilion, the tap it wants.)
+    keyed(muteKey, muted ? 'Unmute' : 'Mute', muted ? 'muted' : 'sound', !!running.blocked)
+    keyed(pauseKey, running.paused ? 'Play' : 'Pause', running.paused ? 'play' : 'pause', true)
     keyed(nextKey, isYt ? 'Change YouTube link' : 'Next', 'next')
     folded()
     where()
@@ -856,8 +785,8 @@ export function eggs(page: EggsPage) {
     player.classList.toggle('tucked', on)
     folded()
   }
-  /** The hide key, and hidden the key that is all of it: cobalt while the video plays (something is on), plain while it is paused. */
-  const folded = () => keyed(tuckKey, tucked ? 'Show the player' : 'Hide the player', tucked ? 'playing' : 'minimize', tucked && !running?.paused ? 'main' : '')
+  /** The hide key, and hidden the key that is all of it: vermilion while the video plays (something is on), plain while it is paused. */
+  const folded = () => keyed(tuckKey, tucked ? 'Show the player' : 'Hide the player', tucked ? 'playing' : 'minimize', tucked && !running?.paused)
   /** Which end of the row the hide key is at: the end the row stands by (CSS), so that hidden, the key stays where it was. */
   const anchor = () => {
     if (tucked || player.hidden) return
@@ -1062,12 +991,12 @@ export function eggs(page: EggsPage) {
   // letters are typed, what they could be the start of, each by the name it goes by. A tap or a click says it, and
   // Enter says the first where what was typed is no phrase of its own.
   const line = document.createElement('div')
-  line.className = 'vx-card egg-line'
+  line.className = 'vx-craft-cheeks egg-line'
   line.hidden = true
   line.setAttribute('role', 'group')
   line.setAttribute('aria-label', 'Say something to the city')
-  line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);inline-size:min(640px, calc(100vw - 32px));max-inline-size:calc(100vw - 32px);box-sizing:border-box'
-  line.innerHTML = '<span aria-hidden="true">Say</span><span class="vx-well egg-field" style="flex:1 1 24ch;min-inline-size:0"><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="240" placeholder="Type here, then Enter" aria-label="Say something to the city" aria-describedby="egg-ideas-label" style="font:400 15px/1.2 var(--vx-mono,ui-monospace,monospace)"></span><div class="egg-ideas" role="group" aria-labelledby="egg-ideas-label" style="flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span id="egg-ideas-label" style="font-weight:400;opacity:0.72">Try</span></div>'
+  hardware(line)
+  line.innerHTML = LINE
   realm.append(line)
   const field = line.querySelector('input')!, ideasRow = line.querySelector<HTMLElement>('.egg-ideas')!
   /** What each egg goes by on the line's ideas (the memes by their titles); what has no name here is not offered. */
@@ -1107,8 +1036,9 @@ export function eggs(page: EggsPage) {
     for (const action of offered) {
       const b = document.createElement('button')
       b.type = 'button'
-      b.className = 'vx-button egg-idea'
-      b.textContent = named(action)!
+      b.className = 'vx-craft-key egg-idea'
+      b.innerHTML = wordKey('')
+      b.querySelector('.vx-craft-legend')!.textContent = named(action)!
       b.dataset.action = action
       ideasRow.append(b)
     }
@@ -1215,7 +1145,7 @@ export function eggs(page: EggsPage) {
     hasMedia,
     pieces: page.pieces, hud: page.hud, input: page.controls, view: page.view, feet: page.feet, ground: page.ground,
     // (What a thing finds, it finds as it is used: a window in the first view that waited on it is unlocked.)
-    touch: () => touch.matches, words: (id) => WORDS[id](), use: (id) => { USE[id](); if (locks?.found(id)) say('Something new is on in a window of the view. Go back to the view to watch it.', 7000) },
+    touch: () => touch.matches, words: (id) => WORDS[id](), use: (id) => { USE[id](); if (locks?.find(id)) say('Something new is on in a window of the view. Go back to the view to watch it.', 7000) },
     // The payphone rings (its sign on and off) until its call is taken; the cart's black apple is gone while Bad Apple!! plays.
     look: (id, t) => (id === 'payphone' ? (running?.egg !== 'matrix' && Math.floor(t * 2.5) % 2 ? 1 : 0) : id === 'cart' ? (running?.egg === 'apple' ? 1 : 0) : id === 'tv' ? (memeOn() ? 1 : 0) : 0),
   })
@@ -1226,7 +1156,7 @@ export function eggs(page: EggsPage) {
   // (Not without a far model, `?farreach=0`: nothing would light their windows, and the words would be over dark glass.)
   const firstLayer = document.getElementById('first')
   const locks: ReturnType<typeof lockers> | null = firstLayer && page.far.listing ? lockers({
-    canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: firstLayer.querySelector('.corner'), base: page.base,
+    canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: page.counts ? false : firstLayer.querySelector<HTMLElement>('.corner'), base: page.base,
     title: (egg) => LOCKER_TITLES[egg] ?? MEMES.find((m) => m.id === egg)?.title ?? 'Something',
     // (A meme is known once sf/memes.json has come: one opened before it had plays when it comes.)
     open: (egg) => (LOCKER_TITLES[egg] || egg in VIDEOS ? act(egg) : void memesCame.then(() => act(egg))),
