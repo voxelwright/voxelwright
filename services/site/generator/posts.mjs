@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { slugify } from "../lib/paths.mjs";
+import { heroPicture, openingPicture } from "../lib/picture.mjs";
 
 const FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
 
@@ -77,6 +78,7 @@ export function loadPosts(postsDir, { includeDrafts }) {
       summary: summary.trim(),
       tags: [...new Set(tags.map((t) => t.trim()))],
       draft,
+      hero: draft ? null : heroOf(dir, body),
       body,
       bodyLine,
     });
@@ -84,6 +86,11 @@ export function loadPosts(postsDir, { includeDrafts }) {
 
   posts.sort((a, b) => (a.date === b.date ? a.slug.localeCompare(b.slug) : b.date.localeCompare(a.date)));
   return { posts, errors };
+}
+
+function heroOf(dir, body) {
+  const opening = openingPicture(body), file = opening && path.join(dir, opening.name);
+  return heroPicture(opening, file && fs.existsSync(file) ? fs.readFileSync(file) : null);
 }
 
 function normalizeDate(value) {

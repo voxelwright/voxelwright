@@ -33,12 +33,13 @@ test('resolveEggMedia picks up local media by default, respects env override and
 test('buildPlan builds once and deploys chosen targets with commit SHA message', () => {
   const full = buildPlan(parseShipArgs([]), 'abcdef1234')
   assert.deepEqual(full.map((s) => s.label), [
+    'check that the post store is there',
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
     'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
   ])
-  assert.deepEqual(full[3].args, ['services/deploy/assemble.mjs', '--carry-from', 'https://voxels.world'])
-  assert.deepEqual(full[5].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
-  assert.deepEqual(full[6].args, ['cf', 'deploy', '--message', 'abcdef1234'])
+  assert.deepEqual(full[4].args, ['services/deploy/assemble.mjs', '--carry-from', 'https://voxels.world'])
+  assert.deepEqual(full[6].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
+  assert.deepEqual(full[7].args, ['cf', 'deploy', '--message', 'abcdef1234'])
 
   const devPlan = buildPlan(parseShipArgs(['--dev']), 'feedface')
   assert.deepEqual(devPlan.map((s) => s.label), [

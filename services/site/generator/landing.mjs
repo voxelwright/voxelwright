@@ -1,4 +1,4 @@
-import { escapeHtml as e } from "./markdown.mjs";
+import { escapeHtml as e } from "../lib/html.mjs";
 import { markdownTwin, postPath } from "../lib/paths.mjs";
 import { postListHtml } from "./pages.mjs";
 

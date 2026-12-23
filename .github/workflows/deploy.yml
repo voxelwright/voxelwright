@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # outside the blog's posts is documentation, so a docs-only merge does not redeploy.
-    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', services/site/posts/**]
+    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.mjs).
+    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', '!services/site/posts/**']
   workflow_dispatch:
     inputs:
       target:
