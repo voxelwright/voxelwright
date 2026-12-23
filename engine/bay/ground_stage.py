@@ -18,7 +18,7 @@ import zipfile
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_opening, distance_transform_edt, gaussian_filter, median_filter, uniform_filter
+from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, gaussian_filter, median_filter, uniform_filter
 import shapely
 from shapely.geometry import LineString, box, shape
 from shapely.ops import linemerge
@@ -26,7 +26,7 @@ from shapely.ops import linemerge
 from coverage import bounds
 from street_detail import furthest, half_width
 from street_graph import PROJECT, clip_motorway_kerbs, ground_way
-from street_surface import ISLAND, OPEN, ROAD, STEPS, WALK, Survey, mask, parts
+from street_surface import ISLAND, NONE, OPEN, ROAD, STEPS, WALK, Survey, mask, parts
 
 HERE = Path(__file__).resolve().parent
 BAY = Path.home() / ".village/engine/bay"
@@ -38,6 +38,7 @@ CROSS = 0.02  # a walk's fall towards its kerb
 LEVEL = 1  # cells a walk may stand off its road's grade before it is laid again
 UPPER = 15  # cells. A walk this far off its road's grade at the kerb stands on a wall of its own and stays there
 SERVICE = 20  # half a driveway's or a parking aisle's width, in cells, where no kerb says more
+RIM = 2  # half metres of paving between a road and a garden
 REACH = 24  # metres of the neighbours' ground a tile reads, so both sides of an edge get one height
 LEAFY = 0.35  # of the picture within 7.5 m. Open ground greener than this is planted
 
@@ -77,15 +78,21 @@ def survey(inputs, graphs, kerbs):
             [LineString(line).buffer(far) for line, _, far in raised.values()])
 
 
+def edging(road, raised, inner):
+    """Where a road ends: its whole edge, but not across it where it runs on over a bridge. Without a line the core
+    draws the edge from half-metre samples, and it wanders."""
+    edge = road.boundary.intersection(inner)
+    return shapely.difference(edge, shapely.union_all(raised)) if raised else edge
+
+
 def road_kerbs(name):
-    """The square's kerbs as the edge its road shares with a walk or an island. The survey also has the kerbs of streets
-    nobody built, and the core takes the ground between two kerbs for road."""
+    """The square's kerbs as the edge of its road. The survey also has the kerbs of streets nobody built, and the core
+    takes the ground between two kerbs for road."""
     w, n, e, s = [v * 10 for v in bounds(name)]
     faces = CITY.faces(w - 50, n - 50, e + 50, s + 50)
-    beside = shapely.union_all([faces[WALK], faces[ISLAND]]).buffer(0.5)
     inner = box(w - 49, n - 49, e + 49, s + 49)
-    edge = faces[ROAD].boundary.intersection(beside).intersection(inner)
-    edge = list(parts(edge, "LineString"))
+    over = [RAISED.geometries[i] for i in RAISED.query(inner)]
+    edge = list(parts(edging(faces[ROAD], over, inner), "LineString"))
     merged = linemerge(edge) if edge else shapely.MultiLineString()
     rows = []
     for i, line in enumerate(parts(merged, "LineString")):
@@ -210,7 +217,8 @@ def around(a, b):
 
 
 def resurface(cls, tint, ground, leaf, seen, held, bank, steep):
-    """New classes and tints. `held` samples (under a bridge or viaduct, or outside the survey) stay as baked, and so does a lot but for its banks."""
+    """New classes and tints. `held` samples (under a bridge or viaduct, or outside the survey) stay as baked, and so does a lot
+    but for its banks and the asphalt beside its lanes, which were baked wider than they are."""
     kind, out, paint = cls & 7, cls.copy(), tint.copy()
     ours = np.isin(kind, (0, 1, 2, 6)) & ~held & (ground > 0)
     grass = steep | (ground == OPEN) & np.where(seen, leaf > LEAFY, kind == GRASS)
@@ -222,7 +230,11 @@ def resurface(cls, tint, ground, leaf, seen, held, bank, steep):
     # A bank is planted whoever owns it. Buildings and steps keep theirs, and so does a street that was baked as one.
     bank = bank & ~held & ((cls & 80) == 0) & (ground != STEPS)
     want = np.where(bank & np.isin(kind, (1, 2, 6)), GRASS, want)
-    ours |= bank & (kind == 6)
+    # The core draws a kerb between road and paving only, so a garden that reaches the road leaves it a paved edge.
+    rim = binary_dilation(ground == ROAD, iterations=RIM) & np.isin(kind, (2, 6)) & ((cls & 80) == 0)
+    spill = (ground == NONE) & ((kind == ASPHALT) | rim) & ~held
+    want = np.where(spill, PAVEMENT, want)
+    ours |= spill | bank & (kind == 6)
     changed = ours & (want != kind)
     # Leaves and the building over a sample survive. Marks that only the old surface could carry do not.
     out[changed] = (cls[changed] & 24) | want[changed]
@@ -296,7 +308,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("out", type=Path)
     cli.add_argument("--kerbs", type=Path, required=True, help="the whole DataSF kerb layer, as GeoJSON")
-    cli.add_argument("--around", type=int, nargs=3, metavar=("X", "Z", "METRES"), help="only tiles near a cell")
+    cli.add_argument("--around", type=int, nargs=3, action="append", metavar=("X", "Z", "METRES"),
+                     help="only tiles near a cell. Repeat for more places")
     cli.add_argument("--bay", type=Path, default=BAY)
     cli.add_argument("--workers", type=int, default=4)
     args = cli.parse_args()
@@ -317,8 +330,7 @@ def main():
     tiles = manifest["levels"][0]["tiles"]
     keys = sorted(tiles)
     if args.around:
-        x, z, metres = args.around
-        near = box(x - metres * 10, z - metres * 10, x + metres * 10, z + metres * 10)
+        near = shapely.union_all([box(x - m * 10, z - m * 10, x + m * 10, z + m * 10) for x, z, m in args.around])
         keys = [k for k in keys for a, b in [map(int, k.split("_"))]
                 if near.intersects(box(a * 2500, b * 2500, a * 2500 + 2500, b * 2500 + 2500))]
     total = 0

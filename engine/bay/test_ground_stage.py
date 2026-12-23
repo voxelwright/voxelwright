@@ -1,6 +1,7 @@
 import unittest
 
 import numpy as np
+from shapely.geometry import box
 
 import ground_stage as G
 from street_surface import NONE, OPEN, ROAD, STEPS, WALK
@@ -76,6 +77,27 @@ class Surfaces(unittest.TestCase):
     def test_paving_on_the_road_becomes_road_and_road_on_the_walk_becomes_paving(self):
         self.assertTrue((classes(1, street())[:, :10] == 0).all())
         self.assertTrue((classes(0, street())[:, 10:14] == 1).all())
+
+    def test_a_lane_across_a_lot_ends_at_its_edge(self):
+        """A lane in a shopping lot had no kerb and a metre of stray asphalt, so its edge was ragged."""
+        got = classes(G.ASPHALT, street(NONE))
+        self.assertTrue((got[:, :10] & 7 == G.ASPHALT).all())
+        self.assertTrue((got[:, 14:] & 7 == G.PAVEMENT).all())
+        self.assertTrue((classes(6, street(NONE))[:, 14:] & 7 == 6).all())
+
+    def test_a_garden_that_reaches_the_road_leaves_a_paved_edge(self):
+        ground = np.full((40, 40), NONE, np.uint8)
+        ground[:, :10] = ROAD
+        for kind in (G.GRASS, 6):
+            got = classes(kind, ground) & 7
+            self.assertTrue((got[:, 10:10 + G.RIM] == G.PAVEMENT).all())
+            self.assertTrue((got[:, 10 + G.RIM:] == kind).all())
+
+    def test_a_road_has_a_kerb_on_every_side_but_onto_a_bridge(self):
+        road, inner = box(0, 0, 100, 1000), box(-50, -50, 150, 1050)
+        self.assertAlmostEqual(G.edging(road, [], inner).length, 2200)
+        left = G.edging(road, [box(-20, 990, 120, 2000)], inner)
+        self.assertAlmostEqual(left.length, 100 + 2 * 990)
 
     def test_asphalt_paving_and_yard_do_not_climb_a_bank(self):
         for kind in (1, 2, 6):
