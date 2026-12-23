@@ -57,7 +57,18 @@ Use Mixamo first for standard human actions: strafe left/right, walk/run backwar
 1. On a Linux development host (`knz-omarchy` or `steamdeck`), open Mixamo in the browser, select a standard Mixamo humanoid rig, search the clip, check **In Place** for locomotion loops, and download `.fbx` (`30` fps, With or Without Skin).
 2. Save downloaded `.fbx` files into `~/.local/share/just-add-z/inbox/`.
 
-### Tier 2 — Tencent HY-Motion 1.0 on local CUDA or Colab (bespoke actions)
+### Tier 2 — Kimodo on the local GPU (bespoke actions that ship)
+
+Kimodo (`nvidia/Kimodo-SOMA-RP`) makes every generated clip in the donor pack. It is installed outside the repository in `~/.village/engine/kimodo-local/`, with its scripts in `run/`.
+
+- Write one sentence per clip, "A person ...", with one or two behaviours. A period starts a new segment.
+- Take 16 samples or more per prompt on the GPU queue and sort them with a program before looking. One take in 32 passed where three samples never did.
+- Its text encoder needs about 17 GB of memory. With other lanes running, `run/embed_streamed.py` encodes the prompts one layer at a time in about 1 GB, and the batch reads them from that file.
+- Ask for a pose the model has seen. "Hovers in midair" and "floats in the air" gave people standing flat on their feet, most with their arms at their sides. "Stands on their tiptoes with both arms held low and slightly out" gave the jetpack's hover (#2451). The game lifts and turns the body itself.
+
+### Trials only — Tencent HY-Motion 1.0 on local CUDA or Colab
+
+HY-Motion's licence (clause 5c of its `License.txt`) does not allow its outputs to be used or shown in the EU, the UK or South Korea. Nothing it makes goes into a pack.
 
 For a shared 24 GB GPU use the [local setup](../../../tools/animation-colab/README.md#local-cuda-generation). Run from the Voxelwright root. Keep the text encoders on CPU and queue all seeds in one process:
 
@@ -72,7 +83,7 @@ node engine/heavy.mjs gpu --label 1812-hymotion -- bash "$HYMOTION_ROOT/batch.sh
 
 Local BVHs go to `$HYMOTION_ROOT/out` unless the batch sets `out_dir`. On the shared RTX 4090, Lite ran out of memory loading everything on CUDA. With `--cpu-text`, 15 takes took 49.9 s each at the median (37.4–139.7 s), peaking at 4,190 MiB of PyTorch CUDA allocation.
 
-When Mixamo lacks a specific action or transition (for example `"open car door and sit down"`), generate a `30` fps skeletal motion via Colab GPU (`Tencent-Hunyuan/HY-Motion-1.0`, owner-approved Colab spend via `/home/pasha_knz/.local/bin/colab`):
+To try an action or transition (for example `"open car door and sit down"`), generate a `30` fps skeletal motion via Colab GPU (`Tencent-Hunyuan/HY-Motion-1.0`, owner-approved Colab spend via `/home/pasha_knz/.local/bin/colab`):
 
 ```sh
 node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --dry-run
@@ -95,7 +106,7 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Call `motion_check` (`{ clips: ["<clipName>"] }`) and **open/read the returned `picture` PNG (`check.png`)** before accepting any clip.
    - Verify verdict `"clean"`, zero foot float/tilt/under-floor on weight-bearing frames, zero feet crossing, and zero hand-through-torso red-dot clusters.
    - Inspect the trailing wrist in the front view. The hand can swing out sideways without crossing the torso. Compare its whole local rotation over the raw walk as well as the skinned knuckles after fitting. For a loose walk reject a wrist sweeping over 45 degrees relative to its cuff.
-   - If a clip fails (`"fix"`), remove it with `remove_clip { clip: "<clipName>" }` and retry with another Mixamo take/arm-space or HY-Motion `--seed` / prompt phrasing.
+   - If a clip fails (`"fix"`), remove it with `remove_clip { clip: "<clipName>" }` and retry with another Mixamo take/arm-space, or another Kimodo sample or prompt.
 5. **Export `.glb` from Just Add Z:**
    - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
 6. **Pack into `style-c.chr`** (a whole master; for new clips only, use the [graft step](#add-a-clip-to-the-donor-pack) instead):

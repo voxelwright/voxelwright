@@ -13,6 +13,8 @@ import { isPistolAnimTool, weaponAnimFamilyOf, type Person, type PersonWeaponAni
 
 /** Cross-fade / inertialization duration (seconds) between locomotion and stance clips. */
 export const CLIP_BLEND_SECONDS = 0.16
+/** How far along to its cruise (0 to 1) a jetpack draws its wearer out straight, and how long that takes them (seconds). */
+export const JET_CRUISE_FROM = 0.35, JET_BLEND_SECONDS = 0.4
 /** Snappier transition (seconds) for upper-body combat shots, aim, and one-shot actions. */
 export const COMBAT_BLEND_SECONDS = 0.08
 /** Blend (seconds) from the animated pose into the ragdoll's when a person is hit (#1059). */
@@ -113,6 +115,7 @@ export type AnimStateId =
   | 'filming'
   | 'phone'
   | 'canopy'
+  | 'jet'
   | 'airborne'
   | 'falling'
   | 'landing'
@@ -943,6 +946,25 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
         base: { clip: c >= 0 ? c : 0, loop: true, rate: 0.7 },
         upper: null,
         blendDuration: CLIP_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
+    // A lit jetpack (#2451): hanging upright from it as it hovers, drawn out straight as it cruises. Who flies it is
+    // turned to lie along the way they go (`Person.frame`), so both clips are of someone upright.
+    id: 'jet',
+    blendDuration: JET_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: (ctx) => {
+      const { asset, person } = ctx
+      if (person.jet === undefined) return null
+      const c = person.jet > JET_CRUISE_FROM ? pickClipAlias(asset, 'jetCruise', 'jetHover', 'fall', 'idle') : pickClipAlias(asset, 'jetHover', 'fall', 'idle')
+      return {
+        state: 'jet',
+        base: { clip: c >= 0 ? c : 0, loop: true, rate: 1 },
+        upper: resolveUpperAction(ctx),
+        blendDuration: JET_BLEND_SECONDS,
         transitionMode: 'inertialize',
       }
     },

@@ -131,7 +131,7 @@ const HARNESS = `<!doctype html>
     key: (code) => { if (code === 'KeyR') { actionsLog.reload++; return true } return false },
   })
   const me = {
-    on: true, aloft: false, canopy: false, view: 'behind', visible: true,
+    on: true, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, view: 'behind', visible: true,
     feet: { at: [0, 0, 0], yaw: 0, speed: 0 },
     handR: null, weapon: null,
   }
@@ -1004,7 +1004,7 @@ try {
     getSigns: () => [], getSignboards: () => null, signs: { list: () => [] },
     carSummon: { prewarm: noop }, summonCarNow: async () => {},
     getTools: () => [{ name: 'Hammer' }], getTool: () => 0, pickTool: noop, staff: { held: false },
-    falling: {}, smoke: {}, debris: {}, me: { on: true, aloft: false, canopy: false, view: 'behind', visible: true },
+    falling: {}, smoke: {}, debris: {}, me: { on: true, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, view: 'behind', visible: true },
     loading: { progress: noop }, getTelemetry: () => null, ensureTelemetry: async () => null, getFeedback: () => null,
     onEntryCtrl: noop, lists: async () => ({}), resetting: new Set(), behindSettled: async () => {},
     experimentalNames: new Set(['Torch']),

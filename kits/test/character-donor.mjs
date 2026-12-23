@@ -32,7 +32,7 @@ const EARLIER = [
   ['car_pull', 1.667], ['car_enter', 1.767], ['Standard Walk', 1.167],
 ]
 const ALIASES = {
-  crouchWalk: 38, crouch: 37, sprint: 6, run: 3, stroll: 31, walk: 2, idle: 1, jump: 0, fall: 49, land: 39,
+  crouchWalk: 38, crouch: 37, sprint: 6, run: 3, stroll: 31, walk: 2, idle: 1, jump: 0, fall: 49, jetHover: 51, jetCruise: 52, land: 39,
   cower: 40, startle: 41, drive: 5, film: 42, yell: 43, idleFidget1: 47, idleFidget2: 48, wave: 4, strike: 45, kick: 46,
   pistolFire67: 22, pistolFireDeagle: 23, pistolFire1h: 19, pistolAim1h: 18, pistolAim2h: 8, pistolHold2h: 7,
   pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
@@ -378,6 +378,51 @@ function fallLoop(asset, clip) {
   return `freefall flail with ${(handSpan * 100).toFixed(0)} cm arm travel and ${(footLift * 100).toFixed(0)} cm leg lift`
 }
 
+/** How far any joint is from where it began, m, once the last frame comes round to the first. */
+const seam = (J) => Math.max(...JOINTS.map((j) => Math.hypot(...sub(J[j].at(-1), J[j][0]))))
+/** How far below its ankle a foot's ball hangs, at the least, m. */
+const toesDown = (J) => Math.min(...['Left', 'Right'].flatMap((side) => J[`${side}Foot`].map((p, i) => p[1] - J[`${side}ToeBase`][i][1])))
+/** The knee's bend at the most, degrees: 0 is a straight leg. */
+const kneesBent = (J) => Math.max(...['Left', 'Right'].flatMap((side) => J.Hips.map((_, i) => {
+  const a = sub(J[`${side}UpLeg`][i], J[`${side}Leg`][i]), b = sub(J[`${side}Foot`][i], J[`${side}Leg`][i])
+  return 180 - Math.acos((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b))) * 180 / Math.PI
+})))
+const feetApart = (J) => Math.max(...J.LeftFoot.map((p, i) => flatDistance(p, J.RightFoot[i])))
+
+/** Hanging upright from the jetpack: the legs together with the knees a little loose, toes down, both hands out from the sides and below the chest. */
+function jetHover(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  assert.ok(kneesBent(J) <= 45, `Jet Hover: a knee bends ${kneesBent(J).toFixed(0)} degrees`)
+  assert.ok(feetApart(J) <= 0.3, `Jet Hover: the feet are ${(feetApart(J) * 100).toFixed(0)} cm apart`)
+  assert.ok(toesDown(J) >= 0.08, `Jet Hover: the toes hang only ${(toesDown(J) * 100).toFixed(0)} cm below the ankles`)
+  let near = Infinity
+  for (let i = 0; i < n; i++) for (const side of ['Left', 'Right']) {
+    const hand = J[`${side}Hand`][i], out = (hand[0] - J.Hips[i][0]) * (side === 'Left' ? -1 : 1)
+    near = Math.min(near, out)
+    assert.ok(hand[1] < J.Spine2[i][1], `Jet Hover: the ${side} hand is above the chest at ${(i / FPS).toFixed(2)} s`)
+  }
+  assert.ok(near >= 0.25, `Jet Hover: a hand is ${(near * 100).toFixed(0)} cm out from the hips, not 25 cm`)
+  assert.ok(seam(J) <= 0.03, `Jet Hover: it jumps ${(seam(J) * 100).toFixed(1)} cm as it comes round`)
+  return `knees ${kneesBent(J).toFixed(0)} degrees, toes ${(toesDown(J) * 100).toFixed(0)} cm down, hands ${(near * 100).toFixed(0)} cm out; comes round within ${(seam(J) * 100).toFixed(1)} cm`
+}
+
+/** Drawn out straight, as one flies head first: the legs straight and the arms down along the body. */
+function jetCruise(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  assert.ok(kneesBent(J) <= 15, `Jet Cruise: a knee bends ${kneesBent(J).toFixed(0)} degrees`)
+  assert.ok(feetApart(J) <= 0.3, `Jet Cruise: the feet are ${(feetApart(J) * 100).toFixed(0)} cm apart`)
+  assert.ok(toesDown(J) >= 0.08, `Jet Cruise: the toes hang only ${(toesDown(J) * 100).toFixed(0)} cm below the ankles`)
+  let wide = 0
+  for (let i = 0; i < n; i++) for (const side of ['Left', 'Right']) {
+    const hand = J[`${side}Hand`][i]
+    wide = Math.max(wide, Math.abs(hand[0] - J.Hips[i][0]))
+    assert.ok(Math.abs(hand[1] - J.Hips[i][1]) < 0.2 && Math.abs(hand[2] - J.Hips[i][2]) < 0.15, `Jet Cruise: the ${side} hand is not beside the hips at ${(i / FPS).toFixed(2)} s`)
+  }
+  assert.ok(wide <= 0.35, `Jet Cruise: a hand is ${(wide * 100).toFixed(0)} cm out from the hips`)
+  assert.ok(seam(J) <= 0.03, `Jet Cruise: it jumps ${(seam(J) * 100).toFixed(1)} cm as it comes round`)
+  return `straight, toes ${(toesDown(J) * 100).toFixed(0)} cm down, hands within ${(wide * 100).toFixed(0)} cm of the hips; comes round within ${(seam(J) * 100).toFixed(1)} cm`
+}
+
 function getUpSupine(asset, clip) {
   const J = track(asset, clip), n = J.Hips.length, standH = asset.bounds.standHipYCells / 10
   const lies = Math.max(J.Hips[0][1], J.Head[0][1], J.Spine2[0][1])
@@ -411,6 +456,8 @@ const GRAFTED = [
   { name: 'Idle Stretch', index: 48, seconds: [3.35, 3.6], does: idleStretch },
   { name: 'Fall Loop', index: 49, seconds: [1.3, 1.5], does: fallLoop, airborne: true },
   { name: 'Get Up Supine', index: 50, seconds: [1.6, 1.8], does: getUpSupine, lying: true },
+  { name: 'Jet Hover', index: 51, seconds: [1.6, 1.75], does: jetHover, airborne: true },
+  { name: 'Jet Cruise', index: 52, seconds: [1.9, 2.1], does: jetCruise, airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */

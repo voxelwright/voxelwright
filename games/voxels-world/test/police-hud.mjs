@@ -75,7 +75,7 @@ body { margin: 0; background: linear-gradient(180deg, #1b2432 0%, #313b4a 48%, #
   ui.fold(true)
   const up = ui.root.querySelector('.act .up')
   up.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
-  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
+  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
   const hudCtrl = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
 
   createPhone({

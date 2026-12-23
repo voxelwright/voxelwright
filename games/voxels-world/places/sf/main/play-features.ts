@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { jetpackFeature } from '../features/jetpack.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
@@ -82,7 +83,7 @@ export interface PlayFeaturesDeps {
   readonly opening: IntroSession
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
-  readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
+  readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'hero_line' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
   readonly getInner: () => object
   readonly getMoverWorker: () => Worker | null
   readonly world: Pick<World, 'done' | 'paged' | 'isBoxReady' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
@@ -367,7 +368,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     // (Without its code there is no heist; the phone, the garages and the rest still start.)
     heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]).catch((e: unknown) => { console.warn('the Marconi heist did not load:', e); return null }) : Promise.resolve(null),
     BAY_ON && !stageWorkbench ? import('../features/saved-seat.ts').then(async m => ({ feature: m.savedSeatFeature, at: await m.savedSeatAt() })) : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, adBoardsMod, heistMods, savedSeat]) => {
+    BAY_ON && !stageWorkbench ? import('../features/jetpack-find.ts').then(async m => ({ feature: m.jetpackFindFeature, place: await m.jetpackCaseAt((sort, u, which) => core.hero_line(sort, u, which)) })).catch((e: unknown) => { console.warn('the jetpack\'s case did not load:', e); return null }) : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, adBoardsMod, heistMods, savedSeat, jetpackFind]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -937,6 +939,18 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
     }
     if (savedSeat?.at) features.registerAndStart(savedSeat.feature, { at: savedSeat.at, me, busy: () => Boolean(alive.riding || me.carEntryPose || phoneOs?.open || inIntro()), holster: () => deps.getPlayedHud()?.holster() })
+    if (jetpackFind?.place) {
+      const working = () => deliveryCtrl.shift.active || !!deliveryCtrl.activeOrders.length || !!deliveryCtrl.northBeach?.active || !!policeFeat?.stars || !!heistFeat?.on || (deps.getRacing()?.state ?? 'idle') !== 'idle'
+      features.registerAndStart(jetpackFind.feature, {
+        place: jetpackFind.place, me, wear: () => jetpackFeature.wear(), hud: over, input: controls, smoke,
+        busy: () => Boolean(alive.riding || me.carEntryPose || phoneOs?.open || inIntro() || deps.getResetInProgress()), working,
+        click: () => { deps.getEars()?.carEvent('trunk', 0.6); setTimeout(() => deps.getEars()?.carEvent('seatbelt', 0.9), 380) },
+        write: (text, open) => phoneOs?.notify({ appId: 'messages', title: 'Mack', body: text, accent: '#e0b040', sound: 'chat', durationMs: 11_000, onClick: open }),
+        route: (to) => void deps.ensureMap().then((ok) => { if (ok && !deps.getMapSys()?.destination) deps.getMapSys()?.setDestination(to.x, to.z, to.name, { manualArrival: true }) }),
+        told: (what, minutes) => deps.getTelemetry()?.event('jetpack', { what, minutes }),
+      })
+      jetpackFeature.beside = () => jetpackFind.feature.mounts()
+    }
     if (pursuitBreakersMod && !far && BAY_ON && lively && !stageWorkbench && deps.registerRegion && deps.registerBreakaway) {
       const registerRegion = deps.registerRegion
       const registerBreakaway = deps.registerBreakaway

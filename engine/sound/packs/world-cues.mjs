@@ -61,6 +61,9 @@ export const WORLD_PACK_SFX = {
   // One round of a two-beat alarm, played again as it ends. The take's deep half is cut away: a siren on a wall has none.
   world_alarm: { take: sonniss('ad12cc1d'), duration: 2.4, count: 1, filter: 'highpass=f=350', level: -17 },
   world_phone_ring: { take: sonniss('7715b59f'), duration: 2.6, count: 1, level: -18 },
+  // The jetpack (#2451): it lights with a rush of fire, and its fans run down.
+  world_jet_light: { take: sonniss('af4a991f'), duration: 1.7, count: 1, level: -16 },
+  world_jet_off: { take: sonniss('bf2b02df'), start: 10.1, duration: 1.7, count: 1, level: -22 },
 }
 
 export const WORLD_PACK_BEDS = {
@@ -79,5 +82,9 @@ export const WORLD_PACK_BEDS = {
   amb_city_night: { take: sonniss('1b641eb7'), start: 30, duration: 12, level: -29 },
   amb_crowd: { take: sonniss('af94fcbd'), start: 46, duration: 12, level: -28 },
   amb_playground: { take: sonniss('157214aa'), start: 15, duration: 12, level: -28 },
+  // The jetpack: its burners, its fans, and the air going by. Each a steady stretch of its take.
+  jet_burn: { take: sonniss('1e125102'), start: 15.2, duration: 5.6, level: -20 },
+  jet_whine: { take: sonniss('bf2b02df'), start: 1.5, duration: 6, level: -24 },
+  jet_wind: { take: sonniss('94b84a6e'), start: 0.1, duration: 6, level: -20 },
   amb_boat: { take: sonniss('753f6ef3'), start: 11, duration: 10, level: -27 },
 }

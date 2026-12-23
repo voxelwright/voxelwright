@@ -1,0 +1,144 @@
+// Where the jetpack is found (#2451), with no page drawn: the case stands on the balcony of the bridge that ships, the pack
+// is offered to who stands by it and to nobody else, taking it keeps it, and Mack speaks of it in his own time. That one
+// can walk up to it in the built city, and fly off with it, is in `sf-jetpack-find.mjs`.
+//
+//   node games/voxels-world/test/jetpack-find.mjs
+import assert from 'node:assert/strict'
+import { spanLightsOf } from '../../../engine/page/march/span-light.ts'
+import { place } from '../../../engine/runtime/utm.ts'
+import { at, core, hero, line } from './lib/jetpack-case.mjs'
+const { jetpackFindFeature: find, casePlace, jetpackCaseAt, strobe, CASE, HINT_AFTER, PIN_AFTER } = await import('../places/sf/features/jetpack-find.ts')
+const { hunt, jetpackFound, liftOf } = await import('../places/sf/jetpack-kept.ts')
+const { save } = await import('../../../engine/page/save.ts')
+const { emptyFrame } = await import('../../../engine/page/feature-registry.ts')
+
+const failures = []
+const check = async (what, fn) => { try { await fn(); console.log(`  ok   ${what}`) } catch (e) { failures.push(what); console.log(`  FAIL ${what}: ${e.message}`) } }
+
+const DT = 1 / 30, V3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+/** The game round it, and the player `far` cells before the case. */
+const start = (over = {}) => {
+  const it = { cues: [], notices: [], letters: [], routes: [], told: [], worn: 0, clicks: 0, puffs: 0, busy: false, working: false, modes: [], frame: emptyFrame() }
+  const me = it.me = { on: true, feet: { at: [0, 0, 0] }, lift: null, jet: { on: false } }
+  const input = it.input = { device: 'keys', push: (mode) => { it.modes.push(mode); return () => { it.modes.splice(it.modes.indexOf(mode), 1) } } }
+  find.init({
+    place: at, me, input, wear: () => { it.worn++ }, busy: () => it.busy, working: () => it.working, click: () => { it.clicks++ },
+    hud: { cue: (text, where, tap) => { const c = { text, where, tap, remove: () => { it.cues.splice(it.cues.indexOf(c), 1) } }; it.cues.push(c); return c }, notice: (text) => { it.notices.push(text) } },
+    smoke: { steam: () => { it.puffs++ } }, write: (text, open) => it.letters.push({ text, open }), route: (to) => it.routes.push(to), told: (what) => it.told.push(what), ...over,
+  })
+  it.stand = (far, seconds = 0.1, high = 0) => {
+    me.feet.at = [at.at[0] + at.front[0] * far, at.at[1] + high, at.at[2] + at.front[1] * far]
+    it.frame.eye[0] = me.feet.at[0]; it.frame.eye[1] = me.feet.at[1] + 17; it.frame.eye[2] = me.feet.at[2]
+    for (let t = 0; t < seconds; t += DT) find.onTick(DT, it.frame)
+    return it.cues.length
+  }
+  it.press = (code = 'KeyE', e = { repeat: false }) => it.modes.some((m) => m.key(code, e))
+  return it
+}
+const forget = () => { for (const k of ['village.sf.jetpack', 'village.sf.jetpack.hunt']) save.prefs.removeItem(k) }
+
+await check('the case stands on the north tower\'s balcony, on the bay side, clear of the leg and inside the rail', () => {
+  const c = place(...hero.at), to = place(...hero.toward), long = Math.hypot(to.x - c.x, to.z - c.z), ax = (to.x - c.x) / long, az = (to.z - c.z) / long
+  const dx = (at.at[0] - c.x) / 10, dz = (at.at[2] - c.z) / 10, u = dx * ax + dz * az, w = dz * ax - dx * az
+  // (Its first two red lights are the towers' own. A balcony is 10.6 m either way of a tower and 20.6 m out: bridge.rs.)
+  const tower = Math.max(...spanLightsOf(core, 2).red.at.slice(0, 2).map(([along]) => along)), half = 10.6, out = 20.6
+  assert.ok(Math.abs(u - (tower - CASE.back)) < 0.1 && Math.abs(w - CASE.out) < 0.1, `${u.toFixed(1)} m along, ${w.toFixed(1)} m out`)
+  assert.ok(tower - u < half - 0.5 && w + 0.4 < out, `on the balcony, ${half} m either way and ${out} m out`)
+  // Its back is 0.2 m behind its middle and the leg 7.3 m deep: a little off it, and the straps within.
+  assert.ok(tower - u - 0.2 > 7.3 && tower - u - 0.2 < 7.45, 'its back to the leg')
+  assert.ok(at.at[0] > c.x + ax * u * 10, 'the bay is east of the bridge')
+  assert.ok(at.front[1] > 0.9, 'it faces who comes from the city')
+  assert.ok(Math.abs(at.at[1] / 10 - line(2, u, 1)) < 0.01 && at.at[1] > 600, `it stands on the walkway, ${(at.at[1] / 10).toFixed(1)} m up`)
+})
+await check('who stands by it is offered the pack, by one cue', () => {
+  forget(); const it = start()
+  assert.equal(it.stand(60), 0)
+  assert.equal(it.stand(12, 1), 1)
+  assert.match(it.cues[0].text, /Take the jetpack/)
+  assert.equal(it.stand(12, 0.1, -60), 0, 'not from the water under it')
+  it.stand(12); it.busy = true
+  assert.equal(it.stand(12), 0, 'nor in a call')
+  it.busy = false; it.me.on = false
+  assert.equal(it.stand(12), 0, 'nor without a body')
+})
+await check('taking it keeps it for good, puts it on and says how to light it', () => {
+  forget(); const it = start()
+  assert.equal(liftOf(new URLSearchParams()), null, 'before that nothing flies')
+  it.stand(12)
+  assert.equal(it.press('KeyW'), false)
+  assert.equal(it.press('KeyE', { repeat: true }), false, 'a key held down from before does not take it')
+  assert.equal(it.press(), true)
+  assert.deepEqual([it.worn, it.clicks, it.me.lift, find.there], [1, 1, 'jet', false])
+  assert.ok(jetpackFound() && liftOf(new URLSearchParams()) === 'jet', 'the save has it')
+  assert.match(it.notices.at(-1), /yours to keep.*B/)
+  assert.equal(it.stand(12), 0, 'it is not offered twice')
+  assert.equal(it.press(), false)
+  it.me.jet.on = true; it.stand(12)
+  assert.match(it.notices.at(-1), /W flies/)
+  const said = it.notices.length
+  it.me.jet.on = false; it.stand(12); it.me.jet.on = true; it.stand(12)
+  assert.equal(it.notices.length, said, 'its keys are said once')
+  const again = start()
+  assert.equal(again.stand(12), 0)
+  assert.equal(find.there, false, 'the next visit finds the case empty')
+})
+await check('the case, the lamp and the pack are drawn near by, and only the lamp\'s flashes far off', () => {
+  forget(); const it = start()
+  it.stand(30)
+  assert.equal(find.mounts().length, 14)
+  // The pack is upright in the case, its back to who looks into it.
+  const pack = find.mounts().find((m) => m.weaponMesh.part === 'NozzleL'), body = find.mounts().find((m) => m.weaponMesh.part === 'Body' && m.weaponMesh.glbUrl.includes('case'))
+  assert.ok(V3([...body.handR.slice(9)], at.at) < 0.01)
+  const mid = [0, 1, 2].map((a) => pack.handR[9 + a] + pack.handR[a] * -1.55 + pack.handR[3 + a] * 2.52 + pack.handR[6 + a] * 2.62)
+  assert.ok(Math.abs(mid[1] - at.at[1] - 2.38) < 0.1 && Math.hypot(mid[0] - at.at[0], mid[2] - at.at[2]) < 2, `a nozzle is in the case: ${mid.map((v, i) => (v - at.at[i]).toFixed(1))}`)
+  const seen = new Set(), wide = []
+  for (let i = 0; i < 200; i++) { it.stand(6000, DT); const m = find.mounts(); seen.add(m.length); for (const l of m) wide.push(Math.hypot(...l.handR.slice(0, 3))) }
+  assert.deepEqual([...seen].sort(), [0, 1])
+  assert.ok(wide.every((w) => w * 0.056 / 600 > 0.0035 && w * 0.056 / 600 < 0.0045), `the lens is about three pixels wide there: ${(wide[0] * 0.056).toFixed(2)} m`)
+  it.stand(20_000)
+  assert.equal(find.mounts().length, 0)
+  it.stand(12); it.press(); it.stand(30)
+  assert.equal(find.mounts().length, 2, 'taken, the case stands empty')
+  for (let i = 0; i < 100; i++) { it.stand(30, DT); assert.ok(find.mounts()[1].weaponMesh.glow < 1, 'and its lamp is out') }
+})
+await check('the strobe flashes less than three times a second', () => {
+  let flashes = 0, was = 0
+  for (let t = 0; t < 10; t += 0.005) { const now = strobe(t); if (now && !was) flashes++; was = now }
+  assert.ok(flashes >= 10 && flashes < 30, `${flashes} in ten seconds`)
+})
+await check(`Mack mentions it after ${HINT_AFTER} minutes of play and sends its place after ${PIN_AFTER}, over as many visits as it takes`, () => {
+  forget(); let it = start()
+  const play = (minutes) => { for (let t = 0; t < minutes * 60; t += 1) find.onTick(1, it.frame) }
+  it.working = true; play(HINT_AFTER * 3)
+  assert.equal(it.letters.length, 0, 'not in the middle of a job')
+  it.working = false; play(HINT_AFTER - 1)
+  assert.equal(it.letters.length, 0)
+  play(2)
+  assert.equal(it.letters.length, 1)
+  assert.match(it.letters[0].text, /north tower/)
+  assert.equal(it.routes.length, 0)
+  play(30); it = start()
+  assert.ok(hunt().minutes > 40, `the visit before is counted: ${hunt().minutes}`)
+  play(PIN_AFTER)
+  assert.equal(it.letters.length, 1, 'the hint is not said again')
+  assert.ok(Math.hypot(it.routes[0].x * 10 - at.at[0], it.routes[0].z * 10 - at.at[2]) < 1)
+  play(PIN_AFTER * 2)
+  assert.equal(it.letters.length, 1)
+  assert.deepEqual(it.told, ['pin'])
+})
+await check('who has it hears nothing of it', () => {
+  forget(); const it = start()
+  it.stand(12); it.press()
+  for (let t = 0; t < PIN_AFTER * 120; t++) find.onTick(1, it.frame)
+  assert.equal(it.letters.length, 0)
+})
+await check('a save that cannot be read is one without it', () => {
+  save.prefs.setItem('village.sf.jetpack.hunt', '{"minutes":"x","told":7'); assert.deepEqual(hunt(), { minutes: 0, told: 0 })
+  save.prefs.setItem('village.sf.jetpack.hunt', '{"minutes":-4,"told":7}'); assert.deepEqual(hunt(), { minutes: 0, told: 0 })
+})
+await check('a world without the bridge has no case', async () => assert.equal(await jetpackCaseAt(line), null))
+find.destroy()
+
+console.log(failures.length ? `jetpack-find: ${failures.length} FAILED` : 'jetpack-find: ok')
+if (failures.length) process.exit(1)

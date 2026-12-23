@@ -29,7 +29,7 @@ export function createPostOverlayFx(
 ) {
   const {
     device, sceneFormat, phone, query, off, march, billowsAsked, getFalling, getSmoke, getAmbientAir, getDrivingVfx,
-    ensureDrivingVfx, getRacingRibbon, ensureRacingRibbon, getRoosterParticles, getShallowWaterWakes,
+    ensureDrivingVfx, getJetPlumes, getRacingRibbon, ensureRacingRibbon, getRoosterParticles, getShallowWaterWakes,
     ensureShallowWaterWakes, getDebrisParticles, getGpuSmokeGrid, getGpuSdfSculpt, getWorld, groundAtM, getCombat,
     getFroxelFog, getWindField, getRacing, getPlayHooks, getTaaPass,
   } = deps
@@ -239,7 +239,7 @@ export function createPostOverlayFx(
     withReactive: false,
   }
 
-  type MutableExhaust = { pos: readonly [number, number, number]; dir: readonly [number, number, number]; boost: boolean; strength: number; phase: number }
+  type MutableExhaust = { pos: readonly [number, number, number]; dir: readonly [number, number, number]; boost: boolean; strength: number; phase: number; length?: number; radius?: number }
   const drivingExhaustPool: MutableExhaust[] = Array.from({ length: 4 }, () => ({ pos: ZERO_V3, dir: ZERO_V3, boost: true, strength: 0, phase: 0 }))
   const drivingExhaustScratch: DrivingVfxExhaust[] = []
   const drivingVfxInputScratch: {
@@ -509,7 +509,9 @@ export function createPostOverlayFx(
       let drawDrivingVfx = false
       const drivingVfxLowTier = lowTier || drivingOpticsMode !== 'full'
       if (drivingVfxShown) {
-        const wantVfxBoot = Boolean(dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
+        // (Nobody flies and drives at once: the car's own come first.)
+        const jet = dv ? null : getJetPlumes?.() ?? null
+        const wantVfxBoot = Boolean(jet || (dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting)))
         if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
         if (drivingVfx) {
           drivingExhaustScratch.length = 0
@@ -522,6 +524,19 @@ export function createPostOverlayFx(
               slot.boost = true
               slot.strength = Math.max(0.75, dv.boostEnergy)
               slot.phase = seconds + ti * 0.43
+              slot.length = slot.radius = undefined
+              drivingExhaustScratch.push(slot)
+            }
+          } else if (jet) {
+            for (let k = 0; k < 2; k++) {
+              const slot = drivingExhaustPool[k]
+              slot.pos = jet.mouths[k]
+              slot.dir = jet.along
+              slot.boost = jet.boosting
+              slot.strength = jet.strength
+              slot.phase = seconds + k * 0.43
+              slot.length = jet.length
+              slot.radius = jet.wide
               drivingExhaustScratch.push(slot)
             }
           }
@@ -533,10 +548,10 @@ export function createPostOverlayFx(
           drivingVfxInputScratch.day = march.day
           drivingVfxInputScratch.rain = march.rain
           drivingVfxInputScratch.fog = fogLvl
-          drivingVfxInputScratch.speedKmh = dv?.kmh ?? 0
-          drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? null
-          drivingVfxInputScratch.carForward = dv?.forward ?? null
-          drivingVfxInputScratch.cornerLoad = dv?.slip ?? 0
+          drivingVfxInputScratch.speedKmh = dv?.kmh ?? jet?.kmh ?? 0
+          drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? jet?.tips ?? null
+          drivingVfxInputScratch.carForward = dv?.forward ?? jet?.ahead ?? null
+          drivingVfxInputScratch.cornerLoad = dv?.slip ?? jet?.bank ?? 0
           drivingVfxInputScratch.lowTier = drivingVfxLowTier
           drivingVfxInputScratch.reducedMotion = reducedMotionNow
           drivingVfxInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO

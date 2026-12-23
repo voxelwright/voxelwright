@@ -641,7 +641,9 @@
         "Idle Look Around",
         "Idle Stretch",
         "Fall Loop",
-        "Get Up Supine"
+        "Get Up Supine",
+        "Jet Hover",
+        "Jet Cruise"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -653,6 +655,8 @@
         "idle": 1,
         "jump": 0,
         "fall": 49,
+        "jetHover": 51,
+        "jetCruise": 52,
         "land": 39,
         "cower": 40,
         "startle": 41,
@@ -694,9 +698,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 4973152,
+      "bytes": 5064988,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-19T02:59:24.268Z"
+      "updatedAt": "2026-12-23T08:50:05.718Z"
     }
   ]
 }
