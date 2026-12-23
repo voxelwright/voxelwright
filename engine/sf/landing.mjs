@@ -10,6 +10,7 @@
 //   those the page's core asks round the eye, the far model's landing cut, and the names of the squares the view
 //   sees; the road's marks and kerbs only from the street graphs of those squares (the squares they cover go in the
 //   record, as for the realm).
+// - The radio: the stations' tracks, and radio.json that lists them. The page plays them; the view has no sound.
 // - The release's and the bay's files (releases/, bay/) beside their stored Brotli copy `<file>.br` where Brotli makes
 //   them smaller, as voxels.world has them (#1113, page/stored.ts): zahynailo.dev runs no Worker code, so a `.br` is a
 //   plain static asset there too, and page/stored.ts asks for it and decodes it on the page and in every worker alike.
@@ -24,6 +25,7 @@ import { kerbsBytes, kerbsIn } from './kerbs.mjs'
 import { rulesFile } from './place-rules.mjs'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
 import { unseen } from '../page/landing-view.ts'
+import { place } from '../runtime/utm.ts'
 
 /** The world's boxes (world.ts, main.ts `levels` and `grid` on a desk): how many, the sectors a side of each, their cells. */
 const LEVELS = 9, GRID = 16, SIDE = 64
@@ -31,6 +33,11 @@ const LEVELS = 9, GRID = 16, SIDE = 64
 export const CORE_NEAR = [2000, 4000, 8000]
 /** How far round the arrival (cells) the road's marks, kerbs and names are kept, where the view sees: as box 4 of cells. */
 export const GRAPH_REACH = 10400
+/**
+ * How near the arrival (cells) a landmark stands whose cells the view may ask for. Past the first streets the skyline is
+ * the far model's, landmarks and all: the whole pack was 3.4 MB of the bridges, the bayfront and the park (#2288).
+ */
+const LANDMARK_REACH = 12000
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */
@@ -62,6 +69,21 @@ export function reached(assetDir, start) {
     }
   }
   return [...seen].sort()
+}
+
+/** A bundle of landmarks (core/src/landmarks.rs `LNDB`) with only those whose id is in `ids`. */
+export function landmarksNear(bundle, ids) {
+  if (bundle.readUInt32LE(0) !== 0x42444e4c) throw new Error('landmarks.bin is not a bundle of landmarks')
+  const kept = []
+  let at = 16
+  for (let i = 0; i < bundle.readUInt32LE(8); i++) {
+    const end = at + 4 + bundle.readUInt32LE(at)
+    if (ids.has(bundle.readUInt32LE(at + 12))) kept.push(bundle.subarray(at, end))
+    at = end
+  }
+  const head = Buffer.from(bundle.subarray(0, 16))
+  head.writeUInt32LE(kept.length, 8)
+  return Buffer.concat([head, ...kept])
 }
 
 /**
@@ -96,10 +118,10 @@ function brotliCopy(body, brCache, quality) {
 
 /**
  * Writes `<out>/landing/` from the realm's build in `out`. `realm` is the record in its page,
- * `script` the view's file name under assets/, `pointer` and `manifest` the release's, `graphs` the city run's
+ * `scripts` the file names under assets/ of the view and of what is found in it, `pointer` and `manifest` the release's, `graphs` the city run's
  * street graphs. Says what it wrote.
  */
-export function writeLanding({ out, realm, script, pointer, manifest, graphs, brCache = null, quality = 11 }) {
+export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, brCache = null, quality = 11 }) {
   const dest = join(out, 'landing')
   rmSync(dest, { recursive: true, force: true })
   const put = (path, body) => putLandingFile(dest, path, body, { brCache, quality })
@@ -110,7 +132,7 @@ export function writeLanding({ out, realm, script, pointer, manifest, graphs, br
   const sees = (box) => !wedge || !unseen(wedge, box[0], box[1], box[2], box[3])
 
   // ── The code ──
-  const assetDir = join(out, 'assets'), code = reached(assetDir, script)
+  const assetDir = join(out, 'assets'), code = [...new Set(Object.values(scripts).flatMap((file) => reached(assetDir, file)))].sort()
   for (const f of code) copyFileSync(join(assetDir, f), join(mkdirOf(join(dest, 'assets')), f))
 
   // ── The road's marks and kerbs round the arrival ──
@@ -134,7 +156,9 @@ export function writeLanding({ out, realm, script, pointer, manifest, graphs, br
   } finally {
     rmSync(near, { recursive: true, force: true })
   }
-  for (const f of ['heroes.json', 'bridges.bin', 'landmarks.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
+  for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
+  const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
+  put('bay/landmarks.bin', landmarksNear(readFileSync(join(out, 'bay/landmarks.bin')), new Set(heroes.filter((h) => { const p = place(...h.at); return Math.hypot(p.x - ax, p.z - az) < LANDMARK_REACH }).map((h) => h.sort))))
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)
@@ -177,10 +201,18 @@ export function writeLanding({ out, realm, script, pointer, manifest, graphs, br
   copy(join(out, 'sf/CREDITS.txt'), 'CREDITS.txt')
   if (existsSync(join(out, 'sf/eggs'))) cpSync(join(out, 'sf/eggs'), join(dest, 'eggs'), { recursive: true })
 
+  // ── The radio: its stations' tracks and their list, played by the page itself (services/site/static/home/home.js) ──
+  const sounds = join(out, 'page/sound/ai')
+  if (existsSync(join(sounds, 'manifest.json'))) {
+    const { stations } = JSON.parse(readFileSync(join(sounds, 'manifest.json'), 'utf8'))
+    for (const s of stations) for (const t of s.tracks) copy(join(sounds, t.file), t.file)
+    put('radio.json', JSON.stringify(stations.map((s) => ({ id: s.id, name: s.name, tracks: s.tracks.map((t) => ({ title: t.title, file: `/${t.file}` })) }))))
+  }
+
   // ── What the page is told ──
   const record = Object.fromEntries(Object.entries(realm).filter(([k]) => VIEW_READS.has(k)))
   if (realm.packs) record.packs = Object.fromEntries(Object.entries(realm.packs).filter(([k]) => k === 'dir' || k === 'landing'))
-  const told = JSON.stringify({ script: `/assets/${script}`, realm: record })
+  const told = JSON.stringify({ script: `/assets/${scripts.view}`, extras: `/assets/${scripts.extras}`, realm: record })
   const name = `view-${createHash('sha256').update(told).digest('hex').slice(0, 12)}.json`
   writeFileSync(join(dest, name), told)
 

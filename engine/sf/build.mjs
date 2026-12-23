@@ -808,7 +808,7 @@ put('sf/CREDITS.txt', [
 // releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
 // the Brotli pass below leaves landing/ alone, and a --fast build's landing has them too.
 if (landingScript) {
-  const made = writeLanding({ out, realm, script: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
+  const made = writeLanding({ out, realm, scripts: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before Brotli), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
 

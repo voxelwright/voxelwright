@@ -11,7 +11,7 @@
 // cells the view sees are made (landing-view.ts), and the makers rest once it is whole (world.ts `restsWhenWhole`).
 import { offscreen, openGpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import { BUDGET, DEVICE, compiledCore, marks, need, openPageCore, setTileArrived, surveyReady, where } from '../../../../../engine/page/bay.ts'
-import { atmosphereAt, opensAtNight, type Sky } from './sky.ts'
+import { atmosphereAt, opensAtNight, type SkyOwner } from './sky.ts'
 import type { Boards, Needs as BoardNeeds } from '../../../../../engine/page/boards.ts'
 import type { CoreSubset } from '../../../../../engine/page/core-abi.d.ts'
 import { far, type Far } from '../../../../../engine/page/far.ts'
@@ -40,12 +40,14 @@ export interface ViewOptions {
   picture: Picture
   /** How far the picture is, 0 to 1, as it comes: what the page's fog clears by. */
   progress(share: number): void
+  /** Whether the banner planes fly (unless told not to: the still is taken without them). */
+  planes?: boolean
   /** The view ended by itself (the device was lost): the page shows its still again. */
   lost(why: string): void
 }
 
 export interface LiveView {
-  readonly sky: Sky
+  readonly sky: SkyOwner
   picture: Picture
   /** Where each sign is on the page now, client px, by its id: what the page lays its links over. */
   signs(): Record<string, { x: number; y: number; wide: number; high: number }>
@@ -58,8 +60,6 @@ export interface LiveView {
   readonly inner: ViewInner
   /** Every sign is lit and nothing is still on its way: what the still is photographed at (services/site/scripts/stills.mjs). */
   settled(): boolean
-  /** Holds the banner planes out of the picture, for the still. */
-  still: boolean
   destroy(): void
 }
 
@@ -72,6 +72,12 @@ export interface ViewInner {
   readonly core: LandingCore
   readonly pieces: Pieces
   readonly passes: ReturnType<typeof passes>
+  readonly format: GPUTextureFormat
+  readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
+  /** The lens, degrees down the picture: an egg may close in for a moment. */
+  fov: number
+  /** Lets the page behind the canvas show through where the picture says so (a video laid under the towers), or not. */
+  setPortal(on: boolean): void
   readonly canvas: HTMLCanvasElement
   readonly boards: Boards | null
   view(): View
@@ -105,7 +111,9 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   void device.lost.then((info) => { if (!over) { over = true; o.lost(info.message || String(info.reason)) } })
   const context = canvas.getContext('webgpu')
   if (!context) throw new Error('no WebGPU canvas')
-  context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
+  let alphaMode: GPUCanvasAlphaMode = 'opaque'
+  const configure = () => context.configure({ device, format: gpu.format, alphaMode })
+  configure()
   got.engine = 0.15; say()
 
   // ── The eye ──
@@ -113,11 +121,13 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   const pose = { x: at[0] / M, y: at[1] / M, z: at[2]! / M, yaw: arrive.yaw, pitch: arrive.pitch }
   const roll = ((place.roll ?? 0) * Math.PI) / 180
   let fov = place.fov ?? 70, aspect = 1, seen: View
+  /** A lens asked for in place of the view's own (`inner.fov`). */
+  let lens: number | null = null
   /** Frames the view for how the page is held now: an upright phone sees a taller strip (local.ts `upright`). */
   const frame = () => {
     const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, tall = h > w ? place.upright : undefined
     aspect = w / Math.max(1, h)
-    pose.yaw = tall?.yaw ?? arrive.yaw; pose.pitch = tall?.pitch ?? arrive.pitch; fov = tall?.fov ?? place.fov ?? 70
+    pose.yaw = tall?.yaw ?? arrive.yaw; pose.pitch = tall?.pitch ?? arrive.pitch; fov = lens ?? tall?.fov ?? place.fov ?? 70
     const cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch), cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), cr = Math.cos(roll), sr = Math.sin(roll)
     const level = [cy, 0, sy] as const, forward = [sy * cp, sp, -cy * cp] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
@@ -155,7 +165,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   const opened = releasing.then((release) => {
     const wedge = (release?.farListing as { wedge?: Wedge } | undefined)?.wedge
     if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
-    world.farFrom = nearLevels(500).length
+    world.farFrom = nearLevels(250).length
     hint()
     world.update(seen.eye)
     return release
@@ -190,7 +200,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   const spec = QUALITY_SPECS[fast ? 'min' : 'med']
   march.detail = fast ? spec.marchDetail : BUDGET.marchDetail
   farModel.detail = spec.farDetail
-  const near = farModel.listing && farModel.reach > 0 ? nearLevels(farModel.reach) : world.levels
+  const near = farModel.listing && farModel.reach > 0 ? nearLevels(Math.min(farModel.reach, farModel.listing.wedge ? 250 : Infinity)) : world.levels
   world.farFrom = near.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
@@ -225,8 +235,8 @@ export async function open(o: ViewOptions): Promise<LiveView> {
   const started = performance.now()
   let ready!: () => void
   const shown = new Promise<void>((done) => { ready = done })
-  let boards: Boards | null = null, still = false
-  const inner: ViewInner = { device, march, farModel, world, core, get pieces() { return things! }, passes: draws, canvas, get boards() { return boards }, view: () => seen, each, mood: null }
+  let boards: Boards | null = null
+  const inner: ViewInner = { device, march, farModel, world, core, get pieces() { return things! }, passes: draws, canvas, format: gpu.sceneFormat, pose, get fov() { return fov }, set fov(deg) { lens = deg; frame(); hint() }, setPortal(on) { alphaMode = on ? 'premultiplied' : 'opaque'; configure() }, get boards() { return boards }, view: () => seen, each, mood: null }
   let things: Pieces | null = null
 
   // How long the GPU has a picture for, by its own answer: the queue says when each is done.
@@ -273,7 +283,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     if (things) things.draw(encoder, to, seen, march.sun.s)
     draws.draw(encoder, to, seen, seconds)
     let view: GPUTextureView
-    try { view = context.getCurrentTexture().createView() } catch { context.configure({ device, format: gpu.format, alphaMode: 'opaque' }); view = context.getCurrentTexture().createView() }
+    try { view = context.getCurrentTexture().createView() } catch { configure(); view = context.getCurrentTexture().createView() }
     blit(encoder, to, view, 0, seconds, inner.mood?.grade ?? atmos.grade, 1 - march.day, inner.mood?.tint ?? [1, 1, 1], 0, 0, null, null, null, null, march.day, 1, light.low, scale < 0.95 ? 0.35 : 0)
     device.queue.submit([encoder.finish()])
     frames++
@@ -320,7 +330,6 @@ export async function open(o: ViewOptions): Promise<LiveView> {
     get changed() { return page.changed }, set changed(f) { page.changed = f },
     stats, inner,
     settled: () => stats.whole > 0 && stats.signs > 0 && !sky.moving && boards!.glow.settled,
-    get still() { return still }, set still(on) { still = on },
     destroy() {
       over = true
       cancelAnimationFrame(asked)
@@ -351,7 +360,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => Promise.resolve(null), aloft() {}, edit: false,
     }
     boards = await stand(needs)
-    for (const p of boards.planes) p.begin()
+    if (o.planes !== false) for (const p of boards.planes) p.begin()
     stats.signs = performance.now()
     page.changed?.()
   })().catch((e: unknown) => console.warn(`no signs: ${e instanceof Error ? e.message : String(e)}`))
