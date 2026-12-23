@@ -18,10 +18,12 @@ const STEP_OUT = 30, TWICE = 3
 const MEANT = 3
 /** The world has this long to answer who may sit where (ms). */
 const ANSWER = 4000
+/** Said when the world has this page's person somewhere else yet: after two jumps by the map within ten seconds (rules/honest-place.mjs). */
+export const LAGS = 'The city is still catching up with where you are. Try again in a few seconds.'
 /** The words for a seat asked for and not had. */
 const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {
   full: 'Someone has that seat.',
-  far: 'Too far away to get in.',
+  far: LAGS,
   fast: 'Too fast to get in. Wait for it to slow down.',
   gone: 'It is not there any more.',
   down: 'The world has stopped for a moment. Try again soon.',

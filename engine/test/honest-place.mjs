@@ -139,8 +139,9 @@ test('travel is granted once in ten seconds, and nobody is near anything for thr
       if (has === to && t) { took.push(t); assert.equal(places.honest('eve', t + SETTLES - 1), false); }
       at = has
     }
-    assert.ok(took.length >= 5 && took.length <= 6, `${took}`)
-    took.slice(1).forEach((t, i) => assert.ok(t - took[i] >= TRAVEL_EVERY, `${took}`))
+    assert.ok(took.length >= 6 && took.length <= 7, `${took}`)
+    // (The first after joining is not counted.)
+    took.slice(2).forEach((t, i) => assert.ok(t - took[i + 1] >= TRAVEL_EVERY, `${took}`))
   }
   const places = honestPlaces()
   places.heard('ada', { to: [0, 0, 0], now: 0, travel: 1 })
@@ -150,6 +151,30 @@ test('travel is granted once in ten seconds, and nobody is near anything for thr
   assert.equal(places.honest('someone who is not judged', 0), true)
   // The telling that said so was lost: the next one says it still.
   assert.deepEqual(places.heard('ada', { from: [90_000, 0, 0], to: [0, 0, 0], now: 12_000, travel: 4 }), [0, 0, 0])
+})
+
+test('a trip the world knows the reason of is not counted: the first after joining, and the hospital after a fall', () => {
+  const AT = [0, 0, 0], HOSPITAL = [40_000, 0, 0]
+  const plays = () => { const places = honestPlaces(); let at = AT, n = 1; places.heard('ada', { to: AT, now: 0, travel: n }); return { places, goes: (to, now) => { at = places.heard('ada', { from: at, to, now, travel: ++n }); return at === to } } }
+  // Joined, and set down where they left off a little later: both that and a jump of their own at once.
+  let p = plays()
+  assert.deepEqual([p.goes(HOSPITAL, 9000), p.goes(AT, 9500), p.goes(HOSPITAL, 12_000)], [true, true, false], 'the third is one too many')
+  // (Once: joined long ago, one jump is one.)
+  p = plays(); for (let t = 100; t <= 60_000; t += 100) p.places.heard('ada', { from: AT, to: AT, now: t, travel: 1 })
+  assert.deepEqual([p.goes(HOSPITAL, 60_100), p.goes(AT, 61_000)], [true, false])
+  // The hospital, the world told why just after or just before, and straight back to the car.
+  for (const after of [true, false]) {
+    p = plays(); for (let t = 100; t <= 60_000; t += 100) p.places.heard('ada', { from: AT, to: AT, now: t, travel: 1 })
+    if (!after) p.places.excused('ada', 60_050)
+    assert.equal(p.goes(HOSPITAL, 60_100), true)
+    if (after) p.places.excused('ada', 60_200)
+    assert.deepEqual([p.goes(AT, 62_000), p.goes(HOSPITAL, 64_000)], [true, false], 'one of their own, and no more')
+    // Said again and again it is no way round it.
+    p.places.excused('ada', 64_500); assert.equal(p.goes(HOSPITAL, 64_600), false)
+  }
+  // After a jump of their own the hospital is not refused either.
+  p = plays(); for (let t = 100; t <= 60_000; t += 100) p.places.heard('ada', { from: AT, to: AT, now: t, travel: 1 })
+  p.goes(HOSPITAL, 60_100); assert.equal(p.goes(AT, 65_000), false); p.places.excused('ada', 65_050); assert.equal(p.goes(AT, 65_100), true)
 })
 
 test('a page set down elsewhere now and then plays on, whatever the line, and so does one from before travel was said', () => {
@@ -270,18 +295,20 @@ test('a real world behind its door holds a stranger where they were, and the doo
   assert.equal(there.status, 403, `she makes nothing where she says she is: ${there.status} ${there.text}`)
   assert.match(there.text, /beyond your reach|of where you are/)
   assert.notEqual(at.status, 403, `and does where she is: ${at.status} ${at.text}`)
-  // Said as travel it is taken, once: what she makes is made there, and the next is refused.
+  // Said as travel it is taken, once and the first after she joined: what she makes is made there, and the next is refused.
   assert.deepEqual(await eve.here(AWAY, { travel: 2 }), {})
   await wait(200)
   assert.equal(told.get(eve.you).at[0], AWAY[0])
   assert.notEqual((await eve.post('/world/ask', crate('eve-there', AWAY))).status, 403)
-  assert.equal((await eve.here(HOME, { travel: 3 })).held, true)
+  assert.deepEqual(await eve.here(HOME, { travel: 3 }), {})
+  assert.equal((await eve.here(AWAY, { travel: 4 })).held, true)
 
-  // A page from before travel was said: its first far jump is taken for one.
+  // A page from before travel was said: its far jumps are taken for it.
   const old = await joins('Old')
   await old.here(HOME, { travel: undefined })
   assert.deepEqual(await old.here(AWAY, { travel: undefined }), {})
-  assert.equal((await old.here(HOME, { travel: undefined })).held, true)
+  assert.deepEqual(await old.here(HOME, { travel: undefined }), {})
+  assert.equal((await old.here(AWAY, { travel: undefined })).held, true)
 
   // An admin is anywhere they say, and a page at home (no door) is too.
   const ada = await joins('Ada')
@@ -314,4 +341,19 @@ test('a real world behind its door holds a stranger where they were, and the doo
   assert.equal(told.get(ada.you)?.lostRide, id)
   assert.equal((await ada.post('/world/drive', { id, go: 1 })).status, 409)
   assert.equal((await bram.post('/world/drive', { id, go: 1 })).status, 202)
+
+  // To the wheel, from far off by the map. After two jumps of her own within ten seconds the world has her there not yet.
+  assert.equal((await bram.post('/world/drive', { id, on: false })).status, 202)
+  const FAR = [left[0] + 4000, 400, left[2]], fay = await joins('Fay'), cyd = await joins('Cyd')
+  assert.deepEqual([await fay.here(FAR), await fay.here(left, { travel: 2 }), await fay.here(FAR, { travel: 3 })], [{}, {}, {}])
+  assert.equal((await fay.here(left, { travel: 4 })).held, true)
+  const no = await take(fay)
+  assert.equal(no.status, 409); assert.match(no.text, /too far/)
+  // Down, set down at the hospital, and back to the car by the map: that one jump was hers, and the wheel is.
+  await cyd.here(left); assert.deepEqual(await cyd.here(FAR, { travel: 2 }), {})
+  await cyd.here(FAR, { travel: 2, act: { f: 16 } }); await wait(400)
+  assert.deepEqual(await cyd.here([FAR[0] + 9000, 400, FAR[2]], { travel: 3 }), {})
+  const back = await cyd.post('/world/passive', { back: true }); assert.equal(back.status, 200, back.text)
+  assert.deepEqual(await cyd.here(left, { travel: 4 }), {})
+  const wheel = await take(cyd); assert.equal(wheel.status, 202, wheel.text)
 })

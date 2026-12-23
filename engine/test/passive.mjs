@@ -11,9 +11,9 @@ import { passiveAnswer } from '../page/link.ts'
 import { PASSIVE_WORDS, passiveSwitch, passiveTag } from '../page/passive.ts'
 import { blows } from '../rules/blows.mjs'
 import { harm } from '../rules/harm.mjs'
-import { ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/passive.mjs'
+import { COASTS, ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/passive.mjs'
 import { shooting } from '../rules/shooting.mjs'
-import { BLADE, DENT, LASER, PANE, ROUND, TYRE, WAVE } from '../rules/shots.mjs'
+import { BLADE, DENT, FIRE, LASER, PANE, ROUND, TYRE, WAVE } from '../rules/shots.mjs'
 import { things } from '../rules/things.mjs'
 import { BLOW, HERE } from '../serve/protocol.mjs'
 import { serve } from './kit.mjs'
@@ -155,12 +155,12 @@ for (let seed = 1; seed <= 40; seed++) {
   const alive = new Map([['car', car(5, 100)], ['van', car(6, 400)]])
   const said = [], memory = { buffer: new ArrayBuffer(4096) }
   const core = {
-    memory, living_spare: (id, how) => { spare.set(id, how) }, living_puncture_tire: (_, wheel) => (wheel === 3 ? 0 : 1), ballistics_fire() {}, bodies_words: () => 0, bodies_said: () => said.length, bodies_flush: () => 0,
+    memory, living_spare: (id, how) => { spare.set(id, how) }, living_puncture_tire: (_, wheel) => (wheel === 3 ? 0 : 1), ballistics_fire() {}, shockwave_blast() {}, bodies_ignite() {}, bodies_words: () => 0, bodies_said: () => said.length, bodies_flush: () => 0,
     beams_fire: () => { new Uint32Array(memory.buffer).set(said) }, bodies_carve_capsule: (_, x) => (x === 100 ? 12 : 0),
   }
   let t = 9e6, h
   const s = things({ alive, folk, drive() {}, tell() {}, happen() {}, stand: () => 0, changed() {}, bring() {}, take() {}, place() {}, hear() {}, retune() {}, reseated: () => h.cover(t) })
-  h = harm({ core: () => core, folk, alive, driver: (id) => s.driver(id), ghostOf: () => 0, tell() {} })
+  h = harm({ core: () => core, folk, alive, driver: (id) => s.driver(id), ruled: (id) => s.ruled(id), ghostOf: () => 0, tell() {} })
   const roll = (id, x, ms = 100) => { t += ms; alive.get(id).pose = at(x); h.step(t) }
   // The wheel is taken by whoever stands at the car.
   folk.get('bram').at = [900, 0, 0]
@@ -191,6 +191,20 @@ for (let seed = 1; seed <= 40; seed++) {
   for (let x = 340; x <= 340 + ENDS / 100 * 10; x += 10) roll('car', x)
   assert.equal(spare.get(5), 2, 'and no longer than he is passive himself')
 
+  // Nor for ever: a car a slope keeps rolling is anyone's after a while, and one that a rule drives is at once.
+  t += 60_000; h.step(t); folk.get('bram').at = [340, 0, 0]; alive.get('car').pose = at(340)
+  h.ask({ by: 'bram', on: true }, t); s.rides('bram', 'car', true, t); roll('car', 350); s.rides('bram', 'car', false, t)
+  let x = 350; for (const end = t + COASTS - 500; t < end;) roll('car', x += 10)
+  assert.equal(spare.get(5), 1); for (let i = 0; i < 10; i++) roll('car', x += 10)
+  assert.equal(spare.get(5), 2, 'rolling on without an end'); assert.equal(h.reaches('ada', [DENT, 'car', x, 8, 0, 0, 1, 0, 38, 2400], t), true)
+  folk.get('bram').at = [x, 0, 0]; s.rides('bram', 'car', true, t); roll('car', x += 10); s.rides('bram', 'car', false, t); roll('car', x += 10); assert.equal(spare.get(5), 1)
+  s.drive({ id: 'race' }, { id: 'car', go: 1 }, t, assert.fail); roll('car', x += 10); assert.equal(spare.get(5), 2, 'a rule has it')
+  s.drive({ id: 'race' }, { id: 'car', free: true }, t, assert.fail); roll('car', x += 10); assert.equal(spare.get(5), 2, 'and it is not his again after')
+  // What a passive player sets off lets the cars of others be for that moment, and they are as solid as before right after.
+  s.rides('cleo', 'car', false, t); folk.get('cleo').at = [x, 0, 0]; assert.equal(s.rides('cleo', 'car', true, t), '')
+  h.sparingFrom('bram', [x, 8, 0], 10, () => assert.equal(spare.get(5), 1), t); assert.equal(spare.get(5), 0)
+  s.rides('cleo', 'car', false, t); h.ask({ by: 'bram', on: false }, t)
+
   // ── What counts as a fight: what hurt a car somebody drives, and nothing that only might have ──
   const shoot = shooting({ core: () => core, look: () => ({ at: null, far: 0 }), alive, told() {}, carved() {}, dent() {}, pane: (_, __, hit) => hit !== 31, heard() {}, may: (by, shot) => h.reaches(by, shot, t), hit: (by, id) => h.hit(by, id, t) })
   const x0 = alive.get('van').pose.at[0]; folk.get('cleo').at = [x0, 0, 0]; s.rides('cleo', 'van', true, t)
@@ -204,6 +218,14 @@ for (let seed = 1; seed <= 40; seed++) {
   ]) assert.equal(fights(shot), counts, what)
   const beam = [LASER, x0 - 50, 8, 0, 1, 0, 0, 0.1]
   assert.equal(fights(beam), false, 'a beam that met nothing')
+  // A round, a wave and a fire hurt it later, when the core says so: whose was on its way there then has hurt it.
+  const later = (shot, ms) => { t += 60_000; h.step(t); shoot([shot], {}, 'ada'); h.harmed('van', t += ms); const a = h.ask({ by: 'ada', on: true }, t); for (const by of ['ada', 'cleo']) h.ask({ by, on: false }, t); return !!a.wait }
+  for (const [what, shot, ms, counts] of [
+    ['a round through it', [ROUND, 1, x0 - 50, 8, 0, 1, 0, 0, 300, 0], 300, true], ['one that goes past it', [ROUND, 1, x0 - 50, 8, 60, 1, 0, 0, 300, 0], 300, false], ['one of long ago', [ROUND, 1, x0 - 50, 8, 0, 1, 0, 0, 300, 0], 5000, false],
+    ['the wave of a blast', [WAVE, x0 + 40, 8, 0, 20, 4, 8], 200, true], ['of one far off', [WAVE, x0 + 400, 8, 0, 20, 4, 8], 200, false],
+    ['a fire on it that has burnt a while', [FIRE, x0, 12, 0], 20_000, true], ['one beside the street', [FIRE, x0, 8, 200], 20_000, false],
+  ]) assert.equal(later(shot, ms), counts, what)
+  t += 60_000; h.step(t); shoot([[ROUND, 1, x0 - 50, 8, 0, 1, 0, 0, 300, 0]], {}, 'ada'); s.rides('cleo', 'van', false, t); h.harmed('van', t); assert.equal(h.ask({ by: 'ada', on: true }, t).passive, true, 'and nobody was in it'); h.ask({ by: 'ada', on: false }, t); s.rides('cleo', 'van', true, t)
   said.push(16, 2, 77, 6); assert.equal(fights(beam), true, 'and one that cut a piece out of it')
   // A way a little short of one does not carry a round of a passive player's past the car it hits.
   t += 60_000; h.step(t); h.ask({ by: 'ada', on: true }, t)
@@ -279,6 +301,16 @@ assert.deepEqual(passiveAnswer({ passive: true, ends: 1e9, wait: -4, more: 'x' }
   s.set(true); await run(s, 300); judge.it.ask('ada', false, t); asks = 0
   await run(s, 1600); assert.deepEqual([s.state, tag()], ['on', 1]); assert.ok(asks <= 2, `asked ${asks} times`)
   s.set(false); await run(s, 11_000)
+  // The answer at the end of a countdown is lost, and the next ones: asked again now and then, not with every frame.
+  judge.it.hurt('ada', 'bram', t); s.set(true); await run(s, FIGHT - 300); assert.equal(s.state, 'waiting')
+  old = true; asks = 0; await run(s, 20_300); assert.ok(asks >= 2 && asks <= 6, `asked ${asks} times in twenty seconds`)
+  old = false; await run(s, 6000); assert.equal(s.state, 'on')
+  // No answer to a click: the same click again asks again, either way.
+  old = true; s.set(false); await run(s, 300); assert.deepEqual([s.state, said.at(-1)], ['on', PASSIVE_WORDS.silent])
+  old = false; asks = 0; s.set(false); assert.equal(asks, 1); s.set(false); assert.equal(asks, 1, 'once while it is asked'); await run(s, 300)
+  assert.equal(s.state, 'ending'); s.set(false); assert.equal(asks, 1, 'and not when it is so'); await run(s, 11_000)
+  old = true; s.set(true); await run(s, 300); assert.equal(s.state, 'off'); old = false; s.set(true); await run(s, 300); assert.equal(s.state, 'on')
+  s.set(false); await run(s, 11_000)
   // A server that does not know of it: no row, and it is not pestered.
   old = true; asks = 0; known = 0; s = page(); await run(s, 600_000)
   assert.ok(known === 0 && asks < 12, `an old server is asked ${asks} times in ten minutes`)
@@ -350,7 +382,7 @@ try {
     const HERS = 40, HIS = 240, MIDST = 130
     const foot = (x, z) => ({ at: [x, 0, z], reach: 4, steers: x > 12, drives: true })
     const motor = { front: 0, grip: 1.3, power: 90, top: 70, steer: 0.5, hover: 0, lift: 0, upright: 1, turns: 0, jump: 0, tough: 1000, feet: [foot(3, 2), foot(20, 2), foot(3, 9), foot(20, 9)] }
-    const car = async (id, by, x, y = 0) => ask({ by, edit: [1, 96, ...rows(x, x + 24, (y = 3 + Math.max(await over(x), await over(x + 23))), y + 8, 30, 42, 12).flat()], release: [x, y, 30], thing: { id, name: id, at: [x + 12, y, 36], size: [24, 8, 12], facing: 'north', controls: { scheme: 'drive', motor } } })
+    const car = async (id, by, x, y = 0, made = 12) => ask({ by, edit: [1, 96, ...rows(x, x + 24, (y = 3 + Math.max(await over(x), await over(x + 23))), y + 8, 30, 42, made).flat()], release: [x, y, 30], thing: { id, name: id, at: [x + 12, y, 36], size: [24, 8, 12], facing: 'north', controls: { scheme: 'drive', motor } } })
     const things = async () => { const r = await (await fetch(`${server.url}/world/things`)).json(); return r.things ?? r }
     const record = async (id) => (await things()).find((t) => t.id === id), dents = async (id) => (await record(id))?.controls?.damage?.impacts?.length ?? 0
     assert.deepEqual([await car('hers', 'ada', HERS), await car('his', 'bram', HIS)], [202, 202])
@@ -431,6 +463,16 @@ try {
     const ram = await rams()
     assert.ok(ram.end < 24, `his car went on into hers (${JSON.stringify(ram)})`)
     assert.ok(ram.moved < 1 && ram.dents === 0, `and did nothing to it (${JSON.stringify(ram)})`)
+    // A round that breaks the glass of a car somebody drives is a blow, when it gets there.
+    const GLASS = 440
+    at.set('dana', [GLASS + 12, await over(GLASS + 12), 56]); at.set('eli', [GLASS + 12, await over(GLASS + 12), -30])
+    assert.ok(await until(() => seen.has('dana') && seen.has('eli'))); assert.equal(await car('glass', 'dana', GLASS, 0, 11), 202)
+    assert.ok(await until(() => record('glass'))); await wait(400)
+    assert.equal((await post('drive', { by: 'dana', id: 'glass', on: true })).status, 202); await wait(300)
+    const pane = seen.get('dana').at
+    assert.equal(await does('eli', { shots: [[ROUND, 2, pane[0], pane[1] + 1, -20, 0, 0, 1, 50, 0]] }), 202)
+    await wait(1000)
+    for (const by of ['eli', 'dana']) { const a = await passive({ by, on: true }); assert.ok(!a.passive && a.wait > 20, `${by} is in a fight by it (${JSON.stringify(a)})`) }
     // A page from before this asks nothing and is told one word more; a server from before this knows no such ask.
     assert.equal(Object.keys(seen.get('ada')).includes('passive'), false, 'nobody who never asked is told of as anything new')
   } finally { clearInterval(saying); void reader.cancel().catch(() => {}) }

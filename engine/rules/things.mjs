@@ -350,6 +350,8 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     broke(id) { const rule = made.get(id); held.delete(id); stilled.delete(id); tuned.delete(id); if (rule) { made.delete(id); hear(rule, 'broke', { thing: id, own: id.slice(rule.length + 1) }) } },
     /** Whether a thing is held still: then nobody's hands move it. */
     held: (id) => stilled.has(id),
+    /** Whether a rule drives a thing, or holds it still. */
+    ruled: (id) => held.has(id) || stilled.has(id),
     /** `world.thing(id, {like, at, yaw, colour})`: brings one of the kept living things into the world; like: null takes it away. */
     thing(rule, w, now, wrong) {
       if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(w.id)) return wrong('a thing a rule brings has an id of its own: lower-case letters, digits and dashes, up to 16')

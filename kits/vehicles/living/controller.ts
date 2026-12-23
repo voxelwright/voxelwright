@@ -43,7 +43,7 @@ import { createLivingHeard } from "./heard.ts"
 import { createLivingFrame } from "./frame.ts"
 import { createDrivePace } from "./drive-pace.ts"
 import { createLivingFlip } from "./flip.ts"
-import { createLivingSeats } from "./seats.ts"
+import { createLivingSeats, LAGS } from "./seats.ts"
 
 export function living(o: LivingOptions): Living {
   const M = 10
@@ -928,7 +928,7 @@ export function living(o: LivingOptions): Living {
           if (!refused || ls.riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
-          o.hud.notice(said === 'far' || said === 'fast' ? `You could not get into the ${name}. Try again when it stands still.` : said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
+          o.hud.notice(said === 'far' ? LAGS : said === 'fast' ? `You could not get into the ${name}. Try again when it stands still.` : said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
       } else if (ls.riding && opts?.byPlayer) confirmEntry(ls.riding, was !== ls.riding)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).

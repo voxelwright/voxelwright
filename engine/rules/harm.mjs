@@ -7,17 +7,20 @@
 // (`did`); with nobody to name, somebody's all the same (null), which harms no passive player.
 //
 // A car that a passive player drives is let through by everything that moves (core `living_spare`): cars, pieces, shots,
-// blasts and fire. So is one they have jumped out of, while it rolls on and nobody else has taken it. The world's own
+// blasts and fire. So is one they have jumped out of, while it rolls on and neither somebody else nor a rule has it, for COASTS at most. The world's own
 // ground, walls and trees it meets as any car. Whoever is safe on foot is let through by cars. Where a core has no
 // `living_spare` yet, the rest of this holds.
 //
 // A fight is what was really done: the shots that hit a car somebody drives are counted when they have hurt it
-// (`hit`, rules/shooting.mjs), not when they are asked for.
+// (`hit`, rules/shooting.mjs), not when they are asked for. A round, a blast's wave and a fire do that later, in the core's
+// own steps: what these cut or break is theirs whose shot was on its way there (`harmed`).
 import { DENT, FIRE, LASER, lineOf, PANE, ROUND, BLADE, TYRE, WAVE } from './shots.mjs'
-import { passives } from './passive.mjs'
+import { COASTS, passives } from './passive.mjs'
 
-/** How long a car nobody drives any more is its last driver's, and how long what somebody broke may still come down (ms). */
-const COASTS = 15_000, FALLS = 60_000
+/** How long what somebody broke may still come down, and what they lit burn (ms). */
+const FALLS = 60_000
+/** How long a round or a wave may do harm after it was fired (ms: a little over rules/shooting.mjs `IN_FLIGHT`), and how many shots are remembered. */
+const FLIES = 2000, FLYING = 512
 /** A car rolls on until it has moved less than this (cells) for this long (ms). And how long after a fall somebody may be back from the hospital by it (ms). */
 const STILL = 1, ROLLS = 500, FELL = 60_000
 /** How many such places are remembered. */
@@ -34,8 +37,10 @@ const reachOf = (radius) => 250 + radius * 25, SHOT_REACH = 150
  * @param driver  who is at the wheel of a living thing, by its id, or null (rules/things.mjs)
  * @param ghostOf the core's ghost of someone, by name (rules/blows.mjs), or 0
  * @param tell    says a body again to every page
+ * @param ruled   whether a rule drives a living thing, by its id
+ * @param home    someone is taken to the hospital after a fall the world knows of: (by)
  */
-export function harm({ core, folk, alive, driver, ghostOf, tell }) {
+export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => false, home = () => {} }) {
   const judge = passives()
   /** Who drove each thing last, and when; `at` and `moved`, where it was and when it last got anywhere, for as long as it has not stopped since. */
   const drove = new Map()
@@ -43,6 +48,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
   const fell = new Map()
   /** Where something was broken or lit, whose doing, how far that reaches, and when: the newest last. */
   const places = []
+  /** The shots that may yet hurt a car, the newest last: whose, until when, and along which line, or how near which place, or which cars burn (`on`). */
+  const flying = []
   /** What the core was last told of each body, by its number. */
   const spared = new Map()
   const player = (by) => { const p = folk.get(by); return !!p && !p.rule && !p.seat }
@@ -51,7 +58,21 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
   /** Whose the doing of a living thing is: whoever drives it, or did a moment ago. */
   const ownerOf = (thing, now) => { const last = drove.get(thing); return driver(thing) ?? (last && now - last.t < COASTS ? named(last.by, now) : null) }
   /** Whom to ask before a living thing is hurt: whoever drives it, or the passive player it rolls on without. */
-  const coverOf = (thing, now) => { const last = drove.get(thing); return driver(thing) ?? (last?.at && judge.isPassive(last.by, now) ? last.by : null) }
+  const coverOf = (thing, now) => { const last = drove.get(thing); return driver(thing) ?? (last?.at && now - last.t < COASTS && !ruled(thing) && judge.isPassive(last.by, now) ? last.by : null) }
+  const middleOf = (a) => (a.pose ?? a.born)?.at, wideOf = (a) => Math.hypot(...(a.size ?? [40, 16, 20])) / 2
+  /** Remembers a shot that has been let go. */
+  const flies = (by, shot, now) => {
+    while (flying.length && (flying.length >= FLYING || now > flying[0].until)) flying.shift()
+    if (shot[0] === ROUND) flying.push({ by, until: now + FLIES, line: lineOf(shot) })
+    else if (shot[0] === WAVE) flying.push({ by, until: now + FLIES, at: shot.slice(1, 4), reach: shot[4] * 3 + 60 })
+    else if (shot[0] === FIRE) lights(by, shot.slice(1, 4), 20, now)
+  }
+  /** Remembers a fire, by the cars somebody drives that it is lit on. */
+  const lights = (by, at, reach, now) => {
+    const on = new Set()
+    for (const [id, a] of alive) { const m = driver(id) && middleOf(a); if (m && Math.hypot(at[0] - m[0], at[1] - m[1], at[2] - m[2]) < wideOf(a) + reach) on.add(id) }
+    if (on.size) flying.push({ by, until: now + FALLS, on })
+  }
   const sparing = (body, how) => { if (body) core().living_spare?.(body, how) }
   const self = {
     judge,
@@ -68,12 +89,22 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
     },
     /** A shot of someone's has hurt a living thing: a blow between them and whoever drives it. */
     hit(by, thing, now = Date.now()) { const d = driver(thing); if (d && d !== by && player(by) && player(d)) judge.hurt(by, d, now) },
+    /** The core has cut or broken a living thing. If somebody drives it, it is a blow of whoever's round, wave or fire was there. */
+    harmed(thing, now = Date.now()) {
+      const d = driver(thing), a = alive.get(thing), middle = d && a && middleOf(a)
+      if (!middle) return
+      const from = flying.findLast((s) => s.by !== d && now <= s.until && (s.on ? s.on.has(thing)
+        : s.line ? near(s.line, middle) < wideOf(a) : Math.hypot(...s.at.map((v, k) => v - middle[k])) < wideOf(a) + s.reach))
+      if (from) self.hit(from.by, thing, now)
+    },
+    /** Somebody lit something at a place, as an ask does (`did` says so of its own). */
+    lit: (by, at, radius, now = Date.now()) => { if (typeof by === 'string') lights(by, at, radius + 20, now) },
     /** Someone asks: to go passive, to leave it, or says they are back from the hospital. */
     ask({ by, on, back }, now = Date.now()) {
       const p = folk.get(by)
       if (!p || !player(by)) return { error: 'nobody of that name is in the world', status: 409 }
       // (Once for each fall, and only one the world knows of.)
-      if (back && now - (fell.get(by) ?? -Infinity) < FELL) { fell.delete(by); judge.arrived(by, now, true) }
+      if (back && now - (fell.get(by) ?? -Infinity) < FELL) { fell.delete(by); judge.arrived(by, now, true); home(by) }
       const answer = on === undefined ? judge.stands(by, now) : judge.ask(by, on, now)
       if (on !== undefined) { self.step(now); tell(p) }
       return answer
@@ -118,7 +149,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
       for (const [id, a] of alive) {
         const d = coverOf(id, now)
         if (!d || d === by) continue
-        const middle = (a.pose ?? a.born)?.at, wide = Math.hypot(...(a.size ?? [40, 16, 20])) / 2
+        const middle = middleOf(a), wide = wideOf(a)
         const struck = shot[0] === DENT || shot[0] === PANE || shot[0] === TYRE ? shot[1] === id
           : shot[0] === BLADE ? shot[1] === a.body
           : !middle || !looks ? false
@@ -128,6 +159,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
       }
       if (at) self.did(by, at, shot[0] === WAVE ? shot[4] : undefined, now)
       else if (line && shot[0] === ROUND) self.did(by, line.from.map((v, k) => v + line.way[k] * shot[8]), undefined, now)
+      flies(by, shot, now)
       return true
     },
     /** Does something of someone's at a place (a blast in the core) with the cars near it let be whose drivers they cannot hurt. */
@@ -138,7 +170,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
         if (!d || !a.body || spared.get(a.body) || !middle || Math.hypot(at[0] - middle[0], at[1] - middle[1], at[2] - middle[2]) > radius * 3 + 60 || self.may(by, d, now)) continue
         sparing(a.body, 1); kept.push(a.body)
       }
-      try { return act() } finally { for (const b of kept) sparing(b, 2) }
+      try { return act() } finally { for (const b of kept) sparing(b, 0) }
     },
     /** Ten times a second: whose passive mode is over, who drives what, and what the core is to let pass. */
     step(now = Date.now()) {
@@ -161,6 +193,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell }) {
       for (const [id, a] of alive) {
         const d = driver(id), at = a.pose?.at, last = drove.get(id)
         if (d) drove.set(id, { by: d, t: now, at, moved: now })
+        else if (last?.at && (now - last.t >= COASTS || ruled(id))) last.at = undefined
         else if (last?.at && at && Math.hypot(at[0] - last.at[0], at[1] - last.at[1], at[2] - last.at[2]) > STILL) { last.at = at; last.moved = now }
         else if (last?.at && now - last.moved > ROLLS) last.at = undefined
         const by = coverOf(id, now)

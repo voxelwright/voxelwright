@@ -10,6 +10,8 @@
 
 /** Ms: how long after a blow between two players neither may go passive, how long leaving it takes, how long someone new is safe, and how soon again. */
 export const FIGHT = 30_000, ENDS = 10_000, FRESH = 5_000, FRESH_AGAIN = 20_000
+/** Ms: how long a car nobody drives any more is its last driver's, at the most. */
+export const COASTS = 15_000
 
 const seconds = (ms) => Math.max(1, Math.ceil(ms / 1000))
 

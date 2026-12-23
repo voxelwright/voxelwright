@@ -69,7 +69,7 @@ export function passiveSwitch(o: {
     if (mine !== choice) return
     busy = false
     // (A server too old to know of it never answers: it is asked ever less often.)
-    if (!a) { next = o.now() + AGAIN * 2 ** Math.min(missed++, 5); if (aloud) o.say(PASSIVE_WORDS.silent); return }
+    if (!a) { next = o.now() + (heard ? AGAIN : AGAIN * 2 ** Math.min(missed++, 5)); if (aloud) o.say(PASSIVE_WORDS.silent); return }
     missed = 0
     if (!heard) { heard = true; o.known() }
     take(a)
@@ -79,7 +79,8 @@ export function passiveSwitch(o: {
     get seconds() { return state === 'waiting' || state === 'ending' ? left() : 0 },
     get passive() { return state === 'on' || state === 'ending' },
     set(on) {
-      if (on === wanted) return
+      // (Asked for before, and never answered: asked again.)
+      if (on === wanted && (busy || (on ? state === 'on' || state === 'waiting' : state === 'off' || state === 'ending'))) return
       wanted = on
       try { if (on) o.prefs.setItem(KEY, '1'); else o.prefs.removeItem(KEY) } catch { /* a page that may keep nothing */ }
       if (!on && state === 'waiting') { state = 'off'; choice++; busy = false; return }
@@ -98,7 +99,7 @@ export function passiveSwitch(o: {
       if (busy || !o.live()) return
       const t = o.now()
       if (!heard) { if (t >= next) void ask(false) }
-      else if ((state === 'waiting' || state === 'ending') && t >= until) void ask(false)
+      else if ((state === 'waiting' || state === 'ending') && t >= until && t >= next) void ask(false)
       else if (state === 'on' && t >= next) void ask(false)
       else if (state === 'off' && wanted && t >= next) void ask(false)
     },

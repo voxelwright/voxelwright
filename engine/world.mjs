@@ -724,6 +724,8 @@ function heed(words) {
       }
     } else if (tag === 16 && n >= 17 && !restoringDamage) {
       const childId = words[at], parentId = words[at + 1], cutKind = words[at + 8]
+      // (Cut: not a panel that came off in a crash, nor a wreck's hulk.)
+      if (cutKind < 4 && bodies.has(parentId)) harm.harmed(bodies.get(parentId))
       if (childId === parentId) {
         const id = bodies.get(childId), a = id ? alive.get(id) : undefined
         if (a && a.controls.scheme === 'drive') {
@@ -757,7 +759,7 @@ function heed(words) {
           }
         }
       }
-    } else if (tag === 6) broke.add(words[at])
+    } else if (tag === 6) { broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])) }
     i = at + n
   }
   for (const [id, a] of [...alive]) {
@@ -1908,7 +1910,7 @@ does.set('person', body.person)
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
 /** Whose doing it is when a player is hurt, and whether it reaches them (#2447, rules/harm.mjs): passive mode. */
-const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell })
+const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
 const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
     const torn = witness([0, ...at, radius, 0], 'loose')
@@ -2396,7 +2398,7 @@ function handle(said) {
     shock(ask.blast, ask.radius, ask.by)
     told(n, true, 'loose', torn)
   }
-  else if (ask.ignite) { harm.did(ask.by, ask.ignite, ask.radius); core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
+  else if (ask.ignite) { harm.did(ask.by, ask.ignite, ask.radius); harm.lit(ask.by, ask.ignite, ask.radius); core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
   else if (ask.ball) {
     const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind)
     blow.cannon(n, ask.by, Date.now())

@@ -24,6 +24,8 @@ export const ghostPhase = (frame: number, temporal: boolean): number => (tempora
 export interface GhostDraw { readonly far: number; draw(pass: GPURenderPassEncoder): void }
 /** Somebody at a wheel is drawn after the car round them, and what someone holds after them: they count as this much nearer (cells). */
 export const IN_CAR = 30, IN_HAND = 12
+/** How far a place is from the eye, both counted from the frame's anchor (cells): that lies up to 64 cells from the eye along each axis. */
+export const farFrom = (eye: ArrayLike<number>, x: number, y: number, z: number): number => Math.hypot(x - eye[0], y - eye[1], z - eye[2])
 /** Draws them once all that is solid has been, the farthest first: each is blended over what stands behind it, another ghost too. Empties the list. */
 export function drawGhosts(pass: GPURenderPassEncoder, list: GhostDraw[]): void {
   if (!list.length) return

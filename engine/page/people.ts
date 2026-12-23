@@ -28,7 +28,7 @@ import {
   type WeaponMount,
 } from './weapon-mesh.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
-import { drawGhosts, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
+import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -2801,7 +2801,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       for (let i = 0; i < drawnWeapons.length; i++) {
         const at = i * WEAPON_FRAME, mesh = drawnWeapons[i], entry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
         if (entry?.state !== 'ready' || !blend || !(weaponFrames[at + 12] < 0)) continue
-        out.push({ far: Math.hypot(weaponFrames[at + 3], weaponFrames[at + 7], weaponFrames[at + 11]) - IN_HAND, draw(pass) {
+        out.push({ far: farFrom(uniformData, weaponFrames[at + 3], weaponFrames[at + 7], weaponFrames[at + 11]) - IN_HAND, draw(pass) {
           pass.setBindGroup(0, view0)
           pass.setBindGroup(1, litFor(panes))
           pass.setPipeline(blend)
