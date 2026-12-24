@@ -10,9 +10,9 @@ import { grey, hue, k, type Fitting } from './interior-modules.ts'
 import { palette } from './palette.ts'
 import { stockFront, type FrontTrade } from './shop-props.ts'
 import { hashStr } from './sign-slots.ts'
-import { DISPLAY_PANE, type StreetFront } from './storefront-layout.ts'
+import { DISPLAY_LAMP, DISPLAY_PANE, type StreetFront } from './storefront-layout.ts'
 
-const WOOD = 10, STEEL = 12, LAMP = 15
+const WOOD = 10, STEEL = 12
 /** How far back the room goes, and the timber behind and over it, so a shot through the goods does not reach the house. */
 const ROOM = 20, BACK = 4, OVER = 3
 export const FRONT_DEPTH = ROOM + BACK
@@ -45,7 +45,7 @@ function paintOf(r: number, g: number, b: number): number {
 }
 // shop-shading.ts `paint` and `canvas`, by the same seeds. The paints are chosen by hand, as the paint, its light and
 // its dark: the nearest to a navy by measure is a teal.
-const PAINT = [[132, 135, 131], [32, 35, 22], [162, 165, 161], [42, 45, 22], [45, 44, 42], [142, 145, 141]]
+const PAINT = [[132, 135, 135], [32, 35, 22], [162, 165, 165], [42, 45, 22], [45, 44, 42], [142, 145, 145]]
 
 /** One sheet of glass, in the front's own cells: `x0..x1`, `y0..y1`, `z0..z1`. It breaks as one. */
 export type Pane = readonly [number, number, number, number, number, number]
@@ -80,8 +80,8 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   }
   const [paint, light, dark] = PAINT[f.seed % 6].map(i => k(WOOD, i))
   const cream = paintOf(0.72, 0.58, 0.4), brass = k(STEEL, hue(3, 4)), iron = k(WOOD, grey(12))
-  // A dark amber: the city's shader lights a lamp cell by how strong its colour is, and hue(3, 0) as a street lamp.
-  const amber = k(LAMP, hue(2, 7)), stone = k(WOOD, hue(2, 8))
+  // Not hue(3, 0): the shaders light that colour of lamp as a street lamp, a white square.
+  const amber = DISPLAY_LAMP, stone = k(WOOD, hue(2, 8))
   const plank = k(WOOD, hue(2, 9)), wall = k(WOOD, hue(2, 6))
 
   // The room behind: floor, walls and ceiling round air.
@@ -167,15 +167,15 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     box(x - 1, x + 1, 22, 23, 2, 4, iron)
     box(x - 2, x + 2, 21, 22, 1, 5, iron)
     box(x - 1, x + 1, 20, 21, 2, 4, amber)
-    lamp(x, 20, 3, 0.8)
+    lamp(x, 20.5, 3, 0.8)
     // Its twin over the shelves throws the warm pool on the wall behind.
     box(x, x + 1, 27, HEAD, 13, 15, iron)
     box(x - 1, x + 1, 26, 27, 13, 15, iron)
     box(x - 1, x + 1, 25, 26, 13, 15, amber)
-    lamp(x, 25, 14, 1.1)
+    lamp(x, 25.5, 14, 2)
   }
   const mid = (a0 + a1) / 2
   box(mid - 1, mid + 1, HEAD - 2, HEAD - 1, 3, 5, amber)
-  lamp(mid, HEAD - 2, 4, 0.5)
+  lamp(mid, HEAD - 1.5, 4, 0.5)
   return { width: W, boxes, panes, lamps }
 }

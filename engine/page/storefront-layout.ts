@@ -40,6 +40,8 @@ export const sameFront = (a: StreetFront, b: StreetFront) =>
 // The ordinary unlit window code (248) is shared across the Bay. Only the
 // polished version on a display gets clear transmission and a cut edge.
 export const DISPLAY_PANE = (248 << 8) | 128 | 11
+/** A bulb in a display, polished amber. Whoever lays it lights it, so it is not one of the lamps people place (edit-reactions.ts). */
+export const DISPLAY_LAMP = (43 << 8) | 128 | 15
 
 const FOOD_CATEGORIES = new Set([
   'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',

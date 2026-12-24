@@ -1379,8 +1379,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const mountLights = (place: StorePlaceMeta, fit: WalkInPlacement) => {
     if (fit.front) {
       downlights.set(place.id, fit.front.lamps.map(({ at: [x, y, z], power }) => {
-        const at = walkInLocalToWorld(fit, x / M, y / M, z / M)
-        return { at, mount: walkInLocalToWorld(fit, (x - 0.5) / M, (y - 0.5) / M, (z - 0.5) / M), power }
+        // Just under the bulb: from inside its own cells it would light nothing.
+        const at = walkInLocalToWorld(fit, x / M, (y - 1.5) / M, z / M)
+        return { at, mount: walkInLocalToWorld(fit, (x - 0.5) / M, y / M, (z - 0.5) / M), power }
       }))
       return
     }

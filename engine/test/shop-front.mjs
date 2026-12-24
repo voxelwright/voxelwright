@@ -4,6 +4,7 @@
 // The made street always runs. The two shops at the head of Clay run on the city's own tiles and the real core where
 // they are here (ENGINE_SF_DIST), hits and falling cells and all.
 import assert from 'node:assert/strict'
+import { lampTracker } from '../page/edit-reactions.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -133,6 +134,17 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   assert.ok(!laid[1] && !laid[4] && !laid[5], 'no painted window, pier or end where the real one stands')
   assert.ok(laid[2] === 1 && laid[3] === 1, 'its board stays')
   assert.ok(!off[6] && laid[6] === 1 && laid[7] === 1, 'a front has its cloth, on a house with no awning too')
+  // Its lamps light the room: each asks for its own bulb's cell first, and a probe beside a small one finds it gone.
+  const lit = []
+  manager.lights({ addPoint: (...a) => lit.push(a), addSpot: () => assert.fail('a front has no spots') })
+  assert.equal(lit.length, planFront(front, Array(frontWidth(front)).fill(0)).lamps.length, 'every lamp of a whole front is lit')
+  for (const [x, y, z] of lit) assert.ok(!land.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), 'its light hangs free, not shut in its own bulb')
+  // The page gives a lamp somebody places a wide white light of its own. One of those per shop was a blot on the wet road.
+  const placedLamps = [], track = lampTracker(placedLamps)
+  track(log[0])
+  assert.equal(placedLamps.length, 0, 'a front lights its own lamps')
+  track(rows([0, 2, 5, 5, 15 | 43 << 8], [0, 5, 5, 2, 6, 6]))
+  assert.equal(placedLamps.length, 1, 'a lamp somebody places still gives light')
   // Nobody is sent there.
   const id = manager.shopStats().active[0].id
   assert.ok(!placed.length && !manager.isWalkInReady(id) && manager.currentPlace === null && manager.blueprintFor(id) === undefined)
