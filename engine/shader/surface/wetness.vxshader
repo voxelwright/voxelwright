@@ -79,12 +79,12 @@ shader surface_wetness {
     return safe_normalize_up(blended)
   }
 
-  // Upright/wall rain wetness: splash band near ground (4-cell decay), runoff streaks, sky openness.
-  // 0.77880078 = exp(-1 / 4), matching exp(-height_cells / 4.0) to float32 precision.
+  // Upright/wall rain wetness: splash band at the ground, runoff streaks, sky openness.
+  // Drops off the pavement keep the lowest 5 cells soaked, and none reach past 8.
   fn wall_rain_cover(rain: unit, height_cells: float, runoff: unit, openness: unit) -> unit {
     let rain_w: unit = saturate(rain)
     let h_pos: float = clamp(height_cells, 0.0, 80.0)
-    let splash: float = 0.85 * pow(0.77880078, h_pos)
+    let splash: float = 0.85 * (1.0 - smoothstep(5.0, 8.0, h_pos))
     let streak: float = 0.70 * saturate(runoff)
     let sky: float = 0.25 * saturate(openness)
     return saturate(rain_w * max(splash, max(streak, sky)))
