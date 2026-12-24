@@ -910,9 +910,10 @@ function buildSyntheticCarGlb({
     await early.loadModel(shipped.id, [])
     assert.equal(asked() - before, everyUrl.length * 2, 'a car let go is fetched for its own load')
     early.unload()
+    before = asked()
     await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
     await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
-    assert.ok(everyUrl.every(url => asks.get(url).length <= 3), 'a page that draws no such car fetches nothing for it')
+    assert.equal(asked(), before, 'a page that draws no such car fetches nothing for it')
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
