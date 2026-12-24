@@ -297,7 +297,7 @@ export interface TrafficShared {
   reachable: (feet: readonly number[] | null) => void
   passKind: (car: Car, kmh: number) => "car" | "truck" | "tram" | "train"
   passBy: (car: Car, eye: readonly number[], listen: boolean) => void
-  spawn: (view: View, any: boolean, landing?: boolean) => void
+  spawn: (view: View, any: boolean, landing?: boolean) => boolean
   standsAside: (c: Car) => boolean
   laneInto: (c: Car, to: Road, lane: number) => number
   oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => boolean
@@ -534,7 +534,7 @@ export function createTrafficShared(
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
-    passBy: () => {}, spawn: () => {}, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
+    passBy: () => {}, spawn: () => true, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),
     exitPathFor: () => ({ pts: [], cum: [] }), enterPathFor: () => ({ pts: [], cum: [] }), attachToCityRoad: () => false,
     spawnDepotRobotaxi: () => { throw new Error('uninitialized') }, hideDepot: () => {}, hideStations: () => {},

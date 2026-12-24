@@ -31,6 +31,7 @@ import {
   BEHIND_TO,
   BROADWAY_BORE_WAY,
   CAR_DRAWN,
+  FILL_CARS,
   FAST,
   GRID,
   LINE_LAYER,
@@ -901,11 +902,15 @@ export function createTrafficSpawn(tc: TrafficShared) {
   }
 
   // ── Waking, landing, living, sleeping ──
-  const spawn = (view: View, any: boolean, landing = false) => {
-    if (tc.placeConfig.trafficDensity <= 0) return
+  /** How far the first fill has got: the tries made for each street of the player's, and for the others. */
+  const fill = [0, 0, 0]
+  /** Puts cars on the streets. With `any`, the first fill, it is called frame after frame until it says that it is done. */
+  const spawn = (view: View, any: boolean, landing = false): boolean => {
+    if (tc.placeConfig.trafficDensity <= 0) return true
+    if (any && !tc.traffic.length) fill.fill(0)
     const eye = view.eye
     const nowSpawn = tc.o.clock() * 1000
-    if (!any && Math.hypot(eye[0] - tc.spawnEyeX, eye[2] - tc.spawnEyeZ) < 100 && nowSpawn >= tc.spawnAt && nowSpawn - tc.spawnAt < 200) return
+    if (!any && Math.hypot(eye[0] - tc.spawnEyeX, eye[2] - tc.spawnEyeZ) < 100 && nowSpawn >= tc.spawnAt && nowSpawn - tc.spawnAt < 200) return true
     tc.spawnAt = nowSpawn; tc.spawnEyeX = eye[0]; tc.spawnEyeZ = eye[2]
     tc.spawnNear.length = 0; tc.spawnSeen.clear(); tc.spawnShares.length = 0
     const near = tc.spawnNear, seen = tc.spawnSeen, shares = tc.spawnShares
@@ -924,7 +929,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (tc.racing) want = Math.round(want * tc.racing.density)
     const cars = carModels()
     const firstRobotaxi = ROBOTAXI_SERVICES.length ? robotaxiModels.get(ROBOTAXI_SERVICES[0].id) : undefined
-    if ((!cars.length && !firstRobotaxi) || !total || want <= 0) return
+    if ((!cars.length && !firstRobotaxi) || !total || want <= 0) return true
     const hasEscapeRoad = near.some((cand) => cand.open !== false && !cand.blocked && !cand.tunnel && cand.layer >= 0 && !leadsToDeadEnd(cand))
     let activeEmergencyCount = 0
     for (let i = 0; i < tc.traffic.length; i++) if (tc.traffic[i].emergency) activeEmergencyCount++
@@ -938,13 +943,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
     const { short } = mine
     short[0] = short[1] = 0
     mine.about.clear()
+    let made = 0
     tc.ensureAllVehicleGrid()
     // Before they have landed at a crossing either street may be the one they will look along: both are supplied.
     const streets = tc.racing ? 0 : landing ? 2 : 1
     for (let pass = 0; pass <= streets; pass++) {
       const joins = pass < streets
       if (joins) { lookAlong(view, landing, pass === 1); countShort(want, any) }
-      for (let tries = 0; tries < (any ? (joins ? 160 : 300) : joins ? 12 : 6); tries++) {
+      const kind = joins ? pass : 2
+      for (let tries = any ? fill[kind] : 0; tries < (any ? (joins ? 160 : 300) : joins ? 12 : 6); tries++) {
+        if (any) fill[kind] = tries + 1
         if (joins ? short[0] + short[1] <= 0 : tc.traffic.length >= want) break
         let r: Road | undefined
         const k = joins && tc.random() * (short[0] + short[1]) < short[0] ? 0 : 1
@@ -1005,8 +1013,11 @@ export function createTrafficSpawn(tc: TrafficShared) {
         pose(c, true)
         tc.traffic.push(c)
         if (joins) short[k]--
+        if (any && ++made >= FILL_CARS) return false
       }
     }
+    if (any) fill.fill(0)
+    return true
   }
 
   /** A car that backs up to end a standoff, or stands aside after it: nobody gives way to it. */

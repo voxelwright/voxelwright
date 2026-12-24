@@ -24,6 +24,8 @@ import {
   type Junction,
   type Road,
   type TrafficObstacle,
+  LANE_CELLS,
+  PAVEMENT_TOP,
 } from './types.ts'
 import {
   VF_DMG_HIT,
@@ -68,6 +70,8 @@ const STOOD_S = 75
 const STANDOFF_S = 4
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
+/** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells). */
+const ROUND_BODY_S = 1.5, ROUND_BODY_V = 28, ROUND_BODY_ROOM = 9
 /** Cells a second that a car backs up, and the room it leaves behind it to another body, and to a person or a hole. */
 export const BACK_SPEED = 14
 const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
@@ -438,6 +442,49 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (const o of move?.cars ?? []) { o.backing = move!.by; tc.letGo(o) }
   }
 
+  /** Since when each body on foot (a player's) has stood where it is. */
+  const bodyStands: { x: number; z: number; at: number }[] = []
+  /** Whether a car that swings out round somebody will be past their side by the time it gets to them, `g` cells on. */
+  const willClear = (c: Car, hx: number, hz: number, ob: { x: number; z: number }, g: number): boolean => {
+    const right = (ob.z - c.z) * hx - (ob.x - c.x) * hz, short = c.model.wide / 2 + 6 - Math.abs(right)
+    if (short <= 0) return true
+    const out = c.overtake!.shiftTarget - (c.overtakeShift ?? 0)
+    return out * right < 0 && Math.abs(out) >= short && short < g * 0.3
+  }
+  /** Sends a car round a person who stands in its way, on the side with the shorter way, if there is roadway free there: no
+   * car, no wall, no pavement, and on a two-way street nobody oncoming. */
+  const goRound = (c: Car, r: Road, hx: number, hz: number, ob: { x: number; z: number }) => {
+    const ahead = (ob.x - c.x) * hx + (ob.z - c.z) * hz, right = (ob.z - c.z) * hx - (ob.x - c.x) * hz
+    const half = c.model.wide / 2, room = half + 3 + ROUND_BODY_ROOM, dist = ahead + c.model.long + 20
+    const ways = [right - room, right + room].sort((a, b) => Math.abs(a) - Math.abs(b))
+    // Who queues behind it waits for it already, and is no reason to stay: only who comes up beside it is.
+    const near = tc.queryLocalAiObstacles(c.x, c.z, dist + 140).filter((o) => {
+      const on = (o.x - c.x) * hx + (o.z - c.z) * hz, off = Math.abs((o.z - c.z) * hx - (o.x - c.x) * hz)
+      return on > -(c.model.long / 2 + o.halfL) || (o.v > 3 && off > half + o.halfW)
+    })
+    for (const shift of ways) {
+      if (Math.abs(shift) > LANE_CELLS) continue
+      const opposing = !(r.flags & 1) && (laneOff(r, c.lane!) + shift) * tc.sideSign < half
+      if (!isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: half, v: c.v, lateralShift: shift, forwardClear: dist, opposingLane: opposing, margin: 4 }, near)) continue
+      if (!tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, dist, shift, Math.max(9, half)) || !onRoadway(c, r, dist, shift + Math.sign(shift) * half)) continue
+      c.overtake = { shiftTarget: shift, clearS: c.s! + ahead + c.model.long / 2 + 12, roadKey: r.key, startedAt: tc.simTimeNow(), aroundBody: true }
+      c.stuck = 0
+      return
+    }
+  }
+  /** Whether a line beside a car's lane, `side` cells to its right, stays off the pavement for `dist` cells on. */
+  const onRoadway = (c: Car, r: Road, dist: number, side: number): boolean => {
+    const top = tc.o.land.top_at
+    if (!top) return true
+    let road = r, from = c.s!
+    for (let d = 0; d <= dist; d += 12) {
+      if (from + d > road.len && c.next && road !== c.next) { from -= road.len; road = c.next }
+      lanePoint(road, Math.min(c.lane!, road.lanes - 1), Math.min(road.len, from + d), tc.Q)
+      if (top(Math.round(tc.Q.x - tc.Q.tz * side), Math.round(tc.Q.z + tc.Q.tx * side)) === PAVEMENT_TOP) return false
+    }
+    return true
+  }
+
   const drive = (dt: number, view: View, t: number) => {
     if (dt <= 0) return
     const simTime = tc.simTimeNow()
@@ -563,8 +610,12 @@ export function createTrafficDrive(tc: TrafficShared) {
       pushObstacle({ x, y, z, long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true })
       tc.pushPedPt(x, z, pedPtIdx++)
     }
+    let bodyIdx = 0
     for (const b of tc.o.bodies()) {
-      pushObstacle({ x: b[0], y: b[1], z: b[2], long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true })
+      const was = bodyStands[bodyIdx]
+      const since = was && Math.hypot(was.x - b[0], was.z - b[2]) < 5 ? was : (bodyStands[bodyIdx] = { x: b[0], z: b[2], at: simTime })
+      bodyIdx++
+      pushObstacle({ x: b[0], y: b[1], z: b[2], long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true, stood: Math.max(0, simTime - since.at) })
       tc.pushPedPt(b[0], b[2], pedPtIdx++)
     }
     const nearPeds = tc.hooks.getNearPeds()
@@ -632,7 +683,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
-      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false
+      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
@@ -643,8 +694,11 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) continue
         let g = trafficObstacleGap(tc.meCarScratch, ob)
         if (g === Infinity) continue
-        if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
+        if (ob.stood !== undefined && c.overtake?.aroundBody) {
+          if (willClear(c, hx, hz, ob, g)) continue
+        } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
         if (g < gap) {
+          body = ob.stood !== undefined ? ob : undefined
           gap = g
           lead = ob.v * (ob.hx * hx + ob.hz * hz)
           why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
@@ -846,6 +900,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (sy?.yielding) v0 = Math.min(v0, Math.max(6, tc.limit(r) * sy.speedCapScale))
       if (emergencyCaution) v0 = Math.min(v0, 46)
+      if (c.overtake?.aroundBody) v0 = Math.min(v0, ROUND_BODY_V)
 
       let rtStuck = vehicleRtStuckOf(c.lifecycle)
       if (isRT) {
@@ -1165,6 +1220,11 @@ export function createTrafficDrive(tc: TrafficShared) {
           }
         }
       }
+      if (why === 'person' && body && !shifted && !rtStuck && !syYielding && !held && onStraightSegment && !c.overtake && c.v < 2
+        && body.stood! > ROUND_BODY_S && (c.pedBlockedTime ?? 0) > profile.hornImpatience + ROUND_BODY_S && simTime >= (c.laneChangeCoolAt ?? 0)) {
+        c.laneChangeCoolAt = simTime + 1.4
+        goRound(c, r, hx, hz, body)
+      }
       if (!shifted && !c.overtake && c.v < 2) {
         if (livingObstruction && (c.blockedAheadTime ?? 0) >= reactDelay && (triedBypass || !onStraightSegment)) {
           c.waitReason = 'obstruction-no-bypass'
@@ -1174,7 +1234,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       const ackermannRate = Math.min(18, Math.max(0, c.v) * 0.40)
-      const closeBypassActive = !rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater') && gap <= 6 && c.v < 6
+      const closeBypassActive = !rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater' || c.overtake?.aroundBody) && gap <= 6 && c.v < 6
       const bypassRate = closeBypassActive ? Math.max(ackermannRate, 6.0) : ackermannRate
       let latVel = 0
       if (c.laneShift) {
@@ -1189,7 +1249,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (c.overtake) {
         const overtakeAge = simTime - (c.overtake.startedAt ?? 0)
         const shiftingOut = Math.abs(c.overtakeShiftVel ?? 0) > 0.8 && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
-        const blockedOvertake = overtakeAge > 0.8 && !shiftingOut && c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
+        const blockedOvertake = overtakeAge > 0.8 && !shiftingOut && c.v < 6 && (why === 'car' || why === 'vehicle' || (why === 'person' && c.overtake.aroundBody)) && (c.stuck ?? 0) > 0.6
         const aroundCar = c.overtake.aroundId !== undefined ? tc.vehicles.getById(c.overtake.aroundId) : null
         const aroundGone = c.overtake.aroundId !== undefined && (
           !aroundCar ||

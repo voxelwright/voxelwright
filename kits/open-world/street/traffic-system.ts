@@ -339,9 +339,10 @@ export function createTrafficSystem(
     if (roads.size && ready.size && known && (tc.filled ? simDt > 0 : !aloft(eye))) {
       if (!tc.filled) tc.probes = 400
       const from = tc.filled ? view : landingView(view)
-      tc.spawn(from, !tc.filled, from !== view)
-      tc.busSpawn(from, !tc.filled, o.clock())
-      tc.filled = true
+      if (tc.spawn(from, !tc.filled, from !== view)) {
+        tc.busSpawn(from, !tc.filled, o.clock())
+        tc.filled = true
+      }
     }
     lap('spawn')
     tc.drive(simDt, view, o.clock())
