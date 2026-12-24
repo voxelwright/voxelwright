@@ -237,6 +237,15 @@ const FRONT_UNEVEN: f32 = 4.0;
 /// How far out of its front a pilaster, a door's jamb, a stoop or the next house may stand and be slid past (cells). What
 /// stands out further is a wall across the way.
 const FRONT_RELIEF: f32 = 7.0;
+/// How near to the way out of its front a touch may face and be left as it is (cosines). 10 degrees along uneven houses: the
+/// line through them is that far off by itself. 2 along an even wall, whose line is true. Clay St runs 9.4 degrees off the
+/// grid of cells, and its walls all read as if they ran along it: at 45 degrees, on one side of the street, that pushed a
+/// car straight back through its middle, and it stood there nose in with the driver's foot down (#2590).
+const FRONT_TRUE: f32 = 0.985;
+const FRONT_TRUE_EVEN: f32 = 0.9995;
+/// How unevenly an even wall stands round the line through it (cells, root mean square). Drawn askew over the grid it makes
+/// under half a cell of it, and one house 0.5 m out of the next's line makes 2.
+const FRONT_EVEN: f32 = 1.0;
 /// How deep a touch on such an edge is told (cells): the car is put out past it at 5 m/s, not thrown out in one step.
 const FRONT_DEEP: f32 = 2.0;
 
@@ -287,8 +296,9 @@ impl Front {
         front
     }
 
-    /// The way out of the front round a touch at `r` from the vehicle's middle, level, or none where it makes no one front.
-    fn face(&self, r: V) -> Option<V> {
+    /// The way out of the front round a touch at `r` from the vehicle's middle, level, and how unevenly it stands (cells), or
+    /// none where it makes no one front.
+    fn face(&self, r: V) -> Option<(V, f32)> {
         let (mut all, mut mid, mut many) = (0.0f32, [0.0f32; 2], 0);
         // (Further off, the looks are further apart, and each stands for as much more of the wall.)
         let near = || self.seen[..self.count].iter().filter(|s| {
@@ -310,7 +320,8 @@ impl Front {
         // The line the least way off all of them: its spread along and across.
         let (half, turn) = ((xx + zz) * 0.5, (((xx - zz) * 0.5) * ((xx - zz) * 0.5) + xz * xz).sqrt());
         let (long, thick) = (half + turn, (half - turn).max(0.0));
-        if (thick / all).sqrt() > FRONT_UNEVEN || long < 4.0 * thick {
+        let uneven = (thick / all).sqrt();
+        if uneven > FRONT_UNEVEN || long < 4.0 * thick {
             return None;
         }
         let along = if xx >= zz { [long - zz, xz] } else { [xz, long - xx] };
@@ -320,7 +331,7 @@ impl Front {
         }
         let n = [-along[1] / size, 0.0, along[0] / size];
         // Towards the vehicle, which is at the middle of it all.
-        Some(if n[0] * mid[0] + n[2] * mid[1] > 0.0 { [-n[0], 0.0, -n[2]] } else { n })
+        Some((if n[0] * mid[0] + n[2] * mid[1] > 0.0 { [-n[0], 0.0, -n[2]] } else { n }, uneven))
     }
 
     /// Turns the touches of a vehicle at `pos` with what stands out of a front by less than `FRONT_RELIEF` to the way out
@@ -330,10 +341,11 @@ impl Front {
             if n[1].abs() > 0.3 {
                 return true;
             }
-            let Some(face) = self.face(*r) else { return true };
+            let Some((face, uneven)) = self.face(*r) else { return true };
             // Never out through a face that looks the way the point itself sticks out (as `way_back`), nor back into the wall.
             let reach = dot(*r, *r).sqrt();
-            if dot(*n, face) >= 0.985 || dot(*n, face) < -0.1 || dot(face, *r) > reach * 0.35 {
+            let right = if uneven < FRONT_EVEN { FRONT_TRUE_EVEN } else { FRONT_TRUE };
+            if dot(*n, face) >= right || dot(*n, face) < -0.1 || dot(face, *r) > reach * 0.35 {
                 return true;
             }
             // Out along the front, at the height of the touch, to the first open cell.
@@ -670,4 +682,30 @@ pub(super) fn sweep_world_point(
         return Some((n, sep, middle));
     }
     None
+}
+
+/// Where a wall that is as high pushes a vehicle, from its middle up (cells).
+const WALL_PUSHES: f32 = -1.0;
+
+/// Has a wall that stands at the height of a vehicle's middle too push it there, and not where it came first. The bumper of
+/// a drawn car is half a metre under its middle and ahead of all else, so the side of a house took 54 km/h off it down there
+/// in one step and threw it on its side (Clay St at 740 m, 45 degrees and 90 km/h: 372 degrees/s of roll, #2590). A car's
+/// front gives until the whole height of it is on the wall. What is lower than the middle still trips it.
+pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin, ground: &mut Ground) {
+    if turn(b.rot, [0.0, 1.0, 0.0])[1] < 0.8 {
+        return;
+    }
+    for (r, ahead, n, _) in found.iter_mut().filter(|f| f.2[1].abs() <= 0.3 && f.0[1] < WALL_PUSHES) {
+        // (A swept touch says by itself where the wall will be met.)
+        let swept = *ahead != [0.0; 3];
+        let p = sub(if swept { *ahead } else { *r }, scale(*n, 0.6));
+        let c = origin.cell(add(b.pos, [p[0], WALL_PUSHES, p[2]]));
+        if !ground.stops(c[0], c[1], c[2]) {
+            continue;
+        }
+        if swept {
+            ahead[1] += WALL_PUSHES - r[1];
+        }
+        r[1] = WALL_PUSHES;
+    }
 }
