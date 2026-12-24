@@ -152,4 +152,6 @@ export interface SculptedCarRuntimeOptions {
   readonly vlodEvictHoldSec?: number
   /** Maximum concurrent L0 cars (`0` on phones to stay on L1–L4 `_base.vlod` without downloading `_hi.glb`). */
   readonly maxL0?: number
+  /** True while the opaque loader hides the world: uploads are not spread over frames then (`sliced-upload.ts`). */
+  readonly unseen?: () => boolean
 }

@@ -121,6 +121,19 @@ await check('a high tier is spread over frames, none over the budget', async () 
   }
 })
 
+await check('behind the opaque loader a tier goes up at once, and is spread from the moment the loader goes', async () => {
+  const f = fakeDevice(), budget = 4 * MB
+  let loader = true
+  const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame, unseen: () => loader })
+  await store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0)
+  assert.equal(f.frames.length, 1, `no frame waited for (${f.frames.length} frames)`)
+  loader = false
+  const before = f.frames.length
+  await store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0)
+  const after = f.frames.slice(before)
+  assert.ok(after.length >= 7 && Math.max(...after) <= budget, `spread again (${after.length} frames, worst ${(Math.max(...after) / MB).toFixed(1)} MB)`)
+})
+
 await check('textures the device compresses are spread the same way, every row of every level encoded', async () => {
   const f = fakeDevice(['texture-compression-bc']), budget = 4 * MB
   const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })

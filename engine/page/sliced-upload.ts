@@ -23,6 +23,8 @@ export interface UploadPaceOptions {
   readonly nextFrame?: () => Promise<void>
   /** Shortest time between windows, whatever the display's refresh: a 165 Hz panel's frames come 3 to a 55 fps lock. */
   readonly minIntervalMs?: number
+  /** True while nothing of the world shows (the opaque loader is up): writes then go as they come, for no frame waits on them. */
+  readonly unseen?: () => boolean
 }
 
 export interface SlicedUploadOptions extends UploadPaceOptions {
@@ -68,10 +70,11 @@ export function createUploadPace(opts: UploadPaceOptions = {}) {
   return {
     budget,
     /** Whether `n` more bytes fit in the current window now. */
-    fits(n: number): boolean { return spent === 0 || spent + n <= budget },
+    fits(n: number): boolean { return spent === 0 || spent + n <= budget || opts.unseen?.() === true },
     /** Takes `n` bytes of a window, waiting for one with room (opening new ones as frames pass). The check and the
      *  take happen in one step, so uploads resuming together cannot both fill the same window. */
     async take(n: number): Promise<void> {
+      if (opts.unseen?.()) return
       while (spent > 0 && spent + n > budget) {
         waiting ??= turn().finally(() => { waiting = null })
         await waiting

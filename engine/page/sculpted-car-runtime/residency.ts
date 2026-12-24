@@ -16,7 +16,7 @@ export function createResidency(
 ) {
   const { device, slots, byId, damageBridge } = state
   const { createBatchBindGroup } = bindings
-  const { uploadTier, uploadVlodBase, destroyTier, destroyAllTiers } = createTierStorage(device, gpu)
+  const { uploadTier, uploadVlodBase, destroyTier, destroyAllTiers } = createTierStorage(device, gpu, { unseen: opts.unseen })
   const warnedTrafficFallback = new Set<string>()
 
   function evictHi(slot: SculptedModelSlot, countEviction = false): void {

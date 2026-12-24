@@ -183,6 +183,8 @@ export function createHuskStreet(
     sculptedQuery?: Pick<URLSearchParams, 'get' | 'has'> | null
     shippedSculpted?: readonly ShippedSculptedPackage[]
     vlodEvictHoldSec?: number
+    /** True while the opaque loader hides the world: model uploads are not spread over frames then (sliced-upload.ts). */
+    unseen?: () => boolean
   } = {},
 ): HuskStreet {
   const gpu = createHuskGpu(device)
@@ -289,6 +291,7 @@ export function createHuskStreet(
       shipped: opts.shippedSculpted ?? (opts.shippedSculpts as readonly ShippedSculptedPackage[] | undefined),
       shippedSculpts: shippedList,
       vlodEvictHoldSec: opts.vlodEvictHoldSec,
+      unseen: opts.unseen,
       maxL0: variant === 'phone' ? 0 : undefined,
       baseHref: typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : undefined,
     })

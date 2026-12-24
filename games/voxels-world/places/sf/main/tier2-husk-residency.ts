@@ -99,6 +99,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       shippedSculpted: shippedSculpted ?? LOCAL?.sculpted,
       variant: huskVariant,
       warmShadows: params.warmShadows,
+      unseen: opaqueLoaderUp,
     })
     // Pre-warm mesh car render + shadow pipelines asynchronously BEFORE publishing `hs`
     // so a failed warm or generation change unloads cleanly (#961, #1796).
