@@ -311,7 +311,7 @@ export interface GlowLookInput {
   readonly aspect?: number
   /** Wrapped world anchor phase `[x, y, z]` (mod 2048) so 3D grain/halftone never jumps across 64-cell shifts. */
   readonly worldAnchor?: readonly [number, number, number]
-  /** McGuire velocity-tile motion blur strength `0..1` (`0` disables; forced to `0` on `reducedMotion` or `cameraCut`). */
+  /** McGuire velocity-tile motion blur: frames of travel the shutter is open for, `0..6` (`0` disables; forced to `0` on `reducedMotion` or `cameraCut`). */
   readonly motionBlur?: number
   /** Max motion blur radius in pixels (default `24`, clamped `[4, 48]`). */
   readonly motionBlurMaxPx?: number

@@ -481,6 +481,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     glowRcasSharp: 0,
   }
   let eyeWasValid = false
+  let lookAsked = false, lookBuilt = false
   let taaPrevValid = false
   let taaPrevTanHalf = 1
   let taaPrevFlags = -1
@@ -1011,8 +1012,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
       const lowTierNow = pacing.tier === 'phone' || activeTierNow === 'min'
-      const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
-      const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch)
+      // The look comes from the marcher itself: the pillars load only when a photo tool asks for them, and motion blur
+      // waited on them without ever being drawn (#2572). Its shaders are built aside, so the first drive never stops for them.
+      const wantsLook = march.lookTheme !== 'natural' || march.motionBlur > 0 || Boolean(march.dof?.enabled)
+      if (wantsLook && !lookAsked) { lookAsked = true; void blit.warmLook().then((built) => { lookBuilt = built }) }
+      const rawGlowLook = wantsLook && lookBuilt ? march.buildGlowLook({ time: (now - started) / 1000 }) : null
+      const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch, frameMs)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let drewPieces = false
       let froxelFogRan = false

@@ -119,11 +119,11 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 0.8,
   reflectedSkyGain: 0.8,
   skyShGain: 1.0,
-  aerialGain: 1.0,
-  atmoHazeFloor: 0.15,
+  aerialGain: 2.2,
+  atmoHazeFloor: 1.3,
   // Round 2 (#1440): [0.1, 0.45, 1.4] drew a 24,103,247 sky, the bluest end of the plates (W-01 8,98,240; C-02 35,131,234;
   // DR-02 56,129,229), and lit every shaded wall with it. This is their middle.
-  rayleighScale: Object.freeze([0.2, 0.56, 1.3]) as readonly [number, number, number],
+  rayleighScale: Object.freeze([0.42, 0.72, 1.12]) as readonly [number, number, number],
   horizonWhiten: 0.4,
   clearCloudCover: 0.56,
   fogLowLying: 1,
@@ -133,19 +133,19 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   // Night (#1117): cobalt-indigo, never black (W-02, NR-01, NR-02, NR-04); the fill lifts shadowed streets out of crushed black.
   // The fill is the voxel GI's sky, so it lights pale walls as much as the road: at 3.5 the rain night's pale block and canopy
   // read as a lavender daylight wash (round 3). The road and dark paint keep their floor from the night lift instead.
-  nightZenith: Object.freeze([0.008, 0.018, 0.120]) as readonly [number, number, number],
-  nightHorizon: Object.freeze([0.060, 0.050, 0.160]) as readonly [number, number, number],
+  nightZenith: Object.freeze([0.012, 0.030, 0.085]) as readonly [number, number, number],
+  nightHorizon: Object.freeze([0.075, 0.115, 0.215]) as readonly [number, number, number],
   // Round 4 (Ally, Wave 6A): at 2.4 the fill still lit the unlit pale wall (70) above the lamp pool (66) and washed the pale
   // blocks lavender (0.265). The fill is now dimmer and cobalt (the tint, and no grey-out: the 55% grey the surveyed walls
   // put on the fill is what turned pale paint pale lavender and the rain night's mid-tones neutral). The road keeps its
   // floor from the up-facing night lift (march.ts NIGHT_LIFT_UP) and the facades their light from the street glow.
   nightFill: 1.7,
   // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey. Lower R keeps B/R >= 2.5 across Ultra, High and Medium.
-  nightOvercast: Object.freeze([0.11, 0.26, 0.68]) as readonly [number, number, number],
-  nightFillTint: Object.freeze([0.8, 0.9, 1.1]) as readonly [number, number, number],
+  nightOvercast: Object.freeze([0.13, 0.25, 0.46]) as readonly [number, number, number],
+  nightFillTint: Object.freeze([1.0, 0.95, 0.85]) as readonly [number, number, number],
   nightFillChroma: 1,
   // The night fog is indigo, not neutral grey (the rain night's mid-tones read grey: 0.428 neutral against the plates' <= 0.21).
-  nightFogTint: Object.freeze([0.04, 0.06, 0.13]) as readonly [number, number, number],
+  nightFogTint: Object.freeze([0.05, 0.075, 0.125]) as readonly [number, number, number],
   cityGlow: 0,
   fogBankBreakup: 1,
   fogBankReach: 2200,
@@ -378,12 +378,12 @@ export function nightWeight(day: number): number {
  * Style C street lamps at full night, against today's power. Round 4: at 1.85 the pool on the crossing (Ally, Wave 6A) was
  * 66 against the unlit pale wall's 70 and a cool R/B 0.95, because the road's indigo lift under it outweighed the lamp.
  */
-export const STREET_LAMP_GAIN = 3.8
+export const STREET_LAMP_GAIN = 1.7
 /**
  * Style C street lamp colour at full night (sodium amber), in place of today's (1, 0.78, 0.48). Under the indigo night lift
  * today's colour left the lamp pool on the crossing a cool grey (R/B 0.98); the plates' lamp pools are warm (NR-01 1.21, NR-02 1.37).
  */
-export const STREET_LAMP_TINT = [1.0, 0.5, 0.15] as const
+export const STREET_LAMP_TINT = [1.0, 0.66, 0.36] as const
 /**
  * Style C street glow at full night (#1117 round 4): the light the lamps, shop fronts and lit windows throw up onto the
  * walls, warm amber (linear RGB, as irradiance beside the night lift), full up to NIGHT_GLOW_FROM_M above the street and
@@ -395,9 +395,9 @@ export const STREET_LAMP_TINT = [1.0, 0.5, 0.15] as const
  * [1] from the eye, before the far model (which has no glow) takes over. The height is taken from the eye, so it slides
  * when the camera rises and is wrong across a hill (an uphill shop front gets none); the night anchors stand on level streets.
  */
-export const NIGHT_GLOW = [1.15, 0.69, 0.32] as const
-export const NIGHT_GLOW_FROM_M = 4
-export const NIGHT_GLOW_TO_M = 16
+export const NIGHT_GLOW = [0.70, 0.42, 0.20] as const
+export const NIGHT_GLOW_FROM_M = 1.5
+export const NIGHT_GLOW_TO_M = 10
 export const NIGHT_GLOW_EYE_M = 2
 export const NIGHT_GLOW_PALE = [0.3, 0.5] as const
 export const NIGHT_GLOW_FADE_M = [240, 360] as const
@@ -417,7 +417,7 @@ export const NIGHT_GLOW_FADE_M = [240, 360] as const
  * and lavender checks fail. The clear night (rain 0) and every daytime frame take none of it.
  */
 export const NIGHT_RAIN_GLOW = 1.2
-export const NIGHT_RAIN_FLOOR = 0.42
+export const NIGHT_RAIN_FLOOR = 0.15
 export const NIGHT_RAIN_SPILL = 2.8
 /**
  * WGSL expression: the street glow's weights (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the

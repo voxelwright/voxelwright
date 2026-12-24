@@ -367,7 +367,50 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
       }
     }
   }
+  // A lacquered panel is a mirror to a lamp: on a flat plate the whole lobe lands at once and a car behind turned the
+  // player's black tail panel white (#2591). Coated surfaces keep the glint and lose the flood.
+  if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }
   return ll_compressLocalLightHdr(diffSum, specSum);
+}
+`
+
+/**
+ * The lamps' diffuse light on a face, for a pass that paints its own materials with one irradiance (storefront-signs.ts):
+ * the same mask, falloff and shoulder as `evalLocalLights`, without the highlight. `paint` is the albedo the shoulder
+ * is taken at, so a cornice under a lamp stops where the wall behind it does.
+ */
+export const localLightsDiffuse = () => /* wgsl */ `
+fn localIrradiance(p: vec3f, n: vec3f, paint: f32) -> vec3f {
+  let gxy = vec2i(floor((p.xz - localLights.grid.xy) * localLights.grid.z));
+  if (localLights.info.x == 0u || any(gxy < vec2i(0)) || any(gxy >= vec2i(${GRID_DIM}))) { return vec3f(0.0); }
+  let idx = u32(gxy.y * ${GRID_DIM} + gxy.x);
+  let packed = localLights.cells[idx >> 1u];
+  let masks = select(packed.xy, packed.zw, (idx & 1u) != 0u);
+  var sum = vec3f(0.0);
+  for (var word = 0u; word < 2u; word++) {
+    var mask = select(masks.x, masks.y, word == 1u);
+    while (mask != 0u) {
+      let l = localLights.items[word * 32u + countTrailingZeros(mask)];
+      mask &= mask - 1u;
+      let toL = l.posRange.xyz - p;
+      let d2 = dot(toL, toL);
+      let norm2 = d2 * l.posRange.w;
+      if (norm2 >= 1.0 || d2 <= 1e-6) { continue; }
+      let L = toL * inverseSqrt(d2);
+      let ndl = dot(n, L);
+      if (ndl <= 0.0) { continue; }
+      var spot = 1.0;
+      if (l.dirCone.w > -1.5) {
+        let k = clamp((dot(-L, l.dirCone.xyz) - l.dirCone.w) * l.colSpot.w, 0.0, 1.0);
+        spot = k * k * (3.0 - 2.0 * k);
+        spot = mix(spot, spot * (0.38 + 0.62 * spot * spot), l.shape.y);
+      }
+      let win = 1.0 - norm2 * norm2;
+      sum += l.colSpot.rgb * (win * win / (1.0 + d2 * l.shape.x) * spot * ndl);
+    }
+  }
+  let peak = paint * max(sum.r, max(sum.g, sum.b));
+  return sum / (1.0 + max(peak - 0.26, 0.0) * 0.88);
 }
 `
 
@@ -1023,7 +1066,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const braking = stop > 0.05
         const wetTailBoost = 1 + frameWet * 0.65 * nightFade
         const wetBrakeBoost = 1 + frameWet * 0.90 * nightFade
-        const full = Math.max(tail * 0.85 * wetTailBoost, stop * 7.4 * lampDayScale * wetBrakeBoost)
+        const full = Math.max(tail * 0.85 * wetTailBoost, stop * (7.4 - 5.2 * nightFade) * (0.03 + 0.97 * nightFade) * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
@@ -1033,8 +1076,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const green = 0.012
           const blue = 0.003
-          const brakeRange = braking ? Math.round(52 + 88 * nightFade) : Math.round(64 + 36 * nightFade)
-          const brakeHalf = braking ? Math.round(14 + 26 * nightFade) : Math.round(16 + 12 * nightFade)
+          const brakeRange = braking ? Math.round(52 + 44 * nightFade) : Math.round(64 + 36 * nightFade)
+          const brakeHalf = braking ? Math.round(14 + 11 * nightFade) : Math.round(16 + 12 * nightFade)
           const spec = (braking ? 1.65 + 0.65 * nightFade : 1.15 + 0.35 * nightFade) * (1 + frameWet * 0.70 * nightFade)
           const score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {

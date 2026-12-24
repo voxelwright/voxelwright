@@ -66,7 +66,7 @@ export const ASPHALT = {
   styleBandIn: 0.45,
   styleBandOut: 0.7,
   /** Style C: what a soaked road's bare asphalt keeps of its albedo (wet porous binder; paint is left to its beads). */
-  styleWetDark: 0.72,
+  styleWetDark: 0.5,
   /**
    * Style C wet night (#1082 part 2, `asphaltWetWgsl`): the night factor is 1 at `g.day` up to `styleWetNightFrom` and
    * 0 from `styleWetNightTo`, so dusk blends and daytime rain keeps the default mirror.
