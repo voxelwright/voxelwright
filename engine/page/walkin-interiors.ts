@@ -843,9 +843,11 @@ export function brokenPane(fit: WalkInPlacement, pane: Pane, land: Pick<WalkInLa
   let glass = 0, air = 0
   const left: number[] = []
   for (let y = y0; y < y1; y++) for (let i = 0; i < rows.length; i += 3) for (let x = rows[i]; x < rows[i + 1]; x++) {
-    const kind = land.world_kind!(x, y, rows[i + 2]) & 15
+    // Only the front's own glass counts. The page's world takes a shell some frames after it is given, and the house's
+    // own shop window, glass and gaps, is in the same place until then.
+    const kind = land.world_kind!(x, y, rows[i + 2])
     if (!kind) air++
-    if (kind !== GLASS) continue
+    if (kind !== DISPLAY_PANE) continue
     glass++
     const last = left.length - 5
     if (last >= 0 && left[last + 1] === x && left[last + 2] === y && left[last + 3] === rows[i + 2]) left[last + 1]++
@@ -1340,6 +1342,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   let frontsSeen = -1
   /** Fronts whose panes an edit reached, and for how many frames more they are looked at. */
   const paneWatch = new Map<string, number>()
+  const paneCut = new WeakSet<Pane>()
   const readFronts = (named: readonly StorePlaceMeta[]) => {
     if (!fronts || fronts.revision === frontsSeen) return
     frontsSeen = fronts.revision
@@ -1366,8 +1369,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (!fit?.front || frames <= 0 || !stream.active.has(id)) { paneWatch.delete(id); continue }
       paneWatch.set(id, frames - 1)
       for (const pane of fit.front.panes) {
+        // The world is as late to take the rest of the pane as it is the shell, and one edit is enough.
+        if (paneCut.has(pane)) continue
         const rest = brokenPane(fit, pane, opts.land)
-        if (rest) opts.cut?.(rest)
+        if (rest) { paneCut.add(pane); opts.cut?.(rest) }
       }
     }
   }
@@ -1814,7 +1819,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         hasBreach(j.place.id, j.fit, opts.changes.editsSince(0), j.edit ?? cachedShell(j.key))) breached.add(j.place.id)
       mountLights(j.place, j.fit)
       // Glass can have been hit before this visit, or the wall behind the paint before there was a pane.
-      if (j.fit.front) paneWatch.set(j.place.id, PANE_FRAMES)
+      if (j.fit.front) {
+        for (const pane of j.fit.front.panes) paneCut.delete(pane)
+        paneWatch.set(j.place.id, PANE_FRAMES)
+      }
       job = null
       scanAcc = SCAN_INTERVAL_S
       return null

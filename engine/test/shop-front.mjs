@@ -62,7 +62,9 @@ assert.ok(!hasStoreInterior('front'))
 function madeStreet(f) {
   const memory = new WebAssembly.Memory({ initial: 1 }), over = new Map(), edits = []
   const deep = (x, z) => -((x + 0.5 - f.x) * f.nx + (z + 0.5 - f.z) * f.nz)
-  const base = (x, y, z) => y <= f.ground ? 7 : deep(x, z) > 0 && y < f.ground + 90 ? 9 : 0
+  // The house's own shop window is in the wall's face, as the core makes it, with an open door beside it.
+  const own = (x, y, z) => y > f.ground + 6 && y < f.ground + 26 && deep(x, z) <= 1.2 ? (x & 7 ? 255 << 8 | GLASS : 0) : 9
+  const base = (x, y, z) => y <= f.ground ? 7 : deep(x, z) > 0 && y < f.ground + 90 ? own(x, y, z) : 0
   const touched = []
   return {
     memory, over, edits,
@@ -85,15 +87,19 @@ function madeStreet(f) {
 }
 const hud = { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) }
 /** The walk-in manager as the page makes it, over `land`; `live` says which edits still stand. */
-function managerOver(land, fronts, live = new Set()) {
-  const log = []
-  const put = edit => { log.push(edit); land.write(edit); return log.length }
+function managerOver(land, fronts, live = new Set(), late = 0) {
+  const log = [], waiting = []
+  let clock = 0
+  // The page's world takes an edit some frames after it is given (paged-runtime.ts): `late` frames here.
+  const land1 = () => { while (waiting.length && waiting[0].at <= clock) land.write(waiting.shift().edit) }
+  const put = edit => { log.push(edit); if (late) waiting.push({ at: clock + late, edit }); else land.write(edit); return log.length }
   const placed = []
   const manager = createWalkInManager({ shopWindows: true, fronts, device: {}, format: 'rgba16float', pieces: {}, hud, input: { push: () => () => {} }, land,
     changes: { get editCount() { return log.length }, editsSince: n => log.slice(n) },
     lay: edit => { const n = put({ ...edit, walkInShell: true }); live.add(n); return n }, shellRetained: n => live.has(n),
     retire: seqs => { for (const n of seqs) live.delete(n); return true },
     cut: put, onPlacement: fit => placed.push(fit), blueprintFor: () => { throw Error('a front has no room') } })
+  if (late) { const frame = manager.frame; manager.frame = (...a) => { clock++; land1(); return frame.apply(manager, a) } }
   return { manager, log, live, placed, put }
 }
 const front = face(), frontAt = out => ({ x: (front.x + front.nx * out * 10) / 10, z: (front.z + front.nz * out * 10) / 10 })
@@ -135,6 +141,14 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   while (queue.length) for (const c of near(queue.pop().split(',').map(Number))) if (loose.delete(c.join())) queue.push(c.join())
   assert.equal(loose.size, 0, `${loose.size} cells hang in the air, one at ${[...loose][0]}`)
 
+  // The painted board hangs 3.1 cells out (shop-joinery.ts quad 2). A cell of the front that stands further out there
+  // shows as an upright line across the shop's sign.
+  const corner = (Math.abs(front.nx) + Math.abs(front.nz)) / 2
+  for (const key of shell.keys()) {
+    const [x, y, z] = key.split(',').map(Number)
+    if (y - front.ground >= 31) assert.ok((x + 0.5 - front.x) * front.nx + (z + 0.5 - front.z) * front.nz + corner < 3.1, `the front pokes through its painted board at ${key}`)
+  }
+
   // One hole in one pane: the rest of that pane follows, and nothing else.
   const fit = fitStreetFrontage({ id, name: '', category: 'front', front, x: 0, z: 0 }, land)
   const before = new Map(land.over)
@@ -167,6 +181,19 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   put(rows([b[0], b[0] + 3, b[1], b[2], 0], [...b, b[0] + 3, b[1] + 1, b[2] + 3]))
   assert.ok(!panels(land, fronts)[2], 'a hit on the board takes the board')
   console.log(`shop-front: made street: ${shell.size} cells and ${words.length * 4 >> 10} KB a front, one pane of ${gone} cells goes for one cell hit`)
+}
+{
+  // A world late to take the shell still shows the house's own window there, glass and gaps. That is no broken pane.
+  const land = madeStreet(front), fronts = new StreetFronts()
+  panels(land, fronts)
+  const { manager, log, put } = managerOver(land, fronts, new Set(), 6)
+  drive(manager, 12, 120)
+  assert.equal(log.length, 1, `nobody has touched it, and ${log.length - 1} cuts were made in it`)
+  const [key] = [...land.over].find(([key, kind]) => (kind & 15) === GLASS && Number(key.split(',')[1]) === front.ground + 12)
+  const [x, y, z] = key.split(',').map(Number)
+  put(rows([x, x + 1, y, z, 0], [x, y, z, x + 1, y + 1, z + 1]))
+  drive(manager, 12, 120)
+  assert.equal(log.length, 3, 'one hit and one edit for the rest of the pane, however late the world is')
 }
 {
   // A shop of the directory on the same wall has its own way (walkin-interiors.ts `measure`), and a hill too steep has none.

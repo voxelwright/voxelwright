@@ -13,7 +13,9 @@ import { hashStr } from './sign-slots.ts'
 import { DISPLAY_PANE, type StreetFront } from './storefront-layout.ts'
 
 const WOOD = 10, STEEL = 12, LAMP = 15
-export const FRONT_DEPTH = 20
+/** How far back the room goes, and the timber behind and over it, so a shot through the goods does not reach the house. */
+const ROOM = 20, BACK = 4, OVER = 3
+export const FRONT_DEPTH = ROOM + BACK
 /** The lowest and highest cells a front may write, and how far out its awning reaches. */
 export const FRONT_LOW = -9, FRONT_TOP = 38, FRONT_OUT = -10
 const SILL = 6, BAR = 24, HEAD = 30, DOOR_AT = 8
@@ -43,7 +45,7 @@ function paintOf(r: number, g: number, b: number): number {
 }
 // shop-shading.ts `paint` and `canvas`, by the same seeds. The paints are chosen by hand, as the paint, its light and
 // its dark: the nearest to a navy by measure is a teal.
-const PAINT = [[131, 129, 132], [29, 38, 31], [161, 159, 162], [35, 34, 32], [48, 46, 34], [141, 139, 142]]
+const PAINT = [[131, 135, 132], [31, 35, 32], [161, 165, 162], [35, 34, 32], [48, 47, 35], [141, 145, 142]]
 const CLOTH = [[0.78, 0.032, 0.062], [0.024, 0.31, 0.25], [0.75, 0.145, 0.038], [0.075, 0.195, 0.46], [0.54, 0.026, 0.064], [0.035, 0.30, 0.16]]
 const tint = ([r, g, b]: number[], by: number) => paintOf(r * by, g * by, b * by)
 
@@ -62,7 +64,7 @@ export interface FrontPlan {
  * Francisco's streets climb as much as nine cells across one.
  */
 export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
-  const W = frontWidth(f), D = FRONT_DEPTH, trade = frontTrade(f)!
+  const W = frontWidth(f), D = ROOM, trade = frontTrade(f)!
   // The door stands where the painted one does, so what is set out on the pavement (street-goods.ts) keeps off its way.
   const flip = f.seed % 2 !== 0
   const boxes: Fitting[] = [], panes: Pane[] = []
@@ -79,12 +81,12 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     panes.push(flip ? [W - x1, W - x0, y0, y1, z0, z1] : [x0, x1, y0, y1, z0, z1])
   }
   const [paint, light, dark] = PAINT[f.seed % 6].map(i => k(WOOD, i))
-  const cream = paintOf(0.72, 0.58, 0.4), brass = k(STEEL, hue(3, 4)), iron = k(WOOD, grey(12)), amber = k(LAMP, hue(3, 2))
-  const plank = k(WOOD, hue(2, 9)), wall = f.seed % 4 === 2 ? paintOf(0.2, 0.4, 0.36) : paintOf(0.6, 0.36, 0.18)
+  const cream = paintOf(0.72, 0.58, 0.4), brass = k(STEEL, hue(3, 4)), iron = k(WOOD, grey(12)), amber = k(LAMP, hue(3, 0))
+  const plank = k(WOOD, hue(2, 9)), wall = f.seed % 4 === 2 ? k(WOOD, hue(11, 8)) : k(WOOD, hue(2, 8))
 
   // The room behind: floor, walls and ceiling round air.
-  box(0, W, FRONT_LOW, 1, 0, D, iron)
-  box(0, W, 1, HEAD + 1, 0, D, wall)
+  box(0, W, FRONT_LOW, 1, 0, FRONT_DEPTH, iron)
+  box(0, W, 1, HEAD + OVER, 0, FRONT_DEPTH, wall)
   box(1, W - 1, 1, HEAD, 1, D - 1, 0)
   box(0, W, 0, 1, 1, D, plank)
   box(0, W, HEAD, HEAD + 1, 1, D, cream)
@@ -136,14 +138,14 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   // The door: closed, glazed over a panel, with a bar to pull it by and its own light over it.
   box(a0, a1, step - 1, HEAD, DOOR_AT, DOOR_AT + 1, paint)
   box(a0 + 1, a1 - 1, step + 1, BAR - 1, DOOR_AT, DOOR_AT + 1, light)
-  box(a0 + 3, a1 - 3, step + 3, step + 6, DOOR_AT, DOOR_AT + 1, paint)
+  box(a0 + 3, a1 - 3, step + 3, step + 6, DOOR_AT, DOOR_AT + 1, dark)
   glass(a0 + 3, a1 - 3, step + 8, BAR - 3, DOOR_AT, DOOR_AT + 1)
   glass(a0 + 1, a1 - 1, BAR + 1, HEAD - 1, DOOR_AT, DOOR_AT + 1)
   box(a1 - 3, a1 - 1, step + 9, step + 13, DOOR_AT - 1, DOOR_AT, brass)
 
   // The board the painted fascia hangs on.
-  box(0, W, HEAD + 1, FRONT_TOP, -3, 0, paint)
-  box(0, W, FRONT_TOP - 1, FRONT_TOP, -3, 0, cream)
+  // (One cell out and no more: the painted board hangs three out, and on a turned wall a cell stands further out than its middle.)
+  box(0, W, HEAD + 1, FRONT_TOP, -1, 0, paint)
 
   // Where no cloth is drawn, a real one: two cells thick, falling a cell in three, its hem cut to the stripes.
   if (!f.canopy) {
@@ -169,7 +171,7 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   const lamp = (x: number, y: number, z: number, power: number) => lamps.push({ at: [flip ? W - x : x, y, z], power })
   for (let i = 0; i < count; i++) {
     const x = Math.round((edges[i] + edges[i + 1] - 2) / 2)
-    box(x - 1, x + 1, 23, HEAD, 3, 4, iron)
+    box(x, x + 1, 23, HEAD, 2, 4, iron)
     box(x - 1, x + 1, 22, 23, 2, 4, dark)
     box(x - 2, x + 2, 21, 22, 1, 5, dark)
     box(x - 1, x + 1, 19, 21, 2, 4, amber)
