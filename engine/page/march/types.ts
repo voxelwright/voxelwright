@@ -27,6 +27,7 @@ import type { SdfSculpt } from '../sdf-sculpt.ts'
 import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
 import type { WindFieldPass } from '../wind-field.ts'
+import type { TreeVeil } from '../tree-veil.ts'
 import type { SunComputeStats } from '../sun-compute.ts'
 import type { RoadProfiles } from '../marks.ts'
 import type { Car } from '../street-api.ts'
@@ -587,6 +588,13 @@ export interface Marcher {
   readonly waterCausticsEnabled: boolean
   /** Enables, configures, or disables `WATER_CAUSTICS_WGSL` shading (lazy uniform alloc + WGSL `override` gating). */
   setWaterCaustics(opts: WaterCausticsOptions | boolean | null): void
+  /**
+   * Has the view just recorded with `draw` pass the leaves `veil` holds (tree-veil.ts, #2647). Ask after `draw` and
+   * before its submit, on every frame whose picture gets the tree meshes: the next view starts with no veil. False when
+   * the veil was not bound in time for that view (its first frame), and the meshes must then stay out of it too.
+   * Null unbinds, and has to come before the veil is destroyed.
+   */
+  setTreeVeil(veil: TreeVeil | null): boolean
   /** Active auxiliary camera / portal render target descriptors. */
   readonly portalTargets: readonly PortalRenderTarget[]
   /** Registers or clears auxiliary camera / portal render targets. */

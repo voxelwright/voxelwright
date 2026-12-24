@@ -2,7 +2,7 @@
 import type { World } from '../world.ts'
 import { type TraceCodeDeps, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } from './common.ts'
 import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../wind-field-wgsl.ts'
-import { marchTraceCoreWgsl, SASH_GAP_WGSL } from './core.ts'
+import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
 import { STYLE_C } from '../style.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
@@ -340,6 +340,7 @@ const EDGE_WG_X: u32 = 32768u;
 @group(1) @binding(7) var<storage, read_write> edgeListRW: array<u32>;
 @group(1) @binding(8) var<storage, read> edgeArgsRO: EdgeArgsRO;
 @group(1) @binding(9) var<storage, read> edgeListRO: array<u32>;
+@group(1) @binding(10) var treeVeilTex: texture_2d<u32>;
 
 var<workgroup> shVis0: array<vec4u, 25>;
 var<workgroup> shVis1: array<vec4f, 25>;
@@ -356,7 +357,7 @@ ${VIS_PACK_WGSL}
 ${WIND_SAMPLE_WGSL}
 ${FOLIAGE_META_PACK_WGSL}
 ${deps.GLASS}
-${marchTraceCoreWgsl(world, deps, true, false, true)}
+${marchTraceCoreWgsl(world, deps, true, false, true, true)}
 
 ${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
   let lv = g.level[hit.level];
@@ -808,7 +809,8 @@ fn cs_vis_flat(
                     let boxI = vec3i(lv.boxSize);
                     if (all(localCell >= vec3i(0)) && all(localCell < boxI) && all(frontCell >= vec3i(0)) && all(frontCell < boxI)) {
                       let hitKind = kindExactAt(localCell, l00);
-                      if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
+                      let passed = tPlane < f32(tp.veil.w) && (hitKind & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u && veiled(localCell + lv.cells, l00);
+                      if (hitKind != 0u && !passed && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
                         work = 1u;
                         let flatMeta = select(0.0, shVis1[idx00].z, USE_FOLIAGE_WARP && (hitKind & 15u) == 13u && l00 == 0u);
                         storeOpaque(vec2i(px), rd, localCell + lv.cells, l00, hitKind, f00, tPlane, flatMeta);
