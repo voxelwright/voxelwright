@@ -552,6 +552,7 @@ let checks = [
   ['worker-resilience', 'node', ['../kits/test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['../games/voxels-world/test/frame-worker-fixes.mjs'], false],
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
+  ['wrecker-worker', 'node', ['test/wrecker-worker.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
   ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
