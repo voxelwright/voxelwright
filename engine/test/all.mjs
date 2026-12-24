@@ -318,6 +318,7 @@ let checks = [
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
+  ['run-round', 'node', ['test/run-round.mjs'], false],
   ['even-car', 'node', ['test/even-car.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
@@ -391,6 +392,7 @@ let checks = [
   ['car-entry-pace', 'node', ['../games/voxels-world/test/car-entry-pace.mjs'], false, here, { noCore: true }],
   ['car-ways-in', 'node', ['../games/voxels-world/test/car-ways-in.mjs'], false, here, { noCore: true }],
   ['ragdoll-pedestrian', 'node', ['../kits/test/ragdoll-pedestrian.mjs'], false, here, { noCore: true }],
+  ['roll-people', 'node', ['../games/voxels-world/test/roll-people.mjs'], false],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],
   ['folk-rise', 'node', ['../games/voxels-world/test/folk-rise.mjs'], false],
   ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],
