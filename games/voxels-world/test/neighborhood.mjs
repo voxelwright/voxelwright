@@ -16,7 +16,7 @@ import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT
 import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
-import { patioStands } from '../src/patio-breakage.ts'
+import { patioStands } from '../src/prop-breakage.ts'
 import { footprintsMeet, storefrontId } from '../../../engine/page/storefront-layout.ts'
 import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
