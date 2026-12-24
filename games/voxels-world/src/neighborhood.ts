@@ -112,6 +112,8 @@ export interface Neighborhood {
   /** Horizontal separation from streamed storefront furniture, in world cells. */
   pushOutFoot: NonNullable<Me['footPushOut']>
   pushOutPlayer: NonNullable<Me['footPushOut']>
+  /** How many pieces of furniture those two have looked at so far (for tests: it must not grow with the city). */
+  readonly pushOutLooked: number
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -1754,6 +1756,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     settled: () => folkList,
     pushOutFoot: pushOut,
     pushOutPlayer: (x, y, z, radius, out) => pushOut(x, y, z, radius, out, true),
+    get pushOutLooked() { return propColliders.looked },
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return
