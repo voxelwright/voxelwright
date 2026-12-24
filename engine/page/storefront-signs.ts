@@ -88,6 +88,117 @@ const COLS = 4
 const ROWS = 16
 const FLOATS_PER_INST = 20 // 5 x vec4f (80 bytes)
 
+/** Shared depth-gate, GTAO, GI, and awning-underside tuning constants mirrored between WGSL and CPU checks (#2648). */
+export const SHOP_LIGHT_CONSTANTS = {
+  depthNearCells: 12.0,
+  depthNearFrac: 0.035,
+  depthFarCells: 28.0,
+  depthFarFrac: 0.09,
+  giAoSoften: 0.76,
+  aoFloor: 0.18,
+  underSkyScale: 0.55,
+  canvasTransSide: 0.35,
+  canvasTransUnder: 0.16,
+  underGiBounce: 0.28,
+  giFadeStart: 3200.0,
+  giFadeEnd: 3900.0,
+} as const
+
+function smoothstepCpu(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Depth gate matching WGSL `shopDepthGate`: returns 1 when the marched depth behind the pixel sits within the
+ * shopfront/awning tolerance of `meshZ` (world cells), smoothly falling to 0 when mismatched or sky (`marchZ <= 0`).
+ */
+export function shopDepthGate(meshZ: number, marchZ: number): number {
+  if (!Number.isFinite(meshZ) || !Number.isFinite(marchZ) || meshZ <= 0 || marchZ <= 0) return 0
+  const delta = Math.abs(marchZ - meshZ)
+  const nearTol = Math.max(SHOP_LIGHT_CONSTANTS.depthNearCells, meshZ * SHOP_LIGHT_CONSTANTS.depthNearFrac)
+  const farTol = Math.max(SHOP_LIGHT_CONSTANTS.depthFarCells, meshZ * SHOP_LIGHT_CONSTANTS.depthFarFrac)
+  return 1 - smoothstepCpu(nearTol, farTol, delta)
+}
+
+export interface ShopIndirectFillInput {
+  readonly baseFill: readonly [number, number, number]
+  readonly oppFill?: readonly [number, number, number]
+  readonly lamp?: readonly [number, number, number]
+  readonly dusk?: number
+  readonly ny: number
+  readonly isCanvas: boolean
+  readonly ao: number
+  readonly giMix: number
+  readonly giIrr?: readonly [number, number, number]
+}
+
+/**
+ * Pure CPU mirror of WGSL `shopIndirectFill` (#2648): attenuates indirect sky and thin-canvas transmission by
+ * depth-gated GTAO + underside occlusion while preserving warm GI bounce and dusk/night local lamp irradiance.
+ */
+export function shopIndirectFill(input: ShopIndirectFillInput): [number, number, number] {
+  const underW = smoothstepCpu(-0.1, -0.5, input.ny)
+  const aoRaw = Number.isFinite(input.ao) ? Math.max(0, Math.min(1, input.ao)) : 1
+  const giMix = Number.isFinite(input.giMix) ? Math.max(0, Math.min(1, input.giMix)) : 0
+  const aoSoft = aoRaw + ((1 - (1 - aoRaw) * SHOP_LIGHT_CONSTANTS.giAoSoften) - aoRaw) * giMix
+  const aoEff = Math.max(aoSoft, SHOP_LIGHT_CONSTANTS.aoFloor)
+  const underSkyScale = 1 + (SHOP_LIGHT_CONSTANTS.underSkyScale - 1) * underW
+  const transScale = SHOP_LIGHT_CONSTANTS.canvasTransSide + (SHOP_LIGHT_CONSTANTS.canvasTransUnder - SHOP_LIGHT_CONSTANTS.canvasTransSide) * underW
+  const opp = input.oppFill ?? [0, 0, 0]
+  const gi = input.giIrr ?? [0, 0, 0]
+  const lamp = input.lamp ?? [0, 0, 0]
+  const dusk = Number.isFinite(input.dusk ?? 0) ? Math.max(0, Math.min(1, input.dusk ?? 0)) : 0
+  const giBounceScale = SHOP_LIGHT_CONSTANTS.underGiBounce * giMix * underW * aoEff
+  const duskSky = 1 - 0.45 * dusk
+  const duskLamp = 0.72 * Math.min(1, dusk * 4)
+  const out: [number, number, number] = [0, 0, 0]
+  for (let c = 0; c < 3; c++) {
+    const b = Number.isFinite(input.baseFill[c]) ? Math.max(0, input.baseFill[c]) : 0
+    const o = Number.isFinite(opp[c]) ? Math.max(0, opp[c]) : 0
+    const gVal = Number.isFinite(gi[c]) ? Math.max(0, Math.min(60000, gi[c])) : 0
+    const l = Number.isFinite(lamp[c]) ? Math.max(0, lamp[c]) : 0
+    let v = b * (underSkyScale * aoEff)
+    if (input.isCanvas) v += o * (transScale * aoEff)
+    if (underW > 0.001 && giMix > 0.001) v += gVal * giBounceScale
+    if (dusk > 0) v = v * duskSky + duskLamp * l
+    out[c] = Number.isFinite(v) ? Math.max(0, v) : 0
+  }
+  return out
+}
+
+/**
+ * Pure CPU mirror of `ambientLight`'s `giOverride` + Style C `dayBounce` + `GI_FLOOR` blend for vertical/upward
+ * shopfront faces (`underW = 0`) joining the scene's voxel GI (#2648).
+ */
+export function shopWallGiBlend(
+  baseAmb: readonly [number, number, number],
+  giIrr: readonly [number, number, number],
+  giMix: number,
+  day: number,
+): [number, number, number] {
+  const mixW = Number.isFinite(giMix) ? Math.max(0, Math.min(1, giMix)) : 0
+  const d = Number.isFinite(day) ? Math.max(0, Math.min(1, day)) : 0
+  const gr = Number.isFinite(giIrr[0]) ? Math.max(0, Math.min(60000, giIrr[0])) : 0
+  const gg = Number.isFinite(giIrr[1]) ? Math.max(0, Math.min(60000, giIrr[1])) : 0
+  const gb = Number.isFinite(giIrr[2]) ? Math.max(0, Math.min(60000, giIrr[2])) : 0
+  const luma = 0.2126 * gr + 0.7152 * gg + 0.0722 * gb
+  const desat = 0.5 * d
+  const bounced = [
+    gr + (luma - gr) * desat,
+    gg + (luma - gg) * desat,
+    gb + (luma - gb) * desat,
+  ]
+  const GI_FLOOR = 0.042
+  const out: [number, number, number] = [0, 0, 0]
+  for (let c = 0; c < 3; c++) {
+    const b = Number.isFinite(baseAmb[c]) ? Math.max(0, baseAmb[c]) : 0
+    const target = Math.max(bounced[c], GI_FLOOR)
+    out[c] = b + (target - b) * mixW
+  }
+  return out
+}
+
 // Generate after boot selects the sun map size, just as the march does.
 const streetAir = () => /* wgsl */ `
 ${GLOBALS}
@@ -101,6 +212,9 @@ ${SHADE_EXTRA_WGSL}
 ${LIGHT}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(13) var<uniform> localLights: LocalLights;
+@group(0) @binding(14) var gtaoTex: texture_2d<f32>;
+@group(0) @binding(15) var giTex: texture_2d<f32>;
+@group(0) @binding(16) var marchVis1Tex: texture_2d<f32>;
 ${localLightsDiffuse()}
 ${SKY_IRRADIANCE_WGSL}
 ${SURFACE_SKY_SH_WGSL}
@@ -113,6 +227,130 @@ ${FOG}
 ${SKY_AERIAL_WGSL}
 ${SURFACE_AIR_WGSL}
 
+struct ShopSceneLight {
+  ao: f32,
+  giMix: f32,
+  giIrr: vec3f,
+  visGate: f32,
+}
+
+fn shopDepthGate(meshZ: f32, marchZ: f32) -> f32 {
+  var weight = 0.0;
+  if (marchZ > 0.0 && meshZ > 0.0) {
+    let delta = abs(marchZ - meshZ);
+    let nearTol = max(12.0, meshZ * 0.035);
+    let farTol = max(28.0, meshZ * 0.09);
+    weight = 1.0 - smoothstep(nearTol, farTol, delta);
+  }
+  return weight;
+}
+
+fn sampleShopLight(px: vec2i, meshZ: f32, dist: f32, fineScale: f32) -> ShopSceneLight {
+  var out = ShopSceneLight(1.0, 0.0, vec3f(0.0), 0.0);
+  let invFine = 1.0 / max(fineScale, 1e-4);
+  let visDim = vec2i(textureDimensions(marchVis1Tex, 0));
+  let v1 = textureLoad(marchVis1Tex, clamp(px, vec2i(0), max(visDim - vec2i(1), vec2i(0))), 0);
+  let marchZ = select(0.0, (NEAR / max(v1.w, 1e-6)) * invFine, v1.w > 1e-6 && v1.x > 0.0);
+  let visGate = shopDepthGate(meshZ, marchZ);
+  out.visGate = visGate;
+  let shadows = (g.flags & ${SHADOWS}u) != 0u;
+  let flatMode = (g.flags & 32u) != 0u;
+  if (visGate > 0.001 && shadows && !flatMode) {
+    let aoTexDim = vec2i(textureDimensions(gtaoTex, 0));
+    let giTexDim = vec2i(textureDimensions(giTex, 0));
+    let aoInfoDim = vec2i(shadeExtra.gtaoInfo.xy);
+    let aoDim = select(aoTexDim, min(aoTexDim, aoInfoDim), aoInfoDim.x > 0 && aoInfoDim.y > 0);
+    let maxAo = max(aoDim - vec2i(1), vec2i(0));
+    var b0 = vec2i(0);
+    var b1 = vec2i(0);
+    var w4 = vec4f(0.0);
+    var wSum = 0.0;
+    let halfAo = shadeExtra.gtaoInfo.z >= 0.5 && aoDim.x > 1 && aoDim.y > 1;
+    if (halfAo) {
+      let f = vec2f(px) * 0.5;
+      b0 = clamp(vec2i(floor(f)), vec2i(0), maxAo);
+      b1 = min(b0 + vec2i(1), maxAo);
+      let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
+      let c10 = vec2i(b1.x, b0.y);
+      let c01 = vec2i(b0.x, b1.y);
+      let t00 = textureLoad(gtaoTex, b0, 0);
+      let t10 = textureLoad(gtaoTex, c10, 0);
+      let t01 = textureLoad(gtaoTex, c01, 0);
+      let t11 = textureLoad(gtaoTex, b1, 0);
+      let g00 = shopDepthGate(meshZ, t00.g * invFine);
+      let g10 = shopDepthGate(meshZ, t10.g * invFine);
+      let g01 = shopDepthGate(meshZ, t01.g * invFine);
+      let g11 = shopDepthGate(meshZ, t11.g * invFine);
+      let omx = 1.0 - frac.x;
+      let omy = 1.0 - frac.y;
+      w4 = vec4f(omx * omy * g00, frac.x * omy * g10, omx * frac.y * g01, frac.x * frac.y * g11);
+      wSum = w4.x + w4.y + w4.z + w4.w;
+      if (wSum > 1e-4) {
+        let aoVal = clamp((t00.r * w4.x + t10.r * w4.y + t01.r * w4.z + t11.r * w4.w) / wSum, 0.0, 1.0);
+        let aoConf = clamp(wSum, 0.0, 1.0);
+        out.ao = mix(1.0, aoVal, visGate * aoConf);
+      }
+    } else if (aoDim.x > 1 && aoDim.y > 1) {
+      let t0 = textureLoad(gtaoTex, clamp(px, vec2i(0), maxAo), 0);
+      let aoGate = shopDepthGate(meshZ, t0.g * invFine);
+      out.ao = mix(1.0, clamp(t0.r, 0.0, 1.0), visGate * aoGate);
+    }
+    let giGain = shadeExtra.moonshotInfo.z;
+    let giInfoDim = vec2i(shadeExtra.moonshotInfo.xy);
+    let giDim = select(giTexDim, min(giTexDim, giInfoDim), giInfoDim.x > 0 && giInfoDim.y > 0);
+    let distFade = 1.0 - smoothstep(3200.0, 3900.0, dist);
+    if (giGain > 0.001 && giDim.x > 1 && giDim.y > 1 && distFade > 0.001) {
+      let maxGi = max(giDim - vec2i(1), vec2i(0));
+      var giRaw = vec3f(0.0);
+      if (halfAo && wSum > 1e-4 && all(giDim == aoDim)) {
+        let g00 = textureLoad(giTex, b0, 0).rgb;
+        let g10 = textureLoad(giTex, vec2i(b1.x, b0.y), 0).rgb;
+        let g01 = textureLoad(giTex, vec2i(b0.x, b1.y), 0).rgb;
+        let g11 = textureLoad(giTex, b1, 0).rgb;
+        giRaw = (g00 * w4.x + g10 * w4.y + g01 * w4.z + g11 * w4.w) / wSum;
+      } else {
+        let hPx = clamp(vec2i(floor(vec2f(px) * 0.5)), vec2i(0), maxGi);
+        giRaw = textureLoad(giTex, hPx, 0).rgb;
+      }
+      out.giIrr = min(max(giRaw, vec3f(0.0)), vec3f(60000.0)) * giGain;
+      out.giMix = visGate * distFade;
+    }
+  }
+  return out;
+}
+
+fn shopIndirectFill(
+  baseFill: vec3f,
+  oppFill: vec3f,
+  lamp: vec3f,
+  dusk: f32,
+  ny: f32,
+  isCanvas: bool,
+  ao: f32,
+  giMix: f32,
+  giIrr: vec3f,
+) -> vec3f {
+  let underW = smoothstep(-0.1, -0.5, ny);
+  let aoClamped = clamp(ao, 0.0, 1.0);
+  // Soften GTAO slightly when combined with 80 cm voxel GI to match march-shade without double-darkening creases.
+  let aoEff = max(mix(aoClamped, mix(1.0, aoClamped, 0.76), giMix), 0.18);
+  let underSkyScale = mix(1.0, 0.55, underW);
+  var fill = max(baseFill, vec3f(0.0)) * (underSkyScale * aoEff);
+  // Thin canvas transmits modest diffused light from its reverse side (tighter under overhangs so undersides stay grounded).
+  if (isCanvas) {
+    let transScale = mix(0.35, 0.16, underW);
+    fill += max(oppFill, vec3f(0.0)) * (transScale * aoEff);
+  }
+  // Downward-facing undersides catch warm street and shop-window GI bounce without inheriting full vertical-wall sky light.
+  if (underW > 0.001 && giMix > 0.001) {
+    fill += max(giIrr, vec3f(0.0)) * (0.28 * giMix * underW * aoEff);
+  }
+  if (dusk > 0.0) {
+    fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * max(lamp, vec3f(0.0));
+  }
+  return max(fill, vec3f(0.0));
+}
+
 fn streetColour(in: Out, sun: vec3f) -> vec3f {
   let ndc = in.curClip.xy / in.curClip.w;
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
@@ -120,6 +358,9 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   let dist = length(ray) * in.curClip.w * u.fineScale;
   let uv = ndc * vec2f(0.5,-0.5) + 0.5;
   let n = normalize(in.norm);
+  let meshZ = max(in.curClip.w, NEAR);
+  let sceneLight = sampleShopLight(vec2i(in.pos.xy), meshZ, dist, u.fineScale);
+  let underW = smoothstep(-0.1, -0.5, n.y);
   skyShIrr = surfaceSkySH(n);
   // Use the paint for the same dark-surface lift as the wall. Glazed
   // displays and neon handle their own emission in shopFinish.
@@ -128,15 +369,20 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   // The wall behind takes the lower storeys' glow and only the sky the street lets in; its trim stands in the same light.
   let at = g.eye + in.receiver;
   nightGlowW = ${nightGlowAtWgsl('at', 10)};
-  var fill = ambientLight(n, ndv, u.sun, u.direct).irrad;
+  // Vertical & upward shopfront faces join the scene's voxel GI directly via ambientLight's giOverride;
+  // downward undersides keep occluded sky fill and catch bounded warm bounce in shopIndirectFill.
+  giOverride = vec4f(sceneLight.giIrr, sceneLight.giMix * (1.0 - underW));
+  let baseFill = ambientLight(n, ndv, u.sun, u.direct).irrad;
+  giOverride = vec4f(0.0);
   nightGlowW = vec2f(0.0);
-  let dusk = nightT2();
-  if (dusk > 0.0) { fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * in.lamp; }
-  // Thin canvas also transmits diffuse light from its other side.
-  if (in.glow <= -6.0 && in.glow >= -8.0) {
+  let isCanvas = in.glow <= -6.0 && in.glow >= -8.0;
+  var oppFill = vec3f(0.0);
+  if (isCanvas) {
     skyShIrr = surfaceSkySH(-n);
-    fill += 0.85 * ambientLight(-n, ndv, u.sun, u.direct).irrad;
+    oppFill = ambientLight(-n, ndv, u.sun, u.direct).irrad;
   }
+  let giBounce = ${STYLE_C ? 'dayBounce(sceneLight.giIrr)' : 'sceneLight.giIrr'};
+  let fill = shopIndirectFill(baseFill, oppFill, in.lamp, nightT2(), n.y, isCanvas, sceneLight.ao, sceneLight.giMix, giBounce);
   var col = surfaceAir(signFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
@@ -317,6 +563,9 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 }
 `
 
+/** Returns the compiled storefront-signs WGSL module source for CPU/Naga validation (#2648). */
+export const storefrontSignShaderCode = (atmosphere: boolean): string => code(atmosphere)
+
 interface SignPipelines {
   readonly bgl: GPUBindGroupLayout
   readonly pipeline: GPURenderPipeline
@@ -363,6 +612,9 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
         { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'depth' as const } },
         { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' as const } },
         { binding: 13, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 14, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' as const } },
+        { binding: 15, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' as const } },
+        { binding: 16, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' as const } },
       ] : []),
     ],
   })
@@ -445,6 +697,8 @@ export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTe
     if (lit) {
       const aerial = warmupTexture(ctx, { size: [1, 1, 1], dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
       const shadow = warmupTexture(ctx, { size: [1, 1], format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING })
+      const halfTex = warmupTexture(ctx, { size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const vis1Tex = warmupTexture(ctx, { size: [1, 1], format: 'rgba32float', usage: GPUTextureUsage.TEXTURE_BINDING })
       entries.push(
         { binding: 4, resource: zero }, { binding: 5, resource: zero },
         { binding: 6, resource: aerial.createView() }, { binding: 7, resource: sampler },
@@ -453,6 +707,9 @@ export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTe
         { binding: 11, resource: shadow.createView({ dimension: '2d-array' }) },
         { binding: 12, resource: device.createSampler({ compare: 'greater' }) },
         { binding: 13, resource: { buffer: warmupBuffer(ctx, LIGHTS_BYTES, GPUBufferUsage.UNIFORM) } },
+        { binding: 14, resource: halfTex.createView() },
+        { binding: 15, resource: halfTex.createView() },
+        { binding: 16, resource: vis1Tex.createView() },
       )
       draw(lit)
     }
@@ -462,7 +719,14 @@ export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTe
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource' | 'localLights'> },
+  options?: {
+    slotW?: number
+    slotH?: number
+    rows?: number
+    painter?: SignPainter
+    march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource' | 'localLights'>
+      & Partial<Pick<Marcher, 'gtaoView' | 'giView' | 'vis1View'>>
+  },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -489,19 +753,85 @@ export async function createStorefrontSigns(
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
 
-  let bound: { aerial?: GPUTextureView; skySh?: GPUBuffer; dyn?: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
+  // Lazy 1x1 dummy fallbacks (GTAO=1.0, GI=0.0, depth=0.0) when a standalone caller omits march scene-light views (#2648).
+  let fallbackGtaoTex: GPUTexture | null = null
+  let fallbackGtaoView: GPUTextureView | null = null
+  let fallbackGiTex: GPUTexture | null = null
+  let fallbackGiView: GPUTextureView | null = null
+  let fallbackVis1Tex: GPUTexture | null = null
+  let fallbackVis1View: GPUTextureView | null = null
+  const getFallbackGtao = (): GPUTextureView => {
+    if (!fallbackGtaoView) {
+      fallbackGtaoTex = device.createTexture({
+        label: 'storefront-gtao-fallback',
+        size: [1, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture?.({ texture: fallbackGtaoTex }, new Uint16Array([0x3c00, 0x7bff, 0, 0]), { bytesPerRow: 8 }, [1, 1])
+      fallbackGtaoView = fallbackGtaoTex.createView()
+    }
+    return fallbackGtaoView
+  }
+  const getFallbackGi = (): GPUTextureView => {
+    if (!fallbackGiView) {
+      fallbackGiTex = device.createTexture({
+        label: 'storefront-gi-fallback',
+        size: [1, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture?.({ texture: fallbackGiTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
+      fallbackGiView = fallbackGiTex.createView()
+    }
+    return fallbackGiView
+  }
+  const getFallbackVis1 = (): GPUTextureView => {
+    if (!fallbackVis1View) {
+      fallbackVis1Tex = device.createTexture({
+        label: 'storefront-vis1-fallback',
+        size: [1, 1],
+        format: 'rgba32float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture?.({ texture: fallbackVis1Tex }, new Float32Array([-1, -1, 0, 0]), { bytesPerRow: 16 }, [1, 1])
+      fallbackVis1View = fallbackVis1Tex.createView()
+    }
+    return fallbackVis1View
+  }
+
+  let bound: {
+    aerial?: GPUTextureView
+    skySh?: GPUBuffer
+    dyn?: ReturnType<Marcher['dynShadowSource']>
+    gtao?: GPUTextureView
+    gi?: GPUTextureView
+    vis1?: GPUTextureView
+    group: GPUBindGroup
+  } | null = null
   const bindFor = () => {
     const aerial = march?.aerialView, skySh = march?.skySh, dyn = march?.dynShadowSource()
-    if (!bound || bound.aerial !== aerial || bound.skySh !== skySh || bound.dyn !== dyn) {
+    const gtao = march ? (march.gtaoView ?? getFallbackGtao()) : undefined
+    const gi = march ? (march.giView ?? getFallbackGi()) : undefined
+    const vis1 = march ? (march.vis1View ?? getFallbackVis1()) : undefined
+    if (
+      !bound
+      || bound.aerial !== aerial
+      || bound.skySh !== skySh
+      || bound.dyn !== dyn
+      || bound.gtao !== gtao
+      || bound.gi !== gi
+      || bound.vis1 !== vis1
+    ) {
       bound = {
-        aerial, skySh, dyn,
+        aerial, skySh, dyn, gtao, gi, vis1,
         group: device.createBindGroup({
           layout: bgl,
           entries: [
             { binding: 0, resource: { buffer: uniforms } },
             { binding: 1, resource: atlasView },
             { binding: 2, resource: sampler },
-            ...(march && aerial && dyn ? [
+            ...(march && aerial && dyn && gtao && gi && vis1 ? [
               { binding: 4, resource: { buffer: march.globals } },
               { binding: 5, resource: { buffer: march.shadeExtra } },
               { binding: 6, resource: aerial },
@@ -512,6 +842,9 @@ export async function createStorefrontSigns(
               { binding: 11, resource: dyn.view },
               { binding: 12, resource: dyn.sampler },
               { binding: 13, resource: { buffer: march.localLights.buffer } },
+              { binding: 14, resource: gtao },
+              { binding: 15, resource: gi },
+              { binding: 16, resource: vis1 },
             ] : []),
           ],
         }),
@@ -678,6 +1011,9 @@ export async function createStorefrontSigns(
       atlas.destroy()
       uniforms.destroy()
       instances.destroy()
+      fallbackGtaoTex?.destroy(); fallbackGtaoTex = null; fallbackGtaoView = null
+      fallbackGiTex?.destroy(); fallbackGiTex = null; fallbackGiView = null
+      fallbackVis1Tex?.destroy(); fallbackVis1Tex = null; fallbackVis1View = null
       bound = null
       preparedBind = null
     },

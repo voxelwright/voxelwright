@@ -66,7 +66,10 @@ seconds and kilograms.
 - **A car along a street's front (#2590).** `wall_face` reads 0.4 m round a point, so by itself every pilaster, door jamb and
   house's end is a wall across the car's way. `Front` (`vehicle.rs`) looks out level from the car to what is near each touch,
   lays one line through it, and turns the touches on what stands out of that line by up to 0.7 m (`FRONT_RELIEF`) to the way
-  out of the line; what stands out further keeps its own face. Along a wall higher than its middle a car scrapes at under 50
+  out of the line; what stands out further keeps its own face. Along an even wall (`FRONT_EVEN`) the line also sets right the
+  few degrees by which a wall drawn off the grid reads wrong: Clay St runs 9.4 degrees off it, and cars stood nose in there.
+  `meet_whole` has a wall as high as the car's middle push it at that height, not at the bumper that came first half a metre
+  lower, which threw cars on their side. Along a wall higher than its middle a car scrapes at under 50
   degrees and breaks nothing (`SCRAPE_SIN`; a lower one gives way from 30, `GLANCE_SIN`, or the car goes over it). A wheel whose
   hub is in the wall stands on the road beside it (`BESIDE`). A blast shoves a car that was told its weight by that weight and
   the side it turns to it (`BLAST_ON_CARS`). `bodies/tests/knocks.rs` holds all of it, `walls_table` there prints speeds by angle,

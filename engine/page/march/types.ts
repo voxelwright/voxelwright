@@ -360,6 +360,8 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
+  /** A/B switch (#2646 R1a): have `cs_refl_classify` also write the half-res G-buffer colour targets in one `vis0`/`vis1` pass. */
+  csSurfaceHalfGbuf: boolean
   /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
   fastShade: boolean
   /** Procedural tile bevel/autotile detail (toggleable live). */
@@ -387,6 +389,10 @@ export interface Marcher {
   readonly vis0View: GPUTextureView
   /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta or opaque road slope, depth). */
   readonly vis1View: GPUTextureView
+  /** Bound screen-space GTAO texture view (rgba16float: .r = ao, .g = linearZ; 1x1 1.0 fallback when inactive). */
+  readonly gtaoView: GPUTextureView
+  /** Bound half-res voxel GI irradiance view (rgba16float: .rgb = indirect irradiance; 1x1 zero fallback when inactive). */
+  readonly giView: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
   /** Whether the sun follows the real sky: it then empties the maps every minute, and what they miss is traced (#1880). */
@@ -623,6 +629,7 @@ export interface MarcherOptions {
   readonly gi?: boolean
   readonly sparseVis?: boolean
   readonly splitRefl?: boolean
+  readonly csSurfaceHalfGbuf?: boolean
   readonly taaMeta?: boolean
   /**
    * When true, `marcher()` awaits only the critical Frame-1 pipeline set (`march-vis` plain,

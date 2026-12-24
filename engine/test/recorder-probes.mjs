@@ -560,6 +560,10 @@ test('device loss keeps breadcrumb unclean on pagehide; deviceRecovered restores
   assert.equal(cleanCrumb.lost, undefined)
   assert.equal(locks.held.size, 0)
 
+  // A page that is left gives its device back itself (left-page.ts, #2590): that is told after the pagehide, and is no loss.
+  rec.deviceLost({ reason: 'destroyed', message: 'Device was destroyed.' })
+  assert.equal(JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).clean, true, 'a device given back on the way out leaves the exit clean')
+
   // 5. Subsequent session sees clean breadcrumb and reports zero unclean_exit
   const nextEnv = makeDeps({ storage, locks, deferPeriodic: false })
   const rec2 = createRecorder(nextEnv.deps)

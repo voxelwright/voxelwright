@@ -4,7 +4,7 @@ import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProb
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
-import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
+import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
@@ -129,7 +129,7 @@ export function makeHalfGbufPipeline(st: MarchState, mod: GPUShaderModule | null
           entryPoint: 'fs_half_gbuf',
           targets: [
             { format: VIS_NORMAL_FORMAT },
-            { format: VELOCITY_FORMAT },
+            { format: HALF_VEL_FORMAT },
             { format: 'rgba8unorm' },
             { format: 'rgba8unorm' },
           ],
@@ -756,6 +756,9 @@ export function createLayouts(st: MarchState): void {
       { binding: 4, visibility: C, buffer: { type: 'storage' } },
       { binding: 5, visibility: C, buffer: { type: 'storage' } },
       { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 17, visibility: C, storageTexture: { access: 'write-only', format: VIS_NORMAL_FORMAT } },
+      { binding: 18, visibility: C, storageTexture: { access: 'write-only', format: HALF_VEL_FORMAT } },
+      { binding: 19, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' } },
     ],
   })
   st.reflTraceLayout1 = st.device.createBindGroupLayout({

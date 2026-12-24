@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
 import { palette } from '../page/palette.ts'
+import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { readVisualStyle } from '../page/style.ts'
 import { readSource } from './lib/page-source.mjs'
 
@@ -429,12 +430,41 @@ test('shade, reflection classification and tracing share one wet surface and GGX
       assert.match(refl.split(`fn ${fn}(`)[1].split('\n}')[0], call, `${fn} calls ${name}`)
     }
   }
-  assert.match(sky, /asphWetRough\(mix\(mix\(\w+, 0\.24, localWet\), 0\.045, puddle\), /)
+  assert.match(sky, /asphWetRough\(fn_wet_roughness\(baseRough, pe\.damp, pe\.film, pe\.dampMargin, puddle\), night\)/)
+  assert.match(sky, /export const WET_POOL_WGSL = SURFACE_WETNESS_WGSL/)
+  assert.match(sky, /res\.rippleN = fn_wet_normal\(outN, puddle, ripVec\);/)
   assert.doesNotMatch(shade + refl, /\b(?:asphWetRough|puddleCover|evalWetPuddle)\(/)
   for (const src of [shade, refl]) assert.equal(src.match(/\$\{RAIN_PUDDLE_WGSL\}/g)?.length, 1)
   assert.match(shade, /\$\{ASPHALT_WET_WGSL\}/, 'march-shade includes the helpers')
   assert.match(trace, /\$\{ASPHALT_WET_WGSL\}/, 'march-trace includes the helpers')
   assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
+  // Pool mirror floor stays grounded (~0.26 rather than 0.48) so pools don't read like opaque paint mirroring overhead walls (#2591/#2648).
+  assert.ok(ASPHALT.styleWetPoolFloor <= 0.30 && ASPHALT.styleWetPoolFloor >= 0.20, `grounded pool mirror floor (${ASPHALT.styleWetPoolFloor})`)
+  assert.ok(ASPHALT_WET_WGSL.includes(ASPHALT.styleWetPoolFloor.toFixed(4)), 'asphWetFace uses grounded pool mirror floor')
+  // Fake blue wet-paving tint is gone; wet paving cools naturally by reflecting the dusk sky.
+  const finishSrc = readFileSync(new URL('../page/march-shade/finish.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(finishSrc, /vec3f\(0\.58,\s*0\.66,\s*0\.80\)/, 'finish.ts must not apply fake blue wet-paving tint')
+  // Car reflections share the exact pool evaluation helper from sky.ts (no duplicate crPuddleCover copy).
+  const carReflSrc = readFileSync(new URL('../page/car-reflections.ts', import.meta.url), 'utf8')
+  assert.match(carReflSrc, /\bWET_POOL_WGSL\b/, 'car-reflections.ts includes shared WET_POOL_WGSL')
+  assert.match(carReflSrc, /\bwetPoolEval\(/, 'car-reflections.ts calls shared wetPoolEval')
+  assert.doesNotMatch(carReflSrc, /\bfn\s+crPuddleCover\b/, 'car-reflections.ts has no duplicate crPuddleCover')
+})
+
+test('the primary road samples rain before marks and keeps stone glints without trails', () => {
+  for (const surveyedWalls of [false, true]) for (const trails of [false, true]) {
+    const src = strip(surfaceWgsl({ options: { surveyedWalls } }, trails))
+    const body = src.slice(src.indexOf('fn surfaceOf(')).split('\n}')[0]
+    assert.equal(body.match(/\breturn\b/g)?.length, 1, 'one exit for Metal')
+    assert.equal(body.match(/\bsurfaceWater\(/g)?.length, 1)
+    assert.equal(body.includes('finishRoad('), surveyedWalls)
+    assert.equal(body.includes('evalGroundTrail('), trails)
+    if (surveyedWalls) {
+      assert.match(body, /primaryWater = surfaceWater\([\s\S]*marked\([\s\S]*finishRoad\([\s\S]*stoneGlint = skin.glint;/)
+      assert.match(body, /var trailSparkle = stoneGlint;/)
+      if (trails) assert.match(body, /trailSparkle \+= gt.sparkle;/)
+    }
+  }
 })
 
 test('lamp visibility uses the traced origin, sampled direction and first hit on both reflection paths', () => {
@@ -450,7 +480,7 @@ test('lamp visibility uses the traced origin, sampled direction and first hit on
 test('every world compiles: what the passes use of the road without asking for its look is in the part they all include', () => {
   // march-shade.ts takes the look only where the walls are surveyed. `asphGrit` was declared there and read by every world, so
   // the march of any other place was invalid (#2591).
-  const files = ['march-shade.ts', 'march-shade/finish.ts', 'march-shade/sun-sky.ts', 'march-shade/lit-primary.ts', 'march-trace.ts', 'march-trace/sky.ts', 'march-trace/refl.ts', 'car-reflections.ts']
+  const files = ['march-shade.ts', 'march-shade/finish.ts', 'march-shade/sun-sky.ts', 'march-shade/lit-primary.ts', 'march-shade/surface.ts', 'march-trace.ts', 'march-trace/sky.ts', 'march-trace/refl.ts', 'car-reflections.ts']
   const declared = new Set([...ASPHALT_WET_WGSL.matchAll(/(?:fn|const|var<private>) (asph\w+)/g)].map((m) => m[1]))
   assert.ok(declared.has('asphGrit') && declared.size > 6)
   for (const f of files) {

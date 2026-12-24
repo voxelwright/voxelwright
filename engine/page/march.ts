@@ -9,7 +9,7 @@ import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air,
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
@@ -32,7 +32,7 @@ import { ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
-export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
+export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
 export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air } from './march/types.ts'
@@ -78,6 +78,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.taaMetaOn = options?.taaMeta ?? BUDGET.taaMeta
   st.sparseVisInit = options?.sparseVis ?? BUDGET.sparseVis
   st.splitReflOn = (options?.splitRefl ?? (SPLIT_REFL_ASKED && st.sparseVisInit && BUDGET.splitRefl)) && st.hasCompute && !st.behind
+  st.csSurfaceHalfGbuf = Boolean(options?.csSurfaceHalfGbuf ?? CS_SURFACE_GBUF_ON) && st.hasCompute && !st.behind
   st.brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && st.hasCompute
   st.groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && st.hasCompute
   st.foliageShadeEnabled = options?.foliageShade ?? !isPhone
@@ -574,6 +575,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       // the opposite lighting can stall the first draw of the ready variant.
       if (st.warmMirrors) warmActiveShadeVariants(st, 'current')
     },
+    get csSurfaceHalfGbuf() { return st.csSurfaceHalfGbuf },
+    set csSurfaceHalfGbuf(v: boolean) { st.csSurfaceHalfGbuf = Boolean(v) && st.hasCompute && !st.behind },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
       const next = Boolean(v)
@@ -783,6 +786,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     get vis0View() { return st.vis0View },
     get vis1View() { return st.vis1View },
+    get gtaoView() { return st.boundGtaoView },
+    get giView() { return st.boundGiView },
     get vis0Texture() { return st.vis0Tex },
     get vis1Texture() { return st.vis1Tex },
     get reflView() { return st.lastReflRan && st.reflHistView ? st.reflHistView[st.reflPing] : null },

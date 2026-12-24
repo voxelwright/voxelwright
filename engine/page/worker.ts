@@ -13,6 +13,7 @@ import {
   type PillarResult,
   type PillarWasmCore,
 } from './contraptions.ts'
+import { TREE_STRIDE, type TreeAsk, type TreeAnswer } from './street-trees.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 export type { DrainedPillarEvents, PillarCommand, PillarResult, PillarWasmCore }
@@ -91,7 +92,7 @@ export interface PillarAnswer {
   baseWasmBytes?: number
 }
 
-export type WorkerAsk = Ask | PillarAsk
+export type WorkerAsk = Ask | PillarAsk | (TreeAsk & { reply: MessagePort })
 export type WorkerAnswer = Answer | PillarAnswer
 
 import type { CoreSubset } from './core-abi.d.ts'
@@ -100,6 +101,7 @@ type Core = PillarWasmCore & CoreSubset<
   | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
   | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
+  | 'bay_trees' | 'bay_trees_told'
   | 'bay_lean_recycle' | 'bay_trim_lean'
   | 'world_budget'
 >
@@ -231,8 +233,33 @@ async function handlePillars(ask: PillarAsk): Promise<void> {
   }
 }
 
-function isPillarAsk(data: WorkerAsk): data is PillarAsk {
-  return 'kind' in data && data.kind === 'pillars'
+// Standalone, in the same FIFO as columns. The page owns residency, so a tile
+// can be asked again after eviction without keeping another history on each maker.
+async function handleTrees({ id, x, z, size }: TreeAsk, port: MessagePort): Promise<void> {
+  const tag = { kind: 'trees', id } as const
+  if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
+  try {
+    const core = await ready
+    if (podiumOn || !core.bay_trees || !core.bay_trees_told) {
+      port.postMessage({ ...tag, unavailable: true } satisfies TreeAnswer)
+      return
+    }
+    if (!Number.isInteger(size) || size <= 0 || size > 8192) throw new RangeError('Invalid tree tile size')
+    if (!await need(core, x, z, x + size, z + size, 1, 8000)) {
+      port.postMessage({ ...tag, lacking: true } satisfies TreeAnswer)
+      return
+    }
+    const count = core.bay_trees(x, z, size)
+    const words = count > 0
+      ? wasmView(Int32Array, core.memory, core.bay_trees_told(), count * TREE_STRIDE).slice()
+      : new Int32Array(0)
+    port.postMessage({ ...tag, words } satisfies TreeAnswer, [words.buffer])
+  } catch (failed) {
+    port.postMessage({ ...tag, failed: String(failed) } satisfies TreeAnswer)
+  } finally {
+    port.close()
+    scheduleLeanTrim()
+  }
 }
 
 async function handle(data: WorkerAsk): Promise<void> {
@@ -282,7 +309,11 @@ async function handle(data: WorkerAsk): Promise<void> {
     void prev.then((c) => dropped(c), () => {})
     return
   }
-  if (isPillarAsk(data)) { await handlePillars(data); return }
+  if ('kind' in data) {
+    if (data.kind === 'trees') await handleTrees(data, data.reply)
+    else await handlePillars(data)
+    return
+  }
   const ask = data, t0 = performance.now()
   if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
   try {

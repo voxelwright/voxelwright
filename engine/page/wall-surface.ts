@@ -232,7 +232,17 @@ fn upperWindowPlane(rd: vec3f, t: f32, fineCell: vec3i, kind: u32) -> vec2f {
 export const WALL_LIGHT_WHITEN = 0.8
 
 /** Cladding at its real size in the wall's own plane, filtered to the pixel. `p` is in 10 cm cells, y over the sea. */
-export const WALL_FINISH_WGSL = /* wgsl */ `
+export const WALL_FINISH_WGSL = wallFinishWgsl(false)
+/** For the masonry pass, use after SURFACE_CLASS_WGSL in place of WALL_FINISH_WGSL.
+ * Tilt is in (wall tangent, up) order. Joint coverage already includes the visibility fade. */
+export const WALL_DETAIL_WGSL = wallFinishWgsl(true)
+
+function wallFinishWgsl(detail: boolean): string {
+  // Share every albedo expression. Only the detailed variant takes the two offset samples per joint.
+  const finish = (albedo: string, mat: string) => detail
+    ? `result = wallDetailResult(${albedo}, SURFACE_${mat}, tone, bed, seam, seen, ${mat === 'BRICK'});`
+    : `result = ${albedo};`
+  return /* wgsl */ `
 fn wallLight(c: vec3f) -> vec3f {
   return mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), ${WALL_LIGHT_WHITEN.toFixed(2)} * clamp(g.day, 0.0, 1.0));
 }
@@ -244,8 +254,23 @@ fn wallLine(x: f32, size: f32, w: f32) -> f32 {
   let sum = (floor(b) * size + min(fract(b), size)) - (floor(a) * size + min(fract(a), size));
   return clamp(sum / wide, 0.0, 1.0);
 }
-fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }
-fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
+${detail ? /* wgsl */ `
+struct WallDetail { albedo: vec3f, rough: f32, porosity: f32, joint: f32, unitHash: f32, tilt: vec2f, seen: f32 }
+fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return surfaceUnitHash(i, j, seed); }
+fn wallDetailResult(albedo: vec3f, mat: SurfaceClass, tone: f32, bed: vec3f, seam: vec3f, seen: f32, brick: bool) -> WallDetail {
+  let tilt = vec2f(surfaceTilt(mat.tiltStrength, seam.y, seam.z, seen), surfaceTilt(mat.tiltStrength, bed.y, bed.z, seen));
+  let joint = max(bed.x, seam.x) * seen;
+  let rough = surfaceRoughness(mat, tone, seen, select(0.0, joint, brick));
+  return WallDetail(albedo, rough, mat.porosity, joint, tone, tilt, seen);
+}
+` : `fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }`}
+// x is coverage, yz sample the two lips, half a joint width either side.
+fn wallJoint(x: f32, size: f32, px: f32) -> vec3f {
+  let w = 0.5 * size;
+  return vec3f(wallLine(x, size, px), ${detail ? 'wallLine(x + w, size, px), wallLine(x - w, size, px)' : '0.0, 0.0'});
+}
+fn ${detail ? 'wallDetail' : 'wallFinish'}(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> ${detail ? 'WallDetail' : 'vec3f'} {
+  var result: ${detail ? 'WallDetail' : 'vec3f'};
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
   let tangent = vec2f(n.z, -n.x);
@@ -264,33 +289,43 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75));
-    v += wallGrain(floor(across), floor(row), 4u) * 0.30 * seen;
-    let joint = max(wallLine(row, 0.14, px.y / 0.75), wallLine(across, 0.05, px.x / 2.2));
-    return mix(base * v, vec3f(0.50, 0.48, 0.44), joint * 0.62);
-  }
-  if (stuff == 14u) {
+    let tone = wallGrain(floor(across), floor(row), 4u);
+    v += tone * 0.30 * seen;
+    let bed = wallJoint(row, 0.14, px.y / 0.75);
+    let seam = wallJoint(across, 0.05, px.x / 2.2);
+    let joint = max(bed.x, seam.x);
+    ${finish('mix(base * v, vec3f(0.50, 0.48, 0.44), joint * 0.62)', 'BRICK')}
+  } else if (stuff == 14u) {
     let row = y / 1.7;
     let jitter = wallGrain(0.0, floor(row), 8u);
     let across = u / 1.5 + jitter * 2.0;
     let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 1.5, px.y / 1.7));
-    v += wallGrain(floor(across), floor(row), 7u) * 0.15 * seen;
-    v -= wallLine(row, 0.10, px.y / 1.7) * 0.34 + wallLine(across, 0.05, px.x / 1.5) * 0.18;
-    return base * max(v, 0.2);
-  }
-  if (stuff == 10u) {
+    let tone = wallGrain(floor(across), floor(row), 7u);
+    v += tone * 0.15 * seen;
+    let bed = wallJoint(row, 0.10, px.y / 1.7);
+    let seam = wallJoint(across, 0.05, px.x / 1.5);
+    v -= bed.x * 0.34 + seam.x * 0.18;
+    ${finish('base * max(v, 0.2)', 'STONE')}
+  } else if (stuff == 10u) {
     let across = u / 1.4;
-    v += wallGrain(floor(across), 0.0, 5u) * 0.10 * (1.0 - smoothstep(0.35, 1.0, px.x / 1.4));
-    return base * max(v - wallLine(across, 0.07, px.x / 1.4) * 0.3, 0.2);
-  }
-  if (stuff == 7u) {
+    let tone = wallGrain(floor(across), 0.0, 5u);
+    let seen = 1.0 - smoothstep(0.35, 1.0, px.x / 1.4);
+    v += tone * 0.10 * seen;
+    let bed = vec3f(0.0);
+    let seam = wallJoint(across, 0.07, px.x / 1.4);
+    ${finish('base * max(v - seam.x * 0.3, 0.2)', 'WOOD')}
+  } else if (stuff == 7u) {
     let row = y / 6.0;
     let across = u / 12.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-    v += wallGrain(floor(across), floor(row), 9u) * 0.06;
-    return base * max(v - max(wallLine(row, 0.03, px.y / 6.0), wallLine(across, 0.016, px.x / 12.0)) * 0.22, 0.2);
-  }
-  // Sun takes the colour out of paint before it takes the paint.
-  let paint = mix(base, vec3f(dot(base, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.06, 1.0, 0.92), 0.10 + 0.26 * smoothstep(0.0, 0.34, broad));
-  if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+    let tone = wallGrain(floor(across), floor(row), 9u);
+    v += tone * 0.06;
+    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 12.0, px.y / 6.0));
+    let bed = wallJoint(row, 0.03, px.y / 6.0);
+    let seam = wallJoint(across, 0.016, px.x / 12.0);
+    ${finish('base * max(v - max(bed.x, seam.x) * 0.22, 0.2)', 'CONCRETE')}
+  } else if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+    // Sun takes the colour out of paint before it takes the paint.
+    let paint = mix(base, vec3f(dot(base, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.06, 1.0, 0.92), 0.10 + 0.26 * smoothstep(0.0, 0.34, broad));
     let hue = (ci - 16u) / 10u;
     if (hue < 6u || hue >= 20u) {
       // The warm houses are painted brick: 40 by 20 cm blocks, each its own tone, a dark bed and a lit top edge.
@@ -299,24 +334,37 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
       let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 4.0, px.y / 2.0));
       let tone = wallGrain(floor(across), floor(row), 4u);
       v += (tone * 0.30 + step(0.40, tone) * 0.10) * seen;
-      let joint = max(wallLine(row, 0.10, px.y / 2.0), wallLine(across, 0.045, px.x / 4.0));
+      let bed = wallJoint(row, 0.10, px.y / 2.0);
+      let seam = wallJoint(across, 0.045, px.x / 4.0);
+      let joint = max(bed.x, seam.x);
       v += (wallLine(row + 0.16, 0.14, px.y / 2.0) * 0.12 - joint * 0.42) * seen - joint * 0.20 * (1.0 - seen);
-      return paint * max(v, 0.2);
+      ${finish('paint * max(v, 0.2)', 'BRICK')}
+    } else {
+      // The cool ones are the town's painted timber: 14 cm lapped boards, some newer than others, a shadow under each lap.
+      let row = y / 1.4;
+      let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
+      let butt = u / 23.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
+      let tone = wallGrain(floor(butt), floor(row), 12u);
+      v += (tone * 0.19 + (fract(row) - 0.5) * 0.10) * seen;
+      let bed = wallJoint(row, 0.15, px.y / 1.4);
+      let seam = wallJoint(butt, 0.006, px.x / 23.0);
+      v -= bed.x * 0.38 + seam.x * 0.25 * seen;
+      ${finish('paint * max(v, 0.2)', 'PAINTED')}
     }
-    // The cool ones are the town's painted timber: 14 cm lapped boards, some newer than others, a shadow under each lap.
-    let row = y / 1.4;
-    let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
-    let butt = u / 23.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
-    v += (wallGrain(floor(butt), floor(row), 12u) * 0.19 + (fract(row) - 0.5) * 0.10) * seen;
-    v -= wallLine(row, 0.15, px.y / 1.4) * 0.38 + wallLine(butt, 0.006, px.x / 23.0) * 0.25 * seen;
-    return paint * max(v, 0.2);
+  } else {
+    // The pale tone is stucco, scored into courses of stone as the city's plasterers did it.
+    let row = y / 4.0;
+    let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+    let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 4.0);
+    let tone = wallGrain(floor(across), floor(row), 9u);
+    v += tone * 0.10 * seen;
+    let bed = wallJoint(row, 0.035, px.y / 4.0);
+    let seam = wallJoint(across, 0.016, px.x / 9.0);
+    v -= max(bed.x, seam.x) * 0.30;
+    let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.10 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y)));
+    ${finish('base * max(v + grain, 0.2)', 'STUCCO')}
   }
-  // The pale tone is stucco, scored into courses of stone as the city's plasterers did it.
-  let row = y / 4.0;
-  let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-  let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 4.0);
-  v += wallGrain(floor(across), floor(row), 9u) * 0.10 * seen;
-  v -= max(wallLine(row, 0.035, px.y / 4.0), wallLine(across, 0.016, px.x / 9.0)) * 0.30;
-  return base * max(v + (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.10 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))), 0.2);
+  return result;
 }
 `
+}

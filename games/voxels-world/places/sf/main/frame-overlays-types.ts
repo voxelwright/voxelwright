@@ -34,6 +34,8 @@ import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'
 import type { QualityStep } from '../../../../../engine/page/res-governor.ts'
 import type { ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
@@ -186,6 +188,9 @@ export interface OverlayRendererDeps {
   readonly getCatenaryWires: () => CatenaryWires | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getClothBanners?: () => ClothBanners | null
+  readonly getStreetTrees?: () => StreetTrees | null
+  readonly getStreetTreeView?: () => StreetTreeView | null
+  readonly getStreetTreeWorker?: () => Worker | null
   readonly getNeighborhood: () => Neighborhood | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getCarplayUnit: () => CarPlay | null

@@ -1,7 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../../../../../engine/page/bay.ts'
+import { BAY, BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, place, share, type Source } from '../../../../../engine/page/bay.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
@@ -50,6 +50,8 @@ import type { AudioPrefs, AudioPrefsPatch } from '../../../../../engine/page/sou
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Space } from '../../../../../engine/page/space.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
@@ -76,7 +78,7 @@ import {
 
 import { createDeferredSound } from './deferred-sound.ts'
 import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
-import type { LazyTrace } from './lazy-owner.ts'
+import { createLazyOwner, type LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
 
@@ -238,6 +240,9 @@ export interface PipelinesController {
   brickSurface: BrickSurfacePass | null
   windField: WindFieldPass | null
   clothBanners: ClothBanners | null
+  streetTrees: StreetTrees | null
+  streetTreeView: StreetTreeView | null
+  readonly streetTreeWorker: Worker | null
   ambientAir: AmbientAir | null
   drivingVfx: DrivingVfxPass | null
   racingRibbon: RacingRibbonPass | null
@@ -332,6 +337,7 @@ export interface PipelinesController {
   startSecondaryWarmup(): void
 
   ensureFurniture(): Promise<void>
+  ensureStreetTrees(): Promise<void>
   ensurePlanet(): void
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
@@ -660,6 +666,46 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   // Asked for now, with the march made and the heavy passes not yet asked for, so that its pipelines are ahead of theirs for a compile slot: its patience counts the wait (#1461).
   void ensureFurniture()
 
+  const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && query.get('treeMesh') === '1'
+  let streetTreeWorker: Worker | null = null
+  const streetTreesOwner = createLazyOwner<true, { readonly trees: StreetTrees; readonly view: StreetTreeView }>(
+    'streetTrees',
+    {
+      wanted: () => (treeMeshWanted ? true : null),
+      installed: () => (ctrl.streetTreeView ? true : null),
+      async create() {
+        const [{ StreetTrees: StreetTreesCtor }, { createStreetTreeView }] = await Promise.all([
+          import('../../../../../engine/page/street-trees.ts'),
+          import('../../../../../engine/page/street-tree-view.ts'),
+        ])
+        const treeTier = phone ? 'phone' : 'desktop'
+        const view = await createStreetTreeView(device, gpu.sceneFormat, { tier: treeTier })
+        return { trees: new StreetTreesCtor(treeTier), view }
+      },
+      install({ trees, view }) {
+        ctrl.streetTrees = trees
+        ctrl.streetTreeView = view
+        if (!streetTreeWorker && typeof Worker === 'function') {
+          const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+          const tierQuery = tier ? `&tier=${tier}` : ''
+          const w = share(new Worker(new URL(`../../../../../engine/page/worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false)
+          w.onerror = (e) => { e.preventDefault?.() }
+          streetTreeWorker = w
+        }
+      },
+      dispose({ view }) {
+        view.destroy()
+      },
+      failed(err) {
+        console.warn('streetTreeView lazy init failed:', err)
+      },
+    },
+    () => destroyed,
+    deps.getLost,
+  )
+  /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
+  const ensureStreetTrees = streetTreesOwner.ensure
+
   const resetGi = () => {
     ctrl.giNeedsReset = true
     ctrl.giForceFullFrames = 2
@@ -736,9 +782,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const warmupContext: WarmupContext = {
     deps, march, blit, farModel, isStopped,
-    wanted,
+    wanted: { ...wanted, treeMeshWanted },
     ensure: {
-      ensureFurniture, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
+      ensureFurniture, ensureStreetTrees, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
       ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights,
       ensureTaa, ensureDynShadows, ensureGiPass, ensureFroxelFog, ensureVolClouds, ensureRestirPass,
     },
@@ -792,6 +838,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     brickSurface: null,
     windField: null,
     clothBanners: null,
+    streetTrees: null,
+    streetTreeView: null,
+    get streetTreeWorker() { return streetTreeWorker },
     // A forced air pass can stay resident through a change to fast shading. Hide it from post FX.
     get ambientAir() { return deps.getActiveFeatures().fastShade ? null : air },
     set ambientAir(pass) { air = pass },
@@ -891,6 +940,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     startSecondaryWarmup,
 
     ensureFurniture,
+    ensureStreetTrees,
     ensurePlanet,
     ensureSkyEggs,
     ensureCatenaryWires,
@@ -1056,6 +1106,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
       safe(() => ctrl.windField?.destroy()); ctrl.windField = null
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
+      safe(() => ctrl.streetTreeView?.destroy()); ctrl.streetTreeView = null
+      ctrl.streetTrees = null
+      if (streetTreeWorker) { safe(() => streetTreeWorker!.terminate()); streetTreeWorker = null }
       safe(() => air?.destroy()); air = null
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
