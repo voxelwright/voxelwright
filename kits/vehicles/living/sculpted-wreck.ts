@@ -112,6 +112,8 @@ export function crumpleTowards(deform: DeformState, size: readonly number[], to:
   return 3
 }
 
+/** No car is longer than this many cells: a server that says so is not believed. */
+const LARGEST = 400
 const cornerOf = (v: unknown): V3 | null => (Array.isArray(v) && v.length === 3 && v.every(Number.isSafeInteger) ? [v[0], v[1], v[2]] : null)
 
 export function createSculptedWrecks(ls: LivingShared): SculptedWrecks {
@@ -212,7 +214,7 @@ export function createSculptedWrecks(ls: LivingShared): SculptedWrecks {
     tell(value) {
       const w = value as { body?: unknown; low?: unknown; size?: unknown; panels?: unknown; wheels?: unknown; controls?: unknown } | null
       const controls = controlsOf(w?.controls), low = cornerOf(w?.low), size = cornerOf(w?.size)
-      if (!w || !controls?.husk || !low || !size?.every((v) => v > 0) || !Number.isSafeInteger(w.body)) return
+      if (!w || !controls?.husk || !low || !size?.every((v) => v > 0 && v <= LARGEST) || !Number.isSafeInteger(w.body)) return
       const id = w.body as number, bits = (v: unknown, most: number) => (Number.isInteger(v) ? (v as number) & most : 0)
       if (cars.get(id)) return
       const thing: Thing = {
