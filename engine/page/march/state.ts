@@ -168,6 +168,7 @@ export class MarchState {
   sunRenderLoading!: Promise<void> | null
   sunUpdaterLoading!: Promise<void> | null
   halfGbufLoading!: Promise<void> | null
+  surfaceLoading!: Promise<void> | null
   reflModLoading!: Promise<GPUShaderModule | null> | null
   reflLoading!: Promise<void> | null
   reflNightLoading!: Promise<void> | null
@@ -244,8 +245,15 @@ export class MarchState {
   vis0CoarseView!: GPUTextureView | null
   vis1CoarseTex!: GPUTexture | null
   vis1CoarseView!: GPUTextureView | null
+  /** The render pass's `depth32float` depth and the compute pass's `r32float` one: each made when its maker first runs. */
   halfDepthTex!: GPUTexture | null
+  halfDepthRasterView!: GPUTextureView | null
+  halfDepthFloatTex!: GPUTexture | null
+  halfDepthFloatView!: GPUTextureView | null
+  /** Whichever of the two this frame's half G-buffer was written to: what GI and ReSTIR read. */
   halfDepthView!: GPUTextureView
+  /** What wrote the last frame's half G-buffer; null when nothing asked for one. */
+  halfGbufBy!: 'surface' | 'raster' | null
   halfGeomView!: GPUTextureView | null
   halfVelTex!: GPUTexture | null
   halfVelView!: GPUTextureView
@@ -280,6 +288,8 @@ export class MarchState {
   reflArgsReadBuf!: GPUBuffer | null
   reflListBuf!: GPUBuffer | null
   reflListCap!: number
+  /** Bound as the worklist when only the half G-buffer is asked for, so reflections off allocate no list. */
+  reflNoListBuf!: GPUBuffer | null
   reflAllocW!: number
   reflAllocH!: number
   reflReallocs!: number
@@ -292,6 +302,9 @@ export class MarchState {
   reflHalfVelFallbackView!: GPUTextureView | null
   reflHalfMatFallbackTex!: GPUTexture | null
   reflHalfMatFallbackView!: GPUTextureView | null
+  reflHalfDepthFallbackTex!: GPUTexture | null
+  reflHalfDepthFallbackView!: GPUTextureView | null
+  reflBoundHalfDepthView!: GPUTextureView | null
   reflBoundHalfGeomView!: GPUTextureView | null
   reflBoundHalfVelView!: GPUTextureView | null
   reflBoundHalfMatView!: GPUTextureView | null

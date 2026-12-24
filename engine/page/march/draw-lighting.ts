@@ -7,7 +7,7 @@ import { rebuildShadeBind1, ensureRestirPacked, restirPackedLayers } from './res
 import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 
-type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
+export type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
 
 /**
  * Whether a frame traces the bounce light's volumes as an earlier one left them (engine/page/turns.ts). Not that it is timed:

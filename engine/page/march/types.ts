@@ -360,8 +360,11 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
-  /** A/B switch (#2646 R1a): have `cs_refl_classify` also write the half-res G-buffer colour targets in one `vis0`/`vis1` pass. */
+  /** A/B switch (#2646): `cs_refl_classify` writes the half-res G-buffer (default); false draws it in the `march-half-gbuf`
+   *  render pass, as does `engine.off` with `csSurfaceGbuf`. Phase 6 GI always takes the render pass. */
   csSurfaceHalfGbuf: boolean
+  /** What wrote the last frame's half-res G-buffer: the switch's other side stands in while the one asked for compiles. */
+  readonly halfGbufBy: 'surface' | 'raster' | null
   /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
   fastShade: boolean
   /** Procedural tile bevel/autotile detail (toggleable live). */
@@ -429,7 +432,8 @@ export interface Marcher {
    *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. The rest
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
-   *  `gtao` (its depth and normal pre-pass too). Null: all drawn. */
+   *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
+   *  render pass instead of written by `cs_refl_classify`. Null: all drawn. */
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
@@ -649,9 +653,9 @@ export interface MarcherOptions {
   readonly podium?: boolean
   /** Keep GTAO awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGtao?: boolean
-  /** Keep `WorldVoxelizer` + `march-half-gbuf` awaited at boot even when `deferNonCritical` is true. */
+  /** Keep `WorldVoxelizer` + the half G-buffer's pipeline awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGi?: boolean
-  /** Keep `march-half-gbuf` awaited at boot for explicit `?restir=1` even when `deferNonCritical` is true. */
+  /** Keep the half G-buffer's pipeline awaited at boot for explicit `?restir=1` even when `deferNonCritical` is true. */
   readonly eagerRestir?: boolean
   /** Keep night split-reflection & env-probe pipelines awaited when starting at dusk/night. */
   readonly eagerNight?: boolean
