@@ -47,6 +47,7 @@ pub mod eqs;
 pub mod ffi;
 pub mod fine;
 pub mod fire;
+pub mod fittings;
 pub mod fold;
 pub mod hash;
 pub mod joints;
