@@ -28,7 +28,7 @@ const GROUND = 180
 /** A café on a wall that faces +z, its street running along x. `slope`: how much the ground rises a cell along x.
  *  (`groundAt` is the ground people see, a cell over the top solid one.) */
 const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 10, sw: 6, h: 8, p: 'patio', s: 0, bl: 0 }
-async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 } = {}) {
+async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500, shop = cafe } = {}) {
   const live = new Set(), cars = [], struck = [], broke = [], s = { at: [NaN] }
   let time = 10
   const groundAt = (x) => GROUND + Math.round((x - cafe.x * 10) * slope)
@@ -38,7 +38,7 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
     pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
     land: { ground_at: (x) => groundAt(x) - 1, top_at: () => 7, world_kind: (x, y, z) => y >= GROUND && ((wall && z < cafe.z * 10) || x >= s.at[0] + ahead) ? 8 : 0 },
     cars: () => cars, carStruck: (id, change) => struck.push(change), propBroke: (at, speed) => broke.push(speed),
-    loadPayload: async () => ({ shops: [cafe], plazas: [] }),
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
   })
   const view = { eye: [cafe.x * 10, GROUND + 17, cafe.z * 10 + 60] }
   scene.frame(view)
@@ -46,7 +46,7 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
   for (let i = 0; i < 20 && !scene.built; i++) { time += 1 / 60; scene.frame(view) }
   const tables = () => [...live].filter(p => kit.cafePatios.some(a => patioStands(a).middle.born === p.born))
   const boards = () => [...live].filter(p => p.born === kit.aframe.born || p.born === lettered(kit.aframe).born)
-  const [table] = tables()
+  const [table] = shop === cafe ? tables() : [...live].filter(p => p.born === kit.groceryCrates.born)
   assert.ok(table, 'the café sets out a table')
   Object.assign(s, {
     scene, live, cars, struck, broke, tables, boards, shocks, view, at: [...table.pos], groundAt,
@@ -247,6 +247,53 @@ const BEHIND = -60
   pass('a car that crashes just past the table throws nothing back and juggles nothing')
 }
 {
+  // In the city a car threw a grocer's stand over two people, who then stood in it up to the waist (#2504).
+  const grocer = { ...cafe, n: 'Grocer', c: 'supermarket', p: 'grocery' }
+  let struck = 0, stuck = 0, slow = 0, fastest = 0, back = 0
+  for (const wall of [false, true]) for (const speed of [30, 45, 60, 90]) for (const aside of [-9, -3, 3, 9]) {
+    const s = await street({ wall, shop: grocer })
+    let clock = 10
+    const patrons = () => s.scene.folk(s.view, clock).map(p => ({ ...p, at: [...p.at] }))
+    const home = patrons()
+    assert.ok(home.length, 'somebody looks at the stand')
+    // (Away from the wall, onto whoever looks at it from the street side; there the car stops.)
+    const car = { id: 7, pos: [s.at[0] + aside, GROUND + COM[1], s.at[2] - 45], rot: [0, 0, 0, 1], size: SIZE, com: COM, mass: 1500, front: [0, 0, 1], along: speed, ground: speed }
+    s.cars[0] = car
+    s.frame()
+    while (!s.broke.length && car.pos[2] < s.at[2]) s.frame(1 / 60, dt => { car.pos = [car.pos[0], car.pos[1], car.pos[2] + speed * dt] })
+    s.cars.length = 0
+    let was = patrons(), lain = 0, hit = false
+    for (let t = 0; t < 12; t += 1 / 60) {
+      clock += 1 / 60
+      const lies = s.frame().every(p => p.asleep), now = patrons()
+      lain = lies ? lain + 1 / 60 : 0
+      now.forEach((p, i) => {
+        const inside = s.scene.pushOutFoot(p.at[0], p.at[1] + 1, p.at[2], 2, scratch) !== null
+        if (lies && inside) { hit = true; if (lain > 2.5) stuck++ }
+        fastest = Math.max(fastest, Math.hypot(p.at[0] - was[i].at[0], p.at[2] - was[i].at[2]) * 60)
+        if (Math.hypot(p.at[0] - was[i].at[0], p.at[2] - was[i].at[2]) > 0.05 && !p.walking) slow++
+        assert.ok(!wall || p.at[2] > cafe.z * 10, 'nobody steps into the wall')
+      })
+      was = now
+    }
+    if (!hit) continue
+    struck++
+    // Whoever looks goes away, the stand is put out again, and they are in their place.
+    const eye = s.view.eye
+    s.view.eye = [eye[0] + 1700, eye[1], eye[2]]; s.frame()
+    s.view.eye = eye
+    for (let t = 0; t < 6; t += 1 / 60) { clock += 1 / 60; s.frame(); was = patrons() }
+    if (was.every((p, i) => Math.hypot(p.at[0] - home[i].at[0], p.at[2] - home[i].at[2]) < 0.5)) back++
+  }
+  console.log(`       a stand came to lie on somebody in ${struck} of 32 blows; they step out at ${(fastest / 10).toFixed(1)} m/s`)
+  assert.ok(struck >= 3, 'the stand is thrown on people at all')
+  assert.equal(stuck, 0, 'and nobody still stands in it 2.5 s after it has come to lie')
+  assert.ok(fastest < 20, `nobody is moved faster than they walk (${fastest.toFixed(0)} cells/s)`)
+  assert.equal(slow, 0, 'whoever moves walks')
+  assert.equal(back, struck, 'they are back in their place when the stand is')
+  pass('whoever a stand falls on steps out of it')
+}
+{
   const s = await street()
   s.drive(140)
   const t0 = performance.now()
@@ -257,5 +304,5 @@ const BEHIND = -60
   console.log(`       ${n} parts awake: ${ms.toFixed(2)} ms a frame`)
   assert.ok(ms < 4, `${ms.toFixed(2)} ms a frame`)
 }
-console.log(`PASS prop breakage: ${passed} of 11`)
-assert.equal(passed, 11)
+console.log(`PASS prop breakage: ${passed} of 12`)
+assert.equal(passed, 12)
