@@ -2092,6 +2092,8 @@ export function createCharacterRenderer(
     return res.arrayBuffer()
   })
 
+  /** What a frame spends on clips somebody may want later (ms). */
+  const LEND_MS = 0.6
   function stepBorrow(): void {
     motion.step(playerAvatarId ? models.get(playerAvatarId) : undefined, models.get(SF_PLAYER_SKIN)?.asset)
     if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
@@ -2099,7 +2101,7 @@ export function createCharacterRenderer(
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
       if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
     }
-    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load }) ?? lastError
+    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load, sliceMs: LEND_MS }) ?? lastError
   }
 
   /**

@@ -650,6 +650,7 @@ let checks = [
   ['pavement-push', 'node', ['../games/voxels-world/test/pavement-push.mjs'], false],
   ['prop-breakage', 'node', ['../games/voxels-world/test/prop-breakage.mjs'], false],
   ['street-goods', 'node', ['../games/voxels-world/test/street-goods.mjs'], false],
+  ['street-slices', 'node', ['../games/voxels-world/test/street-slices.mjs'], false],
   ['goods-breakage', 'node', ['../games/voxels-world/test/goods-breakage.mjs'], false],
   ['planter-breakage', 'node', ['../games/voxels-world/test/planter-breakage.mjs'], false],
   ['specialist-npcs', 'node', ['../games/voxels-world/test/specialist-npcs.mjs'], false, here, { noCore: true }],

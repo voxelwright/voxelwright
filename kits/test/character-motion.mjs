@@ -1676,6 +1676,28 @@ check(() => {
     assert.ok(waves(one), 'another donor\'s wave')
   }
   ok('#1968 the page lends the player\'s asking first, nothing to those gone, and again when a donor comes late')
+  { // #2590: a slot nobody waits for is filled a slice a frame, and comes to the same clips; a clip asked for between two slices is not lost.
+    const slices = (sliceMs, asked) => {
+      const { models, one, loading, failed, load } = page(), clips = one.asset.clips.length
+      let frames = 0, idle = 0
+      while (idle < 3 && frames < 20_000) {
+        const had = one.asset
+        if (asked && frames === 5) askClip(one.asks, one.asset, 'wave')
+        assert.equal(borrow.stepLoans({ models, player: one.id, donorSlugs: slugs, loading, failed, load, sliceMs }), null)
+        assert.ok(one.asset.clips.length <= had.clips.length + 1, 'one clip a frame at the most')
+        idle = one.asset === had && !one.loan && !one.borrowKeys.length ? idle + 1 : 0
+        frames++
+      }
+      return { asset: one.asset, frames, clips }
+    }
+    const whole = slices(undefined), thin = slices(0), asked = slices(0, true)
+    assert.ok(whole.asset.clips.length > whole.clips + 5 && thin.frames > whole.frames * 10, `${thin.asset.clips.length - thin.clips} clips in ${thin.frames} slices (whole: ${whole.frames} frames)`)
+    assert.deepEqual(thin.asset.clipAliases, whole.asset.clipAliases)
+    assert.deepEqual(thin.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]), whole.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]))
+    assert.ok(asked.asset.clipNameLookup.has('wave'), 'the clip asked for between two slices is there')
+    assert.deepEqual(Object.keys(asked.asset.clipAliases).sort(), Object.keys(whole.asset.clipAliases).sort(), 'and so are all the slots')
+    ok(`#2590 ${whole.asset.clips.length - whole.clips} clips are lent in ${thin.frames} slices as they are whole`)
+  }
 })
 
 if (failed.length) {
