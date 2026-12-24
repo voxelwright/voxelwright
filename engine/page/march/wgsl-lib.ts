@@ -4,7 +4,7 @@ import { SUN_AROUND, SUN_TILE, SUN_SIDE } from '../sun.ts'
 import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
 import { SPAN_LIT_STRUCT } from './span-light.ts'
-import { STYLE_C, DAY_PAINT_GREY, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_PAINT, NIGHT_LIFT_PAINT_FALLOFF, NIGHT_LIFT_RED_LESS, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL } from '../style.ts'
+import { STYLE_C, DAY_PAINT_GREY, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_PAINT, NIGHT_LIFT_PAINT_FALLOFF, NIGHT_LIFT_RED_LESS, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL, STORM_SKY_FALL, STORM_SKY_HIGH, STORM_SKY_LOW } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
@@ -315,7 +315,12 @@ fn haze(rd: vec3f, dist: f32) -> f32 {
   if (abs(rise) > 0.01) { thick *= (1.0 - exp(-rise)) / rise; }
   return 1.0 - exp(-dist * 0.00003 * g.air.x * thick);
 }
-fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w); }
+${STYLE_C ? `// A storm at dusk is lit from under by the town: steel blue above, and paler and bluer down where it meets the roofs, with the
+// towers standing back in the same light. Only what the eye sees of the sky and the air: the street's fill is not this.
+fn stormSky(up: f32) -> vec3f {
+  return mix(vec3f(1.0), mix(vec3f(${STORM_SKY_HIGH.join(', ')}), vec3f(${STORM_SKY_LOW.join(', ')}), exp(-${STORM_SKY_FALL.toFixed(1)} * max(up, 0.0))), g.weather.x * clamp(1.0 - g.day / 0.35, 0.0, 1.0));
+}` : ''}
+fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w)${STYLE_C ? ' * stormSky(rd.y)' : ''}; }
 fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(rd), haze(rd, dist)); }
 `
 

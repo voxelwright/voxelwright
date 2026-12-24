@@ -362,7 +362,7 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let at = (eye.xz + rd.xz * ((9000.0 - eye.y) / (rd.y + 0.10))) / 9000.0 + vec2f(g.time * 0.006, g.time * 0.002);
     let body = cloud(at + 0.35 * cloud(at * 0.6 + vec2f(4.1, 8.7)));
     let shape = mix(1.0, mix(0.45, 2.1, smoothstep(0.30, 0.68, body)), storm * smoothstep(0.0, 0.12, rd.y));
-    ${useF16 ? 'col *= f16(shape);' : 'col *= shape;'}
+    ${useF16 ? 'col *= vec3<f16>(shape * stormSky(rd.y));' : 'col *= shape * stormSky(rd.y);'}
   } else` : ''} if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
     // The 2D cloud deck is fixed to the world, not the march's 64-cell corner (#407).
     let eye = shadeExtra.anchorInfo.xyz + g.eye;

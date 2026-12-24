@@ -406,6 +406,10 @@ export const NIGHT_GLOW_TO_M = 10
 export const NIGHT_GLOW_EYE_M = 2
 export const NIGHT_GLOW_PALE = [0.3, 0.5] as const
 export const NIGHT_GLOW_FADE_M = [240, 360] as const
+/** What a storm's sky by night is multiplied by overhead and at the roofs (linear RGB), and how fast one turns into the other as the look rises. */
+export const STORM_SKY_HIGH = [0.85, 1.25, 1.4] as const
+export const STORM_SKY_LOW = [1.4, 2.4, 2.4] as const
+export const STORM_SKY_FALL = 5
 /**
  * Style C rain night on painted walls (#1117 round 5). On the Ally (Wave 6B-1) the rain night's tall red brick wall fell from
  * the lit shop fronts to one flat dark plane above the lamps (upper brick luma 25 against the floor of 32, red paint p90/p10
