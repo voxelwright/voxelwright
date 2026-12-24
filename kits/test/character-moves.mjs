@@ -107,7 +107,8 @@ ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >
       const car = cars?.(s.t)[0] ?? { at: [0, 0, 0] }
       goes = Math.max(goes, Math.hypot(s.inst.velX, s.inst.velZ)); clips.add(s.pose.activeClipName)
       for (const k of [0, 1]) {
-        const on = s.inst.matched && s.inst.matcher.now.contacts & (k ? 12 : 3), [x, y, z] = s.inst.toesAt.subarray(k * 3, k * 3 + 3), p = onCar([x - START[0], y - FLOOR, START[1] - z], car)
+        // (A shoe that takes a step of its own is lifted, and set down where it stands better.)
+        const on = s.inst.matched && s.inst.matcher.now.contacts & (k ? 12 : 3) && !s.inst.shoes[k].step, [x, y, z] = s.inst.toesAt.subarray(k * 3, k * 3 + 3), p = onCar([x - START[0], y - FLOOR, START[1] - z], car)
         if (!on) held[k] = null
         else if (!held[k]) held[k] = p
         else most = Math.max(most, Math.hypot(p[0] - held[k][0], p[2] - held[k][2]))
@@ -156,6 +157,28 @@ ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >
     const all = Array.from({ length: 6 }, (_, k) => turns(sprint, 2 + k * 0.11, way)), worst = (key, pick = Math.max) => pick(...all.map((r) => r[key]))
     const slip = worst('slip') * 10, fast = worst('fast') / 10, apart = worst('apart', Math.min) * 10, round = worst('round')
     ok(`${sprint ? 'sprinting' : 'at a jog'}, turned ${how}`, slip < 24 && fast < 25 && apart > -23 && round < (how === 'aside' ? 0.35 : 1), `a shoe slips ${slip.toFixed(1)} cm, goes at ${fast.toFixed(1)} m/s, ankles ${apart.toFixed(1)} cm apart or more, on its way in ${round.toFixed(2)} s`)
+  }
+}
+// Let go of the keys it slows down at once, and all the way to a stand. The page told the core how fast to go only every quarter
+// of a second then: it ran on for as long, stopped in jerks, and stood after 0.9 s and 3.6 m.
+{
+  for (const [what, keys, soon, near] of [['a jog', ['KeyW'], 0.4, 1], ['a sprint', RUN, 0.6, 2.2]]) for (const after of [2, 2.13, 2.31]) {
+    const c = course({ asset }), speeds = [], held = [null, null]
+    let last, from, slip = 0
+    for (let i = 0; i < (after + 1.2) * 60; i++) {
+      const s = c.step(i / 60 < after ? keys : []), { inst } = s, at = [...s.at]
+      if (i / 60 >= after) { from ??= last; speeds.push(Math.hypot(at[0] - last[0], at[2] - last[2]) * 6) }
+      last = at
+      if (from) for (const k of [0, 1]) {
+        const p = [...inst.toesAt.subarray(k * 3, k * 3 + 3)], on = inst.matched && inst.matcher.now.contacts & (k ? 12 : 3) && !inst.shoes[k].step
+        if (!on) held[k] = null
+        else if (!held[k]) held[k] = p
+        else slip = Math.max(slip, Math.hypot(p[0] - held[k][0], p[2] - held[k][2]))
+      }
+    }
+    const stands = speeds.findIndex((v) => v < 0.2) / 60, far = Math.hypot(last[0] - from[0], last[2] - from[2]) / 10, slows = speeds.findIndex((v) => v < speeds[0] * 0.98)
+    const stalls = speeds.slice(slows).filter((v, i, all) => i && all[i - 1] > 0.5 && v > all[i - 1] - 0.05).length
+    ok(`${what}, the keys let go at ${after} s`, slows <= 3 && !stalls && stands > 0 && stands < soon && far < near && slip < 2.4, `slower after ${slows} frames, ${stalls} frames no slower, stands in ${stands.toFixed(2)} s after ${far.toFixed(1)} m, a shoe slips ${(slip * 10).toFixed(0)} cm`)
   }
 }
 console.log(`character-moves: ${checks} checks passed`)

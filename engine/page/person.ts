@@ -412,7 +412,7 @@ export function person(o: {
   let backNow = 0
   const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
-  let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
+  let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0, wasDown = false, out = false
   let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
@@ -1476,16 +1476,19 @@ export function person(o: {
         dh -= Math.round(dh / (Math.PI * 2)) * Math.PI * 2
         headingChanged = sentHeading === null || Math.abs(dh) > 1e-3
       }
-      const moving = jet.on || carried !== null || long > 0.01 || headingChanged || pushedOut || (ask?.jump ?? false) || (ask?.rise ?? 0) !== 0
+      // (Let go of the keys, the legs still slow down over some tenths of a second. Told of that every quarter of one, the body
+      // ran on for as long, and then stopped in jerks.)
+      const slowing = ask !== null && (Math.abs(ask.go - sentGo) > 1e-3 || Math.abs(ask.side - sentSide) > 1e-3)
+      const moving = jet.on || carried !== null || long > 0.01 || headingChanged || slowing || pushedOut || (ask?.jump ?? false) || (ask?.rise ?? 0) !== 0
       if (ask && o.own) {
         // Its own core: asked for a step each frame while anything of it moves, and not again before it has answered.
         // A jump asked while the last step is still out waits for the next: taken as sent, it was lost.
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock, ...(decks.some ? { cars: decks.words() } : {}) }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; sentGo = ask.go; sentSide = ask.side; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock, ...(decks.some ? { cars: decks.words() } : {}) }); jump = false } owed = 0 }
         if (moving) since = 0
-      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; askedFor(ask); o.send({ walk: ask }); if (ask.jump) sent.jump = true; if (moving) o.wake(); since = 0; jump = false }
+      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; sentGo = ask.go; sentSide = ask.side; askedFor(ask); o.send({ walk: ask }); if (ask.jump) sent.jump = true; if (moving) o.wake(); since = 0; jump = false }
       if (at) {
         const f = feet()!, was = shown.at, by = drawOn(dt)
         for (let a = 0; a < 3; a++) f.at[a] += by[a]
