@@ -981,9 +981,10 @@ try {
 
   // Real core.wasm lateral wheel shear-off (M6): slam FR wheel into a rigid wheel-height bollard to shear off a REAL
   // detached wheel rigid body (`detached_wheels === 1 << 1`) and track it through moving -> lying -> repair -> despawn!
+  // (0.6 m high, under the car's middle: what stands as high as that pushes the whole side and not the wheel, #2677.)
   const shearLab = createLab(wasmModule, [
     ...WIDE_PAD,
-    [620 + 35, 620 + 43, PAD_Y, PAD_Y + 9, POLE_Z + 22, POLE_Z + 28, 2],
+    [620 + 35, 620 + 43, PAD_Y, PAD_Y + 6, POLE_Z + 22, POLE_Z + 28, 2],
   ])
   const shearId = shearLab.spawn(VALOR_CAR, [620, PAD_Y + 4, POLE_Z])
   shearLab.settle(shearId, 0.5)

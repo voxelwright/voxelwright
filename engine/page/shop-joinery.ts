@@ -4,6 +4,7 @@ import { SHOP_WINDOWS, STREET_FRONTS, entranceCorridor, footprintsMeet, type Foo
 import { palette } from './palette.ts'
 import { finish } from './slices.ts'
 import { tradeOf } from './cabinet-signs.ts'
+import { tearPanels } from './joinery-damage.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
 import { pavementAt, type NeighborhoodLand } from './places-data.ts'
@@ -22,7 +23,7 @@ export interface StreetPanels {
   originX: number
   originZ: number
   data: Float32Array<ArrayBuffer>
-  /** Sign ID to ornament flag word. The atlas decides when the name is ready. */
+  /** Sign ID to ornament flag word, the first piece's when the board is broken. The atlas decides when the name is ready. */
   fascias?: ReadonlyMap<string, number>
   /** The core's list of street faces it was made from (`RUN`), from the same origin. */
   runs?: Float32Array<ArrayBuffer>
@@ -111,7 +112,8 @@ export function* shopJoinerySteps(
     const wallZ = (u: number, out: number) => z + rz * u + nz * out
     const form = runs[i + RUN.form], height = runs[i + RUN.height]
     const flags = runs[i + RUN.edited], edited = flags & 3
-    if (form && (edited & 1)) continue
+    // Something broke in the box round this run. What was hit goes (joinery-damage.ts), what stands beside it stays.
+    if ((edited & 1) && !land.world_trim_edited) continue
     const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
     let walkIn = false, floor = -Infinity, lintel = -Infinity
     for (const opening of openings) {
@@ -141,16 +143,7 @@ export function* shopJoinerySteps(
     const boardGone = damaged ? hit(31, 37, -1, 3) : false
     // From three cells out: these boxes are square to the map, and on a turned wall a nearer one takes in the panes behind.
     const clothGone = damaged ? boardGone || hit(26, 32, 3, 12) : false
-    if ((edited & 1) && !damaged) {
-      // An open shop has only the canopy and fascia here. Damage to the
-      // glazing below cannot take those with it. The blade checks its own piers.
-      if (!walkIn || !land.world_trim_edited) continue
-      const reach = canopy ? 14 : 12
-      const dx = Math.abs(rx) * h + Math.abs(nx) * reach
-      const dz = Math.abs(rz) * h + Math.abs(nz) * reach
-      if (land.world_trim_edited(Math.floor(x - dx), Math.floor(y + (canopy ? 25 : 31)), Math.floor(z - dz),
-        Math.floor(x + dx), Math.floor(y + 38.01), Math.floor(z + dz))) continue
-    }
+    const torn = (edited & 1) && !damaged, first = panels.length
     // cross(right, up + slope * outward). The shader flips the normal
     // for the reverse side of a two-sided soffit or canvas.
     const normal = (rise: number, slope: number, reach: number) => {
@@ -284,6 +277,7 @@ export function* shopJoinerySteps(
             -21, nx * 0.74, 0, nz * 0.74, 1, 0, height * 0.5 + 0.6, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
         }
       }
+      if (torn) tearPanels(land, panels, first, { x, z, ground: y, nx, nz }, undefined, MAX_PANELS * 20)
       continue
     }
     // The existing room owns everything up to and including its transom.
@@ -292,7 +286,7 @@ export function* shopJoinerySteps(
       const a = Math.floor(wallX(u, -12)), b = Math.floor(wallZ(u, -12))
       // A fitted shell carves the space behind the lintel into air. The
       // core checks its wall for subsequent edits independently of the room.
-      return (walkIn || land.world_kind(a, y + 34, b)) && !keepClear?.(wallX(u, 6) / 10, wallZ(u, 6) / 10)
+      return (walkIn || land.world_kind(a, y + 34, b) || (torn && land.world_trim_edited!(a, y + 34, b, a, y + 34, b))) && !keepClear?.(wallX(u, 6) / 10, wallZ(u, 6) / 10)
     }
     if (floor > y + 6 || !backed(0) || !backed(h * 0.72) || !backed(-h * 0.72)) continue
     // Sign centres come from the directory. Fit the fascia to the tenant below
@@ -398,6 +392,11 @@ export function* shopJoinerySteps(
         panels.push(wallX(side * h, 8.2), y + 29.42, wallZ(side * h, 8.2), -8,
           nx * 5.6, 0, nz * 5.6, 1, 0, 2.94, 0, 0, side * rx, 0, side * rz, 830, width, fabric, canopy, 0)
       }
+    }
+    if (torn) {
+      const board = tearPanels(land, panels, first, { x, z, ground: y, nx, nz },
+        reserved === undefined ? undefined : fascias.get(reserved), MAX_PANELS * 20)
+      if (reserved !== undefined) { if (board === undefined) fascias.delete(reserved); else fascias.set(reserved, board) }
     }
   }
   // An unfitted directory board can straddle an adjacent residential

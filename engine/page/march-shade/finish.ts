@@ -293,6 +293,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let kc = vec3f(f32(hit.kind & 15u) / 15.0, f32((hit.kind >> 8u) & 255u) / 255.0, select(0.0, 0.5, hitValid));
     return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
+  ${probe ? '' : `if (CLASS_VIEW) {
+    return Drawn(vec4f(SHADE_CLASS_COLOUR[shadeClassOf(packed, hit.t, hasPane)], 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+  }`}
   ${probe ? '' : `if ((SHADE_CUT & 1024u) != 0u) {
     // The near probes' audit (test/march-cuts.mjs): every cell within five of the one met (four down to four up) is
     // asked both ways, a block at a time and from the top of the tree. Red where any answer differs, green where none.

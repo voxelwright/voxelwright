@@ -483,7 +483,10 @@ impl Bodies {
                 let eye = [pos[0], pos[1] + 4.0, pos[2]];
                 let front = Front::round(eye, found, origin, &mut self.ground);
                 front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
-                meet_whole(&self.list[i], found, origin, &mut self.ground);
+                let low = meet_whole(&self.list[i], found, origin, &mut self.ground);
+                if let Some(live) = self.list[i].live.as_mut() {
+                    live.came_low = low;
+                }
             }
             self.held_off(i, found);
             self.off_a_trunk(i, found);
