@@ -344,10 +344,10 @@ fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return
 fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
 ` : ''}${STYLE_C ? `// The share of the day's sky and bounce light a face keeps (#2591). At 1 a wall in shade stood within a third of a stop
 // of the sunlit one across the street, so a noon street had no form; the sun is what draws it.
-const DAY_FILL = 0.70;
+const DAY_FILL = 0.80;
 // Ground open to the sky keeps more of it (#2569): a shaded street was an eleventh as bright as the sunlit one beside it,
 // where a real one is a fifth, and the road and the cars' shade were lost in near black. Not a floor indoors (\`open\`).
-const DAY_FILL_GROUND = 1.75;
+const DAY_FILL_GROUND = 2.15;
 // By day the strongest paints are drawn a little greyer, as sun and dust leave them: at full strength a noon street of
 // blue, yellow and green houses looked like a toy's. Stone, plaster, brick and road have little hue and keep theirs.
 fn dayPaint(c: vec3f) -> vec3f {
