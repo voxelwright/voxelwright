@@ -682,7 +682,7 @@ export function createTrafficDrive(tc: TrafficShared) {
 
     for (let ti = 0; ti < tc.traffic.length; ti++) {
       const c = tc.traffic[ti]
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const rtStuck = vehicleRtStuckOf(c.lifecycle)
       if (rtStuck) tc.stuckRobotaxis.push(c)
       const stalled = Boolean(rtStuck || isRetiring(c.lifecycle) || (c.v < 2 && !isQueued(c.lifecycle) && (c.stuck ?? 0) > 1.2))
@@ -722,13 +722,13 @@ export function createTrafficDrive(tc: TrafficShared) {
     tc.streetMacro?.tick(tc.simMs(), rainNow, tc.craters)
 
     for (const c of tc.depotCars) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle)) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: 0, hx: ch, hz: sh })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: 0, hx: ch, hz: sh })
@@ -738,14 +738,14 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.pushAiObstacle({ x: h.x, z: h.z, halfL: h.r, halfW: h.r, v: 0, hx: 1, hz: 0, isCrater: true })
     }
     for (let j = 0; j < tc.cables.length; j++) {
-      const c = tc.cables[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.cables[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     for (let j = 0; j < tc.trams.length; j++) {
-      const c = tc.trams[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.trams[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
@@ -844,7 +844,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         continue
       }
 
-      const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const faces = tc.vehicles.face(c), hx = tc.vehicles.faceX[faces], hz = tc.vehicles.faceZ[faces]
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)

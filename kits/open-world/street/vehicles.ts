@@ -321,6 +321,10 @@ export class VehicleTable {
   roll: Float32Array
   v: Float32Array
   cosH: Float32Array
+  /** The heading that `faceX` and `faceZ` are the cosine and sine of (`face`). */
+  turnedTo: Float64Array
+  faceX: Float64Array
+  faceZ: Float64Array
   sinH: Float32Array
   halfL: Float32Array
   halfW: Float32Array
@@ -352,6 +356,9 @@ export class VehicleTable {
     this.roll = new Float32Array(cap)
     this.v = new Float32Array(cap)
     this.cosH = new Float32Array(cap)
+    this.turnedTo = new Float64Array(cap).fill(NaN)
+    this.faceX = new Float64Array(cap)
+    this.faceZ = new Float64Array(cap)
     this.sinH = new Float32Array(cap)
     this.halfL = new Float32Array(cap)
     this.halfW = new Float32Array(cap)
@@ -517,6 +524,20 @@ export class VehicleTable {
     return slot >= 0 && (this.flags[slot] & bit) !== 0
   }
 
+  /**
+   * Which way `car` looks (`faceX`, `faceZ` at the slot this returns): the cosine and sine of its own heading, to the last bit, worked
+   * out only when that has changed. Most cars in a street stand, and each is asked several times a step.
+   */
+  face(car: Car): number {
+    const slot = car.slotIdx
+    if (this.turnedTo[slot] !== car.heading) {
+      this.turnedTo[slot] = car.heading
+      this.faceX[slot] = Math.cos(car.heading)
+      this.faceZ[slot] = Math.sin(car.heading)
+    }
+    return slot
+  }
+
   /** Syncs a `Car`'s pose, velocity, and dynamic flags into its SoA slot for spatial indexing. */
   syncPose(car: Car): void {
     const slot = this.slotOfHandle(car.handle)
@@ -619,6 +640,9 @@ export class VehicleTable {
     this.roll = growF32(this.roll)
     this.v = growF32(this.v)
     this.cosH = growF32(this.cosH)
+    this.turnedTo = growF64(this.turnedTo)
+    this.faceX = growF64(this.faceX)
+    this.faceZ = growF64(this.faceZ)
     this.sinH = growF32(this.sinH)
     this.halfL = growF32(this.halfL)
     this.halfW = growF32(this.halfW)
