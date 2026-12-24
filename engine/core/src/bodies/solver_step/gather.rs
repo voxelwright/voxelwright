@@ -476,6 +476,14 @@ impl Bodies {
                     }
                 }
             }
+            // What it met of a street's front is that front, not each edge that stands out of it (#2590). One that goes
+            // nowhere slides along nothing.
+            let goes = v_pred[0] * v_pred[0] + v_pred[2] * v_pred[2] > 0.25;
+            if goes && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && found.iter().any(|f| f.2[1].abs() <= 0.3) {
+                let eye = [pos[0], pos[1] + 4.0, pos[2]];
+                let front = Front::round(eye, found, origin, &mut self.ground);
+                front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
+            }
             self.held_off(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());

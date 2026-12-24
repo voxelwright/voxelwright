@@ -107,7 +107,8 @@ check(() => {
       assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
       assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
       assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
-      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+      // (The first finger is on the trigger, a cell ahead of the middle of the grip; how the palm lies is weapon-clearance.mjs's.)
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 1.25, tool + ' fingers wrap the grip')
     }
   }
   ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
@@ -1153,7 +1154,8 @@ check(() => {
     assert.ok(r.sinkWorst >= flat.sinkWorst - 0.6, `${label}: an ankle sinks ${(flat.sinkWorst - r.sinkWorst).toFixed(2)} cells further into the slope than on the flat`)
     assert.ok(r.leanWorst < (25 * Math.PI) / 180, `${label}: the chest leans ${deg(r.leanWorst).toFixed(0)} deg`)
     assert.ok(r.handWorst < 8.5, `${label}: the hands part ${r.handWorst.toFixed(1)} cells (the rifle needs both)`)
-    assert.ok(r.aimWorst > 0.99, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
+    // (To its wrist, which is under the fore-end the hand holds and not on the barrel's own line: 14 degrees at the most.)
+    assert.ok(r.aimWorst > 0.97, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
   }
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })

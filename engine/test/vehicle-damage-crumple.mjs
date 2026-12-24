@@ -29,17 +29,12 @@ import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
+import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.mjs'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 const RUN_GPU = process.argv.includes('--gpu')
 
-const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
 const mix = (a, b, t) => a + (b - a) * t
-const fract = (x) => x - Math.floor(x)
-const smoothstep = (e0, e1, x) => {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
-}
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross3 = (a, b) => [
   a[1] * b[2] - a[2] * b[1],
@@ -68,43 +63,6 @@ function extractFnBody(wgsl, fnName) {
 
 // ── CPU mirror of VEHICLE_DAMAGE_WGSL mathematical helpers ───────────────────
 
-function isRigid(boneIdx, partId) {
-  const wheelBone = (boneIdx >= 3 && boneIdx <= 10) || (boneIdx >= 16 && boneIdx <= 19)
-  const cabinBone = boneIdx >= 11 && boneIdx <= 15
-  const rigidPart = partId === 10 || (partId >= 24 && partId <= 35)
-  return wheelBone || cabinBone || rigidPart
-}
-
-function withPanelFold(q, gridVal, partId, boneIdx, extent) {
-  const disp = [gridVal[0], gridVal[1], gridVal[2]]
-  const isHood = partId === 3 || boneIdx === 22
-  const isFrontNose = partId === 1 || partId === 12 || boneIdx === 20 || boneIdx === 24
-  if (isHood || isFrontNose) {
-    const strain = clamp(gridVal[3], 0, 1)
-    const uLong = clamp(q[0] / Math.max(extent[0], 1e-4), 0, 1)
-    const uHeight = clamp(q[1] / Math.max(extent[1], 1e-4), 0, 1)
-    const uLat = Math.abs(q[2] / Math.max(extent[2], 1e-4) - 0.5) * 2
-    const frontalPush = clamp(-gridVal[0] / Math.max(extent[0] * 0.08, 1), 0, 1)
-    const pushGate = smoothstep(0.03, 0.25, frontalPush)
-    const frontGate = smoothstep(0.45, 0.58, uLong) * pushGate
-    const frontDrive = clamp(frontalPush * 0.70 + strain * 0.35, 0, 1) * frontGate
-    const latProfile = 1 - 0.28 * uLat * uLat
-    if (isHood && frontDrive > 1e-5) {
-      const hoodSpan = clamp((uLong - 0.56) / 0.40, 0, 1)
-      const tent = Math.sin(hoodSpan * 3.14159265)
-      const tent2 = tent * tent
-      const vFoldRidge = tent2 * (0.65 + 0.35 * tent2)
-      disp[1] += extent[1] * 0.12 * vFoldRidge * latProfile * frontDrive
-    }
-    if (isFrontNose && frontDrive > 1e-5) {
-      const noseSpan = smoothstep(0.72, 0.96, uLong)
-      disp[0] -= extent[0] * 0.018 * noseSpan * latProfile * frontDrive
-      disp[1] += extent[1] * 0.025 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive
-    }
-  }
-  return disp
-}
-
 function evalTangent(t, bentNormal, jac) {
   const nLen2 = dot3(bentNormal, bentNormal)
   const nUnit = nLen2 > 1e-8 ? [bentNormal[0] / Math.sqrt(nLen2), bentNormal[1] / Math.sqrt(nLen2), bentNormal[2] / Math.sqrt(nLen2)] : [0, 1, 0]
@@ -131,18 +89,19 @@ function evalTangent(t, bentNormal, jac) {
   return outT
 }
 
-function evalCofactorAndTangent(p, n, t, partId, boneIdx, origin, scale, extent, texel, sampleFn) {
+/** `displace` is what a vertex takes from the grid; the analytic cases below pass the bare grid to check the normals alone. */
+function evalCofactorAndTangent(p, n, t, partId, boneIdx, origin, scale, extent, texel, sampleFn, displace = crumpled) {
   const nLen2 = dot3(n, n)
   const nUnit = nLen2 > 1e-8 ? [n[0] / Math.sqrt(nLen2), n[1] / Math.sqrt(nLen2), n[2] / Math.sqrt(nLen2)] : [0, 1, 0]
   if (isRigid(boneIdx, partId)) {
     return { pos: [...p], normal: nUnit, tangent: evalTangent(t, nUnit, null), strain: 0, det: 1 }
   }
   const q = [origin[0] + p[0] * scale, origin[1] + p[1] * scale, origin[2] + p[2] * scale]
-  const dispAt = (pt) => withPanelFold(pt, sampleFn(pt), partId, boneIdx, extent)
+  const dispAt = (pt) => displace(pt, sampleFn(pt), partId, boneIdx, extent)
   const here = sampleFn(q)
-  const dispFine = withPanelFold(q, here, partId, boneIdx, extent)
+  const dispFine = displace(q, here, partId, boneIdx, extent)
   const outPos = [p[0] + dispFine[0] / scale, p[1] + dispFine[1] / scale, p[2] + dispFine[2] / scale]
-  const strain = clamp(here[3], 0, 1)
+  const strain = clamp(Math.max(here[3], scrape(q, here)), 0, 1)
   const h = Math.max(texel * 0.5, 0.5)
   const inv2h = 0.5 / h
   const px = dispAt([q[0] + h, q[1], q[2]]), mx = dispAt([q[0] - h, q[1], q[2]])
@@ -397,7 +356,7 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
 
   // Linear shear + crush deformation: u(q) = (-0.25 * qx, +0.30 * qx, +0.10 * qy)
   const linearField = (q) => [-0.25 * (q[0] - 92), 0.30 * (q[0] - 92), 0.10 * (q[1] - 28), 0.65]
-  const res = evalCofactorAndTangent([0.2, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, linearField)
+  const res = evalCofactorAndTangent([0.2, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, linearField, withPanelFold)
   const expectedN = norm3([-0.30, 0.75, 0])
   const expectedT = norm3([0.75, 0.30, 0])
   assert.ok(res.det > 0, 'smooth crush stays orientation-preserving (det > 0)')
@@ -413,7 +372,7 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   // cofactor normal matches carCrashBend (flips with det < 0) and sculptedNormal's `n *= select(-1, 1, front)`
   // restores the outward +Y shaded normal without double-flipping!
   const invertedField = (q) => [-2.2 * (q[0] - 92), 0, 0, 0.9]
-  const invRes = evalCofactorAndTangent([0.1, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, invertedField)
+  const invRes = evalCofactorAndTangent([0.1, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, invertedField, withPanelFold)
   assert.ok(invRes.det < 0, 'inverted test field has det < 0')
   assert.ok(invRes.normal.every(Number.isFinite) && invRes.tangent.every(Number.isFinite), 'inverted Jacobian produces finite vectors')
   const frontFacingSign = invRes.det < 0 ? -1 : 1
@@ -716,6 +675,7 @@ if (RUN_GPU) {
         const curTex = makeGrid3D(DIMS, evalField(1.0))
         const prevTex = makeGrid3D(DIMS, evalField(0.45))
         const nonFrontalTex = makeGrid3D(DIMS, () => [0, -5.0, 4.0, 0.85])
+        const rearTex = makeGrid3D(DIMS, () => [6.0, 0, 0, 0.02])
         const fallbackTex = makeGrid3D([1, 1, 1], () => [0, 0, 0, 0])
         const crashSampler = device.createSampler({
           minFilter: 'linear',
@@ -726,7 +686,8 @@ if (RUN_GPU) {
         })
 
         // Compute harness executing UNMODIFIED VEHICLE_DAMAGE_WGSL vertex hooks with SCULPTED_CRASH_DEFORM=0 & 1.
-        const VERT_CASES = 15
+        // The last 64 are an 8 x 8 patch of a flat tail, pushed straight in by `rearTex` (#2590).
+        const TAIL_FROM = 15, VERT_CASES = TAIL_FROM + 64
         const computeWgsl = /* wgsl */ `
 ${CRASH_SHADING_WGSL}
 ${SCULPTED_POSE_WGSL}
@@ -876,18 +837,23 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
         // 14: front lamp at uLong=0.92 (Minor 1: must match front bumper case 6!)
         setVC(14, [xFromU(0.92), 0.35, 0.0], [1, 0, 0], [0, 0, 1], [0, 0, 0, 12], 0)
 
+        for (let k = 0; k < 64; k++) setVC(TAIL_FROM + k, [xFromU(0.05), 0.25 + (k & 7) * 0.07, -0.6 + (k >> 3) * 0.17], [-1, 0, 0], [0, 0, 1], [0, 0, 0, 0], 0)
+
         const vcBuf = device.createBuffer({ size: vcBufData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(vcBuf, 0, vcBufData)
         const outBytes = VERT_CASES * 64
         const outIntactBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
         const outDamagedBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
         const outNonFrontalBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+        const outRearBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+        const readRearBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         const readIntactBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         const readDamagedBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         const readNonFrontalBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         cleanup.push(
           () => metaBuf.destroy(), () => poseBuf.destroy(), () => vcBuf.destroy(),
           () => outIntactBuf.destroy(), () => outDamagedBuf.destroy(), () => outNonFrontalBuf.destroy(),
+          () => outRearBuf.destroy(), () => readRearBuf.destroy(),
           () => readIntactBuf.destroy(), () => readDamagedBuf.destroy(), () => readNonFrontalBuf.destroy(),
         )
 
@@ -906,6 +872,7 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
         const bgIntact = makeBG(curTex.createView({ dimension: '3d' }), fallbackTex.createView({ dimension: '3d' }), outIntactBuf)
         const bgDamaged = makeBG(curTex.createView({ dimension: '3d' }), prevTex.createView({ dimension: '3d' }), outDamagedBuf)
         const bgNonFrontal = makeBG(nonFrontalTex.createView({ dimension: '3d' }), fallbackTex.createView({ dimension: '3d' }), outNonFrontalBuf)
+        const bgRear = makeBG(rearTex.createView({ dimension: '3d' }), fallbackTex.createView({ dimension: '3d' }), outRearBuf)
 
         // 6c. Fragment readback harness executing UNMODIFIED vehicleDamagePaintWear across 12 cases:
         // Cases 0..9: paint wear matrix; Cases 10 & 11: M1 half-pixel jitter pair at strain=0.40, fw=0.50!
@@ -1295,10 +1262,13 @@ struct FOut {
         cPass.dispatchWorkgroups(VERT_CASES)
         cPass.setBindGroup(0, bgNonFrontal)
         cPass.dispatchWorkgroups(VERT_CASES)
+        cPass.setBindGroup(0, bgRear)
+        cPass.dispatchWorkgroups(VERT_CASES)
         cPass.end()
         enc.copyBufferToBuffer(outIntactBuf, 0, readIntactBuf, 0, outBytes)
         enc.copyBufferToBuffer(outDamagedBuf, 0, readDamagedBuf, 0, outBytes)
         enc.copyBufferToBuffer(outNonFrontalBuf, 0, readNonFrontalBuf, 0, outBytes)
+        enc.copyBufferToBuffer(outRearBuf, 0, readRearBuf, 0, outBytes)
 
         const rPass = enc.beginRenderPass({
           colorAttachments: [t0, t1].map((t) => ({
@@ -1351,10 +1321,11 @@ struct FOut {
           buf.unmap()
           return copy
         }
-        const [intactRaw, damagedRaw, nonFrontalRaw, fd0, fd1, vSteadyU16, vImpactU16] = await Promise.all([
+        const [intactRaw, damagedRaw, nonFrontalRaw, rearRaw, fd0, fd1, vSteadyU16, vImpactU16] = await Promise.all([
           readF32(readIntactBuf),
           readF32(readDamagedBuf),
           readF32(readNonFrontalBuf),
+          readF32(readRearBuf),
           readF32(r0),
           readF32(r1),
           readU16(vReadSteady),
@@ -1398,9 +1369,12 @@ struct FOut {
           intact: unpackVert(intactRaw),
           damaged: unpackVert(damagedRaw),
           nonFrontal: unpackVert(nonFrontalRaw),
+          tail: unpackVert(rearRaw).slice(TAIL_FROM),
+          tailRestX: xFromU(0.05),
           fragOut,
           composedVelSteady,
           composedVelImpact,
+          velCentre: [(8.5 / VEL_SIZE) * 2 - 1, 1 - (8.5 / VEL_SIZE) * 2],
           restX: { u15: xFromU(0.15), u76: xFromU(0.76), u92: xFromU(0.92), u80: xFromU(0.80), u70: xFromU(0.70) },
         }
       } finally {
@@ -1439,6 +1413,16 @@ struct FOut {
     check(d[4].nrm[0] < -0.05 && d[5].nrm[0] > 0.05, `GPU hood V-fold flanks bend cofactor normals oppositely (${d[4].nrm[0].toFixed(3)} vs ${d[5].nrm[0].toFixed(3)})`)
     check(d[6].pos[0] < d[7].pos[0] - 0.03, `GPU front bumper nose-collapse pushes rearward (${d[6].pos[0].toFixed(3)} < ${d[7].pos[0].toFixed(3)})`)
     check(Math.abs(d[14].pos[0] - d[6].pos[0]) < 1e-5 && Math.abs(d[14].pos[1] - d[6].pos[1]) < 1e-5, 'GPU front lamps deform cohesively with front bumper (Minor 1)')
+    // A flat tail pushed 15 cm straight in (#2590): it buckles into plates (rubber stays flat), no point goes further than
+    // the push or comes back out, and the paint is scraped.
+    {
+      const went = report.tail.map((v) => (v.pos[0] - report.tailRestX) * 100), scraped = report.tail.map((v) => v.strain)
+      const least = Math.min(...went), most = Math.max(...went), mean = scraped.reduce((a, b) => a + b, 0) / scraped.length
+      check(most <= 15.01 && least >= 5, `GPU crushed tail stays between 5 cm in and the 15 cm it was pushed (${least.toFixed(1)} to ${most.toFixed(1)} cm)`)
+      // Deeper plates read stronger, and turn long thin triangles inside out (`crumple-winding.mjs`).
+      check(most - least >= 1.5, `GPU crushed tail is buckled by 1.5 cm or more, not flat (${(most - least).toFixed(1)} cm)`)
+      check(mean >= 0.15, `GPU crushed tail is scraped (mean strain ${mean.toFixed(2)})`)
+    }
     // M3 GPU check: non-frontal (roof/side) grid with dx == 0, strain == 0.85 MUST produce identical hood & plain-body Y (0 V-fold)!
     check(
       Math.abs(report.nonFrontal[3].pos[1] - report.nonFrontal[1].pos[1]) < 1e-5 &&
@@ -1501,11 +1485,24 @@ struct FOut {
     check(f[9].every((p) => p.rmcw[0] > 0.75 && p.baseCoat[3] < 0.10 && p.rmcw[1] === 0), 'GPU unpainted exterior trim scuffs without bare-steel jump')
 
     // Minor 4: Composed SCULPTED_CAR_COLOR_WGSL (vs_sculpted + fs_sculpted_vel) rg16float TAA velocity readback!
-    // Constant crush dx = -8 fine cells = -0.20 m; ortho vp scales x by 0.5 -> dNdc.x = +0.10 (prev - cur) -> vel.x = 0.10 * 0.5 = +0.05!
+    // The grid pushes -8 fine cells along X everywhere; each corner of the triangle takes that and the plates' share
+    // (`crumpled`, this file's own copy). The centre pixel's velocity is what the corners moved, by their share of it.
+    const want = (() => {
+      const extent = [184, 92, 92], grid = [-8, 0, 0, 0.75]
+      const rest = [[-2, -2, 0], [4, -2, 0], [-2, 4, 0]]
+      const went = rest.map((p) => crumpled([92 + p[0] * 40, p[1] * 40, 46 + p[2] * 40], grid, 0, 0, extent).map((v) => v / 40))
+      const [A, B, C] = rest.map((p, i) => [p[0] + went[i][0], p[1] + went[i][1]])
+      const px = [report.velCentre[0] * 2, report.velCentre[1] * 2] // ortho: x in [-2, 2] is NDC [-1, 1]
+      const area = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1])
+      const wb = ((px[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (px[1] - A[1])) / area
+      const wc = ((B[0] - A[0]) * (px[1] - A[1]) - (px[0] - A[0]) * (B[1] - A[1])) / area
+      const moved = [0, 1].map((k) => went[0][k] * (1 - wb - wc) + went[1][k] * wb + went[2][k] * wc)
+      return [-moved[0] * 0.25, moved[1] * 0.25] // previous minus now, metres to NDC (0.5) to screen (0.5, down is +)
+    })()
     const [svx, svy] = report.composedVelSteady
     const [ivx, ivy] = report.composedVelImpact
     check(Math.abs(svx) < 1e-3 && Math.abs(svy) < 1e-3, `GPU composed fs_sculpted_vel steady crumpled frame velocity == (0, 0) (got ${svx.toFixed(4)}, ${svy.toFixed(4)})`)
-    check(Math.abs(ivx - 0.05) < 3e-3 && Math.abs(ivy) < 1e-3, `GPU composed fs_sculpted_vel impact frame emits exact TAA velocity +0.05 (got ${ivx.toFixed(4)}, ${ivy.toFixed(4)})`)
+    check(ivx > 0.02 && Math.abs(ivx - want[0]) < 1e-3 && Math.abs(ivy - want[1]) < 1e-3, `GPU composed fs_sculpted_vel impact frame emits the TAA velocity the skin really moved (${want.map((v) => v.toFixed(4))}; got ${ivx.toFixed(4)}, ${ivy.toFixed(4)})`)
 
     ok('Dawn WebGPU compute, fragment & composed velocity readback executed unmodified VEHICLE_DAMAGE_WGSL')
     await finish('vehicle-damage-crumple-gpu')

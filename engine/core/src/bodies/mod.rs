@@ -109,10 +109,14 @@ pub(crate) const WRECK_SHARE: f32 = 1.2;
 pub(crate) const BLOW_BOUNCE: f32 = 1.1;
 
 /// A vehicle that meets the standing world at under 30 degrees (its speed into it under half its speed there, sine)
-/// glances: it scrapes concrete, brick and steel and breaks none of them (solver_step.rs). A riser of the walkway that
-/// a 20-degree graze broke fell loose before the car that broke it, and the car rammed it at its whole speed. A hedge,
-/// a fence or glass still breaks when brushed, as before: what a car ploughs through is not a wall to slide along.
+/// glances: it scrapes concrete, brick, steel and plaster and breaks none of them (solver_step.rs), nor a fence it could
+/// go through (breach.rs). A riser of the walkway that a 20-degree graze broke fell loose before the car that broke it,
+/// and the car rammed it at its whole speed. A hedge or glass still breaks when brushed: what a car ploughs through is not
+/// a wall to slide along.
 pub(crate) const GLANCE_SIN: f32 = 0.5;
+/// Along a wall higher than its middle it scrapes at under 50 degrees: at 45 a car caught its nose in the hole it had just
+/// made in a house, and stood there or went over (#2590). A lower one gives way from 30 as it did, or the car goes over it.
+pub(crate) const SCRAPE_SIN: f32 = 0.77;
 
 /// What a blow is to a rolling vehicle's chassis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
