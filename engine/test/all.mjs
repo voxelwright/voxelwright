@@ -429,6 +429,8 @@ let checks = [
   ['ship-cars', 'node', ['--test', 'test/ship-cars.mjs'], false, here, { noCore: true }],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['city-air', 'node', ['test/city-air.mjs']],
+  ['storm-sky', 'node', ['test/storm-sky.mjs']],
+  ['marks-bins', 'node', ['test/marks-bins.mjs'], false, here, { noCore: true }],
   ['volumetric-clouds-look', 'node', ['--test', 'test/volumetric-clouds-look.mjs'], false, here, { noCore: true }],
   ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
   ['style-c-anchors', 'node', ['test/style-c-anchors.mjs', '--self-check'], false, here, { noCore: true }],
