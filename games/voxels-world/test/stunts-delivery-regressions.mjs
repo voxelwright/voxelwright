@@ -15,7 +15,7 @@
 //   node games/voxels-world/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
-import { countReads } from '../../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.mjs'
 
 // Minimal browser-event & DOM shim for `delivery.ts` and `stunts.ts` in Node.
 const eventBus = new EventTarget()
@@ -734,6 +734,7 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     st.frame(0.05, view)
     await loaded()
     st.frame(0.05, view)
+    await mapIn(st, view)
     // Blast behind car 1 wakes it as an unmounted thrown car (`id=99`, `ridden: false`), which strikes car 2 ahead (#411 item 3).
     const thrown = st.spawnEmergency({ roadKey: '7001/1/2', s: 200, siren: false })
     assert.ok(thrown, 'spawned blast-thrown car')
