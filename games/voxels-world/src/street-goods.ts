@@ -4,7 +4,7 @@
 //
 // Lengths are world cells (10 cm). `u` runs along the wall, `out` away from it.
 import { faces as facesOf } from '../../../engine/page/fine.ts'
-import type { NeighborhoodLand } from '../../../engine/page/places-data.ts'
+import { type NeighborhoodLand, pavementAt } from '../../../engine/page/places-data.ts'
 import type { PropAsset, PropSolid } from '../../../engine/page/neighborhood-props.ts'
 import { RUN, RUN_FLOATS } from '../../../engine/page/shop-joinery.ts'
 import { hash01, hashStr } from '../../../engine/page/sign-slots.ts'
@@ -129,8 +129,6 @@ function wanted(room: number, seed: number): GoodsKind[] {
 const LANE = 12, WIDEST = 75
 /** Goods stand level: over their own base the pavement may fall by this much, and their uphill side sinks in that far. */
 const MOST_FALL = 1
-/** The pavement that is seen: over the top solid cell, with the kerb, in quarter cells. */
-const surfaceAt = (land: GoodsPlace['land'], x: number, z: number) => land.surface4_at ? land.surface4_at(x, z) / 4 : land.ground_at(x, z) + 1
 
 export interface GoodsPlace {
   readonly land: Pick<NeighborhoodLand, 'ground_at' | 'surface4_at' | 'top_at' | 'world_kind'>
@@ -176,7 +174,7 @@ export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
       if (!Number.isFinite(g) || g <= -25 || (land.world_kind(x, g - 1, z) & 15) !== 7) return null
       for (let y = 3; y <= tall + 5; y += 3) if (land.world_kind(x, g + y, z) & 15) return null
       if (Math.abs(g - f.ground) > 6) return null
-      const y = surfaceAt(land, x, z)
+      const y = pavementAt(land, x, z)
       low = Math.min(low, y); high = Math.max(high, y)
     }
     return high - low > MOST_FALL ? null : low
