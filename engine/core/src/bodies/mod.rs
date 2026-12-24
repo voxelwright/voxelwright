@@ -60,6 +60,7 @@ mod release;
 mod settle;
 mod solver_step;
 mod systems;
+mod timber;
 mod trunk;
 pub use systems::wrecker::{WreckerRig, WreckerSpec};
 mod vehicle;
@@ -688,6 +689,8 @@ pub struct Body {
     pub(crate) ballast: Option<Box<ballast::Ballast>>,
     /// Street furniture and architectural fittings stay whole and share a lying-body cap.
     felled: Option<knock::Felled>,
+    /// The surveyed trees this body is (timber.rs): it stays whole and lies as it is, drawn as their meshes.
+    timber: Vec<timber::Timber>,
     /// Non-zero [`crate::sbv::RegionHandle`] raw id if detached from a pre-grouped brick region (#1777).
     pub sbv_region_handle: u32,
     /// Paged brick-pool root/slice offset exported in [`crate::sbv::DynamicSbvDesc::pool_root`] (#1777).
@@ -779,7 +782,7 @@ impl Body {
         let mut b = Body {
             prev_pose: None,
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, timber: Vec::new(), sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1390,7 +1393,9 @@ pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the spe
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
 pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts from walk-in stock only
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
-/// For architectural fittings, how also includes FITTING and what is the stable fitting ID.
+/// For architectural fittings, how also includes FITTING and what is the stable fitting ID. For surveyed trees, how includes
+/// TREE, what is the tree's ID (`bay_trees`), and in place of a heading are how high over its foot the tree was parted and how
+/// much of its stem stands (timber.rs).
 pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
 pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
 pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)

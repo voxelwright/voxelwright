@@ -25,9 +25,10 @@ test('a wall fitting that falls is not taken for a lamp or a pole', () => {
   const audit = (how) => auditInvisibleHits({ struck: [], felled: [{ ...felled(LAMP, LAMP_AT), how }] }, null, 0, 0, 5120, null)
   assert.equal(audit(1), 1, 'a lamp whose tile is not up is a hit on something unseen')
   assert.equal(audit(256 | 1), 0)
-  // physics-bridge.ts hands each fall to one of the two.
+  assert.equal(audit(512 | 1), 0, 'nor is a street tree')
+  // physics-bridge.ts hands each fall to one of the three.
   const bridge = readFileSync(new URL('../places/sf/main/physics-bridge.ts', import.meta.url), 'utf8')
-  assert.match(bridge, /for \(const f of told\.felled\) if \(!fallenFittings\.felled\(f\) && FURNITURE_ON\) furniture\.felled\(/)
+  assert.match(bridge, /for \(const f of told\.felled\) if \(!fallenFittings\.felled\(f\) && !fallenTrees\.felled\(f, moving\.get\(f\.id\)\) && FURNITURE_ON\) furniture\.felled\(/)
 })
 
 test('a tile is listed once, and a lamp that stands lights the street from its head', () => {

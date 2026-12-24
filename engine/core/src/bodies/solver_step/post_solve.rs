@@ -318,8 +318,8 @@ impl Bodies {
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
-                // A lamp or a pole that was knocked down bends at the worst, and stays whole.
-                None if b.felled.is_some() => (0.0, 1.0),
+                // A lamp or a pole that was knocked down bends at the worst, and stays whole. So does a street tree.
+                None if b.felled.is_some() || !b.timber.is_empty() => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {

@@ -29,6 +29,7 @@ import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
 import { streamProbe } from '../../../../../engine/page/stream-probe.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture, furnitureView, type Crackle } from '../../../../../engine/page/street-furniture.ts'
 import { createStreetNames } from '../../../../../engine/page/street-names.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
@@ -944,6 +945,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
         if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
       }
+      if (bayOn) fallenTrees.step(dt * worldRate, kindAt, heldAt)
       ph?.gathering.step(dt * worldRate)
       smokeRef?.step(dt * worldRate)
       if (rewind && smokeRef) smokeRef.setClock(rewind.clock)

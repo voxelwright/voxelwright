@@ -486,7 +486,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           let keepD2 = Infinity
           for (let i = 0; i < fallingList.length; i++) {
             const p = fallingList[i]
-            if (!p.meshDrawn) continue
+            if (!p.meshDrawn || p.cellsCast) continue
             if (ridden) {
               const rdx = p.pos[0] - ridden[0], rdy = p.pos[1] - ridden[1], rdz = p.pos[2] - ridden[2]
               if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) riddenMesh = true

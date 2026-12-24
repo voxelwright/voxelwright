@@ -22,6 +22,7 @@ import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
 import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { fallenFittings } from '../../../../../engine/page/fitting-wire.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
@@ -250,6 +251,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (!w.paged) { getRubble()?.refresh(box); farModel.edited(box) }
         }
         furniture.changed()
+        fallenTrees.changed()
         markGiEditPending()
       }
     }
@@ -752,6 +754,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const showEdit = (edit: Edit) => {
     furniture.changed()
+    fallenTrees.changed()
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (!world.paged || adopted) tellCore(edit)
@@ -1101,6 +1104,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
           dropMovingPiece(was)
           if (furniture.gone(born.id)) piece.unlit = true
+          fallenTrees.reborn(born.id)
         } else { if (far && !moving.size) line = bodyLine(solid); fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
         moving.set(born.id, piece)
       }
@@ -1112,7 +1116,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (world.paged) pagedSbv.applyAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
       // A fitting's fall comes the same way, with its own id where a lamp's kind would be (#2647).
-      for (const f of told.felled) if (!fallenFittings.felled(f) && FURNITURE_ON) furniture.felled(f, moving.get(f.id), !far || far.live)
+      // So does a street tree's, with the tree's (#2647).
+      for (const f of told.felled) if (!fallenFittings.felled(f) && !fallenTrees.felled(f, moving.get(f.id)) && FURNITURE_ON) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.
@@ -1121,7 +1126,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (told.poses.length || answer.steppedSeconds) ragdolls?.ingestPoses(told.poses, answer.steppedSeconds ?? 0)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
-      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id) }
+      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id); fallenTrees.gone(id) }
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()

@@ -42,9 +42,14 @@ import {
   type TreeLod,
   type TreeMesh,
 } from './street-tree-mesh.ts'
+import { MAX_DOWN } from './fallen-trees.ts'
 import {
+  DOWN_SLOT,
   INSTANCE_WORDS,
+  POSE_FLOATS,
+  POSED,
   TREE_BUDGETS,
+  TREE_FADE,
   TREE_STRIDE,
   type StreetTrees,
 } from './street-trees.ts'
@@ -64,10 +69,8 @@ const LOD_DISTANCES: Record<StreetTreeTier, readonly [number, number]> = {
   phone: [450, 450],
 }
 
-/** The last cells of a tier's reach, over which a tree dissolves. Its leaf cells are still drawn under it there. */
-export const TREE_FADE = 220
-
-const UNIFORM_FLOATS = 40 // 160 bytes (6 vec4f + mat4x4f)
+const VIEW_FLOATS = 40 // 160 bytes (6 vec4f + mat4x4f), then a row for each tree that lies on its body
+const UNIFORM_FLOATS = VIEW_FLOATS + MAX_DOWN * POSE_FLOATS
 const UNIFORM_BYTES = UNIFORM_FLOATS * 4
 const TREE_LOOKS_FLOATS = 258 * 4 // 256 palette vec4f + leavesBase + woodBase
 const TREE_LOOKS_BYTES = TREE_LOOKS_FLOATS * 4
@@ -196,6 +199,13 @@ export interface StreetTreeView {
 
 /** Generates deterministic WGSL after boot selects the sun map size, keeping all local helpers single-exit. */
 export const streetTreeWgsl = (): string => /* wgsl */ `
+struct TreePose {
+  at: vec4f,
+  turn: vec4f,
+  atWas: vec4f,
+  turnWas: vec4f,
+}
+
 struct TreeUniforms {
   shift: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
@@ -204,6 +214,7 @@ struct TreeUniforms {
   eyeDelta: vec3f, hasPrevCam: f32,
   jitterX: f32, jitterY: f32, timeSec: f32, prevTimeSec: f32,
   prevViewProj: mat4x4f,
+  poses: array<TreePose, ${MAX_DOWN}>,
 }
 
 struct TreeLooks {
@@ -266,6 +277,11 @@ struct TreeVelOut {
 
 const TREE_NEAR: f32 = 1.0;
 const TREE_TWO_PI: f32 = 6.28318530718;
+
+fn treeTurned(q: vec4f, v: vec3f) -> vec3f {
+  let t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
 
 fn treeHash(seed: u32) -> f32 {
   var h = seed ^ 0x9e3779b9u;
@@ -377,9 +393,16 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
     let swayCur = treeWindSway(in.info.z, clumpId, part, localPos, in.extents, curTime);
     let swayPrev = treeWindSway(in.info.z, clumpId, part, localPos, in.extents, prevTime);
 
-    let baseRel = in.posYaw.xyz + u.shift + rotPos;
-    let pCur = baseRel + swayCur;
-    let pPrev = baseRel + swayPrev + u.eyeDelta;
+    // A tree that lies is placed from its body's middle and goes with it; on the ground the wind has less of it.
+    let posed = (in.info.y & ${POSED}u) != 0u;
+    let pose = u.poses[min(in.info.x, ${MAX_DOWN - 1}u)];
+    let placed = in.posYaw.xyz + rotPos;
+    let windTakes = select(1.0, 0.25, posed);
+    let baseCur = select(placed + u.shift, pose.at.xyz + treeTurned(pose.turn, placed), posed);
+    let basePrev = select(placed + u.shift + u.eyeDelta, pose.atWas.xyz + treeTurned(pose.turnWas, placed), posed);
+    rotN = select(rotN, treeTurned(pose.turn, rotN), posed);
+    let pCur = baseCur + swayCur * windTakes;
+    let pPrev = basePrev + swayPrev * windTakes;
     let d = dot(pCur, u.forward);
     let clip = vec4f(
       dot(pCur, u.right) / (u.tanHalf * u.aspect),
@@ -774,6 +797,8 @@ export async function createStreetTreeView(
     const drawn = new Uint8Array(words.length / TREE_STRIDE), u = trees.uints
     for (let r = 0; r < drawn.length; r++) {
       const slot = r < slots.length ? slots[r] : -1
+      // Of a tree that is down no leaf is left where it stood, though the picture may hold some for a few frames more.
+      if (slot === DOWN_SLOT) drawn[r] = 1
       if (slot < 0 || slot >= count) continue
       const j = slot * INSTANCE_WORDS, i = r * TREE_STRIDE
       if (u[j + 8] === words[i] >>> 0 && u[j + 9] === words[i + 1] >>> 0 && u[j + 10] === words[i + 9] >>> 0) drawn[r] = 1
@@ -826,8 +851,9 @@ export async function createStreetTreeView(
       const bFar = FAR_BUCKET[gi]
       for (let slot = grp.first; slot < end; slot++) {
         const j = slot * INSTANCE_WORDS
-        const dx = f[j]
-        const dz = f[j + 2]
+        const lies = u[j + 9] & POSED ? trees.poseAt(u[j + 8]) : null
+        const dx = lies ? lies[0] - trees.anchorX : f[j]
+        const dz = lies ? lies[2] - trees.anchorZ : f[j + 2]
         const d2 = dx * dx + dz * dz
         const bucket = d2 <= nearD2 ? bNear : d2 <= midD2 ? bMid : bFar
         instanceBuckets[slot] = bucket
@@ -954,7 +980,8 @@ export async function createStreetTreeView(
       uData[22] = seconds
       uData[23] = prevTimeSec
 
-      device.queue.writeBuffer(uniformBuffer, 0, uData)
+      const lying = trees.writePoses(uData, VIEW_FLOATS, view.eye, prevView?.eye ?? null)
+      device.queue.writeBuffer(uniformBuffer, 0, uData, 0, VIEW_FLOATS + lying * POSE_FLOATS)
       preparedWorldGroup = worldGroupFor(world)
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       return true
