@@ -281,6 +281,111 @@ try {
   })
   check(lockRecovery.dx > 0, `#1490 pointerlockerror recovers with drag-look fallback (dx=${lockRecovery.dx.toFixed(4)})`)
 
+  // ── 7d. Holding Ctrl in active gameplay blocks browser hotkeys, beforeunload (Ctrl+W), and canvas contextmenu ──
+  const ctrlChecks = await page.evaluate(async () => {
+    const { getActiveAppHsm } = await import('/runtime/app-hsm.ts')
+    const hsm = getActiveAppHsm()
+    const c = window.__controls
+    const canvas = document.getElementById('c')
+    const fireKey = (code, opts = {}, target = window) => {
+      const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...opts })
+      target.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    const fireUp = (code, target = window) => {
+      target.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true }))
+    }
+    const fireBeforeUnload = () => {
+      const ev = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    const fireContextMenu = () => {
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+      canvas.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+
+    // Active play: Ctrl + movement/action/tab/browser-hotkey keys are prevented while still updating held state.
+    fireKey('ControlLeft', { ctrlKey: true })
+    const blockedCodes = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyR', 'KeyF', 'KeyP', 'KeyT', 'KeyN', 'KeyC', 'Tab', 'Digit1', 'F4']
+    const blocked = blockedCodes.every((code) => fireKey(code, { ctrlKey: true }) && c.held(code))
+    const shiftBlocked = fireKey('KeyW', { ctrlKey: true, shiftKey: true }) && fireKey('KeyC', { ctrlKey: true, shiftKey: true })
+    for (const code of blockedCodes) fireUp(code)
+
+    // Preserved shortcuts during active play: browser zoom, DevTools (Ctrl+Shift+I), F5/F11/F12, Escape, plain keys.
+    const preserved =
+      !fireKey('Equal', { ctrlKey: true }) &&
+      !fireKey('Minus', { ctrlKey: true }) &&
+      !fireKey('Digit0', { ctrlKey: true }) &&
+      !fireKey('KeyI', { ctrlKey: true, shiftKey: true }) &&
+      !fireKey('F12', { ctrlKey: true }) &&
+      !fireKey('F5', { ctrlKey: true }) &&
+      !fireKey('Escape', { ctrlKey: true }) &&
+      !fireKey('KeyS', { ctrlKey: false })
+
+    // Highlighted text keeps Ctrl+C working.
+    const span = document.body.appendChild(document.createElement('span'))
+    span.textContent = 'copyable chat'
+    const range = document.createRange()
+    range.selectNodeContents(span)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+    const copyAllowed = !fireKey('KeyC', { ctrlKey: true })
+    sel.removeAllRanges()
+    span.remove()
+
+    // beforeunload while holding Ctrl in active play is blocked (Ctrl+W tab-close safety net) and clears held Ctrl.
+    const unloadBlockedWithCtrl = fireBeforeUnload()
+    const ctrlClearedAfterUnload = !c.held('ControlLeft')
+    // Without Ctrl held, beforeunload is NOT blocked (normal tab close / navigation / F5 stays unimpeded).
+    const unloadFreeWithoutCtrl = !fireBeforeUnload()
+
+    // Non-play states (text mode, still view, modal, open dialog, text input) never block Ctrl hotkeys or beforeunload.
+    const popText = c.push({ name: 'typing', solid: true, text: true })
+    fireKey('ControlLeft', { ctrlKey: true })
+    const textUnblocked = !fireKey('KeyS', { ctrlKey: true }) && !fireBeforeUnload()
+    fireUp('ControlLeft')
+    popText()
+
+    const popStill = c.push({ name: 'landing', solid: true, still: true })
+    fireKey('ControlLeft', { ctrlKey: true })
+    const stillUnblocked = !fireKey('KeyS', { ctrlKey: true }) && !fireBeforeUnload()
+    fireUp('ControlLeft')
+    popStill()
+
+    const popModal = hsm.pushModal({ id: 'test-modal', kind: 'settings', priority: 10, pausesSim: true, releasesPointerLock: false, blocksSettingsEscape: true })
+    fireKey('ControlLeft', { ctrlKey: true })
+    const modalUnblocked = !fireKey('KeyS', { ctrlKey: true }) && !fireBeforeUnload()
+    fireUp('ControlLeft')
+    popModal()
+
+    const inp = document.body.appendChild(document.createElement('input'))
+    inp.focus()
+    const inputUnblocked = !fireKey('KeyA', { ctrlKey: true }, inp) && !fireKey('KeyS', { ctrlKey: true }, inp)
+    inp.remove()
+
+    // Canvas contextmenu (macOS Ctrl+Click / right-click) is blocked in active play, allowed in still/modal views.
+    const ctxBlockedInPlay = fireContextMenu()
+    const popStill2 = c.push({ name: 'landing', solid: true, still: true })
+    const ctxAllowedInStill = !fireContextMenu()
+    popStill2()
+
+    fireUp('ControlLeft')
+    return {
+      blocked, shiftBlocked, preserved, copyAllowed,
+      unloadBlockedWithCtrl, ctrlClearedAfterUnload, unloadFreeWithoutCtrl,
+      textUnblocked, stillUnblocked, modalUnblocked, inputUnblocked,
+      ctxBlockedInPlay, ctxAllowedInStill,
+    }
+  })
+  check(ctrlChecks.blocked && ctrlChecks.shiftBlocked, `holding Ctrl in active play blocks browser hotkeys while keeping movement keys held (${JSON.stringify(ctrlChecks)})`)
+  check(ctrlChecks.preserved && ctrlChecks.copyAllowed, 'browser zoom, DevTools (Ctrl+Shift+I), F5/F12, Escape, and Ctrl+C on selected text stay allowed')
+  check(ctrlChecks.unloadBlockedWithCtrl && ctrlChecks.ctrlClearedAfterUnload && ctrlChecks.unloadFreeWithoutCtrl, 'beforeunload guards Ctrl+W while Ctrl is held in play, clears Ctrl after prompt, and never blocks normal closes')
+  check(ctrlChecks.textUnblocked && ctrlChecks.stillUnblocked && ctrlChecks.modalUnblocked && ctrlChecks.inputUnblocked, 'Ctrl hotkeys and beforeunload stay unblocked in text modes, inputs, modals, and still views')
+  check(ctrlChecks.ctxBlockedInPlay && ctrlChecks.ctxAllowedInStill, 'canvas contextmenu is blocked during active play and allowed on still views')
+
   // ── 8. A pad alone (#382): menus by the d-pad, A and B; Menu asks for Settings; the wheel by the d-pad ──
   const pad = await ctx.newPage()
   pad.on('pageerror', (e) => errors.push(String(e)))
