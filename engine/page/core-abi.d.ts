@@ -194,12 +194,15 @@ export interface CoreBrowserExports {
   nav_rebake_budget(fx: number, fz: number, max_tiles: number): number
   nav_upkeep(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
   nav_bake_area(fx: number, fz: number, radius_tiles: number, max_tiles: number): number
+  nav_fill(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
   nav_find_path(sx: number, sy: number, sz: number, gx: number, gy: number, gz: number, flags: number): number
   nav_path_ptr(): number
   nav_path_len(): number
   nav_flow_clear(): void
   nav_flow_add_threat(x: number, y: number, z: number, radius: number): void
   nav_flow_build(): number
+  nav_flow_anew(): void
+  nav_flow_step(budget: number): number
   nav_flow_sample(x: number, y: number, z: number): number
   nav_flow_vec_ptr(): number
   crowd_reset(): void
