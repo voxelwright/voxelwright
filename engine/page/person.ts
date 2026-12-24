@@ -1583,9 +1583,11 @@ export function person(o: {
         // Not through a wall, and in for one without a jump (`footEye`).
         const room = behindHead.room(head, eyeOffset, dt)
         backNow = inHead ? 0 : far * room
-        o.pose.x = (head[0] + eyeOffset[0] * room) / M
+        // (And a step aside of what is slim, level and square to that way.)
+        const round = inHead ? 0 : behindHead.aside / Math.max(1, Math.hypot(eyeOffset[0], eyeOffset[2]))
+        o.pose.x = (head[0] + eyeOffset[0] * room - eyeOffset[2] * round) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
-        o.pose.z = (head[2] + eyeOffset[2] * room) / M
+        o.pose.z = (head[2] + eyeOffset[2] * room + eyeOffset[0] * round) / M
         if (!inHead || intoHead) comeIn(head, dt)
         if (!comingFrom && !cameBy[0] && !cameBy[1] && !cameBy[2]) intoHead = false
       } else if (view === 'behind' && !scoped) {
