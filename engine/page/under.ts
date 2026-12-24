@@ -54,8 +54,9 @@ fn skyHidden(local: vec2f, body: vec3f) -> f32 {
 fn skyShare(at: vec3f) -> f32 {
   if ((g.flags & ${SHADOWS}u) == 0u || g.sunMaps == 0u || g.sun.y <= 0.0) { return 1.0; }
   let lum = vec3f(0.2126, 0.7152, 0.0722);
-  // Asked 30 cm over the quad: where the road swells past it the point lay in the road, which shaded itself in specks.
-  let sun = max(sunlit(at + g.eye + vec3f(0.0, 3.0, 0.0), vec3f(0.0, 1.0, 0.0), 0u), 0.0) * 3.6 * g.sun.y * dot(g.lightSun.rgb, lum);
+  // Asked above the quad by more than the road may swell past it (NEARER, so more with distance): a point that lay in the road
+  // was shaded by the road itself, in specks round every car beyond a few metres.
+  let sun = max(sunlit(at + g.eye + vec3f(0.0, 2.0 + ${(NEARER - 1).toFixed(2)} * length(at), 0.0), vec3f(0.0, 1.0, 0.0), 0u), 0.0) * 3.6 * g.sun.y * dot(g.lightSun.rgb, lum);
   let sky = 0.5 * dot(g.lightFill.rgb, lum);
   return sky / max(sky + sun, 1e-4);
 }

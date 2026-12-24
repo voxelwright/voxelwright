@@ -35,9 +35,9 @@ try {
     const colour = device.createTexture({ size: [SIDE, SIDE], format: 'rgba8unorm', usage }), depth = device.createTexture({ size: [SIDE, SIDE], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
     const copy = device.createBuffer({ size: SIDE * SIDE * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const out = {}
-    // The last map holds a flat road 1.6 cells up: how far along the sun each of its texels meets it. Its rows run along sunV.
-    const road = (row) => { const v = ((row + SUN_SIDE / 2) % SUN_SIDE) - SUN_SIDE / 2 + 0.5; return 1000 + (1.6 - (2 * REACH + 1) - 0.6 * v) / 0.8 }
-    for (const [name, blocker, floor] of [['shade', 1e9, 0], ['sun', 0, 0], ['swell', 1e9, 1.6], ['sunSwell', road, 1.6]]) {
+    // The last map holds a flat road a few cells up: how far along the sun each of its texels meets it. Its rows run along sunV.
+    const road = (up) => (row) => { const v = ((row + SUN_SIDE / 2) % SUN_SIDE) - SUN_SIDE / 2 + 0.5; return 1000 + (up - (2 * REACH + 1) - 0.6 * v) / 0.8 }
+    for (const [name, blocker, floor] of [['shade', 1e9, 0], ['sun', 0, 0], ['swell', 1e9, 1.6], ['sunSwell', road(1.6), 1.6], ['farSwell', road(6), 6]]) {
       device.queue.writeTexture({ texture: map }, new Float32Array(SUN_SIDE * SUN_SIDE).map((_, i) => typeof blocker === 'function' ? blocker(Math.floor(i / SUN_SIDE)) : blocker), { bytesPerRow: SUN_SIDE * 4 }, [SUN_SIDE, SUN_SIDE, 1])
       const to = { color: colour.createView(), depth: depth.createView(), size: [SIDE, SIDE] }
       const view = { eye: [0, 2 * REACH + 1, 0], right: [1, 0, 0], up: [0, 0, 1], forward: [0, -1, 0], tanHalf: 0.5 }
@@ -58,13 +58,14 @@ try {
   })
   const say = (o) => `under ${o.under}, at its side ${o.side}, 0.5 m ${o.half}, 1 m ${o.metre}, 2 m ${o.open}`
   check(!seen.error, `the pass draws without a validation error${seen.error ? `: ${seen.error}` : ''}`)
-  const { shade, sun, swell, sunSwell } = seen
+  const { shade, sun, swell, sunSwell, farSwell } = seen
   check(shade.under <= 0.12 && shade.side <= 0.65 && shade.metre >= 0.6 && shade.metre <= 0.88 && shade.side < shade.half && shade.half < shade.metre && shade.open >= 0.95,
     `in a shaded street the road darkens towards the car, by an eighth or more a metre out, and is open 2 m out (${say(shade)})`)
   check(Math.abs(swell.side - shade.side) < 0.02 && Math.abs(swell.metre - shade.metre) < 0.02,
     `a road that swells 16 cm between the corners it is laid at keeps the whole shade (${say(swell)})`)
   check(sun.under <= 0.12 && sun.metre >= 0.93, `in the sun only the road under it is kept dark (${say(sun)})`)
   check(Math.abs(sunSwell.metre - sun.metre) < 0.03 && Math.abs(sunSwell.half - sun.half) < 0.05, `and a sunlit road that swells is not taken for shade by its own height (${say(sunSwell)})`)
+  check(Math.abs(farSwell.metre - sun.metre) < 0.03 && Math.abs(farSwell.half - sun.half) < 0.05, `nor 20 m from the eye, where it may swell 60 cm (${say(farSwell)})`)
 } catch (e) {
   check(false, `under-shade-gpu: ${e.message}`)
 }
