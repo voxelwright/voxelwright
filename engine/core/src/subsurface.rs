@@ -12,10 +12,8 @@ use crate::tree::Kind;
 /// The top of the bedrock, in finest cells: 1.2 m under the sea's top. No blast or dig empties ground here or lower.
 pub const BEDROCK_Y: i32 = -12;
 
-/// Ground deeper than this under its surface is told by where it is alone (`deep_kind`), not by its column. Less than
-/// the depth a uniform sector starts at (22 cells), so an edit fills one in without asking for a column.
-const DEEP_FROM: i32 = 16;
-/// The survey's own ground material reaches this deep (`3 * size.max(2)` at 10 cm).
+/// The survey's own ground material reaches at least this deep (`3 * size.max(2)` at 10 cm), and on to the foot of the
+/// brick of 4 cells it ends in: a layer that ends inside a brick keeps that brick from being one kind.
 const CRUST: i32 = 6;
 /// The wearing course of a road: 20 cm of asphalt.
 const WEARING: i32 = 2;
@@ -65,11 +63,13 @@ fn lean(x: i32, z: i32) -> i32 {
     (noise(x >> 4, z >> 4, 14, 2543) * 4.0) as i32
 }
 
+/// A bed, or the ore in it. Ore lies in flat seams 32 cells wide and 8 thick, for what is told in small lumps breaks
+/// every row and cube it is in: sectors grow, and so does what a shared world sends to put a hole back.
 fn deep_bed(x: i32, y: i32, z: i32, lean: i32) -> Kind {
-    let (cx, cy, cz) = (x >> 4, y >> 4, z >> 4);
-    let ore = hash3(cx, cy, cz, 2541);
-    if ore % 6 == 0 && hash3(x >> 2, y >> 2, z >> 2, 2542) & 3 == 0 {
-        return match (ore >> 8) % 8 {
+    let cy = y >> 4;
+    let seam = hash3(x >> 5, cy, z >> 5, 2541);
+    if seam % 12 == 0 && (seam >> 8 & 1) as i32 == y >> 3 & 1 {
+        return match (seam >> 12) % 8 {
             0 => GOLD,
             1..=3 => COPPER,
             _ => SERPENTINE,
@@ -116,7 +116,8 @@ impl Beds {
 
     #[inline]
     pub(crate) fn at(&mut self, y: i32) -> Kind {
-        if y >= self.surface_g - CRUST.max(3 * self.size) {
+        let foot = if self.size == 1 { (self.surface_g - CRUST) & !3 } else { self.surface_g - 3 * self.size };
+        if y >= foot {
             let base = self.size == 1 && material(self.surface_kind) == ASPHALT && y <= self.surface_g - WEARING && !is_bedrock(y);
             return if base { GRAVEL } else { self.surface_kind };
         }
@@ -136,21 +137,22 @@ impl Beds {
         }
     }
 
-    /// The finest cells under the surface band, over the bedrock.
+    /// The finest cells under the surface band, over the bedrock: clay to the foot of a cube of 16 cells, then what is
+    /// told by where it is alone (`deep_kind`). A sector held as plain earth has its top cell, the last of its cube, 22
+    /// cells or more under the ground, so all of it is two cubes down and an edit fills it in without asking for a column.
+    /// (That takes a world whose origin is at a height of whole cubes. Every one is.)
     fn below_crust(&mut self, y: i32) -> Kind {
-        // By whole bricks of 4 cells, so a slope does not break every brick it crosses.
-        let depth = ((self.surface_g >> 2) - (y >> 2)) * 4;
         let (x, z) = (self.x, self.z);
-        if depth >= DEEP_FROM {
+        if (self.surface_g >> 4) - (y >> 4) >= 2 {
             return deep_bed(x, y, z, *self.lean.get_or_insert_with(|| lean(x, z)));
         }
-        if self.surface_g < FILL_UNDER && depth > CRUST {
-            let pocket = hash3(x >> 3, 0, z >> 3, 2545);
-            if pocket % 6 == 0 {
+        if self.surface_g < FILL_UNDER {
+            let pocket = hash3(x >> 5, 0, z >> 5, 2545);
+            if pocket % 8 == 0 {
                 return if pocket >> 8 & 3 == 0 { OLD_TIMBER } else { OLD_BRICK };
             }
         }
-        if depth <= CRUST + 2 { PLAIN_EARTH } else { CLAY }
+        CLAY
     }
 }
 
@@ -409,6 +411,28 @@ mod tests {
         assert_eq!((strata_kind(0, 294, 0, 300, ROAD, 2), strata_kind(0, 293, 0, 300, ROAD, 2)), (ROAD, kind(EARTH, OWN)));
     }
 
+    /// What the beds cost: each cube of 16 cells of more than one kind makes its sector bigger, and each change along a
+    /// row is one more row to send when a shared world puts a hole back (`mend_rows`).
+    #[test]
+    fn the_beds_lie_in_whole_cubes_and_long_rows() {
+        let (mut mixed, mut cubes) = (0, 0);
+        for i in 0..4096 {
+            let low = [i % 16, i / 16 % 16, i / 256].map(|v| v * 16);
+            let first = deep_kind(low[0], low[1], low[2]);
+            cubes += 1;
+            mixed += usize::from((0..4096).any(|c| deep_kind(low[0] + c % 16, low[1] + c / 256, low[2] + c / 16 % 16) != first));
+        }
+        assert!(mixed * 10 < cubes, "{mixed} of {cubes} deep cubes are of more than one kind");
+        let mut rows = 0;
+        for y in 110..160 {
+            for z in 0..128 {
+                let kinds: Vec<_> = (0..128).map(|x| strata_kind(x, y, z, 160, PLAIN_EARTH, 1)).collect();
+                rows += 1 + kinds.windows(2).filter(|w| w[0] != w[1]).count();
+            }
+        }
+        assert!(rows < 50 * 128 * 3 / 2, "a hole of 128 by 50 by 128 cells is {rows} rows");
+    }
+
     #[test]
     fn every_maker_of_ground_tells_the_same_beds() {
         flat(200);
@@ -419,7 +443,8 @@ mod tests {
             for i in (0..CELLS).step_by(37) {
                 let p = [64 + (i % SIDE) as i32, s.low[1] + (i / (SIDE * SIDE)) as i32, 64 + (i / SIDE % SIDE) as i32];
                 assert_eq!(s.cells[i], bay::kind_single(p[0], p[1], p[2]), "at {p:?}");
-                if p[1] < 180 {
+                // Two cubes and more under the ground's top, 200.
+                if p[1] < 176 {
                     assert_eq!(s.cells[i], deep_kind(p[0], p[1], p[2]), "at {p:?}");
                 }
             }

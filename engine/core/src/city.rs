@@ -2306,7 +2306,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(sum, 2684947919544248957, "the town's sum");
+        assert_eq!(sum, 7467273605178318862, "the town's sum");
     }
 
     /// Looking for earth laid bare: in the yard across from the start, at each coarseness, how many columns of a
