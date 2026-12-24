@@ -143,35 +143,50 @@ fn a_blast_opens_a_wall_a_floor_and_a_shelf_and_they_stay_open() {
     }
 }
 
-/// What a building costs the page is what its sectors hold. Each has room for so many cells in quarters and no more: one
-/// that asks for more is drawn without any.
-#[test]
-fn a_whole_building_keeps_within_what_a_sector_holds() {
-    use crate::scratch::{FINE_BLOCKS, Scratch};
-    let (_street, site) = corner_shop(FRONT);
-    let side = crate::tree::SIDE as i32;
-    let reach = f32::from(site.width.max(site.depth)) / 4.0;
-    let mut s = Scratch::new();
-    for lod in 0..3 {
-        let cell = side << lod;
-        let (from, to) = ([FRONT.corner[0] - reach as i32 - 20, 0, FRONT.corner[1] - reach as i32 - 20], [FRONT.corner[0] + reach as i32 + 20, FOOT + 330, FRONT.corner[1] + reach as i32 + 20]);
-        let (mut most, mut all, mut sectors, mut slowest) = (0, 0, 0, std::time::Duration::ZERO);
-        for sy in from[1].div_euclid(cell)..=to[1].div_euclid(cell) {
-            for sz in from[2].div_euclid(cell)..=to[2].div_euclid(cell) {
-                for sx in from[0].div_euclid(cell)..=to[0].div_euclid(cell) {
-                    s.start(sx, sy, sz, lod);
-                    s.finer = true;
-                    let t = std::time::Instant::now();
-                    crate::bay::make(&mut s);
-                    slowest = slowest.max(t.elapsed());
-                    assert_eq!(s.refused, 0, "level {lod}: sector {sx},{sy},{sz} asks for more quarter cells than it has room for");
-                    let n = s.fine_of.len();
-                    (most, all, sectors) = (most.max(n), all + n, sectors + usize::from(n > 0));
+/// What the sectors round the house hold at one cell size: the most cells in quarters in one, all of them, and the bytes of
+/// their trees.
+fn weigh(site: &Site, lod: u32) -> (usize, usize, usize) {
+    use crate::tree::{SIDE, Whole};
+    let cell = (SIDE as i32) << lod;
+    let reach = i32::from(site.width.max(site.depth)) / 4 + 20;
+    let (mut s, mut tree) = (crate::scratch::Scratch::new(), Vec::new());
+    let (mut most, mut all, mut words) = (0, 0, 0);
+    let across = |v: i32| (v - reach).div_euclid(cell)..=(v + reach).div_euclid(cell);
+    for sy in 0..=(FOOT + 330).div_euclid(cell) {
+        for sz in across(FRONT.corner[1]) {
+            for sx in across(FRONT.corner[0]) {
+                s.start(sx, sy, sz, lod);
+                s.finer = true;
+                crate::bay::make(&mut s);
+                assert_eq!(s.refused, 0, "level {lod}: sector {sx},{sy},{sz} asks for more quarter cells than it has room for");
+                let n = s.fine_of.len();
+                (most, all) = (most.max(n), all + n);
+                if let Whole::Tree(n) = crate::tree::encode_fine(&s.cells, &s.fine_of, &s.fine, &mut tree) {
+                    words += n;
                 }
             }
         }
-        println!("level {lod}: {all} cells in quarters in {sectors} sectors, at most {most} in one of {FINE_BLOCKS}; the slowest sector {slowest:?}");
+    }
+    (most, all, words * 4)
+}
+
+/// What a building costs the page is what its sectors hold. Each has room for so many cells in quarters and no more (one
+/// that asks for more is drawn without any), and all of them together lie in the page's memory while somebody is near.
+#[test]
+fn a_whole_building_keeps_within_what_a_sector_holds() {
+    use crate::scratch::FINE_BLOCKS;
+    let bare = street(0, &[]);
+    let site = Site::level(FRONT.corner.map(|v| v * 10), (FRONT.turn * 1e6) as i32, FOOT);
+    let without = [0, 1, 2].map(|lod| weigh(&site, lod));
+    drop(bare);
+    let (_street, site) = corner_shop(FRONT);
+    // Bytes a level, in the page's memory: near to, from some 25 m, from some 50 m.
+    for (lod, most_bytes) in [(0, 10_000_000), (1, 4_000_000), (2, 1_000_000)] {
+        let (most, all, bytes) = weigh(&site, lod);
+        let own = bytes - without[lod as usize].2.min(bytes);
+        println!("level {lod}: {all} cells in quarters, at most {most} in one of {FINE_BLOCKS}; trees of {bytes} bytes, {own} of them the building's");
         // An eighth of a sector stays free: what a car and a gun do to it, and what the street has there, take of it too.
         assert!(most <= FINE_BLOCKS * 7 / 8, "level {lod}: {most} cells in quarters in one sector");
+        assert!(own <= most_bytes, "level {lod}: the building is {own} bytes");
     }
 }

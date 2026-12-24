@@ -8,6 +8,10 @@ use crate::kinds::*;
 /// A wall that carries: 20 cm. One between rooms: 12.5 cm, the least that holds water at any turn (see `Builder::wall`).
 pub const WALL: i16 = 8;
 pub const PARTITION: i16 = 5;
+/// How far a moulding on a wall's outside is let into it. A cell that holds any of it is told in quarters, and one that
+/// reaches through to the room beside whole ones drew dark slits on the paper there: from here to a wall's other face is more
+/// than a cell is across.
+pub const INTO: i16 = 2;
 /// A floor, its joists and the ceiling under it.
 pub const SLAB: i16 = 12;
 
@@ -55,7 +59,7 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
         b.put(Solid::new(p.trim, [-s - 6, s + 6], [h, h + 7], [-3, 2]).fine());
         b.put(Solid::new(p.shade, [-s - 3, s + 3], [h + 2, h + 5], [-4, -3]).fine().seen(NEAREST));
         b.put(Solid::new(p.trim, [-s - 8, s + 8], [h + 7, h + 10], [-6, 1]).fine());
-        b.put(Solid::new(p.trim, [-s - 7, s + 7], [-4, 0], [-6, 4]).fine());
+        b.put(Solid::new(p.trim, [-s - 7, s + 7], [-4, 0], [-6, INTO]).fine());
         b.put(Solid::new(p.trim, [-s - 4, s + 4], [-9, -4], [-2, 0]).fine().seen(NEAREST));
         // The frame, then the upper sash before the lower one.
         for x in [-s, s - 2] {
@@ -135,7 +139,7 @@ impl Bay {
     /// The box of a band round it, `e` further out than its walls.
     fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
         let wide = self.w / 2 + (f32::from(e) * std::f32::consts::SQRT_2).round() as i16;
-        Solid::new(kind, [-wide, wide], y, [-self.out - e, 4]).form(CANT, self.out + e, 0)
+        Solid::new(kind, [-wide, wide], y, [-self.out - e, INTO]).form(CANT, self.out + e, 0)
     }
 
     fn cheek(&self) -> i16 {
@@ -239,7 +243,7 @@ pub fn bracket(b: &mut Builder, p: &Paint) -> u16 {
 /// The main cornice along the wall at o = 0 from `a[0]` to `a[1]`, its top at `top`.
 pub fn cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
     for (kind, y, e, levels) in profile(p) {
-        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
+        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
     }
     // Dentils, then a bracket every 60 cm.
     let long = a[1] - a[0];
@@ -261,7 +265,7 @@ pub fn shop_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16, board: i1
         (p.shop_light, [-2, 0], 15, 0b111),
     ];
     for (kind, y, e, levels) in bands {
-        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
+        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
     }
     // The one line of gold, under the name.
     b.put(Solid::new(p.gold, a, [top - board - 9, top - board - 8], [-2, 0]).fine().seen(0b11));

@@ -358,7 +358,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         }
         let cloth = [[kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))], [kind(PLASTER, colour(10, 5)), kind(PLASTER, colour(3, 0))]][usize::from(i == 1)];
         if let Some(awning) = shade(b, p, &d, site, FRONT, bar, cloth) {
-            b.stand(awning, f32::from(d.mid), f32::from(bar + 6), -4.0, 0, false);
+            b.stand(awning, f32::from(d.mid), f32::from(bar + 10), -4.0, 0, false);
         }
     }
     let shop_end = from + 3 * module + 6;
@@ -377,7 +377,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
             }
             let cloth = [kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))];
             if let Some(awning) = shade(b, p, &d, site, LEFT, bar, cloth) {
-                b.at(0.0, f32::from(bar + 6), f32::from(d.mid), 6, |b| b.stand(awning, 0.0, 0.0, -4.0, 0, false));
+                b.at(0.0, f32::from(bar + 10), f32::from(d.mid), 6, |b| b.stand(awning, 0.0, 0.0, -4.0, 0, false));
             }
         }
         let end = from + 3 * module + 6;
@@ -434,15 +434,16 @@ fn garage_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
 
 /// An awning over a shop window, where one can walk under it: its edge hangs `drop + 9` under the bar it is fixed over.
 fn shade(b: &mut Builder, p: &Paint, d: &Display, site: &Site, side: usize, bar: i16, cloth: [Kind; 2]) -> Option<u16> {
-    let drop = 16;
+    // (Two out for one down: any other pitch of its cloth is a stair of odd steps.)
+    let drop = 20;
     let [_, ground] = site.ground_between(side, f32::from(d.at - 3), f32::from(d.at + d.w + 15));
-    (f32::from(bar + 6 - drop - 9) - ground >= 74.0).then(|| awning(b, d.w + 6, 40, drop, cloth, p.iron))
+    (f32::from(bar + 10 - drop - 9) - ground >= 74.0).then(|| awning(b, d.w + 6, 40, drop, cloth, p.iron))
 }
 
 /// A belt of trim over the street storey where there is no shop front under it.
 fn belt(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
     for (y, e, levels) in [([-14, -10], 3, 0b11), ([-10, -3], 6, ALL), ([-3, 0], 9, 0b111)] {
-        b.put(Solid::new(p.trim, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
+        b.put(Solid::new(p.trim, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
     }
 }
 
