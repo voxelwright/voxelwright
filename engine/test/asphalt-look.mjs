@@ -449,3 +449,15 @@ test('every world compiles: what the passes use of the road without asking for i
     for (const m of src.matchAll(/^.*\b(asph(?!alt)\w+).*$/gm)) if (!/surveyedWalls/.test(m[0])) for (const [name] of m[0].matchAll(/\basph(?!alt)\w+/g)) assert.ok(declared.has(name) || own.has(name), `${f} uses ${name}, which only a surveyed world has`)
   }
 })
+
+test('the wet road\'s grain is fine and quiet: a soaked road is not knitted cloth (#2591)', () => {
+  // At four times the contrast and twice the size the owner saw no road in it. Both halves of the grain, read from the shader.
+  const far = code.match(/let k = clamp\(log2\(max\(foot, 1e-3\) \* ([\d.]+)\), 0\.0, 7\.0\);/), sheen = code.match(/return mix\(([\d.]+) \+ ([\d.]+) \* smoothstep\([\d.]+, [\d.]+, n\), 1\.0,/)
+  const near = code.match(/asphGrit = mix\(1\.0, min\(([\d.]+) \+ ([\d.]+) \* tone \* chip, ([\d.]+)\), gravelOn\);/)
+  assert.ok(far && sheen && near, 'the far grain and the near stones are both found')
+  assert.ok(Number(far[1]) * 0.25 <= 1, `a grain far off is no longer than a pixel's own reach along the road (${(Number(far[1]) * 0.25).toFixed(2)} of it)`)
+  const [dark, light] = [Number(sheen[1]), Number(sheen[1]) + Number(sheen[2])]
+  assert.ok(light / dark <= 2 && light / dark >= 1.3, `far off its light is at most twice its dark, and it is there at all (${(light / dark).toFixed(2)})`)
+  assert.ok(Math.abs((light + dark) / 2 - 1) <= 0.05, 'it takes as much as it gives, so the road is no brighter for it')
+  assert.ok(Number(near[3]) / Number(near[1]) <= 2.6, `and near by a stone is at most two and a half times the binder (${(near[3] / near[1]).toFixed(2)})`)
+})

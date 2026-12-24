@@ -228,7 +228,7 @@ var<private> asphPeaks: vec2f;
 // screen (\`foot\` is how much road, in cells, a pixel covers along the view), so the far road is no flat sheet either.
 // Its finest lattice is 2.5 cm.
 fn asphSheen(c: vec2i, fr: vec2f, foot: f32) -> f32 {
-  let k = clamp(log2(max(foot, 1e-3) * 6.0), 0.0, 7.0);
+  let k = clamp(log2(max(foot, 1e-3) * 3.0), 0.0, 7.0);
   let k0 = u32(k);
   let part = floor(fr * 4.0);
   let c4 = c * 4 + vec2i(part);
@@ -237,7 +237,7 @@ fn asphSheen(c: vec2i, fr: vec2f, foot: f32) -> f32 {
   var n = asphNoise(c4, fr4, k0, 91u);
   let next = smoothstep(0.65, 1.0, fract(k));
   if (next > 0.0) { n = mix(n, asphNoise(c4, fr4, k0 + 1u, 91u), next); }
-  return mix(0.42 + 1.30 * smoothstep(0.26, 0.76, n), 1.0, 0.6 * smoothstep(3.0, 6.0, k));
+  return mix(0.70 + 0.60 * smoothstep(0.2, 0.8, n), 1.0, 0.85 * smoothstep(2.0, 5.0, k));
 }
 
 // 2D value noise on a lattice of 2^k cells over the wrapped plane (0..${ASPHALT.wrap}).
@@ -352,7 +352,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
       let fleck = (asphHash(vec2i(floor(fleckUV)) & vec2i(2047), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
       asphPeaks = vec2f(tone * chip * gravelOn, fleck + 0.5);
-      asphGrit = mix(1.0, min(0.45 + 3.0 * tone * chip, 2.4), gravelOn);
+      asphGrit = mix(1.0, min(0.70 + 1.65 * tone * chip, 1.75), gravelOn);
       let stone = (tone - 0.5) * chip * 0.50 + fleck * 0.33;
       albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
       tilt = (r * chip * (tone - 0.5) + vec2f(fleck, -fleck) * 0.4) * (0.10 * gravelOn * dry);
