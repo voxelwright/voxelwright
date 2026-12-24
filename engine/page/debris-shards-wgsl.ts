@@ -513,7 +513,8 @@ fn vs_shard(
   let fadeDur = max(fadeTenths, 0.8);
   let rem = max(life - age, 0.0);
   let fade = clamp(rem / fadeDur, 0.0, 1.0);
-  let scale = baseScale * (0.35 + 0.65 * fade);
+  // (A shard that flies past the lens dwindles over the last two metres, as crumbs.ts's bits do, instead of a pale sheet across the picture.)
+  let scale = baseScale * (0.35 + 0.65 * fade) * smoothstep(4.0, 22.0, length(s.posAge.xyz - u.eyeDt.xyz));
 
   let mv = shardMeshes[meshId * 60u + vid];
   let localP = shardQuatRotate(s.quat, mv.pos.xyz * scale);

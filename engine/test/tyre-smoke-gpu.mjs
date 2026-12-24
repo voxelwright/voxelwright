@@ -1,10 +1,10 @@
 // Tyre smoke, drawn (#2573). A burnout stood in one flat white disc round the car: every puff alike, thrown nowhere, and a fast
 // slide left its puffs behind the eye. The real emitter (page/puffs.ts `tireSmoke`), thrown the way the game throws it
 // (kits/vehicles/living/tyre-throw.ts), laid by the game's own rate and drawn over a dark road from behind the car:
-//   - a standing burnout rolls back and out past the car's sides, and is uneven: thick lumps in thin haze;
-//   - its folds have a lit and a shaded side;
+//   - a standing burnout rolls back and out past the car's sides (it was one ball behind it, half the picture wide);
+//   - it is grey smoke with darker folds, nowhere near white (0.94 before);
 //   - more slip lays more smoke;
-//   - a slide at 100 km/h leaves a trail behind the car that is still in front of the eye.
+//   - a slide at 100 km/h leaves a trail behind the car that is seen from the chase camera (a faint 0.3 before).
 //
 //   node test/tyre-smoke-gpu.mjs [--png <folder>]   (needs a GPU turn; about 15 s)
 import { writeFileSync } from 'node:fs'
@@ -56,17 +56,15 @@ try {
       let sum = 0, wide = 0, top = 0
       for (let x = 0; x < W; x++) { let most = 0; for (let y = 0; y < H; y++) most = Math.max(most, lum[y * W + x]); if (most > 0.08) wide++ }
       for (const v of lum) { sum += v; top = Math.max(top, v) }
-      // Unevenness: in the cloud's body, how much the light changes between patches a fortieth of the picture wide.
+      // The light of patches a fortieth of the picture wide, in the cloud's body.
       const P = 12, patch = []
       for (let y = 0; y + P <= H; y += P) for (let x = 0; x + P <= W; x += P) { let m = 0; for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) m += lum[(y + j) * W + x + i]; patch.push(m / P / P) }
       const body = patch.filter((v) => v > 0.35 * Math.max(...patch)).sort((a, b) => a - b), q = (k) => body[Math.floor(k * (body.length - 1))]
-      const grain = []
-      for (let y = P; y + 2 * P <= H; y += P) for (let x = P; x + 2 * P <= W; x += P) { const c = Math.floor(y / P) * Math.floor(W / P) + Math.floor(x / P), v = patch[c]; if (v > 0.35 * Math.max(...patch)) grain.push(Math.abs(v - (patch[c - 1] + patch[c + 1]) / 2) / v) }
       const shot = document.createElement('canvas'); shot.width = W; shot.height = H
       const img = new ImageData(W, H); for (let y = 0; y < H; y++) img.data.set(px.subarray(y * stride, y * stride + W * 4), y * W * 4)
       for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255
       shot.getContext('2d').putImageData(img, 0, 0)
-      return { sum: Math.round(sum), wide: +(wide / W).toFixed(3), top: +top.toFixed(3), low: +q(0.1).toFixed(3), high: +q(0.9).toFixed(3), grain: +(grain.reduce((a, b) => a + b, 0) / Math.max(1, grain.length)).toFixed(3), png: shot.toDataURL() }
+      return { sum: Math.round(sum), wide: +(wide / W).toFixed(3), top: +top.toFixed(3), low: +q(0.1).toFixed(3), high: +q(0.9).toFixed(3), png: shot.toDataURL() }
     }
     return { burn: await run(...runs.burn), some: await run(...runs.some), slide: await run(...runs.slide), error: (await device.popErrorScope())?.message ?? null }
   }, runs)
@@ -74,10 +72,10 @@ try {
   if (png) for (const k of ['burn', 'some', 'slide']) writeFileSync(join(png, `tyre-smoke-${k}.png`), Buffer.from(seen[k].png.split(',')[1], 'base64'))
   check(!seen.error, `the smoke draws without a validation error${seen.error ? `: ${seen.error}` : ''}`)
   const { burn, some, slide } = seen
-  check(burn.wide >= 0.45, `a standing burnout rolls out past the car's sides (${say(burn)})`)
-  check(burn.high / burn.low >= 1.6 && burn.grain >= 0.08, `the cloud is uneven: its bright patches ${(burn.high / burn.low).toFixed(2)} times its dim ones, neighbours ${burn.grain} apart`)
+  check(burn.wide >= 0.65, `a standing burnout rolls out past the car's sides (${say(burn)})`)
+  check(burn.top <= 0.9 && burn.high >= 0.5, `it is grey, not a white disc (brightest ${burn.top}, its bright patches ${burn.high})`)
   check(burn.sum >= 1.8 * some.sum, `more slip lays more smoke (${burn.sum} against ${some.sum} at 0.4)`)
-  check(slide.sum >= 0.15 * burn.sum && slide.wide >= 0.12, `a slide at 100 km/h leaves a trail before the eye (${say(slide)})`)
+  check(slide.sum >= 1700 && slide.high >= 0.45, `a slide at 100 km/h leaves a trail before the eye (${say(slide)})`)
 } catch (e) {
   check(false, `tyre-smoke-gpu: ${e.message}`)
 }

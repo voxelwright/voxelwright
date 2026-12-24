@@ -88,6 +88,20 @@ await ok('restirOff and giOff: the budget says ReSTIR and GI do not run, and mai
   assert.match(frameScene, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
 })
 
+// ── ReSTIR-DI by day: one parked car's lamps do not start it (#2591) ─────────────────────────────────────────────
+await ok('in full daylight a few lamps leave ReSTIR off; dusk, a tunnel and a street of lamps start it', async () => {
+  const { lampsWantRestir } = await import('../../../engine/page/light-budget.ts')
+  assert.equal(lampsWantRestir(0, 0, 0, 0, true), false, 'no lamp, no pass')
+  assert.equal(lampsWantRestir(4, 1, 1, 0, false), false, 'a car with its lamps on at noon')
+  assert.equal(lampsWantRestir(4, 1, 1, 0, true), false, 'and it is let go when it was running')
+  assert.equal(lampsWantRestir(4, 0.3, 0, 0, false), true, 'dusk')
+  assert.equal(lampsWantRestir(4, 1, 1, 1, false), true, 'a tunnel by day')
+  assert.equal(lampsWantRestir(80, 1, 1, 0, false), true, 'a street full of lamps by day')
+  for (const n of [30, 36]) assert.equal(lampsWantRestir(n, 1, 1, 0, true) && !lampsWantRestir(n, 1, 1, 0, false), true, `${n} lamps keep last frame's answer`)
+  const { readFileSync } = await import('node:fs')
+  assert.match(readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8'), /const restirActive = Boolean\([^\n]*lampsWantRestir\(march\.localLights\.clusterCount, march\.day, march\.direct, march\.roofed, state\.lastRestirActive\)/, 'the frame asks it')
+})
+
 // ── Local lights: what the cluster stages, keeps a cluster and gives the fog ──────────────────────────────────────
 const { createLocalLights, LIGHT_CAR } = await import('../../../engine/page/lights.ts')
 const lights = createLocalLights(device)

@@ -58,7 +58,9 @@ ok('a neon blade lights the wall it hangs from, in its own colour; a board on a 
   assert.equal(near.points.length, 1)
   const [halo] = near.points, [blade] = near.spots
   assert.ok(halo.range >= 40 && Math.max(...halo.rgb) >= 0.2 * peak(blade), `a glow a wall can show: ${halo.rgb.map((v) => v.toFixed(2))} over ${halo.range} cells`)
-  assert.ok(Math.abs(halo.rgb[0] / halo.rgb[2] - blade.rgb[0] / blade.rgb[2]) < 1e-3, 'of the tube\'s hue')
+  const order = (c) => [0, 1, 2].sort((a, b) => c[b] - c[a]).join()
+  assert.equal(order(halo.rgb), order(blade.rgb), 'of the tube\'s hue')
+  assert.ok(Math.min(...halo.rgb) >= 0.15 * Math.max(...halo.rgb), 'and pale enough that a red wall shows a green tube')
   assert.equal(far.points.length, 0, 'one light only, past where a wall can show it')
   const wall = createSignLight(), seen = sink(); wall.show({}, [board([0, 60, 100])]); wall.lights(seen)
   assert.equal(seen.points.length, 0)

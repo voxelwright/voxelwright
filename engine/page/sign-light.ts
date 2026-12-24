@@ -39,7 +39,9 @@ const BLADE_FACE = 2.4, BOARD_FACE = 1.9
  * A neon blade's halo on the wall it hangs from (#2591): how strong against its light on the street, where it has halved,
  * how far it reaches, and from how far the eye sees it (cells). Short, so the rooms behind the wall stay out of it.
  */
-const HALO = 0.75, HALO_HALF = 11, HALO_RANGE = 80, HALO_REACH = 520
+const HALO = 1.5, HALO_HALF = 15, HALO_RANGE = 110, HALO_REACH = 520
+/** A red wall gives back nothing of a green tube, so a share of the halo is the tube's glow without its colour. */
+const HALO_WHITE = 0.22
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
@@ -147,7 +149,8 @@ export function createSignLight(gain = 1): SignLight {
         // (A blade's face looks both ways: `add` gives it no normal.)
         if (at[o + 19] === 0 && at[o + 20] === 0 && d < HALO_REACH) {
           const h = p * HALO * Math.min(1, (HALO_REACH - d) / 160)
-          sink.addPoint(at[o + 9], at[o + 10], at[o + 11], at[o + 6] * h, at[o + 7] * h, at[o + 8] * h, HALO_RANGE, HALO_HALF, 0, PRIORITY - 8)
+          const w = HALO_WHITE * Math.max(at[o + 6], at[o + 7], at[o + 8]), own = 1 - HALO_WHITE
+          sink.addPoint(at[o + 9], at[o + 10], at[o + 11], (at[o + 6] * own + w) * h, (at[o + 7] * own + w) * h, (at[o + 8] * own + w) * h, HALO_RANGE, HALO_HALF, 0, PRIORITY - 8)
         }
         sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
           at[o + 6] * p, at[o + 7] * p, at[o + 8] * p,

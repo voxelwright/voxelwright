@@ -334,17 +334,25 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
 // Opaque walls and their fitted detail must use the same aerial exposure,
 // distance and low-sun glare curve before the separate volumetric composite.
 export const SURFACE_AIR_WGSL = /* wgsl */ `
+// How far the air's table is asked, in km, for a face \`dist\` cells off. The table is a clean day's air: at the end of a
+// street, half a kilometre off, it took a twentieth of a wall's own contrast and a city stood as crisp as a model of one
+// (#2591). Over a town the air is thicker near the ground: two and a half times at first, and within a tenth of the
+// table's own past 12 km, so the hills across the bay stay.
+fn cityAirKm(dist: f32) -> f32 {
+  let km = dist * 0.0001;
+  return km * (1.0 + 1.6 * exp(-0.25 * km));
+}
 fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, dist * 0.0001);
+    let ap = sampleAerialPerspective(uv, cityAirKm(dist));
     var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
     apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
     return col * clamp(ap.a, 0.0, 1.0) + apScatter;
   }
   let hazed = mix(col, airColour, haze(rd, dist));
   if (apBlend <= 0.001) { return hazed; }
-  let ap = sampleAerialPerspective(uv, dist * 0.0001);
+  let ap = sampleAerialPerspective(uv, cityAirKm(dist));
   var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
   apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
   let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
@@ -353,7 +361,7 @@ fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> 
 fn surfaceAirLazy(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, dist * 0.0001);
+    let ap = sampleAerialPerspective(uv, cityAirKm(dist));
     var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
     apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
     return col * clamp(ap.a, 0.0, 1.0) + apScatter;
