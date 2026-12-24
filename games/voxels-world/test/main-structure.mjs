@@ -128,3 +128,30 @@ test('shots, rockets, blasts, tyres and a reset mark the world directly', () => 
     for (const c of calls) assert.ok(text.includes(`worldMarks(march).${c}(`), `${file} must call worldMarks(march).${c}(...)`)
   }
 })
+
+// #2612: local-ui.ts's own fold lines, run against a stand-in panel (the module itself needs a page to load).
+test('an ?at= or ?ll= link arrives with the settings panel folded, a plain visit keeps the first-view rule', () => {
+  const src = stripTypeScriptTypes(read(join(mainDir, 'local-ui.ts')))
+  const block = src.match(/const landing = \(\) =>[\s\S]*?\brealmUi\.fold\(true\)\n(?=\s*entryCtrl\?\.syncUi)/)?.[0]
+  assert.ok(block, 'local-ui.ts still folds the panel on arrival just before entryCtrl?.syncUi()')
+  const run = new Function('query', 'realmUi', 'first', 'entryCtrl', 'joined', 'directLL', 'deliveryAsked', 'introAsked', block)
+
+  /** Whether the panel is open: on arrival, and after the first view (when there is one) ends. */
+  const visit = (search, { firstView = false, directLL = false } = {}) => {
+    let open = true
+    let engage = () => {}
+    const realmUi = { fold: (folded) => { open = !folded }, rest: () => { open = true } }
+    const first = firstView ? { during: (start) => { engage = start() } } : null
+    run(new URLSearchParams(search), realmUi, first, null, null, directLL, false, false)
+    const arrived = open
+    engage()
+    return { arrived, engaged: open }
+  }
+
+  assert.deepEqual(visit('at=52125,18,66340'), { arrived: false, engaged: false })
+  assert.deepEqual(visit('at=52125,18,66340', { firstView: true }), { arrived: false, engaged: false })
+  assert.deepEqual(visit('ll=37.79,-122.41', { directLL: true }), { arrived: false, engaged: false })
+  assert.deepEqual(visit(''), { arrived: true, engaged: true })
+  assert.deepEqual(visit('at='), { arrived: true, engaged: true })
+  assert.deepEqual(visit('', { firstView: true }), { arrived: false, engaged: true })
+})
