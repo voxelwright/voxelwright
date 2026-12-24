@@ -460,6 +460,9 @@ let checks = [
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],
   ['shared-upsample', 'node', ['--test', 'test/shared-upsample.mjs'], false, here, { noCore: true }],
+  // The classes' rule and tile count without a GPU, and the count itself on Clay St (#2646).
+  ['shade-class', 'node', ['test/shade-class-census.mjs', '--cpu'], false, here, { noCore: true }],
+  ['shade-class-census', 'node', ['test/shade-class-census.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it decides whether tiled class shading is built and needs the built SF release' }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
   ['restir-denoise-fold', 'node', ['--test', 'test/restir-denoise-fold.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
