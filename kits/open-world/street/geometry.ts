@@ -291,6 +291,25 @@ export function crossingGap(
 }
 
 /**
+ * The nearest place where somebody who is inside something can step out of it, or null: eight ways round from the way (`wx`, `wz`),
+ * `far` cells at the most. `at` says of a place whether it is clear, still inside (`in`), or not to be passed (`shut`).
+ */
+export function wayOut(x: number, z: number, wx: number, wz: number, far: number, at: (x: number, z: number) => 'clear' | 'in' | 'shut'): [number, number] | null {
+  const from = Math.atan2(wz, wx)
+  let best: [number, number] | null = null, least = far
+  for (let k = 0; k < 8; k++) {
+    const c = Math.cos(from + k * Math.PI / 4), s = Math.sin(from + k * Math.PI / 4)
+    for (let d = 1; d < least; d++) {
+      const is = at(x + c * d, z + s * d)
+      if (is === 'in') continue
+      if (is === 'clear') { least = d; best = [x + c * d, z + s * d] }
+      break
+    }
+  }
+  return best
+}
+
+/**
  * Picks a departure phase offset `base` in `[0, every)` for each cable car line so cars sharing a corridor
  * or crossing keep positive OBB clearance throughout the shared period.
  */
