@@ -74,9 +74,9 @@ export const ASPHALT = {
   styleWetNightFrom: 0.08,
   styleWetNightTo: 0.4,
   /** Style C wet night: the soaked road's mirror roughness is capped here (the previous path stops at 0.24, a milky blur). */
-  styleWetRough: 0.12,
+  styleWetRough: 0.2,
   /** Style C wet night: a soaked road's mirror between puddles (the previous path's is 0.24); puddles keep 0.96. */
-  styleWetMirror: 0.4,
+  styleWetMirror: 0.34,
   /**
    * Style C wet night: a reflection no brighter than the open sky in its direction (the overcast sky itself, haze, dark
    * facades) keeps `styleWetSky` of itself, so the road stays deep and dark; one brighter than the sky by
@@ -88,7 +88,7 @@ export const ASPHALT = {
   styleWetLit: 1.0,
   styleWetLitFrom: 1.5,
   styleWetLitTo: 3.5,
-  styleWetSat: 1.25,
+  styleWetSat: 1.5,
   /**
    * Style C wet night: between puddles, the share of the road's own light a mirror does not cover at full mirror. On a
    * soaked road at night that light is mostly the lamps' and headlights' wet streaks (`wetLightSheen`), the mirror's
@@ -220,6 +220,8 @@ fn asphStone(c: vec2i, fr: vec2f) -> vec4f {
 
 // Resolved peak and fine inclusion for the direct-light pass.
 var<private> asphPeaks: vec2f;
+// What the stones make of the wet road's mirror: each is its own wet face, and the binder between them shows little.
+var<private> asphGrit: f32 = 1.0;
 
 // 2D value noise on a lattice of 2^k cells over the wrapped plane (0..${ASPHALT.wrap}).
 fn asphNoise(c: vec2i, fr: vec2f, k: u32, seed: u32) -> f32 {
@@ -324,6 +326,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
       let fleck = (asphHash(vec2i(floor(fleckUV)) & vec2i(2047), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
       asphPeaks = vec2f(tone * chip * gravelOn, fleck + 0.5);
+      asphGrit = mix(1.0, min(0.45 + 3.0 * tone * chip, 2.4), gravelOn);
       let stone = (tone - 0.5) * chip * 0.50 + fleck * 0.33;
       albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
       tilt = (r * chip * (tone - 0.5) + vec2f(fleck, -fleck) * 0.4) * (0.10 * gravelOn * dry);

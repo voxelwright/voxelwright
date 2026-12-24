@@ -154,9 +154,12 @@ fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f 
 fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
-  let field = low * 0.68 + mid * 0.32 + retention;
+  // A pool ends where the road rises out of it, within a hand's width: a soft edge made the whole street one dull mirror.
+  let lip = noise2(p.xz * 0.37 + shadeExtra.patWet.zw);
+  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
   let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
-  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
+  let edge = 0.56 - 0.12 * wet;
+  let depth = smoothstep(edge, edge + 0.022, field - bias);
   return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 
