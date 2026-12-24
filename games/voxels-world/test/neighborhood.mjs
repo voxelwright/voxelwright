@@ -27,6 +27,11 @@ import { donors, player, roster } from '../../../kits/test/motion/cast.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
+// The neighborhood stops building when a frame's few milliseconds are up and goes on in the next frame. The clock stands
+// still in here, so that what one frame builds is the same on a slow machine as on a fast one.
+const still = performance.now()
+performance.now = () => still
+
 // 1. Unit checks on brand parody matcher & configurability
 {
   const cfg = JSON.parse(readFileSync(DEFAULT_BRANDS, 'utf8'))
