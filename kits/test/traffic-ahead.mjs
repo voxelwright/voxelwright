@@ -161,7 +161,7 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
 
 // (One way, half of the eight are still behind the player on arrival, to come by them: three ahead are enough to see and to pass. So it is on a two-way one after a dive.)
 // Eight cars at the most are kept over the 315 m before a driving player (`AHEAD_MOST`): about four of them within the 160 m drawn.
-for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }], ['down from over the city, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40, dive: true }], ['down from over the city, a two-way street', { speed: 0, dive: true, least: 3 }]]) {
+for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }], ['down from over the city, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40, dive: true, least: 3 }], ['down from over the city, a two-way street', { speed: 0, dive: true, least: 3 }]]) {
   console.log(name)
   // (The first cars are drawn from the street's own numbers, the same each time: a seed moves the player too.)
   for (const seed of [1, 2, 3]) {
