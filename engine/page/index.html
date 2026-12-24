@@ -479,22 +479,17 @@
   html:has(#ask.open) [data-panel="stunts"] { display: none; }
   [data-panel="stunts"].fading { opacity: 0; }
   [data-panel="stunts"] .st-row { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; }
-  [data-panel="stunts"] .st-label { font: 800 12px/1.1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; text-transform: uppercase; color: rgba(244, 247, 251, 0.86); white-space: nowrap; }
-  [data-panel="stunts"][data-state="banked"] .st-label { color: #62eb9f; }
-  [data-panel="stunts"][data-state="busted"] .st-label { color: #ff6961; }
+  [data-panel="stunts"] .st-label { font: 600 12px/1.1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.02em; color: rgba(244, 247, 251, 0.86); white-space: nowrap; }
+  [data-panel="stunts"][data-state="busted"] .st-label { color: rgba(244, 247, 251, 0.62); }
   [data-panel="stunts"] .st-score { font: 800 24px/1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: -0.02em; color: #fff; white-space: nowrap; }
-  [data-panel="stunts"][data-state="banked"] .st-score { color: #62eb9f; }
-  [data-panel="stunts"][data-state="busted"] .st-score { color: rgba(244, 247, 251, 0.42); text-decoration: line-through; }
+  [data-panel="stunts"][data-state="busted"] .st-score { color: rgba(244, 247, 251, 0.62); }
   [data-panel="stunts"] .st-mult { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(232, 236, 241, 0.16); color: #f4f7fb; font: 800 12px/1 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.02em; }
-  [data-panel="stunts"] .st-mult[data-tier="2"] { background: #ffc845; color: #10141a; }
-  [data-panel="stunts"] .st-mult[data-tier="3"] { background: #ff9f2e; color: #10141a; }
-  [data-panel="stunts"] .st-mult[data-tier="4"] { background: #ff6b2b; color: #10141a; }
-  [data-panel="stunts"] .st-mult[data-tier="5"] { background: #ff453a; color: #fff; }
+  [data-panel="stunts"] .st-mult[data-tier="1"] { display: none; }
   [data-panel="stunts"] .st-mult[hidden] { display: none; }
   [data-panel="stunts"] .st-chain { font: 600 11px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif); color: rgba(232, 236, 241, 0.68); letter-spacing: 0.02em; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   [data-panel="stunts"] .st-chain[hidden] { display: none; }
   [data-panel="stunts"] .st-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 255, 255, 0.1); }
-  [data-panel="stunts"] .st-bar > i { display: block; width: 100%; height: 100%; transform-origin: left center; background: linear-gradient(90deg, #ffae34, #ff7a1a); will-change: transform; }
+  [data-panel="stunts"] .st-bar > i { display: block; width: 100%; height: 100%; transform-origin: left center; background: rgba(244, 247, 251, 0.62); will-change: transform; }
   [data-panel="stunts"]:not([data-state="active"]) .st-bar { display: none; }
   [data-panel="stunts"].pop { transform: translateX(-50%) scale(1.06); transition-duration: 0.06s; }
   @media (pointer: coarse) {
@@ -546,25 +541,27 @@
     [data-panel="stunts"], [data-panel="stunts"].pop { animation: none !important; transition: opacity 0.12s linear !important; }
   }
   /* On the desk the combo is the top-centre slot:event strip, the same chamfered smoked gunmetal as a mission's or a
-     dispatcher's notice (#1332): one line, TRICK · +SCORE · ×N, its timer a green-teal bar along the bottom. */
+     dispatcher's notice (#1332): one line, Trick +score ×N, its timer a hairline along the bottom. It says what happened
+     and no more: no shouting capitals, no colour of alarm for a run that is lost, no strike through the points, and a
+     pane only as wide as its words (#2591: it read as an arcade cabinet over a real street). */
   @media (pointer: fine) {
-    html [data-panel="stunts"] { box-sizing: border-box; justify-content: center; gap: 0; min-width: 260px; max-width: min(var(--vx-banner-max-w, 420px), 84vw); height: var(--vx-banner-h, 30px); padding: 0 24px 3px; border: 0; border-radius: 0; background: var(--vx-hw-glass, rgba(26, 31, 38, 0.72)); backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgba(180, 206, 222, 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.3)) inset; color: var(--vx-hw-ink, #f4f7fb); text-transform: uppercase; }
+    html [data-panel="stunts"] { box-sizing: border-box; justify-content: center; gap: 0; width: max-content; min-width: 0; max-width: min(var(--vx-banner-max-w, 420px), 84vw); height: calc(var(--vx-banner-h, 30px) * 0.8); padding: 0 14px 1px; border: 0; border-radius: 0; background: var(--vx-hw-glass, rgba(26, 31, 38, 0.72)); backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgba(180, 206, 222, 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.3)) inset; color: var(--vx-hw-ink, #f4f7fb); text-transform: none; }
     html [data-panel="stunts"] .st-row { gap: 6px; flex-wrap: nowrap; min-width: 0; }
-    html [data-panel="stunts"] :is(.st-label, .st-score, .st-mult) { font: 700 11.5px/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.06em; }
+    html [data-panel="stunts"] :is(.st-label, .st-score, .st-mult) { font: 500 12px/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.01em; text-transform: none; }
     html [data-panel="stunts"] .st-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--vx-hw-ink, #f4f7fb); }
-    html [data-panel="stunts"] :is(.st-score, .st-mult) { font-weight: 800; color: var(--vx-hw-stunt-ink, #3ee8a0); }
-    html [data-panel="stunts"] .st-mult[data-tier] { min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; color: var(--vx-hw-stunt-ink, #3ee8a0); }
-    html [data-panel="stunts"] :is(.st-score, .st-mult)::before { content: "·"; margin-right: 6px; color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.7)); }
+    html [data-panel="stunts"] .st-score { font-weight: 600; color: var(--vx-hw-ink, #f4f7fb); text-decoration: none; }
+    html [data-panel="stunts"] .st-mult[data-tier] { min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; color: var(--vx-hw-ink, #f4f7fb); }
+    html [data-panel="stunts"] .st-mult[data-tier="1"] { display: none; }
     /* (A run under way is points to come: it reads +112,480, as a banked one already does.) */
-    html [data-panel="stunts"][data-state="active"] .st-score::before { content: "· +"; color: inherit; }
-    html [data-panel="stunts"][data-state="banked"] .st-label { color: var(--vx-hw-stunt-ink, #3ee8a0); }
-    html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score) { color: var(--vx-hw-accent-ink, #ff6a2e); }
+    html [data-panel="stunts"][data-state="active"] .st-score::before { content: "+"; }
+    html [data-panel="stunts"][data-state="banked"] .st-label { color: var(--vx-hw-ink, #f4f7fb); }
+    html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score) { color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.7)); }
     html [data-panel="stunts"] .st-chain { display: none; }
-    html [data-panel="stunts"] .st-bar { left: 12px; right: 12px; bottom: 3px; height: 2px; }
+    html [data-panel="stunts"] .st-bar { left: 10px; right: 10px; bottom: 2px; height: 1px; background: none; }
     /* Opal's inks are dark: with Reduced Transparency on, its notices go solid light, not the shared solid dark. (The combo
        is smoked glass with light words in every finish, #2437.) */
     html[data-vx-solid="1"][data-vx-finish="opal"] #notices p { background: #e1eaf0; }
-    html [data-panel="stunts"] .st-bar > i { background: linear-gradient(90deg, var(--vx-stunt-green, #3ee8a0), var(--vx-nav-teal, #5eead4)); box-shadow: 0 0 6px var(--vx-stunt-green, #3ee8a0); }
+    html [data-panel="stunts"] .st-bar > i { background: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.7)); }
   }
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
   [data-panel="radio-trigger"] { position: fixed; top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 46px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }

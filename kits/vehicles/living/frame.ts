@@ -1,4 +1,5 @@
 // Per-frame driving physics/audio/FX/camera loop and dynamic vehicle light emission.
+import { tyreThrow } from './tyre-throw.ts'
 import { actions } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
 import { enterRank, type Footprint } from "../../../engine/page/hud-enter.ts"
@@ -729,7 +730,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet non-drift braking does not lift the camera (#2096).
             const effectiveSlip = wet && !drifting ? 0 : wheelSlip
             if (!f.steers && effectiveSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, effectiveSlip)
-            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
+            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, tyreThrow(ls.velSm, ls.dvFwd, ls.dvRight, (f.at[0] - cx) * lr[0] + (f.at[2] - cz) * lr[2], braking || (handbraking && !burnout) ? 0 : puffLevel, horizSpeed, 4.2 + puffLevel * 9), puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
             if (emitSmoke && drifting && wheelSlip > 0.22 && footIdx === firstRear) {
               ls.o.fx.driftWake?.(p, [-ls.velSm[0] * 0.16, 4.0, -ls.velSm[2] * 0.16], Math.min(1, wheelSlip))

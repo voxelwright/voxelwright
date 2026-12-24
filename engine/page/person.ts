@@ -669,7 +669,7 @@ export function person(o: {
   const stepRound = createStepRound((x, z, dx, dz, up) => {
     const foot = at![1] - com[1] - LEG + up, push = footPushOut?.(x, foot, z, 3.5, pushed)
     // (Only what is before them: a thing beside them they run along.)
-    // (And a car is climbed over or got into, or stops them: it is no small thing to be led off from.)
+    // (And a car is climbed over or got into: they are led round it only once it has stopped them.)
     if (push && push[0] * dx + push[2] * dz < -0.3) return decks.at(x + dx * 3, foot + 3, z + dz * 3) ? NaN : Infinity
     for (let across = -SIDE; across <= SIDE; across++) for (const high of ROUND_HIGH) if (stands(x - dz * across, foot + high, z + dx * across)) return Infinity
     for (let step = STRIDE; step >= -STRIDE; step--) if (stands(x, foot + step - 0.5, z)) return up + step
@@ -1357,7 +1357,7 @@ export function person(o: {
         // Round something small in the way at a run (not by one who jumps: that is to go over it), and round a door left open behind them, whichever way they face.
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
         const leaps = pressed > -Infinity || actions.held(o.input, 'jump')
-        const past = at && long > 0.01 && !leaps && !off && !canopy && !aloft && can.fly === 0 && !swim.wet && !posed && !tilted() ? stepRound(at, ways, Math.min(1, long) * can.pace, dt * scale) : ways
+        const past = at && long > 0.01 && !leaps && !off && !canopy && !aloft && can.fly === 0 && !swim.wet && !posed && !tilted() ? stepRound(at, ways, Math.min(1, long) * can.pace, dt * scale, (feltAt[0] - rode[0]) * ways[0] + (feltAt[2] - rode[2]) * ways[1]) : ways
         const way = wayRound && at && long > 0.01 ? wayRound(at, past) : past, wants = Math.atan2(way[1], way[0])
         // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
         const fast = Math.hypot(feltAt[0] - rode[0], feltAt[2] - rode[2])

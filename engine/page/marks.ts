@@ -26,8 +26,9 @@ export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
 
 /** The squares the segments are filed by: 256 cells (25.6 m). */
 const SHIFT = 8
-// Desktop Min gets a second index of visible paint in 3.2 m bins.
-// Memory-constrained devices keep just the original 25.6 m grid.
+// A second index in 3.2 m bins, for the road near the eye: there a square's list is mostly records that cannot reach the
+// pixel, and walking it was 0.15 ms of Clay St's frame at full width (#2591). Memory-constrained devices keep just the
+// 25.6 m grid.
 const SUB_SHIFT = 5, SIDE = 1 << (SHIFT - SUB_SHIFT)
 /** Paint wear is keyed on whole cells wrapped by this mask (2048 cells), in integers. */
 const WEAR_WRAP = 2047
@@ -123,7 +124,7 @@ function nearbyProfiles(gx: number, gz: number, nx: number, nz: number,
 
 /**
  * marks.bin as the march reads it: the grid origin, width and height, offsets to coarse bins, segment
- * references and segment data, segment count and the optional Min page table offset. Both
+ * references and segment data, segment count and the optional small bins' page table offset. Both
  * indices share a reference array (coarse first) and the same segments (x0, z0, x1, z1,
  * style, cells). Null where the bytes are not marks.
  */
@@ -147,13 +148,10 @@ export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => 
   const gx0 = (x0 - REACH) >> SHIFT, gz0 = (z0 - REACH) >> SHIFT, nx = ((x1 + REACH) >> SHIFT) - gx0 + 1, nz = ((z1 + REACH) >> SHIFT) - gz0 + 1
   // Both indices use the same capsule around each segment. Walk in file order
   // twice, once to count references and once to fill their exact ranges.
-  const visit = (shift: number, put: (x: number, z: number, i: number) => void) => {
+  const visit = (shift: number, put: (x: number, z: number, i: number) => void, only?: (kind: number) => boolean) => {
     const half = (1 << shift) / 2, radius2 = (half * Math.SQRT2 + REACH) ** 2
     for (let i = 0; i < ns; i++) {
-      // FAST_SHADE never applies rut wear or repair cuts. Keep those records
-      // in the full list for the survey and for live quality changes.
-      const kind = segs[i * 5 + 4] & 15
-      if (shift === SUB_SHIFT && (kind === STYLES.laneWear || kind === STYLES.repair)) continue
+      if (only && !only(segs[i * 5 + 4] & 15)) continue
       const x = segs[i * 5], z = segs[i * 5 + 1], ex = segs[i * 5 + 2], ez = segs[i * 5 + 3]
       const dx = ex - x, dz = ez - z, inv = 1 / (dx * dx + dz * dz || 1)
       const a0 = (Math.min(x, ex) - REACH) >> shift, a1 = (Math.max(x, ex) + REACH) >> shift
@@ -199,7 +197,9 @@ export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => 
   visit(SHIFT, (x, z, i) => { gpu[refs + count[square(x, z)]++] = i })
   gpu.set(pages, pageTable)
   gpu.set(offsets, start)
-  if (fine) visit(SUB_SHIFT, (x, z, i) => { gpu[refs + offsets[bin(x, z)]++] = i })
+  // A small bin lists its paint and iron first: FAST_SHADE draws neither rut wear nor repair cuts, and stops at the first.
+  const bare = (kind: number) => kind === STYLES.laneWear || kind === STYLES.repair
+  if (fine) for (const last of [false, true]) visit(SUB_SHIFT, (x, z, i) => { gpu[refs + offsets[bin(x, z)]++] = i }, (kind) => bare(kind) === last)
   gpu.set(segs, data)
   onFinish?.(profileWindow(gpu))
   return gpu
@@ -326,7 +326,8 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   var k = marks[4] + square;
   // The grid includes 24 cells around a segment. At a glancing angle the
   // filtered width can extend beyond it. Use the original list there.
-  if (FAST_SHADE && marks[8] != 0u && 0.5 * along <= ${REACH - 20}.0) {
+  let small = marks[8] != 0u && 0.5 * along <= ${REACH - 20}.0;
+  if (small) {
     let page = marks[marks[8] + square];
     let sub = (vec2u(at) >> vec2u(${SUB_SHIFT}u)) & vec2u(${SIDE - 1}u);
     k = page + sub.y * ${SIDE}u + sub.x;
@@ -386,6 +387,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     let s = segs + marks[marks[5] + i] * 5u;
     let style = marks[s + 4u];
     let kind = style & 15u;
+    if (FAST_SHADE && small && (kind == ${ROAD_STYLES.laneWear}u || kind == ${ROAD_STYLES.repair}u)) { break; }
     if (railsOnly && kind != 6u && kind != 7u) { continue; }
     let a = vec2f(vec2i(i32(marks[s]), i32(marks[s + 1u])) - oi);
     let b = vec2f(vec2i(i32(marks[s + 2u]), i32(marks[s + 3u])) - oi);
@@ -500,6 +502,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       if ((SHADE_CUT & 16384u) != 0u) { tally += 1u; }
       let s = segs + marks[marks[5] + i] * 5u;
       let kind = marks[s + 4u] & 15u;
+      if (FAST_SHADE && small && (kind == ${ROAD_STYLES.laneWear}u || kind == ${ROAD_STYLES.repair}u)) { break; }
       if (railsOnly && kind != 6u && kind != 7u) { continue; }
       let ceiling = (marks[s + 4u] >> ${CEILING_SHIFT}u) & 0xffffu;
       if (ceiling != 0u && wy >= f32(ceiling) - ${1 + CEILING_CLEAR}.0) { continue; }

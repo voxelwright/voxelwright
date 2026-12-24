@@ -259,7 +259,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: march.localLights.buffer }),
     pipelines.smoke ? Promise.resolve(pipelines.smoke) : puffs(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.water ? Promise.resolve(pipelines.water) : flowing(device, gpu.sceneFormat, undefined, deferPass),
-    pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, deferPass),
+    pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
     pipelines.roadTracks ? Promise.resolve(pipelines.roadTracks) : tracks(device, gpu.sceneFormat, deferPass),
     pipelines.falling ? Promise.resolve(pipelines.falling) : pieces(device, gpu.sceneFormat, march, {
       ...deferPass, warmVelocity: warmVelocity(),

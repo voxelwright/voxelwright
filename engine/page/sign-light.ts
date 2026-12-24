@@ -18,8 +18,8 @@ import type { SignSpec } from './storefront-signs.ts'
 /** What the lights need of a sign (storefront-signs.ts `SignSpec`). */
 export type LitSign = Pick<SignSpec, 'kind' | 'at' | 'hu' | 'hv' | 'normal' | 'style' | 'cabinet'>
 
-/** Numbers a sign's light: where it starts (3, world cells), which way it shines (3), its colour (3). */
-const STRIDE = 9
+/** Numbers a sign's light: where it starts (3, world cells), which way it shines (3), its colour (3), and its face (12) as `addSignFace` takes it. */
+const STRIDE = 21
 /** The panels' own stride and the material of a neon blade (shop-joinery.ts, shop-shading.ts). */
 const PANEL = 20, BLADE = -9
 /** Where a sign's light has halved, and how far it reaches at most (cells). */
@@ -29,6 +29,20 @@ const SIGN_REACH = 900
 const MOST = { low: 0, medium: 10, high: 24 } as const
 /** The power of a blade, and of a board whose face is white. */
 const BLADE_POWER = 2.6, BOARD_POWER = 2.4
+/**
+ * What a wet road mirrors of them (#2504), against the same colours. A board is as bright as it is drawn. A blade is shown at
+ * about twice its true average, on purpose: it is drawn at 1.0 over all of it, but at 4.6 along the tubes and at next to
+ * nothing between them, and the eye judges it by the tubes. At the average its streak was lost beside a shop window's.
+ */
+const BLADE_FACE = 2.4, BOARD_FACE = 1.9
+/**
+ * A neon blade's halo on the wall it hangs from (#2591): how strong against its light on the street, where it has halved,
+ * how far it reaches, and from how far the eye sees it (cells). Short, so the rooms behind the wall stay out of it, and so
+ * that a street of blades costs little: every pixel within reach asks about each of them.
+ */
+const HALO = 1.5, HALO_HALF = 15, HALO_RANGE = 64, HALO_REACH = 380
+/** A red wall gives back nothing of a green tube, so a share of the halo is the tube's glow without its colour. */
+const HALO_WHITE = 0.22
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
@@ -64,7 +78,7 @@ export function createSignLight(gain = 1): SignLight {
   let at = new Float64Array(64 * STRIDE), count = 0, lit = 0
   let worth = new Float64Array(64), sorted = new Float64Array(64)
 
-  const add = (x: number, y: number, z: number, nx: number, nz: number, r: number, g: number, b: number) => {
+  const add = (x: number, y: number, z: number, nx: number, nz: number, r: number, g: number, b: number, ...face: readonly number[]) => {
     if (count === worth.length) {
       const was = at
       at = new Float64Array(was.length * 2); at.set(was)
@@ -75,6 +89,7 @@ export function createSignLight(gain = 1): SignLight {
     // Out over the pavement and down to the road: the wall behind it and the rooms in it take none.
     at[o + 3] = nx * 0.72; at[o + 4] = -0.69; at[o + 5] = nz * 0.72
     at[o + 6] = r; at[o + 7] = g; at[o + 8] = b
+    at.set(face, o + 9)
   }
 
   return {
@@ -94,7 +109,9 @@ export function createSignLight(gain = 1): SignLight {
         // Light goes with the face's area; an even board of 6 m by 60 cm is 1.
         const size = Math.min(1.4, Math.sqrt(4 * wide * s.hv[1] / 360)) * BOARD_POWER
         const [r, g, b] = boardLight(s.style, !!s.cabinet)
-        add(s.at[0] + nx * out, s.at[1] - s.hv[1], s.at[2] + nz * out, nx, nz, r * size, g * size, b * size)
+        add(s.at[0] + nx * out, s.at[1] - s.hv[1], s.at[2] + nz * out, nx, nz, r * size, g * size, b * size,
+          s.at[0], s.at[1], s.at[2], s.hu[0] / (wide || 1), s.hu[2] / (wide || 1), wide, Math.abs(s.hv[1]),
+          r * BOARD_FACE, g * BOARD_FACE, b * BOARD_FACE, blade ? 0 : s.normal[0], blade ? 0 : s.normal[2])
       }
       const data = panels?.data
       if (data) for (let i = 0; i < data.length; i += PANEL) {
@@ -103,7 +120,9 @@ export function createSignLight(gain = 1): SignLight {
         const nx = data[i + 4] / wide, nz = data[i + 6] / wide
         const [r, g, b] = BLADE_LIGHTS[Math.trunc(data[i + 19] / 5)]
         add(panels.originX + data[i] + nx * (wide + 1), data[i + 1] - 4, panels.originZ + data[i + 2] + nz * (wide + 1), nx, nz,
-          r * BLADE_POWER, g * BLADE_POWER, b * BLADE_POWER)
+          r * BLADE_POWER, g * BLADE_POWER, b * BLADE_POWER,
+          panels.originX + data[i], data[i + 1], panels.originZ + data[i + 2], nx, nz, wide, data[i + 9],
+          r * BLADE_FACE, g * BLADE_FACE, b * BLADE_FACE, 0, 0)
       }
     },
     drop(owner) { if (from === owner) { from = null; count = 0 } },
@@ -128,9 +147,17 @@ export function createSignLight(gain = 1): SignLight {
         // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 the blades down a block washed whole house fronts pink.
         const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
         lit++
+        // (A blade's face looks both ways: `add` gives it no normal.)
+        if (at[o + 19] === 0 && at[o + 20] === 0 && d < HALO_REACH) {
+          const h = p * HALO * Math.min(1, (HALO_REACH - d) / 160)
+          const w = HALO_WHITE * Math.max(at[o + 6], at[o + 7], at[o + 8]), own = 1 - HALO_WHITE
+          sink.addPoint(at[o + 9], at[o + 10], at[o + 11], (at[o + 6] * own + w) * h, (at[o + 7] * own + w) * h, (at[o + 8] * own + w) * h, HALO_RANGE, HALO_HALF, 0, PRIORITY - 8)
+        }
         sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
           at[o + 6] * p, at[o + 7] * p, at[o + 8] * p,
           Math.min(SIGN_RANGE, 200 + 0.75 * d), Math.max(SIGN_HALF, 0.17 * d), -0.1, 0.65, 0, 0, 1, PRIORITY, undefined, true)
+        sink.addSignFace?.(at[o + 9], at[o + 10], at[o + 11], at[o + 12], at[o + 13], at[o + 14], at[o + 15],
+          at[o + 16] * p, at[o + 17] * p, at[o + 18] * p, at[o + 19], at[o + 20])
       }
     },
   }

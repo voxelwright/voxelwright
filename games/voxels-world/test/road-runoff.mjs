@@ -42,6 +42,7 @@ try {
     fields.set([256, 80, 256])
     bits[15] = 1
     fields[24] = 1 / 32
+    fields[26] = 1 // by day; the night is drawn once, below
     fields[17] = fields[28] = fields[34] = fields[39] = 1
     fields.set([512,256,512], 40)
     bits.set([X,0,Z], 48)
@@ -175,6 +176,9 @@ try {
       if (h > 0.8) { high += paint; peaks++ }
       if (h < 0.15) { low += paint; base++ }
     }
+    fields[26] = 0
+    const night = await draw(1)
+    fields[26] = 1
     for (let i = 0; i < 8; i++) await draw(1)
     const dry = await draw(0)
     const later = await draw(0)
@@ -182,6 +186,7 @@ try {
     flow.destroy()
     return {
       skins: Array.from(first.values.slice(8192*4,8196*4)),
+      nightSkins: [0, 1, 2].map((k) => night.values[(8192 + k) * 4 + 3] / first.values[(8192 + k) * 4 + 3]),
       pavement: dry.values[8196*4], underRoof: first.values[8196*4+2],
       faults, peaks, openSides, clear, high: high / peaks, low: low / base, parity: Array.from(first.values.slice(16384,16392)),
       finite: [first,moved,dry,later].every(f => f.values.every(Number.isFinite)),
@@ -200,6 +205,8 @@ try {
   check(dryErr + paintErr + cutErr < 1e-6 && dryRough < 0.9 && Math.abs(wetRough-0.32)<1e-5 && Math.abs(absorption-0.66)<1e-5,
     'Low preserves dry grain, normal and polish and wets bare asphalt')
   check(Math.abs(gloss-0.41)<1e-5 && gloss === wetGloss && Math.abs(value-1)<1e-5, 'Low protects beaded paint colour and gloss')
+  check(r.nightSkins[0] < 0.7 && Math.abs(r.nightSkins[1]-1)<1e-3 && Math.abs(r.nightSkins[2]-1)<1e-3,
+    `by night the soaked binder darkens, and dark paint and a crater's gravel keep their colour (${r.nightSkins.map((v) => v.toFixed(2))})`)
   check(Math.abs(gravel-0.94)<1e-5 && wetGravel < gravel && Math.abs(cutRatio-0.66)<1e-5,
     'crater gravel absorbs water exactly once despite skipping marks')
   check(corner[0] === -1 && corner[1] === -1 && corner[2] === -2, 'negative fine cells floor across the origin')

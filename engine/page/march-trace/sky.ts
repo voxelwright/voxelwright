@@ -149,14 +149,36 @@ fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f 
   return water;
 }
 
+// Whether the rain wets a place at all, where \`wet\` would fall in the open: \`surfaceWater(...).x > 0.01\` without the rest of
+// it. On an open street the first of the four sky columns answers; which pixels reflect is asked of every one of them.
+fn rainWets(p: vec3f, level: u32, packed: u32, wet: f32) -> bool {
+  if (!asphWetPaving(packed)) { return rainSkyVisibility(p, level, packed) * wet > 0.01; }
+  let spacing = 4.0 * ROAD_UNIT;
+  let f = fract(p.xz / spacing - 0.5);
+  let nearest = u32(f.x > 0.5) | (u32(f.y > 0.5) << 1u);
+  var visibility = 0.0;
+  for (var i = 0u; i < 4u; i++) {
+    let k = nearest ^ i;
+    let corner = vec2f(f32(k & 1u), f32(k >> 1u));
+    let w = mix(1.0 - f, f, corner);
+    let d = (corner - f) * spacing;
+    visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
+    if (visibility * wet > 0.01) { return true; }
+  }
+  return false;
+}
+
 // The trace and its roughness classifier must agree on pool edges.
 // Leave exposed binder between the deep spots in a soaked street.
 fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
-  let field = low * 0.68 + mid * 0.32 + retention;
+  // A pool ends where the road rises out of it, within a hand's width: a soft edge made the whole street one dull mirror.
+  let lip = noise2(p.xz * 0.37 + shadeExtra.patRipple.zw);
+  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
   let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
-  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
+  let edge = 0.56 - 0.12 * wet;
+  let depth = smoothstep(edge, edge + 0.022, field - bias);
   return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 

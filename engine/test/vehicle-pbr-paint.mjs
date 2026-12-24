@@ -235,6 +235,13 @@ function decodeFinish(m, surf, paintFinish, repaintW = 0) {
   }
 }
 
+/** vehicle-pbr-paint.ts `paintSilver`: how much metal flake a grey, silver or white coat carries. */
+function paintSilver(rgb, coat) {
+  const top = Math.max(rgb[0], rgb[1], rgb[2])
+  const sat = (top - Math.min(rgb[0], rgb[1], rgb[2])) / Math.max(top, 0.04)
+  return smoothstep(0.6, 0.95, coat) * (1 - smoothstep(0.12, 0.26, sat)) * smoothstep(0.10, 0.24, top) * mix(0.62, 0.30, smoothstep(0.58, 0.82, top))
+}
+
 function evalPaintSurface({
   m,
   surf,
@@ -282,6 +289,9 @@ function evalPaintSurface({
   out.rough = clamp(fin.finishOn ? Math.sqrt(Math.sqrt(r2 * r2 + out.variance)) : knobRough, 0.045, 1.0)
   out.metal = clamp((fin.finishOn ? mix(out.metal, fin.metal, finishBlend) : out.metal) * knobs.paint1[0], 0, 1)
   out.coat = clamp((fin.finishOn ? mix(out.coat, fin.coat, finishBlend) : out.coat) * knobs.paint0[2], 0, 1)
+  const silver = paintSilver(out.base, out.coat)
+  out.metal = Math.max(out.metal, silver)
+  out.rough = mix(out.rough, clamp(out.rough, 0.26, 0.38), Math.min(silver * 2, 1))
 
   const authoredCoatR = clamp(m.mr[3] * coatRmap, 0.025, 1.0)
   const overrideCoatR = mix(0.16, 0.048, out.coat)
@@ -461,6 +471,7 @@ function evalPaintRadiance({
     'paintFlake3D',
     'paintFlakeNormal',
     'paintMicroSwirl',
+    'paintSilver',
     'paintDecodeFinish',
     'vehiclePbrPaintNormalSlope',
     'vehiclePbrPaintSurface',
@@ -489,6 +500,7 @@ function evalPaintRadiance({
   assert.ok(bodies.vehiclePbrPaintSurface.includes('let finishBlend = repaintW;'), 'finish override blend must follow repaintW')
   assert.ok(bodies.vehiclePbrPaintSurface.includes('let coatAbsorb = pow(clamp(clearTint, vec3f(0.20), vec3f(1.0)), vec3f(beerPath));'), 'Beer-Lambert absorption must stay energy-conserving <= 1')
   assert.ok(bodies.vehiclePbrPaintSurface.includes('let grazingMul = clamp(vec3f(0.46, 0.48, 0.55) + 0.30 * min(baseRgb, vec3f(1.0)), vec3f(0.0), vec3f(0.88));'), 'metallic flop must stay energy-conserving <= 1')
+  assert.ok(bodies.paintSilver.includes('return smoothstep(0.6, 0.95, coat) * (1.0 - smoothstep(0.12, 0.26, sat)) * smoothstep(0.10, 0.24, top) * mix(0.62, 0.30, smoothstep(0.58, 0.82, top));'), 'silver flake share pinned to the mirror below')
   assert.ok(bodies.vehiclePbrPaintSurface.includes('outSurf.f0 = mix(vec3f(outSurf.spec), baseRgb, outSurf.metal);'), 'surface hook must recompute f0')
 
   assert.ok(bodies.vehiclePbrPaintRadiance.includes('let isPaint = m.flags.x > 0.5 && m.flags.y < 0.5 && m.optics.y <= 0.001;'), 'radiance hook must gate on exterior non-glass paint')
@@ -883,6 +895,25 @@ function evalPaintRadiance({
     assert.ok(Math.abs(openRepaint.base[0] - crimson[0]) < 1e-4, `${label}: open panel R should match crimson`)
     assert.ok(Math.abs(luma(aoRepaint.base) / luma(openRepaint.base) - 0.5) < 1e-4, `${label}: 50% baked AO ratio must be preserved`)
     assert.ok(openRepaint.f0[0] > openRepaint.f0[2] * 5, 'metallic repaint must recompute f0 from repainted crimson')
+  }
+
+  // A silver car was the same matt grey whichever way its panels turned, like clay (#2574). Stock coats as shipped
+  // (car-paint.ts): what a panel gives back when it mirrors the open sky, over what it gives when it mirrors the street.
+  {
+    const turn = (rgb, coat = 0.99) => {
+      const surf = { base: [...rgb, 1], n: [0, 1, 0], rough: 0.35, metal: 0, coat, coatR: 0.065, spec: 0.04, f0: [0.04, 0.04, 0.04], wear: 0, variance: 0 }
+      const m = { ...stockSolidMat, albedo: [...rgb, 1] }
+      const out = evalPaintSurface({ m, surf, fw: 0.3, nv: 1, restPos: [0, 1, 0], paintColor: [0, 0, 0, 0], paintFinish: [0, 0, 0, 0] })
+      const seen = (mirrored) => 0.6 * luma(out.base) * (1 - out.metal) + luma(out.f0) * mirrored + 0.04 * coat * mirrored
+      return { metal: out.metal, turn: seen(1) / seen(0.15) }
+    }
+    for (const [name, rgb, least] of [['silver', [0.299, 0.308, 0.328], 1.8], ['grey', [0.276, 0.278, 0.280], 1.8], ['white', [0.801, 0.812, 0.821], 1.35]]) {
+      const { turn: t, metal } = turn(rgb)
+      assert.ok(t >= least, `${name} paint must change as it turns from the street to the sky (${t.toFixed(2)} times, at least ${least}; flake ${metal.toFixed(2)})`)
+    }
+    for (const [name, rgb, coat] of [['red', [0.606, 0.182, 0.050]], ['blue', [0.108, 0.185, 0.401]], ['yellow', [0.715, 0.397, 0.057]], ['black', [0.03, 0.03, 0.032]], ['satin grey', [0.3, 0.3, 0.3], 0.4]]) {
+      assert.equal(turn(rgb, coat).metal, 0, `${name} paint keeps its own finish`)
+    }
   }
 
   // Texture-atlas car with dark trim/gutters (avgTexRgb = 0.2) and bright paint (0.6):

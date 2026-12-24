@@ -429,8 +429,9 @@ try {
   bCheck(afterBankDisplay === 'none', `after banking, stunts HUD hides completely again (display=${afterBankDisplay})`)
 
   // Trigger a fresh combo + bust and verify COMBO BUSTED state
-  const bustedInfo = await page.evaluate(() => {
-    window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: { kmh: 105 } }))
+  const bustedInfo = await page.evaluate(async () => {
+    // (One pass is counted and not announced, #2591: a run worth saying is what a bust is shown for.)
+    for (let i = 0; i < 4; i++) { window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: { kmh: 160 } })); await new Promise((done) => setTimeout(done, 450)) }
     globalThis.engine.stunts.bust()
     const el = document.querySelector('[data-panel="stunts"]')
     return { state: globalThis.engine.stunts.state.phase, label: globalThis.engine.stunts.state.label, display: getComputedStyle(el).display, text: el.textContent.trim() }

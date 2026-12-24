@@ -600,7 +600,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/crumbs.ts')]).then(([m, { crumbs }]) => crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: m.localLights.buffer })) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../../../../../engine/page/puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
     eagerAll ? import('../../../../../engine/page/water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
-    eagerAll ? import('../../../../../engine/page/under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),
+    eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/under.ts')]).then(([m, { under }]) => under(device, gpu.sceneFormat, { ...deferPass, world: () => ({ globals: m.globals, sunMap: m.sun.all }) })) : Promise.resolve<Under | null>(null),
     eagerAll ? import('../../../../../engine/page/tracks.ts').then(({ tracks }) => tracks(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Tracks | null>(null),
     releasedPromise,
     eagerCluster && clusterLightsEnabled
