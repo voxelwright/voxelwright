@@ -318,6 +318,7 @@ let checks = [
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
+  ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
   ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
