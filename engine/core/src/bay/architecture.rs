@@ -203,6 +203,10 @@ impl Pack {
             b.trim = a.scheme.trim;
             // The bake's guess may be repainted by neighbours. A scheme may not.
             b.guessed_wall = false;
+            // A form composes a whole front: the survey's steps at each bay window are taken out first.
+            if forms::drawn(b) {
+                self.straighten_fronts(i);
+            }
             let rise = forms::front(a.form).map_or(0, |f| f.tallest_parapet());
             if rise > 0 {
                 self.raise_bounds(i, rise);

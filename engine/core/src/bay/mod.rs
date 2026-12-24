@@ -16,6 +16,7 @@ mod segments;
 use architecture::{Arch, Architecture};
 use segments::Family;
 mod sidewalks;
+mod straighten;
 mod vegetation;
 mod walk_widths;
 pub(crate) mod street_faces;
