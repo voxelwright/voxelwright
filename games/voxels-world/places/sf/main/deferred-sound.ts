@@ -6,6 +6,7 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import { createQuickRadioTuner, type QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RadioPicker } from '../../../../../engine/page/radio-ui.ts'
 import type { EngineSound } from '../../../../../engine/page/realm-ui.ts'
+import { firstEngineSound } from '../../../../../engine/page/realm-ui/options.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import type { ProviderId } from '../../../../../engine/page/sound/radio.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../../../../../engine/page/sound/audio-prefs.ts'
@@ -39,11 +40,12 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
-  // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
+  // `?engines=sim` or `shared` holds for this visit; a choice made in Settings is kept.
   const ENGINE_SOUNDS: readonly EngineSound[] = ['shared', 'sim']
   const initialEngineSound: EngineSound = (() => {
-    if (query.get('engines') === 'sim') return 'sim'
-    try { return save.prefs.getItem('vw.engineSound') === 'sim' ? 'sim' : 'shared' } catch { return 'shared' }
+    let saved: string | null = null
+    try { saved = save.prefs.getItem('vw.engineSound') } catch { /* nothing kept */ }
+    return firstEngineSound(query.get('engines'), saved)
   })()
   const soundEnabled = query.get('sound') !== '0'
   const soundQuery = new URLSearchParams(query)

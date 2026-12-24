@@ -1356,6 +1356,21 @@ export class LiveEngine {
   }
 }
 
+/** Tells when a device cannot keep up: its audio thread spent over `LATE` of each second on the sound, `LATE_SECONDS` running. */
+export class Pace {
+  private spent = 0; private frames = 0; private late = 0
+  /** `ms` went on making `frames` at `rate`. True once it is too slow. The clock may tick in whole ms: a second evens it out. */
+  slow(ms: number, frames: number, rate: number): boolean {
+    this.spent += ms
+    this.frames += frames
+    if (this.frames < rate) return false
+    this.late = this.spent > this.frames / rate * 1000 * LATE ? this.late + 1 : 0
+    this.spent = this.frames = 0
+    return this.late >= LATE_SECONDS
+  }
+}
+const LATE = 0.6, LATE_SECONDS = 2
+
 // ── In the page: the audio thread's end of it ─────────────────────────────
 // Messages in: {define: [id, compiled]}, {notes: Float64Array}, {set: [which, value, ...]}, {hush: bus}, {release: id}, {glide: [id, hz, level]}, {place: [id, left, right, dull, room, level]}. Once a second
 // it says what it has done and what a block cost it.
@@ -1434,6 +1449,7 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
     engine: LiveEngine | null = null
     loading: Promise<void> = Promise.resolve()
     failed = false
+    pace = new Pace()
     constructor() {
       super()
       this.port.onmessage = (e: MessageEvent) => {
@@ -1461,7 +1477,9 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
     process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
       const out = outputs[0]
       if (this.engine && !this.failed && out[0]) {
+        const from = clock()
         try { this.engine.render(out[0], out[1] ?? out[0], out[0].length) } catch (why) { this.fail(why) }
+        if (this.pace.slow(clock() - from, out[0].length, sampleRate)) this.fail('too slow for this device')
       }
       return !this.failed
     }

@@ -405,7 +405,7 @@ export function createAiAudio(
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
     sfxCacheCapBytes?: number
-    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. Off until it sounds real (#715). */
+    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. The game asks for it unless the player chose Shared. */
     simEngines?: boolean
   } = {},
 ): AiAudio {

@@ -15,7 +15,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { comb, db, rms, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
-import { LiveEngine } from '../page/sound/dsp.ts'
+import { firstEngineSound } from '../page/realm-ui/options.ts'
+import { LiveEngine, Pace } from '../page/sound/dsp.ts'
 import { LIVE_ENGINES, liveEngineFor, ownEngine, pedalOf, revsOf } from '../page/sound/live-engine.ts'
 import { powertrainOf } from '../page/living/types.ts'
 import { fleetModels } from '../page/valet-models.ts'
@@ -58,6 +59,25 @@ for (const { id } of LIVE_ENGINES) if (!roster.some((car) => LIVE_ENGINES[ownEng
 console.log(`${roster.length} of the Valet's ${Object.keys(fleetModels).length} vehicles burn fuel: ${roster.map((car) => `${car} ${live(car)}`).join(', ')}`)
 for (const made of ['flying bathtub', '']) if (live(made) !== 'inline_four') fail(`a made car "${made}" is ${live(made)}, want inline_four`)
 if (revsOf(0.15) !== 0 || revsOf(0.99) !== 1 || pedalOf(0.1) !== 0 || pedalOf(1) !== 1) fail('revsOf, pedalOf: game 0.15 to 0.99 is idle to redline, 0.1 is off the pedal and 1 flat out')
+
+// Everyone starts with their car's own engine, unless they chose Shared.
+for (const [asked, saved, want] of [[null, null, 'sim'], [null, 'shared', 'shared'], [null, 'sim', 'sim'], ['shared', 'sim', 'shared'], ['sim', 'shared', 'sim'], ['x', null, 'sim']]) {
+  if (firstEngineSound(asked, saved) !== want) fail(`?engines=${asked} with ${saved} kept starts on ${firstEngineSound(asked, saved)}, want ${want}`)
+}
+// A device too slow for it is found out within three seconds, by a clock of whole milliseconds; a hitch is let pass.
+const givesUpAfter = (cost) => {
+  const pace = new Pace()
+  let now = 0
+  for (let i = 0; i < 10 * SR / BLOCK; i++) {
+    const from = i * BLOCK / SR * 1000, ms = cost(from / 1000)
+    now = Math.floor(from + ms) - Math.floor(from)
+    if (pace.slow(now, BLOCK, SR)) return from / 1000
+  }
+  return null
+}
+if (!(givesUpAfter(() => 2.2) < 3)) fail(`a block that takes 2.2 of its 2.67 ms gives up after ${givesUpAfter(() => 2.2)} s, want under 3`)
+if (givesUpAfter(() => 1) !== null) fail('a block that takes 1 of its 2.67 ms is called too slow')
+if (givesUpAfter((t) => t > 3 && t < 3.6 ? 8 : 0.3) !== null) fail('one hitch of 0.6 s is called too slow')
 
 /** `seconds` of engine `kind`; `game(t)` gives [revs, pedal, level] and may send events. */
 function play(kind, seconds, game) {
