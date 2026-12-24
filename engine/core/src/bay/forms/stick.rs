@@ -59,8 +59,8 @@ impl Stick {
             out: 8.0,
             from: w.first(),
             to: w.eave - Self::CROWN + 1,
-            sill: 7,
-            head: w.storey() - 7,
+            sill: 12,
+            head: w.storey() - 6,
             belt: w.s.trim,
             panel: w.s.accent,
             post: w.s.trim,
@@ -126,24 +126,16 @@ impl Front for Stick {
         if down < 0 || w.up < w.first() {
             return (w.p.shop.is_none() && w.up < w.first() && w.street <= 4).then_some(s.base);
         }
-        let o = layout(self, w)?;
-        let x = o.mu.abs();
-        let style = Self::panels(w.b);
-        if style == 0 || x > o.half + 2.5 {
+        if w.long() < 24.0 {
             return None;
         }
-        // The panel under each sill and the one over each head carry the pattern.
-        let u = (o.mu + 64.0).floor() as i32;
-        if o.fy >= 2 && o.fy < o.eff_foot - 3 {
-            return match style {
-                1 => lattice(u, o.fy, 4).then_some(s.accent),
-                _ => sunburst(o.mu, (o.fy - 2) as f32, 7.0).then_some(s.accent),
-            };
+        let o = layout(self, w)?;
+        let x = o.mu.abs();
+        if Self::panels(w.b) == 0 || x > o.half + 2.5 {
+            return None;
         }
-        let over = o.fy - o.eff_head - 4;
-        (over >= 0 && o.fy < w.storey() - 2 && x < o.half + 1.5).then(|| {
-            if style == 2 { sunburst(o.mu, over as f32, 5.0) } else { lattice(u, over, 3) }
-        }).filter(|&on| on).map(|_| s.accent)
+        // The panel under each sill is filled in the accent; the sticks frame it.
+        (o.fy >= 2 && o.fy < o.eff_foot - 3).then_some(s.accent)
     }
 
     fn relief(&self, w: &Wall) -> Option<Kind> {
@@ -205,6 +197,10 @@ impl Front for Stick {
         }
         if w.up < w.first() {
             return None;
+        }
+        // A short wall, a piece of a surveyed bay most often, keeps a belt at each floor and nothing else.
+        if w.long() < 24.0 {
+            return (w.fy() <= 1 && w.far < 1.0).then_some(s.trim);
         }
         let o = layout(self, w).filter(|o| o.floor > 0);
         if let Some(o) = &o {

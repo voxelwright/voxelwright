@@ -17,7 +17,7 @@ fn gabled(b: &Building) -> bool {
 }
 
 fn gable(b: &Building, lot: Lot) -> i32 {
-    if !gabled(b) {
+    if !gabled(b) || lot.wide < 24.0 {
         return 0;
     }
     let h = lot.wide * 0.5 - 1.0;
@@ -56,7 +56,7 @@ impl Front for WorkersCottage {
         // A flat casing in the trim's colour round every window, where no moulding may stand out.
         let o = layout(self, w)?;
         let x = o.mu.abs();
-        (o.has_opening && x < o.half + 1.6 && o.fy >= o.eff_foot - 1 && o.fy <= o.eff_head + 1).then_some(s.trim)
+        (o.has_opening && o.floor > 0 && x < o.half + 1.6 && o.fy >= o.eff_foot - 1 && o.fy <= o.eff_head + 1).then_some(s.trim)
     }
 
     fn relief(&self, w: &Wall) -> Option<Kind> {
@@ -88,7 +88,7 @@ impl Front for WorkersCottage {
             }
         }
         // Corner boards.
-        ((lot.u < 2.0 || lot.wide - lot.u < 2.0) && w.far < 1.0).then_some(s.trim)
+        (w.long() >= 24.0 && (lot.u < 2.0 || lot.wide - lot.u < 2.0) && w.far < 1.0).then_some(s.trim)
     }
 
     fn crown(&self) -> i32 {
