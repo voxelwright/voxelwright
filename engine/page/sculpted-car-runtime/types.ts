@@ -92,7 +92,10 @@ export interface SculptedCarRuntime {
   wheelSparks(): readonly WheelSparkSample[]
   repairVehicle(carKey: number): void
   warm(format: GPUTextureFormat, warmShadows?: boolean, warmDither?: boolean): Promise<void>
-  loadModel(modelId: string): Promise<SculptedLoadAssetResult>
+  /** `onDecoded` runs as the upload starts. */
+  loadModel(modelId: string, onDecoded?: () => void): Promise<SculptedLoadAssetResult>
+  /** Fetches and decodes one car while another uploads; null lets it go (#2269). */
+  readAhead(modelId: string | null): void
   ensureHiLoaded(modelId: string): Promise<boolean>
   evictModel(modelId: string): boolean
   resetFrame(): void

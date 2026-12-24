@@ -81,8 +81,10 @@ export interface HuskLoadResult {
 export interface HuskStreet extends HuskStreetPass {
   /** Loads the first model from one URL (backwards-compatible single-model API). */
   load(url: string): Promise<HuskLoadResult>
-  /** Loads a named model from the first succeeding candidate URL (e.g. `.phone.bin` then `.bin`). */
-  loadModel(name: string, urls: string | readonly string[]): Promise<HuskLoadResult>
+  /** Loads a named model from the first succeeding candidate URL (e.g. `.phone.bin` then `.bin`). `onDecoded` runs as its upload starts. */
+  loadModel(name: string, urls: string | readonly string[], onDecoded?: () => void): Promise<HuskLoadResult>
+  /** Fetches and decodes one car while another uploads; null lets it go (#2269). */
+  readAhead(name: string | null): void
   /** True when `name` (a sculpted car) is on the GPU. Pass `allLevels` for a close-up preview. */
   hasFullPackReady(name: string, allLevels?: boolean): boolean
   /** True when `name` is a configured mesh car slot in this session (#1645). */
@@ -562,12 +564,12 @@ export function createHuskStreet(
     return true
   }
 
-  async function loadModel(modelName: string, _urls?: string | readonly string[]): Promise<HuskLoadResult> {
+  async function loadModel(modelName: string, _urls?: string | readonly string[], onDecoded?: () => void): Promise<HuskLoadResult> {
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     slot.loadError = null
     if (sculpted?.handles(modelName)) {
       try {
-        const asset = await sculpted.loadModel(modelName)
+        const asset = await sculpted.loadModel(modelName, onDecoded)
         if (unloaded) {
           const error = new Error(`sculpted car ${modelName} arrived after its street was unloaded`)
           error.name = 'AbortError'
@@ -767,6 +769,7 @@ export function createHuskStreet(
       return loadModel(target, url)
     },
     loadModel,
+    readAhead: (name) => { sculpted?.readAhead(name) },
     // Sculpted tiers upload inside `loadModel` and stream on their own, so a loaded model is ready.
     whenReady: () => Promise.resolve(),
     whenModelReady: () => Promise.resolve(),

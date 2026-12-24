@@ -7,6 +7,7 @@ import { fetchAndDecodeVlod, fetchAndDecodeTier } from './decode.ts'
 import type { CarBindings } from './bindings.ts'
 import { type SculptedTierMesh, type SculptedModelSlot, hasAnyLoadedTier, type RuntimeState } from './model.ts'
 import { createTierStorage } from './upload.ts'
+import { createReadAhead } from './read-ahead.ts'
 
 export function createResidency(
   state: RuntimeState,
@@ -174,15 +175,42 @@ export function createResidency(
     return requestHiLoad(slot)
   }
 
-  async function loadModel(modelId: string): Promise<SculptedLoadAssetResult> {
+  /** Fetches and decodes the files `loadModel` uploads: the base package (L1..L4) alone, or every tier of a car that ships them apart. */
+  async function decodeModel(slot: SculptedModelSlot) {
+    if (slot.assets.vlodBase) return { base: await fetchAndDecodeVlod(slot.assets.vlodBase, slot.manifest), tiers: null }
+    const trafficOptional = slot.assets.traffic ? slot.assets.traffic.sha256 === null && !opts.query?.get('sculptedCarTrafficUrl') : true
+    return {
+      base: null,
+      tiers: await Promise.all([
+        fetchAndDecodeTier(slot.assets.near, slot.manifest, 'hero', false),
+        slot.assets.traffic ? fetchAndDecodeTier(slot.assets.traffic, slot.manifest, 'traffic', trafficOptional) : null,
+        slot.assets.understructure
+          ? fetchAndDecodeTier(slot.assets.understructure, slot.manifest, 'coarse', !slot.assets.understructure.sha256, true)
+          : null,
+        ...slot.assets.coarse.map((c) => fetchAndDecodeTier(c, slot.manifest, 'coarse', !c.sha256)),
+      ]),
+    }
+  }
+  const ahead = createReadAhead<Awaited<ReturnType<typeof decodeModel>>>()
+  /** Decodes one more car while another uploads (null lets it go), so its own load has only the upload left. */
+  function readAhead(modelId: string | null): void {
+    const slot = modelId === null ? undefined : byId.get(modelId)
+    if (!slot || state.unloaded) ahead.drop()
+    else ahead.start(slot.id, () => decodeModel(slot))
+  }
+
+  /** `onDecoded` runs once the car is off the network and out of the workers, as its upload starts. */
+  async function loadModel(modelId: string, onDecoded?: () => void): Promise<SculptedLoadAssetResult> {
     const slot = byId.get(modelId)
     if (!slot) throw new Error(`SculptedCar: model "${modelId}" is not active`)
     const uploadStart = performance.now()
+    const data = await (ahead.take(slot.id, () => decodeModel(slot)) ?? decodeModel(slot))
+    if (!state.unloaded) onDecoded?.()
 
     // Two-file VLOD1 streaming mode: load ONLY `<id>_base.vlod` (L1..L4) at boot; stream `<id>_hi.glb` (L0) + optional understructure on demand!
-    if (slot.assets.vlodBase) {
+    if (data.base) {
       slot.vlodMode = true
-      const baseData = await fetchAndDecodeVlod(slot.assets.vlodBase, slot.manifest)
+      const baseData = data.base
       if (state.unloaded) {
         const err = new Error(`SculptedCar "${modelId}" arrived after street was unloaded`)
         err.name = 'AbortError'
@@ -214,22 +242,7 @@ export function createResidency(
       }
     }
 
-    const nearPromise = fetchAndDecodeTier(slot.assets.near, slot.manifest, 'hero', false)
-    const trafficOptional = slot.assets.traffic ? slot.assets.traffic.sha256 === null && !opts.query?.get('sculptedCarTrafficUrl') : true
-    const trafficPromise = slot.assets.traffic
-      ? fetchAndDecodeTier(slot.assets.traffic, slot.manifest, 'traffic', trafficOptional)
-      : Promise.resolve(null)
-    const underPromise = slot.assets.understructure
-      ? fetchAndDecodeTier(slot.assets.understructure, slot.manifest, 'coarse', !slot.assets.understructure.sha256, true)
-      : Promise.resolve(null)
-    const coarsePromises = slot.assets.coarse.map((c) => fetchAndDecodeTier(c, slot.manifest, 'coarse', !c.sha256))
-
-    const [nearData, trafficData, underData, ...coarseData] = await Promise.all([
-      nearPromise,
-      trafficPromise,
-      underPromise,
-      ...coarsePromises,
-    ])
+    const [nearData, trafficData, underData, ...coarseData] = data.tiers
     if (state.unloaded) {
       const err = new Error(`SculptedCar "${modelId}" arrived after street was unloaded`)
       err.name = 'AbortError'
@@ -338,7 +351,7 @@ export function createResidency(
     }
   }
 
-  return { loadModel, ensureHiLoaded, requestHiLoad, evictHi, evictModel, tickStreams, destroyAllTiers }
+  return { loadModel, readAhead, ensureHiLoaded, requestHiLoad, evictHi, evictModel, tickStreams, destroyAllTiers }
 }
 
 export type Residency = ReturnType<typeof createResidency>
