@@ -1532,7 +1532,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
 
   assert.ok(ENTRY_CAM_OVER <= 2.5, `ENTRY_CAM_OVER (${ENTRY_CAM_OVER}) stays low instead of 6.5 cells above eyes`)
 
-  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch, alive = { riding: null }) => {
+  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch, alive = { riding: null }, kind = (_x, y) => (y < 40 ? 1 : 0)) => {
     const pose = { x: startFeet[0] / M, y: (startFeet[1] + 16.5) / M, z: startFeet[2] / M, yaw: initYaw, pitch: initPitch }
     const me = {
       on: true,
@@ -1557,7 +1557,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
       input,
       pose,
       playerHealth: { health: 100 },
-      kind: (_x, y, _z) => (y < 40 ? 1 : 0),
+      kind,
       groundUnder: () => 40,
     })
     return { runtime, pose, me, input }
@@ -1707,6 +1707,45 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     assert.ok(Math.abs(pose.yaw - Math.PI / 2) < 0.02, `mount snaps the camera by ${Math.round((pose.yaw - Math.PI / 2) * 180 / Math.PI)} degrees`)
     assert.deepEqual([...seenPhases].sort(), ['enter', 'open', 'pull'], `${sc.label}: visited open, pull, enter`)
     ok(`${sc.label}: waist/door/car/driver NDC y in [${Math.min(stats.open.minY, stats.pull.minY, stats.enter.minY).toFixed(2)}, ${Math.max(stats.open.maxY, stats.pull.maxY, stats.enter.maxY).toFixed(2)}]`)
+  }
+
+  {
+    // Out by either door beside a row of shops, `beside` cells from the car's flank. What is drawn of a shop front (its frames, sills
+    // and awnings, shop-joinery.ts) stands up to 7 cells out from the wall, and no cell tells the eye of it: it was drawn from
+    // behind the window, 2 cells from the wall (#2590). Lamp posts and trees along the kerb do not bring it in.
+    const PROUD = 7, nearest = {}
+    for (const side of ['right', 'left']) for (const beside of [15, 18, 22, 28, 36]) for (const fps of [15, 60]) for (const turned of [0, 1.2]) {
+      const out = side === 'right' ? 1 : -1, wall = 200 + out * (10 + beside)
+      const post = (x, z) => Math.abs(z - (200 + out * 14)) < 1 && (x === 62 || x === 40)
+      const kind = (x, y, z) => (y < 40 || (z - wall) * out >= 0 || post(x, z) ? 1 : 0)
+      const car = makeMockTarget(), alive = { riding: null, where: () => ({ at: car.sample().center, rot: car.sample().rot }), placeLocal: (_, local) => car.sample().placeLocal(local), mount() {} }
+      const thing = { ...car.spec, id: 42, alive: true, motor: { front: 0 }, state: { speed: 0, horizontalSpeed: 0 } }
+      const { runtime, pose, me, input } = makeMockRuntimeEnv([100, 40, 200], Math.PI / 2, -0.2, alive, kind)
+      Object.assign(pose, { x: 4, y: 6.4, z: 20 })
+      me.standAt = (at) => { me.feet = { at: [...at], yaw: 0, speed: 0 } }
+      me.standOff = 47
+      const seat = side === 'right' ? 'front' : 'driver'
+      assert.ok(seat === 'front' ? runtime.leaveSeat(thing, 'front', () => {}) : (alive.riding = thing, alive.mount = () => { alive.riding = null }, runtime.exitLiving(thing)), `${side}, ${beside}`)
+      let least = Infinity, off = 0, frames = 0, was = null, most = 0
+      // (A hand on the mouse turns the view outward too, towards the road: the eye is then on the shops' side.)
+      input.turn = () => [turned && frames < fps ? -out * turned / fps : 0, 0]
+      for (; runtime.active && runtime.controller.phase === 'exit' && frames < fps * 4; frames++) {
+        runtime.frame(1 / fps)
+        if (!runtime.controller.pose) break
+        least = Math.min(least, (wall - pose.z * M) * out)
+        if (was) most = Math.max(most, Math.hypot(pose.x - was[0], pose.y - was[1], pose.z - was[2]) * fps)
+        was = [pose.x, pose.y, pose.z]
+        const { at } = runtime.controller.pose, waist = projectNdc(pose, [at[0], at[1] + 9, at[2]])
+        assert.ok(waist.z > 1, 'they are ahead of the eye')
+        off = Math.max(off, Math.abs(waist.ndcX), Math.abs(waist.ndcY))
+      }
+      assert.ok(frames > fps * 0.9, `${side}, ${beside}: ${frames} frames`)
+      assert.ok(least > PROUD, `${side} door, a wall ${beside} cells from the car, ${fps} fps${turned ? ', turned by hand' : ''}: the eye came within ${least.toFixed(1)} cells of it`)
+      assert.ok(off < 0.85, `${side}, ${beside}: they stay in the picture (${off.toFixed(2)})`)
+      assert.ok(most < 21, `${side}, ${beside}, ${fps} fps: the eye goes ${most.toFixed(1)} m/s at the most`)
+      nearest[beside] = Math.min(nearest[beside] ?? Infinity, least)
+    }
+    ok(`#2590 out beside a row of shops the eye stays on the street's side of the windows: ${Object.entries(nearest).map(([b, d]) => `${(d / 10).toFixed(1)} m from a wall ${(b / 10).toFixed(1)} m off`).join(', ')}`)
   }
 
   // Social prompt (`Greet / Antagonize`) must be suppressed throughout every active car-entry phase.
@@ -2079,6 +2118,35 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.7]]) {
     }
   }
   ok('#1405 interrupted exits release the avatar and shut the door in both phases')
+}
+{
+  // A slow page draws the car a frame or two behind what it is told of its speed: the car stands, and is drawn to where it
+  // does only once they have begun to get out. They were set on their feet in that frame, and never seen on their way (#2590).
+  const seen = []
+  for (const frame of [0.1, 0.15, 0.2, 0.3]) for (const hurry of [false, true]) {
+    const car = makeMockTarget(), ctrl = createCarEntryController(), behind = 0.5 * 125 * (2 * frame) ** 2, stands = car.state.x
+    car.state.x = stands - behind
+    assert.ok(ctrl.startExit(car, () => 40))
+    let frames = 0, said
+    for (let i = 0; i < 60 && ctrl.active; i++) {
+      car.state.x = Math.min(stands, stands - behind + behind * (i + 1) / 2)
+      said = ctrl.step({ dt: frame, groundAt: () => 40, hurryPressed: hurry && i === 0 })
+      if (ctrl.phase === 'exit') frames++
+    }
+    assert.ok(said.completed && said.aborted === null, `frames of ${frame} s: ${said.aborted}`)
+    assert.ok(frames >= (hurry ? 4 : 10), `frames of ${frame} s: seen getting out in ${frames}`)
+    const beside = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal), stood = ctrl.safeExteriorAt
+    assert.ok(Math.hypot(beside[0] - stood[0], beside[2] - stood[2]) <= 3, 'and they stand beside the car')
+    seen.push(frames)
+  }
+  // With no room beside it where it has come to, they are set down as before.
+  const car = makeMockTarget(), [wall] = car.sample().placeLocal(computeCarEntryAnchors(car.spec).thresholdLocal)
+  const post = createCarEntryController({ solidAt: (x) => x > wall - 5 })
+  car.state.x -= 20
+  assert.ok(post.startExit(car, () => 40))
+  car.state.x += 20
+  assert.equal(post.step({ dt: 0.3, groundAt: () => 40 }).aborted, 'too_far')
+  ok(`#2590 with frames of 0.1 to 0.3 s they are seen getting out, in ${Math.min(...seen)} pictures at least`)
 }
 
 {
