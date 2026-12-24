@@ -316,6 +316,8 @@ A page joins a whole world or none. It checks the frames' own numbers, from a do
 
 **A wreck keeps its car for whoever comes later.** A car that breaks is no thing of the world any more, so its record goes, and the log a new page reads holds only the pieces. The world remembers what the car was for as long as a piece of it exists ([engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) `wrecks`), and the server says it to each page that joins, as a `wreck` on a `living` frame after the bodies. The page then draws the pieces as that car, burnt.. The server does not keep this in its file: after a restart, whoever joins sees an old wreck as dark blocks.
 
+**A blast finds a car that sleeps.** A living thing with nobody within about 170 m has no body in the solver (#526), and stood through a rocket fired from further off. The world now wakes what sleeps within the blast's reach just before it goes off (`rouse` in `engine/world.mjs`, #2590), so it is struck as any other car is, passive mode included, and it sleeps again if nobody comes.
+
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
 
 ### The clock
