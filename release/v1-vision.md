@@ -260,6 +260,7 @@ Approved by the owner:
 - **The picture.** Wet blue hour, warm shop signs and neon, a street that runs downhill to the skyline, people and cars on it, and more than one way to go. It is our own voxel San Francisco. The same street should be fun by day.
 - **The feel.** The car is easy to drive fast. Café tables, planters and boxes fly when it goes through them. After a glancing hit the player still sees the road, still steers and keeps most of their speed. A head-on crash still has weight.
 - **Shop fronts are real.** The fronts the player drives past are voxels: a recessed door, a frame and sill with depth, glass that breaks pane by pane and stock of that trade behind it (#1443). They should be beautiful and varied, and break only where they are hit.
+- **Shops are deep enough to crash through.** A car that loses it can go in through the window and drive through the shop, because the city is voxels anyway.
 - **Returning players keep their place and car.**
 - **No job finds a player who did not ask for one.** DoorSmash offers come up only once the player has signed up by starting a shift in the app.
 - **Proof before it becomes the default:** a full minute played with normal controls, traffic, collisions and sound, frames next to the two private references, and live frame times at 1080p on the development desktop with 60 fps as the target.
@@ -369,6 +370,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-23 (Owner, #2504, #1443 — Shops you can crash through):** "Storefronts can be actual deep interiors you would drive through during an accident since we are building with Voxels anyway." The owner agreed to the plan for it: the 2 m fronts land first. Then the rooms get 6 to 10 m deep where the building allows, with aisles, shelves and counters that break, and on corner shops a way through from one street to the other. Glass, thin mullions, the low wall under the window and the stock give way to a car without stopping it dead. Structural piers and the floors above keep standing. One shop on Clay St is proven first.
 - **2026-12-23 (Owner, #2540–#2545, #2372 — Voxel-native gameplay expansion):** Greenlit a new wave of gameplay pillars built directly on the destructible 10 cm voxel world:
   - **Destructible asphalt, craters & underground resource digging (#2540):** Make roads and earth fully destructible down to a safe floor, leaving real craters and enabling addictive underground digging for layered resources and buried San Francisco finds.
   - **Roadwork crews & stealable wrecking ball (#2541, #2473):** Add active roadwork sites with a stealable heavy wrecking-ball machine whose swinging physics ball crushes buildings, obstacles, and enemies.

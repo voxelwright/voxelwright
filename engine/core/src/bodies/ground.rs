@@ -1053,8 +1053,46 @@ impl Ground {
         })
     }
 
+    /// Whether a shop's room put its own air, glass or wood here. What has broken since is looked through: splinters
+    /// that came to lie in the hole of one shot made the next one there a hit on the house (#2504).
     pub(super) fn walk_in_fitting(&self, at: [i32; 3]) -> bool {
-        self.walk_in_kind(at).is_some_and(|kind| matches!(material(kind), 0 | GLASS | WOOD))
+        let key = at.map(|v| v.div_euclid(SIDE as i32));
+        let mut before = usize::MAX;
+        while let Some((Some((pos, kind)), _)) = self.eval_edits_before(at[0], at[1], at[2], key, before, false) {
+            if self.edit_is_walk_in(self.sector_edits[&key][pos] as usize) {
+                return matches!(material(kind), 0 | GLASS | WOOD);
+            }
+            if kind != 0 && !crate::kinds::rubble(kind) {
+                return false;
+            }
+            before = pos;
+        }
+        false
+    }
+
+    /// Whether a shop's room opened up any of the box.
+    pub(super) fn overlaps_walk_in(&self, low: [i32; 3], high: [i32; 3]) -> bool {
+        self.edit_roles.iter().zip(&self.boxes).any(|(role, (lo, hi))| {
+            matches!(role, EditRole::WalkIn { .. }) && (0..3).all(|a| lo[a] < high[a] && hi[a] > low[a])
+        })
+    }
+
+    /// Whether any of a loose piece is a house's own: neither a shop's room nor rubble.
+    pub(super) fn of_house(&self, runs: &[Run]) -> bool {
+        runs.iter().any(|r| !crate::kinds::rubble(r.kind) && self.walk_in_kind([r.x0, r.y, r.z]).is_none())
+    }
+
+    /// Makes one sector of `region` what it would be had no shop been opened up there: every other edit is in it, so
+    /// what a blast took is gone (#2504). None of the shop is, for its posts and its awning take load too.
+    pub(super) fn close_walk_ins(&mut self, key: [i32; 3], region: &mut Region) {
+        let Some(indices) = self.sector_edits.get(&key) else { return };
+        if !indices.iter().any(|&i| self.edit_is_walk_in(i as usize)) {
+            return;
+        }
+        let (edits, roles) = (&self.edits, &self.edit_roles);
+        let others = indices.iter().filter(|&&i| !matches!(roles[i as usize], EditRole::WalkIn { .. }));
+        fill_of(&mut self.scratch, key[0], key[1], key[2], 0, others.map(|&i| &edits[i as usize]));
+        region.take_cells(Some(&self.scratch.cells), 0, key[0], key[1], key[2]);
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
