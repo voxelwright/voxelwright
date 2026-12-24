@@ -472,6 +472,29 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     }
     assert.ok(jwksFetches <= 2, `expected <= 2 JWKS fetches with cooldown, got ${jwksFetches}`)
   })
+
+  it('omits login/logout URLs when Access secrets are not configured on the Worker', async () => {
+    const worker = createAudioWorker({ fetchImpl: async () => new Response('down', { status: 503 }) })
+    const unconfiguredEnv = { ASSETS: makeStaticAssets() }
+
+    const me = await worker.fetch(new Request(`${audio}/api/auth/me`), unconfiguredEnv)
+    assert.equal(me.status, 200)
+    const meData = await me.json()
+    assert.equal(meData.authenticated, false)
+    assert.equal(meData.canEdit, false)
+    assert.equal(meData.loginUrl, null)
+    assert.equal(meData.logoutUrl, null)
+
+    const lib = await worker.fetch(new Request(`${audio}/api/library`), unconfiguredEnv)
+    assert.equal(lib.status, 200)
+    const libData = await lib.json()
+    assert.equal(libData.status.auth.loginUrl, null)
+    assert.equal(libData.status.auth.logoutUrl, null)
+
+    const login = await worker.fetch(new Request(`${audio}/auth/login`), unconfiguredEnv)
+    assert.equal(login.status, 401)
+    assert.equal((await login.json()).reason, 'access-not-configured')
+  })
 })
 
 it('the hosted Audio Studio page points every local asset link at a file the assembler writes', () => {

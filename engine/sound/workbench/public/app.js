@@ -129,6 +129,22 @@ function resolveFinishUrl(pathname = '/') {
   if (mount) return mount[1] ? '../finish' : './finish'
   return 'https://voxels.world/studio/finish'
 }
+
+function navigateTop(url, win = globalThis) {
+  // Audio Studio is embedded inside an iframe by the `/studio/audio` app shell.
+  // Cloudflare Access and `/auth/*` (`frame-ancestors 'none'`) cannot load inside a frame,
+  // so auth navigations must break out to the top-level window when same-origin.
+  try {
+    if (win.top && win.top !== win && typeof win.top.location?.assign === 'function') {
+      win.top.location.assign(url)
+      return 'top'
+    }
+  } catch {
+    // Cross-origin parent frame: fall back to navigating this frame.
+  }
+  win.location.assign(url)
+  return 'self'
+}
 // ── End Audio-03 pure helpers ──
 
 const ACCENT_SWATCHES = ['#ff4f24', '#ffae34', '#2dd47a', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
@@ -1148,8 +1164,8 @@ function updateTopBar() {
   $('#pill-fal').hidden = !showProviders
   $('#pill-gemini').hidden = !showProviders
   if (mcpBtn.hidden) mcpBtn.hidden = false
-  const showLogin = hosted && !editable
-  const showLogout = hosted && editable
+  const showLogin = hosted && !editable && Boolean(state.status?.auth?.loginUrl)
+  const showLogout = hosted && editable && Boolean(state.status?.auth?.logoutUrl)
   if (loginBtn && loginBtn.hidden !== !showLogin) loginBtn.hidden = !showLogin
   if (logoutBtn) {
     if (state.status?.auth?.email) logoutBtn.title = `Signed in as ${state.status.auth.email} — click to sign out`
@@ -2387,10 +2403,10 @@ $('#btn-save-all').addEventListener('click', async () => {
 })
 
 $('#btn-auth-login')?.addEventListener('click', () => {
-  location.assign(workbenchPath('/auth/login'))
+  navigateTop(state.status?.auth?.loginUrl || workbenchPath('/auth/login'))
 })
 $('#btn-auth-logout')?.addEventListener('click', () => {
-  location.assign(workbenchPath('/auth/logout'))
+  navigateTop(state.status?.auth?.logoutUrl || workbenchPath('/auth/logout'))
 })
 
 $('#btn-mcp-info').addEventListener('click', () => {

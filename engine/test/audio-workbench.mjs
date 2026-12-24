@@ -505,7 +505,7 @@ try {
     const endMarker = '// ── End Audio-03 pure helpers ──'
     const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))
     const helpers = runInNewContext(
-      `${helperSrc}\n;({ AUDIO03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, vuLitCount, vuBandZone, miniWaveBars, checkMobileHeaderBudget, resolveFinishUrl })`,
+      `${helperSrc}\n;({ AUDIO03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, vuLitCount, vuBandZone, miniWaveBars, checkMobileHeaderBudget, resolveFinishUrl, navigateTop })`,
     )
     const budget = helpers.checkMobileHeaderBudget()
     const barsFromPeaks = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, [0.1, 0.8, 0.4, 0.2], 8)
@@ -552,6 +552,40 @@ try {
       return finishAt !== finish || apiAt !== api
     })
     check(misrouted.length === 0, `Finish and API routes resolve under /studio/audio/ and /audio/${misrouted.length ? ` (wrong: ${misrouted.map(([href]) => href).join(', ')})` : ''}`)
+
+    // 6b) Auth sign-in/out must break out of the `/studio/audio` app-shell iframe so
+    //     Cloudflare Access and `/auth/*` (`frame-ancestors 'none'`) never hit a framed refusal.
+    const framedCalls = []
+    const framedWin = {
+      location: { assign: (u) => framedCalls.push(['self', u]) },
+      top: { location: { assign: (u) => framedCalls.push(['top', u]) } },
+    }
+    const standaloneCalls = []
+    const standaloneWin = { location: { assign: (u) => standaloneCalls.push(['self', u]) } }
+    standaloneWin.top = standaloneWin
+    const crossOriginCalls = []
+    const crossOriginWin = {
+      location: { assign: (u) => crossOriginCalls.push(['self', u]) },
+      top: { get location() { throw new Error('SecurityError') } },
+    }
+    const framedTarget = helpers.navigateTop('/studio/audio/auth/login', framedWin)
+    const standaloneTarget = helpers.navigateTop('/studio/audio/auth/login', standaloneWin)
+    const crossOriginTarget = helpers.navigateTop('/studio/audio/auth/logout', crossOriginWin)
+    check(
+      framedTarget === 'top' &&
+        framedCalls.length === 1 &&
+        framedCalls[0][0] === 'top' &&
+        framedCalls[0][1] === '/studio/audio/auth/login' &&
+        standaloneTarget === 'self' &&
+        standaloneCalls.length === 1 &&
+        standaloneCalls[0][0] === 'self' &&
+        crossOriginTarget === 'self' &&
+        crossOriginCalls.length === 1 &&
+        crossOriginCalls[0][1] === '/studio/audio/auth/logout' &&
+        /\$?\('#btn-auth-login'\)\?\.addEventListener\('click'[\s\S]*?navigateTop\(/.test(js) &&
+        /\$?\('#btn-auth-logout'\)\?\.addEventListener\('click'[\s\S]*?navigateTop\(/.test(js),
+      'Auth login/logout break out to window.top when framed and fall back cleanly when standalone or cross-origin',
+    )
 
     // 7) Headless DOM canvas lifecycle regression check (reproduces 41->38 tooltip canvas loss when
     //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).

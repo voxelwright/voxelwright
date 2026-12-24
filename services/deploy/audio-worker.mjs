@@ -166,15 +166,26 @@ function isPublicReadPath(method, pathname) {
   return false
 }
 
-function buildAuthPayload(owner) {
+function isAccessConfigured(env) {
+  return Boolean(
+    String(env?.ACCESS_TEAM_DOMAIN || '').trim() &&
+    String(env?.ACCESS_AUD || '').trim() &&
+    String(env?.OWNER_EMAIL || '').trim() &&
+    typeof env?.SESSION_SECRET === 'string' &&
+    env.SESSION_SECRET.length >= 32,
+  )
+}
+
+function buildAuthPayload(owner, env) {
   const ok = Boolean(owner?.ok)
+  const configured = isAccessConfigured(env)
   return {
     mode: 'access',
     authenticated: ok,
     canEdit: ok,
     email: ok ? owner.email : null,
-    loginUrl: `${AUDIO_PREFIX}/auth/login`,
-    logoutUrl: `${AUDIO_PREFIX}/auth/logout`,
+    loginUrl: configured ? `${AUDIO_PREFIX}/auth/login` : null,
+    logoutUrl: configured ? `${AUDIO_PREFIX}/auth/logout` : null,
   }
 }
 
@@ -188,7 +199,7 @@ async function serveStaticFallback(request, env, url, path, owner) {
     return jsonResponse({ error: 'Audio catalog snapshot unavailable' }, 503)
   }
   const snap = await snapRes.json()
-  const auth = buildAuthPayload(owner)
+  const auth = buildAuthPayload(owner, env)
 
   if (path === '/api/status') {
     return jsonResponse({ ...snap.status, auth })
@@ -348,7 +359,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
       // ── Auth Status Probe ─────────────────────────────────────────────────
       if (path === '/api/auth/me' && (method === 'GET' || method === 'HEAD')) {
         const owner = await resolveBrowserOwner(request, env, { fetchImpl, nowSec: now })
-        return jsonResponse(buildAuthPayload(owner))
+        return jsonResponse(buildAuthPayload(owner, env))
       }
 
       // ── Static Assets (everything outside /api, /audio, /staging, /auth, /mcp) ──
