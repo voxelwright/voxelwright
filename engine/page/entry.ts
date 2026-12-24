@@ -460,15 +460,24 @@ export function createEntry(o: EntryNeeds): EntryController {
       others: [],
     })
     if (stood) return { at: stood.at, yaw: stood.yaw, pitch: Math.max(-0.18, stood.pitch) }
-    for (let r = 60; r <= 600; r += 60) {
+    const direct = footing(o.ground, gx, gz)
+    if (direct !== null) return { at: [gx, direct, gz] as V3, yaw: preferredYaw, pitch: DOWN }
+    const targetY = o.ground.feet(gx, gz)
+    let fallback: Spot | null = null
+    for (let r = 30; r <= 600; r += r < 120 ? 30 : 60) {
       for (let k = 0; k < 12; k++) {
         const ang = (k / 12) * Math.PI * 2
         const cx = Math.round(gx + Math.cos(ang) * r), cz = Math.round(gz + Math.sin(ang) * r)
         const f = footing(o.ground, cx, cz)
-        if (f !== null) return { at: [cx, f, cz] as V3, yaw: preferredYaw, pitch: DOWN }
+        if (f === null) continue
+        if (!Number.isFinite(targetY) || Math.abs(f - targetY) <= 30) {
+          return { at: [cx, f, cz] as V3, yaw: preferredYaw, pitch: DOWN }
+        }
+        fallback ??= { at: [cx, f, cz] as V3, yaw: preferredYaw, pitch: DOWN }
       }
+      if (fallback && r >= 120) return fallback
     }
-    return null
+    return fallback
   }
   /** Looks for footing at a place, at most five times a second; while there is none, asks for its tiles again every 3 s. */
   const footSeeker = (xM: number, zM: number, yaw: number) => {
@@ -655,8 +664,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       const gx = Math.round(target.x * M), gz = Math.round(target.z * M)
       const coreG = o.terrainAt(gx, gz) / M
       if (streamDone && Number.isFinite(coreG) && coreG >= 0) return coreG
-      if (o.map?.data) return sampleElevation(o.map.data, target.x, target.z)
-      return Math.max(0, coreG)
+      const mapG = o.map?.data ? sampleElevation(o.map.data, target.x, target.z) : 0
+      return Number.isFinite(coreG) && coreG > mapG ? coreG : mapG
     }
     let groundM = sampleGroundM()
 
@@ -928,8 +937,10 @@ export function createEntry(o: EntryNeeds): EntryController {
     const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
     const groundAt = (xM: number, zM: number) => {
       const c = o.terrainAt(Math.round(xM * M), Math.round(zM * M)) / M
-      if (streamDone && Number.isFinite(c) && c >= 0) return c
-      return o.map?.data ? sampleElevation(o.map.data, xM, zM) : Math.max(0, c)
+      const nearGoal = holdDone && Math.hypot(xM - g.x, zM - g.z) < 200
+      if ((streamDone || nearGoal) && Number.isFinite(c) && c >= 0) return c
+      const mapG = o.map?.data ? sampleElevation(o.map.data, xM, zM) : 0
+      return Number.isFinite(c) && c > mapG ? c : mapG
     }
     let groundM = groundAt(a.from.cx, a.from.cz)
     const camOf = (c: Cam, t: number): MapCamera => ({
