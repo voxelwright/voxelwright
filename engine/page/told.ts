@@ -64,7 +64,7 @@ export interface Told {
  * fixed 17-word header `[childId, parentId, offX, offY, offZ, sx, sy, sz, cutKind, p0..p7]`
  * followed by `ceil((sx * sy * sz) / 32)` packed occupancy mask words (bit `x + sx * (z + sz * y)` = 1 when solid).
  * `cutKind`: `0 = mask_only`, `1 = sphere(cx, cy, cz, r)`, `2 = plane(px, py, pz, nx, ny, nz, halfThick)`,
- * `3 = capsule(ax, ay, az, bx, by, bz, r)`, `4 = wreck_hulk`, `5 = breakaway_panel(panel_id, remove_from_parent_flag)`.
+ * `3 = capsule(ax, ay, az, bx, by, bz, r)`, `4 = wreck_hulk(lost_panel_bits, tx, ty, tz)` (`t` points at the blast, in the car's own axes; 0 for none), `5 = breakaway_panel(panel_id, remove_from_parent_flag)`.
  */
 export interface SkinClip {
   childId: number

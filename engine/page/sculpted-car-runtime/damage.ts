@@ -75,6 +75,7 @@ export function createRigDamage(frame: RuntimeState['frame']) {
   const panelHealthScratch: [number, number, number, number, number, number] = [1, 1, 1, 1, 1, 1]
   /** Each panel's health as drawn: the core's, or what the recorded blows left of its mounts when that is less (#2590). */
   const panelHealthForCar = (car: HuskCarPose): readonly number[] | null => {
+    if (car.loosePart) return null
     let any = false
     const told = car.panelHealth
     for (let h = 0; h < car.hide.length; h++) {
@@ -192,7 +193,7 @@ export function createRigDamage(frame: RuntimeState['frame']) {
     deform: DeformState | null,
     hiddenMask: MutableSculptedHiddenMask,
   ): void {
-    if (slot.understructure) {
+    if (slot.understructure && !car.loosePart) {
       underRevealInputScratch.panelHealth = panelHealthForCar(car)
       underRevealInputScratch.detachedPanels = car.detachedPanels
       underRevealInputScratch.detachedWheels = detachedWheelsMask

@@ -314,6 +314,8 @@ The stream is the world's own: frames of a 12-byte header (kind, number, length,
 
 A page joins a whole world or none. It checks the frames' own numbers, from a door or from its own server: `ground` first, then everything kept, counted from 0 with none missing, then one `now` with the count. If something is missing, or nothing comes for 30 s before `now`, the stream ends with the reason, and through a door the door closes and the page says it. A slow line that keeps bringing some of a long history is waited for, however long it takes.
 
+**A wreck keeps its car for whoever comes later.** A car that breaks is no thing of the world any more, so its record goes, and the log a new page reads holds only the pieces. The world remembers what the car was for as long as a piece of it exists ([engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) `wrecks`), and the server says it to each page that joins, as a `wreck` on a `living` frame after the bodies. The page then draws the pieces as that car, burnt.. The server does not keep this in its file: after a restart, whoever joins sees an old wreck as dark blocks.
+
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
 
 ### The clock

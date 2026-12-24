@@ -185,6 +185,8 @@ function open(of) {
   for (const rule of rules.values()) thread.postMessage({ rule, kept: peopleKept[rule.id] })
   /** Which body of the core each living thing is now, by the thing's id: told to every page as it joins. */
   const living = new Map()
+  /** What each car was whose wreck lies about, by the body it had: told to every page as it joins (#2590). */
+  const wrecks = new Map()
   /** Who reads the stream (newest.mjs `Reader`): told in order all that is said once, and of where things are the newest. */
   const readers = new Set()
   const show = (kind, payload, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
@@ -342,6 +344,8 @@ function open(of) {
     if (m.kept !== undefined) { try { writeFileSync(`${peopleFile}.part`, m.kept); renameSync(`${peopleFile}.part`, peopleFile) } catch (e) { console.error(`the rules' people were not kept: ${e}`) } return }
     // Which body a living thing is: for whoever reads now, and kept here for whoever joins.
     if (m.living) { if (m.living.body) living.set(m.living.thing, m.living.body); else living.delete(m.living.thing); tell(LIVING, json(m.living)); return }
+    // What a car was that broke: every page here saw it, so only who joins is told.
+    if (m.wreck) { if (m.wreck.over) wrecks.delete(m.wreck.body); else wrecks.set(m.wreck.body, m.wreck); return }
     // What a plugin says to its page side: for whoever reads now, and its state kept here for whoever joins.
     if (m.page) { const f = tell(PLUGGED, json(m.page)); if (m.page.state !== undefined) pluginStates.set(m.page.plugin, f); else if (m.page.gone) pluginStates.delete(m.page.plugin); return }
     // What rules offer people to do: for whoever reads now, and kept here for whoever joins.
@@ -705,6 +709,7 @@ function open(of) {
       if (Object.keys(beside).length) res.write(frame(ECHO, log.length, json({ by: 'the world', realm: beside })))
       res.write(frame(NOW, log.length, Buffer.from(Float64Array.of(Date.now()).buffer)))
       for (const [thing, body] of living) res.write(frame(LIVING, 0, Buffer.from(JSON.stringify({ thing, body }))))
+      for (const wreck of wrecks.values()) res.write(frame(LIVING, 0, json({ wreck })))
       if (extractionFrame) res.write(extractionFrame)
       if (offered) res.write(offered)
       if (showing) res.write(showing)

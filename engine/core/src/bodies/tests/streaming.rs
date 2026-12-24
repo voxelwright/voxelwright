@@ -1891,6 +1891,38 @@ fn skin_clip_two_intersecting_cuts_preserve_orig_born_and_cumulative_crop_offset
     assert_eq!(replay_self.6, self2.6, "restore_cut Cut 2 occupancy mask must match live intersecting cut");
 }
 
+/// A page crumples a wreck from the side the blast came from, so its hulk says which side that was, in the car's own axes
+/// however the car stood; one that broke in a crash says none (#2590).
+#[test]
+fn a_wreck_says_which_side_the_blast_was_on() {
+    let hulk_of = |out: &[u32]| collect_skin_clips(out).into_iter().find(|c| c.4 == SKIN_CUT_WRECK_HULK).expect("a hulk").5;
+    for (yaw, away) in [(0.0f32, [0.0f32, 0.0, 30.0]), (0.0, [-30.0, 0.0, 0.0]), (0.9, [0.0, 0.0, -30.0])] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+        bodies.list[i].rot = [0.0, (yaw * 0.5).sin(), 0.0, (yaw * 0.5).cos()];
+        let (rot, pos) = (bodies.list[i].rot, bodies.list[i].pos);
+        let at = bodies.origin.cell(add(pos, turn(rot, away)));
+        bodies.shove(at, 24);
+        assert!(bodies.list[i].live.as_ref().unwrap().hurt, "near enough to kill it");
+        let whole = bodies.list.remove(i);
+        bodies.out.clear();
+        bodies.shatter(whole);
+        let p = hulk_of(&bodies.out);
+        let told = [p[1], p[2], p[3]];
+        assert!(dot(told, unit(away)) > 0.98, "blast at {away:?} in its own axes, told {told:?}");
+    }
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+    let whole = bodies.list.remove(i);
+    bodies.out.clear();
+    bodies.shatter(whole);
+    assert_eq!(hulk_of(&bodies.out)[1..4], [0.0; 3], "a crash is no blast");
+}
+
 #[test]
 fn fatal_vehicle_shatter_spawns_intact_hulk_and_breakaway_panels_not_voronoi() {
     let mut bodies = Bodies::new();

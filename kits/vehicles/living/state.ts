@@ -37,6 +37,7 @@ import type { driveReadout } from "../../../engine/page/living/readout.ts"
 import type { LivingOptions } from "../../../engine/page/living/options.ts"
 import type { Seat } from "../../../engine/page/link.ts"
 import type { createLivingSeats } from "./seats.ts"
+import type { SculptedWrecks } from "./sculpted-wreck.ts"
 export type { LivingOptions }
 
 export interface Worn {
@@ -297,6 +298,8 @@ export interface LivingShared {
   heroStatus: WeakMap<Thing, { status: "loading" | "ready" | "failed"; error?: string }>
   chunkSkins: Map<number, ChunkSkin>
   smolderingWrecks: Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>
+  /** What is left of sculpted cars a blast broke (#2590). */
+  wrecks: SculptedWrecks
   lampClock: number
   rimSparkAcc: number
   carvedBodies: Map<number, Born["low"]>

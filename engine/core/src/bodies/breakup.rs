@@ -506,7 +506,7 @@ impl Bodies {
 
     /// Fatal vehicle destruction (#584): emits `BROKE` for `whole.id`, spawns 1 intact charred chassis hulk
     /// (glass stripped into explicit `MAT_GLASS` `DUST` bursts, `LAMP` voxels extinguished to dark char `grey(14)`,
-    /// `passing = true`, `SKIN_CLIP` `cut_kind = 4`), plus 2–4 deterministically ejected breakaway panels
+    /// `passing = true`, `SKIN_CLIP` `cut_kind = 4`: the panels gone, then which way the blast stood in the car's own axes), plus 2–4 deterministically ejected breakaway panels
     /// (`passing = true`, `SKIN_CLIP` `cut_kind = 5`) skipping panels already detached in `detached_panels`.
     fn shatter_vehicle(&mut self, whole: Body) {
         let (front, already_detached) = whole
@@ -515,6 +515,8 @@ impl Bodies {
             .map_or((0u8, 0u8), |l| (l.front, l.detached_panels()));
         let parent_id = if whole.skin_parent != 0 { whole.skin_parent } else { whole.id };
         let orig_born = whole.orig_born;
+        // Where the blast stood that broke it, in the car's own axes: a page crumples the wreck from that side (#2590).
+        let blast = whole.live.as_ref().filter(|l| l.hurt).map_or([0.0; 3], |l| back(whole.rot, l.blast));
         let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
 
         self.detach_removed_body(whole.id);
@@ -723,7 +725,7 @@ impl Bodies {
                     &hulk,
                     parent_id,
                     SKIN_CUT_WRECK_HULK,
-                    [all_detached_panels as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [all_detached_panels as f32, blast[0], blast[1], blast[2], 0.0, 0.0, 0.0, 0.0],
                 ) {
                     self.record(SKIN_CLIP, &words);
                 }

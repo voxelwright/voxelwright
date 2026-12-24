@@ -146,6 +146,8 @@ export interface HuskCarPose {
   readonly speedMps?: number
   /** How much of a ghost it is, 0 to 1: driven by somebody in passive mode (ghost-look.ts). */
   readonly ghost?: number
+  /** It is one part of the car that flew off (`partMask` says which), a body of its own: no hinge swings it, and no engine bay or cabin shows behind it (#2590). */
+  readonly loosePart?: boolean
   /** True when vehicle wheels are grounded on pavement/terrain (suppresses airborne scrape sparks). */
   readonly grounded?: boolean
 }
