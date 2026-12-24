@@ -6,11 +6,11 @@
 //   - more slip lays more smoke;
 //   - a slide at 100 km/h leaves a trail behind the car that is seen from the chase camera (a faint 0.3 before).
 //
-//   node test/tyre-smoke-gpu.mjs [--png <folder>]   (needs a GPU turn; about 15 s)
+//   node kits/test/tyre-smoke-gpu.mjs [--png <folder>]   (needs a GPU turn; about 15 s)
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { start } from './kit.mjs'
-import { tyreThrow } from '../../kits/vehicles/living/tyre-throw.ts'
+import { start } from '../../engine/test/kit.mjs'
+import { tyreThrow } from '../vehicles/living/tyre-throw.ts'
 
 const png = process.argv.indexOf('--png') > 0 ? process.argv[process.argv.indexOf('--png') + 1] : null
 const { url, page: open, check, finish } = await start()

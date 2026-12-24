@@ -1,4 +1,4 @@
-// The throw of a sliding tyre's smoke, on its own so a check can lay a cloud the way the game does (engine/test/tyre-smoke-gpu.mjs).
+// The throw of a sliding tyre's smoke, on its own so a check can lay a cloud the way the game does (kits/test/tyre-smoke-gpu.mjs).
 const thrown: [number, number, number] = [0, 0, 0]
 /**
  * Where a tyre throws its smoke (#2573), in the units `fx.smoke` takes. The car's own air drags it along, so a fast slide leaves
