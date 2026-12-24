@@ -356,6 +356,7 @@ A page tells what its player's figure does in the same `here`, ten times a secon
 | `a` | While it is raised: how far up it points, and which way round from north, in radians, from the chest to what is aimed at. |
 | `n` | Shots, swings and reloads so far. They only go up, so a lost telling loses none, and one heard twice plays none twice. Left out while all are 0. |
 | `c` | While they are on their way through a car’s door: the car, the seat (0 driver, 1 front, 2 rear left, 3 rear right), the side (0 left, 1 right), 0 for in or 1 for out, and tenths of a second since it began. |
+| `m` | While they are on their way over, up or along something, or in cover: which recording ([traverse.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traverse.ts) `TOLD_TAKES`) and hundredths of a second into it. |
 | `f` | Flags added together: 1 crouched, 2 in the air, 4 falling, 8 under a canopy, 16 lying down, 32 getting up, 64 vaulting, 128 looking at the phone, 256 the blade is lit. |
 
 `f` bit 16 is what the player's own page says. `down` beside it is the world's own word. A figure lies down for either.
