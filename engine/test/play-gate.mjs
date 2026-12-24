@@ -4,7 +4,7 @@
 // gap is kept with the GPU's time, the governor's state and the thread's laps, and test/play-verdict.mjs says whether
 // that was smooth: the same verdict that fails the sessions he reported by hand on 2026-12-08.
 //
-//   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone|phone-landscape|owner] [--prefs auto|min|med|high|ultra]
+//   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone|phone-landscape|owner] [--prefs auto|min|med|high|ultra [--limit fps]]
 //                           [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]]
 //                           [--seconds 30] [--stand | --destruction] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
@@ -22,6 +22,8 @@
 //              the screen (test/lib/key-to-screen.mjs). Without the display it exits 2: a 60 Hz clock judges nothing.
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
+//   --limit    with a tier's name: that tier and a frame-rate limit, as Custom keeps them. `--profile owner --prefs ultra
+//              --limit 90` is Ultra held to every second refresh of a 165 Hz display, which is 82 (#2590)
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
 //              folder (`--dist`, ENGINE_SF_DIST or dist-sf), or with `--built` that folder as it was built
 //   --stand    no chase: the page stands where it lands for `--seconds` (what the place itself costs)
@@ -63,7 +65,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeers } from './kit.mjs'
-import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
+import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, onRefreshShare, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
 import { driveRoute, routeQuery, ROUTES, routeUnproven, setupRoute } from './play-route.mjs'
 import { mirrorPage } from './lib/mirror.mjs'
 import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/screen165.mjs'
@@ -317,7 +319,7 @@ export async function guardRenderer(page, run, timeoutMs) {
 }
 
 async function main() {
-  const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto')
+  const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
   const destruction = has('destruction')
   const routeName = arg('route', ''), route = ROUTES[routeName] ?? null, recordTo = arg('record', '') ? resolve(arg('record', '')) : ''
   const seconds = Number(arg('seconds', route ? '45' : '30')), seed = Number(arg('seed', '1')), stand = destruction || has('stand')
@@ -332,6 +334,7 @@ async function main() {
   const ablating = has('ablate'), ablateNames = ablating && arg('ablate', '') ? arg('ablate', '').split(',').filter(Boolean) : ABLATE
   if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
   if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto or one of ${TIERS.join(', ')}`); process.exit(1) }
+  if (has('limit') && !(limit >= 30 && prefs !== 'auto')) { console.error('--limit is a frame rate from 30 up, with --prefs <tier>'); process.exit(1) }
 
   if (has('route') && !route) { console.error(`--route is one of ${Object.keys(ROUTES).join(', ')}`); process.exit(1) }
   if (route && stand) { console.error('--route is a drive: it cannot be a --stand or --destruction run'); process.exit(1) }
@@ -403,9 +406,10 @@ async function main() {
   // onto an ordinary canvas for them (such a run is void anyway).
   if (shotsDir || recordTo) await mirrorPage(context)
   if (prefs !== 'auto') {
-    await context.addInitScript((tier) => {
-      try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* no storage: the page detects */ }
-    }, prefs)
+    await context.addInitScript(([tier, fps]) => {
+      const kept = fps ? { v: 4, setup: 'custom', base: tier, autoDetect: false, limit: { fps } } : { v: 4, setup: tier, autoDetect: false }
+      try { localStorage.setItem('village.resolution', JSON.stringify(kept)) } catch { /* no storage: the page detects */ }
+    }, [prefs, limit])
   }
   // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
   await context.addInitScript(markScript)
@@ -743,7 +747,7 @@ async function main() {
   // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
   // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
   const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
-  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS })
+  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS, onRefresh: owner ? onRefreshShare(got.gaps, SCREEN.periodMs) : 1 })
   const played = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines })
   // On the owner's screen the run must also hold a lock (#2272): 55 fps, smooth by the other rules, is not 82.
   const onScreen = owner ? judgeScreen({ gaps: got.gaps, refreshMs: SCREEN.periodMs }) : null
@@ -762,7 +766,7 @@ async function main() {
     impact.playCompilesStarted = got.pipelines.playCompilesStarted - impact.startedBefore
     console.log(`  first destruction at ${r1(impact.atMs)} ms: ${impact.gapsMs.length} gaps, worst ${Math.max(...impact.gapsMs)} ms, latePipelineCompileCount ${impact.latePipelineCompileCount}, ${impact.playCompilesStarted} started`)
   }
-  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${destruction ? 'first destruction' : stand ? 'standing' : route ? route.at : 'night chase'}`
+  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}${limit ? ` held to ${limit} fps` : ''}, ${destruction ? 'first destruction' : stand ? 'standing' : route ? route.at : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
   console.log(`  gaps (ms) over ${summary.durationS} s of play, ${summary.frames} frames: p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
   let keys = null
@@ -918,7 +922,7 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
