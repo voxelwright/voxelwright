@@ -24,6 +24,7 @@ import { deflateRawSync } from 'node:zlib'
 import { here, serve } from '../../engine/test/kit.mjs'
 import { living } from '../vehicles/living/controller.ts'
 import { car, controlsOf } from '../../engine/page/living.ts'
+import { turned } from '../../engine/page/living/types.ts'
 import { setHuskStreet } from '../../engine/page/husk-car.ts'
 import { SCULPTED_PANE_ID } from '../../engine/page/sculpted-car-decode.ts'
 import { defaultSculptedCarManifest } from '../../engine/page/sculpted-car-manifest.ts'
@@ -660,9 +661,10 @@ try {
   setHuskStreet({ sculptedModels: [SAMPLE_HUSK.id] })
   const observer = await waitFor(() => clientSlow.alive.things.find((t) => t.ref === spawned.ref))
   assert.ok(observer)
+  // Aimed in the car's own space: the street slopes here, and a shot at a fixed height misses the pane.
   const shoot = (dx, dz, normal) => {
-    const { at } = clientA.alive.where(spawned)
-    return clientA.alive.hitGlass(spawned, [at[0] + dx, at[1] + 5, at[2] + dz], normal)
+    const { at, rot } = clientA.alive.where(spawned)
+    return clientA.alive.hitGlass(spawned, turned(rot, [dx, 5, dz]).map((n, i) => n + at[i]), turned(rot, normal))
   }
   const sideBit = 1 << SCULPTED_PANE_ID.DOOR_FL
   assert.equal(shoot(3, -8, [0, 0, -1])?.paneId, SCULPTED_PANE_ID.DOOR_FL)
