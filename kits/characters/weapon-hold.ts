@@ -9,7 +9,7 @@
 import { CHR_STATIC_FLOATS, type CharacterAsset } from '../../engine/page/character-format.ts'
 import { stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person } from '../../engine/page/people.ts'
 import type { CharacterAnimInstance } from './character-anim.ts'
-import { forwardKinematics, limbRigFor, quatFromMat, qaxis, qmul, solveTwoBone } from './character-ik.ts'
+import { forwardKinematics, limbRigFor, quatFromMat, qaxis, qmul, rotateNodeModel, rotateNodeModelAxis, solveTwoBone } from './character-ik.ts'
 
 type V3 = [number, number, number]
 type Vec = readonly [number, number, number]
@@ -40,6 +40,8 @@ const BOX: Hand = { along: [0.4, -0.5, -0.76], palm: [0.88, 0.3, 0.27], fingers:
 /** Round a hilt, whose length runs through the fist. */
 const HILT: Hand = { along: [0, 0, 1], palm: [-1, 0, 0], fingers: [0.95, 1.3, 0.8] }
 
+/** How a lowered gun is carried: which way it points, and where it is from the shoulder. */
+interface Carry { readonly way: Vec; readonly from: Vec }
 interface Hold {
   /** The middle of the handle in the fist, and how far the skin of the palm is from it. */
   readonly grip: Vec
@@ -51,27 +53,33 @@ interface Hold {
   readonly left?: Hand
   /** The end that stands in the shoulder, or lies on it. One with none is held as far out as this says. */
   readonly butt?: Vec
-  /** Which way it points when it is lowered, and where its butt is then, from the shoulder joint along the chest (right, up, ahead). */
-  readonly low?: { readonly way: Vec; readonly from: Vec }
+  /** Which way it points when it is lowered, and where its butt is then, from the shoulder joint along the chest (right, up, ahead). Of one in a fist: where the wrist is, and with none the arm hangs and swings as the clip has it. */
+  readonly low?: Carry & { readonly runs?: Carry }
   /** It lies on the shoulder and not in it, aimed and carried. */
   readonly over?: boolean
   /** Its far ends, which are kept out of the body: the muzzle and what is behind it first, then the bottom of the grip or the magazine, and the back. */
   readonly ends: readonly Vec[]
   /** What of it is behind the grip, over the forearm: from, to, and half as thick as it is. */
   readonly stock?: Bar
+  /** The middle of a scope's near end: aimed, the head comes to it. */
+  readonly scope?: Vec
+  /** Where the butt is then, from the chest; as `POCKET` says if this is left out. */
+  readonly aimed?: Vec
   /** What is changed in a reload: where the other palm goes on it, which way it comes out, how the hand is on it, and which way the gun points then if not as `RELOADS` says. */
   readonly mag?: { readonly at: Vec; readonly out: Vec; readonly hand: Hand; readonly way?: Vec }
 }
 /** A long gun lowered: down and across, clear of the knees; a longer one more across, for the other arm to get to its fore-end. One on the shoulder: ahead. */
-const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.5, -0.45, -0.74], from: [-1, -0.45, 1.25] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const
+const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.46, -0.52, -0.76], from: [-1.1, -0.15, 1.4] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const, HIP = { way: [0.03, -0.77, -0.47], from: [1.22, -2.55, 2.45], runs: { way: [0.25, -0.5, -0.82], from: [1.2, -1.75, 3.2] } } as const
 const AK: Hold = { grip: [0, 0.05, 0.12], thick: 0.16, right: BESIDE, fore: [[0, -2.55, -0.56], [0, -3.9, -0.6]], left: UNDER, butt: [0, 2.98, -0.45], low: LOW, ends: [[0, 2.95, -0.9], [0, 2.95, 0.05], [0, -2.3, 1.3], [0, 0.3, 0.6]], stock: [[0, 0.9, -0.45], [0, 2.9, -0.4], 0.25], mag: { at: [-0.15, -1.95, 0.75], out: [0, -0.3, 0.95], hand: BOX } }
+/** How much of the way a lowered gun goes round with the shoulders. */
+const TURNS = 0.8
 /** By tool (`WeaponToolName`). */
 const HOLDS: Readonly<Record<string, Hold>> = {
   sixSeven: { grip: [0, 0.2, 0.05], thick: 0.16, fore: [[-0.2, -0.05, 0.1], [-0.2, -0.05, 0.1]], left: ROUND, ends: [[0, -1.9, -0.7], [0, -0.9, -0.65], [0, 0.1, -0.75], [0, 0.45, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.35, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
   deagle: { grip: [0, 0.1, 0.05], thick: 0.18, fore: [[-0.22, -0.1, 0.1], [-0.22, -0.1, 0.1]], left: ROUND, ends: [[0, -2.4, -0.75], [0, -1.2, -0.7], [0, 0, -0.75], [0, 0.35, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.4, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
-  mac10: { grip: [0, -0.15, 0.05], thick: 0.2, ends: [[0, -2.3, -0.75], [0, -1.2, -0.7], [0, 0.3, -0.8], [0, -0.3, 1.5], [0, -0.2, 0.9], [0, 2.75, -0.4], [0, 2.7, -1.3], [0, 1.6, -0.45], [0, 2.2, -0.4], [0, -1.1, -0.2]], stock: [[0, 0.9, -0.45], [0, 2.8, -0.35], 0.2], mag: { at: [-0.12, -0.25, 1.4], out: [0, 0, 1], hand: BOX } },
+  mac10: { grip: [0, -0.15, 0.05], thick: 0.2, low: HIP, ends: [[0, -2.3, -0.75], [0, -1.2, -0.7], [0, 0.3, -0.8], [0, -0.3, 1.5], [0, -0.2, 0.9], [0, 2.75, -0.4], [0, 2.7, -1.3], [0, 1.6, -0.45], [0, 2.2, -0.4], [0, -1.1, -0.2]], stock: [[0, 0.9, -0.45], [0, 2.8, -0.35], 0.2], mag: { at: [-0.12, -0.25, 1.4], out: [0, 0, 1], hand: BOX } },
   ak47: AK, rifle: AK,
-  awp: { grip: [0, 0.3, 0.08], thick: 0.18, right: BESIDE, fore: [[0, -1.75, -0.2], [0, -4.2, -0.42]], left: UNDER, butt: [0, 3.55, -0.3], low: LONG, ends: [[0, 3.55, -0.85], [0, 3.55, 0.45], [0, 0.4, 0.55], [0, 0.7, -1.4]], stock: [[0, 1.4, -0.2], [0, 3.4, -0.2], 0.35], mag: { at: [0, -1, 0.15], out: [0, 0, 1], hand: UNDER, way: [-0.25, 0.28, -0.93] } },
+  awp: { grip: [0, 0.3, 0.08], thick: 0.18, right: BESIDE, fore: [[0, -1.75, -0.2], [0, -4.2, -0.42]], left: UNDER, butt: [0, 3.55, -0.3], low: LONG, scope: [-0.07, 0.76, -1.46], aimed: [-0.72, 0.56, 1.3], ends: [[0, 3.55, -0.85], [0, 3.55, 0.45], [0, 0.4, 0.55], [0, 0.7, -1.4]], stock: [[0, 1.4, -0.2], [0, 3.4, -0.2], 0.35], mag: { at: [0, -1, 0.15], out: [0, 0, 1], hand: UNDER, way: [-0.25, 0.28, -0.93] } },
   rocket: { grip: [0, -0.2, 0.05], thick: 0.16, right: BESIDE, fore: [[0, -1.1, -0.82], [0, -2.2, -0.82]], left: UNDER, butt: [0, 2.0, -0.74], low: OVER, over: true, ends: [[0, -0.8, -1.05], [0, -0.2, -1.05], [0, 0.4, -1.1], [0, 1, -1.05], [0, 1.7, -1.05], [0, 2.4, -1.05]], stock: [[0, 0, -1.05], [0, 4, -1.05], 0.3], mag: { at: [0, -3.4, -0.72], out: [0, -1, 0.15], hand: UNDER } },
   laser: { grip: [0, 0.12, -0.2], thick: 0.2, fore: [[0, -3.35, 0.25], [0, -3.35, 0.25]], left: FRONT, butt: [0, 2.2, -0.9], low: LOW, ends: [[0, 0.5, 0.2], [0, -0.3, 0.9], [0, 0.1, -1.9], [0, -0.8, -2]] },
   saber: { grip: [0, 0, 0], thick: 0.24, ends: [[0, -1.45, 0], [0, 1.45, 0]] },
@@ -79,6 +87,8 @@ const HOLDS: Readonly<Record<string, Hold>> = {
 
 /** Where a butt stands from the shoulder joint, along the chest (right, up, ahead): aimed. On the shoulder: a tube's underside. */
 const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.28, 0.6] as Vec }, LIFTS = 1, AHEAD = 0.5
+/** Which way the elbow goes of an arm that carries a stocked gun in one fist (right, up, ahead), and how much of the clip's swing is left in it. */
+const BENT: Vec = [0.35, -0.4, -1], SWINGS = 0.15
 /** Which way a hilt lies in a hand that hangs or swings, as near as the forearm lets it. */
 const HANGS: Vec = [0.12, 0.3, -0.95]
 /**
@@ -114,6 +124,8 @@ const ROUNDS = { reload: [0, 0, 0.8] as Vec, hip: [0.9, 0, 1.1] as Vec }, STOWS 
 const RAISES = 0.14, SNAPS = 0.05, LOWERS = 0.3, LONG_LOWERS = 0.13, TAKES = 0.16, FREES = 0.35
 /** How far a shot throws the wrist as the pose has it (cells), before it is held back. */
 const THROWN = 1.1
+/** How far a shot may throw a gun with a scope, back and up each (cells). */
+const ROOM = 0.35
 /** Which way the left elbow hangs, holding a fore-end. */
 const LEFT_ELBOW: Vec = [-0.55, -0.85, 0.1]
 /** How much of an arm's length may be used, so an elbow never locks. */
@@ -352,6 +364,82 @@ function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[]
   return by
 }
 
+// ── The eye ──
+
+/** The right eye from the head's joint (right, up, ahead), measured on the player's own figure; how far behind a scope it is, from and to; and how far a neck turns from how the clip has it, the head on it, and how far it is laid over to the gun (radians). */
+const EYE: Vec = [0.32, 0.97, 1.22], RELIEF = [0.5, 1.1] as const, NECK = 0.7, NODS = 0.8, LAID = 0.5
+/** From how fast on somebody runs, and carries a fist gun with a stock so (cells a second). */
+const RUNS = 26
+/** How much of an aim is bent for in the back. */
+const LEANS = { up: 0.5, down: 0.7 } as const
+/** How fast a head turns behind a scope, apart from the gun's own turning (radians a second). */
+const FACES = 3.5
+/** The least of `f` between `a` and `b`, where it has one. */
+function leastAt(f: (x: number) => number, a: number, b: number): number {
+  for (let i = 0; i < 9; i++) { const c = a + (b - a) * 0.382, d = a + (b - a) * 0.618; if (f(c) < f(d)) b = d; else a = c }
+  return (a + b) / 2
+}
+/** The turn from one direction to another, no more than `most`: its axis and how far. */
+function turnTo(a: Vec, b: Vec, most: number): [V3, number] { const x = cross(a, b), l = len(x); return [l > 1e-6 ? unit(x) : [1, 0, 0], Math.min(most, Math.atan2(l, dot(a, b)))] }
+const turnBy = (v: Vec, [k, by]: readonly [Vec, number]): V3 => add(add(add([0, 0, 0], v, Math.cos(by)), cross(k, v), Math.sin(by)), k, dot(k, v) * (1 - Math.cos(by)))
+/** The turn that takes one pair of directions to another: about what, and how far. */
+function turnOf(a0: Vec, b0: Vec, a1: Vec, b1: Vec): [V3, number] {
+  turnOnto(a0, b0, a1, b1, WANT)
+  const sign = WANT[3]! < 0 ? -1 : 1, x: V3 = [WANT[0]! * sign, WANT[1]! * sign, WANT[2]! * sign], l = len(x)
+  return [l > 1e-9 ? unit(x) : [1, 0, 0], 2 * Math.atan2(l, Math.abs(WANT[3]!))]
+}
+/**
+ * Brings the right eye behind a scope at `scope` that looks along `b`: the neck carries the head there, and the head on it
+ * looks along the barrel, laid over to the stock as far as that helps. All of it goes by where the gun is and nothing sets in at an
+ * angle, so a rising aim never snaps the head. `weight`: how much of it.
+ */
+function toScope(inst: CharacterAnimInstance, scope: Vec, b: Vec, weight: number, anew: boolean, dt: number): void {
+  const { hold, asset, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset)
+  if (rig.neck < 0 || rig.head < 0) return
+  const N = bone(inst, rig.neck), H = bone(inst, rig.head), up0 = axis(inst, rig.head, 1), ahead0 = axis(inst, rig.head, 2), right0 = cross(ahead0, up0), arm = sub(H, N), long = len(arm), along = unit(arm)
+  const upright = unit(add(up0, b, -dot(up0, b))), side = cross(b, upright)
+  // The head as it lies laid over by so much, the eye so far behind the scope: how the neck turns for it, and how far it misses.
+  const lies = (laid: number): V3 => add(add([0, 0, 0], upright, Math.cos(laid)), side, Math.sin(laid))
+  const eyeOf = (u: Vec): V3 => add(add(add([0, 0, 0], cross(b, u), EYE[0]), u, EYE[1]), b, EYE[2])
+  const wants = (laid: number, behind: number): V3 => sub(add(scope, b, -behind), eyeOf(lies(laid)))
+  const misses = (laid: number, behind: number): number => {
+    const to = wants(laid, behind), neck = turnTo(along, unit(sub(to, N)), NECK), u = lies(laid)
+    // (Past what a head turns on a neck, the eye is off by its own arm's length of the rest.)
+    const nods = Math.acos(Math.max(-1, Math.min(1, (dot(turnBy(up0, neck), u) + dot(turnBy(ahead0, neck), b) + dot(turnBy(right0, neck), cross(b, u)) - 1) / 2)))
+    return len(sub(add(N, turnBy(along, neck), long), to)) + 0.1 * laid * laid + 1.4 * Math.max(0, nods - NODS)
+  }
+  // (On from how it lay in the last frame, and no faster than a head goes: looked for anew each time, it went from one good way to another.)
+  if (anew) { hold.laid = LAID / 2; hold.behind = (RELIEF[0] + RELIEF[1]) / 2 }
+  for (let k = anew ? 24 : 1; k > 0; k--) {
+    hold.behind = leastAt((x) => misses(hold.laid, x), Math.max(RELIEF[0], hold.behind - 0.05), Math.min(RELIEF[1], hold.behind + 0.05))
+    hold.laid = leastAt((x) => misses(x, hold.behind), Math.max(-LAID, hold.laid - 0.03), Math.min(LAID, hold.laid + 0.03))
+  }
+  const { laid, behind } = hold
+  const neck = turnTo(along, unit(sub(wants(laid, behind), N)), NECK)
+  qaxis(neck[0][0], neck[0][1], neck[0][2], neck[1] * weight, WANT)
+  rotateNodeModel(asset, wm, localR, rig.neck, WANT)
+  forwardKinematics(asset, localT, localR, localS, wm)
+  // (From where the neck has left it.)
+  turnOnto(axis(inst, rig.head, 2), axis(inst, rig.head, 1), b, lies(laid), WANT)
+  if (WANT[3] < 0) for (let k = 0; k < 4; k++) WANT[k] = -WANT[k]
+  const half = Math.acos(Math.min(1, WANT[3])), to = Math.min(half, NODS / 2) * weight, s = half > 1e-5 ? Math.sin(to) / Math.sin(half) : 0
+  for (let k = 0; k < 3; k++) WANT[k] *= s
+  WANT[3] = half > 1e-5 ? Math.cos(to) : 1
+  rotateNodeModel(asset, wm, localR, rig.head, WANT)
+  forwardKinematics(asset, localT, localR, localS, wm)
+  // (It goes with the gun, and beyond that no faster than a head turns: the clip under it can start to run in three frames.)
+  const last = hold.faced, ahead = axis(inst, rig.head, 2), up = axis(inst, rig.head, 1)
+  if (!anew && last) {
+    const [k, by] = turnOf(last[0], last[1], ahead, up), over = by - FACES * dt - Math.acos(Math.max(-1, Math.min(1, dot(last[2], b))))
+    if (over > 0) {
+      qaxis(k[0], k[1], k[2], -over, WANT)
+      rotateNodeModel(asset, wm, localR, rig.head, WANT)
+      forwardKinematics(asset, localT, localR, localS, wm)
+    }
+  }
+  hold.faced = [axis(inst, rig.head, 2), axis(inst, rig.head, 1), [b[0]!, b[1]!, b[2]!]]
+}
+
 // ── The hold ──
 
 export interface WeaponHold {
@@ -371,6 +459,19 @@ export interface WeaponHold {
   readonly elbows: [number, number, number]
   /** How far a gun in one fist is tipped up to be clear of a bent knee, 0 to 1. */
   tip: number
+  /** From how it is carried at a walk (0) to how at a run (1). */
+  runs: number
+  /** Aimed through a scope: how far the head is laid over to it (radians), and how far behind it the eye is. */
+  laid: number
+  behind: number
+  /** Which way the head was last turned behind a scope: ahead, up, and the way the gun pointed. Null when it was not. */
+  faced: [Vec, Vec, Vec] | null
+  /**
+   * The back, the neck and the head while an aim bends them: eight numbers to a joint, its turn without that and with it. The
+   * pose goes on without: a change of clip blends out of the last pose, and bent there already it was bent twice (17 degrees in a frame).
+   */
+  readonly bent: Float32Array
+  bends: boolean
   /** What is held: it is let go of before anything else is taken. */
   tool: string | null
   /** In a reload: how far it has come, how far the gun is tipped and how far the other hand is off to it, 0 to 1. */
@@ -385,7 +486,9 @@ export interface WeaponHold {
   readonly hungWay: V3
   leaves: number
 }
-export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
+/** The most joints an aim bends: a back, a neck and a head. */
+const BENDS = 8
+export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, runs: 0, laid: 0, behind: 0, faced: null, bent: new Float32Array(8 * BENDS), bends: false, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
 
 /** What is in the hand, in the course of a draw or a change (`createWeaponAnimTracker`, `carryHand` in people.ts), and how far it should be put away. */
 function handled(wa: Person['weaponAnim']): { tool: string | null; stowed: number } {
@@ -419,6 +522,20 @@ function free(p: Person): boolean {
   return !p.inCar && !p.ragdollPose && !p.carEntry && !p.climbing && !p.carry && !p.struck && !p.gettingUp && !((p.down ?? 0) > 0.05) && !((p.canopy ?? 0) > 0)
 }
 
+const eachBent = (asset: CharacterAsset, see: (node: number, o: number) => void): void => {
+  const rig = limbRigFor(asset)
+  let o = 0
+  for (const node of rig.spine) if (o < 8 * (BENDS - 2)) { see(node, o); o += 8 }
+  for (const node of [rig.neck, rig.head]) if (node >= 0) { see(node, o); o += 8 }
+}
+/** Says that the arms are no longer fitted: what the back was bent by is put into the pose that is blended out of. */
+export function straighten(inst: CharacterAnimInstance, p: Person, held: boolean): void {
+  const { hold, asset, outR } = inst
+  if (!hold.bends || held && free(p) && p.weaponAnim) return
+  hold.bends = false
+  eachBent(asset, (node, o) => { for (let k = 0; k < 4; k++) outR[node * 4 + k] = hold.bent[o + 4 + k] })
+}
+
 /** Nothing is held, and nothing is left of how it was. */
 export function dropHold(hold: WeaponHold): void {
   hold.on = false; hold.resting = false; hold.tool = null
@@ -445,7 +562,7 @@ const AIMED = new Float64Array(12), Q0 = new Float64Array(4), Q1 = new Float64Ar
 export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number, snap: boolean): void {
   const { asset, hold, model: m, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), h = p.handR, wa = p.weaponAnim
   const [leftHand, rightHand] = handsOf(asset)
-  hold.on = false
+  hold.on = hold.bends = false
   if (!(p.own || p.avatar) || !free(p) || !rig.armL || !rig.armR || asset.bones.chest < 0) { dropHold(hold); return }
   hold.freed = snap ? 1 : Math.min(1, hold.freed + dt / FREES)
   const kept = smooth(hold.freed)
@@ -489,6 +606,19 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     }
   }
 
+  // Who aims steeply up or down bends for it from the hips on, and not in the arms and the neck alone.
+  let leant = 0
+  if (tool !== 'saber' && raised > 0) {
+    hold.bends = true
+    eachBent(asset, (node, o) => { for (let k = 0; k < 4; k++) hold.bent[o + k] = localR[node * 4 + k] })
+    const [x, , z] = hold.way, l = Math.hypot(x, z) || 1
+    leant = (hold.way[1]! < 0 ? LEANS.down : LEANS.up) * raised * taken * Math.asin(Math.max(-1, Math.min(1, hold.way[1])))
+    for (const b of rig.spine) rotateNodeModelAxis(asset, wm, localR, b, -z / l, 0, x / l, leant / rig.spine.length)
+    forwardKinematics(asset, localT, localR, localS, wm)
+    standShape(inst, shape)
+    if (pack) pack = [axis(inst, asset.bones.chest, 0, -1), axis(inst, asset.bones.chest, 1), axis(inst, asset.bones.chest, 2, -1), bone(inst, asset.bones.chest)]
+  }
+
   const shoulder = bone(inst, rig.armR[0]), wrist = bone(inst, rig.armR[2]), elbow = bone(inst, rig.armR[1]), chest = asset.bones.chest
   const right = axis(inst, chest, 0, -1), high = axis(inst, chest, 1), ahead = axis(inst, chest, 2), fromBody = (v: Vec): V3 => [v[0], v[1], -v[2]], fromChest = (v: Vec): V3 => add(add(add([0, 0, 0], right, v[0]), high, v[1]), ahead, v[2])
   // (The way the chest is turned, but upright: a chest that folds over a landing took a gun held before it into the knees.)
@@ -499,6 +629,11 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   const thrown = hold.resting && fired ? sub(from, hold.rests) : [0, 0, 0] as V3, far = len(thrown)
   const most = spec.butt ? 1.6 : 2
   if (far > THROWN) for (let k = 0; k < 3; k++) thrown[k] *= (most - (most - THROWN) * Math.exp((THROWN - far) / (most - THROWN))) / far
+  // (One with a scope has the eye behind it and the cheek on its stock: no further back or up than there is room.)
+  if (spec.scope && far > 0) {
+    const back = dot(thrown, hold.way), off = sub(thrown, [hold.way[0] * back, hold.way[1] * back, hold.way[2] * back]), by = Math.min(1, ROOM / Math.max(len(off), 1e-6))
+    for (let k = 0; k < 3; k++) thrown[k] = off[k]! * by + hold.way[k] * Math.max(-ROOM, back)
+  }
 
   let axes: V3[], at: V3, hand = spec.right ?? FIST
   const pole: V3 = sub(elbow, shoulder)
@@ -516,7 +651,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     const keeps = both * Math.max(0, 1 - 4 * Math.max(handed, tipped, stowed))
     if (keeps > 0 && !only) { const d = sub(wristL(0, o), SL), over = len(d) - reachL; if (over > 0) o = add(o, unit(d), -over * keeps) }
     // (In a reload the magazine comes to where the other hand gets to it with its elbow bent.)
-    if (tipped > 0 && spec.mag && !only) { const d = sub(add(add(place(axes, o, spec.mag.at), unit(way(axes, spec.mag.hand.along)), -0.62 * leftHand.long), unit(way(axes, spec.mag.hand.palm)), -0.2), SL), over = len(d) - reachL * (spec.over ? 1 : 0.9); if (over > 0) o = add(o, unit(d), -over * tipped) }
+    if (tipped > 0 && spec.mag && !only && !(spec.over && stowed > 0)) { const d = sub(add(add(place(axes, o, spec.mag.at), unit(way(axes, spec.mag.hand.along)), -0.62 * leftHand.long), unit(way(axes, spec.mag.hand.palm)), -0.2), SL), over = len(d) - reachL * (spec.over ? 1 : 0.9); if (over > 0) o = add(o, unit(d), -over * tipped) }
     const d = sub(add(place(axes, o, spec.grip), wristFrom(axes, hand)), shoulder), over = len(d) - reachR
     return over > 0 ? add(o, unit(d), -over) : o
   }
@@ -531,22 +666,24 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     if (raised > 0) at = add(at, pushed(shape, spec.ends.map((q) => [place(axes, at, q), 0.2, 1] as const), 'held', 1))
     if (raised > 0) { pole[0] += raised; pole[1] -= raised }
   } else if (weaponAnimFamilyOf(tool) === 'rifle' && spec.butt && spec.low) {
-    axes = blendAxes(blendAxes(pointing(unit(spec.low.way)), pointing(hold.way), raised), rolled(pointing(unit(spec.mag?.way ?? reload.way)), reload.roll), tipped)
+    // (Lowered, a gun goes round with the shoulders of who looks about: left pointing ahead, its stock was turned into the sleeve.)
+    const round = spec.over ? 0 : Math.atan2(facing[0], -facing[2]) * TURNS, rc = Math.cos(round), rs = Math.sin(round), [lx, ly, lz] = spec.low.way
+    axes = blendAxes(blendAxes(pointing(unit([lx * rc - lz * rs, ly, lx * rs + lz * rc])), pointing(hold.way), raised), rolled(pointing(unit(spec.mag?.way ?? reload.way)), reload.roll), tipped)
     if (stowed > 0) axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed)
     // (One that lies on the shoulder and points up has its back end down behind it: it is lifted by that, and goes ahead for the other arm to pass before the face.)
-    const pocket = add(shoulder, fromChest(mix(spec.over ? [POCKET.over[0], POCKET.over[1] + LIFTS * Math.max(0, -axes[1][1]), POCKET.over[2] + AHEAD * Math.max(0, -axes[1][1])] : mix(spec.low.from, POCKET.aimed, raised), reload.from, tipped)))
+    const pocket = add(shoulder, fromChest(mix(spec.over ? [POCKET.over[0], POCKET.over[1] + LIFTS * Math.max(0, -axes[1][1]), POCKET.over[2] + AHEAD * Math.max(0, -axes[1][1])] : mix(spec.low.from, spec.aimed ?? POCKET.aimed, raised), reload.from, tipped)))
     at = add(add(pocket, way(axes, spec.butt), -1), thrown, raised)
     if (tipped > 0 && !spec.over) at = add(at, fromBody(ROUNDS.reload), Math.sin(Math.PI * tipped))
     if (stowed > 0) at = add(mix(at, sub(add(shoulder, fromBody(STOWED.from)), add(place(axes, [0, 0, 0], spec.grip), wristFrom(axes, hand))), stowed), fromBody(ROUNDS.hip), Math.sin(Math.PI * stowed))
     // What of it is in the body goes out of it, and it stays as near as both hands reach.
     const thick = spec.over ? 0.36 : mix([0.34, 0, 0], [0.26, 0, 0], raised)[0], inIt = (o: Vec): number => Math.max(...spec.ends.map((e) => deepIn(shape, place(axes, o, e), thick, 'over')))
-    // (On its way to a reload or from the hip the middle of a stock comes by the chest as well as its ends.)
-    const moves = Math.min(1, 5 * Math.max(stowed, tipped)), along = !spec.over || moves > 0 ? [...(spec.stock ? [0, 0.33, 0.67, 1].map((f) => mix(spec.stock![0], spec.stock![1], f)) : []), ...(spec.over ? [] : [0.25, 0.5, 0.75].map((f) => mix(spec.grip, spec.butt!, f)))] : []
-    for (let k = 0; k < 3; k++) {
+    // (On its way up, down, to a reload or from the hip the middle of a stock comes by the chest as well as its ends.)
+    const moves = Math.min(1, 5 * Math.max(stowed, tipped, raised * (1 - raised))), along = !spec.over || moves > 0 ? [...(spec.stock ? [0, 0.33, 0.67, 1].map((f) => mix(spec.stock![0], spec.stock![1], f)) : []), ...(spec.over ? [] : [0.25, 0.5, 0.75].map((f) => mix(spec.grip, spec.butt!, f)))] : []
+    const settles = (at: V3): V3 => { for (let k = 0; k < 3; k++) {
       if (!spec.over || stowed > 0) {
         // (On its way it is first drawn to the other hand and then out of the body: that hand can be late, the chest cannot be gone through.)
         if (moves > 0) at = inReach(at)
-        at = inReach(add(at, pushed(shape, [...spec.ends.map((e) => [place(axes, at, e), thick, 1] as const), ...along.map((e) => [place(axes, at, e), thick * (0.6 + 0.4 * moves), 1] as const)], 'held')), moves > 0)
+        at = inReach(add(at, pushed(shape, [...spec.ends.map((e) => [place(axes, at, e), thick, 1] as const), ...along.map((e) => [place(axes, at, e), thick * (0.6 + 0.5 * moves), 1] as const)], 'held')), moves > 0)
       }
       else if (inIt(at) > 0.02) {
         // (A tube goes to the side of the head, no further than it must, and stays on the shoulder.)
@@ -554,15 +691,29 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
         for (let i = 0; i < 7; i++) { const m = (a + b) / 2; if (inIt([at[0] + m, at[1], at[2]]) > 0.02) a = m; else b = m }
         at = inReach([at[0] + b, at[1], at[2]])
       }
+    } return at }
+    at = settles(at)
+    // (Where the gun has come to, without the blow of a shot, the head comes to the scope; then the gun is out of the head as it is now.)
+    const looks = spec.scope ? raised * taken * (1 - tipped) * (1 - stowed) : 0
+    if (looks > 0) {
+      toScope(inst, place(axes, add(at, thrown, -raised), spec.scope!), way(axes, [0, -1, 0]), looks, snap || hold.raised < 0.3, hold.tipped > 0 ? 1 : dt)
+      standShape(inst, shape)
+      at = settles(at)
     }
+    else hold.faced = null
     pole[0] = 0.75 + 0.6 * Math.sin(Math.PI * tipped); pole[1] = -0.8 * (1 - stowed); pole[2] = 0.3 + 0.8 * stowed
   } else {
-    // In one fist: where the clip has the wrist, turned about the shoulders as far as the aim goes up or down.
-    const held = far > THROWN ? add(add(shoulder, hold.rests), thrown) : wrist
+    // In one fist: where the clip has the wrist, turned about the shoulders as far as the aim goes up or down past what the back is bent for it.
+    const held = far > THROWN ? add(add(shoulder, hold.rests), thrown) : wrist, bent = spec.low ? 1 - raised : 0
     const aimedAxes = pointing(hold.way)
-    axes = blendAxes(clip, aimedAxes, raised)
-    const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
+    const quick = +(Math.hypot(inst.velX, inst.velZ) > RUNS)
+    hold.runs = snap ? quick : toward(hold.runs, quick, dt / 0.3)
+    const runs = smooth(hold.runs), low = spec.low?.runs ? { way: mix(spec.low.way, spec.low.runs.way, runs), from: mix(spec.low.from, spec.low.runs.from, runs) } : spec.low
+    axes = blendAxes(low ? pointing(unit(low.way)) : clip, aimedAxes, raised)
+    const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised - leant, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
     let turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
+    // (One with a stock is carried with the arm bent: on an arm that hangs, the stock lies in the sleeve. A part of the swing is left.)
+    if (low && bent > 0) turned = mix(turned, mix(add(shoulder, fromStance(low.from)), wrist, SWINGS), bent)
     if (hold.drawn) { turned = mix(add(shoulder, fromBody(DRAWN.from)), turned, raised); axes = blendAxes(pointing(unit(DRAWN.way)), axes, raised) }
     if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hold.hung), w); axes = blendAxes(axes, pointing(hold.hungWay), w) }
     if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hold.hung[k] = turned[k] - shoulder[k]; hold.hungWay[k] = -axes[1][k] }
@@ -580,7 +731,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     at = sub(turned, wristFrom(axes, FIST))
     if (tipped > 0) { at = inReach(at); turned = add(at, wristFrom(axes, FIST)) }
     // (The elbow goes along by half; off to a reload or the hip it is where the arm will bend.)
-    const e = mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
+    const e = mix(mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), fromStance(unit(BENT)), 1.5), bent), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
     const by = pushed(shape, [...forearm(e, turned), [add(turned, way(axes, FIST.along), 0.9), 0.32, 1], ...spec.ends.map((q) => [place(axes, at, q), 0.36, 1] as const)], 'arm', 1)
     at = add(at, by)
     for (let k = 0; k < 3; k++) pole[k] = mix(add(e, shoulder, -1), OUT, tipped)[k] + 0.6 * by[k]
@@ -641,6 +792,8 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) f[c * 3 + k] = all[c][k]
   f[9] = here[0]; f[10] = here[1]; f[11] = here[2]
   hold.on = true
+  // (What is drawn is posed by now: the turns go back to what the clips say.)
+  if (hold.bends) eachBent(asset, (node, o) => { for (let k = 0; k < 4; k++) { hold.bent[o + 4 + k] = localR[node * 4 + k]; localR[node * 4 + k] = hold.bent[o + k] } })
 }
 
 /** Where the other wrist is in a reload that has come to `p`, how its hand is turned (`handAxes`) and shut, and how far it is at the hip. */

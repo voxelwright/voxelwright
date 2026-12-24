@@ -44,7 +44,7 @@ import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import type { Carried } from '../../engine/page/decks.ts'
 import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { climbOver } from './character-climb.ts'
-import { createWeaponHold, dropHold, holdWeapon, placeHeld, type WeaponHold } from './weapon-hold.ts'
+import { createWeaponHold, dropHold, holdWeapon, placeHeld, straighten, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -365,6 +365,9 @@ export interface CharacterAnimInstance {
   lastSidearmCarry: boolean
   /** How the arms have hold of what is carried (weapon-hold.ts). */
   readonly hold: WeaponHold
+  /** How far a player has looked about with a long gun lowered (seconds into the recording of it), and whether the look is on its way back (`carried`). */
+  looks: number
+  looksBack: boolean
   /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
   lastFootSampleL: number
   lastFootSampleR: number
@@ -538,6 +541,8 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     toesGo: new Float64Array(6),
     lastSidearmCarry: false,
     hold: createWeaponHold(),
+    looks: 0,
+    looksBack: false,
     lastFootSampleL: 0,
     lastFootSampleR: 0,
     targetFootAnkleL: 0,
@@ -971,6 +976,25 @@ function evalClipTrs(
   if (hipsYawOffset !== 0 && asset.bones.hips >= 0) {
     applyHipsYawOffset(outR, asset.bones.hips, hipsYawOffset)
   }
+}
+
+/**
+ * The recording of a lowered long gun (`Rifle Hold`, 10.6 s) is of somebody on guard, who looks far to the right, then as far
+ * to the left, the chest up to 73 degrees round. Played over a sprint it ran the player along sideways, and turned the stock
+ * into the ribs (#2590). So a player looks to the right and back, up to where the recording stands still (seconds), and only
+ * standing: on the move the look comes back to straight ahead, so many times as fast, and stays there.
+ */
+const LOOKS = { till: 3.6, back: 2.5, moves: 3 } as const
+function carried(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluation, dt: number, shown: boolean): GraphEvaluation {
+  const hold = inst.asset.clipAliases.rifleHold, is = (c: ClipChoice | null | undefined): c is ClipChoice => !!c && c.clip === hold && c.loop && c.drivenTime === undefined
+  if (shown || hold === undefined || !(p.own || p.avatar) || !is(plan.upper) && !is(plan.base)) { inst.looks = 0; inst.looksBack = false; return plan }
+  const till = Math.min(LOOKS.till, inst.asset.clips[hold].duration), moves = Math.hypot(inst.velX, inst.velZ) > LOOKS.moves
+  if (moves) inst.looksBack = true
+  inst.looks = Math.max(0, Math.min(till, inst.looks + (inst.looksBack ? -dt * (moves ? LOOKS.back : 1) : dt)))
+  if (inst.looks >= till) inst.looksBack = true
+  else if (inst.looks <= 0 && !moves) inst.looksBack = false
+  const at = (c: ClipChoice): ClipChoice => ({ ...c, drivenTime: inst.looks }), base = is(plan.base) ? at(plan.base) : plan.base
+  return { ...plan, base, upper: plan.upper === plan.base ? base : is(plan.upper) ? at(plan.upper) : plan.upper }
 }
 
 const HANGS = { walking: 0.62, running: 0.22 } as const
@@ -3646,7 +3670,7 @@ export function stepCharacterAnim(
     ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
   advanceIdleFidget(inst, p, dt, teleported, override)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
-  const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
+  const plan = carried(inst, p, chooseClipPlanForPerson(asset, p, override, inst.loco), dt, Boolean(override?.clip))
   const wasMatched = inst.matched
   const matched = matchedPlan(inst, p, plan, override, lodTier, teleported, dt)
   // What is drawn stands where the recording's own steps have it, a little off the page's body: all from here on goes by that.
@@ -3654,6 +3678,7 @@ export function stepCharacterAnim(
   if (inst.offX || inst.offZ) (p as { at: Person['at'] }).at = [pageAt[0] + inst.offX, pageAt[1], pageAt[2] + inst.offZ]
   const climbs = (plan.state === 'climb') !== (inst.activeState === 'climb')
   inst.activeState = plan.state
+  straighten(inst, p, !override?.clip && HELD_IN.has(plan.state))
   const want = matched ?? plan.base
   // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
   if (!inst.hasPrevPose && override?.clip) inst.activeTime = 0
