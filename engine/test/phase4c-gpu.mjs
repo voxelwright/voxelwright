@@ -590,6 +590,103 @@ try {
     const restingSpeed = Math.hypot(restingShardF32[4], restingShardF32[5], restingShardF32[6])
     const restingFlag = (restingShardU32[15] >>> 16) & 1
 
+    // 3C-2. On a hill (#2590). The level plane is as high as the ground under the player; these shards are further down the
+    // street, where the ground is 9 cells lower. The picture is drawn at half size in the corner of its depth texture, whose
+    // other pixels hold something close by. And one lies on a car's roof, drawn and no voxel, until the car drives off.
+    const roofDepthTex = device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    const half = [W / 2, H / 2]
+    const downCam = { eye: [0, 26, 42], forward: [0, -0.6, -0.8], right: [1, 0, 0], up: [0, 0.8, -0.6], tanHalf: 0.65 }
+    const roofMod = device.createShaderModule({ code: `
+      struct R { roofY: f32, pad: vec3f }
+      @group(0) @binding(0) var<uniform> r: R;
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
+      @fragment fn fs(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {
+        if (at.x >= ${W / 2}.0 || at.y >= ${H / 2}.0) { return ${NEAR} / 24.0; }
+        let ndc = vec2f(at.x / ${W / 2}.0 * 2.0 - 1.0, 1.0 - at.y / ${H / 2}.0 * 2.0);
+        let ray = vec3f(0.0, -0.6, -0.8) + vec3f(1.0, 0.0, 0.0) * (ndc.x * 0.65 * ${W / H}) + vec3f(0.0, 0.8, -0.6) * (ndc.y * 0.65);
+        let t = (r.roofY - 26.0) / min(ray.y, -1e-4);
+        return ${NEAR} / max(t, ${NEAR}.0);
+      }` })
+    const roofPipe = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: roofMod }, fragment: { module: roofMod, targets: [] }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' } })
+    const roofU = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const roofBG = device.createBindGroup({ layout: roofPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: roofU } }] })
+    const drawRoof = (y) => {
+      device.queue.writeBuffer(roofU, 0, new Float32Array([y]))
+      const e = device.createCommandEncoder()
+      const p = e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: roofDepthTex.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } })
+      p.setPipeline(roofPipe); p.setBindGroup(0, roofBG); p.draw(3); p.end()
+      device.queue.submit([e.finish()])
+    }
+    const fall = (steps) => {
+      for (let s = 0; s < steps; s++) {
+        const enc = device.createCommandEncoder()
+        particles.step(enc, { dt: 1 / 60, camera: downCam, viewport: half, groundY: 9, groundBounce: true, collisionDepth: roofDepthTex.createView(), screenBounce: true, voxelWorld: pagedVoxWorld, sun: [0, 1, 0], day: 1 })
+        device.queue.submit([enc.finish()])
+      }
+    }
+    const HILL = 40
+    const heights = async () => { const f = await readF32(particles.shards.shardBuffer, HILL * 16), u = new Uint32Array(f.buffer); return Array.from({ length: HILL }, (_, i) => ({ y: f[i * 16 + 1], rests: (u[i * 16 + 15] >>> 16) & 1, still: Math.hypot(f[i * 16 + 4], f[i * 16 + 5], f[i * 16 + 6]) < 0.01 })) }
+    const dropAll = () => {
+      const e = device.createCommandEncoder(); particles.clear(e); device.queue.submit([e.finish()])
+      for (let i = 0; i < HILL; i++) particles.shards.emitShardRaw((i % 8) * 2 - 7, 14 + (i >> 3), 14 - (i >> 3) * 2, 0, -5, 0, 9, 1.1, shardAttrs[0], SHARD_MESH_MASONRY, 4, 2, 3, i + 1)
+    }
+    drawRoof(-40) // (nothing over the ground)
+    dropAll(); fall(120)
+    const onHill = await heights()
+    drawRoof(6)
+    dropAll(); fall(120)
+    const onRoof = await heights()
+    drawRoof(-40)
+    fall(90)
+    const roofGone = await heights()
+    // And the ground itself goes: every shard that lay on it falls.
+    device.queue.writeBuffer(pagedTopBuf, 0, new Uint32Array([0x80000000]))
+    fall(20)
+    const groundGone = await heights()
+    device.queue.writeBuffer(pagedTopBuf, 0, new Uint32Array([0x80000000 | 7]))
+    roofDepthTex.destroy(); roofU.destroy()
+
+    // 3C-3. By night a lamp lights them (#2590: they lay pitch black on a lamp-lit pavement).
+    const lampBuf = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    {
+      const lamp = new Float32Array(LIGHTS_BYTES / 4), lampU = new Uint32Array(lamp.buffer)
+      lamp.set([-64, -64, 1 / 16, 0], 0) // grid origin, 1 / cell
+      lampU.set([1, 2, 0, 0], 4)
+      lampU.fill(1, 8, 8 + 128) // (lamp 0 in every cell: harmless bits beside it name no lamp that reaches)
+      lamp.set([0, 40, 20, 1 / (120 * 120), 0, -1, 0, -2, 14, 11, 7, 1, 1 / 900, 0, 0, 0], 8 + 128)
+      device.queue.writeBuffer(lampBuf, 0, lamp)
+    }
+    const nightLuma = async (localLights, nightFill) => {
+      const enc = device.createCommandEncoder()
+      particles.clear(enc)
+      device.queue.submit([enc.finish()])
+      for (let i = 0; i < 6; i++) particles.shards.emitShardRaw(-10 + i * 4, 12, 10, 0, 0, 0, 8, 2, shardAttrs[4], SHARD_MESH_CONCRETE, 0, 0, 0, (i + 1) * 97)
+      const night = device.createCommandEncoder()
+      particles.step(night, { dt: 0, camera: shardCam, viewport: [W, H], groundBounce: false, sun: [0, 1, 0], day: 0, nightFill, sunLighting: { ...makeSunLighting(sunShadView), sunColor: [0, 0, 0] } })
+      const rp = night.beginRenderPass({ colorAttachments: [{ view: hdrTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }, { view: reactTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
+      particles.draw(rp, { depth: clearDepthTex.createView(), withReactive: true, sunMap: sunShadView, skySh: noSky, localLights })
+      rp.end()
+      device.queue.submit([night.finish()])
+      const px = await readRgba16fTex(hdrTex, W, H)
+      let sum = 0, n = 0
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 0.5) { sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; n++ }
+      return n ? sum / n : NaN
+    }
+    const noSky = device.createBuffer({ size: 144, usage: GPUBufferUsage.STORAGE })
+    const nightBare = await nightLuma(null, null), nightFilled = await nightLuma(null, [0.08, 0.118, 0.21]), nightLamp = await nightLuma(lampBuf, null)
+    lampBuf.destroy(); noSky.destroy()
+    {
+      const e = device.createCommandEncoder()
+      particles.clear(e)
+      device.queue.submit([e.finish()])
+    }
+    particles.shards.emitShardRaw(0, 3.0, 10, 0, -24, 0, 7.5, 1.8, shardAttrs[0], SHARD_MESH_MASONRY, 4, 2, 3, 42)
+    for (let s = 0; s < 72; s++) {
+      const enc = device.createCommandEncoder()
+      particles.step(enc, { dt: 1 / 60, camera: shardCam, viewport: [W, H], groundBounce: false, voxelWorld: pagedVoxWorld, sun: [0.0, 0.55, 0.835], day: 1 })
+      device.queue.submit([enc.finish()])
+    }
+
     // Render resting shard to verify low continuous TAA reactive weight vs fast moving shards.
     {
       const enc = device.createCommandEncoder()
@@ -737,6 +834,7 @@ try {
         restingY,
         restingSpeed,
         restingFlag,
+        onHill, onRoof, roofGone, groundGone, nightBare, nightFilled, nightLamp,
         burstTotal,
         burstVisibleShards: burstIndirect[1],
         burstVisibleSparks: burstSparkIndirect[1],
@@ -792,6 +890,21 @@ try {
   check(
     s.restingFlag === 1 && s.restingY >= -0.5 && s.restingY <= 3.0 && s.restingSpeed < 0.01,
     `Paged 4^3 L0 occupancy bounce settles shard into resting rubble (restFlag=${s.restingFlag}, y=${s.restingY.toFixed(2)}, speed=${s.restingSpeed.toFixed(3)})`,
+  )
+  const lows = (l) => `${Math.min(...l.map((x) => x.y)).toFixed(1)} to ${Math.max(...l.map((x) => x.y)).toFixed(1)}`
+  check(
+    s.onHill.every((x) => x.rests && x.y > -0.6 && x.y < 1.5),
+    `Shards down a hill lie on the ground there, not on the level of the player's (9 cells up): y ${lows(s.onHill)}, ${s.onHill.filter((x) => x.rests).length} of ${s.onHill.length} at rest`,
+  )
+  check(
+    s.onRoof.filter((x) => x.y > 4.5 && x.y < 9 && x.still).length >= s.onRoof.length * 0.9,
+    `On a car's roof they keep still (y ${lows(s.onRoof)}, ${s.onRoof.filter((x) => x.still).length} of ${s.onRoof.length} still)`,
+  )
+  check(s.roofGone.every((x) => x.rests && x.y < 1.5), `And fall to the ground when it drives off (y ${lows(s.roofGone)})`)
+  check(s.groundGone.every((x) => !x.rests && x.y < -1), `And fall on when the ground is blown away (y ${lows(s.groundGone)})`)
+  check(
+    s.nightLamp > 0.02 && s.nightLamp > s.nightBare * 4 && s.nightFilled > s.nightBare * 1.5,
+    `At night the street's lamps and the night fill light them (bare=${s.nightBare.toFixed(4)}, fill=${s.nightFilled.toFixed(4)}, lamp=${s.nightLamp.toFixed(4)})`,
   )
   check(
     s.movingReactAvg > s.restReactAvg * 1.4 && s.restReactAvg > 0.02 && s.movingReactAvg <= 0.96,

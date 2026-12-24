@@ -60,10 +60,10 @@ function palmOf(side) {
 const PALM = { left: palmOf('left'), right: palmOf('right') }
 const ARMS = body.lies.flatMap((p, v) => v % 5 === 0 && /forearm|hand/.test(p ?? '') ? [[v, p.startsWith('left') ? 'left' : 'right']] : [])
 
-const LONG = new Set(['ak47', 'awp', 'rocket', 'laser'])
+const LONG = new Set(['ak47', 'awp', 'rocket', 'laser']), STOCKED = new Set([...LONG, 'mac10'])
 
 /** What is done with a weapon: `keys`, `stick` and `turn` (radians a second) at a time, `up` whether it is raised, `look` how far up (radians), `shots` when. */
-const jog = ['KeyW'], sprint = ['KeyW', 'ShiftLeft'], never = () => false, always = () => true
+const STEEP = Math.PI / 3, jog = ['KeyW'], sprint = ['KeyW', 'ShiftLeft'], never = () => false, always = () => true
 const DOES = {
   stand: { seconds: 5, keys: () => [], up: never },
   walk: { seconds: 5, keys: () => [], stick: () => [0, -0.45], up: never },
@@ -85,6 +85,10 @@ const DOES = {
   'reload, broken off': { seconds: 8, keys: (t) => t > 4.2 && t < 4.3 ? ['KeyW', 'Space'] : t > 6.4 ? sprint : t > 3 ? jog : [], up: (t) => t > 2.2 && t < 2.9, r: (t) => t < 2.2 ? span(t, 1.3) : t < 5.6 ? span(t, 3.3) : t < 6.8 ? span(t, 6) : undefined, holds: (t, tool) => t < 6.8 ? tool : other(tool) },
   // Out, away, and out again: standing, then on the run.
   'draw, put away': { seconds: 7, keys: (t) => t < 4 ? [] : jog, up: never, holds: (t, tool) => t % 2.8 < 1.4 ? null : tool },
+  // The carry of a long gun is a recording of 10.6 s, and the runs above have seen the first six of it: here is the rest of it, and its start again.
+  'sprint, long': { seconds: 12.5, from: 5, floor: 1200, keys: () => sprint, up: never },
+  // From level to 60 degrees up and back, at the pace of somebody following a thing in the sky.
+  'aim, steeply up': { seconds: 5.2, keys: () => [], up: always, look: (t) => STEEP * (1 - Math.cos(Math.max(0, t - 1.2) * Math.PI / 2)) / 2 },
   'change weapon': { seconds: 7, keys: (t) => t < 4 ? [] : jog, up: never, holds: (t, tool) => t % 2.8 < 1.4 ? tool : other(tool) },
 }
 /** How far a reload that began at `from` has come, as the rules have it (combat-tools.ts), or undefined before and after it. */
@@ -94,7 +98,7 @@ const other = (tool) => LONG.has(tool) ? 'sixSeven' : 'ak47'
 const PACKED = new Float32Array(12)
 /** Runs one weapon through one of them; `see` gets every `every`th frame that is measured. */
 function play(tool, what, see) {
-  const d = DOES[what], c = course({ asset }), tracker = createWeaponAnimTracker()
+  const d = DOES[what], c = course({ asset, floor: d.floor }), tracker = createWeaponAnimTracker()
   let held = 0, had = tool, s = null, shot = -1, at = 0
   c.me.packed = true
   if (!d.holds) tracker.step({ tool, fireAge: Infinity, ads: false, dt: 0, hasSkinnedPlayer: true })
@@ -115,8 +119,8 @@ function play(tool, what, see) {
     c.me.weapon = now ? { ...weaponPose(action, from, f?.yaw ?? 0, way, target, held, up), model: WEAPON_MESHES[shown], shoulder: up, ads: up, anim: anim ?? undefined } : anim ? { model: WEAPON_MESHES[shown], anim } : null
     s = c.step(d.keys(t), d.stick?.(t))
     // (Let it draw the weapon and settle.)
-    if (t < 1.2) continue
-    see({ ...s, hidden: s.hidden || !packWeaponFrame(s.p, PACKED, 0, s.anchor), t, up, target, way, frame: i, moment: d, r, shown, transition: anim?.transition ?? null })
+    if (t < (d.from ?? 1.2)) continue
+    see({ ...s, hidden: s.hidden || !packWeaponFrame(s.p, PACKED, 0, s.anchor), t, up, target, way, frame: i, moment: d, r, shown, fireAge, transition: anim?.transition ?? null })
   }
 }
 
@@ -129,25 +133,41 @@ const EVERY = table ? 3 : 6
 /** How long after a reload, a draw or a change of weapon the hands may take to be where they belong again (seconds). */
 const SETTLES = 0.35
 const LEFT = rig.armL[2]
+/** The skin round the right eye, by where it is from the head's joint in a picture of the head at rest (right, up, ahead, in cells). */
+const EYE = (() => {
+  // (At rest the mesh looks along +x, its right is +z.)
+  const head = restOf('Head'), at = [head[0] + 1.22 * body.unit, head[1] + 0.97 * body.unit, head[2] + 0.32 * body.unit], V = asset.staticVertices, skin = []
+  for (let v = 0; v < asset.vertexCount; v++) if (body.lies[v] === 'head' && Math.hypot(V[v * 12] - at[0], V[v * 12 + 1] - at[1], V[v * 12 + 2] - at[2]) < 0.2 * body.unit) skin.push(v)
+  assert.ok(skin.length > 8, `the eye has skin round it (${skin.length} vertices)`)
+  return skin
+})()
+/** The near end of a weapon's scope: the middle of the last of what stands over 11 cm above its grip. */
+const scopeOf = (w) => w.scope ??= (() => { const high = w.points.filter((p) => p[2] < -1.1), back = Math.max(...high.map((p) => p[1])), end = high.filter((p) => p[1] > back - 0.12), mid = (k) => (Math.min(...end.map((p) => p[k])) + Math.max(...end.map((p) => p[k]))) / 2; return [mid(0), back, mid(2)] })()
+/** How far one turn is from another (degrees), and how a head is on a chest at rest. */
+const apart = (a, b) => Math.acos(Math.max(-1, Math.min(1, (dot(a[0], b[0]) + dot(a[1], b[1]) + dot(a[2], b[2]) - 1) / 2))) * 180 / Math.PI, AT_REST = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+const SCOPED = new Set(['awp']), HEAD = asset.nodes.findIndex((n) => /Head$/.test(n.name)), CHEST = asset.bones.chest
 /** What one weapon does over one gait: the worst of each thing measured, and when. */
 function measure(tool, what) {
   const worst = {}, note = (key, much, t, where, frame) => { if (!(much <= (worst[key]?.much ?? -Infinity))) worst[key] = { much, t, where, frame } }
   const reloads = [], shots = []
-  let was = null, busy = -Infinity, reload = null
+  let was = null, busy = -Infinity, rose = -Infinity, lowered = -Infinity, reload = null
   play(tool, what, (s) => {
     const w = thingOf(s.shown ?? tool), h = s.p.handR, inst = s.inst, chest = s.p.chest
     // How far it turns and goes from one frame to the next, and the left hand, from the chest: every frame, or a snap falls between two that are looked at.
     const wm = inst.worldMats, m = inst.outModel, hand = [0, 1, 2].map((k) => m[k] * wm[LEFT * 16 + 12] + m[4 + k] * wm[LEFT * 16 + 13] + m[8 + k] * wm[LEFT * 16 + 14] + m[12 + k] + s.anchor[k])
-    const now = { shown: s.hidden ? null : s.shown, up: s.up, barrel: s.hidden ? null : [-h[3], -h[4], -h[5]], grip: s.hidden ? null : into(chest, [h[9], h[10], h[11]]), hand: into(chest, hand) }
+    const turn = (n) => { const at = [0, 1, 2].map((c) => [0, 1, 2].map((k) => wm[n * 16 + c * 4 + k])); return at.map(norm) }, head = turn(HEAD), trunk = turn(CHEST), poised = [0, 1, 2].map((c) => trunk.map((a) => dot(a, head[c])))
+    const now = { head, shown: s.hidden ? null : s.shown, up: s.up, barrel: s.hidden ? null : [-h[3], -h[4], -h[5]], grip: s.hidden ? null : into(chest, [h[9], h[10], h[11]]), hand: into(chest, hand) }
     if (was) {
       const same = now.shown && now.shown === was.shown
       if (same && !now.up && !was.up) note('at a jump', Math.acos(Math.min(1, dot(now.barrel, was.barrel))) * 180 / Math.PI, s.t, s.shown, null)
       if (same) note('goes in a frame', Math.hypot(...sub(now.grip, was.grip)), s.t, s.shown, null)
+      if (now.up && SCOPED.has(now.shown) && s.t - rose > SETTLES) note('head in a frame', apart(head, was.head), s.t, '', null)
       note('hand in a frame', Math.hypot(...sub(now.hand, was.hand)), s.t, '', null)
     }
     if (s.r !== undefined || s.transition || (was && now.shown !== was.shown)) busy = s.t
     was = now
-    const settled = s.t - busy > SETTLES, wanted = moments?.some((x) => Math.abs(x - s.t) < DT / 2), snap = pictures ? { h: Float64Array.from(h ?? 12), J: inst.currJoints.slice(), m: inst.outModel.slice(), anchor: [...s.anchor], chest: Float64Array.from(chest), held: s.hidden ? null : w } : null
+    if (s.up) lowered = s.t; else rose = s.t
+    const settled = s.t - busy > SETTLES, carried = settled && s.t - lowered > SETTLES, wanted = moments?.some((x) => Math.abs(x - s.t) < DT / 2), snap = pictures ? { h: Float64Array.from(h ?? 12), J: inst.currJoints.slice(), m: inst.outModel.slice(), anchor: [...s.anchor], chest: Float64Array.from(chest), held: s.hidden ? null : w } : null
     if (wanted) shots.push({ t: s.t, frame: snap })
     if (s.r !== undefined && !reload && !s.hidden) reloads.push(reload = { from: s.t, whole: s.r < 0.05, level: Math.asin(-h[4]), tips: 0, near: Infinity, away: 0, again: Infinity, after: null, done: false })
     if (s.r === undefined && reload && s.t - busy > SETTLES) { reload.after = s.hidden ? null : Math.asin(-h[4]); reload = null }
@@ -171,7 +191,7 @@ function measure(tool, what) {
       const a = body.into(at, farArm)
       if (a.part) note('far arm', a.deep, s.t, a.part, snap)
       const o = body.into(at, ownArm)
-      if (o.part) note('own arm', o.deep, s.t, o.part, snap)
+      if (o.part) { note('own arm', o.deep, s.t, o.part, snap); if (carried && STOCKED.has(s.shown)) note('sleeve', o.deep, s.t, o.part, snap) }
     }
     const packed = packFrame(chest)
     for (const [v, side] of ARMS) {
@@ -186,6 +206,14 @@ function measure(tool, what) {
       const y = skin.reduce((a, p) => a + p[1], 0) / skin.length
       note(`${side} off`, mid === Infinity ? 99 : mid, s.t, (-y * 10).toFixed(0) + ' cm ahead of the grip', snap)
       note(`${side} sunk`, -mid, s.t, '', snap)
+    }
+    // (The blow of a shot throws the scope off the eye.)
+    if (s.up && SCOPED.has(s.shown) && s.t - rose > SETTLES && !(s.fireAge < 0.75)) {
+      const eye = into(frame, [0, 1, 2].map((k) => EYE.reduce((a, v) => a + body.drawn(v)[k], 0) / EYE.length)), scope = scopeOf(w), pitch = `aimed ${(Math.asin(-frame[4]) * 180 / Math.PI).toFixed(0)} degrees up, ${((eye[1] - scope[1]) * 10).toFixed(0)} cm behind it`
+      note('neck', apart(poised, AT_REST), s.t, pitch, snap)
+      note('eye off scope', Math.hypot(eye[0] - scope[0], eye[2] - scope[2]), s.t, pitch, snap)
+      note('eye far', eye[1] - scope[1], s.t, pitch, snap)
+      note('eye near', scope[1] - eye[1], s.t, pitch, snap)
     }
     if (!settled && s.r === undefined) return
     const barrel = [-frame[3], -frame[4], -frame[5]], sights = -frame[7]
@@ -219,11 +247,11 @@ for (const tool of Object.keys(things)) for (const what of gaits ?? Object.keys(
 const tell = (w, d = 1, k = 10) => w ? `${(w.much * k).toFixed(d)}` : '-'
 const deg = (w) => w ? w.much.toFixed(0) : '-'
 if (table) {
-  console.log('| weapon | doing | into the body, cm | into the other arm | into its own arm | arm into the body | arm into the pack | right palm off / sunk | left palm off / sunk | off the aim | from ahead / up / down / rolled, degrees | in a frame: turns / goes / left hand, cm | reloads: tips, palm on / away / on, cm |')
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+  console.log('| weapon | doing | into the body, cm | into the other arm | into its own arm | arm into the body | arm into the pack | right palm off / sunk | left palm off / sunk | off the aim | eye off the scope, cm / behind it / neck bent, degrees / head turns in a frame | from ahead / up / down / rolled, degrees | in a frame: turns / goes / left hand, cm | reloads: tips, palm on / away / on, cm |')
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
   const at = (w) => w ? ` (${w.t.toFixed(2)} s)` : ''
   const cell = (w) => !w || w.much <= 0 ? '0' : `${cm(w.much).toFixed(1)} (${w.where}, ${w.t.toFixed(2)} s)`
-  for (const r of rows) console.log(`| ${r.tool} | ${r.what} | ${cell(r.body)} | ${cell(r['far arm'])} | ${cell(r['own arm'])} | ${cell(r['arm in body'])} | ${cell(r['arm in pack'])} | ${tell(r['right off'])} / ${tell(r['right sunk'])} | ${r['left off'] ? `${tell(r['left off'])} / ${tell(r['left sunk'])} (${r['left off'].where})` : '-'} | ${deg(r['off aim'])} | ${deg(r['not ahead'])} / ${deg(r.up)} / ${deg(r.down)} / ${deg(r.rolled)} | ${deg(r['at a jump'])}${at(r['at a jump'])} / ${tell(r['goes in a frame'])}${at(r['goes in a frame'])} / ${tell(r['hand in a frame'])}${at(r['hand in a frame'])} | ${r.reloads.map((x) => `${(x.tips * 180 / Math.PI).toFixed(0)}, ${cm(x.near).toFixed(1)} / ${cm(x.away).toFixed(0)} / ${cm(x.again).toFixed(1)}`).join('; ') || '-'} |`)
+  for (const r of rows) console.log(`| ${r.tool} | ${r.what} | ${cell(r.body)} | ${cell(r['far arm'])} | ${cell(r['own arm'])}, carried ${cell(r.sleeve)} | ${cell(r['arm in body'])} | ${cell(r['arm in pack'])} | ${tell(r['right off'])} / ${tell(r['right sunk'])} | ${r['left off'] ? `${tell(r['left off'])} / ${tell(r['left sunk'])} (${r['left off'].where})` : '-'} | ${deg(r['off aim'])} | ${r['eye off scope'] ? `${tell(r['eye off scope'])} (${r['eye off scope'].where}) / ${tell(r['eye near'], 1, -10)} to ${tell(r['eye far'])} / ${deg(r.neck)} / ${r['head in a frame']?.much.toFixed(1)}` : '-'} | ${deg(r['not ahead'])} / ${deg(r.up)} / ${deg(r.down)} / ${deg(r.rolled)} | ${deg(r['at a jump'])}${at(r['at a jump'])} / ${tell(r['goes in a frame'])}${at(r['goes in a frame'])} / ${tell(r['hand in a frame'])}${at(r['hand in a frame'])} | ${r.reloads.map((x) => `${(x.tips * 180 / Math.PI).toFixed(0)}, ${cm(x.near).toFixed(1)} / ${cm(x.away).toFixed(0)} / ${cm(x.again).toFixed(1)}`).join('; ') || '-'} |`)
 }
 if (pictures) {
   mkdirSync(pictures, { recursive: true })
@@ -242,9 +270,11 @@ if (pictures) {
 /**
  * What a person looking at it would let pass. Cloth gives a centimetre and the measure is out by up to one half, so a
  * weapon may be 1.5 cm in the body, and an arm 2 in it (or in the pack). A palm is on the weapon if it is no more than
- * 2 cm off it or in it. How far it is in the arm that holds it is only told: a stock lies along a sleeve.
+ * 2 cm off it or in it. Carried, its stock may press the sleeve of the arm that holds it by 2 cm too; aimed, reloaded and on
+ * its way to the hip that is only told. The eye of who aims through a scope is within 3 cm of the line through its middle, from
+ * 3 to 16 cm behind it (`eye near` is that turned over).
  */
-const MOST = { body: 1.5, 'far arm': 2, 'arm in body': 2, 'arm in pack': 1.5, 'right off': 2, 'left off': 2, 'right sunk': 2, 'left sunk': 2 }
+const MOST = { body: 1.5, 'far arm': 2, sleeve: 2, 'eye off scope': 3, 'eye far': 16, 'eye near': -3, 'arm in body': 2, 'arm in pack': 1.5, 'right off': 2, 'left off': 2, 'right sunk': 2, 'left sunk': 2 }
 /** Carried (degrees): from straight ahead, over level, under it. Aimed: off what is aimed at, once it is up. */
 const POINTS = { 'not ahead': 80, up: 20, down: 75 }, AIMS = 2
 /** How far it may turn from one frame to the next while it is carried, in degrees: past that it is seen to snap. */
@@ -257,11 +287,14 @@ const JUMP = 16
 const SEEN = { tips: 20, on: 3.5, away: 25, back: 15 }, NO_MAGAZINE = new Set(['laser', 'saber'])
 /** What moves a hand to another place takes the time a hand takes: no further than this in a frame, from the chest (cm). */
 const STEPS = { 'goes in a frame': 16, 'hand in a frame': 22 }, HANDLED = /reload|draw|change/
+/** How far a head turns on a chest, from how it is at rest, and in a frame while it is aimed (degrees): past the one no neck goes, past the other it snaps. */
+const TURNS = { neck: 75, 'head in a frame': 4 }
 let checked = 0
 const wrong = []
 for (const r of rows) {
   const hold = (key, much, most) => { checked++; if (much > most) wrong.push(`${r.tool}, ${r.what}: ${key} ${much.toFixed(1)} (at most ${most}), ${r[key].where} at ${r[key].t.toFixed(2)} s`) }
   for (const [key, most] of Object.entries(MOST)) if (r[key]) hold(key, cm(r[key].much), most)
+  for (const [key, most] of Object.entries(TURNS)) if (r[key]) hold(key, r[key].much, most)
   if (HANDLED.test(r.what)) for (const [key, most] of Object.entries(STEPS)) if (r[key]) hold(key, cm(r[key].much), most)
   if (!NO_MAGAZINE.has(r.tool)) for (const x of r.reloads.filter((x) => x.whole)) {
     const degrees = (a) => a * 180 / Math.PI

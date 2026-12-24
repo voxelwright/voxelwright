@@ -1,4 +1,5 @@
 // Deterministic WGSL shaders for Phase 4C 3D instanced chipped GPU debris shards (#1778, #1883).
+import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { pagedWgsl } from './paged-bricks-wgsl.ts'
 
 const SHARD_SHARED_WGSL = /* wgsl */ `
@@ -30,6 +31,7 @@ struct ShardUniforms {
   voxelGrid: vec4u,    // xyz = l0Grid, w = 0
   sunDrawn0: vec4u,    // low 128-bit drawn-tile validity mask for sunMap
   sunDrawn1: vec4u,    // high 128-bit drawn-tile validity mask for sunMap
+  nightFill: vec4f,    // rgb = the march's night fill (overlayAmbient), w = 0
 }
 
 fn linearizeShardDepth(rawD: f32, nearZ: f32, farZ: f32) -> f32 {
@@ -188,6 +190,50 @@ fn shardVoxIsSolid(relPos: vec3f) -> bool {
   return kind != 0u && mat != 5u;
 }
 
+// The sector \`relPos\` is in, as the top table says it: 0 when it is not loaded, or outside the paged box.
+fn shardVoxSector(relPos: vec3f) -> u32 {
+  let c = vec3i(floor(relPos)) - u.voxelOrigin.xyz;
+  if (any(c < vec3i(0)) || any(c >= vec3i(u.voxelBox.xyz))) { return 0u; }
+  let grid = u.voxelGrid.xyz;
+  let w = (vec3u(c >> vec3u(6u)) + u.voxelWrap.xyz) % max(grid, vec3u(1u));
+  return voxelTop[w.x + grid.x * (w.z + grid.z * w.y)];
+}
+
+// Just under a shard that lies: what must be solid for it to lie there.
+fn shardUnder(pos: vec3f, scale: f32) -> vec3f {
+  return pos - vec3f(0.0, scale * 0.5 + 0.7, 0.0);
+}
+
+// The picture's own pixels: while the resolution is lowered it is drawn in the top left corner of a larger texture.
+fn shardSceneDims() -> vec2i {
+  return clamp(vec2i(u.renderParams.xy), vec2i(1), max(vec2i(textureDimensions(depthTex)), vec2i(1)));
+}
+
+fn shardScenePixel(ndc: vec2f, dims: vec2i) -> vec2i {
+  return clamp(
+    vec2i(i32((ndc.x * 0.5 + 0.5) * f32(dims.x)), i32((0.5 - ndc.y * 0.5) * f32(dims.y))),
+    vec2i(0),
+    dims - vec2i(1),
+  );
+}
+
+// Does it lie on something drawn that is no voxel, as a car's roof? The point under it is then hidden a little way behind
+// the surface it lies on. Beside a wall or a person that point is in front of them, and nothing holds it.
+fn shardHeldByScene(pos: vec3f, scale: f32) -> bool {
+  let rel = shardUnder(pos, scale) - u.eyeDt.xyz;
+  let z = dot(rel, u.forwardNear.xyz);
+  if (z <= u.forwardNear.w) { return false; }
+  let ndc = vec2f(
+    dot(rel, u.rightAspect.xyz) / (z * u.upTanHalf.w * u.rightAspect.w),
+    dot(rel, u.upTanHalf.xyz) / (z * u.upTanHalf.w),
+  );
+  if (any(abs(ndc) >= vec2f(0.99))) { return false; }
+  let rawD = textureLoad(depthTex, shardScenePixel(ndc, shardSceneDims()), 0);
+  if (rawD <= 0.0) { return false; }
+  let sceneZ = linearizeShardDepth(rawD, u.forwardNear.w, u.renderParams.z);
+  return sceneZ < z && z - sceneZ < max(4.0, z * 0.15);
+}
+
 fn shardMaterialBounceFriction(mat: u32) -> vec2f {
   // Returns (restitution, tangentialKeep) per voxel material class.
   if (mat == 11u) { return vec2f(0.42, 0.78); } // GLASS: lively bounce, slick slide
@@ -263,8 +309,12 @@ fn cs_shard_step(
           var hitSurface = false;
           var hitNormal = vec3f(0.0, 1.0, 0.0);
 
-          // 1. Ground plane collision.
-          if ((u.counts.w & 1u) != 0u) {
+          var hitPlane = false;
+          var hitScene = false;
+
+          // 1. Ground plane collision, where there are no voxels to land on. It is as high as the ground under the player
+          // and level: down a street from there, shards lay on it in the air (#2590).
+          if ((u.counts.w & 9u) == 1u) {
             let floorY = u.simParams.y + scale * 0.45;
             if (pos.y < floorY) {
               pos.y = floorY;
@@ -274,6 +324,7 @@ fn cs_shard_step(
                 vel.z *= bf.y;
                 omega = omega * 0.52 + vec3f(vel.z * 0.14, 0.0, -vel.x * 0.14);
                 hitSurface = true;
+                hitPlane = true;
                 hitNormal = vec3f(0.0, 1.0, 0.0);
               }
             }
@@ -323,12 +374,8 @@ fn cs_shard_step(
               let ndcX = xCam / max(zCam * tanH * u.rightAspect.w, 1e-4);
               let ndcY = yCam / max(zCam * tanH, 1e-4);
               if (abs(ndcX) < 0.99 && abs(ndcY) < 0.99) {
-                let texDims = vec2i(textureDimensions(depthTex));
-                let pix = clamp(
-                  vec2i(i32((ndcX * 0.5 + 0.5) * f32(texDims.x)), i32((0.5 - ndcY * 0.5) * f32(texDims.y))),
-                  vec2i(0),
-                  max(texDims - vec2i(1), vec2i(0)),
-                );
+                let dims = shardSceneDims();
+                let pix = shardScenePixel(vec2f(ndcX, ndcY), dims);
                 let rawD = textureLoad(depthTex, pix, 0);
                 if (rawD > 0.0) {
                   let sceneZ = linearizeShardDepth(rawD, nearZ, farZ);
@@ -336,8 +383,8 @@ fn cs_shard_step(
                   let thick = max(scale * 2.5, 4.0);
                   if (prevZ <= sceneZ + scale && zCam >= sceneZ - scale * 0.4 && (zCam - sceneZ) < thick) {
                     // Estimate screen-space surface normal from neighbor depth samples.
-                    let pixR = min(pix + vec2i(1, 0), texDims - vec2i(1));
-                    let pixD = min(pix + vec2i(0, 1), texDims - vec2i(1));
+                    let pixR = min(pix + vec2i(1, 0), dims - vec2i(1));
+                    let pixD = min(pix + vec2i(0, 1), dims - vec2i(1));
                     let zR = linearizeShardDepth(textureLoad(depthTex, pixR, 0), nearZ, farZ);
                     let zD = linearizeShardDepth(textureLoad(depthTex, pixD, 0), nearZ, farZ);
                     let dzX = clamp((zR - sceneZ) / max(sceneZ * 0.015, 0.5), -2.5, 2.5);
@@ -352,6 +399,7 @@ fn cs_shard_step(
                       omega = omega * 0.52 + cross(nrm, vTang) * 0.10;
                     }
                     hitSurface = true;
+                    hitScene = true;
                     hitNormal = nrm;
                   }
                 }
@@ -363,12 +411,22 @@ fn cs_shard_step(
           if (hitSurface && hitNormal.y > 0.45) {
             let horizSpeed = length(vel.xz);
             if (abs(vel.y) < restThresh && horizSpeed < restThresh * 1.45) {
-              restFlag = 1u;
-              vel = vec3f(0.0);
-              omega = vec3f(0.0);
-              restAge = max(restAge, 0.001);
+              if (hitPlane || shardVoxIsSolid(shardUnder(pos, scale))) {
+                restFlag = 1u;
+                vel = vec3f(0.0);
+                omega = vec3f(0.0);
+                restAge = max(restAge, 0.001);
+              } else if (hitScene && shardHeldByScene(pos, scale)) {
+                // Still while that is under it, and asked again every step: it falls when the car drives off.
+                pos = oldPos;
+                vel = vec3f(0.0);
+                omega = vec3f(0.0);
+              }
             }
           }
+        } else if ((u.counts.w & 8u) != 0u && shardVoxSector(shardUnder(pos, scale)) != 0u && !shardVoxIsSolid(shardUnder(pos, scale))) {
+          // What it lay on was blown or dug away.
+          restFlag = 0u;
         } else {
           // Resting rubble: rock-solid pose until smooth end-of-life fade.
           vel = vec3f(0.0);
@@ -429,6 +487,9 @@ struct ShardMeshVert {
 @group(0) @binding(4) var<storage, read> skySh: array<vec4f, 9>;
 @group(0) @binding(5) var depthTex: texture_depth_2d;
 @group(0) @binding(6) var sunMap: texture_2d_array<f32>;
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(7) var<uniform> localLights: LocalLights;
+${localLightsEval()}
 
 struct ShardVOut {
   @builtin(position) pos: vec4f,
@@ -576,7 +637,12 @@ fn vs_shard(
   let skyRefl = fresnel * skyIrr * (0.22 + 0.55 * smoothFactor);
   let emitCol = albedo * (emissive * 1.45);
 
-  out.litColor = directDiff + ambient + sunGlint + skyRefl + emitCol;
+  // At night a shard takes the march's night fill and the street's lamps, as crumbs.ts's bits do: the night sky alone left
+  // it pitch black on a lamp-lit pavement (#2590).
+  let nightDiff = diffTint * u.nightFill.rgb * (1.0 - day);
+  let lampLit = evalLocalLights(rel + u.eyeDt.xyz, nW, -viewDir, diffTint, max(roughness, 0.3), 0.0, 0.0);
+
+  out.litColor = directDiff + ambient + nightDiff + lampLit + sunGlint + skyRefl + emitCol;
 
   let alpha = fade * select(1.0, 0.55, translucent);
   // Continuous TAA reactive weight: high for fast/spinning/glinting shards, low for quiet resting rubble.

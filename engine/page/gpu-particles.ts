@@ -338,6 +338,8 @@ export interface GpuParticlesStepOptions {
   timestampWrites?: GPUComputePassTimestampWrites
   /** Phase 4C (#1778): Optional `sunMap` projection parameters for per-shard vertex shadow sampling. */
   sunLighting?: ShardSunLighting | null
+  /** The march's night fill, linear (`overlayAmbient`), on the 3D shards. */
+  nightFill?: readonly number[] | null
   /** Phase 4C (#1778): Minimum projected pixel diameter before compute sub-pixel culling (default `1.0` px). */
   minShardPixelSize?: number
 }
@@ -351,6 +353,8 @@ export interface GpuParticlesDrawOptions {
   sunMap?: GPUTextureView | null
   /** Phase 4C (#1778): Optional L2 `skySh` spherical harmonics buffer (`march.skySh`) evaluated in the shard vertex stage. */
   skySh?: GPUBuffer | null
+  /** The march's lamps (`march.localLights.buffer`), on the 3D shards. */
+  localLights?: GPUBuffer | null
 }
 
 export interface GpuParticles {
@@ -723,8 +727,8 @@ fn cs_spawn_and_step(
           }
         }
 
-        // Ground height collision bounce.
-        if ((u.counts.w & 1u) != 0u && !collidedVoxel) {
+        // Ground height collision bounce, where there are no voxels to land on: it is level, and a street is not (#2590).
+        if ((u.counts.w & 9u) == 1u) {
           let floorY = u.simParams.y + max(size * 0.5, 0.05);
           if (pos.y < floorY && vel.y < 0.0) {
             pos.y = floorY;
@@ -1728,6 +1732,7 @@ export async function createGpuParticles(
         sun: opts.sun,
         day: opts.day,
         sunLighting: opts.sunLighting,
+        nightFill: opts.nightFill,
         frustumCull: opts.frustumCull,
         minPixelSize: opts.minShardPixelSize,
       })
@@ -1741,6 +1746,7 @@ export async function createGpuParticles(
         withReactive: opts.withReactive,
         sunMap: opts.sunMap,
         skySh: opts.skySh,
+        localLights: opts.localLights,
       })
     }
     if (!shardsSys || pendingSpawns > 0 || liveUntil >= simTime - 0.25) {
