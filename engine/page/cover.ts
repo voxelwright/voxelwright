@@ -149,9 +149,9 @@ export function inCover(columns: Columns, takes: () => Takes, spot: Spot, asks: 
   const face: Vec3 = [...spot.at], off: Way = [0, 0], aim: Way = [0, 0]
   const right = (): Way => [-into[1], into[0]]
   const near = new Look(20, 2 * (COVER.corner + 4) + 1)
-  const from: Vec3 = [...asks.feet], yaw0 = asks.yaw, wish0 = asks.wish
+  const from: Vec3 = [...asks.feet], yaw0 = asks.yaw
   let y = asks.feet[1], yaw = yaw0, was: Vec3 = [...asks.feet], speed: Vec3 = [...asks.speed]
-  let t = 0, clip = 0, pace = 0, name: TakeName = 'coverOut', low = high < COVER.tall, since = 1, lets = 0, pulls = 0, gone = 0, fresh = !wish0, side: -1 | 0 | 1 = 0
+  let t = 0, clip = 0, pace = 0, name: TakeName = 'coverOut', low = high < COVER.tall, since = 1, lets = 0, pulls = 0, gone = 0, held = asks.wish, fresh = !held, side: -1 | 0 | 1 = 0
   const outBy = () => low ? COVER.out.low : COVER.out.tall
   const place = (): Way => { const r = right(), b = outBy() + off[1]; return [face[0] + r[0] * off[0] - into[0] * b, face[2] + r[1] * off[0] - into[1] * b] }
   const [sx, sz] = place(), way0 = Math.hypot(sx - from[0], sz - from[2])
@@ -179,8 +179,9 @@ export function inCover(columns: Columns, takes: () => Takes, spot: Spot, asks: 
     step(dt, asks) {
       t += dt; since += dt
       const wish = asks.wish, r = right()
-      if (!wish || !wish0 || wish[0] * wish0[0] + wish[1] * wish0[1] < 0.7) fresh = true
-      // Away from it, once that is asked anew: held since before, it is only the way the body came.
+      if (!wish || !held || wish[0] * held[0] + wish[1] * held[1] < 0.7) fresh = true
+      // Away from it, once that is asked anew: held since before, it is only the way the body came, or went along it
+      // before the face turned (round the corner of a car).
       pulls = wish && fresh && wish[0] * into[0] + wish[1] * into[1] < -0.7 ? pulls + dt : 0
       if ((asks.cover && t > dt) || pulls > COVER.pulls) return ends(wish && pulls ? [wish[0] * 26, wish[1] * 26] : [0, 0], wish && pulls ? yawOf(wish) : yaw)
       // What there is of it now, along the face where the body is.
@@ -219,6 +220,7 @@ export function inCover(columns: Columns, takes: () => Takes, spot: Spot, asks: 
         const [px, pz] = place(), floor = ground.floorAt(px + r[0] * s * 2, y + STEP_UP, pz + r[1] * s * 2)
         may = Math.abs(floor - y) <= STEP_UP && !ground.shut([px, y, pz], [r[0] * s, r[1] * s], low ? 9 : 15)
       }
+      if (may && !pulls) { held = wish; fresh = false }
       const goes = may ? s * (over ? COVER.along.up : low ? COVER.along.low : COVER.along.tall) : 0
       pace += clamp(goes - pace, -90 * dt, 60 * dt)
       if (!may && s !== 0) pace = 0

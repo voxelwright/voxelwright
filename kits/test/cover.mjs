@@ -115,6 +115,17 @@ for (const own of [false, true]) {
     assert.ok(Math.abs(r.end.at[0]) < 15, 'not taken along')
   }
   {
+    // A car's corners are round: a key held along it goes round one as far as the key still goes along, and never counts as going away.
+    const rows = outline('valor_duelist')
+    for (const heading of [0, 0.35, -0.35, Math.PI, Math.PI + 0.35, Math.PI - 0.35]) for (const key of ['KeyD', 'KeyA']) {
+      const r = go({ cars: () => [{ rows, at: [0, 0, 60], heading, vel: 0 }], keys: press(1, [(s) => s.t < 0.8, 'KeyW'], [within(2, 8), key]), seconds: 8.5 }), after = r.rows.filter((q) => q.t > 2)
+      console.log(`  along a car's ${heading > 1 ? 'nose' : 'tail'}, ${deg(heading) % 180} round, by ${key}: ends at ${r.end.at.map((v) => v.toFixed(0)).join(', ')}, facing ${deg(r.end.yaw)}`)
+      assert.ok(after.every((q) => q.take?.startsWith('cover')), `held to the end by ${key} it is still in cover`)
+      const away = go({ cars: () => [{ rows, at: [0, 0, 60], heading, vel: 0 }], keys: press(1, [(s) => s.t < 0.8, 'KeyW'], [within(2, 5), key], [within(5.5, 6.5), 'KeyS']), seconds: 7 })
+      assert.equal(away.end.take, null, 'and going away asked anew lets go')
+    }
+  }
+  {
     // Struck, it lets go like any other move.
     const r = go({ blocks: [WALL], keys: press(1, [(s) => s.t < 1, 'KeyW']), each: (q, c) => { if (q.t > 3 && !c.hit) { c.hit = true; c.me.push([0, 10, -40]) } }, seconds: 4.5 })
     assert.equal(r.end.take, null, 'a blow ends it')
