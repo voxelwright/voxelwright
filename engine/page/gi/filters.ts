@@ -100,7 +100,7 @@ struct TemporalParams {
 }
 
 @group(0) @binding(0) var rawGiTex: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(1) var depthTex: texture_2d<f32>;
 @group(0) @binding(2) var normalTex: texture_2d<f32>;
 @group(0) @binding(3) var velTex: texture_2d<f32>;
 @group(0) @binding(4) var histGiIn: texture_2d<f32>;
@@ -141,7 +141,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   let normEnc = params.camProj.z;
   let resetFlag = params.camProj.w > 0.5;
 
-  let curDepth = textureLoad(depthTex, px, 0);
+  let curDepth = textureLoad(depthTex, px, 0).x;
   let curN = decodeNorm(textureLoad(normalTex, px, 0).xyz, normEnc);
   let curZ = linearDepth(curDepth, nearDist, farDist);
   let curZClamped = min(curZ, GI_F16_MAX);
@@ -261,7 +261,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         if (q.x < 0 || q.y < 0 || q.x >= renderSizeI.x || q.y >= renderSizeI.y) {
           continue;
         }
-        let qDepth = textureLoad(depthTex, q, 0);
+        let qDepth = textureLoad(depthTex, q, 0).x;
         if (qDepth <= 1e-7) { continue; }
         let qN = decodeNorm(textureLoad(normalTex, q, 0).xyz, normEnc);
         if (dot(qN, qN) < 0.25) { continue; }
