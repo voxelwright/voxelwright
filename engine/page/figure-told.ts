@@ -177,14 +177,15 @@ export function figureActs(): FigureActs {
       }
       const free = !busy && !air && !phone && (person.down ?? 0) < 0.2
       const shotAge = tool && fired === tool ? now - at[0] : Infinity
-      const tracked = tracker.step({ tool: busy ? null : tool, fireAge: shotAge, ads: raised, dt, hasSkinnedPlayer: true })
+      const reload = now - at[2], reloading = !!tool && !raised && reload < RELOAD
+      const tracked = tracker.step({ tool: busy ? null : tool, fireAge: shotAge, ads: raised, dt, hasSkinnedPlayer: true, reload: reloading ? reload / RELOAD : undefined })
       const shown = busy || phone ? null : tracked.holsterCarryTool ?? tracked.swapCarryTool ?? tool
       person.weaponMesh = isTool(shown) ? WEAPON_MESHES[shown] : undefined
       person.weaponAnim = free ? tracked.anim ?? undefined : undefined
       person.handR = person.weaponMesh ? hand : undefined
       const way = raised ? wayOf(pitch, yaw) : wayOf(0, person.yaw), feet = person.at
       if (tool && free) {
-        const swing = now - at[1], reload = now - at[2]
+        const swing = now - at[1]
         const action: WeaponAction = {
           tool, now, saberIgnited: up(IS.lit), saberSwinging: swing < SWING + RECOVER, saberSwingT: swing < SWING + RECOVER ? swing : -1, saberSwingSide: side, saberSwingTime: SWING, saberRecoverTime: RECOVER,
           laserFiring: false, lastFireTool: fired, lastFireAge: shotAge, crouching: up(IS.crouch), reloading: reload < RELOAD, reloadProgress: Math.min(1, reload / RELOAD),

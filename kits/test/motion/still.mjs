@@ -15,7 +15,7 @@ export function png(width, height, rgb) {
 
 const COLOURS = [[214, 168, 140], [70, 52, 40], [224, 224, 220], [72, 92, 120], [96, 118, 150], [70, 72, 80], [40, 40, 44]]
 /** `pose`: `{ h, J, m, anchor }` as drawn; `turns`: where to look from, radians round the figure from its front, one picture beside the other. */
-export function picture(asset, body, pose, held, turns, { width = 520, height = 1000, high = 19.5 } = {}) {
+export function picture(asset, body, pose, held, turns, { width = 760, height = 1000, high = 19.5 } = {}) {
   const W = width * turns.length, rgb = new Uint8Array(W * height * 3).fill(236), deep = new Float32Array(W * height).fill(-Infinity), scale = height / high
   body.pose(pose.J, pose.m, pose.anchor)
   const m = pose.m, long = Math.hypot(m[0], m[1], m[2]), axes = [0, 4, 8].map((o) => [m[o] / long, m[o + 1] / long, m[o + 2] / long]), feet = [m[12] + pose.anchor[0], m[13] + pose.anchor[1], m[14] + pose.anchor[2]]
