@@ -114,13 +114,15 @@ impl Front for Supermarket {
         // The portal: a deep frame from over the pavement to the top of its tower.
         if let Some((c, half)) = Self::portal(w.b, w.long()) {
             let x = (w.along() - c).abs();
-            if x < half + 3.0 && x > half - 4.0 && w.street >= 26 {
+            // Its foot is level: on a hill it clears the highest pavement in front of it.
+            let over = w.up - w.p.house.high - 26;
+            if x < half + 3.0 && x > half - 4.0 && over >= 0 {
                 return (w.far < 7.0).then_some(s.trim);
             }
             if x < half && d >= top && d <= top + 6 {
                 return (w.far < 7.0).then_some(s.trim);
             }
-            if x < half && w.street >= 26 && w.street < 29 {
+            if x < half && (0..3).contains(&over) {
                 return (w.far < 7.0).then_some(s.trim);
             }
             if x < half + 3.0 {
@@ -131,7 +133,8 @@ impl Front for Supermarket {
             return (w.far < 2.0).then_some(s.trim);
         }
         let (lo, hi) = Self::sign(w);
-        if let (_, Some(k)) = framed(w, w.along(), 1.0, w.long() - 1.0, lo, hi) {
+        // Whole or not at all: on a hill the pavement would cut a low sign off part way.
+        if let Some(k) = framed(w, w.along(), 1.0, w.long() - 1.0, lo, hi).1.filter(|_| lo >= w.p.house.high + 26) {
             return Some(k);
         }
         if w.p.shop.is_some() {
@@ -139,7 +142,8 @@ impl Front for Supermarket {
         }
         // A thin canopy over the pavement, hung from the wall on slender rods.
         let over = w.street - CANOPY;
-        if over == 0 && w.far < 10.0 && w.up < lo - 4 {
+        // Not round the wall's end, where the pavement beside it may lie a step lower.
+        if over == 0 && w.far < 10.0 && w.up < lo - 4 && w.end() > 0.5 {
             return Some(s.trim);
         }
         let rod = (w.along() + 14.0).rem_euclid(28.0) < 1.0;

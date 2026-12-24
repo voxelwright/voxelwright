@@ -6,8 +6,8 @@ architectural forms the core draws (`engine/core/src/bay/forms`), a colour schem
 wall (`facade_colours.py`), and what the street storey is for, so that the room behind the glass fits the front.
 
 The rules are data: `engine/sf/architecture/streets.json` has the types by use, year and neighbourhood, and
-`schemes.json` the colours. The result is `engine/sf/architecture/city.bin.br`, which `engine/sf/architecture.mjs`
-ships behind the place rules.
+`schemes.json` the colours. The result is `engine/sf/architecture/city.bin.br` with the schemes its measured walls made
+(`city-schemes.json`), which `engine/sf/architecture.mjs` ships behind the place rules.
 
   ~/.village/engine/bay/venv/bin/python engine/bay/architecture.py --dist <build> [--map map.png] [--only Mission]
   ~/.village/engine/bay/venv/bin/python engine/bay/architecture.py --outlines nhoods.geojson
@@ -245,39 +245,95 @@ def lab(rgb):
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
 
 
+MOST_SCHEMES = 4095
+
+
+def dress(wall):
+    """A wall as the game paints it, from the wall as it was photographed. Photographs of a narrow street are dark and
+    their paint greyer than the eye takes it, so the wall gains light and colour but keeps its hue. White and pale grey
+    walls become warm whites."""
+    light, a, b = wall
+    light += max(0.0, 80 - light) * 0.3
+    colour = math.hypot(a, b)
+    if colour < 5 and light > 62:
+        return np.array([light, a + 1, max(b, 0) + 8])
+    much = 1.0 if colour < 5 else 1.5 if colour < 30 else 1.2
+    return np.array([light, a * much, b * much])
+
+
 class Colours:
-    """The schemes, how near each is to a measured wall, and the mix a neighbourhood was measured to have."""
+    """The designed schemes, the walls that were measured, and the schemes made by painting the one in the other's colour.
+
+    A designed scheme says which colours go together. A measured wall says which colour the real one is. A building that
+    was measured keeps the trim, sash and door of the scheme nearest to it and gets its own wall. One that was not takes
+    after a measured one of its kind in its own neighbourhood."""
 
     def __init__(self, rules, measured=COLOURS):
         self.schemes = json.loads((DATA / "schemes.json").read_text())
+        self.designed = len(self.schemes)
         script = "import('./engine/page/palette.ts').then(m=>console.log(JSON.stringify([...m.palette()])))"
         table = np.array(json.loads(subprocess.run(["node", "-e", script], check=True, capture_output=True, cwd=SF.parents[1]).stdout)).reshape(-1, 4)[:, :3]
-        code = lambda t: 1 + int(t[1:]) if t[0] == "g" else 16 + int(t.split(".")[0]) * 10 + int(t.split(".")[1])
-        self.lab = lab(np.array([table[code(s["body"].split()[1])] for s in self.schemes]))
+        self.names = [f"g{i}" for i in range(15)] + [f"{h}.{t}" for h in range(24) for t in range(10)]
+        self.table = lab(table[1:256])
+        self.lab = np.array([self.of(s["body"]) for s in self.schemes])
         self.bold = np.array([s["id"] in rules["bold"] for s in self.schemes])
         self.fit = defaultdict(list)
         for i, s in enumerate(self.schemes):
             for f in dict.fromkeys(s["for"]):
                 self.fit[f].append(i)
+        self.made, self.pool = {}, defaultdict(list)
         self.walls = {}
         if measured.exists():
             for line in measured.open():
                 r = json.loads(line)
-                if r.get("body") and r.get("trust", 0) >= 1:
+                body, street = r.get("body"), r.get("street")
+                # One sunlit view that agrees with itself is worth more than a guess.
+                if body and (body["trust"] >= 1 or (body["lit"] >= 1 and body["spread"] < 10 and body["lab"][0] >= 45)):
                     x, z, w, d = r["key"]
-                    self.walls[(x, z, x + w, z + d)] = np.array(r["body"])
+                    self.walls[(x, z, x + w, z + d)] = (dress(body["lab"]), dress(street["lab"]) if street and street["trust"] >= 1 else None)
 
-    def near(self, wanted, form, taken, roll):
-        """One of the schemes nearest to a measured wall, but not the one next door unless the walls are alike."""
-        own = self.fit.get(form) or range(len(self.schemes))
+    def of(self, paint):
+        return self.table[self.names.index(paint.split()[1])]
+
+    def paint(self, wanted):
+        """The palette's name for the colour nearest to `wanted`."""
+        return self.names[int(np.argmin(np.linalg.norm((self.table - wanted) * (0.7, 1, 1), axis=1)))]
+
+    def near(self, wall, form, taken, roll):
+        """The scheme for a measured wall: one of the nearest designed ones, but not the one next door, in the wall's colour."""
+        wanted, street = wall
+        own = self.fit.get(form) or range(self.designed)
         off = {i: float(np.linalg.norm((self.lab[i] - wanted) * (0.6, 1, 1))) for i in own}
         best = sorted(own, key=off.get)
-        close = [i for i in best if off[i] < off[best[0]] + 6][:3]
+        close = [i for i in best if off[i] < off[best[0]] + 12][:4]
         free = [i for i in close if i not in taken] or close
-        return free[roll % len(free)]
+        like = free[roll % len(free)]
+        s = self.schemes[like]
+        # Cedar, zinc and glass are what they are: only paint, stucco, stone and brick take a colour.
+        if s["body"].split()[0] in ("wood", "steel", "glass") or off[like] < 6 and street is None:
+            return like
+        paint = lambda part, name: f"{s[part].split()[0]} {name}"
+        body = paint("body", self.paint(wanted))
+        base = s["base"]
+        if street is not None:
+            base = paint("base", self.paint(street))
+        elif np.linalg.norm((self.of(s["base"]) - self.of(s["body"]))[1:]) < 15:
+            # The street storey is the wall's own colour, a shade deeper, wherever the designed one is.
+            base = paint("base", self.paint(self.of(body) - (12, 0, 0)))
+        key = (like, body, base)
+        if key not in self.made:
+            if len(self.schemes) >= MOST_SCHEMES:
+                return like
+            self.made[key] = len(self.schemes)
+            self.schemes.append({**s, "id": f"{s['id']}-{len(self.schemes)}", "body": body, "base": base})
+        return self.made[key]
 
-    def guess(self, form, bold, taken, roll):
-        own = self.fit.get(form) or list(range(len(self.schemes)))
+    def guess(self, form, hood, bold, taken, roll):
+        pool = self.pool.get((hood, form), ())
+        if len(pool) >= 6 and roll % 100 < 75:
+            free = [i for i in pool if i not in taken] or pool
+            return free[(roll >> 10) % len(free)]
+        own = self.fit.get(form) or list(range(self.designed))
         some = [i for i in own if self.bold[i] == (roll % 1000 < bold * 1000)] or own
         free = [i for i in some if i not in taken] or some
         return free[(roll >> 10) % len(free)]
@@ -285,7 +341,7 @@ class Colours:
 
 def plan(found, records, hoods, rules, colours, shops):
     tree, trades_on = shops
-    out, taken = {}, {}
+    out, taken, painted = {}, {}, []
     # Along a street first, so that the house next door is known.
     order = sorted(found, key=lambda k: ((k[0] + k[2]) // 1000, (k[1] + k[3]) // 1000, k))
     for key in order:
@@ -310,13 +366,21 @@ def plan(found, records, hoods, rules, colours, shops):
         form = form_of(b, use, year, trades, programme, hood, rules, row if b["front"] else roll) if b["front"] >= 20 else "Plain"
         if programme == "Supermarket" and form == "BigBox":
             programme = "BigBox"
-        grid = (int(c.x) // 150, int(c.y) // 150)
-        near = [s for i in (-1, 0, 1) for j in (-1, 0, 1) for (x, z), s in taken.get((grid[0] + i, grid[1] + j), []) if abs(x - c.x) + abs(z - c.y) < 160]
-        wall = colours.walls.get(key)
         base = form if form != "Plain" else {"house": "EdwardianFlats", "industry": "IndustrialShed", "office": "TerracottaOffice"}.get(use, "EdwardianFlats" if year < 1920 else "StuccoRow" if year < 1995 else "ModernInfill")
-        scheme = colours.guess(base, hood["bold"], near, roll) if wall is None else colours.near(wall, base, near, roll)
-        taken.setdefault(grid, []).append(((c.x, c.y), scheme))
-        out[key] = {"form": form, "scheme": scheme, "programme": programme, "age": (roll >> 21) % 3, "variant": roll >> 24 & 15, "hood": name, "use": use, "year": year, "measured": wall is not None}
+        out[key] = {"form": form, "scheme": 0, "programme": programme, "age": (roll >> 21) % 3, "variant": roll >> 24 & 15, "hood": name, "use": use, "year": year, "measured": key in colours.walls}
+        painted.append((key not in colours.walls, len(painted), key, base, (c.x, c.y), roll, hood["bold"]))
+    # The measured walls first: the others take after them, and keep clear of the ones next door.
+    for guessed, _, key, base, (x, z), roll, bold in sorted(painted):
+        grid = (int(x) // 150, int(z) // 150)
+        near = [s for i in (-1, 0, 1) for j in (-1, 0, 1) for (u, v), s in taken.get((grid[0] + i, grid[1] + j), []) if abs(u - x) + abs(v - z) < 160]
+        name = out[key]["hood"]
+        if guessed:
+            scheme = colours.guess(base, name, bold, near, roll)
+        else:
+            scheme = colours.near(colours.walls[key], base, near, roll)
+            colours.pool[name, base].append(scheme)
+        taken.setdefault(grid, []).append(((x, z), scheme))
+        out[key]["scheme"] = scheme
     return out
 
 
@@ -327,7 +391,7 @@ def encode(made):
     corner = lambda v: min(2**21 - 1, max(0, v + 2**20))
     size = lambda v: min(2047, max(0, v))
     rows = sorted((corner(k[0]) << 43 | corner(k[1]) << 22 | size(k[2] - k[0]) << 11 | size(k[3] - k[1]),
-                   form[r["form"]] | r["scheme"] << 6 | programme[r["programme"]] << 16 | r["age"] << 21 | r["variant"] << 23) for k, r in made.items())
+                   form[r["form"]] | (r["scheme"] & 1023) << 6 | (r["scheme"] >> 10) << 27 | programme[r["programme"]] << 16 | r["age"] << 21 | r["variant"] << 23) for k, r in made.items())
     # Two outlines with the same bounds would be told apart by nothing.
     rows = [r for i, r in enumerate(rows) if not i or r[0] != rows[i - 1][0]]
     return np.array([r[0] for r in rows], "<u8").tobytes() + np.array([r[1] for r in rows], "<u4").tobytes(), len(rows)
@@ -375,6 +439,10 @@ if __name__ == "__main__":
     raw, count = encode(made)
     pack = "const z=require('zlib'),f=require('fs');f.writeFileSync(process.argv[1],z.brotliCompressSync(f.readFileSync(0),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11,[z.constants.BROTLI_PARAM_LGWIN]:24}}))"
     subprocess.run(["node", "-e", pack, str(args.out)], input=raw, check=True)
+    # The schemes the measured walls made, numbered on from the designed ones.
+    made_schemes = [{k: v for k, v in s.items() if k != "for"} for s in colours.schemes[colours.designed:]]
+    beside = args.out.with_name(args.out.name.split(".")[0] + "-schemes.json")
+    beside.write_text("[" + ",".join("\n  " + json.dumps(s) for s in made_schemes) + "\n]\n")
     print(f"  {count} buildings, {sum(r['measured'] for r in made.values())} with a measured wall -> {args.out} ({args.out.stat().st_size} bytes)")
     for name, of in sorted({r["hood"]: None for r in made.values()}.items()):
         rows = Counter(r["form"] for r in made.values() if r["hood"] == name)

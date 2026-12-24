@@ -146,7 +146,9 @@ impl Front for Church {
         }
         // A label over each arch.
         if let Some(o) = layout(self, w) {
-            if o.has_opening && o.mu.abs() < o.half + 1.6 && o.fy >= o.eff_head - o.half as i32 - 2 && o.fy <= o.eff_head {
+            // Whole or not at all: on a hill the pavement would cut the lower ones off part way.
+            let clear = w.bottom() + o.eff_head - o.half as i32 - 2 >= w.p.house.high + 26;
+            if clear && o.has_opening && o.mu.abs() < o.half + 1.6 && o.fy >= o.eff_head - o.half as i32 - 2 && o.fy <= o.eff_head {
                 let inside = Curve::Round.holds(o.mu, o.half, o.eff_head - 1 - o.fy);
                 let outer = Curve::Round.holds(o.mu, o.half + 1.6, o.eff_head - o.fy);
                 return (!inside && outer && w.far < 1.2).then_some(s.trim);

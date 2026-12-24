@@ -8,15 +8,20 @@
 //! 'ARC1'  u32 schemes  u32 buildings  u32 0
 //! schemes    × 8 u16   body, street storey, trim, accent, sash, door, roof, spare: kinds (material | colour << 8)
 //! buildings  × u64     the outline's bounds, ascending (`key`)
-//! buildings  × u32     form 0..6, scheme 6..16, programme 16..21, age 21..23, variant 23..27, zero above
+//! buildings  × u32     form 0..6, scheme 6..16 and its two high bits 27..29, programme 16..21, age 21..23,
+//!                         variant 23..27, zero above
 //! ```
 
 use super::forms::{self, Form};
 use super::*;
 
 const MAGIC: &[u8; 4] = b"ARC1";
-/// The word of a building holds ten bits of scheme.
-const MOST_SCHEMES: usize = 1 << 10;
+/// The word of a building holds twelve bits of scheme: ten beside its form, and two above everything else.
+const MOST_SCHEMES: usize = 1 << 12;
+
+fn scheme_of(word: u32) -> usize {
+    (word >> 6 & 1023 | word >> 27 << 10) as usize
+}
 const MOST_BUILDINGS: usize = 1 << 19;
 
 /// A designed set of colours. Every kind carries its own material.
@@ -137,9 +142,9 @@ impl Architecture {
         let words: Vec<u32> = word_bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         let valid = keys.windows(2).all(|p| p[0] < p[1])
             && words.iter().all(|w| {
-                w >> 27 == 0
+                w >> 29 == 0
                     && Form::of(w & 63).is_some()
-                    && ((w >> 6 & 1023) as usize) < schemes_n
+                    && scheme_of(*w) < schemes_n
                     && Programme::of(w >> 16 & 31).is_some()
             });
         valid.then_some(Self { schemes, keys, words })
@@ -152,7 +157,7 @@ impl Architecture {
             programme: Programme::of(w >> 16 & 31).unwrap_or_default(),
             age: (w >> 21 & 3) as u8,
             variant: (w >> 23 & 15) as u8,
-            scheme: self.schemes[(w >> 6 & 1023) as usize],
+            scheme: self.schemes[scheme_of(w)],
             listed: true,
         }
     }
@@ -319,6 +324,17 @@ mod tests {
             broken[at] = bad;
             assert!(Architecture::decode(&broken).is_none(), "byte {at}");
         }
+    }
+
+    #[test]
+    fn a_building_can_name_more_than_a_thousand_schemes() {
+        let many: Vec<Scheme> = (0..2100).map(|i| scheme(16 + (i % 240) as u8)).collect();
+        let (low, high) = ([10, 20], [90, 220]);
+        let n = 2057usize;
+        let word = Form::School as u32 | (n as u32 & 1023) << 6 | (n as u32 >> 10) << 27 | 15 << 23;
+        let found = Architecture::decode(&encode(&many, &[((low, high), word)])).expect("a sound pack").of(low, high).expect("listed");
+        assert_eq!((found.scheme, found.form, found.variant), (many[n], Form::School, 15));
+        assert!(Architecture::decode(&encode(&many[..n], &[((low, high), word)])).is_none(), "a scheme past the last");
     }
 
     #[test]

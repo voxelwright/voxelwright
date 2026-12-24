@@ -78,9 +78,20 @@ impl ChinatownShops {
         w.b.arch.variant & 2 == 0 && w.p.shop.is_some()
     }
 
-    fn balcony_on(w: &Wall, floor: i32) -> bool {
+    /// How far a place on a storey's floor is into its balcony. A quarter of the buildings have none, a quarter one the
+    /// width of each lot, a quarter one on every storey, and a quarter short ones in the middle of each lot.
+    fn balcony_at(w: &Wall, floor: i32, lot: Lot) -> Option<f32> {
         let start = if Self::low_pent(w) { 2 } else { 1 };
-        floor >= start && floor < w.floors.last().max(2) && (floor == start || w.b.arch.variant & 1 != 0)
+        if floor < start || floor >= w.floors.last().max(2) {
+            return None;
+        }
+        let end = lot.u.min(lot.wide - lot.u);
+        match w.roll(41) % 4 {
+            0 => None,
+            1 => (floor == start).then_some(end),
+            2 => Some(end),
+            _ => Some(end - lot.wide * 0.26).filter(|&e| e >= 0.0),
+        }
     }
 }
 
@@ -139,10 +150,8 @@ impl Front for ChinatownShops {
             }
         }
         let floor = w.floor();
-        if Self::balcony_on(w, floor) {
-            if let Some(k) = balcony(w, w.floors.line(floor), 4.5, 10, end) {
-                return Some(k);
-            }
+        if let Some(k) = Self::balcony_at(w, floor, lot).and_then(|into| balcony(w, w.floors.line(floor), 4.5, 10, into)) {
+            return Some(k);
         }
         if let Some(o) = layout(self, w).filter(|o| o.floor > 0) {
             let hood = if o.curve == Curve::Flat { parts::Hood::Shelf } else { parts::Hood::Label };
