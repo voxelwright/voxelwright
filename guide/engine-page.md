@@ -174,7 +174,7 @@ On the San Francisco landing view, open the gear to change upscaling before ente
 
   | Launch option | Mirror roughness | Reflection share |
   | --- | ---: | ---: |
-  | Normal launch | 0.12 | 0.40 |
+  | Normal launch | 0.20 | 0.34 |
   | `?style=default` | 0.24 | 0.24 |
 
   Style C dims reflections no brighter than the open sky to 30% of their intensity. A trace that misses also counts as sky. Reflections at least 3.5 times as bright as the sky keep their luminance and gain 25% saturation, so neon, lamps and lit windows stand out. Between puddles the road's own lamp and headlight streaks keep half of what the mirror would cover. It runs only on soaked asphalt (`stuff` 6) at night, so a dry clear-night road and every road by day are unchanged. `node engine/test/asphalt-look.mjs` checks its WGSL, runs Style C's WGSL step and the wet-night helpers against their CPU mirrors and a 256×256 flood-fill loop check without a GPU, and `wgsl-dawn-check` compiles it. Sign plates elsewhere share a kind with the Golden Gate's paint and are not marked yet (#662).

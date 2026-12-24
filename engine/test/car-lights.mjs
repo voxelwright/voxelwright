@@ -306,11 +306,14 @@ function runCpuChecks() {
     'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (zero on wet non-drift braking)',
   )
   const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
-  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
+  // A puff is one of a few thick lumps or of the many thin ones (#2573); their mean is the cover the rest was tuned to.
+  const coverMatch = puffsSrc.match(/\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\s*\*\s*\(thick \? ([0-9.]+) : ([0-9.]+)\)\],\s*i\s*\*\s*4\)/)
+  const thickFrom = Number(puffsSrc.match(/thick = lumpy > ([0-9.]+)/)?.[1] ?? NaN)
+  const lumpMean = coverMatch ? (1 - thickFrom) * Number(coverMatch[3]) + thickFrom * Number(coverMatch[4]) : 0
   const dryDriftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.40 : 0
   const wetSprayCover = coverMatch ? (Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22) * 0.42 : 1
   check(
-    Boolean(coverMatch) && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
+    Boolean(coverMatch) && Math.abs(lumpMean - 1) < 0.05 && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
     `puffs.ts tireSmoke keeps dry/drift cover intact (k=0.40 -> ${dryDriftCover.toFixed(3)}) while 4th-channel wet spray stays translucent (${wetSprayCover.toFixed(3)} <= 0.18)`,
   )
 

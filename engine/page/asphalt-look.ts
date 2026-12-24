@@ -224,8 +224,6 @@ fn asphStone(c: vec2i, fr: vec2f) -> vec4f {
 
 // Resolved peak and fine inclusion for the direct-light pass.
 var<private> asphPeaks: vec2f;
-// What the stones make of the wet road's mirror: each is its own wet face, and the binder between them shows little.
-var<private> asphGrit: f32 = 1.0;
 // The same further off, where a stone is under a pixel: wetter and drier grit, never finer than a pixel or two on
 // screen (\`foot\` is how much road, in cells, a pixel covers along the view), so the far road is no flat sheet either.
 // Its finest lattice is 2.5 cm.
@@ -379,9 +377,10 @@ export function asphaltWetNight(styleC: boolean, stuff: number, localWet: number
 }
 
 /** CPU mirror of `asphWetGain`: what a wet-night reflection `ratio` times as bright as the open sky is multiplied by. */
-export function asphaltWetGain(ratio: number): number {
+export function asphaltWetGain(ratio: number, puddle = 0): number {
   const lit = jsSmoothstep(ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ratio)
-  return ASPHALT.styleWetSky + (ASPHALT.styleWetLit - ASPHALT.styleWetSky) * lit
+  const sky = ASPHALT.styleWetSky + (ASPHALT.styleWetPoolSky - ASPHALT.styleWetSky) * puddle
+  return sky + (ASPHALT.styleWetLit - sky) * lit
 }
 
 /**
@@ -401,6 +400,9 @@ export function asphaltWetWgsl(styleC: boolean): string {
   return /* wgsl */ `
 // Style C wet night (#1082). Chosen when the shader is built; the previous look never runs the branch.
 const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
+// What the stones make of the wet road's mirror: each is its own wet face, and the binder between them shows little. The road's
+// look sets it; a world without surveyed streets has no such look, and leaves it at 1.
+var<private> asphGrit: f32 = 1.0;
 
 // 0..1: how much of the wet-night mirror a top face takes (asphalt only, soaked, at night).
 fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {

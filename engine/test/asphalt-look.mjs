@@ -365,7 +365,7 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
   assert.equal(asphaltWetNight(true, 7, 1, 0), 0, 'pavement: nothing changes')
   assert.equal(asphaltWetNight(true, 6, 1, 0), 1, 'soaked asphalt at night: all of it')
   const gain = wgslWet('asphWetGain', true)
-  for (let r = 0; r <= 6; r += 0.05) assert.ok(Math.abs(gain(r) - asphaltWetGain(r)) < 1e-9, `gain at ${r.toFixed(2)}`)
+  for (const pool of [0, 0.5, 1]) for (let r = 0; r <= 6; r += 0.05) assert.ok(Math.abs(gain(r, pool) - asphaltWetGain(r, pool)) < 1e-9, `gain at ${r.toFixed(2)}, pool ${pool}`)
   const rough = wgslWet('asphWetRough', true), lift = wgslWet('asphWetMirrorLift', true), own = wgslWet('asphWetOwn', true)
   for (const r of [0.045, 0.24, 0.84]) assert.equal(rough(r, 0), r, 'wn 0: roughness unchanged')
   for (const m of [0, 0.3, 1]) for (const p of [0, 0.5, 1]) assert.equal(own(m, p, 0), 1 - m, 'wn 0: the default mix(own, seen, m) share')
@@ -379,19 +379,23 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
 
 test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, NR-03)', () => {
   // A reflection as bright as the open overcast sky (or haze, or dimmer) is what lifted the soaked road to a flat
-  // grey-brown: it keeps under a third. One clearly brighter (a lamp, a neon sign, a lit window) keeps all of itself.
+  // grey-brown: it keeps under two thirds (a third until #2591, when the storm sky itself became dark and blue), and all but
+  // the whole of it in a pool, which is a sheet of water. One clearly brighter (a lamp, a neon sign, a lit window) keeps all of itself.
   // A sky miss is its own reference (ratio 1); the split pass's whitened reflected sky can still be ~1.3x the visible
   // sky where a traced hit compares against it, so the lit band starts clear of that.
   assert.ok(ASPHALT.styleWetLitFrom >= 1.45, 'the lit band starts clear of the reflected/visible sky mismatch')
-  for (const r of [0, 0.5, 0.8, 1, 1.2, 1.45]) assert.ok(asphaltWetGain(r) <= 0.35, `ratio ${r}: the sky's share ${asphaltWetGain(r).toFixed(3)} <= 0.35`)
+  for (const r of [0, 0.5, 0.8, 1, 1.2, 1.45]) {
+    assert.ok(asphaltWetGain(r) <= 0.65, `ratio ${r}: the sky's share ${asphaltWetGain(r).toFixed(3)} <= 0.65`)
+    assert.ok(asphaltWetGain(r, 1) >= 0.9 && asphaltWetGain(r, 1) <= 1, `ratio ${r}: a pool shows the sky ${asphaltWetGain(r, 1).toFixed(3)}`)
+  }
   for (const r of [ASPHALT.styleWetLitTo, 5, 20]) assert.equal(asphaltWetGain(r), 1, `ratio ${r}: a light keeps all of itself`)
   // Energy: no reflection comes out brighter than what it reflects, so a puddle never outshines the lamp in it.
-  for (let r = 0; r <= 40; r += 0.05) assert.ok(asphaltWetGain(r) <= 1 + 1e-12, `gain at ${r.toFixed(2)} is at most 1`)
+  for (let r = 0; r <= 40; r += 0.05) assert.ok(Math.max(asphaltWetGain(r), asphaltWetGain(r, 1)) <= 1 + 1e-12, `gain at ${r.toFixed(2)} is at most 1`)
   // Brightness order is kept: a brighter reflection never comes out darker.
   let last = -1
   for (let r = 0; r <= 8; r += 0.01) { const out = r * asphaltWetGain(r); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}`); last = out }
   // The mirror is sharper and stronger than the previous wet road's (0.24 roughness and 0.24 mirror between puddles).
-  assert.ok(ASPHALT.styleWetRough < 0.14, 'sharp enough to trace unblurred (rough < 0.14)')
+  assert.ok(ASPHALT.styleWetRough <= 0.2, 'sharper than the default wet road, with grit in it')
   assert.ok(ASPHALT.styleWetMirror > 0.24 && ASPHALT.styleWetMirror <= 0.6, 'between puddles: stronger, still not a puddle')
   // Clear night is a dry road: weather 0 means localWet 0, so the draft's clear-night road floor cannot move.
   assert.ok(ASPHALT.styleWetNightTo <= 0.5, 'by day the default wet road is kept')
@@ -430,5 +434,18 @@ test('lamp visibility uses the traced origin, sampled direction and first hit on
     assert.equal(calls.length, 1, file)
     const [[, origin, direction, hit]] = calls
     assert.ok(src.slice(0, calls[0].index).includes(`let ${hit} = ${trace}(${origin}, ${direction},`), file)
+  }
+})
+
+test('every world compiles: what the passes use of the road without asking for its look is in the part they all include', () => {
+  // march-shade.ts takes the look only where the walls are surveyed. `asphGrit` was declared there and read by every world, so
+  // the march of any other place was invalid (#2591).
+  const files = ['march-shade.ts', 'march-shade/finish.ts', 'march-shade/sun-sky.ts', 'march-shade/lit-primary.ts', 'march-trace.ts', 'march-trace/sky.ts', 'march-trace/refl.ts', 'car-reflections.ts']
+  const declared = new Set([...ASPHALT_WET_WGSL.matchAll(/(?:fn|const|var<private>) (asph\w+)/g)].map((m) => m[1]))
+  assert.ok(declared.has('asphGrit') && declared.size > 6)
+  for (const f of files) {
+    const src = readFileSync(new URL(`../page/${f}`, import.meta.url), 'utf8')
+    const own = new Set([...src.matchAll(/(?:let|var|fn|const) (asph\w+)/g)].map((m) => m[1]))
+    for (const m of src.matchAll(/^.*\b(asph(?!alt)\w+).*$/gm)) if (!/surveyedWalls/.test(m[0])) for (const [name] of m[0].matchAll(/\basph(?!alt)\w+/g)) assert.ok(declared.has(name) || own.has(name), `${f} uses ${name}, which only a surveyed world has`)
   }
 })

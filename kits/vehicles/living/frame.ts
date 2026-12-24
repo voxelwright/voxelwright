@@ -1,4 +1,5 @@
 // Per-frame driving physics/audio/FX/camera loop and dynamic vehicle light emission.
+import { tyreThrow } from './tyre-throw.ts'
 import { actions } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
 import { enterRank, type Footprint } from "../../../engine/page/hud-enter.ts"
@@ -83,19 +84,6 @@ export function wetTireSmokeLevel(
         !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0,
       )
   return wet && !drifting ? 0 : raw
-}
-
-const thrown: [number, number, number] = [0, 0, 0]
-/**
- * Where a tyre throws its smoke (#2573), in the units `fx.smoke` takes. The car's own air drags it along, so a fast slide leaves
- * a trail behind the car and not a puff behind the eye; a wheel that spins on the spot throws it back and out from the car's side.
- */
-export function tyreThrow(vel: readonly number[], front: readonly number[], right: readonly number[], side: number, spin: number, speed: number, up: number): readonly [number, number, number] {
-  const back = spin * Math.max(0, 1 - speed / 110) * 120, out = (18 + 34 * spin) * Math.sign(side)
-  thrown[0] = vel[0] * 0.9 - front[0] * back + right[0] * out
-  thrown[1] = up
-  thrown[2] = vel[2] * 0.9 - front[2] * back + right[2] * out
-  return thrown
 }
 
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {

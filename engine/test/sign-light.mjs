@@ -18,7 +18,8 @@ let n = 0
 const ok = (what, fn) => { fn(); n++; console.log(`ok - ${what}`) }
 
 /** What a sink is told, and nothing else of it. */
-const sink = (over = {}) => ({ quality: 'high', dark: 1, eyeX: 0, eyeY: 30, eyeZ: 0, fwdX: 0, fwdY: 0, fwdZ: 1, spots: [],
+const sink = (over = {}) => ({ quality: 'high', dark: 1, eyeX: 0, eyeY: 30, eyeZ: 0, fwdX: 0, fwdY: 0, fwdZ: 1, spots: [], points: [],
+  addPoint(...a) { this.points.push({ at: a.slice(0, 3), rgb: a.slice(3, 6), range: a[6] }) },
   addSpot(...a) { this.spots.push({ at: a.slice(0, 3), dir: a.slice(3, 6), rgb: a.slice(6, 9), range: a[9], keepHue: a[18] }) }, ...over })
 const lit = (light, over) => { const s = sink(over); light.lights(s); return s.spots }
 const peak = (s) => Math.max(...s.rgb)
@@ -48,6 +49,19 @@ ok('a neon blade the joinery hangs is a light of its tube\'s colour, out over th
     assert.ok(s.dir[2] > 0.5 && s.dir[1] < -0.5, 'out and down, never into the wall behind')
     assert.ok(Math.abs(s.at[0] - 521_000) < 25 && s.at[1] > 130 && s.at[1] < 160, `on the front it hangs from: ${s.at}`)
   }
+})
+
+ok('a neon blade lights the wall it hangs from, in its own colour; a board on a wall and a far blade do not', () => {
+  const light = createSignLight(); light.show({}, [], front(4 + 7 * 3))
+  const near = sink({ eyeX: 521_000, eyeY: 130, eyeZ: 668_100 }), far = sink({ eyeX: 521_000, eyeY: 130, eyeZ: 668_900 })
+  light.lights(near); light.lights(far)
+  assert.equal(near.points.length, 1)
+  const [halo] = near.points, [blade] = near.spots
+  assert.ok(halo.range >= 40 && Math.max(...halo.rgb) >= 0.2 * peak(blade), `a glow a wall can show: ${halo.rgb.map((v) => v.toFixed(2))} over ${halo.range} cells`)
+  assert.ok(Math.abs(halo.rgb[0] / halo.rgb[2] - blade.rgb[0] / blade.rgb[2]) < 1e-3, 'of the tube\'s hue')
+  assert.equal(far.points.length, 0, 'one light only, past where a wall can show it')
+  const wall = createSignLight(), seen = sink(); wall.show({}, [board([0, 60, 100])]); wall.lights(seen)
+  assert.equal(seen.points.length, 0)
 })
 
 ok('the shader still paints the tubes the way the lights read them', () => {
