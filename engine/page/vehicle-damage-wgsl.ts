@@ -53,6 +53,13 @@ export const VEHICLE_DAMAGE_SPEC = Object.freeze({
   scratchAaEndFw: 0.55,
   grainAaStartFw: 0.25,
   grainAaEndFw: 0.85,
+  facetKeep: 0.42,
+  facetDentTop: 0.30,
+  facetDentSide: 0.22,
+  scrapeMovedFromCells: 1.2,
+  scrapeMovedFullCells: 5.0,
+  lampCrackFrom: 0.30,
+  lampCrackFull: 0.80,
   tireDamageNoopEps: 0.001,
   tireShreddedThreshold: 1.5,
   tireContactHeightM: 0.16,
@@ -131,6 +138,45 @@ fn vehicleDamageWithPanelFold(
   return disp;
 }
 
+// Flat plates meeting in sharp folds, 0..1 over a sheet's two axes (fine cells): three triangle waves about 32, 25 and
+// 16 cm long at angles that never line up, each bent a little by the one before. A smooth push alone reads as rubber;
+// steel gives way in plates (#2590). A function of place alone, so the skin of two parts that touch folds as one.
+fn vehicleDamagePlates(a: f32, b: f32) -> f32 {
+  let t0 = abs(fract(a * 0.071 + b * 0.031) * 2.0 - 1.0);
+  let t1 = abs(fract(b * 0.093 - a * 0.038 + 0.30 * t0) * 2.0 - 1.0);
+  let t2 = abs(fract(a * 0.128 + b * 0.083 + 0.41) * 2.0 - 1.0);
+  return t0 * 0.45 + t1 * 0.34 + t2 * 0.21;
+}
+
+// What the plates add to the crash grid's push. Each axis of the push only ever falls short of the grid's (never past
+// it, so the skin stays clear of the tyres and the cabin as the grid left it), and by plates that vary across that
+// axis alone, so they squeeze nothing further along it and no triangle turns inside out. A push along or across the car
+// also dents its level tops down and its flanks in, by a share of itself.
+fn vehicleDamageFacets(q: vec3f, gridVal: vec4f, extent: vec3f) -> vec3f {
+  let push = abs(gridVal.xyz);
+  var add = vec3f(0.0);
+  if (push.x + push.y + push.z > 1e-4) {
+    let face = vehicleDamagePlates(q.y, q.z);
+    let top = vehicleDamagePlates(q.x, q.z);
+    let flank = vehicleDamagePlates(q.x, q.y);
+    let lateral = clamp(q.z / max(extent.z, 1e-4) * 2.0 - 1.0, -1.0, 1.0);
+    add = vec3f(
+      -gridVal.x * 0.42 * face,
+      -gridVal.y * 0.42 * top - (push.x + push.z) * 0.30 * top,
+      -gridVal.z * 0.42 * flank - push.x * 0.22 * flank * lateral,
+    );
+  }
+  return add;
+}
+
+// Paint goes where the skin was driven in against something, most along the folds: the grid's own strain reads near
+// zero on a face pushed back flat.
+fn vehicleDamageScrape(q: vec3f, gridVal: vec4f) -> f32 {
+  let moved = smoothstep(1.2, 5.0, length(gridVal.xyz));
+  let fold = smoothstep(0.62, 0.86, max(vehicleDamagePlates(q.y, q.z), vehicleDamagePlates(q.x, q.z)));
+  return moved * (0.20 + 0.45 * fold);
+}
+
 fn vehicleCrashSample(q: vec3f, extent: vec3f) -> vec4f {
   let uvw = clamp(q / extent, vec3f(0.0), vec3f(1.0));
   return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
@@ -138,7 +184,7 @@ fn vehicleCrashSample(q: vec3f, extent: vec3f) -> vec4f {
 
 fn vehicleCrashDispAt(q: vec3f, partId: u32, boneIdx: u32, extent: vec3f) -> vec3f {
   let gridVal = vehicleCrashSample(q, extent);
-  return vehicleDamageWithPanelFold(q, gridVal, partId, boneIdx, extent);
+  return vehicleDamageWithPanelFold(q, gridVal, partId, boneIdx, extent) + vehicleDamageFacets(q, gridVal, extent);
 }
 
 // Forward-gradient tangent transform J * t re-orthogonalized against the bent cofactor normal,
@@ -275,9 +321,9 @@ fn vehicleDamageVertex(
     let extent = max(cMeta.crashDimsTexel.xyz * texel, vec3f(1e-4));
     let q = cMeta.crashOriginScale.xyz + p * scale;
     let here = vehicleCrashSample(q, extent);
-    let dispFine = vehicleDamageWithPanelFold(q, here, ids.w, ids.x, extent);
+    let dispFine = vehicleDamageWithPanelFold(q, here, ids.w, ids.x, extent) + vehicleDamageFacets(q, here, extent);
     outPos = p + dispFine / scale;
-    outStrain = clamp(here.w, 0.0, 1.0);
+    outStrain = clamp(max(here.w, vehicleDamageScrape(q, here)), 0.0, 1.0);
 
     // Finite-difference deformation gradient J = I + d(disp)/dq and cofactor normal cof(J) * n
     // (matches carCrashBend in oracle-glb.ts; sculptedNormal's front_facing flip handles winding).
@@ -336,7 +382,8 @@ fn vehicleDamagePrevPosition(
         let prevExtent = max(cMeta.prevDimsTexel.xyz * cMeta.prevDimsTexel.w, vec3f(1e-4));
         let uvw = clamp(q / prevExtent, vec3f(0.0), vec3f(1.0));
         let prevVal = textureSampleLevel(prevCrashGrid, crashSampler, uvw, 0.0);
-        let prevDispFine = vehicleDamageWithPanelFold(q, prevVal, ids.w, ids.x, prevExtent);
+        let prevDispFine = vehicleDamageWithPanelFold(q, prevVal, ids.w, ids.x, prevExtent) +
+          vehicleDamageFacets(q, prevVal, prevExtent);
         outPos = p + prevDispFine / scale;
       } else {
         // First-impact frame: prevCrashGrid is the 1x1x1 zero fallback, so last frame's vertex was rest p.
@@ -465,6 +512,70 @@ struct VehicleGlassCrackMod {
   normalSlope: vec2f,
   alphaBoost: f32,
   frost: f32,
+}
+
+// A struck lamp's lens and housing (partId 12, 13), as the same mod the windows use: white crack lines (frost), dark
+// gaps where a shard is gone (alphaBoost) and a lean of its own for each shard that stayed. lampDamage is per corner,
+// so the lamp on the untouched side stays whole. Any other surface keeps what the windows' own cracks gave it (pane).
+// Nothing on an intact car: only the damaged pipeline calls it, in uniform control flow like every hook.
+fn vehicleDamageLampCrack(in: SculptedV, lampDamage: vec4f, fw: f32, pane: VehicleGlassCrackMod) -> VehicleGlassCrackMod {
+  var outMod = pane;
+  if (in.ids.w == 12u || in.ids.w == 13u) {
+    let left = in.rest.z < 0.0;
+    let hurt = select(
+      select(lampDamage.w, lampDamage.z, left),
+      select(lampDamage.y, lampDamage.x, left),
+      in.ids.w == 12u,
+    );
+    let crack = smoothstep(0.30, 0.80, clamp(hurt, 0.0, 1.0));
+    if (crack > 0.001) {
+      // Shards about 7 cm across with straight edges (the same cells the windows break into), each leaning its own way.
+      let q = vec2f(in.rest.z, in.rest.y * 0.82 + in.rest.x * 0.57) / 2.8;
+      let base = floor(q);
+      var nearest = 1e9;
+      var next = 1e9;
+      var seed = vec3f(0.5);
+      for (var oy = -1; oy <= 1; oy = oy + 1) {
+        for (var ox = -1; ox <= 1; ox = ox + 1) {
+          let cell = base + vec2f(f32(ox), f32(oy));
+          let h = vehicleGlassHash2(cell, 9.0);
+          let d = distance(q, cell + vec2f(0.5) + (h.xy - vec2f(0.5)) * 0.8);
+          if (d < nearest) {
+            next = nearest;
+            nearest = d;
+            seed = h;
+          } else if (d < next) {
+            next = d;
+          }
+        }
+      }
+      let near = 1.0 - smoothstep(0.35, 1.4, max(fw, 0.0));
+      let line = 1.0 - smoothstep(0.03, 0.10, next - nearest);
+      let gone = step(1.0 - 0.5 * crack, seed.z);
+      outMod.frost = crack * mix(0.12, line, near);
+      outMod.alphaBoost = crack * mix(0.30, gone, near);
+      outMod.normalSlope = (seed.xy - vec2f(0.5)) * (0.55 * crack * near);
+    }
+  }
+  return outMod;
+}
+
+// The housing behind the lens: an empty dark bucket where a shard is gone, frosted along the cracks, its light with it.
+fn vehicleDamageLampWear(in: SculptedV, surf: SculptedSurface, crack: VehicleGlassCrackMod) -> SculptedSurface {
+  var outSurf = surf;
+  if ((in.ids.w == 12u || in.ids.w == 13u) && crack.frost + crack.alphaBoost > 0.001) {
+    let gone = clamp(crack.alphaBoost, 0.0, 1.0);
+    let line = clamp(crack.frost, 0.0, 1.0) * (1.0 - gone);
+    var rgb = mix(outSurf.base.rgb, vec3f(0.62, 0.65, 0.68), line * 0.75);
+    rgb = mix(rgb, vec3f(0.012, 0.012, 0.014), gone * 0.94);
+    outSurf.base = vec4f(rgb, outSurf.base.a);
+    outSurf.coat = outSurf.coat * (1.0 - max(gone, line));
+    outSurf.rough = clamp(mix(outSurf.rough, 0.72, max(gone, line * 0.6)), 0.045, 1.0);
+    outSurf.metal = outSurf.metal * (1.0 - max(gone, line));
+    outSurf.f0 = mix(vec3f(outSurf.spec), outSurf.base.rgb, outSurf.metal);
+    outSurf.emissive = outSurf.emissive * (1.0 - gone * 0.95);
+  }
+  return outSurf;
 }
 
 // Vehicle-agnostic 6-pane -> 4-zone durable glassCrack mapping (0: front/Windshield+Sunroof,
