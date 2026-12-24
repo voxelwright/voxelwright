@@ -12,6 +12,11 @@ impl Drop for Street {
 }
 
 pub(super) fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
+    ground(|x, _| 20 + (x as usize).checked_div(metres_per_rise).unwrap_or(0) as i16, lines)
+}
+
+/// All road, its top cell at `(x, z)` metres as high as `height` says.
+pub(super) fn ground(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]]) -> Street {
     crate::bay::clear();
     let street = Street;
     let mut bytes = Vec::new();
@@ -37,8 +42,8 @@ pub(super) fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
     }
     for (size, stride) in [(101, 1), (201, 2)] {
         for i in 0..size * size {
-            let h = 20i16 + (((i % size) / stride) as usize).checked_div(metres_per_rise).unwrap_or(0) as i16;
-            bytes.extend(h.to_le_bytes());
+            let [x, z] = [i % size, i / size].map(|v| v as f32 / stride as f32);
+            bytes.extend(height(x, z).to_le_bytes());
         }
     }
     bytes.resize(bytes.len() + 2 * 201 * 201, 0); // ROAD, no tint

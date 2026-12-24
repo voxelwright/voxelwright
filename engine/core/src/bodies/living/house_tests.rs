@@ -426,3 +426,54 @@ fn a_soffit_stays_and_goes_with_its_awning() {
     assert_eq!(stands(&mut bodies), 0);
     assert_eq!(soffit(&mut bodies), 0, "with the rail gone");
 }
+
+/// As the lot really lies, on its two hills: a car that comes in from Clay by the middle window, or from Powell by the first.
+#[test]
+fn zz_hill() {
+    for (name, how, side, a) in [("clay", Stands { corner: [600, 720], turn: -1.735_7 }, 0usize, 6.28f32), ("powell", Stands { corner: [600, 400], turn: 0.09 }, 1, 3.33)] {
+        let mut site = crate::houses::tests::corner();
+        site.corner = how.corner.map(|v| v * 10);
+        site.turn = (how.turn * 1e6) as i32;
+        site.foot = 0;
+        let high = {
+            let site = site.clone();
+            move |x: f32, z: f32| {
+                let (s, c) = how.turn.sin_cos();
+                let (dx, dz) = (x - how.corner[0] as f32 * 0.1, z - how.corner[1] as f32 * 0.1);
+                let (a, o) = (dx * c + dz * s, dz * c - dx * s);
+                let q = if side == 0 { site.ground(0, a * 40.0) } else { site.ground(1, o * 40.0) };
+                (q / 4.0).round() as i16 - 1
+            }
+        };
+        let _street = super::road_tests::ground(high, &[]);
+        crate::bay::landmarks(true);
+        for (id, [x, z], foot, turn) in crate::landmarks::raise(std::slice::from_ref(&site)) {
+            assert_eq!(crate::bay::hero(id, x, z, foot, turn), 1);
+        }
+        let ground = site.ground(side, a * 40.0) / 4.0;
+        let (s, c) = how.turn.sin_cos();
+        let at = |a: f32, o: f32| [how.corner[0] as f32 + a * 10.0 * c - o * 10.0 * s, how.corner[1] as f32 + a * 10.0 * s + o * 10.0 * c];
+        let line = if side == 0 { at(a, 0.0) } else { at(0.0, a) };
+        for (car, kmh) in [("prius", 64.0), ("turbo", 64.0), ("patrol", 64.0), ("prius", 40.0)] {
+            let mut bodies = Bodies::new();
+            let id = fleet(&mut bodies, car, [line[0] as i32 - 100, ground as i32 + 3, line[1] as i32 - 9]);
+            assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() }));
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            assert!(bodies.keep(id, true) && bodies.breaks(id, true));
+            let half = the(&bodies, id).size[0] as f32 * 0.5;
+            let start = spot(&bodies, id);
+            let ahead = -12.0 - (start[0] + half - line[0]);
+            let body = bodies.list.iter_mut().find(|b| b.id == id).expect("a car");
+            body.pos[0] += ahead;
+            body.vel = [kmh * KMH, 0.0, 0.0];
+            let mut said = Vec::new();
+            for i in 0..90 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                if i % 6 == 0 { let p = spot(&bodies, id); said.push(format!("{:.0}/{:.0}", p[0] + half - line[0], the(&bodies, id).vel[0] / KMH)); }
+            }
+            eprintln!("{name} {car} {kmh}: rests at y {:.1} over ground {ground:.1}; nose/kmh {} edits {}", start[1], said.join(" "), bodies.ground.edits.len());
+        }
+    }
+}
