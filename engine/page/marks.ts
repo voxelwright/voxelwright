@@ -301,6 +301,41 @@ fn markLines(col: vec4f, skin: ptr<function, vec3f>, slot: u32, d: f32, w: f32, 
 // only where it can find one: where the square holds lines of that kind more than 14 degrees off the first of them.
 // A crossing is a segment over 30 degrees off the nearest one, so lines all within 14 degrees of one of them (a
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
+// Every street has been dug up (#2591): square cuts where a pipe was mended, now and then a trench down half a block. The survey
+// records few of them, so the rest are laid out here, on the city's own grid, which is turned 1 in 6 off the compass and so
+// stays whole numbers of cells wherever we are. x: how deep the point lies in one (cells, below 0 outside), y: whether its nearest
+// edge runs across the street, z: how old it is, 0 to 1. No street off that grid has any.
+fn markPatch(at: vec2i, fr: vec2f, u: vec2f) -> vec3f {
+  let east = abs(u.x) > abs(u.y);
+  let turn = select(-1, 1, (u.x * u.y > 0.0) == east);
+  let way = vec2f(6.0, f32(turn)) * 0.1643990;
+  if (max(abs(dot(u, way)), abs(u.y * way.x - u.x * way.y)) < 0.997) { return vec3f(-1e9, 0.0, 0.0); }
+  let e = vec2i(6 * at.x + turn * at.y, 6 * at.y - turn * at.x);
+  let ef = vec2f(6.0 * fr.x + f32(turn) * fr.y, 6.0 * fr.y - f32(turn) * fr.x);
+  let c = select(e.yx, e, east);
+  let cf = select(ef.yx, ef, east);
+  var best = vec3f(-1e9, 0.0, 0.0);
+  let i = vec2i(c.x >> 9u, c.y >> 8u);
+  let h = markHash(i & vec2i(4095));
+  if (h < 0.42) {
+    let r = fract(h * vec4f(971.3, 1723.7, 3301.1, 5233.9));
+    let size = vec2f(9.0 + 27.0 * r.x * r.x, 5.0 + 12.0 * r.y);
+    let mid = vec2f(42.1, 21.0) + (r.zw * 2.0 - 1.0) * (vec2f(40.0, 19.5) - size);
+    let d = size - abs((vec2f(f32(c.x & 511), f32(c.y & 255)) + cf) * 0.1643990 - mid);
+    best = vec3f(min(d.x, d.y), select(0.0, 1.0, d.x < d.y), fract(h * 7919.0));
+  }
+  let k = vec2i(c.x >> 12u, c.y >> 10u);
+  let t = markHash((k & vec2i(1023)) + vec2i(5000, 77));
+  if (t < 0.6) {
+    let r = fract(t * vec3f(977.1, 1861.3, 4093.7));
+    let a = (f32(c.x & 4095) + cf.x) * 0.1643990;
+    let b = (f32(c.y & 1023) + cf.y) * 0.1643990;
+    let d = vec2f(min(a - 60.0 * r.y, 670.0 - 200.0 * r.z - a), 3.4 - abs(b - 20.0 - 128.0 * r.x));
+    let deep = min(d.x, d.y);
+    if (deep > best.x) { best = vec3f(deep, select(0.0, 1.0, d.x < d.y), 0.35 + 0.5 * r.y); }
+  }
+  return best;
+}
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
   markStop = 0.0;
@@ -359,6 +394,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   // The nearest lane's middle (how far off, to which side, its condition), the deepest a point is inside a repair, and iron.
   var laneOff = 1e9;
   var laneSide = 0.0;
+  var laneWay = vec2f(1.0, 0.0);
   var lanePci = 100.0;
   var laneWide = 1.0;
   var cutIn = -1e9;
@@ -472,7 +508,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         let past = max(max(-tt, tt - l), 0.0);
         let off = abs(side) + past;
         if (abs(side) < ${ROAD_WIDTHS.laneWear / 2} + wq && past < 12.0 && off < laneOff) {
-          laneOff = off; laneSide = side; laneWide = wq; lanePci = clamp(f32(payload), 0.0, 100.0);
+          laneOff = off; laneWay = u; laneSide = side; laneWide = wq; lanePci = clamp(f32(payload), 0.0, 100.0);
         }
       }
       case ${ROAD_STYLES.repair}u: {
@@ -529,6 +565,18 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   // at last craze, and oil drips between them. A mark's own rut stands in where no lane says where its wheels run.
   let fr = p - floor(p);
   let coated = min(red, 1.0) + min(green, 1.0) > 0.0;
+  var mended = 0.0;
+  if (!FAST_SHADE && laneOff < 1e8 && !coated && t < 900.0) {
+    let old = markPatch(at, fr, laneWay);
+    // A crew works one lane at a time, so a cut stops at the lane's edge.
+    let rim = ${ROAD_WIDTHS.laneWear / 2} - abs(laneSide);
+    if (min(old.x, rim) > cutIn) {
+      cutIn = min(old.x, rim);
+      mended = old.z;
+      let edge = select(vec2f(-laneWay.y, laneWay.x), laneWay, old.y > 0.5 && old.x < rim);
+      cutWide = max(0.5 * length(vec2f(along * dot(edge, v), across * (edge.x * v.y - edge.y * v.x))), 0.01);
+    }
+  }
   let lane = laneOff < 1e8 && cutIn < 1.0;
   var blot = 0.5;
   if (!FAST_SHADE && (coated || lane)) { blot = mix(0.5, markField(at, fr, 4u), clamp((12.0 - across) / 8.0, 0.0, 1.0)); }
@@ -581,7 +629,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     let hand = cutIn + 0.5 * (markField(at, fr, 2u) - 0.5) * (1.0 - smoothstep(0.2, 0.8, across));
     let inside = markBand(cutIn, 0.0, 1e6, cutWide);
     repaired = inside;
-    let fill = 0.46 + 0.20 * (markField(at, fr, 3u) - 0.5);
+    let fill = 0.46 + 0.42 * mended + 0.20 * (markField(at, fr, 3u) - 0.5);
     c = mix(c, vec4f(col * fill, 0.0), inside);
     skin = mix(skin, vec3f(0.22, 0.28, 0.0), inside);
     rut *= 1.0 - inside;

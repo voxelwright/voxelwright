@@ -5,6 +5,10 @@ export const SIDEWALK_WORDS = 16384
 export const SIDEWALKS = /* wgsl */ `
 fn walkWord(i: u32) -> f32 { return bitcast<f32>(marks[i]); }
 fn walkPair(i: u32) -> vec2f { return vec2f(walkWord(i), walkWord(i + 1u)); }
+// How much water a flag holds where the ray met it: each lies a little differently, and the joints between them run full.
+var<private> walkWater: f32 = 0.0;
+// How much of the pixel is the tooled joint between two flags: it breaks their mirror.
+var<private> walkCut: f32 = 0.0;
 struct WalkSurface { colour: vec3f, face: vec3f }
 fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32, fast: bool) -> WalkSurface {
   let bare = WalkSurface(col, normal);
@@ -107,6 +111,8 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let slab = markHash(vec2i(floor(uv / pitch))) - 0.5;
   let cut = max(markBand(edge.x, -0.115, 0.115, footprint.x), markBand(edge.y, -0.115, 0.115, footprint.y));
   let lip = max(markBand(edge.x, 0.115, 0.25, footprint.x), markBand(edge.y, 0.115, 0.25, footprint.y));
+  walkCut = cut * weight * (1.0 - cap);
+  walkWater = weight * (1.0 - cap) * (0.10 + 0.34 * slab + 0.30 * exp(-0.55 * min(abs(edge.x), abs(edge.y))) + 0.30 * wash);
   let sand = (markHash((at & vec2i(2047)) * 5 + vec2i(fr * 5.0)) - 0.5) * (1.0 - smoothstep(0.1, 0.27, pixel));
   // Dust settles just inside the curb. A darker tide mark breaks up
   // individual flags without repeating a stain at every joint.

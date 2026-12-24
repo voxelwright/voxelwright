@@ -532,16 +532,19 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
               wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
               if (stuff == 6u) { wp.puddle = asphPool(wp.puddle); }
+              let flags = asphWetPaving(packed);
+              ${world.options.surveyedWalls ? 'if (flags) { wp.puddle = clamp(0.6 * wp.puddle + smoothstep(0.02, 0.34, walkWater) * wetNight, 0.0, 1.0); }' : ''}
               let thin = select(1.0, wp.film, stuff == 6u);
               effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight) + 0.14 * wetNight * (1.0 - thin);
-              let wetMirror = (wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight)) * mix(0.60, 1.0, thin);
+              let wetMirror = (wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight) * select(1.0, 2.6, flags)) * mix(0.60, 1.0, thin);
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
-              mirror = max(mirror, wetMirror * grit * select(1.0, markSheen, stuff == 6u));
+              mirror = max(mirror, wetMirror * grit * select(1.0, markSheen, stuff == 6u)${world.options.surveyedWalls ? ' * select(1.0, 1.0 - 0.8 * walkCut, flags)' : ''});
               // Where a lamp lies on the film each wet stone flashes and the binder between them is black; where none does the road is calm.
               let flash = smoothstep(0.03, 0.30, dot(own, vec3f(0.2126, 0.7152, 0.0722)));
               own *= mix(1.0, (0.45 + 0.55 * pow(min(grit, 1.75), 1.0 + 1.2 * flash)) * mix(0.85, 1.0, thin), wetNight);
               // A soaked slab is darker and cooler than the lamp over it, like the road beside it.
-              if (asphWetPaving(packed)) { own *= mix(vec3f(1.0), vec3f(0.42, 0.50, 0.62), wetNight); }
+              // It takes little water to darken it: damp or streaming, concrete is much the same shade.
+              if (flags) { own *= mix(vec3f(1.0), vec3f(0.26, 0.31, 0.40), wetNight / max(wp.localWet, 0.05) * smoothstep(0.03, 0.30, wp.localWet)); }
               ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
@@ -555,6 +558,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               mirror = max(mirror, simpleWet * 0.28);
             }
           }
+        } else if (asphWetPaving(packed) && g.weather.y > 0.01) {
+          // The kerb's side is as wet as its top.
+          own *= mix(vec3f(1.0), vec3f(0.34, 0.38, 0.46), asphWetStreet(packed, stuff, 1.0, g.day) * smoothstep(0.03, 0.30, g.weather.y));
         }
         if (isWater) {
           if (waterStyle > 0.001) {

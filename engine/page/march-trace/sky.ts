@@ -116,6 +116,22 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
 `
 export const RAIN_PUDDLE_WGSL = SKY_COLUMN + ROAD_WATER + /* wgsl */ `
 // Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
+// Wind, splashes and shoes carry the rain a step or two in under an awning: its flags are damp, not dry. The same four columns, 3.2 m apart.
+fn blownRain(p: vec3f, level: u32) -> f32 {
+  let spacing = 32.0 * ROAD_UNIT;
+  // (From 1.2 m up: a step up the hill the flags themselves are higher than here.)
+  let above = p + vec3f(0.0, 12.0 * ROAD_UNIT, 0.0);
+  let f = fract(p.xz / spacing - 0.5);
+  var open = 0.0;
+  for (var i = 0u; i < 4u; i++) {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let w = mix(1.0 - f, f, corner);
+    let d = (corner - f) * spacing;
+    open += w.x * w.y * verticalSkyColumn(above + vec3f(d.x, 0.0, d.y), level);
+  }
+  return 0.8 * smoothstep(0.0, 0.4, open);
+}
+
 fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
   // At an awning, a hard 10 cm shadow cuts square holes into a continuous
   // reflection. Interpolate four sky columns on a world-aligned splash
@@ -131,6 +147,7 @@ fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
       let d = (corner - f) * spacing;
       visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
     }
+    if (visibility < 0.8) { visibility = max(visibility, blownRain(p, level)); }
     return visibility;
   }
   let center = verticalSkyColumn(p, level);
@@ -165,7 +182,7 @@ fn rainWets(p: vec3f, level: u32, packed: u32, wet: f32) -> bool {
     visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
     if (visibility * wet > 0.01) { return true; }
   }
-  return false;
+  return blownRain(p, level) * wet > 0.01;
 }
 
 // How high water stands: 0 where it starts to, below that a film that thins to damp stone. On a surveyed road it follows the
@@ -175,12 +192,12 @@ fn waterStand(p: vec3f, n: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
   let road = stuff == 6u && shadeExtra.skyReflect.w > 0.0;
-  let noise = low * 0.68 + mid * 0.32;
+  let noise = select(low * 0.68 + mid * 0.32, low * 0.5 + mid * 0.5, road);
   // On a steep street rain does not stand, but it does not leave either: it runs down it as a film, deepest where the ground is.
   let grade = dot(n.xz, n.xz) / max(n.y * n.y, 0.01);
   let shed = 0.24 * grade / (0.0036 + grade);
   let rag = noise2(p.xz * 0.23 + shadeExtra.patWet.xy) - 0.5;
-  let field = select(noise + retention, 0.40 + 0.75 * (noise - 0.5) + 0.16 * rag + 1.3 * (retention + shed) + 0.22 * roadGutter - 0.35 * shed, road);
+  let field = select(noise + retention, 0.36 + 0.80 * (noise - 0.5) + 0.30 * rag + 1.3 * (retention + shed) + 0.22 * roadGutter - 0.35 * shed, road);
   return field - (0.52 - 0.16 * wet);
 }
 // The trace and its roughness classifier must agree on where water stands.
@@ -201,8 +218,14 @@ fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wid
       let puddle = smoothstep(0.0, 0.12 + 0.04 * localWet, stand) * smoothstep(0.04, 0.26, localWet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
       var outN = n;
       let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
-        * (0.030 * localWet * (1.0 - puddle * 0.65));
+        * (0.030 * localWet * (1.0 - puddle * 0.35));
       outN = vec3f(outN.x + microWet.x, outN.y, outN.z + microWet.y);
+      // Rain keeps every sheet of water moving, so what stands in it breaks into short pieces.
+      if (wide > 0.8) {
+        let at = 2.0 * (p.xz * 0.37 + shadeExtra.patRipple.zw) + vec2f(0.55, -0.41) * g.time;
+        let stir = vec2f(noise2(at), noise2(at.yx + vec2f(37.0, 11.0))) - vec2f(0.5);
+        outN += vec3f(stir.x, 0.0, stir.y) * (0.055 * puddle * min(g.weather.x * 1.5, 1.0) * smoothstep(0.8, 2.5, wide));
+      }
       if (shadeExtra.skyReflect.w >= 0.0 && g.weather.x > 0.01 && puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
         let ripFade = smoothstep(0.65, 2.2, wide) * puddle * min(g.weather.x, localWet);
         let r0 = p.xz * 0.25 + shadeExtra.patRipple.xy;
