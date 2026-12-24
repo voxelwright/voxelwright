@@ -270,8 +270,10 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        // How far off the nearest is that does not give, and what does, each with how far off it is.
-        let (mut blocked, mut thins) = (f32::MAX, Vec::new());
+        // How far off the nearest is that does not give, in each strip of the car's way a cell wide, and what does, each
+        // with how far off it is. A window's pane gives though the pier beside it does not: the car meets that by itself.
+        let strip = |s: f32| (s - wide[0]).max(0.0) as usize;
+        let (mut blocked, mut thins) = (vec![f32::MAX; strip(wide[1]) + 1], Vec::new());
         let mut found = Breach { car, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3] };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
@@ -321,7 +323,11 @@ impl Bodies {
                     }
                     let near = off(cell(from)).0.min(off(cell(to - 1)).0);
                     if !gives {
-                        blocked = blocked.min(near);
+                        for k in from..to {
+                            if let Some(b) = blocked.get_mut(strip(off(cell(k)).1)) {
+                                *b = b.min(near);
+                            }
+                        }
                         continue;
                     }
                     if y == roof - 1 && row.iter().any(|&(c, kind)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD)) {
@@ -334,11 +340,12 @@ impl Bodies {
                 }
             }
         }
-        if blocked < off(at).0 + ROOM {
+        let clear = |c: [i32; 3], near: f32| blocked.get(strip(off(c).1)).is_none_or(|&b| near < b - ROOM);
+        if !clear(at, off(at).0) {
             return None;
         }
-        // (What stands against something thick, or beside it, is left for the crash into that.)
-        found.cells.extend(thins.into_iter().filter(|t| t.0 < blocked - ROOM).flat_map(|t| t.1));
+        // (What stands before something thick is left for the crash into that.)
+        found.cells.extend(thins.into_iter().filter(|t| t.1.iter().all(|&(c, _)| clear(c, t.0))).flat_map(|t: (f32, Vec<_>)| t.1));
         if found.cells.is_empty() {
             return None;
         }
