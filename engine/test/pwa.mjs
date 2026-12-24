@@ -305,6 +305,7 @@ import {
     prepend() {}, append() {}, replaceChildren() {},
     addEventListener() {},
     removeEventListener() {},
+    querySelector: () => null,
     querySelectorAll: () => [],
     ...extra,
   })
@@ -386,9 +387,11 @@ console.log('ok pwa')
 
 // Installed controls and cold/warm launch contracts (#1627).
 import { readFileSync } from 'node:fs'
-import { gameLink, gameLaunches, playControls, playLock, shareGame } from '../page/pwa-play.ts'
+import { PLAY_LOCK_KEYS, gameLink, gameLaunches, playControls, playLock, shareGame } from '../page/pwa-play.ts'
 {
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.ok(PLAY_LOCK_KEYS.includes('KeyW') && PLAY_LOCK_KEYS.includes('KeyT') && PLAY_LOCK_KEYS.includes('KeyN') && PLAY_LOCK_KEYS.includes('KeyR') && PLAY_LOCK_KEYS.includes('Tab') && PLAY_LOCK_KEYS.includes('Escape'), 'keyboard lock covers Ctrl+W/T/N/R/Tab/Escape')
+  assert.ok(!PLAY_LOCK_KEYS.includes('KeyI'), 'keyboard lock leaves KeyI free for DevTools Ctrl+Shift+I')
   const manifest = JSON.parse(read('../../services/deploy/manifest.webmanifest'))
   assert.equal(manifest.launch_handler.client_mode, 'focus-existing')
   assert.deepEqual(manifest.shortcuts.map(s => [s.name, gameLink(new URL(s.url, 'https://vw.test').searchParams)]), [
@@ -410,7 +413,22 @@ import { gameLink, gameLaunches, playControls, playLock, shareGame } from '../pa
   const api = { lock: async value => { calls.push(value) }, unlock: () => calls.push('release') }
   Object.defineProperty(navigator, 'keyboard', { configurable: true, value: api })
   globalThis.screen = { orientation: api }
-  playControls(false, false).update(true, true)
+  // Non-installed browser tab: no lock while windowed, locks PLAY_LOCK_KEYS in fullscreen, unlocks on pause or exit.
+  const tab = playControls(false, false)
+  tab.update(true, true)
+  await Promise.resolve()
+  assert.deepEqual(calls, [], 'non-installed windowed tab does not lock keyboard or orientation')
+  doc.fullscreenElement = {}
+  doc.dispatchEvent(new Event('fullscreenchange'))
+  await Promise.resolve()
+  tab.update(false, false)
+  tab.update(true, false)
+  await Promise.resolve()
+  doc.fullscreenElement = null
+  doc.dispatchEvent(new Event('fullscreenchange'))
+  tab.dispose()
+  assert.deepEqual(calls, [PLAY_LOCK_KEYS, 'release', PLAY_LOCK_KEYS, 'release'], 'non-installed fullscreen tab locks and releases PLAY_LOCK_KEYS')
+  calls.length = 0
   const desktop = playControls(true, false)
   desktop.update(true, false)
   desktop.update(true, true)
@@ -420,7 +438,7 @@ import { gameLink, gameLaunches, playControls, playLock, shareGame } from '../pa
   desktop.update(true, false)
   await Promise.resolve()
   desktop.dispose()
-  assert.deepEqual(calls, [['Escape', 'Tab'], 'release', ['Escape', 'Tab'], 'release'])
+  assert.deepEqual(calls, [PLAY_LOCK_KEYS, 'release', PLAY_LOCK_KEYS, 'release'])
   calls.length = 0
   const phone = playControls(true, true)
   phone.update(true, false)

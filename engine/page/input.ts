@@ -247,6 +247,41 @@ export const pressable = (target: EventTarget | null) => typeof Element !== 'und
 /** Whether the focus is inside an open dialog: keys there are the dialog's, and none means what it means everywhere (#383). */
 export const inDialog = (target: EventTarget | null) => typeof Element !== 'undefined' && target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
 
+/**
+ * Physical keys whose `Ctrl+<key>` browser default is preserved during active gameplay:
+ * modifier keys themselves, Escape (pause/unlock), browser zoom (`game-ux` rule 14; `page-zoom.ts`), and F5/F11/F12.
+ */
+const CTRL_HOTKEY_ALLOW_CODES = new Set([
+  'ControlLeft', 'ControlRight',
+  'ShiftLeft', 'ShiftRight',
+  'AltLeft', 'AltRight',
+  'MetaLeft', 'MetaRight',
+  'Escape',
+  'Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract', 'Digit0', 'Numpad0',
+  'F5', 'F11', 'F12',
+])
+
+/**
+ * Whether a `keydown` event during active gameplay should call `preventDefault()` to stop holding `Ctrl`
+ * (e.g. crouch/descend with WASD, R, F, etc.) from triggering browser hotkeys (Save, Bookmark, Find, Reload, Print,
+ * Select All, Tab switch, and Close Tab when Keyboard Lock is active).
+ */
+export function shouldBlockCtrlHotkey(
+  e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'code'>,
+  hasSelection = false,
+): boolean {
+  if (!e.ctrlKey || e.metaKey || e.altKey) return false
+  if (CTRL_HOTKEY_ALLOW_CODES.has(e.code)) return false
+  // Keep DevTools (Ctrl+Shift+I) available unless Studio already consumed it in Layer 0.
+  if (e.shiftKey && e.code === 'KeyI') return false
+  // Keep Ctrl+C working when the player actively highlighted selectable text (e.g. chat log).
+  if (!e.shiftKey && e.code === 'KeyC' && hasSelection) return false
+  return true
+}
+
+/** Grace window (ms) after releasing Ctrl so a racing browser-level Ctrl+W unload is still caught. */
+const CTRL_UNLOAD_GRACE_MS = 250
+
 /** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
 const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
 const TAP_SLOP_PX = 24
@@ -471,8 +506,9 @@ export function input(
   const stick: [number, number] = [0, 0]
   let movementLocks = 0
   let stickSide: 'left' | 'right' | null = 'left'
+  let lastCtrlAt = -Infinity
   const resetForMode = (mode: Mode) => {
-    if (!(mode.keepHeld ?? !mode.solid)) down.clear()
+    if (!(mode.keepHeld ?? !mode.solid)) { down.clear(); lastCtrlAt = -Infinity }
     right = 0; up = 0
   }
   const top = () => stack[stack.length - 1]
@@ -664,9 +700,20 @@ export function input(
   addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
   // (Not the mouse events a browser makes up after a touch.)
   addEventListener('mousemove', (e) => { if (e.isTrusted && (e.movementX || e.movementY) && !(e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents) used('mouse') }, true)
+  const isInActivePlay = (target: EventTarget | null = typeof document !== 'undefined' ? document.activeElement : null): boolean =>
+    hsm.engaged && !hsm.keysShut && !hsm.topModal && !top()?.text && !still() && !written(target) && !inDialog(target)
+  const ctrlActive = (): boolean =>
+    down.has('ControlLeft') || down.has('ControlRight') || performance.now() - lastCtrlAt < CTRL_UNLOAD_GRACE_MS
+
   hsm.setPlayKeyDispatcher((ev: KeyEventLike) => {
     const e = ev as unknown as KeyboardEvent
     if (written(e.target) || top()?.text) return false
+    // Prevent holding Ctrl during active gameplay (e.g. crouch/descend + WASD/R/F/Tab) from triggering browser hotkeys.
+    if (isInActivePlay(e.target)) {
+      if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.ctrlKey) lastCtrlAt = performance.now()
+      const hasSelection = typeof getSelection === 'function' && Boolean(getSelection()?.toString())
+      if (shouldBlockCtrlHotkey(e, hasSelection)) e.preventDefault()
+    }
     // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
     // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)
     if (PRESSES.has(e.code) && pressable(e.target)) {
@@ -701,6 +748,7 @@ export function input(
   addEventListener('pointerdown', (e) => { pointed = e.target instanceof Element ? e.target.closest(CONTROL) : null }, true)
   addEventListener('focusin', (e) => { if (e.target !== pointed) pointed = null }, true)
   addEventListener('keyup', (e) => {
+    if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && down.has(e.code)) lastCtrlAt = performance.now()
     down.delete(e.code)
     // ⌘ let go: any letter or digit pressed under it has had its keyup swallowed by the system.
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
@@ -708,9 +756,22 @@ export function input(
   // A window that is left never hears the keys or touches come up.
   let dragLook: { startX: number; startY: number; x: number; y: number; moved: boolean } | null = null
   let lockFailures = 0
-  const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; dragLook = null; cancel() }
+  const clearAll = () => { down.clear(); lastCtrlAt = -Infinity; touch.move = null; touch.turn = null; dragLook = null; cancel() }
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
+  // In a non-fullscreen browser tab, browsers intercept Ctrl+W / Ctrl+Shift+W / Ctrl+F4 before JS `keydown` runs.
+  // Guard `beforeunload` only while Ctrl is actively held in gameplay so accidental crouch+forward never silently kills
+  // the tab, while leaving normal closing, pausing (Esc -> Settings), F5, and navigation completely unimpeded.
+  addEventListener('beforeunload', (e: BeforeUnloadEvent) => {
+    if (!isInActivePlay() || !ctrlActive()) return
+    // A native leave-site prompt swallows keyup events; clear held keys so Ctrl never sticks after canceling.
+    down.clear()
+    lastCtrlAt = -Infinity
+    e.preventDefault()
+    e.returnValue = ''
+  })
+  // Prevent Ctrl+Click (macOS) or right-click over the canvas from popping up the browser context menu mid-play.
+  canvas.addEventListener('contextmenu', (e) => { if (isInActivePlay(e.target)) e.preventDefault() })
   // Pointer lock & Escape coordination live in AppHsm (#1493): zero exitPointerLock monkey-patching or wall-clock debounces.
   const onPointerLockError = () => {
     pressTaken = false
