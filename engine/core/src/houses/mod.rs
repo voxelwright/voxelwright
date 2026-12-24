@@ -543,8 +543,7 @@ impl House {
         a >= 0.0 && o >= 0.0 && a < f32::from(self.lot[0]) && o < f32::from(self.lot[1])
     }
 
-    /// Whether what the survey has standing at a place is gone for this house: its lot, and the strip of pavement the old
-    /// outline stood on.
+    /// Its lot, and the strip of pavement round it that the old outline stood on.
     pub fn clears(&self, u: f32, w: f32) -> bool {
         let (a, o) = self.at(u, w);
         let [left, front, right, back] = self.clears.map(f32::from);

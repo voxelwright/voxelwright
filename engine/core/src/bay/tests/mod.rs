@@ -104,6 +104,29 @@ fn nothing_is_left_of_an_outline_beside_the_lot_of_the_whole_building_in_its_pla
     reset();
 }
 
+/// A street lamp near its front goes on standing: over the pavement a whole building has its own bays and awnings and no more.
+#[test]
+fn a_lamp_stands_before_a_whole_building() {
+    let post = [300, 160, 185, 300, 239, 185, 12, i32::from(kind(STEEL, grey(4)))];
+    let mut bytes = pack();
+    bytes.extend(b"SFST");
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(post.iter().flat_map(|v| v.to_le_bytes()));
+    reset();
+    landmarks(true);
+    let mut site = crate::houses::Site::level([2300, 2000], 0, 160);
+    site.streets = 1;
+    for (id, [x, z], foot, turn) in landmarks::raise(std::slice::from_ref(&site)) {
+        assert_eq!(hero(id, x, z, foot, turn), 1);
+    }
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = bytes));
+    assert_eq!(load(), 1);
+    assert!((200..215).any(|z| kind_single(300, 200, z) != 0), "the building is there");
+    let stands = (170..235).filter(|&y| kind_single(300, y, 185) != 0).count();
+    assert_eq!(stands, 65, "cells of a post 1.5 m before it");
+    reset();
+}
+
 /// And a neighbour that comes up to the lot's side is there as high as its roof beside that, not as high as it is elsewhere.
 #[test]
 fn a_neighbours_roof_goes_on_to_the_side_of_the_lot() {

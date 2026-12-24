@@ -883,8 +883,9 @@ impl LandmarkPack {
     #[inline]
     pub fn owns_world(&self, u: f32, up: f32, over_g: f32, w: f32) -> bool {
         if let Some(house) = &self.house {
-            // (Past its lot it clears only what stood over the pavement and its kerb.)
-            return house.clears(u, w) && (over_g > 0.2 || over_g >= 0.0 && house.in_lot(u, w));
+            // (Only its lot: a lamp and a tree on the pavement before it are the street's. `Pack::clear_outline` has taken
+            // away what the survey had of the old building there.)
+            return over_g >= 0.0 && house.in_lot(u, w);
         }
         if self.flags & FLAG_OWNS_OVER_GROUND != 0 {
             if over_g < 0.0 {
@@ -923,7 +924,7 @@ impl LandmarkPack {
 
     #[inline]
     pub fn mask_at(&self, u: f32, w: f32) -> u8 {
-        if self.house.as_ref().is_some_and(|h| h.clears(u, w)) {
+        if self.house.as_ref().is_some_and(|h| h.in_lot(u, w)) {
             return MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN;
         }
         self.mask_grid.as_ref().and_then(|g| g.sample_metres(u, w)).unwrap_or(0)
