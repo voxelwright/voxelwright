@@ -5,8 +5,10 @@ import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import type { World } from '../world.ts'
 
 /**
- * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
- * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
+ * Generates the raster half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
+ * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`). `cs_refl_classify`
+ * writes the same targets from compute by default (#2646); this one draws for Phase 6 GI, whose depth
+ * binding is a depth texture, and for the A/B switch (`?cs_surface_gbuf=0`).
  * Outputs half-res depth (reversed-Z `depth32float`), world normal + linearZ (`rgba16float`), analytic motion
  * vectors (`rgba16float`, `prevUV - jitUV` in `.xy`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
  * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
