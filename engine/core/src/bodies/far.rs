@@ -746,7 +746,8 @@ impl Bodies {
         // A bottle stands directly on its shelf. A chip through both must
         // release loose stock without re-evaluating the storeys above (#1443).
         // Keep the usual structural check outside the room and for masonry.
-        let local = Self::fitting_chip(in_shop, hit_materials);
+        // A shot through the hole that the last one left breaks nothing, so nothing above has less to stand on (#2504).
+        let local = (radius == 1 && hit_materials == 0) || Self::fitting_chip(in_shop, hit_materials);
         let size = if local { Self::DISPLAY_SUPPORT } else { rel_size };
         made + self.release_box(at, radius, size, usize::MAX)
     }

@@ -1429,6 +1429,21 @@ fn a_phone_burst_finishes_every_wide_display_check_before_acknowledging() {
 }
 
 #[test]
+fn a_shot_through_an_old_hole_brings_nothing_down() {
+    // A brick ledge that the support rule would let go, were it asked: what a house over a hollow shop is like (#2504).
+    let ledge = kind(crate::kinds::BRICK, OWN);
+    for (block, falls) in [(false, false), (true, true)] {
+        let mut b = Bodies::new();
+        let at = [160, 800, 160];
+        b.ground.push(Edit::Boxes(vec![BoxRun { x0: 170, x1: 186, y0: 830, y1: 834, z0: 156, z1: 164, kind: ledge }]), false, None);
+        if block { b.ground.push(Edit::Boxes(vec![BoxRun { x0: 158, x1: 163, y0: 798, y1: 803, z0: 158, z1: 163, kind: ledge }]), false, None); }
+        b.blast(at, 1, None, false);
+        for _ in 0..120 { b.advance(1.0 / 60.0); }
+        assert_eq!(b.ground.region([176, 831, 160], [1; 3]).cells[0] == 0, falls, "hit on brick: {block}");
+    }
+}
+
+#[test]
 fn an_unstocked_room_does_not_extend_the_phone_queue() {
     let mut b = Bodies::new();
     b.tier = Tier::Phone;
