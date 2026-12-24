@@ -123,6 +123,8 @@ export function createSculptedCarRuntime(
     ownedWheelIds.clear()
     effects.reset()
     damageBridge.beginFrame()
+    // The shadows are cast between this and `beginPrepare`, and must read the panel angles that prepare will draw (#2590).
+    if (!frameAdvancedSincePrepare) frame.number++
     frameAdvancedSincePrepare = true
     for (const slot of slots) {
       resetInstances(slot)
@@ -146,9 +148,11 @@ export function createSculptedCarRuntime(
   }
 
   function beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void {
-    if (!frameAdvancedSincePrepare) damageBridge.beginFrame()
+    if (!frameAdvancedSincePrepare) {
+      damageBridge.beginFrame()
+      frame.number++
+    }
     frameAdvancedSincePrepare = false
-    frame.number++
     plates.beginFrame()
     effects.reset()
     frame.worldGroup = worldGroup

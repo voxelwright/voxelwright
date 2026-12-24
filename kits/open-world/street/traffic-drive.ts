@@ -47,6 +47,7 @@ import {
 import {
   along,
   boxGap,
+  boxesApart,
   comesAgainst,
   crossingGap,
   offLine,
@@ -526,45 +527,143 @@ export function createTrafficDrive(tc: TrafficShared) {
     return true
   }
 
-  const drive = (dt: number, view: View, t: number) => {
-    if (dt <= 0) return
-    const simTime = tc.simTimeNow()
-    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
-      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
-    }
-    const rainNow = tc.o.rain()
-    tc.obstacles.length = 0
-    tc.aiObstacles.length = 0
-    tc.emitters.length = 0
-    tc.pedPts.length = 0
-    tc.stalledPerRoad.clear()
-    tc.activeCongested.clear()
-    tc.stuckRobotaxis.length = 0
-    tc.obstacleGrid.clear()
-    tc.aiObstacleGrid.clear()
-    tc.trafficGrid.clear()
-    tc.maxTrafficSpeed = 0
-    tc.liveVehicleGrid.clear()
-    tc.pedNearMissGrid.clear()
-    tc.liveEntries.length = 0
-    for (const k of blockedRoads) tc.activeCongested.add(k)
+  /** Whether a car's box stands in something solid, by its corners and the middles of its sides and its nose. */
+  const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number, checkBuildings: boolean): boolean => {
+    const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
+    const rx = -fz, rz = fx
+    const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
+    return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
+      || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
+  }
 
-    const pushObstacle = (ob: TrafficObstacle) => {
-      const idx = tc.obstacles.length
-      tc.obstacles.push(ob)
-      const r = Math.max(ob.long, ob.wide) + 8
-      tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, r)
+  /** Where each of `tc.obstacles` stands and how far it reaches whichever way it is turned, three numbers each: every car looks over
+   * all of them at every step, and nearly all lie behind it or beside its way. */
+  let spots = new Float64Array(3 * 512)
+  const pushObstacle = (ob: TrafficObstacle) => {
+    const idx = tc.obstacles.length
+    tc.obstacles.push(ob)
+    tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, Math.max(ob.long, ob.wide) + 8)
+    if (idx * 3 >= spots.length) { const more = new Float64Array(spots.length * 2); more.set(spots); spots = more }
+    spots[idx * 3] = ob.x; spots[idx * 3 + 1] = ob.z; spots[idx * 3 + 2] = ob.long + ob.wide + 3
+  }
+  const LEAD: { gap: number; ob: TrafficObstacle | undefined } = { gap: Infinity, ob: undefined }
+  /** How far a car can go on before one obstacle, or `Infinity` if that is not in its way. `tc.meCarScratch` is the car. */
+  const gapTo = (c: Car, r: Road, hx: number, hz: number, ob: TrafficObstacle, simTime: number, pedYieldBuf: number): number => {
+    if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) return Infinity
+    if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) return Infinity
+    let g = trafficObstacleGap(tc.meCarScratch, ob)
+    if (g === Infinity) return g
+    // A car that stands keeps the lean it had: pointed at a parked car beside its lane by that alone, it would stand there for good.
+    if (c.v < 6 && c.steerYaw && !ob.car && !ob.alive && !ob.isPedestrian && !ob.isCrater) {
+      const me = tc.meCarScratch, straight = c.heading - c.steerYaw
+      me.hx = Math.cos(straight); me.hz = Math.sin(straight)
+      g = trafficObstacleGap(me, ob)
+      me.hx = hx; me.hz = hz
+      if (g === Infinity) return g
     }
-    const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
-      const idx = tc.liveEntries.length
-      tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
-      const r = Math.max(halfL, halfW) + 32
-      tc.liveVehicleGrid.insertCircle(idx, x, z, r)
+    if (ob.stood !== undefined && c.overtake?.aroundBody) {
+      if (willClear(c, r, hx, hz, ob, g)) return Infinity
+    } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
+    return g
+  }
+  /** The obstacle a car comes to first and how far off it is, into `LEAD`. */
+  const nearestAhead = (c: Car, r: Road, hx: number, hz: number, simTime: number, pedYieldBuf: number) => {
+    const at = spots, n = tc.obstacles.length, x = c.x, z = c.z, side = c.model.wide / 2
+    let gap = Infinity, ob: TrafficObstacle | undefined, tied = false
+    for (let i = 0, k = 0; i < n; i++, k += 3) {
+      const dx = at[k] - x, dz = at[k + 1] - z, reach = at[k + 2], ahead = dx * hx + dz * hz, across = dz * hx - dx * hz
+      // Behind it, too far on, or off its way whichever way it is turned (`trafficObstacleGap` says `Infinity` to all three).
+      if (!(ahead > -reach && ahead < 400 + reach && across < side + reach && across > -side - reach)) continue
+      const g = gapTo(c, r, hx, hz, tc.obstacles[i], simTime, pedYieldBuf)
+      if (g < gap) { gap = g; ob = tc.obstacles[i]; tied = false } else if (g === gap && ob) tied = true
     }
+    if (tied) {
+      // Two at the same distance: the first in the order the grid gives them.
+      const count = tc.obstacleGrid.queryRadius(x, z, 450, tc.obIdxScratch)
+      for (let oi = 0; oi < count; oi++) {
+        const one = tc.obstacles[tc.obIdxScratch[oi]]
+        if (gapTo(c, r, hx, hz, one, simTime, pedYieldBuf) === gap) { ob = one; break }
+      }
+    }
+    LEAD.gap = gap; LEAD.ob = ob
+  }
+  /** What stopped a car's last move, for `sweptInto`: how it waits for it, and the street's own car if it is one. */
+  type Swept = { wait: string; car: Car | undefined }
+  const BOX_WAS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_IS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_ITS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }
+  /** What a car's move from `was` (at height `wasY`) to where it now is ran into: something solid, or somebody's body deeper than before. */
+  const sweptInto = (c: Car, wasY: number, checkBuildings: boolean): Swept | null => {
+    const pBox = BOX_WAS, nBox = BOX_IS
+    nBox.x = c.x; nBox.z = c.z; nBox.heading = c.heading; nBox.halfL = pBox.halfL = c.model.long / 2; nBox.halfW = pBox.halfW = c.model.wide / 2
+    // (Where it was is asked only once it runs into something: nearly always it does not.)
+    if (obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, wasY, checkBuildings)) return { wait: 'blast', car: undefined }
+    if (!bodiesNear(c)) return null
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car, its = BOX_ITS
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        its.x = oCar.x; its.z = oCar.z; its.heading = oCar.heading; its.halfL = oCar.model.long / 2; its.halfW = oCar.model.wide / 2
+        if (stepDeepensOverlap(pBox, nBox, its)) return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.y - c.y) > 25) continue
+        if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle', car: undefined }
+      }
+    }
+    return null
+  }
+  /** Whether any other body in the street is so near a car that the two could touch. */
+  const bodiesNear = (c: Car): boolean => {
+    const x = c.x, z = c.z, mine = c.model.long / 2 + c.model.wide / 2
+    for (let i = 0; i < tc.liveEntries.length; i++) {
+      const le = tc.liveEntries[i], o = le.car ?? le
+      if (o !== c && !boxesApart(o.x - x, o.z - z, mine + le.halfL + le.halfW)) return true
+    }
+    return false
+  }
+  /** The body a slow car stands in, more than two cells deep: `null` for none, and the car if it is one of the street's own. */
+  const overlapped = (c: Car): { car: Car | undefined } | null => {
+    if (!bodiesNear(c)) return null
+    const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
+    const hl = c.model.long / 2, hw = c.model.wide / 2
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
+        if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) return { car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) return { car: undefined }
+      }
+    }
+    return null
+  }
 
+  /** Who comes fast enough for a car to wait for at a crossing, of those `gather` saw. */
+  const fast: TrafficObstacle[] = []
+  const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
+    const idx = tc.liveEntries.length
+    tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
+    const r = Math.max(halfL, halfW) + 32
+    tc.liveVehicleGrid.insertCircle(idx, x, z, r)
+  }
+  /** Writes down everybody and everything in the street for this step: what a car may have to stop for, drive round or come up against. Gives
+   * the people that a car may pass too close. */
+  const gather = (simTime: number, rainNow: number): [number, number][] => {
     for (let ti = 0; ti < tc.traffic.length; ti++) {
       const c = tc.traffic[ti]
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const rtStuck = vehicleRtStuckOf(c.lifecycle)
       if (rtStuck) tc.stuckRobotaxis.push(c)
       const stalled = Boolean(rtStuck || isRetiring(c.lifecycle) || (c.v < 2 && !isQueued(c.lifecycle) && (c.stuck ?? 0) > 1.2))
@@ -604,13 +703,13 @@ export function createTrafficDrive(tc: TrafficShared) {
     tc.streetMacro?.tick(tc.simMs(), rainNow, tc.craters)
 
     for (const c of tc.depotCars) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle)) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: 0, hx: ch, hz: sh })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: 0, hx: ch, hz: sh })
@@ -620,21 +719,21 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.pushAiObstacle({ x: h.x, z: h.z, halfL: h.r, halfW: h.r, v: 0, hx: 1, hz: 0, isCrater: true })
     }
     for (let j = 0; j < tc.cables.length; j++) {
-      const c = tc.cables[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.cables[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     for (let j = 0; j < tc.trams.length; j++) {
-      const c = tc.trams[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.trams[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     tc.aliveBoxes.length = 0
-    const fast: TrafficObstacle[] = []
+    fast.length = 0
     for (const th of tc.o.alive.things) {
       const w = tc.o.alive.where(th)
       if (w) {
@@ -676,6 +775,156 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (let k = 0; k < nearMissPeds.length; k++) {
       tc.pedNearMissGrid.insertPoint(k, nearMissPeds[k][0], nearMissPeds[k][1])
     }
+    return nearMissPeds
+  }
+  /** Whether something solid stands close before a car, by the street's own surface or in it: rubble, a wall it broke, a barrier. */
+  const runsUpAgainst = (c: Car, onSurface: boolean, hx: number, hz: number, simTime: number): boolean => {
+    c.dmgAt = simTime
+    c.dmgX = c.x
+    c.dmgZ = c.z
+    let dmgHit = false
+    const d1 = c.model.long * 0.5 + 4
+    const d2 = c.model.long * 0.5 + 14
+    const hw = Math.max(0, c.model.wide * 0.5 - 1)
+    const rx = -hz, rz = hx
+    for (let di = 0; di < 2 && !dmgHit; di++) {
+      const dProbe = di === 0 ? d1 : d2
+      const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
+      if (onSurface) {
+        const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
+        const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+        if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+          dmgHit = true
+          if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
+          break
+        }
+      }
+      if (tc.isBarrierAt(px, c.y, pz, false)) {
+        dmgHit = true
+        if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
+          tc.craters.push({ x: px, z: pz, r: 24 })
+        }
+        break
+      }
+      // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
+      if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
+        dmgHit = true
+        break
+      }
+    }
+    return dmgHit
+  }
+  /** A car before a road that is shut for good turns round, or takes a way out near it, or goes when nobody sees. Whether that is all it does this step. */
+  const leaveBlocked = (c: Car, i: number, r: Road, view: View): boolean => {
+    if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
+    const back = roads.get(`${r.way}/${r.b}/${r.a}`)
+    if (back) {
+      const ns = Math.max(0, back.len - c.s!)
+      let backClearOfCraters = !back.blocked
+      if (!backClearOfCraters) {
+        backClearOfCraters = true
+        for (let ds = ns + 15; ds <= back.len; ds += 25) {
+          lanePoint(back, 0, ds, tc.Q)
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
+        }
+      }
+      if (backClearOfCraters) {
+        lanePoint(back, 0, ns, tc.Q)
+        if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, back, 0, ns, view)
+          return true
+        }
+      } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true }
+    } else {
+      // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
+      // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
+      // around the roadblock instead of stalling indefinitely (#1774).
+      let escaped = false
+      const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
+      if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
+        let bestCand: typeof r | null = null
+        let bestS = 0
+        let bestDist = Infinity
+        const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
+        const near = roadsNearPoint(c.x, c.z, 180)
+        for (let ni = 0; ni < near.length; ni++) {
+          const cand = near[ni]
+          if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
+          const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
+          const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
+          lanePoint(cand, 0, candS, tc.Q)
+          const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
+          if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
+          // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
+          let chordBlocked = false
+          for (let step = 1; step <= 4; step++) {
+            const frac = step * 0.2
+            const sx = c.x + (tc.Q.x - c.x) * frac
+            const sz = c.z + (tc.Q.z - c.z) * frac
+            if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
+              chordBlocked = true
+              break
+            }
+            const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
+            if (sy > baseY + 6) {
+              chordBlocked = true
+              break
+            }
+          }
+          if (chordBlocked) continue
+          if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
+          if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
+          bestCand = cand
+          bestS = candS
+          bestDist = dist
+        }
+        if (bestCand) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, bestCand, 0, bestS, view)
+          escaped = true
+        }
+      }
+      if (escaped) return true
+      if (tc.unseen(c.x, c.z, view)) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true
+      }
+      if ((c.stuck ?? 0) > 3.5 && allowEscape) {
+        const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        if (c.emergency === 'police' && !tc.racing) c.racer = undefined
+        tc.aiStats.deadlocksResolved++
+        tc.retireOrRemove(c, i, view, dBlk)
+        return true
+      }
+    }
+    return false
+  }
+
+  const drive = (dt: number, view: View, t: number) => {
+    if (dt <= 0) return
+    const simTime = tc.simTimeNow()
+    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
+      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
+    }
+    const rainNow = tc.o.rain()
+    tc.obstacles.length = 0
+    tc.aiObstacles.length = 0
+    tc.emitters.length = 0
+    tc.pedPts.length = 0
+    tc.stalledPerRoad.clear()
+    tc.activeCongested.clear()
+    tc.stuckRobotaxis.length = 0
+    tc.obstacleGrid.clear()
+    tc.aiObstacleGrid.clear()
+    tc.trafficGrid.clear()
+    tc.maxTrafficSpeed = 0
+    tc.liveVehicleGrid.clear()
+    tc.pedNearMissGrid.clear()
+    tc.liveEntries.length = 0
+    for (const k of blockedRoads) tc.activeCongested.add(k)
+
+    const nearMissPeds = gather(simTime, rainNow)
 
     tc.racers.length = 0
     if (tc.racing?.line) {
@@ -726,7 +975,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         continue
       }
 
-      const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const faces = tc.vehicles.face(c), hx = tc.vehicles.faceX[faces], hz = tc.vehicles.faceZ[faces]
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
@@ -734,72 +983,22 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
-      const obCount = tc.obstacleGrid.queryRadius(c.x, c.z, 450, tc.obIdxScratch)
-      for (let oi = 0; oi < obCount; oi++) {
-        const ob = tc.obstacles[tc.obIdxScratch[oi]]
-        if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) continue
-        if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) continue
-        let g = trafficObstacleGap(tc.meCarScratch, ob)
-        if (g === Infinity) continue
-        // A car that stands keeps the lean it had: pointed at a parked car beside its lane by that alone, it would stand there for good.
-        if (c.v < 6 && c.steerYaw && !ob.car && !ob.alive && !ob.isPedestrian && !ob.isCrater) {
-          const me = tc.meCarScratch, straight = c.heading - c.steerYaw
-          me.hx = Math.cos(straight); me.hz = Math.sin(straight)
-          g = trafficObstacleGap(me, ob)
-          me.hx = hx; me.hz = hz
-          if (g === Infinity) continue
-        }
-        if (ob.stood !== undefined && c.overtake?.aroundBody) {
-          if (willClear(c, r, hx, hz, ob, g)) continue
-        } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
-        if (g < gap) {
-          body = ob.stood !== undefined ? ob : undefined
-          gap = g
-          lead = ob.v * (ob.hx * hx + ob.hz * hz)
-          why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
-          leadCar = ob.car
-          leadAlive = !!ob.alive
-          hitCrater = !!ob.isCrater
-        }
+      nearestAhead(c, r, hx, hz, simTime, pedYieldBuf)
+      if (LEAD.ob) {
+        const ob = LEAD.ob
+        body = ob.stood !== undefined ? ob : undefined
+        gap = LEAD.gap
+        lead = ob.v * (ob.hx * hx + ob.hz * hz)
+        why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
+        leadCar = ob.car
+        leadAlive = !!ob.alive
+        hitCrater = !!ob.isCrater
       }
       {
         const onSurface = !r.bridge && !(r.layer > 0) && !r.excavatedTunnel
         const needCheck = c.dmgAt === undefined || simTime - c.dmgAt >= 0.12 || Math.hypot(c.x - (c.dmgX ?? 0), c.z - (c.dmgZ ?? 0)) >= 10
         if (needCheck) {
-          c.dmgAt = simTime
-          c.dmgX = c.x
-          c.dmgZ = c.z
-          let dmgHit = false
-          const d1 = c.model.long * 0.5 + 4
-          const d2 = c.model.long * 0.5 + 14
-          const hw = Math.max(0, c.model.wide * 0.5 - 1)
-          const rx = -hz, rz = hx
-          for (let di = 0; di < 2 && !dmgHit; di++) {
-            const dProbe = di === 0 ? d1 : d2
-            const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
-            if (onSurface) {
-              const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
-              const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
-              if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
-                dmgHit = true
-                if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
-                break
-              }
-            }
-            if (tc.isBarrierAt(px, c.y, pz, false)) {
-              dmgHit = true
-              if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
-                tc.craters.push({ x: px, z: pz, r: 24 })
-              }
-              break
-            }
-            // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
-            if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
-              dmgHit = true
-              break
-            }
-          }
-          tc.vehicles.setFlag(c, VF_DMG_HIT, dmgHit)
+          tc.vehicles.setFlag(c, VF_DMG_HIT, runsUpAgainst(c, onSurface, hx, hz, simTime))
         }
         if (tc.vehicles.hasFlag(c, VF_DMG_HIT)) {
           gap = 0; lead = 0; why = 'blast'; hitCrater = true
@@ -1392,90 +1591,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         tc.aiStats.deadlocksResolved++
       }
 
-      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0)) {
-        if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
-        const back = roads.get(`${r.way}/${r.b}/${r.a}`)
-        if (back) {
-          const ns = Math.max(0, back.len - c.s!)
-          let backClearOfCraters = !back.blocked
-          if (!backClearOfCraters) {
-            backClearOfCraters = true
-            for (let ds = ns + 15; ds <= back.len; ds += 25) {
-              lanePoint(back, 0, ds, tc.Q)
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
-            }
-          }
-          if (backClearOfCraters) {
-            lanePoint(back, 0, ns, tc.Q)
-            if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, back, 0, ns, view)
-              continue
-            }
-          } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
-        } else {
-          // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
-          // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
-          // around the roadblock instead of stalling indefinitely (#1774).
-          let escaped = false
-          const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
-          if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
-            let bestCand: typeof r | null = null
-            let bestS = 0
-            let bestDist = Infinity
-            const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
-            const near = roadsNearPoint(c.x, c.z, 180)
-            for (let ni = 0; ni < near.length; ni++) {
-              const cand = near[ni]
-              if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
-              const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
-              const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
-              lanePoint(cand, 0, candS, tc.Q)
-              const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
-              if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
-              // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
-              let chordBlocked = false
-              for (let step = 1; step <= 4; step++) {
-                const frac = step * 0.2
-                const sx = c.x + (tc.Q.x - c.x) * frac
-                const sz = c.z + (tc.Q.z - c.z) * frac
-                if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
-                  chordBlocked = true
-                  break
-                }
-                const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
-                if (sy > baseY + 6) {
-                  chordBlocked = true
-                  break
-                }
-              }
-              if (chordBlocked) continue
-              if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
-              if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
-              bestCand = cand
-              bestS = candS
-              bestDist = dist
-            }
-            if (bestCand) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, bestCand, 0, bestS, view)
-              escaped = true
-            }
-          }
-          if (escaped) continue
-          if (tc.unseen(c.x, c.z, view)) {
-            tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-          }
-          if ((c.stuck ?? 0) > 3.5 && allowEscape) {
-            const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-            if (c.emergency === 'police' && !tc.racing) c.racer = undefined
-            tc.aiStats.deadlocksResolved++
-            tc.retireOrRemove(c, i, view, dBlk)
-            continue
-          }
-        }
-      }
+      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0) && leaveBlocked(c, i, r, view)) continue
 
       const endLeft = c.road!.len - c.s!
       const dNow = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
@@ -1569,43 +1685,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
           || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
         const checkBuildings = latChanged || Math.abs(c.laneShift ?? 0) > 1 || Math.abs(c.overtakeShift ?? 0) > 1 || Math.abs(c.sirenYieldShift ?? 0) > 1
-        const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number): boolean => {
-          const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
-          const rx = -fz, rz = fx
-          const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
-          return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
-            || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
-        }
-        const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        const prevInBarrier = obbHitsBarrier(pBox, prevPose.y)
-        const findSweptBlocker = () => {
-          const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-          if (!prevInBarrier && obbHitsBarrier(nBox, c.y)) {
-            return { wait: 'blast' as const, car: undefined }
-          }
-          const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
-          for (let j = 0; j < nLv; j++) {
-            const le = tc.liveEntries[tc.lvIdxScratch[j]]
-            if (le.car === c) continue
-            if (le.car) {
-              const oCar = le.car
-              if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, { x: oCar.x, z: oCar.z, heading: oCar.heading, halfL: oCar.model.long / 2, halfW: oCar.model.wide / 2 })) {
-                return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
-              }
-            } else {
-              if (Math.abs(le.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle' as const, car: undefined }
-            }
-          }
-          return null
-        }
-        let swept = findSweptBlocker()
+        BOX_WAS.x = prevPose.x; BOX_WAS.z = prevPose.z; BOX_WAS.heading = prevPose.heading
+        let swept = sweptInto(c, prevPose.y, checkBuildings)
         if (swept && latChanged) {
           const hitBarrier = swept.wait === 'blast'
           c.laneShift = prevPose.laneShift
@@ -1618,7 +1699,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.latVel = 0
           if (hitBarrier && c.overtake) c.overtake = undefined
           tc.pose(c)
-          swept = findSweptBlocker()
+          swept = sweptInto(c, prevPose.y, checkBuildings)
         }
         if (swept) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
@@ -1654,30 +1735,8 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       // Persistent overlap recovery (spatially queried via liveVehicleGrid)
       if (c.v < 6) {
-        const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
-        const hl = c.model.long / 2, hw = c.model.wide / 2
-        let overlapping = false, over: Car | undefined
-        const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
-        for (let j = 0; j < nLv && !overlapping; j++) {
-          const le = tc.liveEntries[tc.lvIdxScratch[j]]
-          if (le.car === c) continue
-          if (le.car) {
-            const oCar = le.car
-            if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-            if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
-            if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) {
-              overlapping = true
-              if (oCar.kind === 'traffic') over = oCar
-            }
-          } else {
-            if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) {
-              overlapping = true
-            }
-          }
-        }
-        if (overlapping) {
+        const lies = overlapped(c), over = lies?.car
+        if (lies) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
           if (c.overlapTime >= 0.28) {
             if (d > TRAFFIC_RETIRE || tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }

@@ -327,6 +327,8 @@ export function createWalkGraph() {
   let liveWalks = 0
   const nodes = new Map()
   const walkGrid = new Map()
+  /** Goes up whenever a walk is filed in `walkGrid` or taken out of it. */
+  let gridEpoch = 0
   /** Road approaches into each junction node (lightweight subset of life.roads for deterministic signal phase). */
   const roadsTo = new Map()
   const junctions = new Map()
@@ -372,6 +374,7 @@ export function createWalkGraph() {
         let list = walkGrid.get(k)
         if (!list) walkGrid.set(k, (list = []))
         list.push(wi)
+        gridEpoch++
         if (keysOut) keysOut.add(k)
       }
     }
@@ -1046,7 +1049,27 @@ export function createWalkGraph() {
   /** Each archetype's curve at the hour of the query running now. */
   const CURVES = Object.fromEntries(ARCHETYPES.map((a) => [a, 0]))
   const walkStamp = new Map()
-  const seenWalks = []
+  /** The walks filed in the cells of a query, each once, in the order the cells give them: the same from one frame to the next until
+   * the eye comes into another cell or a square of the city comes or goes, so they are kept. */
+  const seenHere = { gx0: 0, gx1: -1, gz0: 0, gz1: -1, epoch: -1, walks: [] }
+  function walksIn(gx0, gx1, gz0, gz1) {
+    const seen = seenHere.walks
+    if (seenHere.epoch === gridEpoch && seenHere.gx0 === gx0 && seenHere.gx1 === gx1 && seenHere.gz0 === gz0 && seenHere.gz1 === gz1) return seen
+    seenHere.epoch = gridEpoch; seenHere.gx0 = gx0; seenHere.gx1 = gx1; seenHere.gz0 = gz0; seenHere.gz1 = gz1
+    scanStamp++
+    seen.length = 0
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const list = walkGrid.get(cellKey(gx, gz))
+        if (!list) continue
+        for (let idx = 0; idx < list.length; idx++) {
+          const wi = list[idx]
+          if (walkStamp.get(wi) !== scanStamp) { walkStamp.set(wi, scanStamp); seen.push(wi) }
+        }
+      }
+    }
+    return seen
+  }
 
   /**
    * Queries all active SF pedestrians within `reach` cells of `eye = [x, z]`,
@@ -1069,21 +1092,10 @@ export function createWalkGraph() {
       return { people: [], stats: { ring1: 0, ring2: 0, ring3: 0, total: 0, capped: 0, suppressedTaken: 0, caps: { 1: 0, 2: 0, 3: 0 } } }
     }
 
-    scanStamp++
-    seenWalks.length = 0
     const far = reach + WALK_MOST
     const gx0 = Math.floor((eye[0] - far) / GRID), gx1 = Math.floor((eye[0] + far) / GRID)
     const gz0 = Math.floor((eye[1] - far) / GRID), gz1 = Math.floor((eye[1] + far) / GRID)
-    for (let gx = gx0; gx <= gx1; gx++) {
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const list = walkGrid.get(cellKey(gx, gz))
-        if (!list) continue
-        for (let idx = 0; idx < list.length; idx++) {
-          const wi = list[idx]
-          if (walkStamp.get(wi) !== scanStamp) { walkStamp.set(wi, scanStamp); seenWalks.push(wi) }
-        }
-      }
-    }
+    const seenWalks = walksIn(gx0, gx1, gz0, gz1)
 
     const candidates = []
     let suppressedTaken = 0
@@ -1101,7 +1113,10 @@ export function createWalkGraph() {
     for (let sIdx = 0; sIdx < seenWalks.length; sIdx++) {
       const wi = seenWalks[sIdx]
       const w = walks[wi]
-      if (!w.homes || Math.hypot(w.mx - eye[0], w.mz - eye[1]) - w.len / 2 > far) continue
+      if (!w.homes) continue
+      // (Asked exactly only near the edge: most lie well inside it or well outside.)
+      const wx = w.mx - eye[0], wz = w.mz - eye[1], w2 = wx * wx + wz * wz, upTo = far + w.len / 2
+      if (w2 > (upTo + 1) * (upTo + 1) || (w2 > (upTo - 1) * (upTo - 1) && Math.hypot(wx, wz) - w.len / 2 > far)) continue
       const mx = Math.round(w.mx), mz = Math.round(w.mz)
       for (let h = 0; h < w.homes; h++) {
         const seed = mix(w.seed, h)
@@ -1209,20 +1224,10 @@ export function createWalkGraph() {
     const density = opts.density === undefined ? 1 : Math.max(0, Math.min(2, opts.density))
     if (density <= 0) return 0
     const cap3 = opts.caps?.[3] ?? DEFAULT_RING_CAPS[3]
-    scanStamp++
-    seenWalks.length = 0
-    const gx0 = Math.floor((eye[0] - reach) / GRID), gx1 = Math.floor((eye[0] + reach) / GRID)
-    const gz0 = Math.floor((eye[1] - reach) / GRID), gz1 = Math.floor((eye[1] + reach) / GRID)
-    for (let gx = gx0; gx <= gx1; gx++) {
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const list = walkGrid.get(cellKey(gx, gz))
-        if (!list) continue
-        for (let idx = 0; idx < list.length; idx++) {
-          const wi = list[idx]
-          if (walkStamp.get(wi) !== scanStamp) { walkStamp.set(wi, scanStamp); seenWalks.push(wi) }
-        }
-      }
-    }
+    const seenWalks = walksIn(
+      Math.floor((eye[0] - reach) / GRID), Math.floor((eye[0] + reach) / GRID),
+      Math.floor((eye[1] - reach) / GRID), Math.floor((eye[1] + reach) / GRID),
+    )
     let count = 0
     for (let sIdx = 0; sIdx < seenWalks.length; sIdx++) {
       const w = walks[seenWalks[sIdx]]
@@ -1282,6 +1287,7 @@ export function createWalkGraph() {
       freeWalks.push(wi)
       liveWalks--
     }
+    gridEpoch++
     for (const k of rec.gridKeys) {
       const list = walkGrid.get(k)
       if (!list) continue

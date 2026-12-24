@@ -189,6 +189,12 @@ export function sweptPathNear(
   return near
 }
 
+/** Whether two boxes whose middles lie (`dx`, `dz`) apart cannot touch whichever way they are turned, by the sum of their half sides:
+ * most pairs in a street, and then nobody has to ask how far apart they are. */
+export function boxesApart(dx: number, dz: number, halves: number): boolean {
+  return dx * dx + dz * dz > (halves + 1) * (halves + 1)
+}
+
 /**
  * Returns `true` when stepping a vehicle from `prev` to `next` creates or deepens an oriented-box overlap
  * (`boxGap < -0.5` cells) with another vehicle `other` (#155).
@@ -198,7 +204,8 @@ export function stepDeepensOverlap(
   next: { x: number; z: number; heading: number; halfL: number; halfW: number },
   other: { x: number; z: number; heading: number; halfL: number; halfW: number },
 ): boolean {
-  if (Math.abs(next.x - other.x) > 220 || Math.abs(next.z - other.z) > 220) return false
+  const dx = next.x - other.x, dz = next.z - other.z
+  if (Math.abs(dx) > 220 || Math.abs(dz) > 220 || boxesApart(dx, dz, next.halfL + next.halfW + other.halfL + other.halfW)) return false
   const gapNext = boxGap(
     next.x, next.z, Math.cos(next.heading), Math.sin(next.heading), next.halfL, next.halfW,
     other.x, other.z, Math.cos(other.heading), Math.sin(other.heading), other.halfL, other.halfW,

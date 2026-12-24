@@ -7174,3 +7174,44 @@ fn uniform_earth_fast_path_respects_dem_interpolation_halo_and_deep_interior() {
     assert_eq!(crate::sector_top8(0, 0, 0, 64), (513 << 16) | crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN) as u32);
     reset();
 }
+
+/// Single reads keep the whole columns they work out (#2590): the drive camera's rays by a wall met the same columns at
+/// other cells every frame, and worked each one out anew. They answer as a column worked out there and then does, whatever
+/// was read before, and a column read again higher up is not worked out again.
+#[test]
+fn kept_columns_answer_as_fresh_ones() {
+    clear();
+    style(true);
+    STATE.with(|st| state_with_mut(&st.room, |r| *r = pack()));
+    assert_eq!(load(), 1);
+    // By the wall of the pack's house, in it, over the kerb and out on the road.
+    let places: Vec<[i32; 2]> = (180..204).step_by(3).flat_map(|z| (250..310).step_by(7).map(move |x| [x, z])).collect();
+    let fresh = |x: i32, y: i32, z: i32| STATE.with(|st| state_with_ref(&st.packs, |packs| kind_at(&column(packs, x, z, 1), x, y, z, 1)));
+    let heights: Vec<i32> = (120..240).collect();
+    let mut stands = 0;
+    // (High ones first, which may leave the kerb out, then low ones, then all in a mixed order.)
+    for pass in 0..3 {
+        for (n, y) in heights.iter().rev().enumerate() {
+            let y = match pass { 0 => *y, 1 => heights[n], _ => heights[(n * 37) % heights.len()] };
+            for &[x, z] in &places {
+                let k = kind_single(x, y, z);
+                assert_eq!(k, fresh(x, y, z), "pass {pass}: ({x}, {y}, {z})");
+                assert_eq!(solid_column_range(x, z, y, y + 2), (y..=y + 2).any(|y| fresh(x, y, z) != 0), "pass {pass}: from ({x}, {y}, {z}) up");
+                stands += i32::from(k != 0);
+            }
+        }
+    }
+    assert!(stands > 1000, "{stands} cells stood");
+    // Another generation of the packs: nothing kept is right any more, and each column is worked out once for all its cells.
+    bump_gen();
+    let before = crate::bodies::stats::column_builds();
+    for y in heights.iter().rev() {
+        for &[x, z] in &places {
+            kind_single(x, *y, z);
+        }
+    }
+    let built = crate::bodies::stats::column_builds().wrapping_sub(before) as usize;
+    assert!(built <= 2 * places.len(), "{built} columns worked out for {} places", places.len());
+    style(false);
+    clear();
+}

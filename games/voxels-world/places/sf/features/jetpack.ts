@@ -31,7 +31,7 @@ const MIST = 420, WASH = [15, 150] as const, DUSTS = 0.12, RINGS = 0.28
 const SPRAY = [0.74, 0.82, 0.88] as const, DUST = [0.42, 0.39, 0.35] as const
 
 export interface JetpackInit {
-  readonly me: Pick<Me, 'on' | 'jet' | 'chest' | 'feet' | 'lift' | 'carEntryPose' | 'emoting' | 'onJet'>
+  readonly me: Pick<Me, 'on' | 'jet' | 'chest' | 'packed' | 'feet' | 'lift' | 'carEntryPose' | 'emoting' | 'onJet'>
   readonly ears: () => { jet(flight: { throttle: number; boost: number; speed: number } | null): void; readonly environment: { jet(event: 'lit' | 'boost' | 'out'): void } } | null | undefined
   readonly smoke: Pick<Puffs, 'steam' | 'dust'>
   /** Drops and mist, drawn drawn-out along the way they fly (the wheels' spray in the rain is the same); absent on phones and low tiers. */
@@ -164,6 +164,7 @@ export const jetpackFeature: JetpackFeature = {
     init.ears()?.jet(jet.on ? { throttle: jet.throttle, boost: jet.boosting, speed: jet.speed / JET.cruise } : null)
     if (jet.on) worn = true
     else if (!me.on || me.carEntryPose || me.emoting?.name === 'sit') worn = false
+    me.packed = worn
   },
   mounts(ghost = 0) {
     if (!init || !pack) return []
@@ -193,5 +194,5 @@ export const jetpackFeature: JetpackFeature = {
     return plume
   },
   wear() { worn = true },
-  destroy() { init?.setFlightLens(0, 0, 0); init?.ears()?.jet(null); if (init) init.me.onJet = null; init = pack = null; worn = false; drawn.length = 0; jetpackFeature.beside = null },
+  destroy() { init?.setFlightLens(0, 0, 0); init?.ears()?.jet(null); if (init) { init.me.onJet = null; init.me.packed = false } init = pack = null; worn = false; drawn.length = 0; jetpackFeature.beside = null },
 }

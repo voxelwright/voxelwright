@@ -109,7 +109,8 @@ export interface CameraAndEntryController {
   spellFov: number
   spellJolt: readonly [number, number, number]
   shooterZoomBlend: number
-  readonly recoilKickRad: [number, number]
+  /** A shot's kick to the view: up and aside (the spray's and the blow's), roll, radians, and the lens wider, degrees. Never the aim's. */
+  readonly recoilKickRad: [number, number, number, number]
   baseFov(): number
   readonly scenarioAsked: string
   readonly deliveryAsked: boolean
@@ -355,13 +356,13 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   let spellFov = 0, spellJolt: readonly [number, number, number] = [0, 0, 0]
   /** Shooter scope zoom magnification (1 = hipfire, 2.2 / 4.5 = AWP) and recoil viewkick (pitch, yaw rad). */
   let shooterZoomBlend = 1
-  const recoilKickRad: [number, number] = [0, 0]
+  const recoilKickRad: [number, number, number, number] = [0, 0, 0, 0]
 
   // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
   const footWide = (): number => (pose.lens && !isReducedMotion() ? pose.lens.wide : 0)
   const baseFov = (): number =>
     footWide() + (driveFov === 0 && flightFov === 0 && fov > 0 && fov < 180 ? fov
-      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov + flightFov))) + spellFov
+      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov + flightFov))) + spellFov + recoilKickRad[3]
 
   /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
   const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
@@ -388,7 +389,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
-    const curRoll = roll + driveRoll + flightRoll + spellJolt[2] + (pose.lens && !isReducedMotion() ? pose.lens.roll : 0)
+    const curRoll = roll + driveRoll + flightRoll + spellJolt[2] + recoilKickRad[2] + (pose.lens && !isReducedMotion() ? pose.lens.roll : 0)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
