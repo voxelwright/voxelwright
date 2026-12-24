@@ -942,6 +942,7 @@ export function person(o: {
     if (f[1] < JET_LOOKS) least = Math.min(least ?? Infinity, f[1])
     return least
   }
+  let keepsHeld = false
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }, keepHeld = false) => {
     if (to === on) return
     emote(null)
@@ -952,6 +953,7 @@ export function person(o: {
     behindHead.cut()
     comingFrom = to && from ? [from.x * M, from.y * M, from.z * M] : null
     footMotion.measured = footMotion.requested = pendingFootTime = 0
+    keepsHeld = keepHeld
     leave?.()
     leave = null
     if (!on) {
@@ -979,7 +981,7 @@ export function person(o: {
     // (In the air Space opens a canopy, where there is room for one.)
     leave = o.input.push({
       name: 'afoot',
-      keepHeld,
+      get keepHeld() { return keepsHeld },
       key: (code) => {
         if (jet.on && actions.matches('jump', code)) return true
         // (What it is for is known in the frame: over something, up it, off the ground, or a canopy.)

@@ -455,7 +455,7 @@ export function createTrafficReactive(tc: TrafficShared) {
             tc.vehicles.transition(car, { kind: 'living_idle', thing: th })
           }
           tc.o.alive.unpilot?.(th)
-          tc.o.alive.mount(th, { byPlayer: true })
+          tc.o.alive.mount(th, { byPlayer: true, keepHeld: true })
           return 'mounted'
         }
         if (isWaking(car.lifecycle) || tc.pending.has(car) || isLanding(car.lifecycle)) return 'waiting'
