@@ -48,15 +48,18 @@ const LOST_WHEELS = 2
 /** Names of what `living_spec_get` reads back, in its order (core `Bodies::vehicle_spec`). */
 export const SPEC = ['mass', 'comX', 'comY', 'comZ', 'rollMoment', 'yawMoment', 'pitchMoment', 'sport', 'heavy', 'grip', 'power', 'top', 'steer', 'tough', 'front', 'feet', 'drives', 'go', 'turn', 'rise']
 
-/** A fresh core with its ground laid (`[x0, x1, y0, y1, z0, z1, kind]` boxes) and nothing in it. */
+/** A fresh core with its ground laid (`[x0, x1, y0, y1, z0, z1, kind]` boxes, or by a function given the core) and nothing in it. */
 export function createLab(module, boxes, { rain = 0 } = {}) {
   const { exports: core } = new WebAssembly.Instance(module, {})
   const scratch = createToldScratch(), state = new Map(), broken = new Set()
   const writeInts = (values) => { const at = core.edits_room(values.length); new Int32Array(core.memory.buffer, at, values.length).set(values) }
   core.world_forget()
   core.bodies_set_env(0, 0, rain)
-  writeInts([5, boxes.length, ...boxes.flat()])
-  core.world_edit(-1)
+  if (typeof boxes === 'function') boxes(core)
+  else {
+    writeInts([5, boxes.length, ...boxes.flat()])
+    core.world_edit(-1)
+  }
 
   const ingest = (count) => {
     const told = readInto(new Uint32Array(core.memory.buffer, core.bodies_words(), count), scratch)
