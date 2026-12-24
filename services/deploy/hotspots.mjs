@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
+import { feedbackDbFor } from './feedback-db.mjs'
 import { JEV_BUCKETS, JEV_PIPELINE_SYSTEMS, JEV_SEVERITIES, sanitizeUntrustedText, SEVERITY_RANK } from './jev-classifier.mjs'
 import { VALID_HOTSPOT_STATUSES } from './feedback-store.mjs'
 
@@ -268,7 +269,12 @@ async function main() {
     return
   }
 
-  const dbId = String(flags.db || process.env.FEEDBACK_D1_ID || DEFAULT_FEEDBACK_D1_ID)
+  const dbId = String(
+    flags.db ||
+    (typeof flags.target === 'string' ? feedbackDbFor(flags.target).id : '') ||
+    process.env.FEEDBACK_D1_ID ||
+    DEFAULT_FEEDBACK_D1_ID,
+  )
   const apiUrl = typeof flags.api === 'string' ? flags.api : null
 
   if (command === 'list') {

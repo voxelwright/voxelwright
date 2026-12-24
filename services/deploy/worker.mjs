@@ -129,6 +129,18 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
         if (hasUnsafePath(url.pathname)) {
           return jsonAnswer({ error: 'Invalid request path' }, 400)
         }
+        if (url.pathname === '/api/feedback/capabilities') {
+          if (!readable) {
+            return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD', 'X-Robots-Tag': 'noindex' })
+          }
+          const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
+          const verified = token
+            ? await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
+            : { ok: false }
+          const owner = Boolean(verified.ok && verified.kind === 'user')
+          const urgentWebhook = Boolean(owner && String(env?.TRIAGE_WEBHOOK_URL || '').trim())
+          return jsonAnswer({ ok: true, owner, urgentWebhook }, 200, { 'X-Robots-Tag': 'noindex' })
+        }
         if (url.pathname === '/api/feedback') {
           if (method !== 'POST') {
             return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'POST' })
@@ -136,7 +148,14 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
           if (!isSameOriginFeedbackPost(request, url)) {
             return jsonAnswer({ error: 'Cross-origin feedback submission rejected' }, 403)
           }
-          const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher })
+          const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
+          let ownerVerified = false
+          if (token) {
+            const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
+            ownerVerified = Boolean(verified.ok && verified.kind === 'user')
+          }
+          const target = url.hostname === 'dev.voxels.world' ? 'dev' : 'prod'
+          const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher, ownerVerified, target })
           return jsonAnswer(result.body, result.status, result.headers)
         }
         if (url.pathname === '/api/admin/hotspots') {

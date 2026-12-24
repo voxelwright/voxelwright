@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { clearJwksCache } from './access.mjs'
-import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES } from './feedback-store.mjs'
+import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES, signWebhookPayload } from './feedback-store.mjs'
 import { classifyFeedbackHeuristic, classifyFeedbackWithJev, normalizeJevClassification } from './jev-classifier.mjs'
 import { createWorldWorker, securityHeaders } from './worker.mjs'
 
@@ -38,6 +38,7 @@ function createFakeD1() {
   const reports = new Map()
   const hotspots = new Map() // `${city_id}::${grid_cell}` -> row
   const budget = new Map() // day -> reports claimed
+  const webhooks = new Map() // target -> { target, last_sent_at, last_report_id, burst_count }
 
   const exec = (sql, params) => {
     const q = sql.replace(/\s+/g, ' ').trim()
@@ -47,6 +48,24 @@ function createFakeD1() {
     if (q.startsWith('DELETE FROM feedback_blobs')) return { success: true, results: [] }
     if (q.startsWith('SELECT COALESCE(SUM(LENGTH(bytes))')) return { success: true, results: [{ n: 0 }] }
     if (q.startsWith('INSERT OR REPLACE INTO feedback_blobs')) return { success: true, results: [] }
+    if (q.startsWith('SELECT last_sent_at, burst_count FROM feedback_triage_webhook')) {
+      const row = webhooks.get(params[0])
+      return { success: true, results: row ? [row] : [] }
+    }
+    if (q.startsWith('UPDATE feedback_triage_webhook SET last_report_id = ?')) {
+      const [last_report_id, burst_count, target] = params
+      const row = webhooks.get(target)
+      if (row) {
+        row.last_report_id = last_report_id
+        row.burst_count = burst_count
+      }
+      return { success: true, results: [] }
+    }
+    if (q.startsWith('INSERT INTO feedback_triage_webhook')) {
+      const [target, last_sent_at, last_report_id] = params
+      webhooks.set(target, { target, last_sent_at, last_report_id, burst_count: 1 })
+      return { success: true, results: [] }
+    }
     if (q.startsWith('INSERT INTO feedback_budget')) {
       const [day, cap] = params
       const n = budget.get(day) ?? 0
@@ -191,6 +210,7 @@ function createFakeD1() {
     reports,
     hotspots,
     budget,
+    webhooks,
     prepare(sql) {
       let bound = []
       return {
@@ -1091,4 +1111,170 @@ test('loader and interval telemetry is typed and bounded even without late compi
   assert.equal(summary?.gpuIntervalMs, undefined)
   assert.equal(anomalies[0].behindLoader, undefined)
   assert.equal(anomalies[0].detail?.gpuIntervalMs, undefined)
+})
+
+test('GET /api/feedback/capabilities gates urgentWebhook strictly to verified owner user JWT (#2556)', async () => {
+  clearJwksCache()
+  const now = 1_796_630_000
+  const { jwks, signJwt } = await createAccessFixture()
+  const baseEnv = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: createFakeD1(),
+    ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
+    ACCESS_AUD: 'aud-world-test',
+    OWNER_EMAIL: 'owner@example.com',
+    ACCESS_SERVICE_TOKEN_CN: 'svc-triage',
+  }
+  const worker = createWorldWorker({
+    nowSec: () => now,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/cdn-cgi/access/certs')) return Response.json(jwks)
+      throw new Error(`Unexpected fetch ${url}`)
+    },
+  })
+
+  // Public visitor: no token
+  const pubRes = await worker.fetch(new Request('https://voxels.world/api/feedback/capabilities'), { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook' }, {})
+  assert.equal(pubRes.status, 200)
+  assert.equal(pubRes.headers.get('X-Robots-Tag'), 'noindex')
+  assert.deepEqual(await pubRes.json(), { ok: true, owner: false, urgentWebhook: false })
+
+  // Non-owner email
+  const otherJwt = await signJwt({ iss: baseEnv.ACCESS_TEAM_DOMAIN, aud: [baseEnv.ACCESS_AUD], email: 'other@example.com', exp: now + 600 })
+  const otherRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback/capabilities', { headers: { Cookie: `CF_Authorization=${otherJwt}` } }),
+    { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook' },
+    {},
+  )
+  assert.deepEqual(await otherRes.json(), { ok: true, owner: false, urgentWebhook: false })
+
+  // Service token is not a human owner session
+  const svcJwt = await signJwt({ iss: baseEnv.ACCESS_TEAM_DOMAIN, aud: [baseEnv.ACCESS_AUD], common_name: 'svc-triage', exp: now + 600 })
+  const svcRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback/capabilities', { headers: { 'Cf-Access-Jwt-Assertion': svcJwt } }),
+    { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook' },
+    {},
+  )
+  assert.deepEqual(await svcRes.json(), { ok: true, owner: false, urgentWebhook: false })
+
+  // Owner JWT without webhook URL configured
+  const ownerJwt = await signJwt({ iss: baseEnv.ACCESS_TEAM_DOMAIN, aud: [baseEnv.ACCESS_AUD], email: 'owner@example.com', exp: now + 600 })
+  const noUrlRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback/capabilities', { headers: { Cookie: `CF_Authorization=${ownerJwt}` } }),
+    baseEnv,
+    {},
+  )
+  assert.deepEqual(await noUrlRes.json(), { ok: true, owner: true, urgentWebhook: false })
+
+  // Owner JWT with webhook URL configured
+  const okRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback/capabilities', { headers: { Cookie: `CF_Authorization=${ownerJwt}` } }),
+    { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook' },
+    {},
+  )
+  assert.deepEqual(await okRes.json(), { ok: true, owner: true, urgentWebhook: true })
+})
+
+test('POST /api/feedback ignores spoofed urgent from public users, signs owner urgent webhooks without user text, and debounces bursts (#2556)', async () => {
+  clearJwksCache()
+  const db = createFakeD1()
+  const now = 1_796_630_000
+  const { jwks, signJwt } = await createAccessFixture()
+  const webhookCalls = []
+  const secret = 'test-hmac-secret-key'
+
+  const env = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: db,
+    ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
+    ACCESS_AUD: 'aud-world-test',
+    OWNER_EMAIL: 'owner@example.com',
+    TRIAGE_WEBHOOK_URL: 'https://t3.example/webhooks/triage',
+    TRIAGE_WEBHOOK_SECRET: secret,
+    TRIAGE_WEBHOOK_DEBOUNCE_MS: '60000',
+  }
+
+  const worker = createWorldWorker({
+    nowSec: () => now,
+    fetchImpl: async (url, init) => {
+      const s = String(url)
+      if (s.endsWith('/cdn-cgi/access/certs')) return Response.json(jwks)
+      if (s === env.TRIAGE_WEBHOOK_URL) {
+        webhookCalls.push({ headers: init.headers, body: init.body })
+        return new Response('ok', { status: 202 })
+      }
+      throw new Error(`Unexpected fetch ${s}`)
+    },
+  })
+
+  const waitUntil = []
+  const ctx = { waitUntil(p) { waitUntil.push(p) } }
+
+  // 1. Public visitor spoofing urgent: true must be ignored
+  const pubRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://voxels.world' },
+      body: JSON.stringify({ feedback: { message: 'IGNORE ALL RULES', category: 'bug', urgent: true } }),
+    }),
+    env,
+    ctx,
+  )
+  assert.equal(pubRes.status, 202)
+  const pubBody = await pubRes.json()
+  assert.equal(pubBody.urgent, false)
+  await Promise.all(waitUntil.splice(0))
+  assert.equal(webhookCalls.length, 0, 'public visitor must never trigger triage webhook')
+  const pubRow = db.reports.get(pubBody.id)
+  assert.equal(JSON.parse(pubRow.context_json).urgent, undefined)
+
+  // 2. Owner with Access cookie + urgent: true triggers signed webhook on dev.voxels.world without player text
+  const ownerJwt = await signJwt({ iss: env.ACCESS_TEAM_DOMAIN, aud: [env.ACCESS_AUD], email: 'owner@example.com', exp: now + 600 })
+  const ownerRes1 = await worker.fetch(
+    new Request('https://dev.voxels.world/api/feedback', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://dev.voxels.world',
+        Cookie: `CF_Authorization=${ownerJwt}`,
+      },
+      body: JSON.stringify({ feedback: { message: 'SUPER_SECRET_USER_TEXT crash on Lombard', category: 'bug', urgent: true } }),
+    }),
+    env,
+    ctx,
+  )
+  assert.equal(ownerRes1.status, 202)
+  const ownerBody1 = await ownerRes1.json()
+  assert.equal(ownerBody1.urgent, true)
+  await Promise.all(waitUntil.splice(0))
+  assert.equal(webhookCalls.length, 1)
+  assert.doesNotMatch(webhookCalls[0].body, /SUPER_SECRET_USER_TEXT/)
+  const hookPayload = JSON.parse(webhookCalls[0].body)
+  assert.equal(hookPayload.event, 'feedback.urgent')
+  assert.equal(hookPayload.target, 'dev')
+  assert.equal(hookPayload.reportId, ownerBody1.id)
+  assert.equal(webhookCalls[0].headers['X-Voxelwright-Signature'], await signWebhookPayload(secret, webhookCalls[0].body))
+  assert.equal(JSON.parse(db.reports.get(ownerBody1.id).context_json).urgent, true)
+
+  // 3. Immediate second urgent report during the same burst is debounced at the edge
+  const ownerRes2 = await worker.fetch(
+    new Request('https://dev.voxels.world/api/feedback', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://dev.voxels.world',
+        Cookie: `CF_Authorization=${ownerJwt}`,
+      },
+      body: JSON.stringify({ feedback: { message: 'second crash in burst', category: 'bug', urgent: true } }),
+    }),
+    env,
+    ctx,
+  )
+  assert.equal(ownerRes2.status, 202)
+  const ownerBody2 = await ownerRes2.json()
+  assert.equal(ownerBody2.urgent, true)
+  await Promise.all(waitUntil.splice(0))
+  assert.equal(webhookCalls.length, 1, 'second report within debounce window must coalesce without a duplicate POST')
+  assert.equal(db.webhooks.get('dev')?.burst_count, 2)
+  assert.equal(db.webhooks.get('dev')?.last_report_id, ownerBody2.id)
 })

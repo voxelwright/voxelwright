@@ -35,6 +35,10 @@ export const FEEDBACK_DAILY_BLOBS = 75
 export const FEEDBACK_D1_BLOB_MAX_BYTES = 512 * 1024
 export const FEEDBACK_D1_BLOBS_TOTAL_BYTES = 150 * 1024 * 1024
 export const FEEDBACK_D1_BLOB_DAYS = 30
+// Edge burst debounce for owner-only urgent triage webhooks (#2556): coalesces rapid play-session
+// bursts before hitting T3's webhook coalesce window so reports never flood the agent queue.
+export const FEEDBACK_WEBHOOK_DEBOUNCE_MS = 30_000
+export const FEEDBACK_WEBHOOK_TIMEOUT_MS = 5_000
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
@@ -108,6 +112,12 @@ const SCHEMA_STATEMENTS = [
     PRIMARY KEY (report_id, kind)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_feedback_blobs_created ON feedback_blobs (created_at)`,
+  `CREATE TABLE IF NOT EXISTS feedback_triage_webhook (
+    target TEXT PRIMARY KEY,
+    last_sent_at TEXT NOT NULL,
+    last_report_id TEXT NOT NULL,
+    burst_count INTEGER NOT NULL DEFAULT 1
+  )`,
 ]
 
 // One row a day. At the cap the upsert changes nothing and returns nothing, so a flood past it writes no rows.
@@ -777,7 +787,7 @@ function compactPreviousCrash(raw) {
   return Object.keys(out).length ? out : undefined
 }
 
-export function buildBoundedContextJson(meta, spatial, anomalies) {
+export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = false } = {}) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
       cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
@@ -823,6 +833,7 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
     ...(client ? { client } : {}),
     ...(summary ? { summary } : {}),
     ...(previousCrash ? { previousCrash } : {}),
+    ...(urgent ? { urgent: true } : {}),
   }
 
   const encoder = new TextEncoder()
@@ -842,14 +853,119 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
   return JSON.stringify({ version: core.version, release: core.release, build: core.build })
 }
 
+const WEBHOOK_ENCODER = new TextEncoder()
+
+/** Computes `sha256=<hex>` HMAC signature for an urgent triage webhook payload. */
+export async function signWebhookPayload(secret, rawBody) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    WEBHOOK_ENCODER.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, WEBHOOK_ENCODER.encode(rawBody)))
+  let hex = ''
+  for (let i = 0; i < mac.length; i++) hex += mac[i].toString(16).padStart(2, '0')
+  return `sha256=${hex}`
+}
+
+/**
+ * Dispatches a signed, untrusted-text-free urgent triage webhook for an owner-authenticated report.
+ * Coalesces rapid play-session bursts via a D1 debounce window so bursts trigger one clean triage pass.
+ */
+export async function dispatchUrgentWebhook({
+  db,
+  env,
+  target = 'prod',
+  reportId,
+  city_id,
+  grid_cell,
+  category,
+  createdAt,
+  fetchImpl = fetch,
+}) {
+  const webhookUrl = String(env?.TRIAGE_WEBHOOK_URL || '').trim()
+  if (!webhookUrl) return { dispatched: false, reason: 'unconfigured' }
+
+  const rawDebounce = Number(env?.TRIAGE_WEBHOOK_DEBOUNCE_MS)
+  const debounceMs = Number.isFinite(rawDebounce) && rawDebounce >= 0 ? rawDebounce : FEEDBACK_WEBHOOK_DEBOUNCE_MS
+  const nowMs = Date.parse(createdAt) || Date.now()
+  const safeTarget = target === 'dev' ? 'dev' : 'prod'
+
+  if (db && debounceMs > 0) {
+    try {
+      const existing = await withSchema(db, () =>
+        db.prepare('SELECT last_sent_at, burst_count FROM feedback_triage_webhook WHERE target = ?').bind(safeTarget).all(),
+      )
+      const prev = existing?.results?.[0]
+      const prevMs = prev?.last_sent_at ? Date.parse(prev.last_sent_at) : NaN
+      if (Number.isFinite(prevMs) && nowMs - prevMs < debounceMs) {
+        const nextBurst = (Number(prev.burst_count) || 1) + 1
+        await db
+          .prepare('UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = ? WHERE target = ?')
+          .bind(reportId, nextBurst, safeTarget)
+          .run()
+        return { dispatched: false, debounced: true, burstCount: nextBurst }
+      }
+      await db
+        .prepare(
+          `INSERT INTO feedback_triage_webhook (target, last_sent_at, last_report_id, burst_count)
+           VALUES (?, ?, ?, 1)
+           ON CONFLICT(target) DO UPDATE SET
+             last_sent_at = excluded.last_sent_at,
+             last_report_id = excluded.last_report_id,
+             burst_count = 1`,
+        )
+        .bind(safeTarget, createdAt, reportId)
+        .run()
+    } catch {
+      // Never block urgent owner webhook dispatch on debounce bookkeeping errors.
+    }
+  }
+
+  // SECURITY: never include player message text or classifier prose in webhook payloads.
+  const payload = JSON.stringify({
+    event: 'feedback.urgent',
+    target: safeTarget,
+    reportId,
+    city_id,
+    grid_cell,
+    category,
+    createdAt,
+  })
+
+  const headers = { 'Content-Type': 'application/json' }
+  const secret = String(env?.TRIAGE_WEBHOOK_SECRET || '').trim()
+  if (secret) {
+    headers['X-Voxelwright-Signature'] = await signWebhookPayload(secret, payload)
+  }
+
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), FEEDBACK_WEBHOOK_TIMEOUT_MS)
+  try {
+    const res = await fetchImpl(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: payload,
+      signal: ac.signal,
+    })
+    return { dispatched: res.ok, status: res.status }
+  } catch (err) {
+    return { dispatched: false, error: String(err?.message ?? err).slice(0, 120) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Handles `POST /api/feedback`:
  * Checks the address's rate before reading the body, validates the multipart/JSON payload, claims one report of the
  * day's budget, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound and in budget),
- * schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it), and returns
- * `202 Accepted` quickly.
+ * schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it), optionally dispatches
+ * an owner-authenticated urgent triage webhook, and returns `202 Accepted` quickly.
  */
-export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = {}) {
+export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch, ownerVerified = false, target = 'prod' } = {}) {
   const db = env?.FEEDBACK_DB
   if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
@@ -889,8 +1005,10 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   // The report is prepared before the claim: between the claim and the row only guarded writes run.
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
+  const urgentRequested = Boolean(meta?.feedback?.urgent === true || meta?.urgent === true)
+  const urgentAuthorized = Boolean(ownerVerified && urgentRequested && String(env?.TRIAGE_WEBHOOK_URL || '').trim())
   const anomalies = selectPriorityAnomalies(meta?.anomalies, 12)
-  const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
+  const contextJson = buildBoundedContextJson(meta, spatial, anomalies, { urgent: urgentAuthorized })
   let nth
   try {
     nth = await claimDailyReport(db, datePrefix)
@@ -1074,8 +1192,23 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     // Async classifier failure never invalidates the accepted 202 ingestion.
   })
 
+  const webhookWork = urgentAuthorized
+    ? dispatchUrgentWebhook({
+      db,
+      env,
+      target,
+      reportId: id,
+      city_id: spatial.city_id,
+      grid_cell: spatial.grid_cell,
+      category: normalizedCategory,
+      createdAt,
+      fetchImpl,
+    }).catch(() => ({ dispatched: false, error: 'webhook-failed' }))
+    : null
+
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(asyncWork)
+    if (webhookWork) ctx.waitUntil(webhookWork)
   }
 
   return {
@@ -1088,9 +1221,11 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       grid_cell: spatial.grid_cell,
       traceKey: rowTraceKey,
       shotKey: rowShotKey,
+      urgent: urgentAuthorized,
       storage: { d1: true, r2: Boolean(r2 && (traceKey || shotKey)), blobs: Boolean(traceKey || shotKey) },
     },
     asyncWork,
+    ...(webhookWork ? { webhookWork } : {}),
   }
 }
 
