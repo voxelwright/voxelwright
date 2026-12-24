@@ -70,8 +70,10 @@ const STOOD_S = 75
 const STANDOFF_S = 4
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
-/** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells). */
-const ROUND_BODY_S = 1.5, ROUND_BODY_V = 28, ROUND_BODY_ROOM = 9
+/** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells).
+ * Who has stood there for `ROUND_BODY_LONG` s is not going to move: the next driver only stops short.
+ * Who comes back into the lane after an overtake looks `BODY_ON` cells on for somebody. */
+const ROUND_BODY_S = 1.5, ROUND_BODY_LONG = 10, BODY_ON = 70, ROUND_BODY_V = 28, ROUND_BODY_ROOM = 9
 /** Cells a second that a car backs up, and the room it leaves behind it to another body, and to a person or a hole. */
 export const BACK_SPEED = 14
 const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
@@ -443,7 +445,7 @@ export function createTrafficDrive(tc: TrafficShared) {
   }
 
   /** Since when each body on foot (a player's) has stood where it is. */
-  const bodyStands: { x: number; z: number; at: number }[] = []
+  const bodyStands: { x: number; y: number; z: number; at: number }[] = []
   /** Whether a car that swings out round somebody will be past their side by the time it gets to them, `g` cells on. */
   const willClear = (c: Car, hx: number, hz: number, ob: { x: number; z: number }, g: number): boolean => {
     const right = (ob.z - c.z) * hx - (ob.x - c.x) * hz, short = c.model.wide / 2 + 6 - Math.abs(right)
@@ -472,6 +474,11 @@ export function createTrafficDrive(tc: TrafficShared) {
       return
     }
   }
+  /** Whether somebody on foot (a player) is where a car would come back into its lane, `shift` cells to its right: beside it or not far on. */
+  const bodyBeside = (c: Car, hx: number, hz: number, shift: number): boolean => bodyStands.some((b) => {
+    const on = (b.x - c.x) * hx + (b.z - c.z) * hz, right = (b.z - c.z) * hx - (b.x - c.x) * hz
+    return Math.abs(b.y - c.y) < 25 && on > -(c.model.long / 2 + 4) && on < c.model.long / 2 + BODY_ON && Math.abs(right - shift) < c.model.wide / 2 + ROUND_BODY_ROOM
+  })
   /** Whether a line beside a car's lane, `side` cells to its right, stays off the pavement for `dist` cells on. */
   const onRoadway = (c: Car, r: Road, dist: number, side: number): boolean => {
     const top = tc.o.land.top_at
@@ -611,9 +618,11 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.pushPedPt(x, z, pedPtIdx++)
     }
     let bodyIdx = 0
+    bodyStands.length = Math.min(bodyStands.length, tc.o.bodies().length)
     for (const b of tc.o.bodies()) {
       const was = bodyStands[bodyIdx]
-      const since = was && Math.hypot(was.x - b[0], was.z - b[2]) < 5 ? was : (bodyStands[bodyIdx] = { x: b[0], z: b[2], at: simTime })
+      const since = was && Math.hypot(was.x - b[0], was.z - b[2]) < 5 ? was : (bodyStands[bodyIdx] = { x: b[0], y: b[1], z: b[2], at: simTime })
+      since.y = b[1]
       bodyIdx++
       pushObstacle({ x: b[0], y: b[1], z: b[2], long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true, stood: Math.max(0, simTime - since.at) })
       tc.pushPedPt(b[0], b[2], pedPtIdx++)
@@ -1221,7 +1230,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         }
       }
       if (why === 'person' && body && !shifted && !rtStuck && !syYielding && !held && onStraightSegment && !c.overtake && c.v < 2
-        && body.stood! > ROUND_BODY_S && (c.pedBlockedTime ?? 0) > profile.hornImpatience + ROUND_BODY_S && simTime >= (c.laneChangeCoolAt ?? 0)) {
+        && body.stood! > ROUND_BODY_S && (c.pedBlockedTime ?? 0) > (body.stood! > ROUND_BODY_LONG ? 0.4 : profile.hornImpatience + ROUND_BODY_S) && simTime >= (c.laneChangeCoolAt ?? 0)) {
         c.laneChangeCoolAt = simTime + 1.4
         goRound(c, r, hx, hz, body)
       }
@@ -1259,7 +1268,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS || blockedOvertake || aroundGone
         if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
-          if (Math.abs(retShift) < 1 || isLaneClear({
+          if (Math.abs(retShift) < 1 || !bodyBeside(c, hx, hz, retShift) && isLaneClear({
             id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
             halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
             lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5,
