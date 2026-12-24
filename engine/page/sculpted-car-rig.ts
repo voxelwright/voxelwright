@@ -886,7 +886,9 @@ export function fillSculptedRig(
       lampInputScratch.panelHealth = panelHealth
       lampInputScratch.detachedPanels = detachedPanels
       lampInputScratch.manifest = manifest
-      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
+      // Steady: the lens's cracks and shards read it too, and they must not come and go. The light alone flickers, on the
+      // shader's own clock (`vehiclePbrLampHealth`) (#2590).
+      lampInputScratch.simTimeSec = undefined
       lampInputScratch.carSeed = car.key
       lampInputScratch.wrecked = wrecked
       if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {

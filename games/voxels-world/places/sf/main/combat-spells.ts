@@ -93,6 +93,7 @@ import { EMPTY_SHOOTER, type ShooterApi } from './shooter-api.ts'
 import { sharedFire } from './combat-shared.ts'
 import { friendsHit, shootable } from './friends-hit.ts'
 import type { Hit } from '../../../../../engine/page/fired.ts'
+import { createRecoilPunch } from '../../../../../engine/page/recoil-feel.ts'
 import type { Aimed } from '../../../../../engine/page/presence.ts'
 import { createFolkRise, type FolkRise } from './folk-rise.ts'
 import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
@@ -206,7 +207,7 @@ export interface CombatSpellsDeps {
   readonly setSpellJolt: (v: readonly [number, number, number]) => void
   readonly getShooterZoomBlend: () => number
   readonly setShooterZoomBlend: (v: number) => void
-  readonly recoilKickRad: [number, number]
+  readonly recoilKickRad: [number, number, number, number]
   readonly traceWorldRay: typeof traceWorldRayFn
   readonly raycastFolkBones: typeof raycastFolkBonesFn
   readonly resolveShotImpact: typeof resolveShotImpactFn
@@ -1198,6 +1199,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     deps, reducedMotion, combat: () => combat, shooter: () => lastShooterTelemetry,
   })
 
+  /** The spray's share of the camera's kick, the blow of each shot (recoil-feel.ts), and the last shot's age when last looked. */
+  const sprayKickRad: [number, number] = [0, 0], punch = createRecoilPunch()
+  let lastShotAge = Infinity
   const stepShooter = (dt: number) => {
     const toolName = getTools()[getTool()]?.name ?? ''
     const engagedNow = !first || first.engaged
@@ -1250,8 +1254,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       zoomBlend = reduce ? targetFactor : zoomBlend + (targetFactor - zoomBlend) * (1 - Math.exp(-dt / 0.04))
       if (Math.abs(zoomBlend - 1) < 1e-3) zoomBlend = 1
       setShooterZoomBlend(zoomBlend)
-      recoilKickRad[0] = 0
-      recoilKickRad[1] = 0
+      recoilKickRad.fill(0)
+      punch.reset()
       controls.setZoomFov?.(null, baseFov)
       if (lastShooterTelemetry.active) {
         lastShooterTelemetry = { ...EMPTY_SHOOTER, fovDeg: baseFov }
@@ -1270,19 +1274,25 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
     const targetPitchDeg = ext ? ext.recoilPitchDeg : fallbackKickPitchDeg
     const targetYawDeg = ext ? ext.recoilYawDeg : fallbackKickYawDeg
-    if (reduce) {
-      recoilKickRad[0] = 0
-      recoilKickRad[1] = 0
-    } else {
+    // (A shot is one more than the last heard of: its age went back.)
+    const did = combat?.action() ?? null, shotAge = did?.lastFireTool ? did.lastFireAge : Infinity
+    if (shotAge < lastShotAge) punch.shot(did?.lastFireTool, Math.max(1, ext?.zoomFactor ?? 1))
+    lastShotAge = shotAge
+    punch.step(dt)
+    sprayKickRad[0] = reduce ? 0 : sprayKickRad[0]; sprayKickRad[1] = reduce ? 0 : sprayKickRad[1]
+    if (!reduce) {
       const targetP = (targetPitchDeg * Math.PI) / 180
       const targetY = (targetYawDeg * Math.PI) / 180
-      const attackP = Math.abs(targetP) > Math.abs(recoilKickRad[0]) ? 0.022 : 0.065
-      const attackY = Math.abs(targetY) > Math.abs(recoilKickRad[1]) ? 0.022 : 0.065
-      recoilKickRad[0] += (targetP - recoilKickRad[0]) * (1 - Math.exp(-dt / attackP))
-      recoilKickRad[1] += (targetY - recoilKickRad[1]) * (1 - Math.exp(-dt / attackY))
-      if (Math.abs(recoilKickRad[0]) < 1e-5 && targetP === 0) recoilKickRad[0] = 0
-      if (Math.abs(recoilKickRad[1]) < 1e-5 && targetY === 0) recoilKickRad[1] = 0
+      const attackP = Math.abs(targetP) > Math.abs(sprayKickRad[0]) ? 0.022 : 0.065
+      const attackY = Math.abs(targetY) > Math.abs(sprayKickRad[1]) ? 0.022 : 0.065
+      sprayKickRad[0] += (targetP - sprayKickRad[0]) * (1 - Math.exp(-dt / attackP))
+      sprayKickRad[1] += (targetY - sprayKickRad[1]) * (1 - Math.exp(-dt / attackY))
+      if (Math.abs(sprayKickRad[0]) < 1e-5 && targetP === 0) sprayKickRad[0] = 0
+      if (Math.abs(sprayKickRad[1]) < 1e-5 && targetY === 0) sprayKickRad[1] = 0
     }
+
+    recoilKickRad[0] = sprayKickRad[0] + (reduce ? 0 : punch.pitch); recoilKickRad[1] = sprayKickRad[1]
+    recoilKickRad[2] = reduce ? 0 : punch.roll; recoilKickRad[3] = reduce ? 0 : punch.lens
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
     const zoomStage = ext?.zoomStage ?? 0
