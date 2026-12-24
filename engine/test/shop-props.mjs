@@ -117,18 +117,30 @@ console.log('shop-props: narrow grocery retains visible glass in', angles.length
 
 // A directory board across a residential lintel used to cover its sash.
 // Leave the full sign on the same tenant, in the available side band.
-const { shopJoinery, RUN_FLOATS } = await import('../page/shop-joinery.ts')
-function trim(category, form, canopy = 1, enabled = true) {
+const { shopJoinery, roomOf, RUN_FLOATS } = await import('../page/shop-joinery.ts')
+function trim(category, form, canopy = 1, enabled = true, title = 'Corner') {
   const memory = new WebAssembly.Memory({ initial: 1 })
   const run = new Float32Array(memory.buffer, 0, RUN_FLOATS)
   run.set([form ? -7 : 0, 100, 0, form ? 15 : 50, 0, 1, 30, canopy, 0, form, form === 17 ? 29 : 35, 0])
   const land = { memory, bay_street_faces_local: () => 0, bay_street_face_count: () => 1, world_kind: () => 9 }
-  const signs = [{ id: 'tenant', kind: 'fascia', title: 'Corner', category, at: [0,134,4],
+  const signs = [{ id: 'tenant', kind: 'fascia', title, category, at: [0,134,4],
     normal: [0,0,1], hu: [22,0,0], hv: [0,3.9,0], style: {} }]
   const { data } = shopJoinery(land, 0, 0, signs, [], undefined, enabled)
   const fabric = []
   for (let i = 0; i < data.length; i += 20) if ([-6,-7,-8,-22].includes(data[i+3])) fabric.push(data[i+17])
-  return { sign: signs[0], fabric }
+  const rooms = []
+  for (let i = 0; i < data.length; i += 20) if (data[i + 3] === -1) rooms.push(data[i + 19])
+  return { sign: signs[0], fabric, rooms }
+}
+// Every window near Clay and Powell had the same shelf of bottles (#2504): the room behind a shop's glass goes by its trade.
+{
+  const room = Object.fromEntries(['salon', 'grocery', 'bakery', 'boutique', 'books', 'bar'].map(c => [c, trim(c, 0).rooms]))
+  assert.ok(Object.values(room).every(r => r.length === 1), 'one pane each')
+  assert.equal(trim('corner_store', 0, 1, true, 'Yee Bakery').rooms[0], room.bakery[0], 'a bakery filed as a corner store has a bakery\'s window')
+  assert.equal(new Set(Object.values(room).map(r => r[0])).size, 6, `each trade has a room of its own: ${JSON.stringify(room)}`)
+  const unnamed = Array.from({ length: 300 }, (_, i) => roomOf(undefined, i * 11))
+  assert.ok(new Set(unnamed).size === 5 && !unnamed.includes(1), 'a shop with no name has any room but a salon')
+  console.log('shop-props: 6 trades, 6 rooms behind the glass')
 }
 for (const form of [10, 11, 17]) {
   const { sign } = trim('florist', form)

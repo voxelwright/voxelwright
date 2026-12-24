@@ -631,6 +631,7 @@ let checks = [
   ['neighborhood', 'node', ['../games/voxels-world/test/neighborhood.mjs'], false],
   ['patio-breakage', 'node', ['../games/voxels-world/test/patio-breakage.mjs'], false],
   ['specialist-npcs', 'node', ['../games/voxels-world/test/specialist-npcs.mjs'], false, here, { noCore: true }],
+  ['cabinet-signs', 'node', ['test/cabinet-signs.mjs'], false],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],

@@ -4,7 +4,8 @@
 // path's own: the pool on the pavement, the long streak on wet asphalt (`wetLightSheen`), the glow in fog, the light
 // on people and cars.
 //
-// A sign's light is the light of its face. A blade gives its tube's pink or cyan (shop-shading.ts material 9); a board
+// A sign's light is the light of its face. A blade gives its tube's colour (shop-shading.ts `neonBlade`); a tall
+// cabinet gives its letters' and tube's, for its enamel is unlit (cabinet-signs.ts); a board
 // gives the mean of its ground, letters and accent, as bright as that mean, so a cream board lights the pavement and a
 // near-black one hardly does. Nothing here touches exposure, the grade or the sky.
 //
@@ -15,7 +16,7 @@ import type { LocalLightSink } from './lights.ts'
 import type { SignSpec } from './storefront-signs.ts'
 
 /** What the lights need of a sign (storefront-signs.ts `SignSpec`). */
-export type LitSign = Pick<SignSpec, 'kind' | 'at' | 'hu' | 'hv' | 'normal' | 'style'>
+export type LitSign = Pick<SignSpec, 'kind' | 'at' | 'hu' | 'hv' | 'normal' | 'style' | 'cabinet'>
 
 /** Numbers a sign's light: where it starts (3, world cells), which way it shines (3), its colour (3). */
 const STRIDE = 9
@@ -31,17 +32,16 @@ const BLADE_POWER = 2.6, BOARD_POWER = 2.4
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
-/** The blade's light by its tube, its checks and stars mixed in: pink, or cyan. */
-export const BLADE_PINK = [1, 0.1, 0.42] as const
-export const BLADE_CYAN = [0.12, 0.78, 1] as const
+/** The blade's light by its tube, its picture mixed in, in the order of `neonBlade`'s tubes: cyan, pink, amber, green, violet. The eye takes green for the brightest, so a green tube as strong as the pink turned the yellow house beside it lime: it and the amber give less. */
+export const BLADE_LIGHTS = [[0.12, 0.78, 1], [1, 0.1, 0.42], [0.74, 0.33, 0.074], [0.078, 0.45, 0.22], [0.62, 0.2, 1]] as const
 
 const linear = (hex: string, at: number): number => {
   const v = parseInt(hex.slice(at, at + 2), 16) / 255
   return Number.isFinite(v) ? v ** 2.2 : 0
 }
-/** The mean light of a board's face, linear, warmed as storefront-signs.ts warms it at night. */
-export function boardLight(style: LitSign['style']): [number, number, number] {
-  const mean = (at: number) => 0.82 * linear(style.bg, at) + 0.1 * linear(style.ink, at) + 0.08 * linear(style.accent, at)
+/** The mean light of a board's face, linear, warmed as storefront-signs.ts warms it at night. A cabinet's ground gives none. */
+export function boardLight(style: LitSign['style'], cabinet = false): [number, number, number] {
+  const mean = (at: number) => (cabinet ? 0 : 0.82 * linear(style.bg, at)) + 0.1 * linear(style.ink, at) + (cabinet ? 0.2 : 0.08) * linear(style.accent, at)
   return [mean(1) * 1.08, mean(3) * 0.88, mean(5) * 0.64]
 }
 
@@ -93,7 +93,7 @@ export function createSignLight(gain = 1): SignLight {
         const out = blade ? wide + 1 : 6
         // Light goes with the face's area; an even board of 6 m by 60 cm is 1.
         const size = Math.min(1.4, Math.sqrt(4 * wide * s.hv[1] / 360)) * BOARD_POWER
-        const [r, g, b] = boardLight(s.style)
+        const [r, g, b] = boardLight(s.style, !!s.cabinet)
         add(s.at[0] + nx * out, s.at[1] - s.hv[1], s.at[2] + nz * out, nx, nz, r * size, g * size, b * size)
       }
       const data = panels?.data
@@ -101,8 +101,7 @@ export function createSignLight(gain = 1): SignLight {
         if (data[i + 3] !== BLADE) continue
         const wide = Math.hypot(data[i + 4], data[i + 6]) || 1
         const nx = data[i + 4] / wide, nz = data[i + 6] / wide
-        // The tube's colour is the shader's `pattern`: u32(seed) % 6 under 3 is pink.
-        const [r, g, b] = Math.trunc(data[i + 17]) % 6 < 3 ? BLADE_PINK : BLADE_CYAN
+        const [r, g, b] = BLADE_LIGHTS[Math.trunc(data[i + 19] / 5)]
         add(panels.originX + data[i] + nx * (wide + 1), data[i + 1] - 4, panels.originZ + data[i + 2] + nz * (wide + 1), nx, nz,
           r * BLADE_POWER, g * BLADE_POWER, b * BLADE_POWER)
       }
