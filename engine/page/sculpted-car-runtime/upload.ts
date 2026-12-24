@@ -86,6 +86,19 @@ export function createTierStorage(
     return { textures, textureBytes, allImages }
   }
 
+  /** Runs `write` with a writer of its own: all of what it makes, or nothing (a failed or unwanted load destroys what it had written). */
+  const whole = async <T>(opts: { name: string; wanted?: () => boolean }, write: (writer: ReturnType<typeof createSlicedUpload>) => Promise<T>): Promise<T> => {
+    const writer = createSlicedUpload(device, { pace, ...opts })
+    try {
+      const made = await write(writer)
+      writer.finish()
+      return made
+    } catch (err) {
+      writer.abandon()
+      throw err
+    }
+  }
+
   const destroyTier = (tier: SculptedTierMesh): void => {
     if (tier.ownsShared) {
       gpu.destroy(tier.model)
@@ -121,6 +134,7 @@ export function createTierStorage(
     decodeMs: number,
     url: string,
     tierIdx: number,
+    wanted?: () => boolean,
   ): Promise<SculptedTierMesh> {
     const stageStart = performance.now()
     // Unlabelled window glass gets per-pane draw ranges before the index buffer leaves the CPU (#2266).
@@ -129,12 +143,12 @@ export function createTierStorage(
     const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
-    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier` })
-    const vbo = await writer.buffer(prefix + 'vertex', geo, GPUBufferUsage.VERTEX)
-    const ibo = await writer.buffer(prefix + 'index', indices, GPUBufferUsage.INDEX)
-    const matBuf = await writer.buffer(prefix + 'materials', mats, GPUBufferUsage.STORAGE)
-    const { textures, textureBytes, allImages } = await uploadImages(writer, prefix, images)
-    writer.finish()
+    const { vbo, ibo, matBuf, textures, textureBytes, allImages } = await whole({ name: `sculpted ${slot.id} ${tierTag || 'hi-'}tier`, wanted }, async (writer) => ({
+      vbo: await writer.buffer(prefix + 'vertex', geo, GPUBufferUsage.VERTEX),
+      ibo: await writer.buffer(prefix + 'index', indices, GPUBufferUsage.INDEX),
+      matBuf: await writer.buffer(prefix + 'materials', mats, GPUBufferUsage.STORAGE),
+      ...await uploadImages(writer, prefix, images),
+    }))
 
     const { fineCellsPerMeter } = sculptedCarFit(slot.manifest)
     const mirrorPair = (p: Vec3): [number, number, number][] => [
@@ -203,10 +217,21 @@ export function createTierStorage(
     fetchMs: number,
     decodeMs: number,
     url: string,
+    wanted?: () => boolean,
+  ): Promise<{ primary: SculptedTierMesh; allTiers: HuskLoaded[] }> {
+    return whole({ name: `sculpted ${slot.id} base tiers`, wanted }, (writer) => writeVlodBase(writer, slot, decoded, fetchMs, decodeMs, url))
+  }
+
+  async function writeVlodBase(
+    writer: ReturnType<typeof createSlicedUpload>,
+    slot: SculptedModelSlot,
+    decoded: SculptedVlodDecoded,
+    fetchMs: number,
+    decodeMs: number,
+    url: string,
   ): Promise<{ primary: SculptedTierMesh; allTiers: HuskLoaded[] }> {
     const stageStart = performance.now()
     const prefix = `sculpted-${slot.id}-vlod-`
-    const writer = createSlicedUpload(device, { pace, name: `sculpted ${slot.id} base tiers` })
     const matBuf = await writer.buffer(prefix + 'materials', renderMaterials(slot.manifest, decoded), GPUBufferUsage.STORAGE)
     const { textures: sharedTextures, textureBytes, allImages } = await uploadImages(writer, prefix, decoded.images)
     const views = sharedTextures.map((t) => t.createView())
@@ -315,8 +340,8 @@ export function createTierStorage(
       if (td.level === 1) primary = mesh
     }
 
-    writer.finish()
     if (!primary) throw new Error(`SculptedCar "${slot.id}": VLOD1 base missing required L1 tier`)
+    writer.stillWanted()
     // Only now, after the last slice: a slot with some tiers and no rig or levels would be drawn half-made.
     for (const [level, mesh] of built) slot.tiers[level] = mesh
     slot.paneGeometry = panes

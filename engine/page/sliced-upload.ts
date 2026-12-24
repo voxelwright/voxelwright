@@ -33,6 +33,8 @@ export interface SlicedUploadOptions extends UploadPaceOptions {
   readonly pace?: UploadPace
   /** The stall-blame name of the work (`upload` spans are noted under it). */
   readonly name?: string
+  /** Asked before every write: once false the next write throws an `AbortError` instead (the car was dropped, the street unloaded). */
+  readonly wanted?: () => boolean
 }
 
 export interface SlicedTextureImage {
@@ -42,11 +44,22 @@ export interface SlicedTextureImage {
   readonly levels: readonly Uint8Array[]
 }
 
+/** A hidden tab gets no animation frames: an upload then goes on by this clock, or it would hold its car's decoded data for as long as the tab is away. */
+const HIDDEN_FRAME_MS = 250
+
 const defaultNextFrame = (): Promise<void> =>
   new Promise<void>((resolve) => {
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
-    else setTimeout(resolve, 0)
+    if (typeof requestAnimationFrame !== 'function') { setTimeout(resolve, 0); return }
+    const late = setTimeout(resolve, HIDDEN_FRAME_MS)
+    requestAnimationFrame(() => { clearTimeout(late); resolve() })
   })
+
+/** What a writer throws once its upload is not wanted any more (`SlicedUploadOptions.wanted`). */
+export const abandonedUpload = (name: string): Error => {
+  const err = new Error(`${name}: not wanted any more`)
+  err.name = 'AbortError'
+  return err
+}
 
 export type UploadPace = ReturnType<typeof createUploadPace>
 
@@ -88,7 +101,8 @@ export function createUploadPace(opts: UploadPaceOptions = {}) {
 
 /**
  * One upload's writer: call `buffer` and `texture` (awaiting each) and the writes are spread over frames, never more
- * than the pace's budget in a window. `finish()` notes the last slice; call it when done (or abandoned).
+ * than the pace's budget in a window. `finish()` notes the last slice; call it when done. Until then everything it made
+ * is its own: `abandon()` destroys it all, for a load that failed or is not wanted any more.
  */
 export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions = {}) {
   const pace = opts.pace ?? createUploadPace(opts)
@@ -97,15 +111,19 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
   let sliceStart = -1
   let slices = 0
   let bytes = 0
+  const made: { destroy(): void }[] = []
 
   const closeSlice = (): void => {
     if (sliceStart >= 0) noteBusy('upload', name, sliceStart, performance.now())
     sliceStart = -1
   }
+  /** Throws an `AbortError` once the upload is not wanted (`wanted`). */
+  const stillWanted = (): void => { if (opts.wanted?.() === false) throw abandonedUpload(name) }
   /** Waits for room in the pace's window when `n` more bytes would take it over its budget. */
   const room = async (n: number): Promise<void> => {
     if (!pace.fits(n)) closeSlice() // the time waiting is not this upload's work
     await pace.take(n)
+    stillWanted()
     if (sliceStart < 0) {
       sliceStart = performance.now()
       slices++
@@ -120,6 +138,7 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
     const view = src instanceof ArrayBuffer ? new Uint8Array(src) : new Uint8Array(src.buffer, src.byteOffset, src.byteLength)
     const size = Math.max(4, (view.byteLength + 3) & ~3)
     const buf = device.createBuffer({ label, usage: usage | GPUBufferUsage.COPY_DST, size })
+    made.push(buf)
     const whole = view.byteLength & ~3
     const chunkMax = Math.max(4, budget & ~3)
     for (let at = 0; at < whole;) {
@@ -142,6 +161,7 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
   /** A texture of `image`'s levels, each written in bands of rows that fit the budget. */
   async function texture(descriptor: GPUTextureDescriptor, image: SlicedTextureImage): Promise<GPUTexture> {
     const tex = device.createTexture(descriptor)
+    made.push(tex)
     for (let k = 0; k < image.levels.length; k++) {
       const level = image.levels[k]
       const w = Math.max(1, image.width >> k)
@@ -170,7 +190,9 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
    * in the same window, so the budget counts the raw bytes the page sends, not the quarter that is kept.
    */
   async function compressed(descriptor: GPUTextureDescriptor, image: SlicedTextureImage, compressor: TextureCompressor, spec: CompressedSpec): Promise<GPUTexture> {
+    await compressor.ready(spec.codec)
     const tex = device.createTexture(descriptor)
+    made.push(tex)
     for (let k = 0; k < Math.min(image.levels.length, spec.mipLevelCount); k++) {
       const w = Math.max(1, spec.width >> k)
       const h = Math.max(1, spec.height >> k)
@@ -190,7 +212,15 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
     buffer,
     texture,
     compressed,
-    finish: closeSlice,
+    stillWanted,
+    finish(): void { closeSlice(); made.length = 0 },
+    /** Destroys what was made and not finished, once the GPU is done with the writes in flight. */
+    abandon(): void {
+      closeSlice()
+      const doomed = made.splice(0)
+      const free = () => { for (const r of doomed) r.destroy() }
+      void device.queue.onSubmittedWorkDone().then(free, free)
+    },
     /** Tasks the writes were spread over so far, and the bytes written. */
     get slices() { return slices },
     get bytes() { return bytes },

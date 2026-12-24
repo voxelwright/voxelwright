@@ -29,14 +29,14 @@ function fakeDevice(features = []) {
     features: new Set(features),
     lost: new Promise(() => {}),
     createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
-    createShaderModule: () => ({}), createComputePipeline: () => ({}),
+    createShaderModule: () => ({}), createComputePipeline: () => { throw new Error('an encoder compiled in the frame') }, createComputePipelineAsync: async () => ({}),
     createCommandEncoder: () => ({
       beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
       copyBufferToTexture: (_from, to, [w, h]) => copies.push({ label: to.texture.label, level: to.mipLevel, y: to.origin[1], w, h }),
       finish: () => ({}),
     }),
     createBuffer(d) {
-      const b = { label: d.label, size: d.size, usage: d.usage, data: new Uint8Array(d.size), destroy() {} }
+      const b = { label: d.label, size: d.size, usage: d.usage, data: new Uint8Array(d.size), destroy() { b.gone = true } }
       if (d.mappedAtCreation) {
         b.getMappedRange = () => b.data.buffer
         b.unmap = () => note(d.size)
@@ -46,7 +46,7 @@ function fakeDevice(features = []) {
     },
     createTexture(d) {
       const [w, h] = d.size
-      const t = { label: d.label, levels: Array.from({ length: d.mipLevelCount ?? 1 }, (_, k) => new Uint8Array(Math.max(1, w >> k) * Math.max(1, h >> k) * 4)), width: w, createView: () => ({}), destroy() {} }
+      const t = { label: d.label, levels: Array.from({ length: d.mipLevelCount ?? 1 }, (_, k) => new Uint8Array(Math.max(1, w >> k) * Math.max(1, h >> k) * 4)), width: w, createView: () => ({}), destroy() { t.gone = true } }
       textures.push(t)
       return t
     },
@@ -190,6 +190,30 @@ await check('a row wider than the budget is still written whole, alone in its fr
   w.finish()
   assert.deepEqual(f.frames.slice(1), [8192, 8192, 8192, 8192])
   assert.equal(w.bytes, 100 + 4 * 8192)
+})
+
+await check('a load that fails or is dropped midway stops and leaves nothing on the GPU', async () => {
+  for (const how of ['fails', 'is dropped']) {
+    const f = fakeDevice()
+    let wanted = true
+    const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: 4 * MB, nextFrame: async () => { if (how === 'is dropped' && f.frames.length === 5) wanted = false; await f.nextFrame() } })
+    if (how === 'fails') { const write = f.device.queue.writeTexture; f.device.queue.writeTexture = (...a) => { if (a[0].texture.label.endsWith('decal')) throw new Error('no room'); write(...a) } }
+    await assert.rejects(store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0, () => wanted), how === 'fails' ? /no room/ : { name: 'AbortError' })
+    await new Promise((r) => setTimeout(r, 5))
+    const made = [...f.buffers, ...f.textures].filter((r) => /^sculpted-/.test(r.label))
+    assert.ok(made.length >= 2 && made.every((r) => r.gone), `${how}: ${made.filter((r) => !r.gone).map((r) => r.label)} left`)
+    if (how === 'is dropped') assert.ok(f.frames.length <= 7, `it stopped at once (${f.frames.length} frames)`)
+  }
+})
+
+await check('a hidden tab, which gets no animation frames, still finishes its upload', async () => {
+  const was = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  try {
+    const f = fakeDevice(), w = createSlicedUpload(f.device, { budgetBytes: 4096 })
+    await w.buffer('away', new Uint8Array(3 * 4096), GPUBufferUsage.VERTEX)
+    assert.equal(w.bytes, 3 * 4096)
+  } finally { globalThis.requestAnimationFrame = was }
 })
 
 await check('small uploads share one frame', async () => {

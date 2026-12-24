@@ -22,7 +22,7 @@ try {
     device.createRenderPipeline = (d) => { if (/world-decals/.test(d.label ?? '')) syncCompiles++; return sync(d) }
     const system = await createDecalSystem(device)
     const W = 480, H = 200, O = [519846, 60, 668923]
-    // A street and a wall 30 cells ahead of its middle, marks apart from each other so their order does not matter.
+    // A street and a wall 30 cells ahead of its middle, marks apart from each other.
     let n = 0
     for (let i = -5; i <= 5; i++) for (let k = -5; k <= 1; k++) {
       const at = [O[0] + i * 13 + 0.3, O[1], O[2] + k * 13 + 0.4]
@@ -32,6 +32,12 @@ try {
       n++
     }
     for (let i = -4; i <= 4; i++) { system.addMetalSlag([O[0] + i * 12, O[1] + 12, O[2] + 30], [0, 0, -1], 3); system.addWoodSplinter([O[0] + i * 12, O[1] + 24, O[2] + 30], [0, 0, -1], 3); n += 2 }
+
+    // And some that lie over each other: the first in the buffer is the one on top.
+    for (let i = 0; i < 5; i++) {
+      const at = [O[0] - 40 + i * 20, O[1], O[2] + 21]
+      system.ring.addTireSkid({ from: [at[0] - 7, at[1], at[2] - 2], to: [at[0] + 5, at[1], at[2] + 2], slip: 0.9 }); system.addConcreteSpall(at, [0, 1, 0], 5); system.addWoodSplinter([at[0] + 2, at[1], at[2] + 1], [0, 1, 0], 4); n += 3
+    }
 
     const tex = (format, usage) => device.createTexture({ size: [W, H], format, usage })
     const vis0 = tex('rgba32uint', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST), vis1 = tex('rgba32float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST)
@@ -100,7 +106,7 @@ ${DECAL_WGSL}
       for (let i = 0; i < a.length; i += 3) {
         const m = Math.max(Math.abs(b[i] - 0.5), Math.abs(b[i + 1] - 0.4), Math.abs(b[i + 2] - 0.3)), d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]))
         if (m > 0.01) marked++
-        if (!(d <= 0.004)) off++
+        if (!(d <= 0.02)) off++ // (blending eight marks in turn rounds a little differently from adding them up)
         worst = Math.max(worst, d)
       }
       results.push({ name, marked, off, worst })

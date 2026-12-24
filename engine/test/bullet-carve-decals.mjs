@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises'
 import { DECAL_FACE_MASK_ALL, DecalRingBuffer } from '../page/decals.ts'
 import { rows } from '../page/edits.ts'
 import { createPillarsLoop } from '../page/pillars-loop.ts'
-import { createWorldMarks, worldMarks } from '../page/world-marks.ts'
+import { createWorldMarks, moveWorldMarks, worldMarks } from '../page/world-marks.ts'
 import { read } from '../page/told.ts'
 
 const failures = []
@@ -304,6 +304,17 @@ console.log('4. World marks (engine/page/world-marks.ts)')
   marks.clear()
   check(ring.count === 0, 'a reset takes every mark away')
   check(worldMarks(march) === worldMarks(march), 'everybody who asks for a marcher\'s marks gets the same ones')
+  // A device loss brings a new marcher; a world reset while the first decals are still being made takes the waiting marks too.
+  const marcher = () => { const m = { ring: new DecalRingBuffer(), decalSystem: null }; let there; const made = new Promise((r) => { there = r }); m.ensureDecalSystem = () => made; m.arrive = () => { m.decalSystem = { ring: m.ring, add: (d) => m.ring.add(d), clear: () => m.ring.clear() }; there() }; return m }
+  const lost = marcher(), next = marcher()
+  worldMarks(lost).blast([10, 5, 10], 8)
+  worldMarks(lost).clear()
+  worldMarks(lost).blast([40, 5, 10], 8)
+  lost.arrive(); await new Promise((r) => setTimeout(r, 0))
+  check(lost.ring.count === 1, `a mark made before a reset does not land after it (${lost.ring.count} of the one made since)`)
+  next.arrive(); moveWorldMarks(lost, next)
+  worldMarks(lost).bullet([12, 5, 10], [0, 1, 0], 7); await new Promise((r) => setTimeout(r, 0))
+  check(next.ring.count === 1 && worldMarks(lost) === worldMarks(next), 'after a device loss everybody marks the marcher that is drawn')
 
   // The game's own files ask for them: a hook nobody calls is how every mark was gone from December to #2590.
   const sf = new URL('../../games/voxels-world/places/sf/main/', import.meta.url)

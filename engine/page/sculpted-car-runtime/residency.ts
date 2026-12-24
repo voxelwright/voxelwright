@@ -44,8 +44,11 @@ export function createResidency(
    */
   function evictModel(modelId: string): boolean {
     const slot = byId.get(modelId)
-    if (!slot || !hasAnyLoadedTier(slot)) return false
+    if (!slot) return false
+    // A load still on its way (fetching, decoding or half written) stops too, and publishes nothing (#2269).
     slot.hiSeq++
+    slot.baseSeq++
+    if (!hasAnyLoadedTier(slot)) return false
     const doomed: SculptedTierMesh[] = []
     for (let t = 0; t < SCULPTED_LOD_COUNT; t++) {
       const tier = slot.tiers[t]
@@ -88,10 +91,16 @@ export function createResidency(
           : Promise.resolve(null),
       ])
       if (state.unloaded || seq !== slot.hiSeq || !data) return false
-      const uploaded = await uploadTier(slot, data.decoded, data.fetchMs, data.decodeMs, data.url, 0)
+      const wanted = () => !state.unloaded && seq === slot.hiSeq
+      const uploaded = await uploadTier(slot, data.decoded, data.fetchMs, data.decodeMs, data.url, 0, wanted)
       let underMesh: SculptedTierMesh | null = null
       if (underData && !slot.understructure) {
-        underMesh = await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
+        try {
+          underMesh = await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9, wanted)
+        } catch (err) {
+          destroyTier(uploaded)
+          throw err
+        }
       }
       await device.queue.onSubmittedWorkDone()
       if (state.unloaded || seq !== slot.hiSeq) {
@@ -204,6 +213,15 @@ export function createResidency(
     const slot = byId.get(modelId)
     if (!slot) throw new Error(`SculptedCar: model "${modelId}" is not active`)
     const uploadStart = performance.now()
+    // The newest load of a car is the one that lands; an older one, or one evicted meanwhile, stops at its next write.
+    const seq = ++slot.baseSeq
+    const wanted = () => !state.unloaded && seq === slot.baseSeq
+    const landed = (when: string): void => {
+      if (wanted()) return
+      const err = new Error(`SculptedCar "${modelId}" ${state.unloaded ? 'unloaded' : 'dropped or loaded again'} ${when}`)
+      err.name = 'AbortError'
+      throw err
+    }
     const data = await (ahead.take(slot.id, () => decodeModel(slot)) ?? decodeModel(slot))
     if (!state.unloaded) onDecoded?.()
 
@@ -211,11 +229,7 @@ export function createResidency(
     if (data.base) {
       slot.vlodMode = true
       const baseData = data.base
-      if (state.unloaded) {
-        const err = new Error(`SculptedCar "${modelId}" arrived after street was unloaded`)
-        err.name = 'AbortError'
-        throw err
-      }
+      landed('before its upload')
       slot.hiSeq++
       destroyAllTiers(slot)
       slot.hiStream.state = 'unloaded'
@@ -225,14 +239,10 @@ export function createResidency(
       slot.boundLightBuf = null
       slot.boundKnobBuf = null
 
-      const { primary, allTiers } = await uploadVlodBase(slot, baseData.decoded, baseData.fetchMs, baseData.decodeMs, baseData.url)
+      const { primary, allTiers } = await uploadVlodBase(slot, baseData.decoded, baseData.fetchMs, baseData.decodeMs, baseData.url, wanted)
       await device.queue.onSubmittedWorkDone()
-      if (state.unloaded) {
-        destroyAllTiers(slot)
-        const err = new Error(`SculptedCar "${modelId}" unloaded while waiting for GPU upload`)
-        err.name = 'AbortError'
-        throw err
-      }
+      if (state.unloaded) destroyAllTiers(slot)
+      landed('while waiting for its GPU upload')
       return {
         loaded: primary.model,
         allTiers,
@@ -243,29 +253,34 @@ export function createResidency(
     }
 
     const [nearData, trafficData, underData, ...coarseData] = data.tiers
-    if (state.unloaded) {
-      const err = new Error(`SculptedCar "${modelId}" arrived after street was unloaded`)
-      err.name = 'AbortError'
-      throw err
-    }
+    landed('before its upload')
 
     // Upload every tier first (over frames, #2269), then swap them all in at once: the slot keeps what it had while
     // the new tiers are written, and is never seen with some tiers and not others.
     slot.hiSeq++
-    const primary = await uploadTier(slot, nearData!.decoded, nearData!.fetchMs, nearData!.decodeMs, nearData!.url, 0)
-    const secondary = trafficData
-      ? await uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
-      : undefined
-    const coarseTiers: [number, SculptedTierMesh][] = []
-    for (let ci = 0; ci < coarseData.length; ci++) {
-      const cd = coarseData[ci]
-      const tierIdx = 2 + ci
-      if (!cd || tierIdx >= SCULPTED_LOD_COUNT) continue
-      coarseTiers.push([tierIdx, await uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)])
+    const staged: SculptedTierMesh[] = []
+    const stage = async (d: NonNullable<typeof nearData>, tierIdx: number): Promise<SculptedTierMesh> => {
+      const tier = await uploadTier(slot, d.decoded, d.fetchMs, d.decodeMs, d.url, tierIdx, wanted)
+      staged.push(tier)
+      return tier
     }
-    const underMesh = underData
-      ? await uploadTier(slot, underData.decoded, underData.fetchMs, underData.decodeMs, underData.url, 9)
-      : null
+    let primary: SculptedTierMesh, secondary: SculptedTierMesh | undefined, underMesh: SculptedTierMesh | null
+    const coarseTiers: [number, SculptedTierMesh][] = []
+    try {
+      primary = await stage(nearData!, 0)
+      secondary = trafficData ? await stage(trafficData, 1) : undefined
+      for (let ci = 0; ci < coarseData.length; ci++) {
+        const cd = coarseData[ci]
+        const tierIdx = 2 + ci
+        if (!cd || tierIdx >= SCULPTED_LOD_COUNT) continue
+        coarseTiers.push([tierIdx, await stage(cd, tierIdx)])
+      }
+      underMesh = underData ? await stage(underData, 9) : null
+      landed('while it was written')
+    } catch (err) {
+      for (const tier of staged) destroyTier(tier)
+      throw err
+    }
 
     // Release any previously uploaded tiers & under-structure for this slot on reload.
     destroyAllTiers(slot)
@@ -301,12 +316,8 @@ export function createResidency(
       }
     }
     await device.queue.onSubmittedWorkDone()
-    if (state.unloaded) {
-      destroyAllTiers(slot)
-      const err = new Error(`SculptedCar "${modelId}" unloaded while waiting for GPU upload`)
-      err.name = 'AbortError'
-      throw err
-    }
+    if (state.unloaded) destroyAllTiers(slot)
+    landed('while waiting for its GPU upload')
     return {
       loaded: primary.model,
       secondary: secondary?.model,

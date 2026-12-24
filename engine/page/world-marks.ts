@@ -49,10 +49,15 @@ export function createWorldMarks(march: MarkedMarcher, nowMs: () => number = () 
     console.warn('world marks: no decals:', e)
     making = null
   }))
+  /** Counts the resets: a mark still waiting for the decals when the world is reset is the old world's. */
+  let world = 0
   /** Runs `lay` on the decals, now or once they are there. */
   const on = (lay: (d: NonNullable<MarkedMarcher['decalSystem']>) => void): void => {
     if (march.decalSystem) lay(march.decalSystem)
-    else void warm().then(() => { if (march.decalSystem) lay(march.decalSystem) })
+    else {
+      const made = world
+      void warm().then(() => { if (march.decalSystem && made === world) lay(march.decalSystem) })
+    }
   }
   const stamp = (input: WorldDecalInput): void => on((d) => { d.add(input) })
 
@@ -114,14 +119,22 @@ export function createWorldMarks(march: MarkedMarcher, nowMs: () => number = () 
     warm,
     clear() {
       burn = null
+      world++
       march.decalSystem?.clear()
     },
   }
 }
 
 const made = new WeakMap<MarkedMarcher, WorldMarks>()
+/** The marcher that took over from one whose device was lost. */
+const heirs = new WeakMap<MarkedMarcher, MarkedMarcher>()
+/** After a device loss: whoever still asks for `from`'s marks gets `to`'s, the ones being drawn. */
+export function moveWorldMarks(from: MarkedMarcher, to: MarkedMarcher): void {
+  if (from !== to) heirs.set(from, to)
+}
 /** The marks of this marcher: the same ones for everybody who asks. */
 export function worldMarks(march: MarkedMarcher): WorldMarks {
+  for (let next = heirs.get(march); next; next = heirs.get(march)) march = next
   let marks = made.get(march)
   if (!marks) made.set(march, marks = createWorldMarks(march))
   return marks

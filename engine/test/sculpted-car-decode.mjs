@@ -909,6 +909,12 @@ function buildSyntheticCarGlb({
     early.readAhead(null)
     await early.loadModel(shipped.id, [])
     assert.equal(asked() - before, everyUrl.length * 2, 'a car let go is fetched for its own load')
+    // A car dropped while it loads stops, and is not published after all.
+    early.evictModel(shipped.id)
+    await assert.rejects(early.loadModel(shipped.id, [], () => { early.evictModel(shipped.id) }), { name: 'AbortError' }, 'a load whose car was dropped')
+    assert.ok(!early.hasFullPackReady(shipped.id, true), 'and nothing of it is on the street')
+    const [older, newer] = await Promise.allSettled([early.loadModel(shipped.id, []), early.loadModel(shipped.id, [])])
+    assert.deepEqual([older.status, older.reason?.name, newer.status], ['rejected', 'AbortError', 'fulfilled'], 'of two loads of one car the newer lands')
     early.unload()
     before = asked()
     await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })

@@ -6,7 +6,7 @@
  * < 2 MiB reusable scratch VRAM (released automatically when idle).
  */
 
-import { createComputePipeline } from './pipeline-registry.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 
 export type CompressedQuality = 'albedo' | 'detail'
 
@@ -24,9 +24,13 @@ export interface CompressedSpec {
   readonly codec: 'none' | 'astc-6x6' | 'astc-4x4' | 'bc7'
 }
 
+type Codec = CompressedSpec['codec']
+
 export interface TextureCompressor {
   readonly canAstc: boolean
   readonly canBc: boolean
+  /** Compiles the codec's encoder off the page's thread; the first band otherwise compiles it in the frame it is written in (#2269). */
+  ready(codec: Codec): Promise<void>
   /** Picks the best supported texture format & mip-0 dimensions for a source `(width, height)`. */
   choose(width: number, height: number, srgb: boolean, quality?: CompressedQuality): CompressedSpec
   /**
@@ -710,6 +714,13 @@ fn cs_bc7_mode6(@builtin(global_invocation_id) id: vec3u) {
 `
 
 const deviceCompressors = new WeakMap<GPUDevice, TextureCompressor>()
+/** Each codec's shader: label, text, entry point. (`none` never gets here: such a spec is not compressed.) */
+const ENCODERS: Readonly<Record<Codec, readonly [string, string, string]>> = {
+  'astc-4x4': ['tex-compress-astc4', ASTC_4X4_WGSL, 'cs_astc_4x4'],
+  'astc-6x6': ['tex-compress-astc6', ASTC_6X6_WGSL, 'cs_astc_6x6'],
+  bc7: ['tex-compress-bc7', BC7_MODE6_WGSL, 'cs_bc7_mode6'],
+  none: ['tex-compress-bc7', BC7_MODE6_WGSL, 'cs_bc7_mode6'],
+}
 
 /** Returns a shared per-device GPU texture compressor (ASTC 6x6/4x4 on Apple Silicon, BC7 on desktop). */
 export function getTextureCompressor(device: GPUDevice): TextureCompressor {
@@ -724,9 +735,8 @@ export function getTextureCompressor(device: GPUDevice): TextureCompressor {
   let uniformBuf: GPUBuffer | null = null
   const uData = new Uint32Array(12)
 
-  let astc4Pipe: GPUComputePipeline | null = null
-  let astc6Pipe: GPUComputePipeline | null = null
-  let bc7Pipe: GPUComputePipeline | null = null
+  const encoders = new Map<Codec, GPUComputePipeline>()
+  const compiling = new Map<Codec, Promise<void>>()
 
   // Reusable bounded scratch staging texture & block output buffer (destroyed after IDLE_TRIM_MS).
   let stageTex: GPUTexture | null = null
@@ -779,27 +789,23 @@ export function getTextureCompressor(device: GPUDevice): TextureCompressor {
     })
   }
 
-  function pipelineFor(codec: CompressedSpec['codec']): GPUComputePipeline {
+  const encoderDesc = (codec: Codec): GPUComputePipelineDescriptor => {
     ensureShared()
-    if (codec === 'astc-4x4') {
-      if (!astc4Pipe) {
-        const mod = device.createShaderModule({ label: 'tex-compress-astc4', code: ASTC_4X4_WGSL })
-        astc4Pipe = createComputePipeline(device, { label: 'tex-compress-astc4', layout: layout!, compute: { module: mod, entryPoint: 'cs_astc_4x4' } }, { warmPhase: 'lazy', allowSync: true })
-      }
-      return astc4Pipe
-    }
-    if (codec === 'astc-6x6') {
-      if (!astc6Pipe) {
-        const mod = device.createShaderModule({ label: 'tex-compress-astc6', code: ASTC_6X6_WGSL })
-        astc6Pipe = createComputePipeline(device, { label: 'tex-compress-astc6', layout: layout!, compute: { module: mod, entryPoint: 'cs_astc_6x6' } }, { warmPhase: 'lazy', allowSync: true })
-      }
-      return astc6Pipe
-    }
-    if (!bc7Pipe) {
-      const mod = device.createShaderModule({ label: 'tex-compress-bc7', code: BC7_MODE6_WGSL })
-      bc7Pipe = createComputePipeline(device, { label: 'tex-compress-bc7', layout: layout!, compute: { module: mod, entryPoint: 'cs_bc7_mode6' } }, { warmPhase: 'lazy', allowSync: true })
-    }
-    return bc7Pipe
+    const [name, code, entryPoint] = ENCODERS[codec]
+    return { label: name, layout: layout!, compute: { module: device.createShaderModule({ label: name, code }), entryPoint } }
+  }
+  function pipelineFor(codec: Codec): GPUComputePipeline {
+    let pipe = encoders.get(codec)
+    if (!pipe) encoders.set(codec, pipe = createComputePipeline(device, encoderDesc(codec), { warmPhase: 'lazy', allowSync: true }))
+    return pipe
+  }
+  function ready(codec: Codec): Promise<void> {
+    if (encoders.has(codec) || destroyed) return Promise.resolve()
+    let on = compiling.get(codec)
+    // (One that fails is compiled where it is used, which then says what is wrong with it.)
+    if (!on) compiling.set(codec, on = createComputePipelineAsync(device, encoderDesc(codec), { warmPhase: 'lazy' })
+      .then((pipe) => { if (!encoders.has(codec)) encoders.set(codec, pipe) }, () => {}).finally(() => { compiling.delete(codec) }))
+    return on
   }
 
   function ensureStage(w: number, h: number): GPUTexture {
@@ -831,6 +837,7 @@ export function getTextureCompressor(device: GPUDevice): TextureCompressor {
   const compressor: TextureCompressor = {
     canAstc,
     canBc,
+    ready,
     choose(width, height, srgb, quality = 'detail') {
       return chooseCompressedSpec(device, width, height, srgb, quality)
     },

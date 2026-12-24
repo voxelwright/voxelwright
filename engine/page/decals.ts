@@ -592,7 +592,9 @@ struct DecalVs {
 
 // The box a decal projects through, as a 14-corner strip. Its far sides are drawn (\`cullMode: 'front'\`), so it is
 // there from inside too, and each pixel of it once. Nothing is behind a depth test: the pixel's own place decides.
-@vertex fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) item: u32) -> DecalVs {
+// The first decal in the buffer is drawn last, on top of the others: the order evalDecals puts them in.
+@vertex fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) nth: u32) -> DecalVs {
+  let item = u32(max(worldDecals.header.x, 1.0)) - 1u - min(nth, u32(max(worldDecals.header.x, 1.0)) - 1u);
   let d = worldDecals.items[item];
   let b = 1u << corner;
   let c = select(vec3f(-1.0), vec3f(1.0), vec3<bool>((0x287au & b) != 0u, (0x02afu & b) != 0u, (0x31e3u & b) != 0u));
