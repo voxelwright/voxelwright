@@ -336,6 +336,7 @@ ${visInput ? '' : 'override HAS_NORMAL: bool = false;'}
 @group(0) @binding(1) var depthPyr: texture_2d<f32>;
 @group(0) @binding(2) var ${visInput ? 'vis0Tex: texture_2d<u32>' : 'normalTex: texture_2d<f32>'};
 @group(0) @binding(3) var outRawAo: texture_storage_2d<rgba16float, write>;
+${visInput ? '@group(0) @binding(4) var vis1Tex: texture_2d<f32>;' : ''}
 
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
@@ -387,12 +388,12 @@ fn spatioTemporalNoise(pix: vec2u, frameIndex: u32) -> vec2f {
   return fract(vec2f(0.5) + idx * vec2f(0.75487766624669276, 0.56984029099805322));
 }
 
-fn reconstructNormal(cPx: vec2i, zC: f32, pC: vec3f, viewVec: vec3f, ndcScale: vec2f, ndcBias: vec2f) -> vec3f {
+fn reconstructNormal(cPx: vec2i, stride: i32, zC: f32, pC: vec3f, viewVec: vec3f, ndcScale: vec2f, ndcBias: vec2f) -> vec3f {
   let lim = vec2i(u.renderSize) - vec2i(1);
-  let lPx = vec2i(max(cPx.x - 1, 0), cPx.y);
-  let rPx = vec2i(min(cPx.x + 1, lim.x), cPx.y);
-  let tPx = vec2i(cPx.x, max(cPx.y - 1, 0));
-  let bPx = vec2i(cPx.x, min(cPx.y + 1, lim.y));
+  let lPx = vec2i(max(cPx.x - stride, 0), cPx.y);
+  let rPx = vec2i(min(cPx.x + stride, lim.x), cPx.y);
+  let tPx = vec2i(cPx.x, max(cPx.y - stride, 0));
+  let bPx = vec2i(cPx.x, min(cPx.y + stride, lim.y));
 
   let zL = loadDepthMip0(lPx);
   let zR = loadDepthMip0(rPx);
@@ -447,41 +448,51 @@ fn gtaoMain(@builtin(global_invocation_id) gid: vec3u) {
   let viewVec = normalize(-pC);
 
   var viewN: vec3f;
+  var riserBias = 0.0;
 ${visInput ? /* wgsl */ `
   let cPx = clamp(fullPx, vec2i(0), renderLim);
   let v0 = textureLoad(vis0Tex, cPx, 0);
-  var rawN = unpackFace((v0.w >> 20u) & 7u);
-  if (dot(rawN, rawN) < 0.5) {
-    let jitUV = (vec2f(cPx) + vec2f(0.5) + vec2f(u.camRight.w, u.camUp.w)) * u.invRenderSize;
-    let uv = jitUV * 2.0 - 1.0;
-    rawN = -normalize(
-      u.camForward.xyz
-      + u.camRight.xyz * (uv.x * u.tanHalf.x)
-      - u.camUp.xyz * (uv.y * u.tanHalf.y)
-    );
-  }
   let stuff = v0.w & 15u;
   let onWall = (v0.w & 0x20000000u) != 0u;
-  if (abs(rawN.y) < 0.5 && !onWall) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
-      rawN = vec3f(0.0, 1.0, 0.0);
-    } else if (stuff == 7u && cPx.y > 0) {
-      let above = textureLoad(vis0Tex, vec2i(cPx.x, cPx.y - 1), 0);
-      if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
-        rawN = vec3f(0.0, 1.0, 0.0);
-      }
-    }
+  let face = (v0.w >> 20u) & 7u;
+  var roadMeta = 0.0;
+  if (stuff == 6u || stuff == 7u || stuff == 9u) {
+    roadMeta = textureLoad(vis1Tex, cPx, 0).z;
   }
-  viewN = vec3f(
-    dot(rawN, u.camRight.xyz),
-    dot(rawN, u.camUp.xyz),
-    -dot(rawN, u.camForward.xyz),
-  );
-  let nLenSq = dot(viewN, viewN);
-  viewN = select(viewVec, viewN * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-8);
-  if (dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
-  // A stepped wall's depth is its plane (wall-surface.ts), and its cells' faces are not.
-  if (onWall) { viewN = reconstructNormal(cPx, zC, viewPosFast(vec2f(cPx) + vec2f(0.5), zC, ndcScale, ndcBias), viewVec, ndcScale, ndcBias); }
+  let cell = f32(1u << ((v0.w >> 16u) & 15u));
+  let stride = i32(clamp(round(cell / (-ndcScale.y * zC)), 1.0, 8.0));
+  var tread = stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || (stuff == 7u && face == 3u);
+  if (stuff == 7u && face != 3u && !onWall) {
+    // A sidewalk riser has more sidewalk on both sides of the step.
+    // Keep the vertical face where a kerb meets asphalt.
+    let above = textureLoad(vis0Tex, vec2i(cPx.x, max(cPx.y - stride, 0)), 0);
+    let below = textureLoad(vis0Tex, vec2i(cPx.x, min(cPx.y + stride, renderLim.y)), 0);
+    tread = (above.w & 15u) == 7u && (below.w & 15u) == 7u && above.y != below.y;
+  }
+
+  if (onWall) {
+    // A stepped wall's depth is its plane (wall-surface.ts), and its cells' faces are not.
+    viewN = reconstructNormal(cPx, 1, zC, pC, viewVec, ndcScale, ndcBias);
+  } else if (face == 0u) {
+    let jitter = vec2f(u.camRight.w, u.camUp.w);
+    viewN = normalize(-viewPosFast(centerPx + jitter, 1.0, ndcScale, ndcBias));
+  } else if (tread && face != 4u && !refinedRoad(v0.w, roadMeta)) {
+    // Span a projected cell on stepped hills. Reject vertical risers and
+    // silhouettes rather than borrowing a wall normal for the ground.
+    let up = vec3f(u.camRight.y, u.camUp.y, -u.camForward.y);
+    let slope = reconstructNormal(cPx, stride, zC, pC, viewVec, ndcScale, ndcBias);
+    let uphillPlane = dot(slope, up) > 0.707; // within 45 degrees of world up
+    viewN = select(up, slope, uphillPlane);
+    // Back off the step toward the eye so taps on the same vertical
+    // riser cannot occlude the uphill plane. Leave flat contacts alone.
+    if (face != 3u && uphillPlane) { riserBias = 0.5 * cell; }
+  } else {
+    // Refined roads store +Y in vis0 and the actual grade in vis1. Keep
+    // upward normals upward even at grazing incidence above eye height (#2606).
+    let rawN = surfaceNormal(v0.w, roadMeta);
+    viewN = vec3f(dot(rawN, u.camRight.xyz), dot(rawN, u.camUp.xyz), -dot(rawN, u.camForward.xyz));
+    if (rawN.y <= 0.0 && dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
+  }
 ` : /* wgsl */ `
   if (HAS_NORMAL) {
     var rawN = textureLoad(normalTex, clamp(fullPx, vec2i(0), renderLim), 0).xyz;
@@ -501,7 +512,7 @@ ${visInput ? /* wgsl */ `
     viewN = select(viewVec, viewN * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-8);
     if (dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
   } else {
-    viewN = reconstructNormal(fullPx, zC, pC, viewVec, ndcScale, ndcBias);
+    viewN = reconstructNormal(fullPx, 1, zC, pC, viewVec, ndcScale, ndcBias);
   }
 `}
 
@@ -523,7 +534,7 @@ ${visInput ? /* wgsl */ `
   let invFalloffSpan = 1.0 / max(effectRadius - falloffStart, 1e-4);
 
   // Tiny normal bias eliminates depth quantization self-occlusion on flat planes at all angles.
-  let pOrigin = pC + viewN * (zC * 0.002 + 0.012);
+  let pOrigin = pC + viewVec * riserBias + viewN * (zC * 0.002 + 0.012);
 
   let noise = spatioTemporalNoise(gid.xy, u.params1.x);
   let sliceCount = max(u.params1.w, 1u);
@@ -844,6 +855,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: visInput ? 'uint' : 'unfilterable-float' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ...(visInput ? [{ binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' as const } }] : []),
     ],
   })
 
@@ -924,10 +936,8 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   let histViews!: [GPUTextureView, GPUTextureView]
   let prefilter4BindGroup!: GPUBindGroup
   let prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  let horizonCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; bg: GPUBindGroup }>()
+  let horizonCache = new WeakMap<GPUTextureView, { vis1: GPUTextureView | undefined; raw: GPUTextureView; bg: GPUBindGroup }>()
   let denoiseCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; pair: [GPUBindGroup, GPUBindGroup] }>()
-  let defaultHorizonRaw!: GPUTextureView
-  let defaultHorizonBg!: GPUBindGroup
 
   let lastRenderW = 0
   let lastRenderH = 0
@@ -1032,18 +1042,6 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       ],
     })
 
-    defaultHorizonRaw = rawView
-    defaultHorizonBg = device.createBindGroup({
-      label: 'gtao-horizon-default-bg',
-      layout: horizonLayout,
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuffer } },
-        { binding: 1, resource: depthPyrAllView },
-        { binding: 2, resource: dummyNormalView },
-        { binding: 3, resource: rawView },
-      ],
-    })
-
     prefilterCache = new WeakMap()
     horizonCache = new WeakMap()
     denoiseCache = new WeakMap()
@@ -1076,25 +1074,9 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     return bg
   }
 
-  function getHorizonBindGroup(normalView: GPUTextureView | undefined, activeRaw: GPUTextureView): GPUBindGroup {
-    if (!normalView) {
-      if (defaultHorizonRaw !== activeRaw) {
-        defaultHorizonRaw = activeRaw
-        defaultHorizonBg = device.createBindGroup({
-          label: 'gtao-horizon-default-bg',
-          layout: horizonLayout,
-          entries: [
-            { binding: 0, resource: { buffer: uniformBuffer } },
-            { binding: 1, resource: depthPyrAllView },
-            { binding: 2, resource: dummyNormalView },
-            { binding: 3, resource: activeRaw },
-          ],
-        })
-      }
-      return defaultHorizonBg
-    }
+  function getHorizonBindGroup(normalView: GPUTextureView, vis1: GPUTextureView | undefined, activeRaw: GPUTextureView): GPUBindGroup {
     const cached = horizonCache.get(normalView)
-    if (cached && cached.raw === activeRaw) return cached.bg
+    if (cached && cached.vis1 === vis1 && cached.raw === activeRaw) return cached.bg
     const bg = device.createBindGroup({
       label: 'gtao-horizon-bg',
       layout: horizonLayout,
@@ -1103,9 +1085,10 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
         { binding: 1, resource: depthPyrAllView },
         { binding: 2, resource: normalView },
         { binding: 3, resource: activeRaw },
+        ...(vis1 ? [{ binding: 4, resource: vis1 }] : []),
       ],
     })
-    horizonCache.set(normalView, { raw: activeRaw, bg })
+    horizonCache.set(normalView, { vis1, raw: activeRaw, bg })
     return bg
   }
 
@@ -1242,7 +1225,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       {
         const p = encoder.beginComputePass({ label: 'gtao-horizon', timestampWrites: ts?.gtao })
         p.setPipeline(visInput || normalSource ? horizonWithNormalPipeline : horizonNoNormalPipeline!)
-        p.setBindGroup(0, getHorizonBindGroup(normalSource, activeRaw))
+        p.setBindGroup(0, getHorizonBindGroup(normalSource ?? dummyNormalView, visInput ? depthSource : undefined, activeRaw))
         p.dispatchWorkgroups(ceilDiv(aoW, 8), ceilDiv(aoH, 8))
         p.end()
       }
