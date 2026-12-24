@@ -2874,6 +2874,12 @@ pub fn light_built(x: i32, y: i32, z: i32) -> Kind {
     heroes[..n as usize].iter().flatten().map(|(h, u, w)| landmarks::light_built(h.sort, (*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05)).find(|&k| k != 0).unwrap_or(0)
 }
 
+/// Whether a column is in what a whole building (`houses`) reaches over.
+pub(crate) fn in_house(x: i32, z: i32) -> bool {
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
+    heroes_at(x, z, 1).0.iter().flatten().any(|(h, ..)| h.sort >= crate::landmarks::HOUSES)
+}
+
 /// Whether what a survey from the air has standing at a column up to `roof` is a landmark's deck, high over the ground `g`
 /// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
 /// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).

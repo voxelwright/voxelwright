@@ -228,3 +228,154 @@ fn a_rooms_walls_are_whole_cells_but_for_what_stands_at_them() {
         assert!(share("the front", from + 4..to, &front, w) < 0.15);
     }
 }
+
+/// The building as it stands at Clay and Powell, its pavement (level here) as high at `a` along its front as the real one is.
+fn on_the_hill(how: Stands, a: f32) -> (Street, Site) {
+    let street = street(0, &[]);
+    crate::bay::landmarks(true);
+    let mut site = crate::houses::tests::corner();
+    site.corner = how.corner.map(|v| v * 10);
+    site.turn = (how.turn * 1e6) as i32;
+    site.foot = FOOT - (site.ground(0, a) / 4.0).round() as i32;
+    for (id, [x, z], foot, turn) in crate::landmarks::raise(std::slice::from_ref(&site)) {
+        assert_eq!(crate::bay::hero(id, x, z, foot, turn), 1);
+    }
+    (street, site)
+}
+
+/// The biggest pieces that come down within eight seconds, cells, the biggest first.
+fn comes_down(bodies: &mut Bodies) -> Vec<usize> {
+    let mut seen: std::collections::BTreeMap<u32, usize> = Default::default();
+    for _ in 0..480 {
+        bodies.advance(STEP);
+        for b in bodies.list.iter().filter(|b| b.count > 60) {
+            seen.entry(b.id).or_insert(b.count);
+        }
+    }
+    let mut pieces: Vec<_> = seen.into_values().collect();
+    pieces.sort_unstable_by(|a, b| b.cmp(a));
+    pieces
+}
+
+/// Every floor of it hangs on walls with openings under them, so its first paths have to carry it: untouched, one cell in
+/// five was loose, and a bullet in a shop's post let three storeys of bay window go.
+#[test]
+fn it_carries_itself() {
+    use crate::support::{self, Region};
+    let (_street, _) = on_the_hill(FRONT, 252.0);
+    let (p, q) = (FRONT.at(-60.0, -60.0, 0.0), FRONT.at(780.0, 900.0, 0.0));
+    let low = [p[0].min(q[0]), FOOT - 2, p[2].min(q[2])];
+    let size = [(p[0] - q[0]).unsigned_abs() as usize, 210, (p[2] - q[2]).unsigned_abs() as usize];
+    let r = Region::gather(low, size, &[], &mut crate::scratch::Scratch::new());
+    let (loose, _, cost) = support::loose_how(&r, None);
+    let torn = (0..loose.len()).filter(|&i| loose[i] && cost[i] != u8::MAX).count();
+    assert_eq!(torn, 0, "cells on a join that carries too much");
+    // (Lamps on their wires and chairs on their legs: what holds them is thinner than a cell.)
+    let adrift = loose.iter().filter(|&&l| l).count();
+    assert!(adrift < 4000, "{adrift} cells that nothing holds");
+}
+
+#[test]
+fn a_chip_brings_down_no_more_than_it_hit() {
+    let (_street, site) = on_the_hill(FRONT, 252.0);
+    let up = (site.foot - FOOT) as f32 * 4.0;
+    for (what, a, o, y) in [("the corner's bay", 10.0, -20.0, 292.0), ("the corner's column", 40.0, 40.0, 297.0), ("over a shop window", 251.0, 0.0, 262.0),
+        ("a shop's post", 192.0, 3.0, 200.0), ("a bay's foot", 251.0, -8.0, 280.0), ("a bay's wall", 251.0, -34.0, 330.0), ("the side street's front", 0.0, 251.0, 262.0)] {
+        for r in [1, 3, 5] {
+            let mut bodies = Bodies::new();
+            bodies.blast(FRONT.at(a, o, y + up), r, None, false);
+            let fell = comes_down(&mut bodies);
+            assert!(fell.first().is_none_or(|&n| n < 300), "{what}, a blast of {r}: {fell:?}");
+        }
+    }
+}
+
+#[test]
+fn a_charge_at_its_foot_brings_down_what_stood_over_it() {
+    let (_street, site) = on_the_hill(FRONT, 252.0);
+    let up = (site.foot - FOOT) as f32 * 4.0;
+    let mut bodies = Bodies::new();
+    bodies.blast(FRONT.at(251.0, -8.0, 280.0 + up), 16, None, false);
+    let fell = comes_down(&mut bodies);
+    assert!(fell.first().is_some_and(|&n| n > 4000), "{fell:?}");
+    // And no more than that: the rest of it stands, the party wall and the flats behind the corner.
+    for (a, o) in [(700.0, 60.0), (700.0, 700.0), (3.0, 700.0)] {
+        let at = FRONT.at(a, o, 600.0 + up);
+        assert!((-2..3).any(|d| bodies.ground.solid(at[0] + d, at[1], at[2])), "the wall at {a}, {o} went too");
+    }
+}
+
+#[test]
+fn a_shop_that_lost_its_windows_and_a_post_stands() {
+    for (what, a0, a1) in [("a window", 194, 308), ("a post", 186, 198), ("two windows and the post between", 194, 426)] {
+        let (_street, site) = on_the_hill(FRONT, 252.0);
+        let (up, head) = ((site.foot - FOOT) * 4, 132 + 106 + 16);
+        let mut gone = std::collections::BTreeSet::new();
+        for (a, o, y) in (a0..a1).flat_map(|a| (-8..14).flat_map(move |o| (0..head / 4).map(move |y| (a, o, y * 4 + 2)))) {
+            let [x, y, z] = FRONT.at(a as f32, o as f32, (y + up) as f32);
+            if y > FOOT { gone.insert((y, z, x)); }
+        }
+        let mut bodies = Bodies::new();
+        bodies.ground.push(crate::Edit::Runs(gone.iter().map(|&(y, z, x)| crate::scratch::Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect()), false, None);
+        bodies.blast(FRONT.at((a0 + a1) as f32 * 0.5, 6.0, (head - 6 + up) as f32), 3, None, false);
+        let fell = comes_down(&mut bodies);
+        assert!(fell.first().is_none_or(|&n| n < 300), "{what}: {fell:?}");
+    }
+}
+
+/// The corner stands on one post by the cut-off door, and that is what a car that misses the turn meets.
+#[test]
+fn a_car_at_the_corner_does_not_fetch_the_turret_down() {
+    for a in [100.0, 112.0, 124.0] {
+        for car in ["turbo", "patrol"] {
+            let (_street, _) = on_the_hill(FRONT, a);
+            let mut bodies = Bodies::new();
+            drive_at(&mut bodies, car, FRONT.at(a, 0.0, 0.0), 12.0, 55.0);
+            let own = bodies.list.first().map(|b| b.count);
+            let fell = comes_down(&mut bodies);
+            assert!(fell.iter().all(|&n| n < 600 || Some(n) == own), "{car} at {a}: {fell:?}");
+        }
+    }
+}
+
+/// Mouldings, sashes and signs are thinner than a cell, so bodies know nothing of them and no hole in a wall has them: they
+/// stayed in the air where the wall had been.
+#[test]
+fn trim_goes_with_the_wall_it_was_on() {
+    use crate::tree::SIDE;
+    let (_street, site) = on_the_hill(FRONT, 252.0);
+    let up = (site.foot - FOOT) as f32 * 4.0;
+    let mut ground = Bodies::new();
+    // The wall over the shop's first window from its glass to the flats, with its boards, cornice, name and awning.
+    let hole = |a: std::ops::Range<i32>, o: std::ops::Range<i32>, y: std::ops::Range<i32>| -> std::collections::BTreeSet<[i32; 3]> {
+        a.flat_map(|a| { let y = y.clone(); o.clone().flat_map(move |o| y.clone().step_by(4).map(move |y| FRONT.at(a as f32, o as f32, y as f32 + 2.0 + up))) }).collect()
+    };
+    let gone: Vec<_> = hole(80..190, -40..12, 200..304).into_iter().filter(|&[x, y, z]| ground.ground.solid(x, y, z)).collect();
+    let cut = crate::Edit::Runs(gone.iter().map(|&[x, y, z]| crate::scratch::Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
+    // (From 25 m on a cell stands for eight, and a pane that was in one of them keeps it: `Scratch::rows`.)
+    for (lod, least, stays) in [(0, 800, 0.0), (1, 60, 0.2)] {
+        let cell = (SIDE as i32) << lod;
+        let mut s = crate::scratch::Scratch::new();
+        s.finer = true;
+        let mut left = |edits: &[crate::Edit]| {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut drawn = 0;
+            let mut sectors: Vec<_> = hole(95..175, -30..8, 208..296).into_iter().map(|c| c.map(|v| v.div_euclid(cell))).collect();
+            sectors.sort_unstable();
+            sectors.dedup();
+            for at in sectors {
+                crate::fill(&mut s, at[0], at[1], at[2], lod, edits);
+                for c in hole(95..175, -30..8, 208..296).into_iter().filter(|c| c.map(|v| v.div_euclid(cell)) == at) {
+                    let [x, y, z] = c.map(|v| (v.rem_euclid(cell) >> lod) as usize);
+                    let i = x + SIDE * (z + SIDE * y);
+                    if seen.insert((at, i)) && s.cells[i] != 0 { drawn += 1 }
+                }
+            }
+            drawn
+        };
+        let (before, after) = (left(&[]), left(std::slice::from_ref(&cut)));
+        println!("level {lod}: {before} cells drawn there, {after} after the wall went ({} held ones)", gone.len());
+        assert!(before > least, "level {lod}: only {before} cells to begin with");
+        assert!(after as f32 <= before as f32 * stays, "level {lod}: {after} of {before} cells hang in the air");
+    }
+}

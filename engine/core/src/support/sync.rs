@@ -358,7 +358,7 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
                 let kind = cells[fj];
                 let to = c + more;
                 let sj = to_sub(nx_c, ny_c, nz_c);
-                if to >= cost_enc[sj].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                if to >= cost_enc[sj].wrapping_sub(1) as usize || r.past_reach(fj, to, 1) {
                     return;
                 }
                 if more != 0 && (rubble(kind) || src_rubble) {
@@ -439,8 +439,7 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
                         }
                     }
                     let fi = x + nx * (z + nz * y);
-                    let below = cells[fi - layer];
-                    if running_load > bears(material(below)) {
+                    if r.tears(fi, fi - layer, RESTS, running_load, 1, 1) {
                         tear_y = Some(y);
                     }
                 } else if in_v {
@@ -470,11 +469,7 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
         let how = join[si] & 127;
         let sh = holder_of(si, how, snx, slayer);
         let fh = holder_of(fi, how, nx, layer);
-        let over = if how == RESTS {
-            load[si] > bears(material(cells[fh]))
-        } else {
-            load[si] > join_carries(material(cells[fi]), material(cells[fh]))
-        };
+        let over = r.tears(fi, fh, how, load[si], 1, 1);
         if sub_out[sh] != 0 || over {
             sub_out[si] = 1;
             loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
@@ -804,7 +799,7 @@ pub(super) fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta:
                         }
                         let kind = cells[j];
                         let to = c + more;
-                        if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                        if to >= cost_enc[j].wrapping_sub(1) as usize || r.past_reach(j, to, by) {
                             return;
                         }
                         if AGAIN != 0 && torn[j] & (1 << how) != 0 {
@@ -861,11 +856,7 @@ pub(super) fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta:
                     continue;
                 }
                 let h = holder_of(i, how, nx, layer);
-                let over = if how == RESTS {
-                    load[i] > bears(material(cells[h])).saturating_mul(face(h))
-                } else {
-                    load[i] > join_carries(material(cells[i]), material(cells[h])).saturating_mul(face(i).min(face(h)))
-                };
+                let over = r.tears(i, h, how, load[i], if how == RESTS { face(h) } else { face(i).min(face(h)) }, by);
                 if over {
                     if AGAIN != 0 {
                         torn[i] |= 1 << how;

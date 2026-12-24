@@ -24,7 +24,7 @@ fn site(size: [u16; 2], [streets, trade]: [u8; 2], ground: [[i16; KNOTS]; 4]) ->
 }
 
 /// The corner of Clay and Powell (sf/architecture/whole.json): 18 by 21 metres on two slopes.
-fn corner() -> Site {
+pub(crate) fn corner() -> Site {
     site([1797, 2104], [0b11, record::GROCERY], [
         [300, 280, 250, 210, 180, 150, 110, 80, 40], [330, 360, 380, 410, 440, 460, 480, 500, 530],
         [40, 70, 90, 120, 150, 170, 190, 210, 240], [530, 510, 480, 440, 410, 380, 340, 310, 270],

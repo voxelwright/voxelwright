@@ -540,7 +540,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut tunnel_curbs = Vec::new();
     // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
-    let (mut quarter_rows, mut quarter_whole) = (Vec::new(), Vec::new());
+    let (mut quarter_rows, mut quarter_whole, mut quarter_thin) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
     let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
     let (mut quarter_near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
@@ -741,6 +741,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                 continue;
                             }
+                            if h.sort >= landmarks::HOUSES && s.cells[i] == 0 {
+                                quarter_thin.push(i as u32);
+                            }
                             quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
                                 let [x, y, z] = [s.low[0] + cx, s.low[1] + cy as i32, s.low[2] + cz].map(|v| v * 4);
                                 quarter_rows.push(Run { x0: x + sx[0], x1: x + sx[1], y: y + sy, z: z + sz, kind });
@@ -754,6 +757,15 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     if quarter_rows.is_empty() || s.sector_fine_runs(&quarter_rows, 2) {
         for (i, kind) in quarter_whole {
             s.cells[i] = kind;
+        }
+        if !quarter_thin.is_empty() {
+            let low = s.low;
+            s.keep_thin(quarter_thin, |[cx, cy, cz]| {
+                let (x, z) = (((low[0] + cx) << k) + size / 2 + ox, ((low[2] + cz) << k) + size / 2 + oz);
+                let width = size as f32 * 0.1;
+                heroes_at(x, z, size).0.iter().flatten().filter(|(h, ..)| h.sort >= landmarks::HOUSES)
+                    .any(|(h, u, w)| landmarks::kind_at_world(h.sort, *u, (low_y + (cy << k) - h.at[1]) as f32 * 0.1 + width * 0.5, 0.0, *w, width, h.along) != 0)
+            });
         }
     }
     if origin != [0, 0, 0] {
@@ -829,6 +841,9 @@ impl EditBoundary {
 /// `Some` (an edited sector), checks live `s.cells` and `boundary` so destroyed or overlaid road/kerb/deck columns
 /// never allocate fine blocks or leave floating sub-cell caps over 10 cm cuts (#1418).
 pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
+    if boundary.is_some() {
+        s.drop_thin();
+    }
     grade_columns(s, boundary, None);
 }
 

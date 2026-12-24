@@ -347,6 +347,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();
@@ -676,6 +677,7 @@ fn fill_encoded(
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();

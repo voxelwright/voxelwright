@@ -591,4 +591,4 @@ pub(crate) fn shop_windows(site: &Site) -> Vec<[f32; 3]> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
