@@ -155,6 +155,10 @@ const DOOR_SWEEP_CLEAR_CELLS = 4
 const EXIT_MAX_HEIGHT_CHANGE_CELLS = 4
 const EXIT_RISE_SECONDS = 1.09
 const EXIT_CLOSE_SECONDS = 1.26
+/** How far (cells) the car may be moved from beside somebody who is getting out of it, and for how long (seconds) they are still
+ * in the seat and may go with it. What is drawn of a car is a frame or two behind what is told of its speed: with frames of
+ * 0.2 s and longer it came to where it stood only after they had begun, 4.5 cells on, and they were on their feet at once. */
+const EXIT_MOVED_CELLS = 3, EXIT_SEATED_SECONDS = 0.2
 /** Minimum vehicle up-vector Y component (~56 deg tilt); a flipped/rolled vehicle aborts entry cleanly. */
 export const CAR_ENTRY_MAX_TILT_COS = 0.55
 /** Grace window (seconds) ignoring pre-held movement keys after starting entry so walking up + tapping F never self-cancels. */
@@ -1200,7 +1204,11 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     }
 
     const doorWorld = sample.placeLocal(anc.doorStandLocal)
-    if (leaving && Math.hypot(doorWorld[0] - safeExterior[0], doorWorld[2] - safeExterior[2]) > 3) return abort('too_far', true)
+    if (leaving && Math.hypot(doorWorld[0] - safeExterior[0], doorWorld[2] - safeExterior[2]) > EXIT_MOVED_CELLS) {
+      const land = totalTime < EXIT_SEATED_SECONDS && exitGround ? landing(anc, sample, input.groundAt ?? exitGround) : null
+      if (!land) return abort('too_far', true)
+      setSafeExterior(land[0], land[1], land[2])
+    }
     const groundY = (x: number, z: number, refY: number): number => {
       if (!input.groundAt) return refY
       const g = input.groundAt(x, z, refY)
