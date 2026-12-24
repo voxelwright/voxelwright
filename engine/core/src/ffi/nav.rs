@@ -110,6 +110,22 @@ pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: 
     })
 }
 
+/// Makes the nav tiles missing within `radius_tiles` of `(fx, fz)`, nearest first, a slice at a time (#2590): about `budget_cells`
+/// cells a call, as `nav_upkeep`. Returns 0 where none was missing, else 1: ask again.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_fill(fx: f32, fz: f32, radius_tiles: i32, budget_cells: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
+        let any = i.nav.fill(&mut bodies.ground, fx, fz, radius_tiles, budget_cells.max(1) as i64);
+        if any {
+            trim_phone_nav_tiles(i, fx, fz);
+            prune_phone_ground_edits(i);
+        }
+        any as u32
+    })
+}
+
 /// Finds a smoothed multi-layer HPA* path from `(sx, sy, sz)` to `(gx, gy, gz)` (fine cells) under
 /// capability `flags` (0 = walk+vault+drop; bit 0 vault, bit 1 drop, bit 2 climb, bit 3 walk-only).
 /// Stores `[x, y, z, move_kind]` floats in the path buffer (`nav_path_ptr`, `nav_path_len`) and
@@ -164,6 +180,20 @@ pub extern "C" fn nav_flow_build() -> usize {
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.flow_build(&mut bodies.ground)
     })
+}
+
+/// Forgets the threats and begins another field (#2590): tell the threats (`nav_flow_add_threat`), then ask `nav_flow_step` until it
+/// is whole. The field there is serves until then.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_flow_anew() {
+    INSTANCE.with_borrow_mut(|i| i.nav.flow.anew())
+}
+
+/// Goes on with the field begun by `nav_flow_anew`, over the nav tiles there are, for about `budget` spans and edges. Returns -1 while
+/// there is more to do, else the number of spans with a way out, as `nav_flow_build` does.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_flow_step(budget: i32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| i.nav.flow.step(&i.nav.cache, budget.max(1) as i64).map_or(-1, |spans| spans as i32))
 }
 
 /// Samples the panic escape vector `(dx, dz)` at `(x, y, z)` in O(1), writing `[dx, dz]` to
