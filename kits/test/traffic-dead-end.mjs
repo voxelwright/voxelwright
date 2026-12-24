@@ -235,9 +235,9 @@ console.log('1. Natural Vallejo St flow in night rain (rain=0.85, visible from N
 {
   const sq = buildVallejoLoopSquare()
   await runVallejoStreet({ square: sq, rain: 0.85 }, async ({ st, step }) => {
-    // Fixed dice: on about half of all seeds two lines of cars meet on the loop and one queues over 12 s, whatever is tested here.
+    // Fixed dice: on about half of all seeds two lines of cars meet on the loop and one queues over 12 s, whatever is tested here. (Of seeds 1 to 20: 6 before the first cars came over a few frames, 8 since, #2504; 7 changed sides.)
     for (const c of st.snapshot(517400, 664180, 9000)) st.remove(c.id)
-    st.rng = 7
+    st.rng = 12
     const stuckEvents = []
     let totalTraffic = 0
     let deadEndCars = new Set()
