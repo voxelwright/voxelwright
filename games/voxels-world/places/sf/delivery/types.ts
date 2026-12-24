@@ -163,6 +163,8 @@ export interface DriverProfile {
   ratingCount: number
   likes: number
   completed: number
+  /** Has started a shift at least once. Without it the game offers no DoorSmash job (#2504). */
+  signedUp: boolean
   doubleParks: number
   eatenCount: number
   middleFingersSent: number

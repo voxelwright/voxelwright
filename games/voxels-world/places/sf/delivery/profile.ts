@@ -12,6 +12,7 @@ export function defaultProfile(balance: number): DriverProfile {
     ratingCount: 6,
     likes: 18,
     completed: 0,
+    signedUp: false,
     doubleParks: 0,
     eatenCount: 0,
     middleFingersSent: 0,
@@ -54,6 +55,8 @@ export function loadProfile(moneyWallet: Wallet): DriverProfile {
       ...base,
       ...p,
       cash: moneyWallet.balance,
+      // Couriers from before this was kept have orders behind them.
+      signedUp: p.signedUp === true || Number(p.completed) > 0,
       activeVehicle,
       upgrades,
       recentReceipts: Array.isArray(p.recentReceipts) ? p.recentReceipts.slice(0, 12) : [],

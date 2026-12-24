@@ -130,7 +130,7 @@ test('a gap received after placement removes only the affected boards once', () 
   }
 })
 
-function fixture(transfer = false) {
+function fixture(transfer = false, signedUp = true) {
   const car = { alive: true, state: { horizontalSpeed: 0 } }
   const landings = []
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
@@ -153,7 +153,7 @@ function fixture(transfer = false) {
       return live() ? { car, shop: {}, pickupAt, accept: () => transfer ? landed => landings.push(landed) : undefined } : null
     },
   }, {
-    available: () => active, changed() {}, arrived() {},
+    available: () => active, signedUp: () => signedUp, changed() {}, arrived() {},
     pickup() { pickups++; return { id: 'june' } },
     cancel() { cancelled++ },
     deliver(orderId) { deliveries++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
@@ -253,6 +253,20 @@ test('waiting out the welcome in the square preserves Nico’s tip and the optio
   assert.equal(f.cargo.textContent, 'DoorSmash')
   assert.ok(!f.run.active)
   f.run.destroy()
+})
+
+test('no job is offered to a driver who never signed up for DoorSmash', () => {
+  for (const signedUp of [false, true]) {
+    const f = fixture(false, signedUp)
+    f.place({ x: START.x + 2000, z: START.z + 2000 })
+    let offered = false
+    for (let i = 0; i < 900; i++) {
+      f.run.frame(0.1)
+      offered ||= !f.panel.hidden && f.title.textContent === 'North Beach'
+    }
+    assert.equal(offered, signedUp)
+    f.run.destroy()
+  }
 })
 
 test('a reward at the welcome deadline delays Nico without losing his tip or the invitation', t => {

@@ -261,6 +261,7 @@ Approved by the owner:
 - **The feel.** The car is easy to drive fast. Café tables, planters and boxes fly when it goes through them. After a glancing hit the player still sees the road, still steers and keeps most of their speed. A head-on crash still has weight.
 - **Shop fronts are real.** The fronts the player drives past are voxels: a recessed door, a frame and sill with depth, glass that breaks pane by pane and stock of that trade behind it (#1443). They should be beautiful and varied, and break only where they are hit.
 - **Returning players keep their place and car.**
+- **No job finds a player who did not ask for one.** DoorSmash offers come up only once the player has signed up by starting a shift in the app.
 - **Proof before it becomes the default:** a full minute played with normal controls, traffic, collisions and sound, frames next to the two private references, and live frame times at 1080p on the development desktop with 60 fps as the target.
 
 Proposed, for the owner to judge by playing (`?start=clay`):
@@ -368,6 +369,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-23 (Owner, #2504 — DoorSmash offers):** The pizza run offer that came up seconds into a free drive is off, not only for the first minute, unless the player has signed up for DoorSmash. It holds for any DoorSmash job the game would bring up by itself. The app stays open to anyone who looks for it.
 - **2026-12-23 (Owner, #2504, #1740 — Pavements):** The SF data is imperfect, but it is more than enough to generate realistic pavements by algorithm, with no artifacts at all. City games are built without real data too. So the data feeds the generation, and a coherent street wins over copying a noisy source. The plan for it is on #1740.
 - **2026-12-23 (Owner, #2504, #1443 — Real shop fronts):** Fake fronts are holding the street back. Shop fronts must be real voxels, beautiful, varied and destructible. This repeats the December 12 decision (#1443), which the painted rooms now drawn behind ordinary shop windows do not meet. The plan, not yet judged by the owner: first one reusable bay behind a switch, working from end to end on two different shops in the first block of Clay St. No citywide rollout before that evidence.
 - **2026-12-23 (Steer given with the owner's go-ahead, #2504 — Play first):** The first 30 seconds are judged by playing. A full minute of normal driving is filmed on current `main` before more polish, even with visible faults. Steady traffic, hits the player can steer out of and fun come before small cosmetic fixes. Hits may be exaggerated as long as they stay physical.
