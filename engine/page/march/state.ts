@@ -6,6 +6,7 @@ import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
 import type { Span } from './span.ts'
+import type { LampFold } from './lamp-fold.ts'
 import type { SunMaps } from '../sun.ts'
 import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
@@ -66,6 +67,7 @@ export class MarchState {
   sparseVisInit!: boolean
   splitReflOn!: boolean
   csSurfaceHalfGbuf!: boolean
+  restirFoldDenoise!: boolean
   brickSurfaceEnabled!: boolean
   groundTrailsEnabled!: boolean
   foliageShadeEnabled!: boolean
@@ -168,6 +170,7 @@ export class MarchState {
   sunRenderLoading!: Promise<void> | null
   sunUpdaterLoading!: Promise<void> | null
   halfGbufLoading!: Promise<void> | null
+  surfaceLoading!: Promise<void> | null
   reflModLoading!: Promise<GPUShaderModule | null> | null
   reflLoading!: Promise<void> | null
   reflNightLoading!: Promise<void> | null
@@ -244,8 +247,15 @@ export class MarchState {
   vis0CoarseView!: GPUTextureView | null
   vis1CoarseTex!: GPUTexture | null
   vis1CoarseView!: GPUTextureView | null
+  /** The render pass's `depth32float` depth and the compute pass's `r32float` one: each made when its maker first runs. */
   halfDepthTex!: GPUTexture | null
+  halfDepthRasterView!: GPUTextureView | null
+  halfDepthFloatTex!: GPUTexture | null
+  halfDepthFloatView!: GPUTextureView | null
+  /** Whichever of the two this frame's half G-buffer was written to: what GI and ReSTIR read. */
   halfDepthView!: GPUTextureView
+  /** What wrote the last frame's half G-buffer; null when nothing asked for one. */
+  halfGbufBy!: 'surface' | 'raster' | null
   halfGeomView!: GPUTextureView | null
   halfVelTex!: GPUTexture | null
   halfVelView!: GPUTextureView
@@ -280,6 +290,8 @@ export class MarchState {
   reflArgsReadBuf!: GPUBuffer | null
   reflListBuf!: GPUBuffer | null
   reflListCap!: number
+  /** Bound as the worklist when only the half G-buffer is asked for, so reflections off allocate no list. */
+  reflNoListBuf!: GPUBuffer | null
   reflAllocW!: number
   reflAllocH!: number
   reflReallocs!: number
@@ -292,6 +304,9 @@ export class MarchState {
   reflHalfVelFallbackView!: GPUTextureView | null
   reflHalfMatFallbackTex!: GPUTexture | null
   reflHalfMatFallbackView!: GPUTextureView | null
+  reflHalfDepthFallbackTex!: GPUTexture | null
+  reflHalfDepthFallbackView!: GPUTextureView | null
+  reflBoundHalfDepthView!: GPUTextureView | null
   reflBoundHalfGeomView!: GPUTextureView | null
   reflBoundHalfVelView!: GPUTextureView | null
   reflBoundHalfMatView!: GPUTextureView | null
@@ -305,6 +320,7 @@ export class MarchState {
   reflTraceBind1!: GPUBindGroup | null
   reflDenoiseBind1!: [GPUBindGroup, GPUBindGroup] | null
   reflPing!: number
+  lampFold!: LampFold
   prevReflW!: number
   prevReflH!: number
   prevFullW!: number
@@ -372,6 +388,10 @@ export class MarchState {
   windFallbackUniform!: GPUBuffer
   windFallbackTex!: GPUTexture
   windFallbackView!: GPUTextureView
+  treeVeilFallbackTex!: GPUTexture
+  treeVeilFallbackView!: GPUTextureView
+  /** What the visibility passes read veiled columns from (tree-veil.ts). */
+  treeVeilView!: GPUTextureView
   windFallbackSamp!: GPUSampler
   extDynShadows!: DynamicShadows | null
   dynShadowSourceFor!: DynamicShadows | null | undefined

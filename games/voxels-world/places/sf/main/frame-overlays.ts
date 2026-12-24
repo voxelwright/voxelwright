@@ -1,5 +1,8 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
+import { FITTINGS_ON } from '../../../../../engine/page/bay.ts'
+import type { SignSpec } from '../../../../../engine/page/storefront-signs.ts'
+import type { Neighborhood } from '../../../src/neighborhood.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../../../../../engine/page/husk-street.ts'
@@ -63,6 +66,7 @@ interface MutableCatenaryLighting {
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
 const NOOP_TREE_RECEIVE = (): void => {}
+const NO_SIGNS: readonly SignSpec[] = []
 
 /** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
@@ -119,7 +123,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getClothBanners,
     getStreetTrees,
     getStreetTreeView,
-    getStreetTreeWorker,
+    getFittings,
+    getFittingsView,
+    getTileWorker,
     getNeighborhood,
     getWalkInSys,
     getCarplayUnit,
@@ -242,6 +248,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   }
 
   const treeMeshOn = query.get('treeMesh') === '1'
+  /** Whose sign pass letters the fittings' boards now, and with what. */
+  let letteredBy: Neighborhood | null = null, lettered = NO_SIGNS
   const overlayPass = createOverlayPass()
   /** The Gate's fog as it is told each frame (span-fog.ts), how many frames of it there were, and `?gatefog=`: so much of it, whatever the hour. */
   const bankLight = { sun: [0, 1, 0] as readonly number[], sunLight: [0, 0, 0, 0] as readonly number[], sky: [0, 0, 0, 0] as readonly number[], horizon: [0, 0, 0] as readonly number[], horizonSun: [0, 0, 0] as readonly number[], lamps: 0 }
@@ -756,6 +764,25 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (ph?.alive.inside) {
         ph.alive.syncCockpitWindshield?.(v, to.size[0] / Math.max(1, to.size[1]))
       }
+      // Awnings, shop signs and ironwork as shapes (#2647). Before the signs, which paint these boards' letters too.
+      const fittings = FITTINGS_ON && !podiumActive ? (getFittings?.() ?? null) : null
+      const fittingsView = fittings ? (getFittingsView?.() ?? null) : null
+      let drawFittings = false
+      if (fittings && fittingsView) {
+        const shown = !off.has('fittings')
+        if (shown) {
+          fittings.update(v.eye[0], v.eye[2])
+          const maker = getTileWorker?.() ?? null
+          if (maker) fittings.request(maker)
+          drawFittings = fittingsView.prepare(to, v, fittings, march, seconds, overlayTemporal)
+        }
+        const letters = shown ? fittings.signs() : NO_SIGNS
+        if (neighborhood?.enabled && neighborhood.ready && (letters !== lettered || neighborhood !== letteredBy)) {
+          neighborhood.lendSigns(letters)
+          letteredBy = neighborhood
+          lettered = letters
+        }
+      }
       const drawSigns = !podiumActive && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
@@ -799,7 +826,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       let drawStreetTrees = false
       if (streetTrees && streetTreeView) {
         streetTrees.update(v.eye[0], v.eye[2])
-        const treeWorker = getStreetTreeWorker?.() ?? null
+        const treeWorker = getTileWorker?.() ?? null
         if (treeWorker) streetTrees.request(treeWorker, NOOP_TREE_RECEIVE)
         drawStreetTrees = streetTreeView.prepare(to, v, streetTrees, march, seconds, overlayTemporal)
       }
@@ -843,9 +870,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0) | (drawFittings ? 262144 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0) + (drawFittings ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -882,6 +909,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawHusk && husk) husk.record(pass)
         if (drawFurniture) furnishing?.record(pass)
         if (drawStreetTrees && streetTreeView) streetTreeView.record(pass)
+        if (drawFittings && fittingsView) fittingsView.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)

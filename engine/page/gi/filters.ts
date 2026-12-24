@@ -72,9 +72,54 @@ fn cs_mip_radiance(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(dstMip, vec3i(gid), vec4f(min(avgSurfaceL * mipA, vec3f(65000.0)), mipA));
 }
 `
+// ── The lamps' part of pass 4a ───────────────────────────────────────────────
+
+const LAMP_TEMPORAL_WGSL = /* wgsl */ `
+// ReSTIR's raw pair (restir-spatial-wgsl.ts): diffuse irradiance with no albedo, and the specular, read for its alpha
+// alone, which is 0 where this pixel's visibility just changed and its history must go.
+@group(0) @binding(14) var rawLampTex: texture_2d<f32>;
+@group(0) @binding(15) var rawLampSpecTex: texture_2d<f32>;
+// Layer 1 of last frame's history. This frame's is layer 1 of histGiOut, which keeps the pass at four storage textures.
+@group(0) @binding(16) var histLampIn: texture_2d<f32>;
+
+struct LampNow { light: vec4f, keep: bool }
+
+// This frame's lamp light with single bright spikes held to five times their neighbours' mean, as ReSTIR's own filter does.
+fn lampNow(px: vec2i, sizeI: vec2i, tagLim: vec2i, curN: vec3f, curZ: f32, curTag: u32, nearDist: f32, farDist: f32, normEnc: f32) -> LampNow {
+  var res = LampNow(max(textureLoad(rawLampTex, px, 0), vec4f(0.0)), textureLoad(rawLampSpecTex, px, 0).a >= 0.5);
+  var sum = vec3f(0.0);
+  var count = 0.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let q = px + vec2i(dx, dy);
+      if ((dx == 0 && dy == 0) || q.x < 0 || q.y < 0 || q.x >= sizeI.x || q.y >= sizeI.y) { continue; }
+      let qDepth = textureLoad(depthTex, q, 0).x;
+      if (qDepth <= 1e-7) { continue; }
+      let qTag = decodeSurfTagNorm(textureLoad(surfTagIn, min(q, tagLim), 0).a);
+      if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
+      if (dot(curN, decodeNorm(textureLoad(normalTex, q, 0).xyz, normEnc)) < 0.88) { continue; }
+      if (abs(linearDepth(qDepth, nearDist, farDist) - curZ) / max(curZ, 1.0) > 0.045) { continue; }
+      sum += max(textureLoad(rawLampTex, q, 0).rgb, vec3f(0.0));
+      count += 1.0;
+    }
+  }
+  if (count >= 2.0) {
+    let most = giLuma(sum / count) * 5.0 + 0.5;
+    let lum = giLuma(res.light.rgb);
+    if (lum > most) { res.light = vec4f(res.light.rgb * (most / lum), res.light.a); }
+  }
+  return res;
+}
+`
+
 // ── Pass 4a: cs_svgf_temporal ────────────────────────────────────────────────
 
-export const TEMPORAL_WGSL = /* wgsl */ `
+// The lamp variants (#2646, slice R3a) carry ReSTIR's raw diffuse light through these same two filters, next to the GI
+// and never added to it: the shade gives the two different gains, and only the lamps go through its highlight knee.
+// Without `lamps` the text is the shipped pass.
+const temporalWgsl = (lamps: boolean): string => {
+  const giLayer = lamps ? '0, ' : ''
+  return /* wgsl */ `
 ${COMMON_GI_WGSL}
 
 struct TemporalParams {
@@ -106,14 +151,14 @@ struct TemporalParams {
 @group(0) @binding(4) var histGiIn: texture_2d<f32>;
 @group(0) @binding(5) var histMomIn: texture_2d<f32>;
 @group(0) @binding(6) var prevGeomIn: texture_2d<f32>;
-@group(0) @binding(7) var histGiOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var histGiOut: ${lamps ? 'texture_storage_2d_array' : 'texture_storage_2d'}<rgba16float, write>;
 @group(0) @binding(8) var histMomOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var prevGeomOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> params: TemporalParams;
 @group(0) @binding(11) var surfTagIn: texture_2d<f32>;
 @group(0) @binding(12) var prevSurfTagIn: texture_2d<f32>;
 @group(0) @binding(13) var surfTagOut: texture_storage_2d<rgba8unorm, write>;
-
+${lamps ? LAMP_TEMPORAL_WGSL : ''}
 fn decodeSurfTagNorm(val: f32) -> u32 {
   return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
 }
@@ -152,9 +197,9 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(prevGeomOut, px, vec4f(curN, curZClamped));
 
   if (curDepth <= 1e-7 || dot(curN, curN) < 0.25) {
-    textureStore(histGiOut, px, vec4f(0.0));
+    textureStore(histGiOut, px, ${giLayer}vec4f(0.0));
     textureStore(histMomOut, px, vec4f(0.0));
-    textureStore(surfTagOut, px, vec4f(0.0));
+    textureStore(surfTagOut, px, vec4f(0.0));${lamps ? '\n    textureStore(histGiOut, px, 1, vec4f(0.0));' : ''}
     return;
   }
   textureStore(surfTagOut, px, vec4f(f32(curTag) / 255.0, 0.0, 0.0, 1.0));
@@ -171,9 +216,15 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   var m1 = curLum;
   var m2 = curLum * curLum;
   var histLen = 1.0;
-
+${lamps ? `
+  // curUp.w: the lamps' new-frame weight, prevFwd.w: their history is valid, eyeDelta.w: the GI was traced this frame.
+  let giLive = params.eyeDelta.w > 0.5;
+  let lamp = lampNow(px, renderSizeI, surfTagLim, curN, curZ, curTag, nearDist, farDist, normEnc);
+  let lampKeep = lamp.keep && params.prevFwd.w > 0.5;
+  var outLamp = lamp.light;
+` : ''}
   // Bilateral 2x2 temporal reprojection matching taa.ts velocity convention (prevUV = curUV + vel).
-  if (!resetFlag && params.prevRenderInfo.x > 0.5 && params.prevRenderInfo.y > 0.5) {
+  if (${lamps ? '(!resetFlag || lampKeep)' : '!resetFlag'} && params.prevRenderInfo.x > 0.5 && params.prevRenderInfo.y > 0.5) {
     let curUV = (vec2f(px) + 0.5) * params.renderInfo.zw;
     let velRaw = textureLoad(velTex, px, 0).xy;
     let velFinite = all(velRaw >= vec2f(-100.0)) && all(velRaw <= vec2f(100.0));
@@ -203,7 +254,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
 
       var sumGi = vec3f(0.0);
       var sumMom = vec3f(0.0);
-      var sumW = 0.0;
+      var sumW = 0.0;${lamps ? '\n      var sumLamp = vec4f(0.0);' : ''}
 
       for (var i = 0u; i < 4u; i++) {
         let tc = baseI + offs[i];
@@ -228,11 +279,14 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
           let w = bW[i];
           sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
           sumMom += textureLoad(histMomIn, tc, 0).xyz * w;
-          sumW += w;
+          sumW += w;${lamps ? '\n          sumLamp += max(textureLoad(histLampIn, tc, 0), vec4f(0.0)) * w;' : ''}
         }
       }
 
-      if (sumW > 0.01) {
+${lamps ? `      if (sumW > 0.01 && lampKeep) {
+        outLamp = mix(sumLamp / sumW, lamp.light, params.curUp.w);
+      }
+` : ''}      if (sumW > 0.01${lamps ? ' && !resetFlag' : ''}) {
         let invW = 1.0 / sumW;
         let prevGi = sumGi * invW;
         let prevMom = sumMom * invW;
@@ -249,7 +303,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   var variance = max(0.0, m2 - m1 * m1);
 
   // Spatial 3x3 bilateral variance fallback when N < 4 (frame 0 or right after disocclusion).
-  if (histLen < 4.0) {
+  if (histLen < 4.0${lamps ? ' && giLive' : ''}) {
     var sM1 = curLum;
     var sM2 = curLum * curLum;
     var sW = 1.0;
@@ -287,13 +341,18 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
     variance = max(variance, spatialVar * boost);
   }
 
-  textureStore(histGiOut, px, vec4f(cleanRgb(outGi), clamp(variance, 0.0, 1000.0)));
-  textureStore(histMomOut, px, vec4f(clamp(m1, 0.0, GI_F16_MAX), clamp(m2, 0.0, GI_F16_MAX), histLen, 0.0));
+  textureStore(histGiOut, px, ${giLayer}vec4f(cleanRgb(outGi), clamp(variance, 0.0, 1000.0)));
+  textureStore(histMomOut, px, vec4f(clamp(m1, 0.0, GI_F16_MAX), clamp(m2, 0.0, GI_F16_MAX), histLen, 0.0));${lamps ? '\n  textureStore(histGiOut, px, 1, min(outLamp, vec4f(65000.0)));' : ''}
 }
 `
+}
+
+export const TEMPORAL_WGSL = temporalWgsl(false)
+export const buildLampTemporalWgsl = (): string => temporalWgsl(true)
+
 // ── Pass 4b: cs_svgf_atrous ──────────────────────────────────────────────────
 
-export const ATROUS_WGSL = /* wgsl */ `
+const atrousWgsl = (lamps: boolean): string => /* wgsl */ `
 ${COMMON_GI_WGSL}
 
 struct AtrousParams {
@@ -311,7 +370,10 @@ struct AtrousParams {
 @group(0) @binding(2) var dstGiOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var<uniform> params: AtrousParams;
 @group(0) @binding(4) var surfTagTex: texture_2d<f32>;
-
+${lamps ? `// ReSTIR's diffuse irradiance after cs_svgf_temporal, or the pass before.
+@group(0) @binding(5) var srcLampTex: texture_2d<f32>;
+@group(0) @binding(6) var dstLampOut: texture_storage_2d<rgba16float, write>;
+` : ''}
 fn readTag(coord: vec2i) -> u32 {
   return u32(floor(clamp(textureLoad(surfTagTex, coord, 0).r, 0.0, 1.0) * 255.0 + 0.5));
 }
@@ -358,7 +420,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   let nP = centerGeom.xyz;
   let zP = centerGeom.w;
   if (zP >= 64000.0 || dot(nP, nP) < 0.25) {
-    textureStore(dstGiOut, px, vec4f(0.0));
+    textureStore(dstGiOut, px, vec4f(0.0));${lamps ? '\n    textureStore(dstLampOut, px, vec4f(0.0));' : ''}
     return;
   }
 
@@ -405,7 +467,14 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   var sumCol = cP * (k1d[0] * k1d[0]);
   var sumVar = max(centerData.a, 0.0) * (k1d[0] * k1d[0]) * (k1d[0] * k1d[0]);
   var sumW = k1d[0] * k1d[0];
-
+${lamps ? `
+  // The lamps keep the edges ReSTIR's own filter had: another plane is out, and depth falls off by a fixed share of it.
+  // camProj.w: the GI was traced this frame. Without it only the lamps are filtered.
+  let giLive = params.camProj.w > 0.5;
+  let invLampZ = 1.0 / max(zP * 0.025, 1.2);
+  var sumLamp = max(textureLoad(srcLampTex, px, 0), vec4f(0.0)) * (k1d[0] * k1d[0]);
+  var sumLampW = k1d[0] * k1d[0];
+` : ''}
   for (var dy = -2; dy <= 2; dy++) {
     let ky = k1d[abs(dy)];
     let absDyStep = abs(f32(dy * stepSize)) * gradZ.y;
@@ -421,14 +490,21 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
       if (zQ >= 64000.0) { continue; }
       let nDot = dot(nP, qGeom.xyz);
       if (nDot <= 0.0) { continue; }
-
+${lamps ? `
+      let qTag = readTag(q);
+      if (nDot >= 0.85 && (centerTag == 0u || qTag == 0u || centerTag == qTag)) {
+        let lampW = k1d[abs(dx)] * ky * fastNormalWeight(sqrt(nDot), 64.0) * exp(-abs(zP - zQ) * invLampZ);
+        sumLamp += max(textureLoad(srcLampTex, q, 0), vec4f(0.0)) * lampW;
+        sumLampW += lampW;
+      }
+      if (!giLive) { continue; }
+` : ''}
       let wN = fastNormalWeight(nDot, normalPow);
       if (wN < 1e-5) { continue; }
 
       let expectedDz = abs(f32(dx * stepSize)) * gradZ.x + absDyStep;
       var termZ = abs(zP - zQ) / (sigmaZ * expectedDz + baseZ);
-      let qTag = readTag(q);
-      if (centerTag > 0u && qTag > 0u && centerTag != qTag) {
+${lamps ? '' : '      let qTag = readTag(q);\n'}      if (centerTag > 0u && qTag > 0u && centerTag != qTag) {
         termZ = termZ * 4.0 + 3.5;
       }
 
@@ -452,6 +528,9 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   let invW = 1.0 / max(sumW, 1e-6);
   let outCol = cleanRgb(sumCol * invW);
   let outVar = clamp(sumVar * (invW * invW), 0.0, 1000.0);
-  textureStore(dstGiOut, px, vec4f(outCol, outVar));
+  textureStore(dstGiOut, px, vec4f(outCol, outVar));${lamps ? '\n  textureStore(dstLampOut, px, min(sumLamp / max(sumLampW, 1e-6), vec4f(65000.0)));' : ''}
 }
 `
+
+export const ATROUS_WGSL = atrousWgsl(false)
+export const buildLampAtrousWgsl = (): string => atrousWgsl(true)

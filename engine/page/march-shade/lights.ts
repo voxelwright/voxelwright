@@ -29,8 +29,8 @@ export function shadeLightsWgsl(world: World, deps: ShadeCodeDeps, useF16: boole
   let V = -rd;
   let occOn = LOCAL_OCCLUDE && allowOcclude && viewDist < 600.0 && (localLights.info.z & 1u) != 0u;
   let wet = localLights.grid.w * wetSurface;
-  let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
-  let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
+  let back = wetSheenBack(rd, n);
+  let side = wetSheenSide(rd, n);
   ${useF16 ? 'var diffSum = vec3<f16>(0.0h);\n  var specSum = vec3<f16>(0.0h);' : 'var diffSum = vec3f(0.0);\n  var specSum = vec3f(0.0);'}
   let lim = min(cell.count, clusterParams.counts.y);
   let poolCap = clusterParams.counts.z;

@@ -4,12 +4,15 @@ import { SUN_COMPUTE_ON, BEAM_ON } from './config.ts'
 import { lightsNow } from './globals.ts'
 import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, warmNightClusterFallback, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
 import { sunning, makeSunUpdater, makeSunBind0 } from './sun-tiles.ts'
-import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
+import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, bindTreeVeil, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
 import { paceRan, PACE_GPU_ENV_PROBE, mark, ENV_PROBE_WARMUP, PACE_GPU_FROXEL } from '../pace-probe.ts'
 import type { MarcherExternalPasses } from './types.ts'
+import { takeLampHistory } from './lamp-fold.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams } from '../froxel-fog.ts'
 import { SUN_SIDE, SUN_TILE, SUN_AROUND } from '../sun.ts'
+import { TRACE_PARAMS_VEIL_AT } from '../march-trace/common.ts'
+import type { TreeVeil } from '../tree-veil.ts'
 
 export async function reshade(st: MarchState, change: (wgsl: string) => string, changeTrace?: ((wgsl: string) => string)) {
   const began = performance.now()
@@ -18,6 +21,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
   const wantPodium = st.visPodiumPipeline !== null
   const wantRefl = st.reflModNow !== null || st.reflClassifyPipe !== null || st.splitReflOn
   const wantReflNight = wantRefl && (st.day < 0.35 || lightsNow(st) > 0 || st.screen.up > 0 || st.reflTraceNightPipe !== null || st.envProbeNightPipe !== null)
+  const wantSurface = st.reflClassifyPipe !== null || st.surfaceLoading !== null
   const nextMods = await buildModules(st, change, changeTrace, {
     all: false,
     sunRender: wantSunRender,
@@ -25,7 +29,10 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
     visPodium: wantPodium,
     halfGbuf: false,
     refl: wantRefl,
+    surface: wantSurface,
   })
+  // With split reflections off the module is there for the half G-buffer's pass alone.
+  const splitMod = st.splitReflOn ? nextMods.reflMod : null
   const compiled = performance.now() - began
   const useGtaoDefault = st.gtaoWanted && st.gtaoPass !== null
   const useSplitDefault = defaultSplitRefl(st, true)
@@ -37,11 +44,11 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
     makeVisPipeline(st, nextMods.visMod, false, false, false),
     makeVisPipeline(st, nextMods.visMod, true, false, false),
     makeReflClassifyPipeline(st, nextMods.reflMod),
-    makeReflTracePipeline(st, nextMods.reflMod, false),
-    wantReflNight ? makeReflTracePipeline(st, nextMods.reflMod, true) : Promise.resolve(null),
-    makeReflDenoisePipeline(st, nextMods.reflMod),
-    makeEnvProbePipeline(st, nextMods.reflMod, false),
-    wantReflNight ? makeEnvProbePipeline(st, nextMods.reflMod, true) : Promise.resolve(null),
+    makeReflTracePipeline(st, splitMod, false),
+    wantReflNight ? makeReflTracePipeline(st, splitMod, true) : Promise.resolve(null),
+    makeReflDenoisePipeline(st, splitMod),
+    makeEnvProbePipeline(st, splitMod, false),
+    wantReflNight ? makeEnvProbePipeline(st, splitMod, true) : Promise.resolve(null),
     st.hasCompute && SUN_COMPUTE_ON ? makeSunUpdater(st) : Promise.resolve(null),
   ])
   if (gen !== st.reshadeGen) {
@@ -183,12 +190,12 @@ export function destroyMarcher(st: MarchState) {
   }))
   for (const tex of new Set([
     st.gtaoFallbackTex, st.reflFallbackTex, st.zeroHalfTex, st.zeroHalfArrayTex, st.restirPackedTex, st.beamTex, st.vis0Tex, st.vis1Tex,
-    st.vis0CoarseTex, st.vis1CoarseTex, st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex,
-    st.reflHalfGeomFallbackTex, st.reflHalfVelFallbackTex, st.reflHalfMatFallbackTex,
+    st.vis0CoarseTex, st.vis1CoarseTex, st.halfDepthTex, st.halfDepthFloatTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex,
+    st.reflHalfGeomFallbackTex, st.reflHalfVelFallbackTex, st.reflHalfMatFallbackTex, st.reflHalfDepthFallbackTex,
     st.screenTexture, st.clusterFallbackGoboTex, st.dynShadowFallbackTex, st.skyViewFallbackTex,
-    st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex,
+    st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex, st.treeVeilFallbackTex,
     st.pointTexture, st.pointDepthTex, st.photoScratchTex, st.photoScratchDepth,
-    ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []),
+    ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []), ...takeLampHistory(st),
   ])) {
     if (tex) safe(() => tex.destroy())
   }
@@ -199,10 +206,21 @@ export function destroyMarcher(st: MarchState) {
     st.clusterFallbackParams, st.clusterFallbackLights, st.clusterFallbackGrid, st.clusterFallbackIndices, st.clusterFallbackGobos,
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
     st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
-    st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflArgsReadBuf, st.pointRead,
+    st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf, st.lampFold.params, st.pointRead,
   ]) {
     if (buf) safe(() => buf.destroy())
   }
+}
+
+/** `Marcher.setTreeVeil`. `drawMarch` tells every view that there is no veil; this tells the frame just recorded otherwise. */
+export function setTreeVeil(st: MarchState, veil: TreeVeil | null): boolean {
+  if (st.marchDestroyed) return false
+  const bound = bindTreeVeil(st, veil?.view ?? null)
+  if (!veil || !st.hasCompute) return false
+  veil.followEdits(st.world)
+  veil.upload(st.device.queue)
+  if (bound) st.device.queue.writeBuffer(st.traceParams, TRACE_PARAMS_VEIL_AT, veil.uniformWords(st.fineScale))
+  return bound
 }
 
 export async function setEnvProbeSize(st: MarchState, size: EnvProbeSize) {
@@ -334,13 +352,15 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
   if (ext.phase6Gi !== undefined) {
     // QUARANTINED POST-V1 (#1875): keep default v1 paths isolated from inactive Phase 6 controllers.
     const activeP6 = ext.phase6Gi?.isActive ? ext.phase6Gi : null
+    const leftP6 = !activeP6 && Boolean(st.extPhase6Gi)
     st.extPhase6Gi = activeP6
     const nextGiView = activeP6?.giView ?? (st.extGi?.giView ?? st.zeroHalfView)
     if (nextGiView !== st.boundGiView) {
       st.boundGiView = nextGiView
       changedBind1 = true
     }
-    if (activeP6 && !st.behind) ensureHalfGbuf(st)
+    // Its half G-buffer is the render pass's; the frames after it go back to the compute one.
+    if ((activeP6 || leftP6) && !st.behind) ensureHalfGbuf(st)
   }
   if (ext.restir !== undefined && ext.restir !== st.extRestir) {
     st.extRestir = ext.restir ?? null

@@ -1,12 +1,14 @@
-// Surveyed trees (#2647). World units here and at the worker boundary are 10 cm cells.
+// Surveyed trees, hedges, shrubs and planter plants (#2647). World units here and at the worker boundary are
+// 10 cm cells. A hedge lobe is a lobe of the `shrub` form with its own reach and cap.
 import { lobeMesh, palmMesh, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
 
 export const TREE_STRIDE = 12 // bay/trees.rs TreeWire
 export const INSTANCE_WORDS = 12
 export const TREE_TILE = 500
+// `lobes` caps tree instances and `hedges` hedge instances. `instances` is their sum: what a view's buffer holds.
 export const TREE_BUDGETS = {
-  desktop: { reach: 2600, trees: 1280, instances: 8192 },
-  phone: { reach: 1200, trees: 320, instances: 1536 },
+  desktop: { reach: 2600, trees: 1280, lobes: 8192, hedgeReach: 800, hedges: 4096, instances: 12288 },
+  phone: { reach: 1200, trees: 320, lobes: 1536, hedgeReach: 400, hedges: 512, instances: 2048 },
 } as const
 export type TreeAsk = { kind: 'trees'; id: number; x: number; z: number; size: number }
 export type TreeAnswer = { kind: 'trees'; id: number } & (
@@ -16,12 +18,19 @@ export type TreeAnswer = { kind: 'trees'; id: number } & (
 const forms = ['broadleaf', 'plane', 'ficus', 'gum', 'cypress', 'fan', 'feather', 'shrub'] as const
 const parts = ['stem', 'lobe', 'palm'] as const
 const SCALE = 32, TURN = 65536, INTACT = 0xffffffff
+const SHRUB = 7 // forms.indexOf('shrub')
+const isHedge = (meta: number) => ((meta >>> 8) & 255) === SHRUB
+/** A hedge lobe swells past its leaves to hold their corners (`HEDGE_SWELL` in bay/trees.rs), so its clumps
+ * sample this far in, where the cells a car tears are. */
+const HEDGE_TEAR = 0.7
+const HEDGE_BIN = 16 // cells a side of the squares that find hedge lobes under an edited cell
+const BINS = 64 // nearest-first steps of hedge reach, by equal area
 const families = ['broadleaf', 'plane', 'ficus', 'gum', 'cypress', 'fan', 'feather', 'stem', 'palmStem'] as const
 type Crown = LobeForm | PalmForm
 function family(meta: number): number {
   const form = (meta >>> 8) & 255
   if ((meta & 255) === 1) return form === 5 || form === 6 ? 8 : 7
-  return form === 7 ? 0 : form // shrubs share the broadleaf template
+  return form === SHRUB ? 0 : form // shrubs share the broadleaf template
 }
 
 /** Inspect a record by index. The stream keeps the original integers until packing. */
@@ -58,17 +67,26 @@ function clumpCentres(form: Crown): Float64Array {
 }
 
 type Tear = { samples: Uint8Array; mask: number }
-type Tree = { id: number; start: number; end: number; hidden: boolean; selected: boolean }
+type Tree = { id: number; start: number; end: number; hidden: boolean; selected: boolean; hedge: boolean }
 /** Only slots >= 0 are uploaded. A5 can read the original veil bounds with treeWire(words, i). */
 export type ReadyTreeTile = { x: number; z: number; words: Int32Array; slots: Int32Array }
 type Loaded = ReadyTreeTile & {
   trees: Tree[]
+  /** Words of the tree records. Hedge records follow, unless they were dropped for distance. */
+  treeWords: number
+  hedged: boolean
+  /** Hedge record offsets by the squares their lobes reach over. */
+  bins: Map<number, number[]>
   tears: Map<number, Tear>
   minX: number; minZ: number; maxX: number; maxZ: number
 }
 type Tile = {
   x: number; z: number; key: string; distance: number
-  records: number; roots: number; loaded?: Loaded; retryAt: number
+  // Counts of the last reply, kept when its records are dropped: tree records, trees and hedge lobes.
+  records: number; roots: number; hedges: number
+  /** Squared cells from the grid point to the nearest of the tile, and whether its hedges are worth holding. */
+  near: number; wantsHedges: boolean
+  loaded?: Loaded; retryAt: number
 }
 
 // Each clump samples the cell at its centre and its six face neighbours.
@@ -84,12 +102,13 @@ function editCrown(tile: Loaded, i: number, x: number, y: number, z: number, era
   if (Math.abs(dx) > r + 2 || Math.abs(dy) > ry + 2 || Math.abs(dz) > r + 2) return false
   const form = forms[(w[i + 1] >>> 8) & 255]
   const xyz = clumpCentres(form === 'shrub' ? 'broadleaf' : form)
+  const pull = form === 'shrub' ? HEDGE_TEAR : 1
   const angle = (w[i + 8] & 65535) * (2 * Math.PI / TURN), cos = Math.cos(angle), sin = Math.sin(angle)
   const before = tear?.mask ?? INTACT
   for (let c = 0; c < 32; c++) {
-    const u = rx * xyz[3 * c], v = rz * xyz[3 * c + 2]
+    const u = pull * rx * xyz[3 * c], v = pull * rz * xyz[3 * c + 2]
     const a = Math.floor(u * cos - v * sin - dx)
-    const b = Math.floor(ry * xyz[3 * c + 1] - dy)
+    const b = Math.floor(pull * ry * xyz[3 * c + 1] - dy)
     const d = Math.floor(u * sin + v * cos - dz)
     if (Math.abs(a) + Math.abs(b) + Math.abs(d) > 1) continue
     const bit = 1 << (3 + a + 2 * b + 3 * d)
@@ -109,12 +128,40 @@ function editCrown(tile: Loaded, i: number, x: number, y: number, z: number, era
   return before !== tear.mask
 }
 
-function load(tile: Tile, words: Int32Array): Loaded {
-  if (words.length % TREE_STRIDE) throw new RangeError('Truncated TreeWire')
-  const trees: Tree[] = []
-  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity
+const binKey = (x: number, z: number) => (x & 0xffff) | (z & 0xffff) << 16
+
+// Tree records first, whatever order the reply has, so hedges can be dropped and fetched again while the tree
+// records, their tears and their hides stay where they are.
+function treesFirst(words: Int32Array): { words: Int32Array; treeWords: number } {
+  let treeWords = 0, ordered = true
   for (let i = 0; i < words.length; i += TREE_STRIDE) {
-    const id = words[i] >>> 0, meta = words[i + 1]
+    if (isHedge(words[i + 1])) continue
+    ordered &&= i === treeWords
+    treeWords += TREE_STRIDE
+  }
+  if (ordered) return { words, treeWords }
+  const out = new Int32Array(words.length)
+  let tree = 0, hedge = treeWords
+  for (let i = 0; i < words.length; i += TREE_STRIDE) {
+    const record = words.subarray(i, i + TREE_STRIDE)
+    if (isHedge(words[i + 1])) {
+      out.set(record, hedge)
+      hedge += TREE_STRIDE
+    } else {
+      out.set(record, tree)
+      tree += TREE_STRIDE
+    }
+  }
+  return { words: out, treeWords }
+}
+
+function load(tile: Tile, reply: Int32Array): Loaded {
+  if (reply.length % TREE_STRIDE) throw new RangeError('Truncated TreeWire')
+  const { words, treeWords } = treesFirst(reply)
+  const trees: Tree[] = [], bins = new Map<number, number[]>()
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity, roots = 0
+  for (let i = 0; i < words.length; i += TREE_STRIDE) {
+    const id = words[i] >>> 0, meta = words[i + 1], hedge = i >= treeWords
     if (!id || !parts[(meta & 255) - 1] || !forms[(meta >>> 8) & 255]) throw new RangeError('Invalid TreeWire')
     // Bound actual lobes (including overhangs) once, to skip distant tiles
     // when a blast or edit replay delivers many individual leaf cells.
@@ -125,19 +172,55 @@ function load(tile: Tile, words: Int32Array): Loaded {
       minZ = Math.min(minZ, z - r)
       maxX = Math.max(maxX, x + r)
       maxZ = Math.max(maxZ, z + r)
+      if (hedge) {
+        for (let bz = Math.floor((z - r) / HEDGE_BIN); bz * HEDGE_BIN <= z + r; bz++) {
+          for (let bx = Math.floor((x - r) / HEDGE_BIN); bx * HEDGE_BIN <= x + r; bx++) {
+            const key = binKey(bx, bz), bin = bins.get(key)
+            if (bin) bin.push(i)
+            else bins.set(key, [i])
+          }
+        }
+      }
     }
     const last = trees.at(-1)
-    if (last?.id === id) last.end += TREE_STRIDE
-    else trees.push({ id, start: i, end: i + TREE_STRIDE, hidden: false, selected: false })
+    if (last?.id === id && last.hedge === hedge) last.end += TREE_STRIDE
+    else {
+      trees.push({ id, start: i, end: i + TREE_STRIDE, hidden: false, selected: false, hedge })
+      if (!hedge) roots++
+    }
   }
-  tile.records = words.length / TREE_STRIDE
-  tile.roots = trees.length
-  return { x: tile.x, z: tile.z, words, trees, minX, minZ, maxX, maxZ, slots: new Int32Array(tile.records), tears: new Map() }
+  tile.records = treeWords / TREE_STRIDE
+  tile.roots = roots
+  tile.hedges = (words.length - treeWords) / TREE_STRIDE
+  return {
+    x: tile.x, z: tile.z, words, trees, treeWords, hedged: true, bins, minX, minZ, maxX, maxZ,
+    slots: new Int32Array(words.length / TREE_STRIDE), tears: new Map(),
+  }
+}
+
+/** A tile fetched again for its hedges keeps what was done to its trees. */
+function carry(from: Loaded, to: Loaded) {
+  const hidden = new Set(from.trees.filter(t => t.hidden).map(t => t.id))
+  for (const tree of to.trees) tree.hidden = hidden.has(tree.id)
+  for (const [i, tear] of from.tears) {
+    if (i < to.treeWords && to.words[i] === from.words[i] && to.words[i + 1] === from.words[i + 1]) to.tears.set(i, tear)
+  }
+}
+
+function dropHedges(tile: Loaded) {
+  tile.words = tile.words.slice(0, tile.treeWords)
+  tile.slots = new Int32Array(tile.treeWords / TREE_STRIDE)
+  tile.trees = tile.trees.filter(t => !t.hedge)
+  tile.bins = new Map()
+  for (const i of tile.tears.keys()) if (i >= tile.treeWords) tile.tears.delete(i)
+  tile.hedged = false
 }
 
 /** Pull one tile at a time on an idle maker. Deliver its reply to hear(), then
  * replay persistent world edits for that tile before pack(). All local state
- * (including hides and damage) belongs to the tile and dies on eviction. */
+ * (including hides and damage) belongs to the tile and dies on eviction. A held
+ * tile whose hedges were dropped for distance is heard again when the camera
+ * returns: its tree damage and hides stay, and the replay tears its hedges. */
 export class StreetTrees {
   readonly budget: typeof TREE_BUDGETS[keyof typeof TREE_BUDGETS]
   readonly floats: Float32Array<ArrayBuffer>
@@ -155,6 +238,7 @@ export class StreetTrees {
   private dirty = true
   private revision = 0
   private limit = 0
+  private readonly bins = new Uint32Array(BINS)
   anchorX = 0
   anchorZ = 0
   count = 0
@@ -189,8 +273,12 @@ export class StreetTrees {
           const dx = (tx + 0.5) * side - gx, dz = (tz + 0.5) * side - gz
           if (Math.max(0, Math.abs(dx) - side / 2) ** 2 + Math.max(0, Math.abs(dz) - side / 2) ** 2 > r * r) continue
           const key = `${tx}_${tz}`
-          const tile = old.get(key) ?? { x: tx * side, z: tz * side, key, records: 0, roots: 0, distance: 0, retryAt: 0 }
+          const tile = old.get(key) ?? {
+            x: tx * side, z: tz * side, key, records: 0, roots: 0, hedges: 0,
+            distance: 0, near: 0, wantsHedges: false, retryAt: 0,
+          }
           tile.distance = dx * dx + dz * dz
+          tile.near = Math.max(0, Math.abs(dx) - side / 2) ** 2 + Math.max(0, Math.abs(dz) - side / 2) ** 2
           tiles.push(tile)
         }
       }
@@ -204,16 +292,25 @@ export class StreetTrees {
   // Allow one extra draw budget for tiles crossing the reach boundary. Keep
   // only the nearest prefix, remembering the cost of its first rejected tile
   // so the same overflow cannot cause an endless fetch/evict loop.
+  // Hedges reach much less far: tiles inside their reach hold them, nearest
+  // first, until two draw budgets are held. The tile that crosses that line
+  // keeps all of its own, so the camera's tile is never without them.
   private trim() {
-    let roots = 0, records = 0
+    let roots = 0, records = 0, hedges = 0
+    const hedgeReach = (this.budget.hedgeReach + 36) ** 2
     this.limit = this.tiles.length
     for (let i = 0; i < this.tiles.length; i++) {
       const tile = this.tiles[i]
       roots += tile.roots
       records += tile.records
-      if (roots > 2 * this.budget.trees || records > 2 * this.budget.instances) {
+      tile.wantsHedges = tile.near <= hedgeReach && hedges < 2 * this.budget.hedges
+      if (tile.wantsHedges) hedges += tile.hedges
+      if (roots > 2 * this.budget.trees || records > 2 * this.budget.lobes) {
         this.limit = Math.min(this.limit, i)
         tile.loaded = undefined
+      } else if (!tile.wantsHedges && tile.loaded && tile.loaded.words.length > tile.loaded.treeWords) {
+        this.invalidate()
+        dropHedges(tile.loaded)
       }
     }
   }
@@ -222,7 +319,9 @@ export class StreetTrees {
     if (this.pending || this.unavailable) return
     for (let i = 0; i < this.limit; i++) {
       const tile = this.tiles[i]
-      if (tile.loaded || tile.retryAt > now) continue
+      // A loaded tile is asked again only for hedges it dropped and the camera has come back to.
+      if (tile.loaded && (tile.loaded.hedged || !tile.wantsHedges)) continue
+      if (tile.retryAt > now) continue
       this.pending = { id: ++this.serial, tile }
       return { kind: 'trees', id: this.serial, x: tile.x, z: tile.z, size: TREE_TILE }
     }
@@ -264,26 +363,55 @@ export class StreetTrees {
       tile.retryAt = now + 1000
       return false
     }
-    tile.loaded = load(tile, answer.words)
+    const next = load(tile, answer.words)
+    if (tile.loaded) carry(tile.loaded, next)
+    tile.loaded = next
     this.trim()
     this.select()
     this.invalidate()
     return !!tile.loaded
   }
 
+  /** The nearest-first step of a hedge lobe, or -1 if it is not to be drawn. */
+  private hedgeStep(words: Int32Array, tree: Tree): number {
+    if (tree.hidden) return -1
+    const dx = words[tree.start + 2] / SCALE - this.eyeX, dz = words[tree.start + 4] / SCALE - this.eyeZ
+    const d2 = dx * dx + dz * dz, reach2 = this.budget.hedgeReach ** 2
+    return d2 > reach2 ? -1 : Math.min(BINS - 1, Math.floor(d2 / reach2 * BINS))
+  }
+
   private select() {
+    // Past the hedge cap the nearest lobes win, whatever order their tile lists them in.
+    const bins = this.bins.fill(0)
+    for (const { loaded } of this.tiles) {
+      if (!loaded) continue
+      for (const tree of loaded.trees) {
+        if (!tree.hedge) continue
+        const step = this.hedgeStep(loaded.words, tree)
+        if (step >= 0) bins[step] += (tree.end - tree.start) / TREE_STRIDE
+      }
+    }
+    let whole = 0, room: number = this.budget.hedges
+    while (whole < BINS && bins[whole] <= room) room -= bins[whole++]
     let roots = 0, records = 0
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
       const w = loaded.words
       for (const tree of loaded.trees) {
         const n = (tree.end - tree.start) / TREE_STRIDE
-        const dx = w[tree.start + 2] / SCALE - this.eyeX, dz = w[tree.start + 4] / SCALE - this.eyeZ
-        const selected = !tree.hidden && roots < this.budget.trees && records + n <= this.budget.instances &&
-          dx * dx + dz * dz <= this.budget.reach ** 2
+        let selected: boolean
+        if (tree.hedge) {
+          const step = this.hedgeStep(w, tree)
+          selected = step >= 0 && (step < whole || (step === whole && n <= room))
+          if (selected && step === whole) room -= n
+        } else {
+          const dx = w[tree.start + 2] / SCALE - this.eyeX, dz = w[tree.start + 4] / SCALE - this.eyeZ
+          selected = !tree.hidden && roots < this.budget.trees && records + n <= this.budget.lobes &&
+            dx * dx + dz * dz <= this.budget.reach ** 2
+          if (selected) { roots++; records += n }
+        }
         if (tree.selected !== selected) this.invalidate()
         tree.selected = selected
-        if (selected) { roots++; records += n }
       }
     }
   }
@@ -308,8 +436,12 @@ export class StreetTrees {
     for (const { loaded } of this.tiles) {
       if (!loaded || x < loaded.minX || x > loaded.maxX || z < loaded.minZ || z > loaded.maxZ) continue
       const w = loaded.words
-      for (let i = 0; i < w.length; i += TREE_STRIDE) {
+      for (let i = 0; i < loaded.treeWords; i += TREE_STRIDE) {
         if ((w[i + 1] & 255) !== 1 && editCrown(loaded, i, x, y, z, erase)) this.invalidate()
+      }
+      // A tile can hold thousands of small hedge lobes: ask only those over this cell.
+      for (const i of loaded.bins.get(binKey(Math.floor(x / HEDGE_BIN), Math.floor(z / HEDGE_BIN))) ?? []) {
+        if (editCrown(loaded, i, x, y, z, erase)) this.invalidate()
       }
     }
   }
@@ -373,14 +505,17 @@ export class StreetTrees {
   uploaded(tile: string) { return this.readyTiles.has(tile) }
 
   stats() {
-    let trees = 0, records = 0, tears = 0, hidden = 0
+    let trees = 0, hedges = 0, records = 0, tears = 0, hidden = 0
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
-      trees += loaded.trees.length
       records += loaded.slots.length
       tears += loaded.tears.size
-      for (const tree of loaded.trees) if (tree.hidden) hidden++
+      for (const tree of loaded.trees) {
+        if (tree.hedge) hedges += (tree.end - tree.start) / TREE_STRIDE
+        else trees++
+        if (tree.hidden) hidden++
+      }
     }
-    return { tiles: this.tiles.length, trees, records, tears, hidden, instances: this.count, bytes: this.uints.byteLength }
+    return { tiles: this.tiles.length, trees, hedges, records, tears, hidden, instances: this.count, bytes: this.uints.byteLength }
   }
 }

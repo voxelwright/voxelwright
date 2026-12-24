@@ -21,6 +21,8 @@ const {
   shopWallGiBlend,
   SHOP_LIGHT_CONSTANTS,
 } = await import('../page/storefront-signs.ts')
+const { wallRainCover, wetAlbedo, wetDamp, wetFilm } = await import('../page/material/wetness.ts')
+const { SURFACE_CLASSES } = await import('../page/material/surface-class.ts')
 const { LIGHTS_BYTES } = await import('../page/lights.ts')
 const { GLOBALS_BYTES, SHADE_EXTRA_BYTES } = await import('../page/march/config.ts')
 
@@ -405,6 +407,61 @@ await ok('awning underside (n.y < -0.1) is <= 0.45x of sunlit/open top lip while
     baseFill: [0.05, 0.06, 0.09], oppFill: [0.06, 0.07, 0.11], lamp: [0.85, 0.48, 0.18], dusk: 1.0, ny: -0.966, isCanvas: true, ao: 0.25, giMix: 0.0,
   })
   assert.ok(underNightWithLamp[0] > underNightNoLamp[0] + 0.5, 'dusk local lamp warmly illuminates awning underside')
+})
+
+await ok('an underside keeps the whole of its measured shade, with or without GI, while wall faces keep their softening', () => {
+  const at = (ny, ao, giMix) => luma(shopIndirectFill({ baseFill: [0.4, 0.4, 0.4], ny, isCanvas: false, ao, giMix }))
+  assert.ok(Math.abs(at(-1, 0.3, 1) - at(-1, 0.3, 0)) < 1e-9, 'GI no longer lifts the shade under an awning')
+  assert.ok(at(-1, 0.02, 0) < at(-1, 1, 0) * 0.07, 'a deep corner under an awning goes nearly dark')
+  assert.ok(at(0, 0.3, 1) > at(0, 0.3, 0) * 1.2, 'an upright face is still softened as the wall behind it is')
+  assert.ok(Math.abs(at(0, 0, 0) / at(0, 1, 0) - SHOP_LIGHT_CONSTANTS.aoFloor) < 1e-9)
+  const body = extractWgslFn(storefrontSignShaderCode(true), 'shopIndirectFill')
+  const { giAoSoften, giAoSoftenUnder, aoFloor, aoFloorUnder } = SHOP_LIGHT_CONSTANTS
+  assert.ok(body.includes(`mix(${giAoSoften}, ${giAoSoftenUnder.toFixed(1)}, underW)`) && body.includes(`mix(${aoFloor}, ${aoFloorUnder}, underW)`), 'WGSL matches the constants')
+})
+
+await ok('rain wets an awning from above: its top darkens, its valance drips, its underside stays dry and dark', () => {
+  const shading = storefrontSignShaderCode(true)
+  // The shader's own cover, run as JavaScript.
+  const smoothstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+  const body = extractWgslFn(shading, 'shopRainCover').replace(/\/\/[^\n]*/g, '').replace(/\blet\b/g, 'const')
+  const run = new Function('rain', 'ny', 'awning', 'height', 'fn_wall_rain_cover', 'select', 'mix', 'clamp', 'smoothstep', body)
+  const cover = (rain, ny, awning, height = 80) => run(rain, ny, awning, height, wallRainCover, (f, t, c) => (c ? t : f), (a, b, t) => a + (b - a) * t, (x, lo, hi) => Math.min(Math.max(x, lo), hi), smoothstep)
+
+  assert.ok(Math.abs(cover(1, 0.966, true) - 1) < 1e-9, 'the slope takes the rain')
+  assert.equal(cover(1, -0.966, true), 0, 'the underside takes none')
+  assert.equal(cover(1, -1, false), 0)
+  assert.equal(cover(0, 0.966, true), 0, 'nothing without rain')
+  const valance = cover(1, 0, true), post = cover(1, 0, false), foot = cover(1, 0, false, 0)
+  assert.ok(valance > post && valance < 1, `the lip runs onto the valance (${valance})`)
+  assert.ok(foot > post * 2, 'a stall riser is splashed at its foot')
+
+  const canvas = SURFACE_CLASSES.canvas
+  const wet = (dry, ny) => { const w = cover(1, ny, true); return [...wetAlbedo(dry, canvas.porosity, wetDamp(w), 0, wetFilm(w))] }
+  const red = [0.78, 0.032, 0.062]
+  assert.ok(luma(wet(red, 0.966)) < luma(red) * 0.75, 'the soaked top is darker')
+  assert.deepEqual(wet(red, -0.966), red, 'the dry lining keeps its own colour')
+  assert.deepEqual([...wetAlbedo([1.1, 0.61, 0.18], SURFACE_CLASSES.metal.porosity, 1, 0, 1)], [1.1, 0.61, 0.18], 'gilt is not darkened')
+  // Even against its own soaked top the underside is in shade: 0.38 is the cloth's back, 1.22 - 0.32 its lip.
+  const sky = [0.55, 0.60, 0.70], ground = [0.22, 0.22, 0.22]
+  const cream = [1.06, 0.87, 0.61]
+  const top = shopIndirectFill({ baseFill: sky, oppFill: ground, ny: 0.966, isCanvas: true, ao: 1, giMix: 0 })
+  const under = shopIndirectFill({ baseFill: ground, oppFill: sky, ny: -0.966, isCanvas: true, ao: 0.45, giMix: 0 })
+  const ratio = luma(cream.map((c, i) => c * 0.38 * under[i])) / luma(wet(cream, 0.966).map((c, i) => c * 1.22 * top[i]))
+  assert.ok(ratio <= 0.45, `underside / soaked lip ${ratio.toFixed(3)} <= 0.45`)
+
+  // Wiring: weather comes from the globals already bound, and the plain module (no globals) is simply dry.
+  assert.match(shading, /shopRain = clamp\(g\.weather\.x, 0\.0, 1\.0\) \* \(1\.0 - g\.weather\.w\);/)
+  assert.doesNotMatch(storefrontSignShaderCode(false), /g\.weather/)
+  for (const mode of [true, false]) {
+    const src = storefrontSignShaderCode(mode)
+    assert.equal(src.match(/fn fn_wet_albedo\(/g)?.length, 1, 'one copy of the wetness rule')
+    for (const name of ['shopRainCover', 'shopWetPaint', 'shopWetFilm', 'shopSheen']) {
+      assert.equal(extractWgslFn(src, name).match(/\breturn\b/g)?.length, 1, `${name} has one exit`)
+    }
+  }
+  assert.match(shading, /shopWetPaint\(dryPaint, 0\.20, cover\)/)
+  assert.match(shading, /shopWetPaint\(fabric, 0\.75, cover\)/)
 })
 
 await ok('voxel GI adds warm bounce to shaded shopfront/awning pixels when depth matches without NaNs or negative light', () => {

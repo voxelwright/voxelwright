@@ -54,6 +54,16 @@ export const NIGHT_SURFACE_WGSL = /* wgsl */ `
 // combines a narrow view-aligned wet-film mirror ribbon with a tight damp-asphalt sheen bed and soft-shoulder saturation
 // so twin headlights stay crisp and separated at 16 m without clipping into a merged white bar.
 // Strictly 0 on dry roads (wet == 0) and scales super-linearly from damp to soaked so daylight & dry roads stay untouched.
+// The frame it stretches in comes from the face (#2648): back is the mirrored look, side the level direction the ribbon is
+// narrow across. On the ground that draws it down the road toward the eye; on an upright face, down the wall.
+fn wetSheenBack(rd: vec3f, n: vec3f) -> vec3f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return reflect(rd, select(vec3f(0.0, 1.0, 0.0), vec3f(flat.x, 0.0, flat.y), abs(n.y) < 0.5));
+}
+fn wetSheenSide(rd: vec3f, n: vec3f) -> vec2f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return select(normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0)), vec2f(flat.y, -flat.x), abs(n.y) < 0.5);
+}
 fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
   let off = back - L;
   let across = dot(off.xz, side);
@@ -321,8 +331,8 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
     let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
     let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
     let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
-    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    // Under half the sky's own hue: cool shade on walls (#2648), short of the cobalt cast; upSoft keeps shaded roads neutral (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.45);
     let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
     let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
     return vec4f(shToned, shMix);
@@ -857,6 +867,13 @@ struct ClusterCell {
 `
 
 /**
+ * Where a local light's diffuse starts to be held back, and how hard (`compressLocalLightHdr`). One owner: the shop fronts'
+ * trim (lights.ts `localIrradiance`) and a bridge's far lamps (march/span-light.ts) stop where the wall behind them does.
+ */
+export const LOCAL_DIFFUSE_KNEE = 0.55
+export const LOCAL_DIFFUSE_SLOPE = 0.5
+
+/**
  * Shared energy-conserving GGX + multiscattering local-light BRDF, unified attenuation, dual-lobe
  * spot cone, and separated diffuse/specular HDR soft-shoulder compression (#1492).
  *
@@ -1008,8 +1025,9 @@ fn ${p}evalLocalGgxBrdf(
 // Separated diffuse & specular HDR soft-shoulder compression (#1492):
 //   - Replaces the old 0.645 hard ceiling (rawSum / (1 + max(peak - 0.12, 0) * 1.55)) that crushed
 //     headlight/taillight/neon speculars far below the night bloom threshold (1.10 / 0.65 = 1.69 linear).
-//   - Diffuse stays lossless up to 0.26 linear and rolls off gently toward 1.14 linear (~1.8x the old
-//     ceiling) so warm streetlamp pools stand out while pale walls and white car doors stay below lit windows.
+//   - Diffuse stays lossless up to LOCAL_DIFFUSE_KNEE (0.55 linear) and rolls off by LOCAL_DIFFUSE_SLOPE (0.50) toward
+//     2.0 linear, so 4 times the light reads 1.8 times as bright (1.0 -> 0.82, 4.0 -> 1.47) and lamp and shop pools keep
+//     their shape (#2648; 0.26 and 0.88 gave 1.5 times). It passes the night bloom threshold only from about 7.9 linear.
 //   - Specular scales uniformly by peak ratio (exact chromaticity preservation for crimson/neon/boost) while
 //     applying a soft-shoulder for low-saturation white/warm-white speculars (knee 1.55, slope 0.24 -> preserves
 //     dry front road & streetlamp illumination while capping soaked wet headlight glare) and keeping high-saturation
@@ -1023,7 +1041,7 @@ fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let sSat = select(0.0, (sPeak - sMin) / max(sPeak, 1e-4), sPeak > 1e-4);
   let sKnee = mix(1.55, 1.80, sSat);
   let sSlope = mix(0.24, 0.14, sSat);
-  let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);
+  let dOut = d / (1.0 + max(dPeak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)});
   let sOut = s / (1.0 + max(sPeak - sKnee, 0.0) * sSlope);
   return dOut + sOut;
 }

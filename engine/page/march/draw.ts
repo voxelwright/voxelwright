@@ -3,17 +3,19 @@ import type { MarchState } from './state.ts'
 import { type Target, viewProjection, NEAR, FAR } from '../../probe/gpu.ts'
 import type { View, MarcherDrawExtra } from './types.ts'
 import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
-import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT } from './config.ts'
+import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
-import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline } from './pipelines.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 import { warmMarchNeon, warmSdfClay } from './overlays.ts'
-import { addGiPasses, addRestirPasses } from './draw-lighting.ts'
+import { addGiPasses, addLampDenoisePass, addRestirPasses, type HalfGbuffer, type RawLamps } from './draw-lighting.ts'
+import { bindLampFold, ensureLampFold, lampFoldAsked, lampFoldReady } from './lamp-fold.ts'
+import { LAMP_SPEC_ALPHA_GAIN } from '../lamp-fold.ts'
 
 export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target, rawView: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, only?: readonly [number, number, number, number], starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra) {
   const view = marchView(st, rawView)
@@ -112,8 +114,11 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   // when `gtaoOff` sheds GTAO (`extra.skipGtao`, binding `gtaoFallbackView` = 1.0), and when shadows are off or FLAT is set.
   const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || Boolean(extra?.skipGtao) || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
 
+  // The A/B switch's render pass is made when it is first asked for, not at boot.
+  if (!st.halfGbufPipeline && st.self.ablate?.has(CS_SURFACE_GBUF_OFF) && wantsHalfGbuf(st)) ensureHalfGbuf(st)
+  const halfMaker = halfGbufMaker(st)
   const wantGi = Boolean(
-    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && st.halfGbufPipeline
+    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && halfMaker !== null
     && extra?.giActive
     && !isReadback && !wantUnder && !only
     && (flags & SHADOWS) !== 0
@@ -121,13 +126,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     && w >= 16 && h >= 16,
   )
   const wantRestir = Boolean(
-    !podiumFast && runCompute && st.extRestir && st.halfGbufPipeline
+    !podiumFast && runCompute && st.extRestir && halfMaker !== null
     && extra?.restirActive
     && wantNight && wantsCluster && clusterActiveCount > 0
     && !isReadback && !wantUnder && !only
     && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
+
+  if (wantRestir && st.splitReflOn && lampFoldAsked(st)) ensureLampFold(st)
 
   // Select active vis + shade pipelines with non-blocking async warming so FAR_MODEL / MIRRORS / NIGHT / LOCAL_OCCLUDE / CLUSTER / GI / RESTIR
   // transitions never stall the main thread with synchronous Metal compilation.
@@ -145,7 +152,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   if (wantNight && wantsMirrors && st.mirrorsEnabled && st.splitReflOn && st.secondaryWarmStarted && !isReadback && !wantUnder) {
     // The night trace alone cannot display a wet road. Start the common
     // classify/denoise passes with it, before speculative GI and ocean work.
-    if (st.rain > 0.01 && wantsMirrors && !st.reflClassifyPipe) ensureReflPipelines(st)
+    // (GI may have made the classifier without the denoise.)
+    if (st.rain > 0.01 && wantsMirrors && !(st.reflClassifyPipe && st.reflDenoisePipe)) ensureReflPipelines(st)
     if (!st.reflTraceNightPipe) ensureReflNightPipelines(st)
   }
   const reflPipesReady = Boolean(st.reflClassifyPipe && st.reflDenoisePipe && (wantNight ? st.reflTraceNightPipe : st.reflTraceDayPipe))
@@ -471,6 +479,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       podiumVoidCutoff = rOut * Math.max(vfEnd, vfStart + 0.01) + stageOff + 16
     }
     st.traceParamsF32[12] = jx; st.traceParamsF32[13] = jy; st.traceParamsF32[14] = podiumVoidCutoff; st.traceParamsF32[15] = 0
+    // The veil's words stay 0 here, so a view passes no leaves unless `setTreeVeil` says, before its submit, that the
+    // meshes are drawn over it. A portal, a capture or a probe draws none.
     st.device.queue.writeBuffer(st.traceParams, 0, st.traceParamsRaw)
 
     const frozen = st.self.ablate
@@ -585,12 +595,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // Passes 1.5a..1.6 + Pass 2 + Pass 2b/2c: Declarative Render Graph (#1495) with lifetime-aliased
     // half-res `rgba16float` transient VRAM pool (gtao-raw, half-geom, gi-raw/atrous1, restir-scratch-a/b,
     // refl-raw) and automatic merging of adjacent color-only overlays (march-neon + march-sdf-clay).
-    if ((runGi || runRestir) && st.halfGbufPipeline) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
-    const runHalfGbuf = Boolean((runGi || runRestir) && st.halfGbufPipeline && st.halfGbufBind1)
+    const halfBy = runGi || runRestir ? halfMaker : null
+    const runHalfGbuf = halfBy !== null
+    if (halfBy) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH, halfBy)
+    if (!isReadback) st.halfGbufBy = halfBy
     const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
     const runGtaoLive = Boolean(runGtao && st.gtaoPass?.ready && st.vis0View && st.vis1View && !frozen?.has('gtao'))
-    const giAtrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, 3))
+    // ReSTIR's light goes through the GI's and the reflections' denoisers instead of its own (#2646, slice R3a).
+    const runFold = runRestirPass && runSplitRefl && lampFoldReady(st)
+    const foldHistory = st.lampFold.live && !extra?.restirReset
+    if (!runFold && !isReadback) st.lampFold.live = false
+    const giAtrousCount = Math.max(runFold ? 2 : 0, Math.min(3, lightBudget().giAtrous, 3))
     const halfPoolW = Math.max(1, (st.visAllocW + 1) >> 1)
     const halfPoolH = Math.max(1, (st.visAllocH + 1) >> 1)
 
@@ -693,49 +709,72 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
 
     let halfGeomH: RgTextureHandle | null = null
     let giAtrousOutH: RgTextureHandle | null = null
-    let reflPassAdded = false
-    const addReflPass = (halfTargets?: { readonly normal: RgTextureHandle; readonly velocity: RgTextureHandle; readonly material: RgTextureHandle; readonly albedo: RgTextureHandle } | null) => {
-      if (!runSplitRefl || reflPassAdded) return
-      reflPassAdded = true
-      const writeHalf = Boolean(halfTargets && st.halfVelView && st.halfMatAlbedoView)
+    const bindHalfGeom = (view: GPUTextureView) => {
+      if (st.halfGeomView === view) return
+      st.halfGeomView = view
+      rebuildShadeBind1(st)
+    }
+    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, or both.
+    const recordSurface = (enc: GPUCommandEncoder, geomView: GPUTextureView | null, reflect: boolean) => {
+      if (geomView) bindHalfGeom(geomView)
+      ensureSurfaceBind(st, geomView && { geomView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView!, depthView: st.halfDepthView })
+      st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
+      st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0
+      st.reflParamsU32[7] = (geomView ? 1 : 0) | (reflect ? 2 : 0) // SURFACE_HALF_GBUF, SURFACE_REFL
+      st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
+      st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
+      const pass = enc.beginComputePass({ label: 'march-refl-classify' })
+      pass.setPipeline(st.reflClassifyPipe!)
+      pass.setBindGroup(0, st.reflWorldBind0!)
+      pass.setBindGroup(1, st.reflClassifyBind1!)
+      pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+      pass.end()
+    }
+    // Pass 1.6 stage 3, with ReSTIR's raw specular beside the reflections where `lamps` is given.
+    const recordReflDenoise = (enc: GPUCommandEncoder, lamps: GPUBindGroup | null) => {
+      const readIdx = st.reflPing
+      const writeIdx = readIdx === 0 ? 1 : 0
+      const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
+      denPass.setPipeline(lamps ? st.lampFold.pipe! : st.reflDenoisePipe!)
+      denPass.setBindGroup(0, st.reflWorldBind0!)
+      denPass.setBindGroup(1, lamps ?? st.reflDenoiseBind1![readIdx])
+      denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+      denPass.end()
+
+      st.reflPing = writeIdx
+      st.prevReflW = halfW
+      st.prevReflH = halfH
+      st.prevFullW = w
+      st.prevFullH = h
+      st.lastReflTiles = halfW * halfH
+      st.reflNeedsReset = false
+      st.lastReflRan = true
+      st.reflDispatches++
+    }
+    let reflRaw: RgTextureHandle | null = null
+    // `half`: the G-buffer its first stage writes too. Null where the render pass drew it or nothing reads one.
+    const addReflPass = (half: HalfGbuffer | null) => {
       const reflRawH = st.marchGraph.createTransient({
         label: 'march-refl-raw',
         size: [halfPoolW, halfPoolH],
         format: 'rgba16float',
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
-      const reflWrites: RgTextureHandle[] = writeHalf && halfTargets
-        ? [reflRawH, halfTargets.normal, halfTargets.velocity, halfTargets.material, halfTargets.albedo]
-        : [reflRawH]
+      reflRaw = reflRawH
       shadeInputs.push(st.marchGraph.addPass({
         name: 'march-refl',
         kind: 'custom',
         reads: vis,
-        writes: reflWrites,
+        writes: half ? [reflRawH, ...Object.values(half)] : [reflRawH],
         sideEffect: true, // Reset indirect args, advance ping-pong history and publish the new reflection view.
         execute({ encoder: enc, resolveView }) {
-          let halfOut = null
-          if (writeHalf && halfTargets && st.halfVelView && st.halfMatAlbedoView) {
-            const gView = resolveView(halfTargets.normal)
-            if (st.halfGeomView !== gView) {
-              st.halfGeomView = gView
-              rebuildShadeBind1(st)
-            }
-            halfOut = { geomView: gView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView }
-          }
-          ensureReflTextures(st, st.visAllocW, st.visAllocH, resolveView(reflRawH), halfOut)
-          st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
-          st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; st.reflParamsU32[7] = halfOut ? 1 : 0
-          st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
-          st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
+          const rawView = resolveView(reflRawH)
+          ensureReflTextures(st, st.visAllocW, st.visAllocH, rawView)
           enc.copyBufferToBuffer(st.reflArgsResetBuf!, 0, st.reflArgsBuf!, 0, 16)
+          recordSurface(enc, half ? resolveView(half.normal) : null, true)
 
-          const clsPass = enc.beginComputePass({ label: 'march-refl-classify' })
-          clsPass.setPipeline(st.reflClassifyPipe!)
-          clsPass.setBindGroup(0, st.reflWorldBind0!)
-          clsPass.setBindGroup(1, st.reflClassifyBind1!)
-          clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          clsPass.end()
+          // Alpha -1, no reflection, wherever the trace writes nothing.
+          enc.beginRenderPass({ label: 'march-refl-raw-clear', colorAttachments: [{ view: rawView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, -1] }] }).end()
 
           const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
           trPass.setPipeline(reflTracePipe!)
@@ -745,29 +784,28 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           trPass.dispatchWorkgroupsIndirect(st.reflArgsBuf!, 0)
           trPass.end()
 
-          const readIdx = st.reflPing
-          const writeIdx = readIdx === 0 ? 1 : 0
-          const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
-          denPass.setPipeline(st.reflDenoisePipe!)
-          denPass.setBindGroup(0, st.reflWorldBind0!)
-          denPass.setBindGroup(1, st.reflDenoiseBind1![readIdx])
-          denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          denPass.end()
-
-          st.reflPing = writeIdx
-          st.prevReflW = halfW
-          st.prevReflH = halfH
-          st.prevFullW = w
-          st.prevFullH = h
-          st.lastReflTiles = halfW * halfH
-          st.reflNeedsReset = false
-          st.lastReflRan = true
-          st.reflDispatches++
+          // Folded, the denoise waits for ReSTIR's raw light: `addFoldedReflDenoise`.
+          if (!runFold) recordReflDenoise(enc, null)
         },
       }))
     }
+    const addFoldedReflDenoise = (half: HalfGbuffer, reflRawH: RgTextureHandle, lamps: RawLamps) => {
+      shadeInputs.push(st.marchGraph.addPass({
+        name: 'march-refl-denoise',
+        kind: 'custom',
+        reads: [...vis, reflRawH, lamps.specular, half.normal, half.material],
+        sideEffect: true, // Both histories, the reflection view, and the specular layer the shade reads.
+        execute({ encoder: enc, resolveView }) {
+          const alpha = Math.min(1, lamps.alpha * LAMP_SPEC_ALPHA_GAIN)
+          const output = restirPackedLayers(st, halfW, halfH).specular
+          recordReflDenoise(enc, bindLampFold(st, resolveView(lamps.specular), resolveView(half.normal), output, alpha, foldHistory && reflTemporalValid === 1))
+          st.lampFold.live = true
+        },
+      }))
+    }
+    let half: HalfGbuffer | null = null
+    let lamps: RawLamps | null = null
     if (runHalfGbuf) {
-      ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
       halfGeomH = st.marchGraph.createTransient({
         label: 'march-half-geom',
         size: [st.halfAllocW, st.halfAllocH],
@@ -775,24 +813,30 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
       const geomH = halfGeomH
-      const half = {
+      half = {
         normal: geomH,
-        depth: st.marchGraph.importTexture('half-depth', st.halfDepthTex, st.halfDepthView),
+        depth: st.marchGraph.importTexture('half-depth', halfBy === 'surface' ? st.halfDepthFloatTex : st.halfDepthTex, st.halfDepthView),
         velocity: st.marchGraph.importTexture('half-velocity', st.halfVelTex, st.halfVelView),
         material: st.marchGraph.importTexture('half-material', st.halfMatTex, st.halfMatView),
         albedo: st.marchGraph.importTexture('half-albedo', st.halfAlbedoTex, st.halfAlbedoView),
       }
-      st.marchGraph.addPass({
+      if (halfBy === 'surface') {
+        if (runSplitRefl) addReflPass(half)
+        else st.marchGraph.addPass({
+          name: 'march-surface',
+          kind: 'custom',
+          reads: vis,
+          writes: Object.values(half),
+          execute({ encoder: enc, resolveView }) { recordSurface(enc, resolveView(geomH), false) },
+        })
+      } else st.marchGraph.addPass({
         name: 'march-half-gbuf',
         kind: 'custom',
         reads: vis,
         writes: Object.values(half),
         execute({ encoder: enc, resolveView }) {
           const gView = resolveView(geomH)
-          if (st.halfGeomView !== gView) {
-            st.halfGeomView = gView
-            rebuildShadeBind1(st)
-          }
+          bindHalfGeom(gView)
           const hgPass = enc.beginRenderPass({
             label: 'march-half-gbuf',
             colorAttachments: [
@@ -813,14 +857,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
-      if (st.csSurfaceHalfGbuf && runSplitRefl) addReflPass(half)
+      // Folded, ReSTIR goes first: the GI's filters take its raw diffuse light, and the reflections' its raw specular.
+      if (runFold) {
+        lamps = addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount, true)
+        if (!runGiPass) addLampDenoisePass(st, half, shadeInputs, lamps, foldHistory, view, w, h, halfW, halfH)
+      }
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy, lamps, foldHistory)
 
-      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
-
-      if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
+      if (runRestirPass && !runFold) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
 
-    if (runSplitRefl) addReflPass(null)
+    if (runSplitRefl && halfBy !== 'surface') addReflPass(null)
+    if (half && lamps && reflRaw !== null) addFoldedReflDenoise(half, reflRaw, lamps)
 
     // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
     if (halfGeomH !== null) shadeReads.push(halfGeomH)

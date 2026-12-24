@@ -94,6 +94,9 @@ function createStubDevice() {
       buffers.push(buf)
       return buf
     },
+    createTexture(desc) {
+      return { label: desc?.label ?? '', createView: () => ({ label: desc?.label ?? '' }), destroy() {} }
+    },
     async createRenderPipelineAsync(desc) {
       compiled.push({ label: desc?.label ?? '' })
       return { label: desc?.label ?? '', getBindGroupLayout: () => ({}) }
@@ -111,6 +114,7 @@ function createStubDevice() {
             : (data?.byteLength ?? 0),
         })
       },
+      writeTexture() {},
       submit() {},
       async onSubmittedWorkDone() {},
     },
@@ -128,6 +132,7 @@ function createStubWorld() {
     sun: { all: { label: 'sun-all' } },
     localLights: { buffer: { label: 'localLights' } },
     fineScale: 1,
+    setTreeVeil: () => true,
   }
 }
 

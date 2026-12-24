@@ -14,12 +14,19 @@ import { read } from '../../../engine/page/told.ts'
 import { writeCoreEdits, writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/realms.ts'
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
+import { isBurst, isPiece, pieceEdges } from '../../../engine/page/joinery-damage.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
 import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
 import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
 import { noShops, placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
 
 const styleC = process.argv.includes('--style-c')
+/** Whether a panel, or the piece of one, is drawn before a place in the wall (joinery-damage.ts). */
+const shows = (q, at) => {
+  const wide = Math.hypot(q[4], q[6]), u = ((at[0] - q[0]) * q[4] + (at[2] - q[2]) * q[6]) / wide / wide / 2 + 0.5, v = (at[1] - q[1]) / q[9] / 2 + 0.5
+  const [left, right, foot, top] = pieceEdges(q, 0)
+  return u >= left && u <= right && v >= foot && v <= top
+}
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const payload = json(join(dist, 'bay/places.json'))
@@ -267,6 +274,11 @@ if (styleC) {
   assert.equal(fronts.length, 1)
   const run = fronts[0], g = run[RUN.ground], rx = run[RUN.nz], rz = -run[RUN.nx]
   assert.ok(run[RUN.width] >= 50 && run[RUN.canopy], 'the deli has a full-width canopy')
+  // What was cut shows, and the shop beside it stays (#2590).
+  const onlyThere = (panels, at, what, burst = false) => {
+    const shop = panels.filter(q => q[3] > -6 && q[12] * run[RUN.nx] + q[14] * run[RUN.nz] > 0.9)
+    assert.ok(shop.length > 1 && !shop.some(q => shows(q, at) && !(burst && isBurst(q, 0))), what)
+  }
   function nearby(doors, land = core) {
     const panels = shopJoinery(land, x, z, [], doors)
     const here = []
@@ -354,7 +366,7 @@ if (styleC) {
   assert.deepEqual(nearby([room]), open, 'a chip in a walk-in window removed the canopy')
   const hole = [px, px + 2, g + 33, g + 37, pz, pz + 2, 0]
   writeCoreEdits(core, boxes(new Int32Array(hole), [px, g + 33, pz, px + 2, g + 37, pz + 2]).words)
-  assert.ok(nearby([room]).every(p => p[3] < -9), 'a walk-in fascia covers a cut in its backing')
+  onlyThere(nearby([room]), [px + 1, g + 35, pz + 1], 'a walk-in fascia is as it was over a cut in its backing', true)
   core.world_forget()
   // Two remote cuts share a bounding box that spans the whole deli.
   const cx = Math.floor(run[0]), cz = Math.floor(run[2])
@@ -363,14 +375,14 @@ if (styleC) {
   assert.deepEqual(nearby([]), closed, 'empty space between cuts stripped the deli')
   core.world_forget()
   writeCoreEdits(core, boxes(Int32Array.of(cx,cx+1,g-3,g-2,cz,cz+1,0), [cx,g-3,cz,cx+1,g-2,cz+1]).words)
-  assert.ok(nearby([]).every(p => p[3] < -9), 'the downhill shop panel survived a cut below grade')
+  onlyThere(nearby([]), [cx + 0.5, g - 2.5, cz + 0.5], 'the downhill shop panel is as it was over a cut below grade', true)
   core.world_forget()
   // A small cut between the mounting points must expose the underlying cells.
   const a = Math.floor(run[0] + rx * 8 - run[RUN.nx] * 5), b = Math.floor(run[2] + rz * 8 - run[RUN.nz] * 5)
   const cut = [a, a + 2, g + 10, g + 12, b, b + 2, 0]
   writeCoreEdits(core, boxes(new Int32Array(cut), [a, g + 10, b, a + 2, g + 12, b + 2]).words)
-  assert.ok(nearby([]).every(p => p[3] < -9), 'joinery covers a hole in the display')
-  console.log('Columbus deli: one canopy, real door and windows exposed, damaged panels retired')
+  onlyThere(nearby([]), [a + 1, g + 11, b + 1], 'joinery covers a hole in the display')
+  console.log('Columbus deli: one canopy, real door and windows exposed, no panel over a hole and the rest of the front in place')
 
   // At the orange hillside corner, test the ends of the rendered rails, not
   // just the source vertices. A pair of square cuts leaves a diagonal gap.
@@ -446,7 +458,9 @@ if (styleC) {
     for (const y of [head + 3, head + 2]) {
       writeCoreEdits(homes, boxes(new Int32Array([x,x+1,y,y+1,z,z+1,0]), [x,y,z,x+1,y+1,z+1]).words)
       const cut = shopJoinery(homes, 510918, 659950, [], [])
-      assert.equal(closePanels(cut, 17, 510766, 659849, 3).length, Number(y > head + 2), 'wrong portal cap edit bounds')
+      const caps = closePanels(cut, 15, cap[0], cap[2], 0.1).filter(q => q[1] === cap[1])
+      assert.equal(caps.length === 1 && !isPiece(caps[0], 0), y > head + 2, 'wrong portal cap edit bounds')
+      assert.ok(y > head + 2 || !caps.some(q => !isBurst(q, 0) && shows(q, [x + 0.5, y + 0.4, z + 0.5])), 'the cap covers a cut in it')
       homes.world_forget()
     }
   }
@@ -485,7 +499,9 @@ if (styleC) {
   const [mural] = art
   for (const offset of [10, 0]) {
     const after = cutCell(mural[0] + offset * mural[12], mural[1], mural[2] + offset * mural[14])
-    assert.equal(closePanels(after, 20, mural[0], mural[2], 5).length, offset ? 1 : 0, 'mural edit depth')
+    const left = closePanels(after, 20, mural[0], mural[2], 5)
+    assert.equal(left.length === 1 && !isPiece(left[0], 0), Boolean(offset), 'mural edit depth')
+    assert.ok(offset || left.length > 1 && !left.some(q => !isBurst(q, 0) && shows(q, mural)), 'the painting is as it was where its wall was cut')
   }
   console.log('Grant: continuous painted wall across three survey edges')
   // Cut the outer tip of an actual enamel blade and the back of its upper

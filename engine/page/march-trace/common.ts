@@ -143,6 +143,9 @@ export const CASCADE_BAND = (() => {
   const said = Number(new URLSearchParams(globalThis.location?.search ?? '').get('cascadeband') ?? NaN)
   return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 0
 })()
+/** Bytes of `TraceParams`, and where its `veil` lies. */
+export const TRACE_PARAMS_BYTES = 80
+export const TRACE_PARAMS_VEIL_AT = 64
 export const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -153,6 +156,8 @@ struct TraceParams {
   beamFull: vec4u,
   // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
   jitter: vec4f,
+  // The tree veil (tree-veil.ts): xy = its low corner in 1 m texels, z = its side, w = how far a look passes leaves (0 = no veil)
+  veil: vec4i,
 }
 `
 /** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */

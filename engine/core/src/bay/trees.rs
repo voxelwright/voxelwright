@@ -5,15 +5,18 @@
 //! apply the same trunk/landmark rejection rules as [`Pack::tree_what`], and pack each surviving
 //! stem, lobe ellipsoid, or palm crown into a fixed 12-word (`48`-byte) [`TreeWire`] record with
 //! exact `1/32`-cell `i32` world coordinates (zero `f32` precision loss at SF city coordinates).
+//!
+//! Hedges, shrubs and planter plants (trunkless canopy) follow the trees as smaller lobes of the
+//! [`TreeForm::Shrub`] form, one to a metre of ground, read from the same columns the cells are drawn from.
 
 use super::vegetation;
 use super::{
-    CANOPY, NONE, PATCH, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN, TRUNK_PLANTED,
-    cos_sin_turns, foliage_tint, heroes_at, is_style_c, lidar_pole, measured_foliage, palm_reach,
-    pick,
+    BUILT, CANOPY, GRASS_HERE, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
+    TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
+    is_style_c, kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
 };
 use crate::hash::{FastSet, hash, hash3};
-use crate::kinds::{LEAVES, OWN, WOOD, colour, kind};
+use crate::kinds::{LEAVES, OWN, WOOD, colour, kind, material};
 use crate::landmarks;
 use crate::tree::Kind;
 use std::cell::RefCell;
@@ -386,6 +389,17 @@ fn sample_pad_survey(
     has_canopy.then_some((min_clear, max_survey))
 }
 
+/// The palette colour a lobe's leaves are drawn in, from its column's surveyed tint.
+fn leaf_colour(raw_tint: u8) -> u8 {
+    if is_style_c() {
+        foliage_tint(if measured_foliage(raw_tint) { raw_tint } else { colour(6, 5) }, false)
+    } else if measured_foliage(raw_tint) {
+        raw_tint
+    } else {
+        OWN
+    }
+}
+
 /// Emits all wire records (stem + lobes or stem + palm crown) for one validated trunk in `p`.
 pub(super) fn emit_trunk(p: &Pack, tr: [i32; 4], out: &mut Vec<TreeWire>) {
     let base_g = p.ground(tr[0], tr[1]);
@@ -466,15 +480,7 @@ pub(super) fn emit_trunk(p: &Pack, tr: [i32; 4], out: &mut Vec<TreeWire>) {
     let sc = vegetation::pads(tr, base_g);
     let form = broadleaf_form(sc.form);
     let (surf_cls, surf_tint) = p.surface(tr[0], tr[1]);
-    let raw_tint = vegetation::form_tint(sc.form, surf_tint);
-    let leaf_col = if is_style_c() {
-        foliage_tint(if measured_foliage(raw_tint) { raw_tint } else { colour(6, 5) }, false)
-    } else if measured_foliage(raw_tint) {
-        raw_tint
-    } else {
-        OWN
-    };
-    let leaf_kind = kind(LEAVES, leaf_col);
+    let leaf_kind = kind(LEAVES, leaf_colour(vegetation::form_tint(sc.form, surf_tint)));
     let bark_kind = kind(WOOD, colour(2, 9));
     let kinds = pack_u16_pair(leaf_kind, bark_kind);
     let base_yaw16 = (((sc.seed >> 24) & 0xFF) << 8) as u16;
@@ -571,6 +577,188 @@ pub(super) fn emit_trunk(p: &Pack, tr: [i32; 4], out: &mut Vec<TreeWire>) {
     }
 }
 
+/// Side of the square of ground one hedge lobe stands for, in cells (1 m). It divides the page's 500-cell
+/// tile, so every square belongs to exactly one tile and its lobe is the same from any query holding its corner.
+pub const HEDGE_BLOCK: i32 = 10;
+
+/// The columns of a square that are read, along each axis: no gap over two cells.
+const HEDGE_COLUMNS: [i32; 5] = [0, 2, 5, 7, 9];
+
+/// A hedge lobe's horizontal radii over the half extents of the leaves it stands for, so that it holds the corners
+/// of their box. The page pulls its tear samples back in by as much (`HEDGE_TEAR` in `street-trees.ts`).
+const HEDGE_SWELL: f32 = 1.42;
+
+/// Where a hedge lobe's middle and half height sit, as shares of its leaves' height. Low and tall, because a bed
+/// is widest at the foot: the lobe reaches under the ground, and just over its highest leaf.
+const HEDGE_MIDDLE: f32 = 0.4;
+const HEDGE_HALF_HEIGHT: f32 = 0.68;
+
+const HEDGE_SALT: u32 = 0x4845_4447;
+
+/// The lowest and highest drawn leaf cell of a grounded, trunkless column, and its surveyed tint. It is the
+/// column the cells themselves are made from, so road, buildings, landmarks, decks and survey clipping agree.
+fn hedge_column(packs: &[Pack], x: i32, z: i32) -> Option<(i32, i32, u8)> {
+    let (col, _) = column_for_min_y(packs, x, z, 1, None);
+    let (foot, top, tint) = match &col.what {
+        What::Crown { foot, top, lower: None, trunk: None, tint, .. }
+        | What::By(.., Some(TreeWhat::Crown { foot, top, lower: None, trunk: None, tint, .. })) => (*foot, *top, *tint),
+        _ => return None,
+    };
+    // A tree's own leaves start well over head height; a bed starts on the ground.
+    if foot != col.g + 1 {
+        return None;
+    }
+    let leaf = |&y: &i32| material(kind_at(&col, x, y, z, 1)) == LEAVES;
+    let low = (foot..=top).find(leaf)?;
+    let high = (low..=top).rev().find(leaf)?;
+    Some((low, high, tint))
+}
+
+/// The samples of `p` that cover cells `[low, high]` along each axis, as `(sample, x, z)` of each middle.
+fn samples_over(p: &Pack, low: [i32; 2], high: [i32; 2]) -> impl Iterator<Item = (usize, i32, i32)> + '_ {
+    let at = move |v: i32, from: i32| (v - from).div_euclid(p.tstep).clamp(0, p.tw - 1);
+    (at(low[1], p.tz0)..=at(high[1], p.tz0)).flat_map(move |j| {
+        (at(low[0], p.tx0)..=at(high[0], p.tx0)).map(move |i| {
+            ((j * p.tw + i) as usize, p.tx0 + i * p.tstep + p.tstep / 2, p.tz0 + j * p.tstep + p.tstep / 2)
+        })
+    })
+}
+
+/// Cheap gate before any column is built: whether a sample over the square is low trunkless canopy.
+fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
+    let far = HEDGE_BLOCK - 1;
+    samples_over(p, [x, z], [x + far, z + far]).any(|(k, sx, sz)| {
+        // Wider than a bed's own heights: `top` slopes between samples and the ground under them.
+        p.class[k] & (CANOPY | BUILT) == CANOPY
+            && p.top[k] != NONE
+            && (-5..40).contains(&(i32::from(p.top[k]) - p.ground(sx, sz)))
+    })
+}
+
+/// Whether no leaf mesh may reach over a column: road as drawn (surveyed kerbs included) or inside a building.
+fn hedge_keeps_off(packs: &[Pack], x: i32, z: i32) -> bool {
+    let Some(p) = pick(packs, x, z, 1) else { return false };
+    let raw = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
+    let sdf = if matches!(raw & 7, ROAD | PAVEMENT) {
+        STATE.with(|st| state_with_ref(&st.kerbs, |kerbs| p.resolve_kerb_global(kerbs, x, z)))
+    } else {
+        None
+    };
+    p.surface_with_kerbs(x, z, sdf).0 & 7 == ROAD || p.building_inside(x, z).is_some()
+}
+
+/// Narrows a lobe's horizontal radii until its footprint touches no column it must keep off, giving up on
+/// whichever axis loses less for each one. `middle` is in cells from `origin`.
+fn clear_footprint(packs: &[Pack], p: &Pack, origin: [i32; 2], middle: [f32; 2], mut radii: [f32; 2]) -> [f32; 2] {
+    let low = [0, 1].map(|a| origin[a] + (middle[a] - radii[a]).floor() as i32);
+    let high = [0, 1].map(|a| origin[a] + (middle[a] + radii[a]).ceil() as i32);
+    // Most beds stand in yards and grass: no road sample or building near means nothing to test.
+    let near_road = samples_over(p, low.map(|v| v - p.tstep), high.map(|v| v + p.tstep))
+        .any(|(k, ..)| matches!(p.class[k] & 7, ROAD | PAVEMENT) || p.class[k] & BUILT != 0);
+    let patch = |v: i32, from: i32| ((v - from) >> PATCH).clamp(0, p.pw - 1);
+    let near_wall = (patch(low[1], p.gz0)..=patch(high[1], p.gz0)).any(|j| {
+        (patch(low[0], p.gx0)..=patch(high[0], p.gx0)).any(|i| {
+            p.near.get((j * p.pw + i) as usize).iter().any(|&b| {
+                let b = &p.buildings[b as usize];
+                b.low[0] <= high[0] && b.high[0] >= low[0] && b.low[1] <= high[1] && b.high[1] >= low[1]
+            })
+        })
+    });
+    if !near_road && !near_wall {
+        return radii;
+    }
+    for z in low[1]..high[1] {
+        for x in low[0]..high[0] {
+            // From the middle to the nearest point of the column's square.
+            let gap = [x - origin[0], z - origin[1]];
+            let gap = [0, 1].map(|a| (gap[a] as f32 - middle[a]).max(middle[a] - gap[a] as f32 - 1.0).max(0.0));
+            let part = [0, 1].map(|a| gap[a] / radii[a].max(1e-3));
+            if part[0] * part[0] + part[1] * part[1] >= 1.0 || !hedge_keeps_off(packs, x, z) {
+                continue;
+            }
+            // What each axis alone must shrink to for the column to fall outside.
+            let keep = [0, 1].map(|a| part[a] / (1.0 - part[1 - a] * part[1 - a]).max(1e-6).sqrt());
+            let a = usize::from(keep[1] > keep[0]);
+            radii[a] *= keep[a].min(1.0);
+        }
+    }
+    radii
+}
+
+/// Emits the lobe standing for the hedge, shrub or planter leaves of the square at `(x, z)`, if it holds any.
+fn emit_hedge(packs: &[Pack], x: i32, z: i32, out: &mut Vec<TreeWire>) {
+    let middle = HEDGE_BLOCK / 2;
+    let Some(p) = pick(packs, x + middle, z + middle, 1) else { return };
+    // A coarse pack stands in while the fine one loads; its beds stay cells.
+    if p.gstep > 10 || p.tstep <= 0 || p.tw <= 0 || !may_hold_hedge(p, x, z) {
+        return;
+    }
+    let id = hash3(x, 0, z, HEDGE_SALT).max(1);
+    if ERASED.with_borrow(|set| set.contains(&id)) {
+        return;
+    }
+    // Bounds of the leaves, in cells from the square's corner along x and z, and in world cells along y.
+    let (mut low, mut high) = ([HEDGE_BLOCK; 2], [0; 2]);
+    let (mut foot, mut top, mut tint) = (i32::MAX, i32::MIN, None);
+    for dz in HEDGE_COLUMNS {
+        for dx in HEDGE_COLUMNS {
+            let Some((a, b, column_tint)) = hedge_column(packs, x + dx, z + dz) else { continue };
+            // A cell each way for the unread columns between, kept inside the square.
+            for (axis, d) in [dx, dz].into_iter().enumerate() {
+                low[axis] = low[axis].min((d - 1).max(0));
+                high[axis] = high[axis].max((d + 2).min(HEDGE_BLOCK));
+            }
+            foot = foot.min(a);
+            top = top.max(b);
+            tint.get_or_insert(column_tint);
+        }
+    }
+    let Some(tint) = tint else { return };
+    let half = [0, 1].map(|a| (high[a] - low[a]) as f32 * 0.5);
+    let centre = [0, 1].map(|a| (high[a] + low[a]) as f32 * 0.5);
+    let swollen = half.map(|h| h * HEDGE_SWELL);
+    let [rx, rz] = clear_footprint(packs, p, [x, z], centre, swollen);
+    // Too thin to draw beside a road or wall: its cells stay.
+    if rx < 1.0 || rz < 1.0 {
+        return;
+    }
+    // Rounded down to the wire's step, so rounding never carries the edge back over a road.
+    let down = |r: f32| (r * POS_SCALE as f32) as i32;
+    let tall = (top + 1 - foot) as f32;
+    let seed = hash(x, z, HEDGE_SALT);
+    out.push(TreeWire {
+        tree_id: id as i32,
+        meta: pack_meta(TreePartKind::Lobe, TreeForm::Shrub, 0, 0),
+        x32: cell_offset_to_pos32(x, centre[0]),
+        y32: cell_offset_to_pos32(foot, tall * HEDGE_MIDDLE),
+        z32: cell_offset_to_pos32(z, centre[1]),
+        rx32: down(rx),
+        ry32: extent_to_pos32(tall * HEDGE_HALF_HEIGHT),
+        rz32: down(rz),
+        // Only half turns: any other would swing the narrowed footprint over what it was cleared of.
+        yaw: ((seed & 1) * (YAW_TURN / 2)) as i32,
+        seed: seed as i32,
+        kinds: pack_u16_pair(kind(LEAVES, leaf_colour(tint)), kind(WOOD, colour(2, 9))),
+        veil_y: pack_veil_y(foot, top),
+    });
+}
+
+/// Appends the hedge lobes of the squares whose corner lies in `[x, x + size) × [z, z + size)`.
+fn collect_hedges(packs: &[Pack], x: i32, z: i32, size: i32, out: &mut Vec<TreeWire>) {
+    let block = i64::from(HEDGE_BLOCK);
+    let span = i64::from(size.min(MAX_QUERY_SIZE));
+    let first = |v: i64| (v + block - 1).div_euclid(block);
+    for bz in first(i64::from(z))..first(i64::from(z) + span) {
+        for bx in first(i64::from(x))..first(i64::from(x) + span) {
+            if out.len() >= MAX_QUERY_RECORDS {
+                return;
+            }
+            let (Ok(x), Ok(z)) = (i32::try_from(bx * block), i32::try_from(bz * block)) else { continue };
+            emit_hedge(packs, x, z, out);
+        }
+    }
+}
+
 thread_local! {
     static NEAR: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
     static ERASED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
@@ -596,7 +784,8 @@ pub fn clear_erased() {
 }
 
 /// Collects all non-erased tree-part wire records whose trunk base lies in
-/// `[x, x + size) × [z, z + size)` cells across the loaded packs in deterministic order.
+/// `[x, x + size) × [z, z + size)` cells across the loaded packs in deterministic order,
+/// followed by the hedge lobes of the same window.
 pub(super) fn collect_from_packs(packs: &[Pack], x: i32, z: i32, size: i32) -> Vec<TreeWire> {
     if size <= 0 || packs.is_empty() {
         return Vec::new();
@@ -657,6 +846,7 @@ pub(super) fn collect_from_packs(packs: &[Pack], x: i32, z: i32, size: i32) -> V
     if records.len() > MAX_QUERY_RECORDS {
         records.truncate(MAX_QUERY_RECORDS);
     }
+    collect_hedges(packs, x, z, size, &mut records);
     records
 }
 
@@ -687,7 +877,7 @@ pub fn told() -> *const i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bay::{PAVEMENT, PatchIndex, TreeWhat, hero};
+    use crate::bay::{Building, PatchIndex, hero, wall_lengths};
 
     fn make_pack(origin: [i32; 2], trunks: Vec<[i32; 4]>, canopy_top: Option<i16>) -> Pack {
         let gw = 32i32;
@@ -951,6 +1141,161 @@ mod tests {
         clear_erased();
         STATE.with(|st| st.heroes.borrow_mut().clear());
         landmarks::drop_pack(9047);
+    }
+
+    /// 32 m on flat ground: a road with a planted pavement against it, a hedge row, an uneven bed, lone shrubs,
+    /// a bed cut by a road on the slant, and one against a house.
+    fn hedge_pack(origin: [i32; 2], trunks: Vec<[i32; 4]>) -> Pack {
+        let mut p = make_pack(origin, trunks, None);
+        let within = |v: i32, a: i32, b: i32| v >= a && v < b;
+        for j in 0..p.tw {
+            for i in 0..p.tw {
+                let slant = i - j > 8 && within(j, 44, 62);
+                let ground = if i < 8 || slant { ROAD } else if i < 14 { PAVEMENT } else { GRASS_HERE };
+                let tall = if ground == ROAD {
+                    0
+                } else if within(i, 8, 11) && within(j, 4, 40) {
+                    10
+                } else if within(i, 20, 42) && within(j, 10, 13) {
+                    12
+                } else if within(i, 24, 44) && within(j, 22, 38) {
+                    8 + (i * 7 + j * 3) % 14
+                } else if within(i, 50, 52) && within(j, 10, 12) {
+                    9
+                } else if within(i, 46, 62) && within(j, 44, 56) {
+                    11
+                } else if within(i, 50, 54) && within(j, 20, 36) {
+                    14
+                } else {
+                    0
+                };
+                let k = (j * p.tw + i) as usize;
+                p.class[k] = ground | if tall > 0 { CANOPY } else { 0 };
+                p.top[k] = if tall > 0 { 100 + tall as i16 } else { NONE };
+            }
+        }
+        // A house against the east side of the last bed.
+        let [x, z] = origin;
+        let (low, high) = ([x + 270, z + 90], [x + 310, z + 190]);
+        p.verts = vec![[low[0], low[1], 0], [high[0], low[1], 0], [high[0], high[1], 0], [low[0], high[1], 4]];
+        p.edge_len = wall_lengths(&p.verts).collect();
+        let wall = kind(crate::kinds::PLASTER, colour(2, 7));
+        p.buildings = vec![Building { first: 0, count: 4, wall, trim: wall, glass: None, storey: 32, module: 30, home: false,
+            special: 0, ground_floor: 0, seed: 7, base: 100, has_surveyed_bays: false, guessed_wall: false, eave_med: 180, low, high }];
+        p.near = PatchIndex::build((p.pw * p.pw) as usize, |push| (0..(p.pw * p.pw) as usize).for_each(|cell| push(cell, 0)));
+        p
+    }
+
+    fn hedges(records: &[TreeWire]) -> Vec<TreeWire> {
+        records.iter().copied().filter(|r| r.form() == Some(TreeForm::Shrub)).collect()
+    }
+
+    /// Every leaf cell of a pack without trees, as the cells are drawn.
+    fn leaf_cells(packs: &[Pack], origin: [i32; 2]) -> Vec<[i32; 3]> {
+        let mut cells = Vec::new();
+        for z in origin[1]..origin[1] + 320 {
+            for x in origin[0]..origin[0] + 320 {
+                let (col, _) = column_for_min_y(packs, x, z, 1, None);
+                cells.extend((101..145).filter(|&y| material(kind_at(&col, x, y, z, 1)) == LEAVES).map(|y| [x, y, z]));
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn hedge_lobes_cover_the_trunkless_canopy_cells_and_keep_off_roads_and_houses() {
+        clear_erased();
+        STATE.with(|st| st.heroes.borrow_mut().clear());
+        let origin = [552_000, 665_000];
+        let packs = [hedge_pack(origin, Vec::new())];
+        let records = collect_from_packs(&packs, origin[0], origin[1], 320);
+        let lobes = hedges(&records);
+        assert_eq!(lobes.len(), records.len(), "no trees here");
+
+        let cells = leaf_cells(&packs, origin);
+        assert!(cells.len() > 20_000, "a scene with too few leaves: {}", cells.len());
+        let covered = cells.iter().filter(|c| lobes.iter().any(|l| point_within_lobe(c[0], c[1], c[2], l, 0.0))).count();
+        eprintln!("hedge lobes: {} hold {covered} of {} leaf cells", lobes.len(), cells.len());
+        assert!(covered * 100 >= cells.len() * 95, "{covered} of {} leaf cells lie in a hedge lobe", cells.len());
+
+        let mut kept_off = 0;
+        for l in &lobes {
+            assert_eq!(l.part(), Some(TreePartKind::Lobe));
+            assert!(l.tree_id != 0 && (l.yaw == 0 || l.yaw == 32_768));
+            let [cx, _, cz] = pos32_to_cells([l.x32, l.y32, l.z32]);
+            let [rx, _, rz] = pos32_to_cells([l.rx32, l.ry32, l.rz32]);
+            for z in (cz - rz).floor() as i32..(cz + rz).ceil() as i32 {
+                for x in (cx - rx).floor() as i32..(cx + rx).ceil() as i32 {
+                    let dx = (f64::from(x) - cx).max(cx - f64::from(x + 1)).max(0.0) / rx;
+                    let dz = (f64::from(z) - cz).max(cz - f64::from(z + 1)).max(0.0) / rz;
+                    if dx * dx + dz * dz >= 1.0 {
+                        continue;
+                    }
+                    kept_off += 1;
+                    assert_ne!(packs[0].surface(x, z).0 & 7, ROAD, "lobe at ({cx}, {cz}) r ({rx}, {rz}) over road ({x}, {z})");
+                    assert!(packs[0].building_inside(x, z).is_none(), "lobe at ({cx}, {cz}) inside the house at ({x}, {z})");
+                }
+            }
+            let (foot, top) = l.veil_span();
+            assert!(foot >= 101 && top >= foot && top <= 121, "veil {foot}..{top} over the survey");
+        }
+        assert!(kept_off > 1_000);
+    }
+
+    #[test]
+    fn hedge_lobes_leave_tree_records_alone_and_are_the_same_from_every_tile() {
+        clear_erased();
+        STATE.with(|st| st.heroes.borrow_mut().clear());
+        let origin = [552_000, 665_000];
+        let trunk = [origin[0] + 180, origin[1] + 100, 190, 2 | (24 << 8)];
+        let mut with = hedge_pack(origin, vec![trunk]);
+        // Lidar over the tree, so its lobes are emitted beside the beds'.
+        for j in 14..28 {
+            for i in 30..42 {
+                let k = (j * with.tw + i) as usize;
+                (with.class[k], with.top[k]) = (GRASS_HERE | CANOPY, 195);
+            }
+        }
+        let mut bare = hedge_pack(origin, vec![trunk]);
+        bare.top.copy_from_slice(&with.top);
+        bare.class.copy_from_slice(&with.class);
+        for k in 0..bare.top.len() {
+            if bare.top[k] != 195 {
+                (bare.top[k], bare.class[k]) = (NONE, bare.class[k] & !CANOPY);
+            }
+        }
+        let packs = [with];
+        let records = collect_from_packs(&packs, origin[0], origin[1], 320);
+        let trees = records.len() - hedges(&records).len();
+        assert!(trees > 3, "the tree is listed");
+        assert_eq!(records[..trees], collect_from_packs(&[bare], origin[0], origin[1], 320)[..], "trees come first, unchanged");
+        assert!(records[trees..].iter().all(|r| r.form() == Some(TreeForm::Shrub)));
+
+        let whole = hedges(&records);
+        let mut ids: Vec<i32> = whole.iter().map(|r| r.tree_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), whole.len(), "one id a lobe");
+        // Windows that cut squares in two still give each to the one holding its corner: once, and the same.
+        let mut parts = Vec::new();
+        for z in [0, 107, 214] {
+            for x in [0, 107, 214] {
+                parts.extend(hedges(&collect_from_packs(&packs, origin[0] + x, origin[1] + z, 107)));
+            }
+        }
+        let sorted = |list: &[TreeWire]| {
+            let mut words: Vec<_> = list.iter().map(|r| r.to_words()).collect();
+            words.sort_unstable();
+            words
+        };
+        assert_eq!(sorted(&parts), sorted(&whole));
+
+        let gone = whole[whole.len() / 2].tree_id;
+        mark_erased(gone as u32);
+        let left = hedges(&collect_from_packs(&packs, origin[0], origin[1], 320));
+        assert_eq!(left.len(), whole.len() - 1);
+        assert!(left.iter().all(|r| r.tree_id != gone));
+        clear_erased();
     }
 
     #[test]
