@@ -549,6 +549,28 @@ The tree veil (`engine/page/tree-veil.ts`, #2647) keeps a crown from being drawn
 
 `engine/test/tree-veil.mjs` (`npm --prefix engine run check -- --only tree-veil`) checks the ring, overlapping tiles, edits, memory, the order around an upload, the march's binding, and with `naga` every variant of the visibility, sun, beam and reflection shaders. It draws nothing: how the veil looks and what it costs need a GPU.
 
+### Architectural fittings
+
+`?fittings=1` draws awnings, shop signs, fire escapes, railings and brackets as shapes in place of cells (#2647). It is off by default. While it is off the page makes no buffer or pipeline for them, asks no maker for them and does nothing per frame.
+
+`Fittings` in `engine/page/fittings.ts` holds what stands near the eye. Call `update(x, z)` in world cells as the eye moves and `request(worker)` to ask for the nearest missing tile. A tile is 250 cells and its answer comes back on a port of its own, so it never reaches the column handler. The maker copies the core's 16-word records and their UTF-8 lettering. `engine/page/fitting-wire.ts` decodes both. `pack()` returns a revision that changes only when the packed instances do. The store works on a 5 m grid, when a tile arrives and when something falls.
+
+| Limit | Desktop | Phone |
+|---|---|---|
+| Fittings drawn | 512 | 128 |
+| Reach | 200 m | 80 m |
+| Draws | 12 | 8 |
+| Triangles | 120,000 | 20,000 |
+| Memory, page and GPU | 1 MB | 0.35 MB |
+
+A railing is chosen as if it stood twice as far off and a bracket three times, so cornice trim does not push out a fire escape. The last fittings chosen dissolve where the budget runs out. With the switch on, sector makers leave the ironwork out of cells of 40 cm and finer wherever they stand (`fittings_drawn(1)`), so there ironwork past these limits is not drawn at all.
+
+`createFittingsView` in `engine/page/fittings-view.ts` draws them in the shared overlay pass, before the signs. The vertex shader pulls corners from one storage buffer that holds every template at both levels of detail. Each corner is a base plus a slope times the record's size, so an awning grows without stretching its hem or binding. The fragment shader reads the sun map, `surfaceSkySH`, the marched GTAO and voxel GI (`shopSceneLightWgsl` in `storefront-signs.ts`), local lamps at night, aerial haze and fog.
+
+The boards are lettered by the street's own sign pass. `signs()` lists the readable ones and `Neighborhood.lendSigns` hands them to `StorefrontSigns.lend`, which paints them in its one atlas and gives lit ones their light through `sign-light.ts`. They take at most a quarter of the slots. One of the street's own signs gives way where both would hang in the same place.
+
+The solver reports a fallen fitting in the same record as a fallen lamp, with bit 8 of `how` set and the fitting's id in `what`. `fallenFittings` remembers the last 4,096 and the store stops drawing them. `engine/test/fittings.mjs` (`npm --prefix engine run check -- --only fittings`) covers the wire, the transport, the limits over a 2 km trip and back, the lettering and the shader through naga.
+
 ## Where a moving thing is drawn
 
 The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by the time the last frame took, and its answer is what the next frame draws. A body is therefore drawn where it was a frame ago. With every frame on time nobody can tell. A frame that comes late shows the body at half speed and then double speed, and an answer that arrives after the next frame has begun shows it standing still for a frame and then jumping: 0.9 m at 200 km/h, and the eye that rides a car jumps with it. In San Francisco the mover's steps are slower than in the town, so driving fast there showed the car standing or jumping in 2 to 5% of frames (#73).

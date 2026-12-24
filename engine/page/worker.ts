@@ -13,6 +13,7 @@ import {
   type PillarResult,
   type PillarWasmCore,
 } from './contraptions.ts'
+import { FITTING_STRIDE, type FittingAnswer, type FittingAsk } from './fitting-wire.ts'
 import { TREE_STRIDE, type TreeAsk, type TreeAnswer } from './street-trees.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
@@ -92,7 +93,7 @@ export interface PillarAnswer {
   baseWasmBytes?: number
 }
 
-export type WorkerAsk = Ask | PillarAsk | (TreeAsk & { reply: MessagePort })
+export type WorkerAsk = Ask | PillarAsk | ((TreeAsk | FittingAsk) & { reply: MessagePort })
 export type WorkerAnswer = Answer | PillarAnswer
 
 import type { CoreSubset } from './core-abi.d.ts'
@@ -102,6 +103,7 @@ type Core = PillarWasmCore & CoreSubset<
   | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_trees' | 'bay_trees_told'
+  | 'fittings_drawn' | 'fittings' | 'fittings_told' | 'fittings_text' | 'fittings_text_len'
   | 'bay_lean_recycle' | 'bay_trim_lean'
   | 'world_budget'
 >
@@ -120,6 +122,8 @@ const initialTier = (): number | null => {
   return t === 'phone' || t === 'constrained' ? 2 : t === 'tablet' ? 1 : t === 'desktop' ? 0 : null
 }
 const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').get('furniture') === '1'
+/** The page draws the street's ironwork as shapes (`?fittings=1`, #2647), so this picture leaves its cells out (Contract S). */
+const fittingsAsked = new URLSearchParams(globalThis.location?.search ?? '').get('fittings') === '1'
 let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
@@ -132,6 +136,7 @@ const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
+  if (fittingsAsked) core.fittings_drawn?.(1)
   if (workerTier === 2) {
     try { core.bay_trim_lean?.() } catch { /* ignore */ }
   }
@@ -262,6 +267,38 @@ async function handleTrees({ id, x, z, size }: TreeAsk, port: MessagePort): Prom
   }
 }
 
+// As the trees are: in the columns' FIFO, answered on the asker's own port.
+async function handleFittings({ id, x, z, size }: FittingAsk, port: MessagePort): Promise<void> {
+  const tag = { kind: 'fittings', id } as const
+  if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
+  try {
+    const core = await ready
+    if (podiumOn || !core.fittings || !core.fittings_told || !core.fittings_text || !core.fittings_text_len) {
+      port.postMessage({ ...tag, unavailable: true } satisfies FittingAnswer)
+      return
+    }
+    if (!Number.isInteger(size) || size <= 0 || size > 8192) throw new RangeError('Invalid fitting tile size')
+    if (!await need(core, x, z, x + size, z + size, 1, 8000)) {
+      port.postMessage({ ...tag, lacking: true } satisfies FittingAnswer)
+      return
+    }
+    const count = core.fittings(x, z, size)
+    let words = new Int32Array(0), text = new Uint8Array(0)
+    // With none, the core's two pools still hold the last tile's.
+    if (count > 0) {
+      words = wasmView(Int32Array, core.memory, core.fittings_told(), count * FITTING_STRIDE).slice()
+      const length = core.fittings_text_len()
+      if (length > 0) text = wasmView(Uint8Array, core.memory, core.fittings_text(), length).slice()
+    }
+    port.postMessage({ ...tag, words, text } satisfies FittingAnswer, [words.buffer, text.buffer])
+  } catch (failed) {
+    port.postMessage({ ...tag, failed: String(failed) } satisfies FittingAnswer)
+  } finally {
+    port.close()
+    scheduleLeanTrim()
+  }
+}
+
 async function handle(data: WorkerAsk): Promise<void> {
   // Device tier budget (#544): enables `bay::reuse_packs(true)` and phone `FineBuf` trimming in sector makers.
   const tierMsg = (data as unknown as { tier?: number }).tier
@@ -311,6 +348,7 @@ async function handle(data: WorkerAsk): Promise<void> {
   }
   if ('kind' in data) {
     if (data.kind === 'trees') await handleTrees(data, data.reply)
+    else if (data.kind === 'fittings') await handleFittings(data, data.reply)
     else await handlePillars(data)
     return
   }
