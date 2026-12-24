@@ -90,12 +90,15 @@ pass('on the pavement, level, clear of doors and of one another, with 1.2 m to w
   // Read from either side: the front as it is seen, and the back.
   const [w, , d] = board.born.size
   for (const front of [true, false]) {
-    const rows = [34, 32, 30, 28, 26].map(up => Array.from({ length: 16 }, (_, i) => {
-      const x = front ? 2 * (i + 4) : w - 2 - 2 * (i + 4)
+    const rows = Array.from({ length: 9 }, (_, i) => 35 - i).map(up => Array.from({ length: 38 }, (_, i) => {
+      const x = front ? i + 5 : w - 1 - (i + 5)
       for (let z = 0; z < d; z++) if ((z * 2 > d) === front && open.get(`${x + ((up * 2) << 10) + z * (1 << 20)} ${2 | (front ? 4 : 0)}`) === (9 | 2 << 8)) return '#'
       return '.'
     }).join(''))
-    assert.deepEqual(rows, ['###.###.###.#..#', '#.#.#.#.#...##.#', '#.#.###.##..#.##', '#.#.#...#...#..#', '###.#...###.#..#'], front ? 'from the front' : 'from behind')
+    const blank = (i) => rows.every(row => row[i] === '.'), gaps = []
+    for (let i = 0; i < 38; i++) if (blank(i)) { if (i && blank(i - 1)) gaps[gaps.length - 1]++; else gaps.push(1) }
+    assert.deepEqual(gaps, [4, 4, 4], 'four letters, twice as far apart as the holes in them are wide')
+    assert.deepEqual([rows[0], rows[4], rows[8]], ['######....######....######....##....##', '##..##....######....#####.....##.##.##', '######....##........######....##....##'], front ? 'from the front' : 'from behind')
   }
   const land = street({ wide: 46 })
   for (const [room, own] of [[3, board], [0, lettered(board)], [1, lettered(board)], [4, lettered(board)]]) {

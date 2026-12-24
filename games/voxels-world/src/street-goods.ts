@@ -110,13 +110,17 @@ export function goodsParts({ asset, kind }: Pick<Goods, 'asset' | 'kind'>): read
   if (!parts) partsOf.set(asset, parts = kind === 'board' ? [wholePart(asset, 'board')] : apart.get(asset)!())
   return parts
 }
-/** OPEN in chalk pixels, the top row first. (An N of three pixels reads as an M.) */
+/** OPEN, a cell to a sign and two to a row, the top row first. Strokes and holes are two cells and the gaps between letters four: with all alike it read as a scribble. */
 const OPEN = [
-  '###.###.###.#..#',
-  '#.#.#.#.#...##.#',
-  '#.#.###.##..#.##',
-  '#.#.#...#...#..#',
-  '###.#...###.#..#',
+  '######....######....######....##....##',
+  '##..##....##..##....##........###...##',
+  '##..##....##..##....##........###...##',
+  '##..##....##..##....##........####..##',
+  '##..##....######....#####.....##.##.##',
+  '##..##....##........##........##..####',
+  '##..##....##........##........##...###',
+  '##..##....##........##........##...###',
+  '######....##........######....##....##',
 ]
 const boardsOf = new WeakMap<PropAsset, PropAsset>()
 /** The kit's café board with OPEN chalked where its cup is (its chalk pixels 26 to 35 up, two cells each), for shops that pour none. */
@@ -130,8 +134,8 @@ export function lettered(cafe: PropAsset): PropAsset {
     if (up < 26 || up > 35) { faces.push(at, f); continue }
     const inkAt = (x: number, matter: number) => {
       if (matter !== SLATE && (matter & 255) !== PLASTER) return matter
-      const across = (z * 2 > d ? x : w - 1 - x) >> 1
-      return OPEN[4 - ((up - 26) >> 1)][across - 4] === '#' ? CHALK : SLATE
+      const across = z * 2 > d ? x : w - 1 - x
+      return OPEN[35 - up]?.[across - 5] === '#' ? CHALK : SLATE
     }
     const n = f & 255, inks = Array.from({ length: n }, (_, j) => inkAt(along === 0 ? x0 : x0 + j, f >>> 16))
     for (let j = 0; j < n;) {
