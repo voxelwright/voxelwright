@@ -40,6 +40,7 @@ import {
   laneOffset,
   lifeLine,
   lifeSquareBox,
+  streamSquareDistance,
   railShiftFor,
   slotKey,
   streetSquaresToEvict,
@@ -115,6 +116,8 @@ export interface StreetWorldGraph {
   rebuildTrackGrid(): void
   stepIngest(budgetMs?: number): void
   hasPendingIngest(): boolean
+  /** Whether every square of the map that comes within `reach` of a place is in. */
+  settledAbout(x: number, z: number, reach: number): boolean
   wanted(eye: readonly number[]): void
   askLife(): void
   junctionOf(node: number): Junction
@@ -699,6 +702,16 @@ export function createWorldGraph(
     }
   }
 
+  /** Whether every square of the map that comes within `reach` of a place is in, so that its streets are known. */
+  const settledAbout = (x: number, z: number, reach: number): boolean => {
+    if (!index || activeIngest || ingestQueue.length) return false
+    for (const name of Object.keys(index.life)) {
+      const at = squares.get(name)
+      if (at !== 'held' && at !== 'failed' && streamSquareDistance(lifeSquareBox(name), x, z, x, z) < reach) return false
+    }
+    return true
+  }
+
   let pendingWarm: readonly [number, number, number] | null = null
   let lifeAsked = false
   const askLife = () => {
@@ -1054,6 +1067,7 @@ export function createWorldGraph(
     stepIngest,
     hasPendingIngest: () => Boolean(activeIngest || ingestQueue.length),
     wanted,
+    settledAbout,
     askLife,
     junctionOf,
     busyJunction,
