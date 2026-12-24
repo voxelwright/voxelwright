@@ -307,11 +307,11 @@ The style is a set of rules, so two lots of one style get two buildings that are
 
 - **It breaks like the rest of the city.** Blasts, bullets and cars take cells out of it and the damage stays. Whether a car gets in depends on its speed and weight, the opening, and how high the floor is over the pavement.
 - **Trim goes with its wall.** A moulding or a sash is thinner than a cell, so nothing that breaks a wall hits it. Quarter cells more than two cells from a cell that is still there are dropped once a sector has been edited (`Scratch::drop_thin`).
-- **Awnings and names are meshes.** The building hangs `Fitting` records on its walls and keeps a level soffit inside each awning. An awning falls when half of the rail behind it is gone.
+- **Awnings and names are meshes.** They are drawn with `?fittings=1`. The building hangs `Fitting` records on its walls and keeps a level soffit inside each awning. An awning falls when half of the rail behind it is gone.
 - **Somebody lives there.** The rules say whose lamps are on of an evening: a flat with nobody in is dark, and a bedroom often has only the lamp by the bed on. Seen from the street a lit room is as amber as the city's other windows (`engine/page/landmark-lamps.ts`).
-- **Its neighbours keep its line.** The survey traced buildings with their cornices and bays, over a metre past their lots. A building beside a whole one is drawn back to the same lot line when its tile loads (`Pack::line_up`).
+- **Its neighbours keep its line.** The survey traced buildings with their cornices and bays, over a metre past their lots, and the wall between two of them to about a metre. When a tile loads, a building beside a whole one is drawn back to the same street line and up to the side they share (`Pack::line_up`). What the survey had of the replaced building outside the new lot becomes open ground (`Pack::clear_outline`).
 
-`cargo run --release --example house` in `engine/core/` draws a building on the processor from a records file. `node engine/sf/facade-photos.mjs --dist <built city> --places <file> --query "<page options>"` photographs one in the game.
+`cargo run --release --example house` in `engine/core/` draws a building on the processor from a records file. `node engine/sf/facade-photos.mjs --dist <built city> --places <file> --query "<page options>"` photographs one in the game. `engine/sf/build.mjs --architecture --no-houses` builds the same city without them, to measure what they cost.
 
 ### Local frontage trial
 

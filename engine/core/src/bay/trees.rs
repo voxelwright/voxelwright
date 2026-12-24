@@ -1183,7 +1183,7 @@ mod tests {
         p.edge_len = wall_lengths(&p.verts).collect();
         let wall = kind(crate::kinds::PLASTER, colour(2, 7));
         p.buildings = vec![Building { first: 0, count: 4, wall, trim: wall, glass: None, storey: 32, module: 30, home: false,
-            special: 0, ground_floor: 0, seed: 7, base: 100, has_surveyed_bays: false, guessed_wall: false, eave_med: 180, low, high }];
+            special: 0, ground_floor: 0, seed: 7, base: 100, has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 180, low, high }];
         p.near = PatchIndex::build((p.pw * p.pw) as usize, |push| (0..(p.pw * p.pw) as usize).for_each(|cell| push(cell, 0)));
         p
     }

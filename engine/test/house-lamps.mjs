@@ -5,8 +5,13 @@
 //
 // Seen from a dark street a lit home is as amber as the city's other windows, and one where nobody is in stays dark, also
 // to somebody on the pavement under it. On its floor the lamps come on. By day only the near rooms are lit, as before.
+import { existsSync } from 'node:fs'
 import { createLandmarkLamps } from '../page/landmark-lamps.ts'
 import { WINDOW_AMBER } from '../page/style.ts'
+import { houseStands } from '../page/whole-houses.ts'
+import { give, openCore } from '../sf/facade-street.mjs'
+import { cityHouses, wholeHouses } from '../sf/houses.mjs'
+import { placeRulesBin } from '../sf/place-rules.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -44,6 +49,26 @@ for (let z = 1; z < 40; z += 0.1) {
 check(jump < 0.05, `no lamp jumps as one comes nearer (${(jump * 100).toFixed(1)}% in 10 cm at most)`)
 
 check(through === 0, 'every one shines all round, and a wall stops it')
+
+// The building at Clay and Powell itself. Over 40 lights in a frame turn on the night's lighting (restir.ts), a millisecond
+// and more at 3384 by 1289, and it stays on over 24: so somebody who walks about there by day has fewer than that.
+const CORE = new URL('../page/core.wasm', import.meta.url).pathname
+if (existsSync(CORE)) {
+  const core = openCore(CORE)
+  give(core, Buffer.concat([placeRulesBin(), cityHouses()]), core.world_rules_load, 'the rules')
+  const house = createLandmarkLamps(), stands = houseStands(core), [record] = wholeHouses()
+  house.read(core, stands)
+  const lit = (dark, a, y, o) => {
+    const [{ foot, turn }] = stands, [c, s] = [Math.cos(turn), Math.sin(turn)]
+    let n = 0
+    house.lights({ dark, eyeX: foot[0] + (a * c - o * s) * 10, eyeY: foot[1] + y * 10, eyeZ: foot[2] + (a * s + o * c) * 10, addPoint: () => n++, addSpot: () => n++ })
+    return n
+  }
+  const walk = []
+  for (const y of [1.7, 2.7, 3.9, 5, 7.3, 8.6, 10, 11.7, 13.3, 15]) for (let a = -10; a < 28; a += 2) for (let o = -10; o < 28; o += 2) walk.push(lit(0, a, y, o))
+  check(house.at.length / 4 > 50 && stands.length === wholeHouses().length, `${record.id} hangs ${house.at.length / 4} lamps`)
+  check(Math.max(...walk) > 5 && Math.max(...walk) <= 24, `and by day ${Math.max(...walk)} of them are lit at most, wherever one stands`)
+}
 
 console.log(failures.length ? `house-lamps: ${failures.length} FAILED` : 'house-lamps: ok')
 process.exit(failures.length ? 1 : 0)

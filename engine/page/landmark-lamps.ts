@@ -26,9 +26,13 @@ const WARM = [1, 0.74, 0.44] as const
 /** A room's lamp: how far it goes, where it is half, its strength, how much of that more by night, and how near somebody has
  *  to be for it to be lit by day, cells. */
 const ROOM_RANGE = 62, ROOM_HALF = 21, ROOM_POWER = 1.5, ROOM_NIGHT = 1.35, ROOM_NEAR = 130, ROOM_FAR = 260, ROOM_REACH = 900
-/** The same in a home by night, seen from the street, and how near one that is out has to have somebody, and how much over
- *  or under them it may hang, for it to come on, cells. */
-const STREET_NIGHT = 3, HERE_NEAR = 60, HERE_FAR = 85, HERE_HIGH = 28
+/** The same in a home by night, seen from the street, and how near one that is out has to have somebody for it to come on. */
+const STREET_NIGHT = 3, HERE_NEAR = 60, HERE_FAR = 85
+/** By day a home's lamps are lit only to somebody nearer than a shop's window is looked into from, cells. */
+const HOME_NEAR = 70, HOME_FAR = 110
+/** How far over and under somebody's eyes the lamps of their own floor hang, a shop's (to somebody lower down a hill) and a
+ *  home's, and over how much more they fade. The next floor's are over 12 cells off, and those of the one below too. */
+const SHOP_OVER = 20, SHOP_UNDER = 14, HOME_OVER = 8, HOME_UNDER = 10, OFF = 4
 /** The colour of a shop's strip light, and what a warm one is from it: within the room, and a home's from the street. */
 const COOL = [1, 0.93, 0.8] as const, COSY = [1, 0.72, 0.42] as const, AMBER = [1, 0.6, 0.27] as const
 
@@ -68,13 +72,15 @@ export function createLandmarkLamps(): LandmarkLamps {
           const high = at[i + 1] - sink.eyeY, off = Math.hypot(dx, high, dz)
           if (off > ROOM_REACH) continue
           const out = at[i + 3] >= 4, warm = at[i + 3] - (out ? 4 : 2), dark = night / POWER
+          const home = warm > 0.55, over = home ? HOME_OVER : SHOP_OVER, under = home ? HOME_UNDER : SHOP_UNDER
           const within = (near: number, far: number) => Math.min(1, Math.max(0, (far - off) / (far - near)))
-          const near = within(ROOM_NEAR, ROOM_FAR), level = Math.min(1, Math.max(0, (HERE_HIGH + 12 - Math.abs(high)) / 12))
+          const near = within(ROOM_NEAR, ROOM_FAR), level = Math.min(1, Math.max(0, 1 - Math.max(high - over, -high - under) / OFF))
           // How much a home's window is one of the street's: not to somebody on that floor.
-          const street = warm > 0.5 ? dark * (1 - near * level) : 0
+          const street = home ? dark * (1 - near * level) : 0
           const evening = out ? level * within(HERE_NEAR, HERE_FAR) : ROOM_NIGHT + (STREET_NIGHT - ROOM_NIGHT) * street
           // (By day the rooms over the street are lit by it: only those on somebody's own floor need theirs.)
-          const power = ROOM_POWER * (near * level * (1 - dark) + evening * dark)
+          const day = level * (home ? within(HOME_NEAR, HOME_FAR) : near)
+          const power = ROOM_POWER * (day * (1 - dark) + evening * dark)
           if (power <= 0) continue
           const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] + (AMBER[k] - COSY[k]) * street - c) * warm))
           // (A lamp all round, told as a spot because only those can say that a wall stops them: through it a room lit the

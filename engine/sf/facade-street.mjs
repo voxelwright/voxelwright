@@ -20,7 +20,7 @@ export function openCore(path) {
   return core
 }
 
-const give = (core, bytes, take, name) => {
+export const give = (core, bytes, take, name) => {
   const at = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
   if (take() < 0) throw new Error(`the core refused ${name}`)

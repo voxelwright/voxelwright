@@ -653,7 +653,7 @@ fn grocer(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         }
         if n == 0 {
             // On the inside of the rail over the glass.
-            name_board(b, [d.mid - d.w / 5, shop_bar(plan), 10], [48, 14], [DARK, kind(LAMP, colour(0, 3)), p.iron], "OPEN", true, site.seed ^ 2);
+            name_board(b, [d.mid - d.w / 5, shop_bar(plan), 10], [48, 14], [DARK, kind(LAMP, colour(0, 3)), p.iron], "OPEN", [true, true], site.seed ^ 2);
         }
     }
     for (n, d) in displays(plan, site, LEFT).into_iter().enumerate() {

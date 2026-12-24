@@ -345,10 +345,10 @@ pub fn awning(b: &mut Builder, p: &Paint, w: i16, seed: u32) {
     b.stand(soffit, 0.0, 0.0, 0.0, 0, false);
 }
 
-/// A board with a name on it, `h` high, its top line at (a, y, o) on the wall behind it.
-pub fn name_board(b: &mut Builder, [a, y, o]: [i16; 3], [w, h]: [i16; 2], [board, letters, rim]: [Kind; 3], name: &str, lit: bool, seed: u32) {
-    // What holds it is the wall behind it, or the rail it hangs from.
-    let anchor = if lit { [-w / 8, 0, w / 8, 1] } else { [-w / 8, -h / 4, w / 8, 0] };
+/// A board with a name on it, `h` high, its top line at (a, y, o) on the wall behind it, or on the rail that it hangs from.
+/// It is `lit` where there is somebody of an evening to read it.
+pub fn name_board(b: &mut Builder, [a, y, o]: [i16; 3], [w, h]: [i16; 2], [board, letters, rim]: [Kind; 3], name: &str, [hangs, lit]: [bool; 2], seed: u32) {
+    let anchor = if hangs { [-w / 8, 0, w / 8, 1] } else { [-w / 8, -h / 4, w / 8, 0] };
     b.fitting(f32::from(a), f32::from(y), f32::from(o), Fitting {
         size: [w, h, 2], kinds: [board, letters, rim], text: Some(name.into()), anchor, lit,
         // Inch boards, 12 kg to the square metre.

@@ -367,7 +367,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let name = if site.choice(9) < 0.5 { "CABLE HILL GROCERY" } else { "GOLDEN HILL MARKET" };
     let board = line - 12;
     let w = board_width(name, 16).min(shop_end - from - 8);
-    name_board(b, [(from + shop_end) / 2, board, -1], [w, 16], [p.shop, p.gold, p.shop_light], name, false, site.seed);
+    name_board(b, [(from + shop_end) / 2, board, -1], [w, 16], [p.shop, p.gold, p.shop_light], name, [false, true], site.seed);
     if plan.corner {
         for (i, d) in displays(plan, site, LEFT).into_iter().enumerate() {
             let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
@@ -382,7 +382,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let end = from + 3 * module + 6;
         b.at(0.0, 0.0, 0.0, 6, |b| {
             shop_cornice(b, p, [-end, -(CUT - 10)], line, 22);
-            name_board(b, [-(from + end) / 2, board, -1], [board_width(name, 16).min(end - from - 8), 16], [p.shop, p.gold, p.shop_light], name, false, site.seed);
+            name_board(b, [-(from + end) / 2, board, -1], [board_width(name, 16).min(end - from - 8), 16], [p.shop, p.gold, p.shop_light], name, [false, true], site.seed);
             belt(b, p, [-plan.d, -end], line);
         });
         side_street(b, p, plan, site, end);
@@ -505,7 +505,7 @@ fn low_shop(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, a: [i16; 2]) {
     b.stand(display, f32::from(glass[0] + glass[1]) * 0.5, 0.0, -1.0, 0, false);
     shop_cornice(b, p, [a[0] + 2, a[1]], mezzanine + 12, 25);
     let w = board_width("LAUNDRY", 20).min(a[1] - a[0] - 8);
-    name_board(b, [(a[0] + a[1]) / 2, mezzanine, -1], [w, 20], [p.shop, p.gold, p.shop_light], "LAUNDRY", false, site.seed ^ 1);
+    name_board(b, [(a[0] + a[1]) / 2, mezzanine, -1], [w, 20], [p.shop, p.gold, p.shop_light], "LAUNDRY", [false, false], site.seed ^ 1);
     let n = ((a[1] - a[0]) / 90).max(1);
     for i in 0..n {
         let at = f32::from(a[0]) + f32::from(a[1] - a[0]) * (f32::from(i) + 0.5) / f32::from(n);
