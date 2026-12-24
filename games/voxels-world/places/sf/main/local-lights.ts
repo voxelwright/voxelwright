@@ -18,6 +18,7 @@ import type { Street } from '../../../../../engine/page/street-api.ts'
 import { nightWeight } from '../../../../../engine/page/style.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { signLight } from '../../../../../engine/page/sign-light.ts'
+import { shopLight } from '../../../../../engine/page/shop-light.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 const DEFAULT_SPACE_Y = 6_000
@@ -311,6 +312,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
     if (BAY_ON && !podiumActive) signLight.lights(march.localLights)
+    if (BAY_ON && !podiumActive) shopLight.lights(march.localLights)
     if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
     if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
     getPillars()?.syncLocalLights()

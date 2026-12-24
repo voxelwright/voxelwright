@@ -538,6 +538,32 @@ pub extern "C" fn bay_furniture_told() -> *const i32 {
     bay::furniture::told()
 }
 
+/// Architectural fittings (awnings, fascia/blade signs, fire escapes, railings, brackets, plants) whose
+/// anchor lies in `[x, x + size) × [z, z + size)` cells (#2647): returns how many records are packed at
+/// `fittings_told()` (`FITTING_STRIDE = 16` `i32` words each) with UTF-8 sign text at `fittings_text()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn fittings(x: i32, z: i32, size: i32) -> usize {
+    crate::fittings::tell(x, z, size)
+}
+
+/// Address of the packed `i32` fitting records (`16` words per record) written by the last `fittings` call.
+#[unsafe(no_mangle)]
+pub extern "C" fn fittings_told() -> *const i32 {
+    crate::fittings::told()
+}
+
+/// Address of the pooled UTF-8 sign text bytes referenced by words 10–11 of `fittings_told()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn fittings_text() -> *const u8 {
+    crate::fittings::text_ptr()
+}
+
+/// Byte length of the pooled UTF-8 sign text at `fittings_text()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn fittings_text_len() -> usize {
+    crate::fittings::text_len()
+}
+
 /// Enables/disables visual-collision lockstep for street furniture (#1613): poles/lamps/signs stay non-solid until
 /// their L0 tile `(tx, tz)` is reported visually uploaded via `bay_furniture_tile_ready`.
 #[unsafe(no_mangle)]
