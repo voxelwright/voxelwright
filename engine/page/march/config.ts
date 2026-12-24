@@ -41,8 +41,18 @@ export const autotileQuery = new URLSearchParams(globalThis.location?.search ?? 
 /** Diagnostic override: `?split_refl=0` falls back to inline reflections in `march-shade.ts`. */
 export const SPLIT_REFL_ASKED = new URLSearchParams(globalThis.location?.search ?? '').get('split_refl') !== '0'
 
-/** Diagnostic A/B toggle (#2646 R1a): `?cs_surface_gbuf=1` has `cs_refl_classify` also write the half-res G-buffer colour targets. */
-export const CS_SURFACE_GBUF_ON = new URLSearchParams(globalThis.location?.search ?? '').get('cs_surface_gbuf') === '1'
+/**
+ * `cs_refl_classify` writes the half-res G-buffer (#2646). Diagnostic override: `?cs_surface_gbuf=0` or
+ * `?legacy_half_gbuf=1` draws it in the `march-half-gbuf` render pass instead.
+ */
+export const csSurfaceGbufAsked = (search: string): boolean => {
+  const q = new URLSearchParams(search)
+  return q.get('cs_surface_gbuf') !== '0' && q.get('legacy_half_gbuf') !== '1'
+}
+export const CS_SURFACE_GBUF_ON = csSurfaceGbufAsked(globalThis.location?.search ?? '')
+
+/** The `engine.off` name (`march.ablate`) that draws the half-res G-buffer in its render pass, for a paired A/B. */
+export const CS_SURFACE_GBUF_OFF = 'csSurfaceGbuf'
 
 /** How bright a lit window's pane is, for the march's windows and the far model's (see PANE_LIGHT in the shader). */
 export const PANE_LIGHT = 1.25
@@ -142,6 +152,9 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 
 /** Half-res G-buffer velocity format: core WebGPU storage-compatible & filterable float (`rg16float` needs `texture-formats-tier1`; `rg32float` is unfilterable for `gi.ts`, #2646 R1a). */
 export const HALF_VEL_FORMAT: GPUTextureFormat = 'rgba16float'
+
+/** Half-res reversed-Z depth as compute writes it: a core storage format holding the same f32 `depth32float` does (#2646). */
+export const HALF_DEPTH_FLOAT_FORMAT: GPUTextureFormat = 'r32float'
 
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 

@@ -13,7 +13,7 @@ import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_R
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
-import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
+import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
@@ -136,6 +136,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.sunRenderLoading = null
   st.sunUpdaterLoading = null
   st.halfGbufLoading = null
+  st.surfaceLoading = null
   st.reflModLoading = null
   st.reflLoading = null
   st.reflNightLoading = null
@@ -576,7 +577,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (st.warmMirrors) warmActiveShadeVariants(st, 'current')
     },
     get csSurfaceHalfGbuf() { return st.csSurfaceHalfGbuf },
-    set csSurfaceHalfGbuf(v: boolean) { st.csSurfaceHalfGbuf = Boolean(v) && st.hasCompute && !st.behind },
+    set csSurfaceHalfGbuf(v: boolean) {
+      const next = Boolean(v) && st.hasCompute && !st.behind
+      if (next === st.csSurfaceHalfGbuf) return
+      st.csSurfaceHalfGbuf = next
+      if (wantsHalfGbuf(st)) ensureHalfGbuf(st)
+    },
+    get halfGbufBy() { return st.halfGbufBy },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
       const next = Boolean(v)
@@ -1143,6 +1150,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           ...(st.beamLoading ? [st.beamLoading] : []),
           ...(st.visPodiumLoading ? [st.visPodiumLoading] : []),
           ...(st.halfGbufLoading ? [st.halfGbufLoading] : []),
+          ...(st.surfaceLoading ? [st.surfaceLoading] : []),
           ...(st.voxelizerLoading ? [st.voxelizerLoading] : []),
           ...(st.runoffLoading ? [st.runoffLoading] : []),
           ...(st.gtaoGrowing ? [st.gtaoGrowing] : []),
