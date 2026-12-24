@@ -1,7 +1,8 @@
 //! Systemic carving, environment, joints, ragdolls, ballistics, shockwaves, and beams FFI exports (#1499).
 
-use super::{INSTANCE, begin_out, moving, reclaim_edits_scratch};
+use super::{INSTANCE, begin_out, keeping, moving, reclaim_edits_scratch};
 use crate::*;
+use std::cell::RefCell;
 
 // ── Systemic body carving, environment, joints, ragdolls, ballistics, shockwaves & beams (#166) ──
 
@@ -397,5 +398,137 @@ pub extern "C" fn bodies_said() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn living_down(id: u32, dx: f32, dy: f32, dz: f32, cling: i32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).down(id, [dx, dy, dz], cling != 0) as u32)
+}
+
+// ── Wrecking-ball demolition rig assembly, slew, stop, removal & rope anchors (#2541) ──
+
+thread_local! {
+    /// Joint IDs `[hinge, rope]` returned by the last `assemble_wrecker` call (zeroed on failure).
+    static WRECKER_JOINTS_OUT: RefCell<[u32; 2]> = const { RefCell::new([0u32; 2]) };
+    /// World-space rope anchor pair `[ax, ay, az, bx, by, bz]` written by the last `wrecker_rope_anchors_world` call.
+    static WRECKER_ANCHORS_OUT: RefCell<[f32; 6]> = const { RefCell::new([0.0f32; 6]) };
+}
+
+/// Assembles a wrecking-ball demolition rig from three already-spawned living body IDs (`chassis`, `boom`, `ball`)
+/// using world-space anchors and taut cable length `rope_len` (#2541).
+/// Returns 1 on success (storing joint IDs readable via `wrecker_last_hinge` / `wrecker_last_rope`),
+/// or 0 on rejection/failure without leaking partial joints.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn assemble_wrecker(
+    chassis: u32,
+    boom: u32,
+    ball: u32,
+    hinge_x: f32,
+    hinge_y: f32,
+    hinge_z: f32,
+    tip_x: f32,
+    tip_y: f32,
+    tip_z: f32,
+    ball_x: f32,
+    ball_y: f32,
+    ball_z: f32,
+    rope_len: f32,
+) -> u32 {
+    let spec = crate::bodies::WreckerSpec {
+        hinge_pivot: [hinge_x, hinge_y, hinge_z],
+        boom_tip: [tip_x, tip_y, tip_z],
+        ball_anchor: [ball_x, ball_y, ball_z],
+        rope_len,
+    };
+    let assembled = INSTANCE.with_borrow_mut(|i| {
+        i.bodies.as_ref()?;
+        keeping(i, |b| b.assemble_wrecker(chassis, boom, ball, spec))
+    });
+    match assembled {
+        Some(rig) => {
+            WRECKER_JOINTS_OUT.with_borrow_mut(|out| *out = [rig.hinge, rig.rope]);
+            1
+        }
+        None => {
+            WRECKER_JOINTS_OUT.with_borrow_mut(|out| *out = [0, 0]);
+            0
+        }
+    }
+}
+
+/// Hinge joint ID from the last successful `assemble_wrecker` call, or 0 if the last call failed.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_last_hinge() -> u32 {
+    WRECKER_JOINTS_OUT.with_borrow(|out| out[0])
+}
+
+/// Rope joint ID from the last successful `assemble_wrecker` call, or 0 if the last call failed.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_last_rope() -> u32 {
+    WRECKER_JOINTS_OUT.with_borrow(|out| out[1])
+}
+
+/// Commands a demolition rig's turntable hinge (`hinge_id`) with finite clamped slew in `-1.0..=1.0` (#2541).
+/// Neutral (`|command| <= 1e-4`) releases the hinge motor cleanly. Returns 1 if applied, 0 if rejected.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_slew(hinge_id: u32, command: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let Some(b) = i.bodies.as_mut() else { return 0 };
+        b.wrecker_slew(hinge_id, command) as u32
+    })
+}
+
+/// Stops an operating demolition rig: releases the turntable hinge motor and zeroes chassis drive inputs (#2541).
+/// Returns 1 if the hinge motor or live chassis was stopped, 0 if rejected or nothing was active.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_stop(chassis: u32, boom: u32, ball: u32, hinge: u32, rope: u32) -> u32 {
+    let rig = crate::bodies::WreckerRig { chassis, boom, ball, hinge, rope };
+    INSTANCE.with_borrow_mut(|i| {
+        let Some(b) = i.bodies.as_mut() else { return 0 };
+        b.wrecker_stop(rig) as u32
+    })
+}
+
+/// Dismantles a demolition rig, removing its hinge and rope constraints (and optionally vanishing
+/// surviving bodies when `remove_bodies != 0`) (#2541). Preserves emitted `BROKE` records for the next flush.
+/// Returns 1 if any rig joint or body was removed, 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_remove(
+    chassis: u32,
+    boom: u32,
+    ball: u32,
+    hinge: u32,
+    rope: u32,
+    remove_bodies: i32,
+) -> u32 {
+    let rig = crate::bodies::WreckerRig { chassis, boom, ball, hinge, rope };
+    INSTANCE.with_borrow_mut(|i| {
+        if i.bodies.is_none() {
+            return 0;
+        }
+        keeping(i, |b| b.wrecker_remove(rig, remove_bodies != 0)) as u32
+    })
+}
+
+/// Reads the current world-space `(boom_tip, ball_anchor)` cable endpoints (in cells) of an active
+/// body-to-body rope joint into `wrecker_rope_anchors_ptr()` (`[ax, ay, az, bx, by, bz]`) (#2541).
+/// Returns 1 if active and written, 0 if missing, broken, wrong kind, or an endpoint body is gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_rope_anchors_world(rope_id: u32) -> u32 {
+    let anchors = INSTANCE.with_borrow(|i| {
+        i.bodies.as_ref().and_then(|b| b.wrecker_rope_anchors_world(rope_id))
+    });
+    match anchors {
+        Some(([ax, ay, az], [bx, by, bz])) => {
+            WRECKER_ANCHORS_OUT.with_borrow_mut(|out| *out = [ax, ay, az, bx, by, bz]);
+            1
+        }
+        None => {
+            WRECKER_ANCHORS_OUT.with_borrow_mut(|out| *out = [0.0; 6]);
+            0
+        }
+    }
+}
+
+/// Pointer to the 6 `f32` world-space coordinates `[ax, ay, az, bx, by, bz]` written by `wrecker_rope_anchors_world`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wrecker_rope_anchors_ptr() -> *const f32 {
+    WRECKER_ANCHORS_OUT.with_borrow(|out| out.as_ptr())
 }
 
