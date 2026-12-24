@@ -441,6 +441,36 @@ fn a_big_tree_stops_a_car_and_stands() {
     }
 }
 
+/// The solver's core keeps the cells of the city's own trees while the page draws their stems (#2647): a plane 9 m high
+/// that a survey tile makes stops a car at 40 km/h. The same core told that the stems are drawn, which only the
+/// makers of the picture are, has nothing there to meet.
+#[test]
+fn a_surveyed_tree_stops_a_car_in_the_core_that_keeps_its_trunks() {
+    let tree = [250, 162, 190, 2 | (25 << 8) | (1 << 17)];
+    let drive = |drawn: bool| {
+        crate::bay::reset();
+        let bytes = crate::bay::tests::palm_test_pack(&[tree], 0);
+        let ptr = crate::bay::room(bytes.len());
+        // SAFETY: `bay::room` gives `bytes.len()` writable bytes in this thread's buffer.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+        assert_eq!(crate::bay::load(), 1);
+        crate::bay::trees::set_trunks_drawn(drawn);
+        let mut bodies = Bodies::new();
+        let id = living::tests::fleet(&mut bodies, "turbo", [130, 104, 153]);
+        assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1400.0), ..Default::default() }));
+        living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+        assert!(bodies.keep(id, true) && bodies.breaks(id, true));
+        assert_eq!(bodies.ground.solid(250, 110, 162), !drawn);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [40.0 / 0.36, 0.0, 0.0];
+        living::tests::run(&mut bodies, 1.2, id, [0.3, 0.0, 0.0]);
+        let on = living::tests::spot(&bodies, id)[0];
+        crate::bay::reset();
+        on
+    };
+    let (kept, left_out) = (drive(false), drive(true));
+    assert!(kept < 235.0 && left_out > 250.0, "the car's middle got to x {kept:.0} with the trunk and {left_out:.0} without it, at 250");
+}
+
 /// A driver who holds the throttle and steers away comes off a wall met at 60 degrees, or square: the car stopped with its
 /// nose flat on it, and nothing but reverse got it off (#2590). With the wheel straight it stands there as it did.
 #[test]

@@ -552,6 +552,15 @@ pub extern "C" fn bay_trees_told() -> *const i32 {
     bay::trees::told()
 }
 
+/// Whether this drawn core leaves street-tree trunks, limbs and palm stems out of cells of 40 cm and finer because
+/// the page draws stem meshes (#2647, Slice A6). Default `0`. Only the cores that make the drawn world set it: the
+/// physics solver core keeps `0`, so a trunk still stops what runs into it (Contract S).
+#[unsafe(no_mangle)]
+pub extern "C" fn tree_trunks_drawn(on: u32) {
+    bay::trees::set_trunks_drawn(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
 /// Whether this drawn core suppresses city-wide `Proxy::SolverOnly` voxel ironwork (fire escapes,
 /// stoop railings, brackets) within mesh reach because the page draws fitting meshes (#2647, Slice B6).
 /// Default `0` (`false`) so visual voxels stay bit-identical until mesh drawing is enabled; the

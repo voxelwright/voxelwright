@@ -1,7 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BAY, BUDGET, CATENARY_WIRES_ON, FITTINGS_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, place, share, type Source } from '../../../../../engine/page/bay.ts'
+import { BAY, BUDGET, CATENARY_WIRES_ON, FITTINGS_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, TREE_MESH_ON, place, share, type Source } from '../../../../../engine/page/bay.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
@@ -672,7 +672,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   // Asked for now, with the march made and the heavy passes not yet asked for, so that its pipelines are ahead of theirs for a compile slot: its patience counts the wait (#1461).
   void ensureFurniture()
 
-  const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && query.get('treeMesh') === '1'
+  const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && TREE_MESH_ON
   /** One maker of its own lists the tiles of whichever of these are on, away from the sectors' queues. */
   let tileWorker: Worker | null = null
   const hireTileWorker = () => {

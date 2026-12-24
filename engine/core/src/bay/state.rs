@@ -174,6 +174,7 @@ impl BayState {
         self.lean_recycle.set(false);
         super::furniture::reset();
         crate::fittings::set_drawn(false);
+        super::trees::set_trunks_drawn(false);
         self.landmarks.set(true);
         self.style_c.set(true);
         self.fit_roofs.set(true);

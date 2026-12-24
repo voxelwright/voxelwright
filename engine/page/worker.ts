@@ -102,7 +102,7 @@ type Core = PillarWasmCore & CoreSubset<
   | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
   | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
-  | 'bay_trees' | 'bay_trees_told'
+  | 'bay_trees' | 'bay_trees_told' | 'tree_trunks_drawn'
   | 'fittings_drawn' | 'fittings' | 'fittings_told' | 'fittings_text' | 'fittings_text_len'
   | 'bay_lean_recycle' | 'bay_trim_lean'
   | 'world_budget'
@@ -124,6 +124,8 @@ const initialTier = (): number | null => {
 const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').get('furniture') === '1'
 /** The page draws the street's ironwork as shapes (`?fittings=1`, #2647), so this picture leaves its cells out (Contract S). */
 const fittingsAsked = new URLSearchParams(globalThis.location?.search ?? '').get('fittings') === '1'
+/** The page draws the trees' trunks and the palms' stems as meshes (`?treeMesh=1`, #2647): their cells are the solver's too. */
+const treeMeshAsked = new URLSearchParams(globalThis.location?.search ?? '').get('treeMesh') === '1'
 let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
@@ -137,6 +139,7 @@ const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
   if (fittingsAsked) core.fittings_drawn?.(1)
+  if (treeMeshAsked) core.tree_trunks_drawn?.(1)
   if (workerTier === 2) {
     try { core.bay_trim_lean?.() } catch { /* ignore */ }
   }

@@ -1,5 +1,5 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
-import { overheadMasts, overheadWires, overheadWiresRevision } from '../../../../../engine/page/bay.ts'
+import { overheadMasts, overheadWires, overheadWiresRevision, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
 import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { tieWires } from '../../../../../engine/page/wire-ties.ts'
 import type { WindFieldPass, WindVehicleInput } from '../../../../../engine/page/wind-field.ts'
@@ -93,6 +93,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getRestirOverride,
     getRestirPass,
     getCatenaryWires,
+    getStreetTrees,
     getCatenaryEnabled,
     getCatenaryShadowsEnabled,
     getLampPhaseOverride,
@@ -818,6 +819,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         if (!podiumActive && !off.has('furniture') && !off.has('furnitureShadows')) furnitureView()?.castShadows(dynShadows, v.eye)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
+        // The trees' trunks, whose cells the makers left to their meshes (#2647). Last, so the street's own keep their room.
+        if (TREE_MESH_ON && !podiumActive && !off.has('trees')) getStreetTrees?.()?.castTrunkShadows(dynShadows, v.eye[0], v.eye[2])
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
         shadowHuskThisFrame = hasHuskShadows
         shadowHuskPass = hasHuskShadows ? huskActive : null

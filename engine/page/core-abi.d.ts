@@ -352,6 +352,7 @@ export interface CoreBrowserExports {
   bay_furniture_told(): number
   bay_trees(x: number, z: number, size: number): number
   bay_trees_told(): number
+  tree_trunks_drawn(on: number): void
   fittings_drawn(on: number): void
   fittings(x: number, z: number, size: number): number
   fittings_told(): number

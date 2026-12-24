@@ -216,6 +216,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getRestirOverride: () => gpuSvc.pipelines!.restirOverride,
       getRestirPass: () => gpuSvc.pipelines!.restirPass,
       getCatenaryWires: () => gpuSvc.pipelines!.catenaryWires,
+      getStreetTrees: () => gpuSvc.pipelines?.streetTrees ?? null,
       getCatenaryEnabled: () => gpuSvc.pipelines!.catenaryEnabled,
       getCatenaryShadowsEnabled: () => gpuSvc.pipelines!.catenaryShadowsEnabled,
       getLampPhaseOverride: () => localLights.lampPhaseOverride,
