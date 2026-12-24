@@ -9,6 +9,8 @@
 //      pedestrians walking across a loaded/unloaded pack boundary (`0/208_277 | 0/209_277`) never average `-29` with
 //      `52` to produce `y = -2` (`deltaCells = -53`) or `y = 25` (`deltaCells = -26`), never emit on unloaded squares,
 //      and snap cleanly onto live ground as adjacent tiles stream in.
+//   6. A shop's stand that a car throws over somebody (#2504): every step they could take began inside it, so they stood in it
+//      up to the waist for good. They step out of it, not into the wall, and round one that stands in their way.
 //
 //   node kits/test/ped-stuck-sunk.mjs
 import { readFile } from 'node:fs/promises'
@@ -38,7 +40,7 @@ function applyRuns(core, runs) {
   core.world_edit(-1)
 }
 
-async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies = [], settled = [], livingThings = [] }, fn) {
+async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies = [], settled = [], livingThings = [], pushOutProps }, fn) {
   const origFetch = globalThis.fetch
   const origWorker = globalThis.Worker
   const origMatchMedia = globalThis.matchMedia
@@ -88,6 +90,7 @@ async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies
       alive: noopAlive,
       hud: noopHud,
       input: noopInput,
+      pushOutProps,
     })
     const fy = land.feet_at(cx, cz)
     const view = { eye: [cx, (fy > -25 ? fy : 50) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
@@ -600,6 +603,58 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
       `time wound back to while they lay holds their route where it was (${[back, again, on, later].map((r) => r.rt.toFixed(1))})`,
     )
   }
+}
+
+// ── 6. Under a stand that was knocked over ──────────────────────────────────
+console.log('6. Whoever a stand falls on steps out of it, and nobody walks into one')
+for (const wall of [0, 1, -1]) {
+  const core = await freshCore(), cx = 700, cz = 4070, fy = core.feet_at(cx, cz), runs = []
+  // (On one side a wall, nearer than the stand's own edge.)
+  if (wall) for (let y = fy; y < fy + 24; y++) for (let z = 9; z <= 14; z++) runs.push([cx - 200, cx + 200, y, cz + wall * z, 8])
+  if (runs.length) applyRuns(core, runs)
+  core.nav_bake_area(cx, cz, 4, 64)
+  const stands = [], HALF = [12, 7]
+  const inside = (x, z, room) => stands.find((s) => Math.abs(x - s.x) < HALF[0] + room && Math.abs(z - s.z) < HALF[1] + room)
+  const pushOutProps = (x, _y, z, room, out) => {
+    const s = inside(x, z, room)
+    if (!s) return null
+    const dx = x - s.x, dz = z - s.z, ex = HALF[0] + room - Math.abs(dx), ez = HALF[1] + room - Math.abs(dz)
+    out[0] = ex < ez ? ex * (dx < 0 ? -1 : 1) : 0; out[1] = 0; out[2] = ex < ez ? 0 : ez * (dz < 0 ? -1 : 1)
+    return out
+  }
+  const walks = [[400, 401, 0, 100, cx - 200, cz, cx + 200, cz]]
+  await runStreet(core, { cx, cz, walks, pushOutProps }, async ({ step }) => {
+    const dt = 1 / 60
+    let list = [], hit = 0, stuck = 0, walled = 0, fastest = 0, walkedIn = 0
+    for (let k = 0; k < 6; k++) {
+      stands.length = 0
+      for (let f = 0; f < 120; f++) list = step(dt)
+      const one = list.filter((p) => p.lod === 1 && Math.abs(p.at[0] - cx) < 120)[k % 2]
+      if (!one) continue
+      stands.push({ x: one.at[0] + (k - 2.5) * 3, z: one.at[2] - wall * 2 })
+      const under = new Set(list.filter((p) => inside(p.at[0], p.at[2], 1)).map((p) => p.seed)), was = new Map(list.map((p) => [p.seed, [...p.at]]))
+      let tenth = was
+      hit += under.size
+      for (let f = 0; f < 240; f++) {
+        list = step(dt)
+        for (const p of list) {
+          const is = inside(p.at[0], p.at[2], 1), old = was.get(p.seed)
+          if (under.has(p.seed)) {
+            if (is && f > 120) stuck++
+            const then = tenth.get(p.seed)
+            if (f % 6 === 5 && then) fastest = Math.max(fastest, Math.hypot(p.at[0] - then[0], p.at[2] - then[2]) / (6 * dt))
+          } else if (is && old && !inside(old[0], old[2], 1)) walkedIn++
+          if (wall && (p.at[2] - cz) * wall > 9 && (p.at[2] - cz) * wall < 14) walled++
+          was.set(p.seed, [...p.at])
+        }
+        if (f % 6 === 5) tenth = new Map(was)
+      }
+    }
+    const where = wall ? `beside a wall (${wall > 0 ? 'south' : 'north'})` : 'in the open'
+    check(hit >= 4 && stuck === 0, `${where}: of ${hit} under a stand none is still in it after 2 s (${stuck} frames)`)
+    check(fastest < 40 && walled === 0, `and they step out, no faster than ${(fastest / 10).toFixed(1)} m/s and not into the wall (${walled})`)
+    check(walkedIn === 0, `nobody else walks into it (${walkedIn})`)
+  })
 }
 
 if (failures.length) {
