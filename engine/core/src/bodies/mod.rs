@@ -52,6 +52,7 @@ mod cleave;
 mod domino;
 mod drawn;
 mod far;
+pub(crate) mod float;
 mod ground;
 mod queries;
 mod release;

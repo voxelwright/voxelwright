@@ -1184,6 +1184,7 @@ impl Bodies {
                 veh.detached_panels = veh.carved_panels;
                 veh.panel_health = [1.0; 6];
                 veh.elec_stall = 0.0;
+                veh.flood = 0.0;
                 std::mem::replace(&mut veh.detached_panel_cells, std::array::from_fn(|_| Vec::new()))
             };
             let restored = panels_back(&mut b.cells, b.size, &saved_panels);

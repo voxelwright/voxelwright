@@ -234,6 +234,8 @@ pub struct VehicleState {
     /// Optional per-vehicle rain wetness override (0..1; combined with core `Bodies::rain_intensity` via max),
     /// optional explicit surface grip override (<= 0 uses live per-wheel `Ground`), and mean dry base grip.
     pub wetness: f32,
+    /// Fraction of the cabin filled by the sea (0..=1), retained through sleep.
+    pub flood: f32,
     pub surface_grip: f32,
     pub surf_base: f32,
     /// Last resolved 2D road plane slopes `(road_grade, road_cross)` held/decayed across rank-1 or diagonal contacts.
@@ -366,6 +368,7 @@ impl VehicleState {
             air_time: 0.0,
             overturned: 0.0,
             wetness: 0.0,
+            flood: 0.0,
             surface_grip: 0.0,
             surf_base: 1.0,
             road_grade: 0.0,
@@ -587,6 +590,7 @@ impl VehicleState {
     }
 
     pub fn reset_on_place(&mut self) {
+        self.flood = 0.0;
         (self.steer_now, self.steer_rad) = (0.0, 0.0);
         self.drift = 0.0;
         (self.burnout_charge, self.launch_timer, self.launch_power) = (0.0, 0.0, 0.0);
