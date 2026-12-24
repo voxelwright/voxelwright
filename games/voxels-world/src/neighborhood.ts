@@ -20,7 +20,7 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPatioBreakage, type PatioBreakageOptions } from './patio-breakage.ts'
-import { doorway, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { doorway, keyOf, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -242,10 +242,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
   const propColliders = new Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
-  /** The key in `breakage` of each table that stands whole. */
   /** What the drawn shopfronts have set out (street-goods.ts, #2504), by the front; those near, and those still to look at, nearest last. */
   const goodsOut = new Map<string, { x: number; z: number; ground: number; pieces: Piece[]; kinds: GoodsKind[]; areas: Footprint[] }>()
   let fronts: ShopFront[] = [], frontsDue: ShopFront[] = []
+  /** The key in `breakage` of each table that stands whole. */
   const patioKeys = new Map<Piece, string>()
   let steppedAt: number | undefined
   const propDoors = (shop: RawShop) => {
@@ -1205,7 +1205,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       // A named shop's own things go first: it may have been built later.
       for (const b of activeShops.values()) if (b.propFootprints.some(p => g.areas.some(a => footprintsMeet(a, p)))) { takeIn(key); break }
     }
-    frontsDue = fronts.filter(f => !goodsOut.has(f.key)).sort((a, b) => Math.hypot(b.x / M - eyeX, b.z / M - eyeZ) - Math.hypot(a.x / M - eyeX, a.z / M - eyeZ))
+    frontsDue = fronts.filter(f => !goodsOut.has(keyOf(f, goodsOut))).sort((a, b) => Math.hypot(b.x / M - eyeX, b.z / M - eyeZ) - Math.hypot(a.x / M - eyeX, a.z / M - eyeZ))
   }
   /** Sets out the goods of the nearest fronts that wait, for as long as a frame has to spare. */
   const setOutDue = () => {
