@@ -16,8 +16,11 @@
 pub mod build;
 mod edwardian;
 mod fittings;
+mod furniture;
+mod goods;
 mod lettering;
 pub mod record;
+mod rooms;
 
 pub use record::Site;
 
@@ -524,3 +527,6 @@ fn row(y: f32, mid: f32, s: f32) -> i32 {
 pub fn make(site: &Site) -> House {
     edwardian::house(site)
 }
+
+#[cfg(test)]
+mod tests;

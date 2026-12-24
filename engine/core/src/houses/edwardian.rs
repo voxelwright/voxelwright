@@ -10,6 +10,7 @@
 
 use super::build::Builder;
 use super::fittings::*;
+use super::rooms::{self, Display};
 use super::record::*;
 use super::*;
 use crate::kinds::*;
@@ -28,7 +29,7 @@ const TURRET: (i16, i16) = (40, 76);
 /// How much of the corner is cut off under it.
 const CUT: i16 = 64;
 
-fn round4(v: f32) -> i16 {
+pub fn round4(v: f32) -> i16 {
     ((v / 4.0).round() * 4.0) as i16
 }
 
@@ -53,7 +54,7 @@ fn paint(site: &Site) -> Paint {
         accent,
         sash: kind(WOOD, material_colour(shop)),
         shop,
-        shop_light: kind(WOOD, colour(3, 3)),
+        shop_light: kind(WOOD, material_colour(shop) + 3),
         gold: kind(STEEL, colour(3, 4)),
         door: kind(WOOD, colour(1, 5)),
         roof: kind(ROOFING, grey(9)),
@@ -69,9 +70,9 @@ fn material_colour(kind: Kind) -> u8 {
 }
 
 /// What stands along a front of flats, by the middle of each.
-struct Rhythm {
-    windows: Vec<i16>,
-    bays: Vec<i16>,
+pub struct Rhythm {
+    pub windows: Vec<i16>,
+    pub bays: Vec<i16>,
 }
 
 /// One front's units between `from` and `to`.
@@ -96,23 +97,23 @@ fn rhythm(from: i16, to: i16) -> Rhythm {
 }
 
 /// The heights and lines everything is put to.
-struct Plan {
-    w: i16,
-    d: i16,
-    corner: bool,
+pub struct Plan {
+    pub w: i16,
+    pub d: i16,
+    pub corner: bool,
     /// The shop's floor at the corner, and its second hall's.
-    shop: i16,
-    hall: i16,
+    pub shop: i16,
+    pub hall: i16,
     /// The low shop's floor and the mezzanine's over it, where the street falls that far.
-    low: Option<[i16; 2]>,
+    pub low: Option<[i16; 2]>,
     /// The street door's threshold.
-    lobby: i16,
+    pub lobby: i16,
     /// The flats' floors, then the roof.
-    floors: Vec<i16>,
-    front: Rhythm,
-    side: Rhythm,
+    pub floors: Vec<i16>,
+    pub front: Rhythm,
+    pub side: Rhythm,
     /// The stair hall, inside its walls, along the front.
-    stair: [i16; 2],
+    pub stair: [i16; 2],
 }
 
 impl Plan {
@@ -134,20 +135,20 @@ impl Plan {
         Self { w, d, corner, shop, hall, low, lobby: round4(site.ground(FRONT, f32::from(door)) + 1.0), floors, front, side, stair }
     }
 
-    fn first(&self) -> i16 {
+    pub fn first(&self) -> i16 {
         self.floors[0]
     }
 
-    fn roof(&self) -> i16 {
+    pub fn roof(&self) -> i16 {
         self.floors[self.floors.len() - 1]
     }
 
     /// The top of the parapet, and of the cornice in front of it.
-    fn top(&self) -> i16 {
+    pub fn top(&self) -> i16 {
         self.roof() + PARAPET
     }
 
-    fn door(&self) -> i16 {
+    pub fn door(&self) -> i16 {
         (self.stair[0] + self.stair[1]) / 2
     }
 }
@@ -163,11 +164,13 @@ pub fn house(site: &Site) -> House {
         turret(&mut b, &p, &plan, site);
     }
     crown(&mut b, &p, &plan);
+    rooms::light_court(&mut b, &p, &plan);
     roof(&mut b, &p, &plan, site);
+    rooms::inside(&mut b, &p, &plan, site);
     if p.body & 15 == Kind::from(BRICK) {
         let own = material_colour(p.body);
         let tone = |t: u8| kind(BRICK, own - (own - 16) % 10 + t);
-        b.house.skins.push(Skin { of: p.body, to: [tone(4), tone(5), tone(9)], chance: [58, 16, 6] });
+        b.house.skins.push(Skin { of: p.body, to: [tone(4), tone(5), tone(9)], chance: [44, 7, 2] });
     }
     let (w, d) = (plan.w, plan.d);
     b.house.digs.push(Dig { lo: [0, 0], hi: [w, d], y: plan.low.map_or(plan.lobby.min(plan.hall), |l| l[0]) - 8 });
@@ -234,9 +237,21 @@ fn halls(plan: &Plan) -> Vec<Hall> {
 }
 
 /// Where the shop steps down from its first hall to its second.
-fn split(plan: &Plan) -> i16 {
+pub fn split(plan: &Plan) -> i16 {
     let from = if plan.corner { CUT + 10 } else { WALL };
     from + (plan.stair[0] - PARTITION - from) / 3
+}
+
+/// The shop's windows along a street: three to a front, each as low as its hall and the pavement let it be.
+pub fn displays(plan: &Plan, site: &Site, side: usize) -> [Display; 3] {
+    let from = if plan.corner { CUT + 10 } else { 12 };
+    let module = (plan.stair[0] - PARTITION - from) / 3;
+    [0, 1, 2].map(|i| {
+        let at = from + i * module;
+        let floor = if side == FRONT && i > 0 { plan.hall } else { plan.shop };
+        let [low, high] = site.ground_between(side, f32::from(at), f32::from(at + module));
+        Display { at, w: module - 12, mid: at + module / 2, sill: (floor + 16).max(round4(high) + 16), floor, foot: round4(low) - 12 }
+    })
 }
 
 fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
@@ -246,24 +261,18 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let [s0, s1] = plan.stair;
     let from = if plan.corner { CUT + 10 } else { 12 };
     let module = (s0 - PARTITION - from) / 3;
-    // The front: three windows of the shop, each as low as its hall and the pavement let it be.
-    for i in 0..3 {
-        let a = from + i * module;
-        let floor = if i == 0 { plan.shop } else { plan.hall };
-        let [low, high] = site.ground_between(FRONT, f32::from(a), f32::from(a + module));
-        let sill = (floor + 16).max(round4(high) + 16);
-        let foot = round4(low) - 12;
-        let w = module - 12;
-        let part = shop_window(b, p, w, foot, sill, bar, head);
-        b.stand(part, f32::from(a + 6 + w / 2), 0.0, 0.0, 0, false);
-        let end = post(b, p, 12, foot, sill, head);
-        b.stand(end, f32::from(a), 0.0, 0.0, 0, false);
+    for (i, d) in displays(plan, site, FRONT).into_iter().enumerate() {
+        let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
+        b.stand(part, f32::from(d.mid), 0.0, 0.0, 0, false);
+        let end = post(b, p, 12, d.foot, d.sill, head);
+        b.stand(end, f32::from(d.at), 0.0, 0.0, 0, false);
         if i == 2 {
-            b.stand(end, f32::from(a + module), 0.0, 0.0, 0, false);
+            b.stand(end, f32::from(d.at + module), 0.0, 0.0, 0, false);
         }
-        let cloth = [[kind(PLASTER, colour(0, 4)), kind(PLASTER, WHITE)], [kind(PLASTER, colour(10, 5)), kind(PLASTER, colour(3, 0))]][usize::from(i == 1)];
-        let awning = awning(b, w + 6, 40, 24, cloth, p.iron);
-        b.stand(awning, f32::from(a + 6 + w / 2), f32::from(bar + 6), -4.0, 0, false);
+        let cloth = [[kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))], [kind(PLASTER, colour(10, 5)), kind(PLASTER, colour(3, 0))]][usize::from(i == 1)];
+        if let Some(awning) = shade(b, p, &d, site, FRONT, bar, cloth) {
+            b.stand(awning, f32::from(d.mid), f32::from(bar + 6), -4.0, 0, false);
+        }
     }
     let shop_end = from + 3 * module + 6;
     shop_cornice(b, p, [if plan.corner { CUT - 10 } else { 0 }, shop_end], line, 22);
@@ -271,26 +280,20 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let board = line - 29;
     lettering::text(b, name, p.gold, [(from + shop_end) / 2, board, -1], if shop_end > 330 { 2 } else { 1 }, 2, 0b11);
     if plan.corner {
-        // Down the side as many as the pavement leaves room for.
-        let n = 3;
-        for i in 0..n {
-            let o = from + i * module;
-            let [low, high] = site.ground_between(LEFT, f32::from(o), f32::from(o + module));
-            let sill = (plan.shop + 16).max(round4(high) + 16);
-            let foot = round4(low) - 12;
-            let w = module - 12;
-            let part = shop_window(b, p, w, foot, sill, bar, head);
-            b.at(0.0, 0.0, f32::from(o + 6 + w / 2), 6, |b| b.stand(part, 0.0, 0.0, 0.0, 0, false));
-            let end = post(b, p, 12, foot, sill, head);
-            b.at(0.0, 0.0, f32::from(o), 6, |b| b.stand(end, 0.0, 0.0, 0.0, 0, false));
-            if i == n - 1 {
-                b.at(0.0, 0.0, f32::from(o + module), 6, |b| b.stand(end, 0.0, 0.0, 0.0, 0, false));
+        for (i, d) in displays(plan, site, LEFT).into_iter().enumerate() {
+            let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
+            b.at(0.0, 0.0, f32::from(d.mid), 6, |b| b.stand(part, 0.0, 0.0, 0.0, 0, false));
+            let end = post(b, p, 12, d.foot, d.sill, head);
+            b.at(0.0, 0.0, f32::from(d.at), 6, |b| b.stand(end, 0.0, 0.0, 0.0, 0, false));
+            if i == 2 {
+                b.at(0.0, 0.0, f32::from(d.at + module), 6, |b| b.stand(end, 0.0, 0.0, 0.0, 0, false));
             }
-            let cloth = [kind(PLASTER, colour(0, 4)), kind(PLASTER, WHITE)];
-            let awning = awning(b, w + 6, 36, 20, cloth, p.iron);
-            b.at(0.0, f32::from(bar + 6), f32::from(o + 6 + w / 2), 6, |b| b.stand(awning, 0.0, 0.0, -4.0, 0, false));
+            let cloth = [kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))];
+            if let Some(awning) = shade(b, p, &d, site, LEFT, bar, cloth) {
+                b.at(0.0, f32::from(bar + 6), f32::from(d.mid), 6, |b| b.stand(awning, 0.0, 0.0, -4.0, 0, false));
+            }
         }
-        let end = from + n * module + 6;
+        let end = from + 3 * module + 6;
         b.at(0.0, 0.0, 0.0, 6, |b| {
             shop_cornice(b, p, [-end, -(CUT - 10)], line, 22);
             lettering::text(b, name, p.gold, [-(from + end) / 2, board, -1], 2, 2, 0b11);
@@ -308,6 +311,13 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     b.stand(door, at, y, 0.0, 0, false);
     portal(b, p, at, y, 46, 104);
     low_shop(b, p, plan, site, [s1 + PARTITION, plan.w]);
+}
+
+/// An awning over a shop window, where one can walk under it: its edge hangs `drop + 9` under the bar it is fixed over.
+fn shade(b: &mut Builder, p: &Paint, d: &Display, site: &Site, side: usize, bar: i16, cloth: [Kind; 2]) -> Option<u16> {
+    let drop = 16;
+    let [_, ground] = site.ground_between(side, f32::from(d.at - 3), f32::from(d.at + d.w + 15));
+    (f32::from(bar + 6 - drop - 9) - ground >= 74.0).then(|| awning(b, d.w + 6, 40, drop, cloth, p.iron))
 }
 
 /// A belt of trim over the street storey where there is no shop front under it.
@@ -376,6 +386,13 @@ fn low_shop(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, a: [i16; 2]) {
     }
 }
 
+/// The garage's floor and how high its door is, where a side street has room for one. (Its middle is 90 from the back.)
+pub fn garage_at(plan: &Plan, site: &Site) -> Option<[i16; 2]> {
+    let floor = round4(site.ground(LEFT, f32::from(plan.d - 90)) + 1.0);
+    let h = (plan.first() - CORBEL - 8 - floor).min(88);
+    (h >= 72).then_some([floor, h])
+}
+
 /// The side street past the shop: a store-room's high windows and a garage.
 fn side_street(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, from: i16) {
     let first = plan.first() - CORBEL + SLAB;
@@ -384,9 +401,7 @@ fn side_street(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, from: i16) 
         return;
     }
     let garage = plan.d - 90;
-    let floor = round4(site.ground(LEFT, f32::from(garage)) + 1.0);
-    let h = (first - SLAB - 8 - floor).min(88);
-    if h >= 72 {
+    if let Some([floor, h]) = garage_at(plan, site) {
         let door = garage_door(b, p, 104, h);
         b.at(0.0, f32::from(floor), f32::from(garage), 6, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
     }
@@ -524,9 +539,9 @@ fn turret(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     // (The top floor's ceiling and the way up into its roof.)
     b.put(ring(p.trim, [plan.roof() - SLAB, plan.roof()], 0).seen(NEAR));
     for &y in &floors[..floors.len() - 1] {
-        b.put(ring(p.trim, [y - 8, y + 1], 2).fine());
-        b.put(ring(p.trim, [y - 1, y + 2], 5).fine().seen(0b111));
-        b.put(ring(p.shade, [y - 5, y - 3], 3).fine().seen(NEAREST));
+        b.put(ring(p.trim, [y - 8, y + 1], 2).form(OCT, 0, WALL + 2).fine());
+        b.put(ring(p.trim, [y - 1, y + 2], 5).form(OCT, 0, WALL + 5).fine().seen(0b111));
+        b.put(ring(p.shade, [y - 5, y - 3], 3).form(OCT, 0, WALL + 3).fine().seen(NEAREST));
     }
     // Under it, a shallow bowl of mouldings.
     for (i, e) in [-2, -5, -9].into_iter().enumerate() {
@@ -582,12 +597,15 @@ fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let (o0, o1) = (90, 300);
     b.put(Solid::new(wall, [s0 - 6, s1 + 6], [y, y + 44], [o0, o1]).form(SLOPE_O, 56, 0));
     b.put(Solid::new(p.roof, [s0 - 12, s1 + 12], [y + 42, y + 48], [o0 - 6, o1 + 8]).form(SLOPE_O, 58, 6).fine());
-    b.cut([s0, s1], [y, y + 92], [o0 + 60, o1 - 6]);
+    b.put(Solid::new(0, [s0, s1], [y, y + 38], [o0 + 10, o1 - 6]).form(SLOPE_O, 52, 0));
+    b.cut([s0, s0 + 40], [y - SLAB, y], [130, 250]);
     let door = b.part("roof door".into(), |b| {
-        b.put(Solid::new(0, [-19, 19], [2, 80], [-2, WALL + 4]).fine().seen(NEAR));
         b.put(Solid::new(p.trim, [-22, 22], [0, 84], [-1, 1]).fine().seen(0b11));
-        b.put(Solid::new(p.accent, [-19, 19], [2, 80], [0, 4]).fine().seen(ALL));
-        b.put(Solid::new(p.gold, [-15, -13], [36, 42], [-2, 0]).fine().seen(NEAREST));
+        b.put(Solid::new(0, [-19, 19], [2, 80], [-2, WALL + 4]).fine().seen(NEAR));
+        b.put(Solid::new(p.accent, [-19, 19], [2, 80], [0, 4]).fine().seen(FAR));
+        // It stands open, against the wall beside it.
+        b.put(Solid::new(p.accent, [-57, -20], [2, 80], [-4, -1]).fine().seen(NEAR));
+        b.put(Solid::new(p.gold, [-54, -52], [36, 42], [-6, -4]).fine().seen(NEAREST));
     });
     b.at(f32::from(plan.door()), f32::from(y), f32::from(o1), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
     // Two skylights of wired glass on kerbs.
@@ -631,6 +649,6 @@ fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         b.put(Solid::new(kind(ROOFING, colour(1, 9)), [-36, 36], [130, 160], [-36, 36]).form(ROUND, 0, 6).fine());
     });
     if site.choice(400) < 0.7 {
-        b.stand(tank, f32::from(plan.w) - 110.0, f32::from(y), f32::from(plan.d) * 0.45, 0, false);
+        b.stand(tank, f32::from(plan.w) - 110.0, f32::from(y), f32::from(plan.d) * 0.66, 0, false);
     }
 }

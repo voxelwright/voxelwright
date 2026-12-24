@@ -1,0 +1,689 @@
+//! The inside of a flat building: the stair from the street door to the roof, the flats on each floor with a room to every
+//! window, the shops under them. The rooms are cut to the fronts, never through a window, so each lot gets its own.
+
+use super::build::*;
+use super::edwardian::*;
+use super::fittings::*;
+use super::furniture::*;
+use super::goods::*;
+use super::record::*;
+use super::*;
+use crate::kinds::*;
+
+/// A step of a stair, and how far one goes in.
+const RISE: i16 = 8;
+const RUN: i16 = 10;
+/// What a door between rooms leaves open, and how high.
+const DOOR: (i16, i16) = (34, 80);
+/// Where a flat's own door is along the stair hall, and where the stair hall ends over the first floor.
+const ENTRY: i16 = 278;
+const HALL_END: i16 = 306;
+/// The first step of each flight.
+const FOOT: i16 = 100;
+
+/// Which way a partition runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// Along the front.
+    A,
+    /// Back from it, its doors opening to low `a`.
+    O,
+    /// Back from it, its doors opening to high `a`.
+    Back,
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Front,
+    Left,
+    Right,
+    Back,
+}
+
+#[derive(Clone, Copy)]
+struct Room {
+    a: [i16; 2],
+    o: [i16; 2],
+    y: i16,
+    high: i16,
+}
+
+impl Room {
+    fn wide(&self) -> i16 {
+        self.a[1] - self.a[0]
+    }
+
+    fn deep(&self) -> i16 {
+        self.o[1] - self.o[0]
+    }
+
+    fn mid(&self) -> (i16, i16) {
+        ((self.a[0] + self.a[1]) / 2, (self.o[0] + self.o[1]) / 2)
+    }
+
+    /// Stands a part with its back to a wall, `t` along the house and `out` from the wall.
+    fn set(&self, b: &mut Builder, side: Side, t: i16, out: i16, part: u16) {
+        let (a, o, turn) = match side {
+            Side::Front => (t, self.o[0] + out, 0),
+            Side::Back => (t, self.o[1] - out, 4),
+            Side::Left => (self.a[0] + out, t, 6),
+            Side::Right => (self.a[1] - out, t, 2),
+        };
+        b.stand(part, f32::from(a), f32::from(self.y), f32::from(o), turn, false);
+    }
+
+    /// A lamp from the ceiling's middle, or beside it.
+    fn light(&self, b: &mut Builder, (a, o): (i16, i16), shade: Kind) {
+        let lamp = pendant(b, 22, 14, shade);
+        b.stand(lamp, f32::from(a), f32::from(self.y + self.high), f32::from(o), 0, false);
+        b.lamp(f32::from(a), f32::from(self.y + self.high - 34), f32::from(o), 1.0);
+    }
+}
+
+/// The nearest place to `want` for a wall 5 thick that no window or bay of a front looks into.
+fn clear_of(open: &Rhythm, want: i16, [lo, hi]: [i16; 2]) -> i16 {
+    let free = |x: &i16| open.windows.iter().all(|m| (x + 2 - m).abs() > 30) && open.bays.iter().all(|m| (x + 2 - m).abs() > 62);
+    (lo..=hi).filter(free).min_by_key(|x| (x - want).abs()).unwrap_or(want.clamp(lo, hi.max(lo)))
+}
+
+/// A partition at `at`, with doors whose middles are `doors` and one wide opening if `wide` names it.
+#[allow(clippy::too_many_arguments)]
+fn partition(b: &mut Builder, p: &Paint, tone: usize, way: Way, at: i16, span: [i16; 2], y: [i16; 2], doors: &[(i16, i16)], wide: Option<i16>) {
+    let within = |b: &mut Builder| {
+        b.wall(p.room[tone % 4], span, y, [0, PARTITION], NEAR, ROOMS);
+        for &(mid, floor) in doors {
+            let door = room_door(b, p, way == Way::Back);
+            b.stand(door, f32::from(mid), f32::from(floor), 0.0, 0, false);
+        }
+        if let Some(mid) = wide {
+            let arch = b.part(format!("wide opening {}", p.trim), |b| {
+                b.put(Solid::new(0, [-40, 40], [0, 86], [-1, PARTITION + 1]).fine().seen(NEAR));
+                for x in [-43, 40] {
+                    b.put(Solid::new(p.trim, [x, x + 3], [0, 88], [-1, PARTITION + 1]).fine().seen(NEAR));
+                }
+                b.put(Solid::new(p.trim, [-45, 45], [86, 91], [-2, PARTITION + 2]).fine().seen(NEAR));
+            });
+            b.stand(arch, f32::from(mid), f32::from(y[0]), 0.0, 0, false);
+        }
+    };
+    match way {
+        Way::A => b.at(0.0, 0.0, f32::from(at), 0, within),
+        Way::O | Way::Back => b.at(f32::from(at + PARTITION), 0.0, 0.0, 2, within),
+    }
+}
+
+/// A door between rooms, standing open into the room at high `o`, or at low `o`.
+fn room_door(b: &mut Builder, p: &Paint, low: bool) -> u16 {
+    let p = *p;
+    b.part(format!("room door {} {low}", p.trim), |b| {
+        let (s, h) = (DOOR.0 / 2, DOOR.1);
+        b.put(Solid::new(0, [-s, s], [0, h], [-1, PARTITION + 1]).fine().seen(NEAR));
+        for x in [-s - 3, s] {
+            b.put(Solid::new(p.trim, [x, x + 3], [0, h + 2], [-1, PARTITION + 1]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(p.trim, [-s - 4, s + 4], [h, h + 4], [-1, PARTITION + 1]).fine().seen(NEAR));
+        let leaf = kind(WOOD, WHITE);
+        let swung = |from: i16, to: i16| if low { [-to, -from] } else { [PARTITION + from, PARTITION + to] };
+        b.put(Solid::new(leaf, [-s, -s + 2], [1, h - 1], swung(0, s * 2 - 2)).fine().seen(NEAR));
+        for (from, to) in [(6, 34), (42, 74)] {
+            b.put(Solid::new(p.trim, [-s + 2, -s + 3], [from, to], swung(5, s * 2 - 7)).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.gold, [-s + 2, -s + 4], [37, 39], swung(s * 2 - 6, s * 2 - 4)).fine().seen(NEAREST));
+    })
+}
+
+/// A flight from `y[0]` to `y[1]`, starting at `o`, on the left half of the hall: answers where it ends.
+fn flight(b: &mut Builder, p: &Paint, a: i16, w: i16, o: i16, y: [i16; 2]) -> i16 {
+    let up = y[1] - y[0];
+    let n = (up + RISE - 1) / RISE;
+    let first = up - RISE * (n - 1);
+    let p = *p;
+    let part = b.part(format!("flight {w} {n} {first}"), |b| {
+        // `a` of this part climbs: it is stood a quarter turned, its low `o` side at the far wall.
+        let side = kind(WOOD, WHITE + 1);
+        b.put(Solid::new(side, [0, RUN], [first - 18, first - 1], [-w, 0]).fine().seen(NEAR).row(n, RUN, RISE));
+        b.put(Solid::new(p.floor, [-1, RUN], [first - 1, first], [-w, 0]).fine().seen(NEAR).row(n, RUN, RISE));
+        // The runner, held by brass rods.
+        b.put(Solid::new(p.cloth[1], [-1, RUN], [first - 1, first], [-w + 8, -8]).fine().seen(NEAREST).row(n, RUN, RISE));
+        b.put(Solid::new(p.cloth[1], [-1, 0], [first - 8, first], [-w + 8, -8]).fine().seen(NEAREST).row(n, RUN, RISE));
+        // The balustrade on the open side.
+        b.put(Solid::new(p.trim, [2, 3], [first, first + 33], [-w, -w + 2]).fine().seen(NEAREST).row(n, RUN, RISE));
+        b.put(Solid::new(p.trim, [7, 8], [first, first + 35], [-w, -w + 2]).fine().seen(NEAREST).row(n, RUN, RISE));
+        b.put(Solid::new(p.door, [0, n * RUN], [first + 32, first + 35], [-w - 1, -w + 2]).form(SLOPE_A, n * RISE, 3).fine().seen(NEAR));
+        b.put(Solid::new(p.door, [-3, 1], [0, first + 40], [-w - 1, -w + 3]).fine().seen(NEAR));
+        b.put(Solid::new(p.door, [n * RUN - 1, n * RUN + 3], [n * RISE - 20, n * RISE + first + 34], [-w - 1, -w + 3]).fine().seen(NEAR));
+    });
+    b.stand(part, f32::from(a), f32::from(y[0]), f32::from(o), 2, false);
+    o + n * RUN
+}
+
+/// A level rail from `t[0]` to `t[1]` along `way` at `at`.
+fn rail(b: &mut Builder, p: &Paint, way: Way, at: i16, t: [i16; 2], y: i16) {
+    let long = t[1] - t[0];
+    if long < 6 {
+        return;
+    }
+    let p = *p;
+    let part = b.part(format!("rail {long}"), |b| {
+        b.put(Solid::new(p.door, [0, long], [33, 36], [-1, 2]).fine().seen(NEAR));
+        b.put(Solid::new(p.trim, [2, 3], [0, 33], [0, 1]).fine().seen(NEAREST).row((long / 5).max(1), 5, 0));
+        for x in [0, long - 4] {
+            b.put(Solid::new(p.door, [x, x + 4], [0, 38], [-1, 3]).fine().seen(NEAR));
+        }
+    });
+    match way {
+        Way::A => b.stand(part, f32::from(t[0]), f32::from(y), f32::from(at), 0, false),
+        _ => b.stand(part, f32::from(at), f32::from(y), f32::from(t[0]), 2, false),
+    }
+}
+
+/// How far the opening over a flight reaches forward from where it ends: as far as a head needs it.
+fn opening(b: &mut Builder, plan: &Plan, ends: i16, up: i16, y: i16) -> i16 {
+    let over = ((up - (up - SLAB - 78)) / RISE + 1).min(up / RISE);
+    let from = ends - over * RUN;
+    b.put(Solid::new(0, [plan.stair[0], plan.stair[0] + 40], [y - SLAB, y], [from, ends]).fine().seen(NEAR));
+    from
+}
+
+/// The stair hall, from the street to the roof.
+fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
+    let [s0, s1] = plan.stair;
+    let (half, d) = (40, plan.d);
+    let floors = &plan.floors;
+    let first = plan.first();
+    let foot = plan.low.map_or(plan.lobby, |l| l[0]).min(plan.hall).min(plan.lobby);
+    // Its walls, on the street storey and on each floor.
+    let landing = plan.low.map_or(plan.lobby + (first - plan.lobby) / 2 / RISE * RISE, |l| l[1]);
+    let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
+    partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [foot, first - SLAB], &[], None);
+    partition(b, p, 0, Way::Back, s1, [WALL, d - WALL], [foot, first - SLAB], mezzanine.as_slice(), None);
+    // The street flight, with a landing half way over its whole width.
+    let mid = flight(b, p, s0, half, FOOT, [plan.lobby, landing]);
+    b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + half]).fine().seen(NEAR));
+    rail(b, p, Way::A, mid, [s0 + half, s1], landing);
+    rail(b, p, Way::A, mid + half, [s0 + half, s1], landing);
+    let top = flight(b, p, s0, half, mid + half, [landing, first]);
+    let end = (top + 44).max(HALL_END);
+    let from = opening(b, plan, top, first - landing, first);
+    rail(b, p, Way::O, s0 + half, [from, top - 2], first);
+    rail(b, p, Way::A, from, [s0, s0 + half], first);
+    for (n, pair) in floors.windows(2).enumerate() {
+        let [y, over] = [pair[0], pair[1]];
+        let ceiling = over - SLAB;
+        partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [y, ceiling], &[(ENTRY, y)], None);
+        partition(b, p, 0, Way::Back, s1, [WALL, d - 270], [y, ceiling], &[(ENTRY, y)], None);
+        let close = if n == 0 { end } else { HALL_END };
+        partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
+        let up = flight(b, p, s0, half, FOOT, [y, over]);
+        let from = opening(b, plan, up, over - y, over);
+        if n + 2 < floors.len() {
+            rail(b, p, Way::O, s0 + half, [from, up - 2], over);
+        }
+        let hall = Room { a: [s0, s1], o: [WALL, close], y, high: ceiling - y };
+        hall.light(b, (s1 - 20, 56), kind(PLASTER, WHITE));
+        hall.light(b, (s1 - 20, HALL_END - 30), kind(PLASTER, WHITE));
+        let (palm, print) = (plant(b, 9, 44, 5 + n as i32), picture(b, 24, 18, n as u8));
+        hall.set(b, Side::Front, s0 + 12, 12, palm);
+        hall.set(b, Side::Right, 150, 0, print);
+    }
+    // The lobby: tiles, letter boxes, a lamp.
+    let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
+    let boxes = b.part("letter boxes".into(), |b| {
+        let brass = kind(STEEL, colour(3, 5));
+        b.put(Solid::new(brass, [-20, 20], [40, 66], [0, 4]).fine().seen(NEAR));
+        for y in [41, 54] {
+            b.put(Solid::new(0, [-19, -12], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(5, 8, 0));
+            b.put(Solid::new(brass, [-18, -13], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(5, 8, 0));
+        }
+    });
+    lobby.set(b, Side::Right, 50, 0, boxes);
+    let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
+    b.stand(hung, f32::from(plan.door()), f32::from(first - SLAB), 60.0, 0, false);
+    b.lamp(f32::from(plan.door()), f32::from(first - SLAB - 72), 60.0, 1.0);
+    end
+}
+
+/// Rooms made from the plan, all over the building.
+pub fn inside(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
+    let end = stairs(b, p, plan);
+    for n in 0..plan.floors.len() - 1 {
+        let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
+        let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
+        if plan.stair[0] - PARTITION - WALL > 330 && plan.corner {
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste);
+        }
+        if plan.w - WALL - plan.stair[1] - PARTITION > 130 {
+            through_flat(b, p, plan, n, [y, ceiling - y], end, &taste);
+        }
+    }
+    if plan.low.is_some() {
+        launderette(b, p, plan);
+        studio(b, p, plan, &|k| (site.choice(700 + k) * 256.0) as u8);
+    }
+    if plan.corner {
+        grocer(b, p, plan, site);
+        garage(b, p, plan, site);
+    }
+}
+
+fn living(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, seat: Side) {
+    let of = cloths(t(0));
+    let (a, o) = r.mid();
+    let (rug, sofa, low, chair) = (rug(b, 84, 60, of), sofa(b, 76, of), low_table(b, 40, of), sofa(b, 36, [of[2], of[1], of[0]]));
+    // The sofa against the wall that has no window, the rest before it.
+    let lamp = floor_lamp(b);
+    let (books, palm) = (bookcase(b, 44, 78, i16::from(t(1) % 5)), plant(b, 11, 52, i32::from(t(2) % 4)));
+    match seat {
+        Side::Right => {
+            r.set(b, Side::Right, o, 18, rug);
+            r.set(b, Side::Right, o, 1, sofa);
+            r.set(b, Side::Right, o, 46, low);
+            r.set(b, Side::Back, a - 10, 8, chair);
+            r.set(b, Side::Right, o + 50, 2, lamp);
+            b.lamp(f32::from(r.a[1] - 10), f32::from(r.y + 52), f32::from(o + 50), 1.0);
+            r.set(b, Side::Right, r.o[0] + 26, 0, books);
+            r.set(b, Side::Front, r.a[1] - 14, 14, palm);
+        }
+        _ => {
+            r.set(b, Side::Left, o + 8, 18, rug);
+            r.set(b, Side::Left, o + 8, 1, sofa);
+            r.set(b, Side::Left, o + 8, 46, low);
+            r.set(b, Side::Back, a + 24, 8, chair);
+            r.set(b, Side::Left, o - 42, 2, lamp);
+            b.lamp(f32::from(r.a[0] + 10), f32::from(r.y + 52), f32::from(o - 42), 1.0);
+            r.set(b, Side::Right, o - 10, 0, books);
+            r.set(b, Side::Front, r.a[0] + 14, 14, palm);
+        }
+    }
+    let print = picture(b, 40, 26, t(3));
+    r.set(b, seat, o + 6, 0, print);
+    r.light(b, (a, o), of[1]);
+}
+
+fn dining(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8) {
+    let of = cloths(t(10));
+    let (a, o) = r.mid();
+    let long = (r.wide() - 110).clamp(50, 84);
+    let (rug, table, chair) = (rug(b, long + 50, 84, of), table(b, long, 38, of), chair(b, of[0]));
+    let y = f32::from(r.y);
+    b.stand(rug, f32::from(a), y, f32::from(o - 42), 0, false);
+    b.stand(table, f32::from(a), y + 1.0, f32::from(o), 0, false);
+    for i in 0..(long / 26) {
+        let x = f32::from(a - long / 2 + 14 + i * 24);
+        b.stand(chair, x, y + 1.0, f32::from(o + 30), 4, false);
+        b.stand(chair, x, y + 1.0, f32::from(o - 30), 0, false);
+    }
+    let (side, print) = (bookcase(b, 40, 40, 3 + i16::from(t(11) % 3)), picture(b, 34, 24, t(12)));
+    r.set(b, Side::Back, a - 40, 0, side);
+    r.set(b, Side::Back, a + 30, 0, print);
+    r.light(b, (a, o), of[2]);
+}
+
+fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32) {
+    let of = cloths(t(key));
+    let (a, o) = r.mid();
+    let (bed, stand, robe) = (bed(b, 62, of), nightstand(b), wardrobe(b, 44, t(key + 1)));
+    let along = if matches!(head, Side::Left | Side::Right) { o } else { a };
+    r.set(b, head, along, 0, bed);
+    for (n, off) in [-42, 42].into_iter().enumerate() {
+        r.set(b, head, along + off, 0, stand);
+        if n == 0 {
+            let (la, lo) = match head {
+                Side::Left => (r.a[0] + 8, along + off),
+                Side::Right => (r.a[1] - 8, along + off),
+                Side::Front => (along + off, r.o[0] + 8),
+                Side::Back => (along + off, r.o[1] - 8),
+            };
+            b.lamp(f32::from(la), f32::from(r.y + 40), f32::from(lo), 1.0);
+        }
+    }
+    let (other, at) = match head {
+        Side::Back => (Side::Right, o - 10),
+        _ => (Side::Back, a - 40),
+    };
+    r.set(b, other, at, 0, robe);
+    let print = picture(b, 36, 22, t(key + 2));
+    r.set(b, head, along, 0, print);
+    r.light(b, (a, o), of[1]);
+}
+
+/// The big flat at a corner: living and dining room and two bedrooms along the side street, another room to the front, and
+/// what needs no window behind a passage.
+fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8) {
+    let (s0, back) = (plan.stair[0] - PARTITION, plan.d - WALL);
+    let tone = n + 1;
+    let x0 = clear_of(&plan.front, 240, [200, s0 - 180]);
+    let (x1, x2) = (x0 + PARTITION, x0 + PARTITION + 44);
+    let in0 = x2 + PARTITION;
+    let y1 = clear_of(&plan.side, 208, [170, 250]);
+    let y2 = clear_of(&plan.side, 385, [ENTRY + 60, 430]);
+    let y3 = clear_of(&plan.side, (y2 + back) / 2, [y2 + 120, back - 120]);
+    let span = [y, y + high];
+    let (e0, e1) = (ENTRY - 22 - PARTITION, ENTRY + 22);
+    // The wall down the rooms, the one across the passage from it, and those between rooms.
+    partition(b, p, tone, Way::O, x0, [WALL, back], span, &[(ENTRY, y), (y2 + 36, y), (y3 + 36, y)], None);
+    partition(b, p, tone, Way::A, e0, [x1, s0], span, &[(x1 + 24, y)], None);
+    partition(b, p, tone, Way::A, e1, [x2, s0], span, &[], None);
+    partition(b, p, tone, Way::A, y1, [WALL, x0], span, &[], Some(x0 / 2 + 4));
+    partition(b, p, tone, Way::A, y2, [WALL, x0], span, &[], None);
+    partition(b, p, tone, Way::A, y3, [WALL, x0], span, &[], None);
+    let k1 = e1 + PARTITION + 160;
+    let k2 = k1 + PARTITION + 104;
+    partition(b, p, tone, Way::Back, x2, [e1, back], span, &[(e1 + 40, y), (k1 + 30, y), (k2 + 40, y)], None);
+    partition(b, p, tone, Way::A, k1, [in0, s0], span, &[], None);
+    partition(b, p, tone, Way::A, k2, [in0, s0], span, &[], None);
+    let room = |a: [i16; 2], o: [i16; 2]| Room { a, o, y, high };
+    living(b, room([WALL, x0], [WALL, y1]), t, Side::Right);
+    dining(b, room([WALL, x0], [y1 + PARTITION, y2]), t);
+    bedroom(b, room([WALL, x0], [y2 + PARTITION, y3]), t, Side::Back, 20);
+    bedroom(b, room([WALL, x0], [y3 + PARTITION, back]), t, Side::Back, 24);
+    // The room to the front: a study, with a bed on some floors.
+    let study = room([x1, s0], [WALL, e0]);
+    if n % 2 == 1 {
+        bedroom(b, study, t, Side::Right, 28);
+    } else {
+        let (desk, seat, books, rug) = (desk(b), chair(b, cloths(t(28))[0]), bookcase(b, 60, 84, 2), rug(b, 80, 100, cloths(t(28))));
+        study.set(b, Side::Right, study.mid().1 - 30, 0, desk);
+        study.set(b, Side::Right, study.mid().1 - 36, 48, rug);
+        b.stand(seat, f32::from(study.a[1] - 40), f32::from(y), f32::from(study.mid().1 - 30), 6, false);
+        study.set(b, Side::Right, study.mid().1 + 60, 0, books);
+        study.set(b, Side::Left, study.mid().1, 0, books);
+        study.light(b, study.mid(), cloths(t(28))[1]);
+    }
+    let kitchen_room = room([in0, s0], [e1 + PARTITION, k1]);
+    let (units, table, stool) = (kitchen(b, 146, t(30)), table(b, 40, 32, cloths(t(31))), chair(b, cloths(t(31))[2]));
+    kitchen_room.set(b, Side::Right, kitchen_room.mid().1, 0, units);
+    let (ka, ko) = (kitchen_room.a[0] + 26, kitchen_room.mid().1 + 32);
+    b.stand(table, f32::from(ka), f32::from(y), f32::from(ko), 0, false);
+    b.stand(stool, f32::from(ka), f32::from(y), f32::from(ko + 27), 4, false);
+    b.stand(stool, f32::from(ka), f32::from(y), f32::from(ko - 27), 0, false);
+    kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
+    let bath = room([in0, s0], [k1 + PARTITION, k2]);
+    let fittings = bathroom(b, kind(PLASTER, colour(12, t(32) % 3)));
+    bath.set(b, Side::Right, bath.mid().1, 0, fittings);
+    bath.light(b, bath.mid(), kind(PLASTER, WHITE));
+    let store = room([in0, s0], [k2 + PARTITION, back]);
+    let (robe, boxes, books) = (wardrobe(b, 62, t(33)), cartons(b, i16::from(t(34) % 3)), bookcase(b, 60, 70, 4));
+    store.set(b, Side::Right, store.o[0] + 60, 0, robe);
+    store.set(b, Side::Back, store.mid().0, 2, boxes);
+    store.set(b, Side::Right, store.o[1] - 60, 0, books);
+    store.light(b, store.mid(), kind(PLASTER, WHITE));
+    // The passage.
+    let passage = room([x1, x2], [e0 + PARTITION, back]);
+    passage.light(b, (passage.mid().0, ENTRY), kind(PLASTER, WHITE));
+    passage.light(b, (passage.mid().0, y3), kind(PLASTER, WHITE));
+    let (print, table) = (picture(b, 26, 20, t(35)), hall_table(b));
+    passage.set(b, Side::Back, passage.mid().0, 0, table);
+    passage.set(b, Side::Right, (k2 + back) / 2 + 30, 0, print);
+    let entry = room([x1, s0], [e0 + PARTITION, e1]);
+    entry.set(b, Side::Back, s0 - 50, 0, table);
+}
+
+/// The flat behind one unit of the front: a living room to the street, then a passage beside the bath, a light court with the
+/// kitchen looking into it, and a bedroom at the back.
+fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], end: i16, t: &dyn Fn(u32) -> u8) {
+    let (e0, right, back) = (plan.stair[1] + PARTITION, plan.w - WALL, plan.d - WALL);
+    let s0 = plan.stair[0];
+    let tone = n + 2;
+    let span = [y, y + high];
+    let x = e0 + 44;
+    let (l, bath_end) = (220, 295);
+    let court = court(plan);
+    let rear = back - 262;
+    partition(b, p, tone, Way::A, l, [e0, right], span, &[(e0 + 22, y)], None);
+    partition(b, p, tone, Way::Back, x, [l + PARTITION, rear], span, &[(l + 40, y), ((court.o[1] + rear) / 2 + 4, y)], None);
+    partition(b, p, tone, Way::A, rear, [s0, right], span, &[(e0 + 22, y)], None);
+    partition(b, p, tone, Way::A, bath_end, [x, right], span, &[], None);
+    let room = |a: [i16; 2], o: [i16; 2]| Room { a, o, y, high };
+    living(b, room([e0, right], [WALL, l]), &|k| t(k + 5), Side::Right);
+    let bath = room([x + PARTITION, right], [l + PARTITION, bath_end]);
+    let fittings = bathroom(b, kind(PLASTER, colour(9, t(36) % 3)));
+    bath.set(b, Side::Back, bath.mid().0 + 14, 0, fittings);
+    bath.light(b, bath.mid(), kind(PLASTER, WHITE));
+    let kitchen_room = room([x + PARTITION, right], [court.o[1] + WALL, rear]);
+    let units = kitchen(b, 124, t(37));
+    kitchen_room.set(b, Side::Back, kitchen_room.mid().0 + 6, 0, units);
+    kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
+    let main = room([s0, right], [rear + PARTITION, back]);
+    bedroom(b, main, t, Side::Back, 40);
+    let (desk, seat, books) = (desk(b), chair(b, cloths(t(41))[1]), bookcase(b, 60, 84, 1));
+    main.set(b, Side::Left, main.mid().1, 0, desk);
+    b.stand(seat, f32::from(main.a[0] + 40), f32::from(y), f32::from(main.mid().1), 2, false);
+    main.set(b, Side::Front, main.a[0] + 44, 0, books);
+    // What the stair leaves of the floor behind it.
+    let from = if n == 0 { end } else { HALL_END } + PARTITION;
+    if rear - from > 60 {
+        partition(b, p, tone, Way::O, plan.stair[1], [rear - 60, rear], span, &[(rear - 30, y)], None);
+        let store = room([s0, plan.stair[1]], [from, rear]);
+        let (boxes, robe) = (cartons(b, 2), wardrobe(b, 44, 1));
+        store.set(b, Side::Left, store.o[0] + 30, 1, boxes);
+        if rear - from > 160 {
+            store.set(b, Side::Left, store.mid().1, 0, robe);
+        }
+        store.light(b, store.mid(), kind(PLASTER, WHITE));
+    }
+    let passage = room([e0, x], [l + PARTITION, rear]);
+    passage.light(b, (passage.mid().0, ENTRY), kind(PLASTER, WHITE));
+    passage.light(b, (passage.mid().0, rear - 40), kind(PLASTER, WHITE));
+}
+
+struct Court {
+    a: [i16; 2],
+    o: [i16; 2],
+}
+
+/// Where the light court is.
+fn court(plan: &Plan) -> Court {
+    Court { a: [plan.stair[1] + PARTITION + 44 + WALL, plan.w - WALL], o: [300 + WALL, 440] }
+}
+
+/// A light court from over the shop to the roof, with windows on three sides of it.
+pub fn light_court(b: &mut Builder, p: &Paint, plan: &Plan) {
+    let c = court(plan);
+    let (first, roof) = (plan.first(), plan.roof());
+    if c.a[1] - c.a[0] < 70 || c.o[1] > plan.d - 330 {
+        return;
+    }
+    let lap = kind(WOOD, WHITE + 1);
+    let (a, o) = ([c.a[0] - WALL, c.a[1]], [c.o[0] - WALL, c.o[1] + WALL]);
+    b.put(Solid::new(lap, a, [first, roof + 8], o));
+    b.cut(c.a, [first, roof + 90], c.o);
+    b.put(Solid::new(p.roof, c.a, [first, first + 2], c.o).seen(NEAR));
+    let y = [first, roof + 8];
+    let mid = [(c.a[0] + c.a[1]) / 2, (c.o[0] + c.o[1]) / 2];
+    b.at(0.0, 0.0, f32::from(c.o[1]), 0, |b| b.wall(lap, a, y, [0, WALL], NEAR, 3));
+    b.at(0.0, 0.0, f32::from(c.o[0]), 4, |b| b.wall(lap, [-a[1], -a[0]], y, [0, WALL], NEAR, 3));
+    b.at(f32::from(c.a[0]), 0.0, 0.0, 2, |b| b.wall(lap, o, y, [0, WALL], NEAR, 3));
+    for (n, &floor) in plan.floors[..plan.floors.len() - 1].iter().enumerate() {
+        let sill = f32::from(floor + 34);
+        let (small, big) = (window(b, p, 24, 44, 1 + n as u8), window(b, p, 40, 56, 8 + n as u8));
+        b.at(f32::from(mid[0]), sill, f32::from(c.o[1]), 0, |b| b.stand(big, 0.0, 0.0, 0.0, 0, false));
+        b.at(f32::from(mid[0]), sill + 8.0, f32::from(c.o[0]), 4, |b| b.stand(small, 0.0, 0.0, 0.0, 0, false));
+        b.at(f32::from(c.a[0]), sill, f32::from(mid[1]), 2, |b| b.stand(big, 0.0, 0.0, 0.0, 0, false));
+    }
+}
+
+/// The shop front's windows on one side: the middle, width, sill and floor of each.
+pub struct Display {
+    /// Where its module begins, and the foot of its bulkhead.
+    pub at: i16,
+    pub foot: i16,
+    pub mid: i16,
+    pub w: i16,
+    pub sill: i16,
+    pub floor: i16,
+}
+
+/// The grocer's: fruit in every window, shelves to walk between, cold cases along the back, a counter by the door.
+fn grocer(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
+    let wall = plan.stair[0] - PARTITION;
+    let split = split(plan);
+    let back = 470.min(plan.d - 250);
+    let ceiling = plan.first() - SLAB;
+    let [up, down] = [plan.shop, plan.hall];
+    let frame = kind(STEEL, colour(3, 0));
+    partition(b, p, 0, Way::A, back, [WALL, wall], [down, ceiling], &[(wall - 34, down), (split - 40, up)], None);
+    let high = Room { a: [WALL, split], o: [WALL, back], y: up, high: ceiling - up };
+    let low = Room { a: [split, wall], o: [WALL, back], y: down, high: ceiling - down };
+    // Fruit in the windows, looking out.
+    for (n, d) in displays(plan, site, FRONT).into_iter().enumerate() {
+        let stand = produce(b, d.w - 6, d.sill - d.floor, 2, 3 + n as i32 * 4);
+        b.stand(stand, f32::from(d.mid), f32::from(d.floor), 47.0, 4, false);
+        if n == 1 {
+            let palm = plant(b, 10, 40, 1);
+            b.stand(palm, f32::from(d.mid + d.w / 2 - 14), f32::from(d.sill + 14), 52.0, 0, false);
+        }
+        if n == 0 {
+            lettering::text(b, "OPEN", kind(LAMP, colour(0, 3)), [d.mid - d.w / 5, d.sill + 62, 12], 2, 1, NEAREST);
+        }
+    }
+    for (n, d) in displays(plan, site, LEFT).into_iter().enumerate() {
+        let stand = produce(b, d.w - 6, d.sill - d.floor, if n == 0 { 2 } else { 1 }, 5 + n as i32 * 3);
+        b.stand(stand, if n == 0 { 47.0 } else { 30.0 }, f32::from(d.floor), f32::from(d.mid), 2, false);
+        // Under a high window, shelves to the room.
+        if d.sill - d.floor > 40 {
+            let under = shelves(b, d.w - 10, d.sill - d.floor - 2, frame, 20 + n as i32);
+            b.stand(under, 31.0, f32::from(d.floor), f32::from(d.mid), 6, false);
+        }
+    }
+    // The way down from the upper hall to the lower, and the rail along the rest of the edge.
+    let steps = (up - down + RISE - 1) / RISE;
+    let (s_from, s_to) = (190, 262);
+    if steps > 0 {
+        let first = (up - down) - RISE * (steps - 1);
+        let tiles = kind(CONCRETE, colour(3, 7));
+        for i in 0..steps {
+            let top = up - (i + 1) * RISE;
+            if top > down {
+                let x = split + i * RUN;
+                b.put(Solid::new(tiles, [x, x + RUN], [down, top], [s_from, s_to]).fine().seen(NEAR));
+                b.put(Solid::new(p.gold, [x + RUN - 1, x + RUN], [top - 1, top], [s_from, s_to]).fine().seen(NEAREST));
+            }
+        }
+        let _ = first;
+        rail(b, p, Way::O, split + 1, [60, s_from], up);
+        rail(b, p, Way::O, split + 1, [s_to, back - 4], up);
+    }
+    // The counter by the door, the shelves behind it.
+    let counter = counter(b, 84, p.shop, p.shop_light);
+    high.set(b, Side::Right, 118, 6, counter);
+    b.lamp(f32::from(split - 24), f32::from(up + 90), 118.0, 1.0);
+    let island = gondola(b, 120, frame, 1);
+    let long = gondola(b, 120, frame, 2);
+    if high.deep() > 380 {
+        b.stand(island, f32::from(high.mid().0 + 8), f32::from(up), 360.0, 2, false);
+    }
+    let free = [split + steps * RUN + 34, wall - 30];
+    let n = ((free[1] - free[0]) / 62).max(1);
+    for i in 0..n {
+        let a = free[0] + (free[1] - free[0]) * (2 * i + 1) / (2 * n);
+        b.stand(if i % 2 == 0 { long } else { island }, f32::from(a), f32::from(down), 150.0, 2, false);
+        b.stand(if i % 2 == 0 { island } else { long }, f32::from(a), f32::from(down), 340.0, 2, false);
+    }
+    let tall = shelves(b, 118, 80, frame, 7);
+    for o in [128, 250, 372] {
+        low.set(b, Side::Right, o, 0, tall);
+    }
+    let doors = ((wall - 60 - split - 8) / 30).clamp(2, 6);
+    let cold = cold_case(b, doors, 3);
+    low.set(b, Side::Back, split + 10 + doors * 15, 0, cold);
+    let wine = shelves(b, 80, 80, p.shop, 9);
+    high.set(b, Side::Back, 56, 0, wine);
+    // Pressed tin over it all, and lamps.
+    let tin = kind(STEEL, colour(3, 0));
+    b.put(Solid::new(tin, [WALL, wall], [ceiling - 2, ceiling], [WALL, back]).fine().seen(NEAR));
+    b.put(Solid::new(tin, [WALL, WALL + 2], [ceiling - 4, ceiling - 2], [WALL, back]).fine().seen(NEAREST).row((wall - WALL) / 24, 24, 0));
+    b.at(0.0, 0.0, f32::from(WALL), 2, |b| {
+        b.put(Solid::new(tin, [0, 2], [ceiling - 4, ceiling - 2], [-wall, -WALL]).fine().seen(NEAREST).row((back - WALL) / 24, 24, 0));
+    });
+    let enamel = kind(PLASTER, WHITE);
+    for (hall, across) in [(high, 1), (low, 2)] {
+        let lamp = pendant(b, (hall.high - 104).max(16), 20, enamel);
+        for i in 0..across {
+            for j in 0..3 {
+                let (a, o) = (hall.a[0] + hall.wide() * (2 * i + 1) / (2 * across), hall.o[0] + hall.deep() * (2 * j + 1) / 6);
+                b.stand(lamp, f32::from(a), f32::from(ceiling), f32::from(o), 0, false);
+                b.lamp(f32::from(a), f32::from(hall.y + 90), f32::from(o), 1.0);
+            }
+        }
+    }
+    // Behind: the stock.
+    partition(b, p, 0, Way::O, split - 2, [back, plan.d - 168], [down, ceiling], &[], None);
+    for (i, (a, y)) in [(60, up), (110, up), (split + 60, down), (split + 130, down), (wall - 90, down)].into_iter().enumerate() {
+        let boxes = cartons(b, i as i16 % 3);
+        b.stand(boxes, f32::from(a), f32::from(y), f32::from(back + 60 + (i as i16 * 37) % 60), (i as u8 % 2) * 2, false);
+    }
+    let racks = shelves(b, 118, 80, frame, 12);
+    Room { a: [split, wall], o: [back + PARTITION, plan.d - WALL], y: down, high: ceiling - down }.set(b, Side::Right, back + 90, 0, racks);
+}
+
+/// The garage at the high end of the side street.
+fn garage(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
+    let Some([floor, _]) = garage_at(plan, site) else { return };
+    let (side, back) = (268.min(plan.stair[0] - 60), plan.d - WALL);
+    let from = back - 160;
+    let ceiling = plan.first() - SLAB;
+    b.put(Solid::new(p.base, [WALL, side], [plan.hall, floor], [from, back]).seen(NEAR));
+    partition(b, p, 0, Way::A, from - PARTITION, [WALL, side + PARTITION], [plan.hall, ceiling], &[], None);
+    partition(b, p, 0, Way::O, side, [from - PARTITION, back], [plan.hall, ceiling], &[], None);
+    let r = Room { a: [WALL, side], o: [from, back], y: floor, high: ceiling - floor };
+    let (bench, tyres, boxes) = (workbench(b, 100), tyres(b), cartons(b, 1));
+    r.set(b, Side::Right, r.mid().1, 0, bench);
+    r.set(b, Side::Front, 40, 2, tyres);
+    r.set(b, Side::Front, side - 60, 2, boxes);
+    r.light(b, r.mid(), kind(PLASTER, WHITE));
+}
+
+/// The small shop at the low end of the hill.
+fn launderette(b: &mut Builder, p: &Paint, plan: &Plan) {
+    let Some([floor, over]) = plan.low else { return };
+    let ceiling = over - SLAB;
+    let r = Room { a: [plan.stair[1] + PARTITION, plan.w - WALL], o: [WALL, 330], y: floor, high: ceiling - floor };
+    partition(b, p, 3, Way::A, r.o[1], r.a, [floor, ceiling], &[(r.mid().0, floor)], None);
+    // Tiles in a chequer.
+    b.put(Solid::new(kind(CONCRETE, WHITE + 1), r.a, [floor - 4, floor], r.o).seen(NEAR));
+    for i in 0..r.deep() / 16 {
+        b.put(Solid::new(kind(CONCRETE, colour(12, 5)), [r.a[0] + (i % 2) * 8, r.a[0] + (i % 2) * 8 + 8], [floor - 1, floor], [r.o[0] + i * 16, r.o[0] + i * 16 + 8]).fine().seen(NEAREST).row(r.wide() / 16, 16, 0));
+    }
+    let (wash, dry, seat) = (washer(b, false), washer(b, true), bench(b, 90));
+    for i in 0..8 {
+        r.set(b, Side::Left, 90 + i * 30, 0, wash);
+    }
+    for i in 0..5 {
+        r.set(b, Side::Right, 160 + i * 30, 0, dry);
+    }
+    r.set(b, Side::Right, 98, 4, seat);
+    let (print, palm) = (picture(b, 50, 30, 2), plant(b, 9, 40, 2));
+    r.set(b, Side::Right, 98, 0, print);
+    b.stand(palm, f32::from(r.a[0] + 24), f32::from(floor), 26.0, 0, false);
+    for o in [70i16, 170, 270] {
+        let lamp = b.part("strip light".into(), |b| {
+            b.put(Solid::new(kind(LAMP, grey(0)), [-24, 24], [-3, -1], [-2, 2]).fine().seen(NEAR));
+            b.put(Solid::new(kind(STEEL, grey(1)), [-25, 25], [-1, 0], [-3, 3]).fine().seen(NEAR));
+        });
+        b.stand(lamp, f32::from(r.mid().0), f32::from(ceiling), f32::from(o), 0, false);
+        b.lamp(f32::from(r.mid().0), f32::from(ceiling - 6), f32::from(o), 0.2);
+    }
+}
+
+/// One room over the low shop, its kitchen in it, and a bath behind.
+fn studio(b: &mut Builder, p: &Paint, plan: &Plan, t: &dyn Fn(u32) -> u8) {
+    let Some([_, y]) = plan.low else { return };
+    let r = Room { a: [plan.stair[1] + PARTITION, plan.w - WALL], o: [WALL, 330], y, high: plan.first() - SLAB - y };
+    let ceiling = y + r.high;
+    partition(b, p, 1, Way::A, r.o[1], r.a, [y, ceiling], &[(r.a[0] + 40, y)], None);
+    partition(b, p, 1, Way::A, 430, r.a, [y, ceiling], &[(r.a[0] + 40, y)], None);
+    living(b, Room { o: [WALL, 190], ..r }, t, Side::Left);
+    let units = kitchen(b, 124, t(20));
+    r.set(b, Side::Right, 262, 0, units);
+    let bath = Room { o: [r.o[1] + PARTITION, 430], ..r };
+    let fittings = bathroom(b, kind(PLASTER, colour(1, 1)));
+    bath.set(b, Side::Right, bath.mid().1, 0, fittings);
+    bath.light(b, bath.mid(), kind(PLASTER, WHITE));
+    let store = Room { o: [430 + PARTITION, plan.d - WALL], ..r };
+    let (bed, robe, boxes) = (bed(b, 62, cloths(t(21))), wardrobe(b, 62, 2), cartons(b, 2));
+    store.set(b, Side::Right, store.o[0] + 100, 0, bed);
+    store.set(b, Side::Left, store.o[0] + 120, 0, robe);
+    store.set(b, Side::Back, store.mid().0, 2, boxes);
+    store.light(b, (store.mid().0, store.o[0] + 100), cloths(t(21))[1]);
+}

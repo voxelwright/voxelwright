@@ -164,6 +164,7 @@ fn main() {
         ("side", [-18.0, d * 0.5, ground(0.0) + 3.0, 0.0, d * 0.5, ground(0.0) + 5.0]),
         ("roof", [-8.0, -10.0, ground(0.0) + 26.0, w * 0.5, d * 0.45, ground(0.0) + 12.0]),
         ("shop", [1.6, 1.6, ground(0.0) + 1.9, 9.0, 7.0, ground(0.0) + 1.0]),
+        ("above", [w * 0.55, d * 0.5, ground(0.0) + 34.0, w * 0.5, d * 0.52, ground(0.0) + 12.0]),
     ]);
     let look = args.get(4).map_or("corner", |v| v.as_str());
     let v = named.get(look).copied().unwrap_or_else(|| { let v: Vec<f32> = look.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] });
@@ -217,7 +218,18 @@ fn main() {
         }
         let open = open / rays as f32;
         let tint = 0.86f32.powi(glass as i32);
-        [0, 1, 2].map(|i| (base[i] * (bright * [1.0, 0.93, 0.8][i] + open * [0.62, 0.72, 0.9][i])) * tint + if glass > 0 { sky[i] * 0.05 } else { 0.0 })
+        // The lamps of the rooms, each seen or not.
+        let mut lamps = 0.0;
+        for lamp in &house.lamps {
+            let to = [0, 1, 2].map(|i| lamp.at[i] - p[i]);
+            let d2 = to.iter().map(|v| v * v).sum::<f32>();
+            if d2 > 260.0 * 260.0 { continue; }
+            let long = d2.sqrt().max(1.0);
+            let way = to.map(|v| v / long);
+            let cos = n[0] * way[0] + n[1] * way[1] + n[2] * way[2];
+            if cos > 0.0 && world.cast(p, way, long - 14.0, &mut through).is_none() { lamps += cos * 5200.0 / (d2 + 1600.0) * (1.0 - long / 260.0); }
+        }
+        [0, 1, 2].map(|i| (base[i] * (bright * [1.0, 0.93, 0.8][i] + open * [0.62, 0.72, 0.9][i] + lamps * [1.0, 0.8, 0.55][i])) * tint + if glass > 0 { sky[i] * 0.05 } else { 0.0 })
     };
     let threads = std::thread::available_parallelism().map_or(8, |v| v.get());
     let rows: Vec<(usize, Vec<u8>)> = std::thread::scope(|s| {

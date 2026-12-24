@@ -11,7 +11,7 @@
 
 /// Heights told along each side.
 pub const KNOTS: usize = 9;
-const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
+pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
 
 pub const FRONT: usize = 0;
 pub const LEFT: usize = 1;

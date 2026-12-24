@@ -1,0 +1,300 @@
+//! What a shop holds: shelves of goods, crates of fruit, a counter, cold cases, washing machines. As in furniture.rs a thing
+//! has its back at o = 0 and its middle at a = 0. A shelf is told once and stood many times, so a shop costs a few kinds of
+//! shelf however long it is.
+
+use super::build::Builder;
+use super::fittings::PANE;
+use super::*;
+use crate::kinds::*;
+
+const IN: u8 = NEAR;
+
+fn put(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
+    b.put(Solid::new(kind, a, y, o).fine().seen(IN));
+}
+
+fn detail(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
+    b.put(Solid::new(kind, a, y, o).fine().seen(NEAREST));
+}
+
+/// One shelf's front row of goods between `a`, standing at `y`, in runs of one kind of thing each.
+fn stock(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], high: i16, seed: i32) {
+    let hues = [colour(0, 4), colour(3, 4), colour(14, 4), colour(8, 5), colour(1, 4), colour(3, 0), colour(12, 5), colour(20, 5), colour(0, 5), colour(4, 1), colour(16, 5), colour(2, 5)];
+    let mut x = a[0];
+    let mut i = 0;
+    while x < a[1] - 4 {
+        let roll = |k: i32| crate::hash::hash(seed * 57 + i, k, 23) & 0xffff;
+        let of = |k: i32, m: u8| kind(m, hues[(roll(k) % 12) as usize]);
+        let long = (10 + (roll(1) % 11) as i16).min(a[1] - x);
+        match roll(2) % 5 {
+            // Tins, two high.
+            0 | 1 => {
+                let n = long / 4;
+                for up in 0..(high / 5).min(2) {
+                    b.put(Solid::new(of(3, PLASTER), [x, x + 3], [y + up * 5, y + up * 5 + 4], [o[1] - 5, o[1] - 1]).fine().seen(NEAREST).row(n, 4, 0));
+                    b.put(Solid::new(kind(STEEL, grey(3)), [x, x + 3], [y + up * 5 + 4, y + up * 5 + 5], [o[1] - 5, o[1] - 1]).fine().seen(NEAREST).row(n, 4, 0));
+                }
+            }
+            // Boxes, with a label of another colour.
+            2 | 3 => {
+                let (w, h) = (4 + (roll(4) % 3) as i16, (high - 1 - (roll(5) % 3) as i16).max(5));
+                let n = (long / (w + 1)).max(1);
+                b.put(Solid::new(of(6, PLASTER), [x, x + w], [y, y + h], [o[0] + 1, o[1] - 1]).fine().seen(NEAREST).row(n, w + 1, 0));
+                b.put(Solid::new(of(7, PLASTER), [x, x + w], [y + h / 3, y + h * 2 / 3], [o[1] - 2, o[1] - 1]).fine().seen(NEAREST).row(n, w + 1, 0));
+            }
+            // Bottles with a neck.
+            _ => {
+                let n = long / 4;
+                let h = (high - 4).max(4);
+                b.put(Solid::new(of(8, GLASS), [x, x + 3], [y, y + h], [o[1] - 5, o[1] - 2]).fine().seen(NEAREST).row(n, 4, 0));
+                b.put(Solid::new(of(9, PLASTER), [x, x + 3], [y + 1, y + h - 2], [o[1] - 3, o[1] - 1]).fine().seen(NEAREST).row(n, 4, 0));
+                b.put(Solid::new(of(9, PLASTER), [x + 1, x + 2], [y + h, y + h + 3], [o[1] - 4, o[1] - 3]).fine().seen(NEAREST).row(n, 4, 0));
+            }
+        }
+        // From a few metres off a run is a block of its colour.
+        b.put(Solid::new(of(if roll(2) % 5 < 2 { 3 } else if roll(2) % 5 < 4 { 6 } else { 8 }, PLASTER), [x, x + long - 1], [y, y + high - 2], [o[0] + 1, o[1] - 1]).fine().seen(0b10));
+        x += long + 1;
+        i += 1;
+    }
+}
+
+/// Shelves against a wall, `w` wide and `h` high.
+pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
+    b.part(format!("shelves {w} {h} {frame} {seed}"), |b| {
+        let s = w / 2;
+        put(b, frame, [-s, s], [0, h], [0, 2]);
+        put(b, frame, [-s, s], [0, 5], [0, 16]);
+        for x in [-s, s - 1] {
+            put(b, frame, [x, x + 1], [0, h], [0, 14]);
+        }
+        let n = (h - 5) / 15;
+        for i in 0..n {
+            let y = 5 + i * 15;
+            put(b, frame, [-s, s], [y - 1, y], [0, 15]);
+            detail(b, kind(PLASTER, WHITE), [-s, s], [y - 2, y], [15, 16]);
+            stock(b, [-s + 2, s - 1], y, [2, 14], 13, seed * 11 + i32::from(i));
+        }
+        put(b, frame, [-s, s], [h - 1, h], [0, 15]);
+    })
+}
+
+/// A row of shelves to be walked round, its middle at o = 0.
+pub fn gondola(b: &mut Builder, w: i16, frame: Kind, seed: i32) -> u16 {
+    b.part(format!("gondola {w} {frame} {seed}"), |b| {
+        let (s, h) = (w / 2, 58);
+        put(b, frame, [-s, s], [0, h], [-1, 1]);
+        put(b, frame, [-s, s], [0, 5], [-14, 14]);
+        for i in 0..4 {
+            let y = 5 + i * 13;
+            let deep = 14 - i;
+            put(b, frame, [-s, s], [y - 1, y], [-deep, deep]);
+            for o in [-deep - 1, deep] {
+                detail(b, kind(PLASTER, colour(3, 4)), [-s, s], [y - 2, y], [o, o + 1]);
+            }
+            stock(b, [-s + 1, s - 1], y, [1, deep], 11, seed * 13 + i32::from(i));
+            // (The other side's goods face the other way: told from the middle out.)
+            mirrored(b, [-s + 1, s - 1], y, deep, 11, seed * 17 + i32::from(i));
+        }
+    })
+}
+
+/// `stock` for the side that looks to low `o`: boxes only.
+fn mirrored(b: &mut Builder, a: [i16; 2], y: i16, deep: i16, high: i16, seed: i32) {
+    let hues = [colour(1, 4), colour(13, 5), colour(3, 1), colour(0, 5), colour(8, 5), colour(4, 4), colour(18, 5), colour(2, 4)];
+    let (mut x, mut i) = (a[0], 0);
+    while x < a[1] - 4 {
+        let roll = |k: i32| crate::hash::hash(seed * 71 + i, k, 29) & 0xffff;
+        let long = (9 + (roll(1) % 12) as i16).min(a[1] - x);
+        let (w, h) = (3 + (roll(2) % 4) as i16, high - 1 - (roll(3) % 5) as i16);
+        let (body, label) = (kind(PLASTER, hues[(roll(4) % 8) as usize]), kind(PLASTER, hues[(roll(5) % 8) as usize]));
+        b.put(Solid::new(body, [x, x + w], [y, y + h], [-deep + 1, -1]).fine().seen(IN).row((long / (w + 1)).max(1), w + 1, 0));
+        b.put(Solid::new(label, [x, x + w], [y + h / 3, y + h * 2 / 3], [-deep + 1, -deep + 2]).fine().seen(NEAREST).row((long / (w + 1)).max(1), w + 1, 0));
+        x += long + 1;
+        i += 1;
+    }
+}
+
+/// A crate `w` wide and 18 deep of one kind of fruit, tilted to who looks at it: its low edge is at high `o`.
+fn crate_of(b: &mut Builder, a: i16, w: i16, y: i16, o: i16, fruit: (Kind, i16), leafy: bool) {
+    let slats = kind(WOOD, colour(2, 7));
+    let deep = 18;
+    b.put(Solid::new(slats, [a, a + w], [y, y + 11], [o, o + deep]).form(SLOPE_O, -6, 0).fine().seen(IN));
+    b.put(Solid::new(0, [a + 1, a + w - 1], [y + 2, y + 13], [o + 1, o + deep - 1]).fine().seen(NEAREST));
+    let (of, r) = fruit;
+    let heap = b_tone(of);
+    b.put(Solid::new(heap, [a + 1, a + w - 1], [y + 2, y + 9], [o + 1, o + deep - 1]).form(SLOPE_O, -6, 0).fine().seen(IN));
+    let rows = (deep - 2) / r;
+    for j in 0..rows {
+        let low = y + 9 - 6 * (j * r + r / 2) / deep - 1;
+        let shift = if j % 2 == 0 { 0 } else { r / 2 };
+        let n = (w - 2 - shift) / r;
+        let (from, to) = (a + 1 + shift, o + 1 + j * r);
+        if leafy {
+            b.put(Solid::new(of, [from, from + r], [low, low + r + j % 2], [to, to + r]).form(ROUND, 0, 30).fine().seen(NEAREST).row(n, r, 0));
+        } else {
+            b.put(Solid::new(if (j + a) % 3 == 0 { heap } else { of }, [from, from + r], [low, low + r], [to, to + r]).form(ROUND, 0, 60).fine().seen(NEAREST).row(n, r, 0));
+        }
+    }
+    // The card with its price.
+    detail(b, kind(PLASTER, WHITE), [a + w / 2 - 3, a + w / 2 + 3], [y + 8, y + 14], [o + 1, o + 2]);
+}
+
+/// The same colour a little darker: what lies under.
+fn b_tone(of: Kind) -> Kind {
+    let own = (of >> 8) as u8;
+    let tone = own.wrapping_sub(16) % 10;
+    if own < 16 || !(3..=4).contains(&tone) { of } else { of + (1 << 8) }
+}
+
+/// What can lie in a crate, and whether it is leaves.
+fn fruit(n: i32) -> ((Kind, i16), bool) {
+    let round = |hue, tone, r| ((kind(PLASTER, colour(hue, tone)), r), false);
+    let leaf = |hue, tone, r| ((kind(LEAVES, colour(hue, tone)), r), true);
+    [round(1, 4, 4), round(0, 4, 4), round(3, 4, 3), round(5, 4, 4), leaf(8, 5, 6), round(0, 5, 3), round(18, 6, 4), round(2, 4, 4), leaf(7, 3, 5), round(4, 4, 4), round(3, 2, 3), leaf(9, 6, 6)][(n.rem_euclid(12)) as usize]
+}
+
+/// Crates of fruit on a stand, one step behind another, looking to high `o`: `w` wide, its foot board `h` high.
+pub fn produce(b: &mut Builder, w: i16, h: i16, steps: i16, seed: i32) -> u16 {
+    b.part(format!("produce {w} {h} {steps} {seed}"), |b| {
+        let s = w / 2;
+        let of = kind(WOOD, colour(1, 9));
+        for j in 0..steps {
+            let o = (steps - 1 - j) * 17;
+            let y = h + j * 9;
+            put(b, of, [-s, s], [0, y], [o, o + 18]);
+            let n = (w / 24).max(1);
+            for i in 0..n {
+                let (kind, leafy) = fruit(seed + i32::from(i) * 5 + i32::from(j) * 7);
+                crate_of(b, -s + i * (w / n), w / n - 1, y, o, kind, leafy);
+            }
+        }
+    })
+}
+
+/// The counter with its till, sweets in front and a shelf of papers.
+pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
+    b.part(format!("counter {w} {front} {light}"), |b| {
+        let s = w / 2;
+        put(b, front, [-s, s], [0, 38], [4, 24]);
+        put(b, kind(WOOD, colour(1, 5)), [-s - 2, s + 2], [38, 41], [0, 27]);
+        let n = w / 22;
+        b.put(Solid::new(light, [-s + 2, -s + w / n - 2], [6, 34], [24, 25]).fine().seen(NEAREST).row(n, w / n, 0));
+        b.put(Solid::new(front, [-s + 4, -s + w / n - 4], [8, 32], [24, 25]).fine().seen(NEAREST).row(n, w / n, 0));
+        // The till.
+        let black = kind(STEEL, grey(12));
+        put(b, black, [-s + 6, -s + 20], [41, 47], [6, 20]);
+        b.put(Solid::new(black, [-s + 7, -s + 19], [47, 57], [8, 12]).form(SLOPE_O, -3, 0).fine().seen(NEAREST));
+        detail(b, kind(LAMP, colour(13, 2)), [-s + 8, -s + 18], [49, 55], [7, 8]);
+        // Jars of sweets.
+        for i in 0..3 {
+            let x = s - 30 + i * 9;
+            b.put(Solid::new(kind(PLASTER, [colour(0, 4), colour(3, 4), colour(12, 3)][i as usize]), [x, x + 6], [41, 49], [15, 21]).form(ROUND, 0, 0).fine().seen(NEAREST));
+            b.put(Solid::new(kind(STEEL, grey(3)), [x, x + 6], [49, 50], [15, 21]).form(ROUND, 0, 0).fine().seen(NEAREST));
+        }
+    })
+}
+
+/// Cold cases with glass doors, lit inside, along a wall.
+pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
+    b.part(format!("cold case {doors} {seed}"), |b| {
+        let w = doors * 30;
+        let s = w / 2;
+        let steel = kind(STEEL, grey(11));
+        put(b, steel, [-s, s], [0, 88], [0, 28]);
+        put(b, 0, [-s + 2, s - 2], [8, 78], [3, 28]);
+        detail(b, kind(PLASTER, WHITE), [-s + 2, s - 2], [8, 78], [2, 3]);
+        for i in 0..4 {
+            let y = 9 + i * 17;
+            put(b, kind(STEEL, grey(4)), [-s + 2, s - 2], [y - 1, y], [3, 24]);
+            stock(b, [-s + 3, s - 2], y, [4, 22], 14, seed * 19 + i32::from(i));
+        }
+        // Light down each post, the doors' frames, their glass and pulls.
+        b.put(Solid::new(steel, [-s, -s + 2], [8, 78], [24, 28]).fine().seen(IN).row(doors, 30, 0));
+        put(b, steel, [s - 2, s], [8, 78], [24, 28]);
+        b.put(Solid::new(kind(LAMP, grey(0)), [-s + 2, -s + 3], [10, 76], [23, 24]).fine().seen(NEAREST).row(doors, 30, 0));
+        put(b, PANE, [-s + 2, s - 2], [8, 78], [26, 27]);
+        b.put(Solid::new(kind(STEEL, grey(3)), [-s + 26, -s + 27], [32, 52], [28, 30]).fine().seen(NEAREST).row(doors, 30, 0));
+        put(b, kind(LAMP, colour(13, 1)), [-s + 2, s - 2], [80, 86], [27, 29]);
+    })
+}
+
+/// Cartons in a stack.
+pub fn cartons(b: &mut Builder, seed: i16) -> u16 {
+    b.part(format!("cartons {seed}"), |b| {
+        let card = [kind(WOOD, colour(2, 7)), kind(WOOD, colour(2, 8)), kind(WOOD, colour(3, 7))];
+        for (i, (x, y, o, w, h)) in [(-18, 0, 2, 20, 16), (3, 0, 0, 17, 20), (-15, 16, 4, 18, 14), (4, 20, 1, 14, 12), (-12, 30, 5, 13, 10)].into_iter().enumerate() {
+            if i as i16 >= 3 + seed % 3 {
+                break;
+            }
+            put(b, card[(i + seed as usize) % 3], [x, x + w], [y, y + h], [o, o + w]);
+            detail(b, kind(PLASTER, colour(2, 1)), [x + w / 2 - 1, x + w / 2 + 1], [y + h / 2, y + h + 1], [o, o + w + 1]);
+        }
+    })
+}
+
+/// A washing machine, or a dryer two high.
+pub fn washer(b: &mut Builder, two: bool) -> u16 {
+    b.part(format!("washer {two}"), |b| {
+        let (white, steel, dark) = (kind(STEEL, grey(0)), kind(STEEL, grey(4)), kind(GLASS, grey(12)));
+        for i in 0..1 + i16::from(two) {
+            let y = i * 37;
+            put(b, white, [-14, 14], [y + 1, y + 37], [1, 29]);
+            b.put(Solid::new(steel, [-10, 10], [y + 6, y + 26], [29, 31]).form(PIPE_O, 0, 0).fine().seen(IN));
+            b.put(Solid::new(dark, [-7, 7], [y + 9, y + 23], [29, 32]).form(PIPE_O, 0, 0).fine().seen(IN));
+            detail(b, kind(PLASTER, colour(13, 4)), [-14, 14], [y + 29, y + 35], [29, 30]);
+            detail(b, kind(LAMP, colour(8, 3)), [8, 10], [y + 31, y + 33], [30, 31]);
+            b.put(Solid::new(steel, [-11, -7], [y + 30, y + 34], [30, 32]).form(PIPE_O, 0, 0).fine().seen(NEAREST));
+        }
+    })
+}
+
+pub fn bench(b: &mut Builder, w: i16) -> u16 {
+    b.part(format!("bench {w}"), |b| {
+        let s = w / 2;
+        b.put(Solid::new(kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [0, 4]).fine().seen(IN));
+        put(b, kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [5, 9]);
+        put(b, kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [10, 14]);
+        for x in [-s + 3, s - 5] {
+            put(b, kind(STEEL, grey(12)), [x, x + 2], [0, 16], [1, 13]);
+        }
+        // A basket of washing left on it.
+        put(b, kind(PLASTER, colour(13, 3)), [s - 26, s - 10], [18, 26], [1, 13]);
+        detail(b, kind(PLASTER, colour(0, 1)), [s - 25, s - 11], [24, 29], [2, 12]);
+        detail(b, kind(PLASTER, colour(14, 3)), [s - 22, s - 15], [28, 31], [4, 10]);
+    })
+}
+
+/// A work bench with tools hung over it, and what a garage gathers.
+pub fn workbench(b: &mut Builder, w: i16) -> u16 {
+    b.part(format!("workbench {w}"), |b| {
+        let s = w / 2;
+        let (wood, steel) = (kind(WOOD, colour(2, 8)), kind(STEEL, grey(5)));
+        put(b, wood, [-s, s], [32, 36], [0, 26]);
+        for x in [-s + 1, s - 5] {
+            for o in [2, 20] {
+                put(b, wood, [x, x + 4], [0, 32], [o, o + 4]);
+            }
+        }
+        put(b, wood, [-s + 2, s - 2], [8, 10], [2, 24]);
+        detail(b, kind(WOOD, colour(3, 7)), [-s, s], [44, 72], [0, 1]);
+        for i in 0..(w / 12) {
+            let x = -s + 4 + i * 12;
+            let long = 8 + (i * 5) % 9;
+            detail(b, steel, [x, x + 1], [68 - long, 68], [1, 2]);
+            detail(b, [kind(WOOD, colour(1, 5)), kind(PLASTER, colour(0, 5))][(i % 2) as usize], [x - 1, x + 2], [64 - long, 68 - long], [1, 2]);
+        }
+        put(b, kind(STEEL, colour(0, 5)), [-s + 6, -s + 24], [36, 45], [6, 16]);
+        for (x, hue) in [(-s + 6, colour(3, 4)), (-s + 16, colour(14, 5)), (-s + 27, grey(6))] {
+            b.put(Solid::new(kind(STEEL, hue), [x, x + 8], [10, 19], [6, 14]).form(ROUND, 0, 0).fine().seen(NEAREST));
+        }
+    })
+}
+
+/// Tyres in a pile.
+pub fn tyres(b: &mut Builder) -> u16 {
+    b.part("tyres".into(), |b| {
+        for i in 0..4 {
+            b.put(Solid::new(kind(PLASTER, grey(13)), [-13, 13], [i * 9, i * 9 + 8], [i % 2, 26 + i % 2]).form(ROUND, 6, 0).fine().seen(IN));
+        }
+    })
+}
