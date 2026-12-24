@@ -16,6 +16,7 @@ import { createWorkbenchKnobs } from '../workbench-knobs.ts'
 import { WIRE_SHADOW_UNIFORM_BYTES } from '../march-shade-wgsl.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES } from '../wind-field.ts'
 import { fittedAllocationSize } from '../target-fit.ts'
+import { takeLampHistory } from './lamp-fold.ts'
 
 /** Shared by the march and the storefront pass before the sky tables are ready. */
 export function createSkyShFallback(device: GPUDevice) {
@@ -215,6 +216,7 @@ export function releaseSplitRefl(st: MarchState) {
   )
   const hist = st.reflHistTex
   const meta = st.reflMetaTex
+  const lampHist = takeLampHistory(st)
   const list = st.reflListBuf
   const fbGeom = st.reflHalfGeomFallbackTex
   const fbVel = st.reflHalfVelFallbackTex
@@ -245,6 +247,7 @@ export function releaseSplitRefl(st: MarchState) {
     const destroy = () => {
       try { if (hist) { hist[0].destroy(); hist[1].destroy() } } catch { /* ignore */ }
       try { if (meta) { meta[0].destroy(); meta[1].destroy() } } catch { /* ignore */ }
+      for (const tex of lampHist) { try { tex.destroy() } catch { /* ignore */ } }
       try { list?.destroy() } catch { /* ignore */ }
       try { fbGeom?.destroy() } catch { /* ignore */ }
       try { fbVel?.destroy() } catch { /* ignore */ }
@@ -267,7 +270,8 @@ export function releaseRestirPacked(st: MarchState) {
   st.restirPackedH = 0
   st.boundRestirView = st.zeroHalfArrayView
   rebuildShadeBind1(st)
-  const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
+  const gone = [old, ...takeLampHistory(st)]
+  const destroy = () => { for (const tex of gone) { try { tex.destroy() } catch { /* ignore */ } } }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
   else destroy()
@@ -1095,6 +1099,7 @@ export function releaseScreenTargets(st: MarchState): void {
   forgetHalfGbuf(st)
   if (st.reflHistTex) { safe(() => st.reflHistTex![0].destroy()); safe(() => st.reflHistTex![1].destroy()); st.reflHistTex = null; st.reflHistView = null }
   if (st.reflMetaTex) { safe(() => st.reflMetaTex![0].destroy()); safe(() => st.reflMetaTex![1].destroy()); st.reflMetaTex = null; st.reflMetaView = null }
+  for (const tex of takeLampHistory(st)) safe(() => tex.destroy())
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
   st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
   unbindSurface(st); st.reflTraceBind1 = null; st.reflDenoiseBind1 = null

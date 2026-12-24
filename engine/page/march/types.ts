@@ -364,6 +364,11 @@ export interface Marcher {
   /** A/B switch (#2646): `cs_refl_classify` writes the half-res G-buffer (default); false draws it in the `march-half-gbuf`
    *  render pass, as does `engine.off` with `csSurfaceGbuf`. Phase 6 GI always takes the render pass. */
   csSurfaceHalfGbuf: boolean
+  /** A/B switch (#2646, slice R3a), off by default: ReSTIR's raw light is denoised by the GI's and the split reflections'
+   *  denoisers, not its own, as with `engine.off('restirOwnDenoise')`. A frame that cannot fold keeps its own. */
+  restirFoldDenoise: boolean
+  /** Whether the last drawn frame was denoised that way. */
+  readonly restirFolded: boolean
   /** What wrote the last frame's half-res G-buffer: the switch's other side stands in while the one asked for compiles. */
   readonly halfGbufBy: 'surface' | 'raster' | null
   /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
@@ -434,7 +439,8 @@ export interface Marcher {
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
    *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
-   *  render pass instead of written by `cs_refl_classify`. Null: all drawn. */
+   *  render pass instead of written by `cs_refl_classify`. Nor does `restirOwnDenoise`: ReSTIR's light goes through the
+   *  GI's and the reflections' denoisers (`restirFoldDenoise`). Null: all drawn. */
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
@@ -642,6 +648,7 @@ export interface MarcherOptions {
   readonly sparseVis?: boolean
   readonly splitRefl?: boolean
   readonly csSurfaceHalfGbuf?: boolean
+  readonly restirFoldDenoise?: boolean
   readonly taaMeta?: boolean
   /**
    * When true, `marcher()` awaits only the critical Frame-1 pipeline set (`march-vis` plain,

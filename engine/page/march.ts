@@ -32,6 +32,8 @@ import { ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
+import { newLampFold } from './march/lamp-fold.ts'
+import { restirFoldAsked } from './lamp-fold.ts'
 export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
@@ -79,6 +81,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.sparseVisInit = options?.sparseVis ?? BUDGET.sparseVis
   st.splitReflOn = (options?.splitRefl ?? (SPLIT_REFL_ASKED && st.sparseVisInit && BUDGET.splitRefl)) && st.hasCompute && !st.behind
   st.csSurfaceHalfGbuf = Boolean(options?.csSurfaceHalfGbuf ?? CS_SURFACE_GBUF_ON) && st.hasCompute && !st.behind
+  st.restirFoldDenoise = options?.restirFoldDenoise ?? restirFoldAsked(globalThis.location?.search ?? '')
+  st.lampFold = newLampFold()
   st.brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && st.hasCompute
   st.groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && st.hasCompute
   st.foliageShadeEnabled = options?.foliageShade ?? !isPhone
@@ -583,6 +587,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       st.csSurfaceHalfGbuf = next
       if (wantsHalfGbuf(st)) ensureHalfGbuf(st)
     },
+    // Its pipelines are made by the first frame that would use them.
+    get restirFoldDenoise() { return st.restirFoldDenoise },
+    set restirFoldDenoise(v: boolean) { st.restirFoldDenoise = Boolean(v) },
+    get restirFolded() { return st.lampFold.live },
     get halfGbufBy() { return st.halfGbufBy },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
@@ -1157,6 +1165,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           ...(st.gtaoGrowing ? [st.gtaoGrowing] : []),
           ...(st.reflLoading ? [st.reflLoading] : []),
           ...(st.reflNightLoading ? [st.reflNightLoading] : []),
+          ...(st.lampFold.loading ? [st.lampFold.loading] : []),
         ]
         if (!pending.length) break
         await Promise.allSettled(pending)
