@@ -118,7 +118,6 @@ export interface RealmPage extends RealmLookOptions {
   /** Settings → Comfort → Character (#2447): whether this page's player wears one of player-look.ts's bodies, to be picked there. */
   character?: boolean
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
-  engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
   /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
   audio?: {
     get(): AudioPrefs
@@ -170,17 +169,6 @@ export const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   off: 'Off: dim the windows below video eggs',
 }
 /** How a combustion car's engine sounds: the shared beds every car plays, or its own simulated engine (#715). */
-export type EngineSound = 'shared' | 'sim'
-/** The engine sound a visit starts with: `?engines=` for this visit, else the player's own choice, else each car's own engine. */
-export const firstEngineSound = (asked: string | null, saved: string | null): EngineSound => {
-  const pick = [asked, saved].find((v) => v === 'sim' || v === 'shared')
-  return pick === 'shared' ? 'shared' : 'sim'
-}
-export const ENGINE_SOUND_NAMES: Record<EngineSound, string> = { shared: 'Shared', sim: 'Simulated' }
-export const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
-  shared: 'Shared: one engine sound for every car',
-  sim: "Simulated: each car's own engine, simulated live as you drive",
-}
 /** The Graphics presets: four quality tiers plus Custom; Auto-detect runs before boot and can be re-triggered anytime. */
 export const SETUP_NAMES: Record<GraphicsSetup, string> = { min: 'Min', med: 'Med', high: 'High', ultra: 'Ultra', custom: 'Custom' }
 export const SETUP_TITLES: Record<GraphicsSetup, string> = {

@@ -42,7 +42,6 @@ import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { RadioMediaSource } from '../../../../../engine/page/pwa.ts'
 import type { QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
-import type { EngineSound } from '../../../../../engine/page/realm-ui.ts'
 import type { RestirDIPass, RestirDIOptions } from '../../../../../engine/page/restir.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { ProviderId, RadioState } from '../../../../../engine/page/sound/radio.ts'
@@ -374,9 +373,6 @@ export interface PipelinesController {
   readonly soundEnabled: boolean
   readonly taaFailed: boolean
   readonly loaderDismissed: boolean
-  readonly ENGINE_SOUNDS: readonly EngineSound[]
-  engineSound: EngineSound
-  setEngineSound(mode: EngineSound): void
   readonly audio: {
     get(): AudioPrefs
     set(patch: AudioPrefsPatch): AudioPrefs
@@ -752,7 +748,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const sound = createDeferredSound({ deps, march, atmosphereExt, afterLoaderGone })
   const {
-    soundEnabled, ENGINE_SOUNDS, initialEngineSound, setEngineSound, audio, audioOwner, startSound, openRadioPicker,
+    soundEnabled, audio, audioOwner, startSound, openRadioPicker,
     quickTuner, setRadioDriving, silenceAudio,
   } = sound
 
@@ -1023,9 +1019,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     soundEnabled,
     get taaFailed() { return passes.taaFailed() },
     get loaderDismissed() { return loaderDismissed },
-    ENGINE_SOUNDS,
-    engineSound: initialEngineSound,
-    setEngineSound,
     audio,
     startSound,
     openRadioPicker,

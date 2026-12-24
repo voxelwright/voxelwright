@@ -188,8 +188,6 @@ export interface AiAudio {
   engineEvent(kind: EngineEvent): boolean
   /** The simulated engine chosen and whether it sounds yet. */
   readonly simEngine: { id: string | null; live: boolean }
-  /** Each combustion car's own simulated engine (true) or the shared engine beds (false); the Settings panel's Engine sound. */
-  simEngines: boolean
 }
 
 /** Non-mutating Patch -> AI SFX cue registry (keeps Patch objects strict-schema valid for patch.ts). */
@@ -405,8 +403,6 @@ export function createAiAudio(
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
     sfxCacheCapBytes?: number
-    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. The game asks for it unless the player chose Shared. */
-    simEngines?: boolean
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -627,9 +623,8 @@ export function createAiAudio(
   })
   simEngine = loopEngine
   let engineCarName: string | null = null
-  let simEngines = !!opts.simEngines
   const chooseEngine = () => {
-    const name = simEngines && mode === 'ai' && manifest ? engineCarName : null
+    const name = mode === 'ai' && manifest ? engineCarName : null
     const kind = name === null || liveBroken ? -1 : liveEngineFor(name)
     liveEngine.choose(kind < 0 ? null : LIVE_ENGINES[kind].id)
     loopEngine.choose(name === null || kind >= 0 ? null : engineFor(manifest?.engines, name, manifest?.engineFallback))
@@ -1706,13 +1701,5 @@ export function createAiAudio(
     },
     engineEvent: (kind) => liveEngine.event(kind),
     get simEngine() { return { id: simEngine?.id ?? null, live: !!simEngine?.live } },
-    get simEngines() { return simEngines },
-    set simEngines(on: boolean) {
-      if (on === simEngines) return
-      simEngines = on
-      chooseEngine()
-      // The shared beds come back (or step aside) now, not at the next change of rpm.
-      if (manifestLoaded) refreshBeds()
-    },
   }
 }

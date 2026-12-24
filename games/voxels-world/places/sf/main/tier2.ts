@@ -959,7 +959,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       available: () => recovery?.canRecover() ?? false,
       unstuck: () => recovery?.unstuck() ?? false,
     } : undefined,
-    engineSounds: pipelines.ENGINE_SOUNDS, getEngineSound: () => pipelines.engineSound, setEngineSound: (m) => pipelines.setEngineSound(m),
     audio: pipelines.audio,
     soundEnabled: pipelines.soundEnabled, getSoundVoice: () => pipelines.soundVoice, getEars: () => pipelines.ears,
     openRadioPicker: (tab) => pipelines.openRadioPicker(tab), quickTuner: pipelines.quickTuner, podiumHost: !!podiumHost, agreed, grid, nearMain,

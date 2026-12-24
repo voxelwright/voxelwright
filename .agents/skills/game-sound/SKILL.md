@@ -14,7 +14,7 @@ Voxelwright plays recorded/AI-generated samples alongside a zero-import AudioWor
    - `ai.ts` blends `tire_gravel` over `tire` off-road (`SET.roadRough`) and releases sampled beds after fade-out.
    - Verify with `node engine/test/ai-audio.mjs --local-packs` and `node engine/sound/packs/build-world.mjs --local --verify`.
 2. **Engine-sim combustion loops (`tools/engine-sim/`, `engine/sound/engine-loops.mjs`, `engine/page/sound/sim-engine.ts`):**
-   - With Settings → Engine sound → Simulated (the default; `?engines=shared` turns it off for a visit), combustion cars play rendered rpm/load loops through `dsp.ts` `EngineLoops`, muting shared engine beds while active.
+   - Where the live engine below cannot run, combustion cars play rendered rpm/load loops through `dsp.ts` `EngineLoops`, muting shared engine beds while active.
    - **Live engines (#2503) play for every Valet car that burns fuel**, and only those have one; the loops are the fallback: `engine/core/engine-sound` (Rust) → `page/engine-sound.wasm` → `dsp.ts` `LiveEngine` → `live-engine.ts`. The game keeps rpm, pedal and gears. Add an engine in `spec.rs` and `LIVE_ENGINES` in the same order, then run `node engine/test/engine-live.mjs --wav <dir>`.
 3. **AudioWorklet synthesiser (`engine/page/sound/dsp.ts`, `patch.ts`, `sound.ts`, `world.ts`):**
    - Runs playable instruments, custom realm-rule patches/modes, and `?audio=synth` fallback.

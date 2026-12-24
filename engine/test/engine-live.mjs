@@ -15,7 +15,6 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { comb, db, rms, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
-import { firstEngineSound } from '../page/realm-ui/options.ts'
 import { LiveEngine, Pace } from '../page/sound/dsp.ts'
 import { LIVE_ENGINES, liveEngineFor, ownEngine, pedalOf, revsOf } from '../page/sound/live-engine.ts'
 import { powertrainOf } from '../page/living/types.ts'
@@ -60,10 +59,6 @@ console.log(`${roster.length} of the Valet's ${Object.keys(fleetModels).length} 
 for (const made of ['flying bathtub', '']) if (live(made) !== 'inline_four') fail(`a made car "${made}" is ${live(made)}, want inline_four`)
 if (revsOf(0.15) !== 0 || revsOf(0.99) !== 1 || pedalOf(0.1) !== 0 || pedalOf(1) !== 1) fail('revsOf, pedalOf: game 0.15 to 0.99 is idle to redline, 0.1 is off the pedal and 1 flat out')
 
-// Everyone starts with their car's own engine, unless they chose Shared.
-for (const [asked, saved, want] of [[null, null, 'sim'], [null, 'shared', 'shared'], [null, 'sim', 'sim'], ['shared', 'sim', 'shared'], ['sim', 'shared', 'sim'], ['x', null, 'sim']]) {
-  if (firstEngineSound(asked, saved) !== want) fail(`?engines=${asked} with ${saved} kept starts on ${firstEngineSound(asked, saved)}, want ${want}`)
-}
 // A device too slow for it is found out within three seconds, by a clock of whole milliseconds; a hitch is let pass.
 const givesUpAfter = (cost) => {
   const pace = new Pace()
@@ -170,7 +165,7 @@ async function inChrome() {
     await page.mouse.click(100, 100)
     await page.evaluate(async () => {
       const { sound, SET } = await import('/page/sound/sound.ts')
-      const v = await sound({ aiMode: 'ai', simEngines: true, vehicleAcoustics: true })
+      const v = await sound({ aiMode: 'ai', vehicleAcoustics: true })
       await v.context.resume()
       await v.ai.ready
       await v.context.audioWorklet.addModule('/page/sound/tap.ts')
