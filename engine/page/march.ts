@@ -783,6 +783,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     get vis0View() { return st.vis0View },
     get vis1View() { return st.vis1View },
+    get gtaoView() { return st.boundGtaoView },
+    get giView() { return st.boundGiView },
     get vis0Texture() { return st.vis0Tex },
     get vis1Texture() { return st.vis1Tex },
     get reflView() { return st.lastReflRan && st.reflHistView ? st.reflHistView[st.reflPing] : null },
