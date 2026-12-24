@@ -161,10 +161,12 @@ const ASIDE_GAP = 3, ASIDE_MOST = 8, ASIDE_LEAD = 0.55, ASIDE_GOES = 10, ASIDE_B
 const SOON = 4, SOONEST = 0.033, SPARE = 0.5
 /** A head that moves (cells) or a view that turns (radians) this much in a frame was put there: the eye is there at once. */
 const PUT = 20, SPUN = 1.2
+/** Taking aim, how far either side of the middle of the picture is kept clear as far as the body (cells), and the nearest behind the head the eye comes in for that. */
+const SIGHT = 3, SIGHT_NEAREST = 5
 
 export interface FootEye {
-  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). */
-  room(head: readonly number[], off: readonly number[], dt: number): number
+  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it. */
+  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[]): number
   /** How far to the right of that way (cells, level) the eye is this frame: round a post it would have gone through. */
   readonly aside: number
   /** The next frame's eye is at its place at once: a cut, or a body set down elsewhere. */
@@ -191,6 +193,8 @@ export function footEye(stands: StandsFn): FootEye {
   // How far aside of its way it is and how fast it goes there, and that as a step on the ground.
   const beside = new Float64Array(2)
   let besideX = 0, besideZ = 0
+  // How far aside it goes to stay beside someone who takes aim while it comes in (`inSight`).
+  let keeps = 0, kept = false, keptAt = 0
   const own = [0, 0, 0]
   const way = [0, 0, 0], at = [0, 0, 0], next = [0, 0, 0], stop = [0, 0, 0]
   // What each way of the grid last said (cells), how long that way was, and from where and when it was looked along.
@@ -272,6 +276,29 @@ export function footEye(stands: StandsFn): FootEye {
     }
     return most
   }
+  /**
+   * How far it may be from the head (cells) with nothing across the middle of the picture nearer than the body itself (#2590).
+   * A trunk is seen past from behind someone who walks; taking aim past it, it stood on the reticle and over half the
+   * picture for as long as the aim was held. The eye comes in past it and stays as far to the side as it was (`keeps`).
+   */
+  const inSight = (head: readonly number[], off: readonly number[], far: number, sight: readonly number[]): number => {
+    keeps = 0
+    const back = -(off[0] * sight[0] + off[1] * sight[1] + off[2] * sight[2]), level = Math.hypot(sight[0], sight[2]), flat = Math.hypot(off[0], off[2])
+    if (!(back > SIGHT_NEAREST && level > 0.1 && flat > 1)) return far
+    way[0] = -sight[0] * back; way[1] = -sight[1] * back; way[2] = -sight[2] * back
+    let open = 1
+    for (let side = -SIGHT; side <= SIGHT; side += SIGHT) {
+      // From beside the head back to the eye.
+      at[0] = head[0] + off[0] - way[0] - sight[2] / level * side; at[1] = head[1] + off[1] - way[1]; at[2] = head[2] + off[2] - way[2] + sight[0] / level * side
+      if (!stands(at[0], at[1], at[2])) open = Math.min(open, clearWay(stands, at, way))
+    }
+    // (One right beside the body is in the picture wherever the eye is.)
+    if (open >= 1 || open * back < SIGHT_NEAREST) return far
+    way[0] = off[0] - way[0] * (1 - open); way[1] = off[1] - way[1] * (1 - open); way[2] = off[2] - way[2] * (1 - open)
+    if (clearWay(stands, head, way) < 1) return far * open
+    keeps = (way[2] * off[0] - way[0] * off[2]) / flat
+    return far * (way[0] * off[0] + way[2] * off[2]) / (flat * flat)
+  }
   /** Moves it in from any place it would stand in something. */
   const comeOut = (head: readonly number[], off: readonly number[], far: number): void => {
     const ux = off[0] / far, uy = off[1] / far, uz = off[2] / far
@@ -328,7 +355,7 @@ export function footEye(stands: StandsFn): FootEye {
   return {
     get aside() { return beside[0] },
     cut() { held = false },
-    room(head, off, dt) {
+    room(head, off, dt, sight) {
       const far = Math.hypot(off[0], off[1], off[2])
       // (Nor is there a way back to judge from a place that is no number.)
       if (!(far >= 1 && Number.isFinite(far + head[0] + head[1] + head[2]))) { held = false; beside.fill(0); besideX = besideZ = 0; return 1 }
@@ -345,7 +372,7 @@ export function footEye(stands: StandsFn): FootEye {
       let to = 0, put = !goesOn
       if (!held) {
         turning = rising = goX = goZ = vel = push = pace = hidden = 0
-        beside.fill(0); besideX = besideZ = 0
+        beside.fill(0); besideX = besideZ = 0; kept = false
         seen.fill(-Infinity); afresh = -Infinity // (All of them, this once.)
         short = far - may(head, off, far, round, up)
         held = true
@@ -353,14 +380,19 @@ export function footEye(stands: StandsFn): FootEye {
         const e = 1 - Math.exp(-dt * HEARS)
         turning += (turned / dt - turning) * e; rising += (rose / dt - rising) * e
         goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e
-        const side = stepAside(head, off, far), pull = side ? ASIDE_GOES : ASIDE_BACK, flat = Math.max(1, Math.hypot(off[0], off[2]))
+        const sees = sight ? inSight(head, off, far, sight) : far
+        // (To the side once it is in: on the way there it would go through the thing.)
+        if (sight && keeps) { kept = true; keptAt = sees } else if (Math.abs(beside[0]) < 1) kept = false
+        const side = sight && keeps ? (far - short < sees + 2 ? keeps : 0) : kept ? 0 : stepAside(head, off, far), pull = side ? ASIDE_GOES : ASIDE_BACK, flat = Math.max(1, Math.hypot(off[0], off[2]))
         beside[0] -= side
         stepSpring(beside, pull * pull, 2 * pull, dt)
         beside[0] += side
         if (!side && Math.abs(beside[0]) < 0.01 && Math.abs(beside[1]) < 0.1) beside.fill(0)
         besideX = -off[2] / flat * beside[0]; besideZ = off[0] / flat * beside[0]
         own[0] = off[0] + besideX; own[1] = off[1]; own[2] = off[2] + besideZ
-        to = far - may(head, own, far, round, up)
+        to = far - Math.min(sees, may(head, own, far, round, up))
+        // (The aim let go, it comes back behind the head before it goes out: straight out, the thing is in its way.)
+        if (kept) to = Math.max(to, far - Math.min(far, keptAt))
         ease(to, to > short ? IN : OUT, dt, next)
         let then = next
         if (to <= short && vel > 0) {
@@ -376,8 +408,8 @@ export function footEye(stands: StandsFn): FootEye {
         const more = hidden > 0 ? 0 : brush(head, off, far, dt)
         if (more > 0) { short += more; vel += more / dt }
         // (Harder only to stop where it is to be, or within 6 cells.)
-        const most = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
-        if (Math.abs(short - on) > most) { short = on + most * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
+        const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
+        if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
         if (hidden > HIDDEN) { short = Math.max(short, to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
