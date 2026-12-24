@@ -432,6 +432,7 @@ let checks = [
   ['crash-cpu', 'node', ['test/crash-cpu.mjs'], false],
   ['car-destruction', 'node', ['../kits/test/car-destruction.mjs'], false],
   ['sculpted-wreck', 'node', ['../kits/test/sculpted-wreck.mjs'], false],
+  ['rocket-first-hit', 'node', ['../kits/test/rocket-first-hit.mjs'], false],
   ['vehicle-damage-snapshot', 'node', ['../kits/test/vehicle-damage-snapshot.mjs'], false],
   ['coarse-core', 'node', ['test/coarse-core.mjs'], false],
   ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],

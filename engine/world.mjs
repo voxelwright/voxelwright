@@ -1944,6 +1944,7 @@ const hits = hitting({
 const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
 const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) hits.struck(m.blow.by, Date.now()); parentPort.postMessage(m) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
+    rouse(at, radius)
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
     const blastEcho = { by: 'the world', blast: at, radius, spark }
@@ -2427,6 +2428,7 @@ function handle(said) {
   if (ask.unrule) { emitEcho(); return drop(ask.unrule) }
   if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
+    rouse(ask.blast, ask.radius)
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
     harm.did(ask.by, ask.blast, ask.radius)
     const n = harm.sparingFrom(ask.by, ask.blast, ask.radius, () => core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0))
@@ -2700,6 +2702,15 @@ if (GROUND) setInterval(() => {
   for (const p of folk.values()) if (p.rule) p.asleep = !nearSomeone(p.at)
   if (now - forgotten > UNHELD_EVERY) { forgotten = now; forget(core, UNHELD_AFTER) }
 }, 1000)
+/** Wakes what sleeps where a blast is about to go off (#2590), so that it is struck as what is awake is: without a body it stood through a rocket untouched. Nobody near, it sleeps again. Only where the ground under it is held, as for any blast. */
+function rouse(at, radius) {
+  if (!GROUND) return
+  for (const [id, a] of alive) {
+    const stands = a.body ? null : (a.pose ?? a.born)?.at
+    if (!stands || Math.hypot(at[0] - stands[0], at[1] - stands[1], at[2] - stands[2]) > radius * 3 + 60) continue
+    if (holds(core, ...around(stands[0], stands[2], THING_REACH), 1)) rise(id, a, false)
+  }
+}
 /** A living thing nobody is near sleeps (#526): where it is (and any physical damage, #1151) is written into its record, and its body leaves the core until someone comes near (`rise`). */
 function sleep(id, a) {
   const pose = a.pose ?? a.born, at = pose.at.map((v) => Math.round(v * 100) / 100), rot = pose.rot.map((v) => Math.round(v * 10000) / 10000), was = a.controls.rest

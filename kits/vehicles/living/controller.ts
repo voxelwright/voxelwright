@@ -1334,6 +1334,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
       o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor), ...(aircraft(making) ? { rotorcraft: true } : {}), ...(making.motor.mass ? { mass: making.motor.mass } : {}) } })
     }),
     drive: tell,
+    blasted(thing, at, radius) { if (o.world) return; o.send({ blasted: { id: thing.id, at: [at[0], at[1], at[2]], radius } }); o.wake() },
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
     pilot(thing, line, offset, speed, follow) {
       if (o.world || !thing.alive) return false

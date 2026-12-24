@@ -139,3 +139,43 @@ fn a_spared_car_keeps_the_hole_it_stands_in_open() {
         assert_eq!(bodies.bodies_in(at.map(|v| v - 4), at.map(|v| v + 4)), 1, "spared {spared}: nothing is put back where it stands");
     }
 }
+
+/// A car a blast goes off beside: how fast it is thrown, and whether it is hurt. `early`: the page tells of the blast before it goes off here.
+fn beside(tell: bool, early: bool, goes_off: bool) -> (V, bool) {
+    let mut bodies = Bodies::new();
+    let [x, y, z] = level(&mut bodies);
+    let (id, at) = (car(&mut bodies, [x, y, z]), [x + 20, y + 2, z - 12]);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    for telling in [early, !early] {
+        if telling && tell {
+            bodies.blasted(id, at, 12);
+        } else if !telling && goes_off {
+            bodies.shove(at, 12);
+        }
+    }
+    let b = bodies.living(id).unwrap();
+    (b.vel, b.live.as_ref().unwrap().hurt)
+}
+
+#[test]
+fn a_car_told_of_a_blast_is_hurt_as_one_that_stood_by_and_once() {
+    let stood_by = beside(false, false, true);
+    assert!(stood_by.1 && stood_by.0.iter().any(|v| v.abs() > 3.0), "{stood_by:?}");
+    assert_eq!(beside(true, true, false), stood_by, "made into a body after the blast");
+    assert_eq!(beside(true, true, true), stood_by, "told of it, and then it goes off");
+    assert_eq!(beside(true, false, true), stood_by, "it goes off, and then it is told of it");
+}
+
+#[test]
+fn a_blast_told_of_far_from_a_car_does_nothing_and_two_at_one_place_are_two() {
+    let mut bodies = Bodies::new();
+    let [x, y, z] = level(&mut bodies);
+    let (id, at) = (car(&mut bodies, [x, y, z]), [x + 20, y + 2, z - 12]);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(!bodies.blasted(id, [x + 200, y + 2, z], 12) && !bodies.living(id).unwrap().live.as_ref().unwrap().hurt);
+    let speed = |b: &mut Bodies| dot(b.living(id).unwrap().vel, b.living(id).unwrap().vel).sqrt();
+    bodies.shove(at, 12);
+    let once = speed(&mut bodies);
+    bodies.shove(at, 12);
+    assert!(speed(&mut bodies) > once * 1.8, "a second blast at the same place is another one");
+}

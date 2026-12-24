@@ -127,6 +127,8 @@ export interface DepotRouteState {
 export interface Waking {
   inside: boolean
   push?: [number, number, number]
+  /** The blast it wakes because of (#2590): its middle and radius, and when it went off on the street's clock. What it does to the car is the core's to say, once the car is there; `push` is then only how the street guesses it goes until it is seen. */
+  blast?: { at: readonly [number, number, number]; radius: number; t: number }
   asked?: number
   then?: (t: Thing) => void
   toDrive?: (t: Thing | null) => void
