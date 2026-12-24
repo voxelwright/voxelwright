@@ -757,7 +757,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   if (hitValid && v1.x >= 0.0) {
     let faceIdx = (packed >> 20u) & 7u;
     let rawStuff = packed & 15u;
-    let polished = (packed & 128u) != 0u && !glassStock(packed);
+    let polished = (packed & 128u) != 0u && !glassStock(packed) && (packed & 15u) != 13u;
     let isGlass = windowGlass(packed);
     let maybeWater = rawStuff == 5u && faceIdx == 3u;
     // A raw water top already enters through maybeWater. A seawall becomes paving below.
@@ -912,7 +912,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
   var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  let polished = (packed & 128u) != 0u && !glassStock(packed);
+  let polished = (packed & 128u) != 0u && !glassStock(packed) && (packed & 15u) != 13u;
   let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
   let isGlass = windowGlass(packed);
 

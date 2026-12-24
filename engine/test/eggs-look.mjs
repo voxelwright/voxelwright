@@ -86,7 +86,12 @@ try {
     await fits(page, '.egg-player', `${name}: the player`)
     const at = () => page.evaluate(() => { const r = document.querySelector('.tuck').getBoundingClientRect(); return [r.x, r.y].map(Math.round) })
     const before = await at()
+    // (The light beside the words flickers while they are up, and only then: unseen it had the page restyle and paint every frame, #2590.)
+    const flickers = () => page.evaluate(() => document.querySelector('#egg-tip > i').getAnimations().length)
+    const unseen = await flickers()
     await page.evaluate(() => { const i = Math.max(0, t.locks.state.lockers.findIndex((l) => l.on && l.on.x > innerWidth * .3 && l.on.y > innerHeight * .4)); t.locks.hover(i); t.locks.frame(.1) })
+    const fresh = await page.evaluate(() => document.querySelector('#egg-tip.up > i')?.dataset.state === 'new')
+    check(unseen === 0 && await flickers() === (fresh ? 1 : 0), `${name}: the light beside a window's words flickers only while they are up${fresh ? '' : ' (this window has been seen: a steady light)'}`)
     await shot('player')
     await page.evaluate(() => { t.player.classList.add('tucked'); t.keyed(document.querySelector('.tuck'), 'Show the player', 'playing', true) })
     const after = await at()
@@ -95,6 +100,7 @@ try {
     await shot('player-hidden')
     // the line
     await page.evaluate(() => { t.player.hidden = true; t.locks.hover(null); t.locks.frame(.1); t.line.hidden = false; t.line.querySelector('input').focus() })
+    check(await flickers() === 0, `${name}: the words put away, their light runs no animation`)
     await fits(page, '.egg-line', `${name}: the line`)
     await shot('line')
     // the windows and the form

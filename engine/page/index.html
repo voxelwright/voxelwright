@@ -272,9 +272,9 @@
   [data-panel="drive-hud"] .dh-drift { padding: 4px 7px; color: #ff6a2e; font: 800 9px/1.15 var(--vx-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.08em; }
   [data-panel="drive-hud"] .dh-rpm { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; height: 9px; padding: 2px; border-radius: 3px; background: #0a0d11; box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset; }
   [data-panel="drive-hud"] .dh-rpm i { display: block; width: auto; height: 100%; border-radius: 1px; background: rgba(255, 255, 255, 0.08); }
-  [data-panel="drive-hud"] .dh-rpm i.on { background: var(--vx-hw-go, #36d977); box-shadow: 0 0 4px rgb(54 217 119 / 0.45); }
-  [data-panel="drive-hud"] .dh-rpm i.hot { background: #f2be5c; box-shadow: 0 0 5px rgb(242 190 92 / 0.5); }
-  [data-panel="drive-hud"] .dh-rpm i.red { background: var(--vx-hw-stop, #e84f40); box-shadow: 0 0 6px rgb(232 79 64 / 0.62); }
+  [data-panel="drive-hud"] .dh-rpm i[data-rev="on"] { background: var(--vx-hw-go, #36d977); box-shadow: 0 0 4px rgb(54 217 119 / 0.45); }
+  [data-panel="drive-hud"] .dh-rpm i[data-rev="hot"] { background: #f2be5c; box-shadow: 0 0 5px rgb(242 190 92 / 0.5); }
+  [data-panel="drive-hud"] .dh-rpm i[data-rev="red"] { background: var(--vx-hw-stop, #e84f40); box-shadow: 0 0 6px rgb(232 79 64 / 0.62); }
   [data-panel="drive-hud"] .dh-boost { height: 4px; padding: 1px; border-radius: 2px; background: #0a0d11; box-shadow: 0 1px 2px rgb(0 0 0 / 0.85) inset; overflow: hidden; }
   [data-panel="drive-hud"] .dh-boost i { display: block; height: 100%; width: 100%; border-radius: 1px; background: linear-gradient(90deg, #38d6c4, #6ef7e6); transition: width 0.08s linear; }
   [data-panel="drive-hud"].boost .dh-boost i { background: linear-gradient(90deg, #4ee6d4, #d6fff9); box-shadow: 0 0 8px rgba(110, 247, 230, 0.82); }
