@@ -150,6 +150,13 @@ console.log('wiring')
   arrival.here()
   arrival.here()
   check(log.filter((l) => l === 'point out').length === 1 && arrived.pointed, 'once down, the car is pointed out as theirs, once')
+  // The seat is chosen once the shops round there are built, not from the first few of them (#2504).
+  let built = false
+  const held = [], early = homecoming({ ...needs, settled: () => built, hold: (at) => held.push(at) })
+  check(early.arrival.around({ at: [place.x, 50, place.z], yaw: 1.1 }) === false && held[0]?.x === place.x / 10, 'the shops are built round where they will be before a seat is looked for')
+  built = true
+  check(early.arrival.around({ at: [place.x, 50, place.z], yaw: 1.1 }) === true, 'and then it is')
+  check(homecoming({ ...needs, settled: () => false, start: STARTS.clay }).arrival.around({ at: [0, 0, 0], yaw: 0 }) === true, 'a start that looks for no seat waits for none')
   const gone = homecoming(needs)
   gone.arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 })
   gone.arrival.abandoned()

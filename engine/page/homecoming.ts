@@ -268,6 +268,11 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       // By the nearest kerb, one in front of them rather than behind: in the view they arrive to.
       void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed'; point() }, () => { arrived.car = 'failed' })
     },
+    around(stand) {
+      if (!n.spots || g.from === 'start') return true
+      n.hold?.({ x: stand.at[0] / M, z: stand.at[2] / M })
+      return n.settled?.() ?? true
+    },
     spot(stand) {
       // (At a start they stand where it was chosen, on their feet beside the car: no bench across the square.)
       const s = n.spots && g.from !== 'start' ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
