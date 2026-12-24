@@ -318,10 +318,10 @@ console.log('4. Footsteps (elevated/flying/landing), water plunge, sirens & paus
 // Elevated bridge footsteps (eye at y=600 above ground=0)
 postedWorklet.length = 0
 let underWater = false
-let worldSamples = 0, lastStep, road = false
+let worldSamples = 0, lastStep, lastForce = 0, road = false
 const playBefore = v.play
 v.play = (patch, how) => {
-  if (how?.sampleOnly) { worldSamples++; lastStep = patch }
+  if (how?.sampleOnly) { worldSamples++; lastStep = patch; lastForce = how.force }
   return playBefore(patch, how)
 }
 const sceneWorld = hearing(v, {
@@ -358,6 +358,11 @@ function bodyFrame(x, y, feet, dt = 0.008, draw = true, steps = Math.round(dt * 
   if (draw) walker.frame(dt)
 }
 
+// How loud their own feet peak (dBFS): the loudest recording peaks at -3, and a sample is played at 0.95 of its force to the power 1.15 (`ai.ts`).
+const peaks = (speed, kind) => { sceneWorld.environment.feet({ at: [40, 21, 40], speed, kind }); return -3 + 20 * Math.log10(0.95 * lastForce ** 1.15) }
+const [walks, sprints, falls] = [peaks(14, 'step'), peaks(75, 'step'), peaks(200, 'land')]
+check(sprints <= -11.5 && walks >= -18 && sprints - walks >= 2, `a step peaks at ${walks.toFixed(1)} dBFS at a walk and ${sprints.toFixed(1)} at a sprint, over the street and under a gun (#2590)`)
+check(falls <= -7 && falls > sprints, `a hard landing peaks at ${falls.toFixed(1)} dBFS`)
 // A recessed cover can put a shoe inside the unrefined top cell.
 road = true
 sceneWorld.environment.feet({ at: [2.5, 20.45, 1.25], speed: 35, kind: 'step' })
